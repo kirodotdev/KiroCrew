@@ -192,6 +192,23 @@ def test_owner_name_falls_through_email_then_tailscale_then_the_machine(monkeypa
     assert owner.owner_name() == "Bo Boss"
 
 
+def test_the_owner_is_named_by_the_machine_only_when_no_person_named_them(monkeypatch):
+    monkeypatch.setattr(owner, "machine_name", lambda **_kw: "ip-172-31-4-9.ec2.internal")
+    assert owner.owner_named_by_machine() is True
+    assert owner.owner_naming() == ("ip-172-31-4-9.ec2.internal", True)
+    access_set.set_owner("boss@example.com", "7")
+    assert owner.owner_named_by_machine() is False
+    access_set.reset_for_tests()
+    owner.set_tailnet_display_name("Bo Boss")
+    assert owner.owner_named_by_machine() is False
+    owner.set_tailnet_display_name("")
+    owner.set_login_email("bo@kiro.example")
+    assert owner.owner_named_by_machine() is False
+    assert owner.owner_naming() == ("bo@kiro.example", False)
+    owner.set_login_email(None)
+    assert owner.owner_named_by_machine() is True
+
+
 @pytest.mark.parametrize("raw", ["", "  ", "not-an-email", "a@b", 42, None, "x\n@y.example"])
 def test_only_an_email_is_kept_as_the_login_label(raw):
     owner.set_login_email(raw)

@@ -19,9 +19,10 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import { capabilityUsable, isUnknownPrincipal, sharedAccessConfigured, sharedCrewPreviewOn, someoneJoined, type PeopleRow } from '../../api/sharedCrewUi'
 import { isPermissionRefusal } from '../../api/apiError'
-import { effectiveMode, loadCreatorFilter, saveCreatorFilter, showsTeamAttribution, type CrewMode } from '../../api/sharedCrewMode'
-import { useSharedCrewCapabilities, useSharedCrewMode, useSharedCrewPeople } from '../../hooks/sharedCrew/useSharedCrew'
+import { effectiveMode, loadCreatorFilter, saveCreatorFilter, showsTeamAttribution, type CrewMode, type OwnerNaming } from '../../api/sharedCrewMode'
+import { useOwnerNaming, useSharedCrewCapabilities, useSharedCrewMode, useSharedCrewPeople } from '../../hooks/sharedCrew/useSharedCrew'
 import { i18nT } from '../../i18n/t'
+import { creatorKey } from './creators'
 import type { SharedCrewBylineView } from './SessionCreatorByline'
 
 export interface SharedCrewListView {
@@ -38,6 +39,8 @@ export interface SharedCrewListView {
   people: readonly PeopleRow[] | undefined
   /** Every id that names the viewer, for "Started by You" (the mode's `viewer_ids`). */
   viewerIds: ReadonlySet<string>
+  /** How the mode read names the owner, for the "Started by" rows and bylines. */
+  owner: OwnerNaming
   bylines: SharedCrewBylineView
 }
 
@@ -69,22 +72,27 @@ export function useSharedCrewListView(): SharedCrewListView {
     () => new Set([viewerId, ...(viewerIdList ?? [])].filter(Boolean)),
     [viewerId, viewerIdList],
   )
+  const owner = useOwnerNaming()
   const [keys, setKeys] = useState<ReadonlySet<string>>(NO_KEYS)
-  useEffect(() => { setKeys(new Set(loadCreatorFilter(crewId))) }, [crewId])
+  // A remembered owner id is folded to the owner's one row key (`creatorKey`)
+  // as it is read and as it is toggled, so a tick saved under another of the
+  // owner's ids ticks that row and the next click unticks it.
+  useEffect(() => { setKeys(new Set(loadCreatorFilter(crewId).map(key => creatorKey(key, owner)))) }, [crewId, owner])
   const toggleCreator = useCallback((key: string) => {
     setKeys(prev => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
+      const next = new Set([...prev].map(k => creatorKey(k, owner)))
+      const folded = creatorKey(key, owner)
+      if (next.has(folded)) next.delete(folded)
+      else next.add(folded)
       saveCreatorFilter(crewId, next)
       return next
     })
-  }, [crewId])
+  }, [crewId, owner])
   const clearCreators = useCallback(() => {
     setKeys(NO_KEYS)
     saveCreatorFilter(crewId, [])
   }, [crewId])
-  const bylines = useMemo(() => ({ hidden: !team, viewerId }), [team, viewerId])
+  const bylines = useMemo(() => ({ hidden: !team, viewerId, owner }), [team, viewerId, owner])
   return {
     noticesAvailable: team || modeFailed || capsReadFailed || (attributes && peopleReadFailed),
     creatorFilterShown: team,
@@ -93,6 +101,7 @@ export function useSharedCrewListView(): SharedCrewListView {
     clearCreators,
     people: people.data?.people,
     viewerIds,
+    owner,
     bylines,
   }
 }

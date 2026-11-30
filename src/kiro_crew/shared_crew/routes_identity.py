@@ -281,14 +281,18 @@ async def _build_mode(state: Any, viewer: Principal, relay_team: bool) -> BoardA
     catalog = await _catalog_rows(state) if preview_enabled() else []
     creators = await asyncio.to_thread(lambda: _session_creators(_conversations(catalog)))
     crew_id = await asyncio.to_thread(gateway_id)
+    owner_id = _owner_id(state)
+    name, named_by_machine = owner_label.owner_naming()
     body = mode_view(
         viewer,
         _observed_principals(),
         setup_paths=setup_paths_dict(),
         crew_id=crew_id,
         creators=creators,
-        owner_id=_owner_id(state),
-        owner_label=owner_label.owner_name(),
+        owner_id=owner_id,
+        owner_label=name,
+        owner_ids=owner_label.local_owner_principal_ids(owner_id),
+        owner_named_by_machine=named_by_machine,
         relay_team=relay_team,
     )
     return BoardAnswer(200, json.dumps(body).encode())

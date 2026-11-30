@@ -5,12 +5,12 @@
  * same cache entries.
  */
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { api } from '../../api/client'
 import { failedWithNoData } from '../../api/queryState'
 import { noteSendRevision } from '../../api/sendRace'
 import type { SendState } from '../../api/sharedCrew'
-import { effectiveMode, showsTeamAttribution } from '../../api/sharedCrewMode'
+import { effectiveMode, ownerNaming, showsTeamAttribution, type OwnerNaming } from '../../api/sharedCrewMode'
 import { ALL_UNAVAILABLE, capabilityUsable, sharedAccessConfigured, sharedCrewPreviewOn, someoneJoined } from '../../api/sharedCrewUi'
 import { timedPoll } from '../../lib/pollRule'
 import { latestSendState, PEOPLE_POLL_ID, sharedCrewKeys } from './sharedCrewSocket'
@@ -45,6 +45,14 @@ export function useSharedCrewMode(enabled = true, { fetchOnMount = true }: { fet
     refetchOnMount: fetchOnMount,
     retryOnMount: fetchOnMount,
   })
+}
+
+/** How the cached mode read names the owner (`ownerNaming`), for the surfaces
+ *  that label a stamped principal. Read from the cache the mode's consumers
+ *  fill, never fetched here, so a pane that never reads the mode names nobody. */
+export function useOwnerNaming(): OwnerNaming {
+  const mode = useSharedCrewMode(false).data
+  return useMemo(() => ownerNaming(mode), [mode])
 }
 
 export function useSharedCrewPeople(enabled = true, { fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {

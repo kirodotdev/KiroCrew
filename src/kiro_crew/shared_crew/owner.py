@@ -217,8 +217,25 @@ def owner_name(*, token_subject: str = "") -> str:
     2. The e-mail of the Kiro account this machine is signed in to
        (:func:`login_email`).
     3. The owner's Tailscale display name, else their Tailscale login.
-    4. This machine's name (:func:`machine_name`).
+    4. This machine's name (:func:`machine_name`); :func:`owner_named_by_machine`
+       says when this step answered.
     """
+    return owner_naming(token_subject=token_subject)[0]
+
+
+def owner_naming(*, token_subject: str = "") -> tuple[str, bool]:
+    """:func:`owner_name` and :func:`owner_named_by_machine` from one read.
+
+    The caches behind the name are written by other threads (a usage reading, the
+    Tailscale daemon), so a caller that shows both reads them together: a label
+    and a flag from two reads could disagree.
+    """
+    person = _person_given_name()
+    return (person or machine_name(token_subject=token_subject), not person)
+
+
+def _person_given_name() -> str:
+    """Steps 1 to 3 of :func:`owner_name`: a name that names the person, or ``""``."""
     import kiro_crew.shared_crew.access_set as access_set
 
     email = login_email()
@@ -226,11 +243,19 @@ def owner_name(*, token_subject: str = "") -> str:
         return email
     with _LOCK:
         tailnet_name = _tailnet_display_name
-    return (
-        tailnet_name
-        or _clean(access_set.owner_login())
-        or machine_name(token_subject=token_subject)
-    )
+    return tailnet_name or _clean(access_set.owner_login())
+
+
+def owner_named_by_machine() -> bool:
+    """Whether :func:`owner_name` fell through to :func:`machine_name`.
+
+    True on a host with no signed-in e-mail and no Tailscale name (a team Crew
+    key alone), where the owner's label is a host name that reads as a stranger.
+    Display only: the surfaces that label a principal then say "Crew owner"
+    instead, as People does. Cache reads only; never raises. A caller that shows
+    the name as well reads both from :func:`owner_naming`.
+    """
+    return not _person_given_name()
 
 
 def is_owner_subject(subject: str) -> bool:
@@ -310,6 +335,8 @@ __all__ = [
     "login_email",
     "machine_name",
     "owner_name",
+    "owner_named_by_machine",
+    "owner_naming",
     "owner_principal",
     "owner_principal_ids",
     "owner_subject",

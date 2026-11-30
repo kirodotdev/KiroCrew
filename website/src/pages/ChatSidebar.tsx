@@ -420,7 +420,7 @@ function ChatSidebarBody({
   // mark rows as hidden) while the next tick would narrow to "only X".
   const modelFilterInverted = filterModelsExcluded && activeModelKeys.size > 0
   const { creatorFilterRows, activeCreatorKeys, activeCreatorRows, creatorFilterPasses } = useSidebarCreators({
-    shown: creatorFilterShown, selectedKeys: creatorKeys, people: creatorView.people, viewerIds: creatorView.viewerIds, rows: allRows,
+    shown: creatorFilterShown, selectedKeys: creatorKeys, people: creatorView.people, viewerIds: creatorView.viewerIds, owner: creatorView.owner, rows: allRows,
   })
   const {
     rawColumns, tagColumnsSettled, columnsFailed, columnsError, refetchColumns, tagColumnsEnabled,

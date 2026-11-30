@@ -242,6 +242,8 @@ def mode_view(
     creators: Iterable[Principal] = (),
     owner_id: str = "",
     owner_label: str = "",
+    owner_ids: Iterable[str] = (),
+    owner_named_by_machine: bool = False,
     relay_team: bool = False,
 ) -> dict[str, Any]:
     """The ``GET /api/shared-crew/mode`` body.
@@ -255,9 +257,13 @@ def mode_view(
 
     ``viewer_via`` names the path the viewer came in on (:func:`viewer_via`) and
     ``owner_label`` the owner's name (``owner.owner_name``), so a teammate's
-    surfaces can say whom to ask. ``sources`` lists every connection source at
-    once (:func:`sources_view`; *relay_team* is the Kiro relay's). Display only:
-    none of these grants or refuses anything.
+    surfaces can say whom to ask. ``owner_ids`` are the owner's local principal
+    ids (``owner.local_owner_principal_ids``) and ``owner_named_by_machine``
+    whether that name is only this machine's (``owner.owner_named_by_machine``),
+    so every surface that labels a stamped principal can read the owner as
+    People does, "Crew owner", by id, however old the row. ``sources`` lists
+    every connection source at once (:func:`sources_view`; *relay_team* is the
+    Kiro relay's). Display only: none of these grants or refuses anything.
     """
     observed = list(observed)
     mode, problem = resolve_mode(
@@ -285,6 +291,8 @@ def mode_view(
         "workload_identity_ref": WORKLOAD_UNAVAILABLE,
         "viewer_via": viewer_via(viewer),
         "owner_label": owner_label,
+        "owner_ids": sorted(set(owner_ids)),
+        "owner_named_by_machine": bool(owner_named_by_machine),
     }
 
 

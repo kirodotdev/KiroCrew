@@ -400,3 +400,40 @@ describe('a stamped message while neither the Crew mode nor the viewer is known'
     expect(rows()).toEqual([HELD_ANN, HELD_BOB])
   })
 })
+
+describe('an owner the host can only name by its machine name', () => {
+  const HOST = 'crew-host-7.internal.example'
+  /** The mode read as a teammate on the relay gets it: the owner's local ids,
+   *  labelled with the host name because the host has no sign-in and no Tailscale. */
+  const machineNamed = () => vi.mocked(api.sharedCrewMode).mockResolvedValue({ ...MODE, owner_label: HOST, owner_ids: ['p_owner_app', 'p_owner_startup'], owner_named_by_machine: true })
+
+  it('is named Crew owner on the byline, under each of their ids, as People names them', async () => {
+    machineNamed()
+    mount(<><MessageByline meta={authored('p_owner_app', HOST)} slotKey="s1" /><MessageByline meta={authored('p_owner_startup', HOST)} slotKey="s1" /><MessageByline meta={authored('p_cy', 'Cy')} slotKey="s1" /></>, [SLOT])
+    await waitFor(() => expect(bylines()).toEqual(['Crew owner', 'Crew owner', 'Cy']), { timeout: CHAIN_TIMEOUT_MS })
+  })
+
+  it('a row stamped before the owner read existed reads the same, by its id', async () => {
+    machineNamed()
+    mount(<MessageByline meta={authored('p_owner_app', 'an-older-hostname')} slotKey="s1" />, [SLOT])
+    await waitFor(() => expect(bylines()).toEqual(['Crew owner']), { timeout: CHAIN_TIMEOUT_MS })
+  })
+
+  it('the spoken heading and the sender name say the same', async () => {
+    machineNamed()
+    mount(<><SpeakerHeading meta={authored('p_owner_app', HOST)} slotKey="s1" /><MessageSenderName meta={authored('p_owner_app', HOST)} slotKey="s1" fallback="You" /></>, [SLOT])
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Crew owner'), { timeout: CHAIN_TIMEOUT_MS })
+    expect(screen.getAllByText('Crew owner')).toHaveLength(2)
+  })
+
+  it('an owner with a sign-in e-mail keeps it, and a teammate reads as before', async () => {
+    vi.mocked(api.sharedCrewMode).mockResolvedValue({ ...MODE, owner_label: 'bo@kiro.example', owner_ids: ['p_owner_app'], owner_named_by_machine: false })
+    mount(<><MessageByline meta={authored('p_owner_app', 'bo@kiro.example')} slotKey="s1" /><MessageByline meta={authored('p_cy', 'Cy')} slotKey="s1" /></>, [SLOT])
+    await waitFor(() => expect(bylines()).toEqual(['bo@kiro.example', 'Cy']), { timeout: CHAIN_TIMEOUT_MS })
+  })
+
+  it('a mode read from an older gateway, without owner ids, shows the stamp as before', async () => {
+    mount(<MessageByline meta={authored('p_owner_app', HOST)} slotKey="s1" />, [SLOT])
+    await waitFor(() => expect(bylines()).toEqual([HOST]), { timeout: CHAIN_TIMEOUT_MS })
+  })
+})

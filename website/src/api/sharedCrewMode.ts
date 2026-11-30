@@ -34,6 +34,12 @@ export interface CrewModeResponse {
   /** The owner's one name (the backend's `owner.owner_name`: their signed-in
    *  e-mail, Tailscale name, or this machine's name), for "Only <owner> …" copy. */
   owner_label?: string
+  /** The owner's local principal ids (`owner.local_owner_principal_ids`), the
+   *  ids `owner_label` is stamped under. Absent from an older gateway. */
+  owner_ids?: string[]
+  /** `owner_label` is only this machine's name: no signed-in e-mail, no
+   *  Tailscale name (`owner.owner_named_by_machine`). Absent from an older gateway. */
+  owner_named_by_machine?: boolean
   /** Every connection source at once (`crew_mode.sources_view`). Absent from an
    *  older gateway, which `connectionSources` reads from the setup paths. */
   sources?: ConnectionSource[]
@@ -191,14 +197,51 @@ export function saveCreatorFilter(crewId: string, keys: Iterable<string>): void 
  *  LOCAL_BOOTSTRAP_SUBJECTS`): the Crew's own operator, never a person's name. */
 const LOCAL_OPERATOR_NAMES: ReadonlySet<string> = new Set(['local-app', 'local-startup'])
 
+/** How the mode read names the owner: the ids their label is stamped under
+ *  and whether that label is only this machine's name. */
+export interface OwnerNaming {
+  ids: ReadonlySet<string>
+  byMachine: boolean
+}
+
+/** Without a mode read (an older gateway, a pane that never reads it) nothing
+ *  is the owner's, and every principal reads as stamped. */
+export const NO_OWNER_NAMING: OwnerNaming = { ids: new Set(), byMachine: false }
+
+export function ownerNaming(resp: CrewModeResponse | null | undefined): OwnerNaming {
+  if (!resp?.owner_ids?.length) return NO_OWNER_NAMING
+  return { ids: new Set(resp.owner_ids), byMachine: resp.owner_named_by_machine === true }
+}
+
+/** The owner, known by their id, whose only name is this machine's (a hostname
+ *  such as an EC2 private DNS name), which reads as a stranger; People's words
+ *  for that row are used here too. Keyed on the id, not the stamped text, so a
+ *  row stamped before the owner was named reads right too. The `byMachine` gate
+ *  is this rule's own: an owner with a sign-in e-mail or a Tailscale name is
+ *  named by it on these surfaces, whatever People's row shows. A teammate and an
+ *  unknown principal never match. */
+export function ownerKnownOnlyByMachine(p: PublicPrincipal | null | undefined, owner: OwnerNaming): boolean {
+  if (!p || isUnknownPrincipal(p) || !owner.byMachine || !owner.ids.has(p.id)) return false
+  return !p.display.login && !!principalName(p)
+}
+
 /** A person's name for display. The owner's principal carries this machine's
  *  name; a gateway that could not read one still sends the token subject, which
- *  reads as the Crew owner. A tailnet person always has a login, so a teammate
+ *  reads as the Crew owner, and with *owner* from the mode read so does an owner
+ *  `ownerKnownOnlyByMachine`. A tailnet person always has a login, so a teammate
  *  whose name looks like a token subject keeps it. `''` when nothing names them. */
-export function displayName(p: PublicPrincipal | null | undefined): string {
+export function displayName(p: PublicPrincipal | null | undefined, owner: OwnerNaming = NO_OWNER_NAMING): string {
   const name = principalName(p)
   if (LOCAL_OPERATOR_NAMES.has(name) && !p?.display.login) return i18nT('sharedCrew.crew_owner')
+  if (ownerKnownOnlyByMachine(p, owner)) return i18nT('sharedCrew.crew_owner')
   return name
+}
+
+/** The detail beside `displayName`: the login, or, as People's detail line
+ *  does, the machine name an owner read as "Crew owner" is otherwise known by. */
+export function displayLogin(p: PublicPrincipal | null | undefined, owner: OwnerNaming = NO_OWNER_NAMING): string {
+  if (ownerKnownOnlyByMachine(p, owner)) return principalName(p)
+  return (p?.display.login || '').trim()
 }
 
 /** The label for a session's creator: "You" for the verified viewer, a
@@ -206,11 +249,11 @@ export function displayName(p: PublicPrincipal | null | undefined): string {
  *  session (made before sharing existed) arrives with the Crew owner as its
  *  creator, so it reads as the owner; only a creator nobody can name reads as
  *  Unattributed. */
-export function creatorDisplay(attribution: SessionAttribution, viewerId?: string | null): string {
+export function creatorDisplay(attribution: SessionAttribution, viewerId?: string | null, owner: OwnerNaming = NO_OWNER_NAMING): string {
   const creator = attribution.creator
   if (!isUnknownPrincipal(creator) && creator.kind === 'human') {
     if (viewerId && creator.id === viewerId) return i18nT('sharedCrew.you')
-    return displayName(creator) || i18nT('sharedCrew.unattributed')
+    return displayName(creator, owner) || i18nT('sharedCrew.unattributed')
   }
   const trigger = attribution.trigger
   if (trigger) {
@@ -225,8 +268,8 @@ export function creatorDisplay(attribution: SessionAttribution, viewerId?: strin
 }
 
 /** Hover text for a creator byline. */
-export function creatorTitle(attribution: SessionAttribution, viewerId?: string | null): string {
-  const label = creatorDisplay(attribution, viewerId)
+export function creatorTitle(attribution: SessionAttribution, viewerId?: string | null, owner: OwnerNaming = NO_OWNER_NAMING): string {
+  const label = creatorDisplay(attribution, viewerId, owner)
   const trigger = attribution.trigger
   if (trigger && attribution.creator.kind !== 'human') {
     const by = trigger.configured_by && !isUnknownPrincipal(trigger.configured_by) ? principalName(trigger.configured_by) : ''
@@ -234,7 +277,7 @@ export function creatorTitle(attribution: SessionAttribution, viewerId?: string 
       ? i18nT('sharedCrew.started_by_configured', { name: label, by })
       : i18nT('sharedCrew.started_by', { name: label })
   }
-  const login = attribution.creator.display.login
+  const login = displayLogin(attribution.creator, owner)
   return login && login !== label && !isUnknownPrincipal(attribution.creator)
     ? i18nT('sharedCrew.created_by_with_login', { name: label, login })
     : i18nT('sharedCrew.created_by', { name: label })

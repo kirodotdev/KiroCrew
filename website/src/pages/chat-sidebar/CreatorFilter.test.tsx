@@ -150,11 +150,23 @@ describe('useSharedCrewListView', () => {
     expect(modeApi).toHaveBeenCalledTimes(1)
   })
 
+  it('a tick remembered under another of the owner\'s ids is the one owner row, and unticks', async () => {
+    window.localStorage.setItem('kc.shared-crew.creator-filter.crew-a', '["p_owner_startup"]')
+    modeApi.mockResolvedValue({ ...modeBody('network', 'crew-a'), owner_ids: ['p_owner_app', 'p_owner_startup'], owner_named_by_machine: true })
+    const view = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
+    await waitFor(() => expect([...view.result.current.creatorKeys]).toEqual(['p_owner_app']))
+    expect(view.result.current.owner.byMachine).toBe(true)
+    act(() => view.result.current.toggleCreator('p_owner_app'))
+    expect(view.result.current.creatorKeys.size).toBe(0)
+    expect(window.localStorage.getItem('kc.shared-crew.creator-filter.crew-a')).toBeNull()
+    view.unmount()
+  })
+
   it('remembers the selection per Crew and labels the viewer', async () => {
     modeApi.mockResolvedValue(modeBody('network', 'crew-a'))
     const first = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
     await waitFor(() => expect(first.result.current.creatorFilterShown).toBe(true))
-    expect(first.result.current.bylines).toEqual({ hidden: false, viewerId: 'p_me' })
+    expect(first.result.current.bylines).toEqual({ hidden: false, viewerId: 'p_me', owner: { ids: new Set(), byMachine: false } })
     act(() => first.result.current.toggleCreator('unattributed'))
     act(() => first.result.current.toggleCreator('p_tm'))
     expect([...first.result.current.creatorKeys]).toEqual(['unattributed', 'p_tm'])

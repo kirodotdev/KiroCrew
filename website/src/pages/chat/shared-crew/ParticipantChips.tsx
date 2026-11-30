@@ -14,8 +14,9 @@
  *  Shown only on a team Crew, the creator byline's rule: the session list gates
  *  it with `SharedCrewBylineContext`, the Bots roster with `useTeamAttribution`. */
 import type { PublicPrincipal } from '../../../api/sharedCrew'
-import { principalInitials, principalName } from '../../../api/sharedCrewUi'
-import { useTeamAttribution } from '../../../hooks/sharedCrew/useSharedCrew'
+import { principalInitials } from '../../../api/sharedCrewUi'
+import { displayLogin, displayName, NO_OWNER_NAMING, type OwnerNaming } from '../../../api/sharedCrewMode'
+import { useOwnerNaming, useTeamAttribution } from '../../../hooks/sharedCrew/useSharedCrew'
 import { fmtList, fmtNumber } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 
@@ -24,14 +25,15 @@ export const MAX_PARTICIPANT_CHIPS = 3
 
 const CHIP_CLS = 'inline-flex items-center justify-center h-3 min-w-3 px-[3px] rounded-full text-[10px] leading-none font-semibold bg-bg-hover shrink-0'
 
-function nameOf(p: PublicPrincipal): string {
-  return principalName(p) || i18nT('sharedCrew.unattributed')
+function nameOf(p: PublicPrincipal, owner: OwnerNaming): string {
+  return displayName(p, owner) || i18nT('sharedCrew.unattributed')
 }
 
-/** The hover text: the display name, and the login when it says something more. */
-export function participantTitle(p: PublicPrincipal): string {
-  const name = nameOf(p)
-  const login = (p.display.login || '').trim()
+/** The hover text: the display name, and the login when it says something
+ *  more; for an owner read as "Crew owner", the machine name (`displayLogin`). */
+export function participantTitle(p: PublicPrincipal, owner: OwnerNaming = NO_OWNER_NAMING): string {
+  const name = nameOf(p, owner)
+  const login = displayLogin(p, owner)
   return login && login !== name ? `${name} (${login})` : name
 }
 
@@ -43,9 +45,12 @@ interface ChipsProps {
    *  out of the chips, which then read as the others who wrote here. */
   excludeId?: string
   testId: string
+  /** How the mode read names the owner (`ownerNaming`); the session row's
+   *  byline hands it down, the Bot row reads it (`TeamParticipantChips`). */
+  owner?: OwnerNaming
 }
 
-export function ParticipantChips({ participants, dropped = 0, excludeId = '', testId }: ChipsProps) {
+export function ParticipantChips({ participants, dropped = 0, excludeId = '', testId, owner = NO_OWNER_NAMING }: ChipsProps) {
   const people = (participants ?? []).filter(p => !excludeId || p.id !== excludeId)
   if (people.length === 0 && dropped <= 0) return null
   const shown = people.slice(0, MAX_PARTICIPANT_CHIPS)
@@ -64,7 +69,7 @@ export function ParticipantChips({ participants, dropped = 0, excludeId = '', te
       data-participant-chips
     >
       {shown.map(p => (
-        <span key={p.id} role="img" aria-label={nameOf(p)} title={participantTitle(p)} className={`${CHIP_CLS} text-text`}>
+        <span key={p.id} role="img" aria-label={nameOf(p, owner)} title={participantTitle(p, owner)} className={`${CHIP_CLS} text-text`}>
           <span aria-hidden>{principalInitials(p)}</span>
         </span>
       ))}
@@ -72,7 +77,7 @@ export function ParticipantChips({ participants, dropped = 0, excludeId = '', te
         <span
           role="img"
           aria-label={i18nT('sharedCrew.participants_more', { n: fmtNumber(more) })}
-          title={fmtList([...rest.map(participantTitle), ...(dropped > 0 ? [i18nT('sharedCrew.participants_more', { n: fmtNumber(dropped) })] : [])], { style: 'narrow' })}
+          title={fmtList([...rest.map(p => participantTitle(p, owner)), ...(dropped > 0 ? [i18nT('sharedCrew.participants_more', { n: fmtNumber(dropped) })] : [])], { style: 'narrow' })}
           className={`${CHIP_CLS} text-muted`}
           data-testid={`${testId}-more`}
         >
@@ -92,5 +97,6 @@ export function TeamParticipantChips(props: ChipsProps) {
 
 function TeamGate(props: ChipsProps) {
   const team = useTeamAttribution()
-  return team ? <ParticipantChips {...props} /> : null
+  const owner = useOwnerNaming()
+  return team ? <ParticipantChips owner={owner} {...props} /> : null
 }

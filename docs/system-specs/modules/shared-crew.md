@@ -357,7 +357,25 @@ The one name shown for the owner is `owner.owner_name`, read from caches only
 
 It labels the owner's local principals (`identity.local_operator_principal`, the
 owner's subjects only) and the mode route's `owner_label`, so the Sessions creator
-filter and the host sandbox line show the same name. `owner.machine_name` is macOS `ComputerName` read once through the fixed path
+filter and the host sandbox line show the same name. When step 4 answered
+(`owner.owner_named_by_machine`: no sign-in e-mail, no Tailscale name, as on a host
+run on a team Crew key alone), that label is a host name that reads as a stranger,
+so the chat and session surfaces use People's words for that row: the mode route
+carries `owner_ids` (`owner.local_owner_principal_ids`) and
+`owner_named_by_machine` (both from one read, `owner.owner_naming`), and the
+browser's helper (`sharedCrewMode.displayName`, with `ownerKnownOnlyByMachine` and
+`displayLogin`, read from the mode cache by `useOwnerNaming`) names a principal
+whose id is among them, with no login and that flag set, "Crew owner", keeping the
+machine name as the hover detail where a login would show. The message byline and
+spoken heading, the participant chips, the session row's creator byline and the
+Sessions "Started by" rows read through it; the presence chips, the approval
+"raised by" line, the decision line, the send-race notice, the typing-lock holder
+and the close-confirm prompt still show the stamped label. The rule keys on the
+principal id, never the stamped text, so a row stamped before the owner was named
+reads the same; an owner with a sign-in or Tailscale name, every teammate and an
+unknown principal read as stamped, as does every row when the mode read is absent
+(an older gateway, a pane that never reads it). The stamp itself, the ids and every
+access decision are unchanged: the rule is display only. `owner.machine_name` is macOS `ComputerName` read once through the fixed path
 `/usr/sbin/scutil` (never `PATH`), else the Tailscale daemon's `Self.HostName`
 (`SelfNode.host_name`, published when the owner is learned), else the OS host
 name, else the token subject. It never raises. The `scutil` lookup never runs on an
@@ -478,7 +496,10 @@ the owner's are `owner.owner_principal_ids`, anyone else's is their own), `team_
 `reason`, `capability`, `cause`), `console` (always `not_offered`), `adapters` (the
 setup paths), `sources` (above) and `workload_identity_ref` (always `unavailable`). It also carries
 `viewer_via` (the viewer's path, `crew_mode.viewer_via`: `kiro_login`,
-`tailscale`, `ssm`, `local` or `unknown`) and `owner_label` (`owner.owner_name`). Display only: none of them
+`tailscale`, `ssm`, `local` or `unknown`), `owner_label` (`owner.owner_name`),
+`owner_ids` (the owner's local principal ids, `owner.local_owner_principal_ids`,
+sorted) and `owner_named_by_machine` (`owner.owner_named_by_machine`: the label is
+only this machine's name; see Owner label). Display only: none of them
 grants or refuses anything.
 The Tailscale link
 is a fixed public documentation page.
@@ -1141,9 +1162,13 @@ the `creators` dimension of `chat-sidebar/rows.ts`): it narrows the rows the
 list already holds, live and peer rows alike, from each row's own
 `attribution`, so closed sessions are reached through Older Sessions as before.
 The section lists You (the verified viewer), each person in People (named
-through `principalName`, so the owner reads `owner.owner_name`, and the owner's
-row tagged "(Crew owner)" as People tags it, since the owner's sign-in can also
-reach the Crew as a teammate under the same name), anyone a row
+through `sharedCrewMode.displayName`, so the owner reads `owner.owner_name`, or
+"Crew owner" alone when that name is only this machine's (Owner label), and the
+owner's row otherwise tagged "(Crew owner)" as People tags it, since the owner's
+sign-in can also reach the Crew as a teammate under the same name; the owner is
+one row keyed by the first of the mode route's `owner_ids`, counting and
+filtering the sessions under every one of those ids, as You does over
+`viewer_ids`), anyone a row
 names that People does not, and Unattributed, each with its session count over
 every row; a long name or e-mail is cut with an ellipsis and shown in full on
 hover. Rows are checkboxes and ticked rows OR together. A row reads as the
@@ -2033,7 +2058,7 @@ that never learned a revision sends none and is not compared.
 | `GET /api/auth/me` | gains `principal` (`Principal.to_public_dict`) |
 | `GET /api/shared-crew/sessions?creator=&q=&cursor=&limit=` | `SessionPage`; each item carries `attribution` |
 | `GET /api/shared-crew/people` | observed collaborators with usage (`is_owner` per row, `tailscale_share` rows), and the directory state. With the preview off it reads no session catalogue and no Tailscale daemon, so it lists no session creators and no sharees, only people this process saw; the dashboard does not request it then |
-| `GET /api/shared-crew/mode` | the mode body (§2 People and setup modes), with `viewer_via` and `owner_label`. With the preview off it reads no session catalogue, so no session creator makes the mode `network`; it is `network` then only through a set-up sharing path, a relay team Crew or another person seen on a request, which is what `sharedCrewInUse` reads from the cache the chat strip fills (the strip reads the mode with the preview off, once per chat) |
+| `GET /api/shared-crew/mode` | the mode body (§2 People and setup modes), with `viewer_via`, `owner_label`, `owner_ids` and `owner_named_by_machine`. With the preview off it reads no session catalogue, so no session creator makes the mode `network`; it is `network` then only through a set-up sharing path, a relay team Crew or another person seen on a request, which is what `sharedCrewInUse` reads from the cache the chat strip fills (the strip reads the mode with the preview off, once per chat) |
 | `GET` / `PUT /api/shared-crew/preview` `{enabled}` | owner only, registered with the preview off: `{enabled, active, env_override, restart_required}` (Release gate) |
 | `GET /api/shared-crew/capacity` | `CapacityResponse` for the viewer |
 | `GET /api/shared-crew/work?session_key=` | public `AcceptedWork` list |

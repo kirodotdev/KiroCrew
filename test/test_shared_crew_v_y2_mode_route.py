@@ -74,6 +74,38 @@ async def test_dashboard_user_reads_the_mode_on_the_gateway_app(state):
     assert body["team_config"]["state"] in {"not_configured", "valid", "invalid"}
 
 
+@pytest.mark.asyncio
+async def test_the_route_names_the_owners_ids_and_whether_the_machine_named_them(
+    state, monkeypatch
+):
+    """A host with no sign-in and no Tailscale labels the owner with its host
+    name; the route says so, with the ids that label applies to, so the browser
+    can read those stamps as "Crew owner"."""
+    from kiro_crew.shared_crew import owner
+    from kiro_crew.shared_crew.identity import local_operator_principal
+
+    owner.reset_for_tests()
+    monkeypatch.setattr(owner, "machine_name", lambda **_kw: "ip-172-31-4-9.ec2.internal")
+    token = token_auth.generate_token("local-app")
+    try:
+        async with _serve(state) as client:
+            resp = await client.get(routes_identity.MODE_PATH, params={"token": token})
+            assert resp.status == 200, await resp.text()
+            body = await resp.json()
+            owner.set_login_email("bo@kiro.example")
+            named = await (
+                await client.get(routes_identity.MODE_PATH, params={"token": token})
+            ).json()
+    finally:
+        owner.reset_for_tests()
+    assert body["owner_label"] == "ip-172-31-4-9.ec2.internal"
+    assert body["owner_named_by_machine"] is True
+    assert local_operator_principal("local-app").id in body["owner_ids"]
+    assert body["owner_ids"] == sorted(owner.local_owner_principal_ids())
+    assert named["owner_label"] == "bo@kiro.example"
+    assert named["owner_named_by_machine"] is False
+
+
 async def _read_with_a_counted_walk(state, monkeypatch, path: str, *, preview_on: bool):
     """Read *path*; return the response body and how often the catalogue and the daemon were read."""
     if preview_on:

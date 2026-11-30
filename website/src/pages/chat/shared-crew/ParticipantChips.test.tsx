@@ -4,8 +4,8 @@ import type { PublicPrincipal, SessionAttribution } from '../../../api/sharedCre
 import { ParticipantChips, TeamParticipantChips, MAX_PARTICIPANT_CHIPS, participantTitle } from './ParticipantChips'
 import { SessionCreatorByline, SharedCrewBylineContext } from '../../chat-sidebar/SessionCreatorByline'
 
-const team = vi.hoisted(() => ({ on: true }))
-vi.mock('../../../hooks/sharedCrew/useSharedCrew', () => ({ useTeamAttribution: () => team.on }))
+const team = vi.hoisted(() => ({ on: true, owner: { ids: new Set<string>(), byMachine: false } }))
+vi.mock('../../../hooks/sharedCrew/useSharedCrew', () => ({ useTeamAttribution: () => team.on, useOwnerNaming: () => team.owner }))
 
 const person = (id: string, name: string, login = ''): PublicPrincipal => ({ id, kind: 'human', display: { name, login, captured_at: null } })
 
@@ -15,7 +15,12 @@ const LEE = person('p_lee', 'lee@example.com', 'lee@example.com')
 const KIM = person('p_kim', 'Kim Ng')
 const JO = person('p_jo', 'Jo Diaz')
 
-beforeEach(() => { team.on = true })
+const HOST = 'crew-host-7.internal.example'
+/** The owner's local id, stamped with the host name: a team Crew key, no sign-in, no Tailscale. */
+const OWNER = person('p_owner_app', HOST)
+const BY_MACHINE = { ids: new Set(['p_owner_app']), byMachine: true }
+
+beforeEach(() => { team.on = true; team.owner = { ids: new Set<string>(), byMachine: false } })
 
 describe('ParticipantChips', () => {
   it('draws one initials chip per person in the order given, each named by the full display name', () => {
@@ -107,5 +112,55 @@ describe('Bot row: TeamParticipantChips', () => {
   it('draws nothing for a row with no participants (a relay teammate roster carries none)', () => {
     const { container } = render(<TeamParticipantChips participants={undefined} testId="bot" />)
     expect(container).toBeEmptyDOMElement()
+  })
+
+  it('names an owner known only by this machine Crew owner, from the mode read', () => {
+    team.owner = BY_MACHINE
+    render(<TeamParticipantChips participants={[OWNER, SAM]} testId="bot" />)
+    const chips = within(screen.getByTestId('bot')).getAllByRole('img')
+    expect(chips.map(c => c.getAttribute('aria-label'))).toEqual(['Crew owner', 'Sam Avila'])
+    expect(chips[0]).toHaveAttribute('title', `Crew owner (${HOST})`)
+  })
+})
+
+describe('an owner the host can only name by its machine name', () => {
+  it('reads Crew owner on the chip, with the machine name on hover, as People shows them', () => {
+    render(
+      <SharedCrewBylineContext.Provider value={{ hidden: false, viewerId: 'p_sam', owner: BY_MACHINE }}>
+        <SessionCreatorByline attribution={null} participants={[OWNER, SAM]} />
+      </SharedCrewBylineContext.Provider>,
+    )
+    const chips = within(screen.getByTestId('session-participants')).getAllByRole('img')
+    expect(chips.map(c => c.getAttribute('aria-label'))).toEqual(['Crew owner', 'Sam Avila'])
+    expect(chips[0]).toHaveAttribute('title', `Crew owner (${HOST})`)
+    // The letters stay the machine's, as the People avatar's do.
+    expect(chips[0]).toHaveTextContent('CH')
+  })
+
+  it('reads Crew owner on the session row creator byline for a teammate, with the machine name on hover', () => {
+    const attribution = { creator: OWNER, trigger: null } as unknown as SessionAttribution
+    render(
+      <SharedCrewBylineContext.Provider value={{ hidden: false, viewerId: 'p_sam', owner: BY_MACHINE }}>
+        <SessionCreatorByline attribution={attribution} participants={[OWNER, SAM]} />
+      </SharedCrewBylineContext.Provider>,
+    )
+    const byline = screen.getByTestId('session-creator-byline')
+    expect(byline).toHaveTextContent('Crew owner')
+    expect(byline).not.toHaveTextContent(HOST)
+    expect(byline).toHaveAttribute('title', `Created by Crew owner (${HOST})`)
+  })
+
+  it('folded past the cap, the hover list says Crew owner too', () => {
+    render(<ParticipantChips participants={[PRIYA, SAM, LEE, OWNER]} owner={BY_MACHINE} testId="t" />)
+    expect(screen.getByTestId('t-more').getAttribute('title')).toContain(`Crew owner (${HOST})`)
+  })
+
+  it('without the owner read (an older gateway, a pane that never reads the mode) the stamp shows as before', () => {
+    render(
+      <SharedCrewBylineContext.Provider value={{ hidden: false, viewerId: 'p_sam' }}>
+        <SessionCreatorByline attribution={{ creator: OWNER, trigger: null } as unknown as SessionAttribution} participants={[OWNER]} />
+      </SharedCrewBylineContext.Provider>,
+    )
+    expect(screen.getByTestId('session-creator-byline')).toHaveTextContent(HOST)
   })
 })

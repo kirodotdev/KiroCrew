@@ -20,8 +20,9 @@ import { ReactReduxContext } from 'react-redux'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../../api/client'
 import { appDisplayName } from '../../../components/appstore/appManifest'
-import { appSender, bylineFor, bylineSelfId, messageAuthor, principalName } from '../../../api/sharedCrewUi'
-import { useSharedCrewMode, useSharedCrewViewer, useTeamAttributionState } from '../../../hooks/sharedCrew/useSharedCrew'
+import { appSender, bylineFor, bylineSelfId, messageAuthor } from '../../../api/sharedCrewUi'
+import { displayName, type OwnerNaming } from '../../../api/sharedCrewMode'
+import { useOwnerNaming, useSharedCrewMode, useSharedCrewViewer, useTeamAttributionState } from '../../../hooks/sharedCrew/useSharedCrew'
 import type { PublicPrincipal } from '../../../api/sharedCrew'
 import { parseSessionSeed, seedSender, type SeedRow, type SeedSender } from '../../../lib/crewSeed'
 import { readRelay } from '../sessionRelay'
@@ -49,6 +50,8 @@ interface SenderDrawing {
   /** Neither the Crew's attribution nor the reader is known: the reads are
    *  pending, or failed with no answer. The message is then drawn as nobody's. */
   held: boolean
+  /** How the mode read names the owner, for `displayName` of `sender`. */
+  owner: OwnerNaming
 }
 
 /** The one sender rule. Only a Crew known not to attribute skips the viewer
@@ -70,6 +73,7 @@ function otherSender(author: PublicPrincipal, team: boolean | null, reader: Read
     sender: team === false || own ? null : bylineFor(author, selfId),
     named: team === true,
     held: team === null && selfId === '',
+    owner: reader.owner,
   }
 }
 
@@ -80,6 +84,9 @@ interface Reader {
    *  crew window's sends with a local one), so a message stamped with any of
    *  them is theirs, as the session list's You reads it. */
   ids: readonly string[] | undefined
+  /** How the same read names the owner, so a sender known only by this
+   *  machine's name reads "Crew owner" here as on People (`displayName`). */
+  owner: OwnerNaming
 }
 
 /** The reader as the server named them: the viewer read (`/api/auth/me`), else
@@ -91,7 +98,8 @@ interface Reader {
 function useReader(enabled = true): Reader {
   const mode = useSharedCrewMode(false).data
   const viewer = useSharedCrewViewer(enabled).data ?? mode?.viewer
-  return { viewer, ids: mode?.viewer?.id === viewer?.id ? mode?.viewer_ids : undefined }
+  const owner = useOwnerNaming()
+  return { viewer, ids: mode?.viewer?.id === viewer?.id ? mode?.viewer_ids : undefined, owner }
 }
 
 function useOtherSender(author: PublicPrincipal): SenderDrawing {
@@ -100,9 +108,9 @@ function useOtherSender(author: PublicPrincipal): SenderDrawing {
 }
 
 function AuthoredBy({ author }: { author: PublicPrincipal }) {
-  const { sender, named } = useOtherSender(author)
+  const { sender, named, owner } = useOtherSender(author)
   if (!sender || !named) return null
-  return <SenderLine name={principalName(sender) || i18nT('sharedCrew.unattributed')} />
+  return <SenderLine name={displayName(sender, owner) || i18nT('sharedCrew.unattributed')} />
 }
 
 /** The installed app's display name for *id*, or *id* until the app list arrives.
@@ -156,8 +164,8 @@ function AppName({ id, fallback }: { id: string; fallback: string }) {
 }
 
 function AuthorName({ author, fallback }: { author: PublicPrincipal; fallback: string }) {
-  const { sender } = useOtherSender(author)
-  return <>{sender ? principalName(sender) || i18nT('sharedCrew.unattributed') : fallback}</>
+  const { sender, owner } = useOtherSender(author)
+  return <>{sender ? displayName(sender, owner) || i18nT('sharedCrew.unattributed') : fallback}</>
 }
 
 /** `continuesRun`: the message above is the same person's
@@ -177,9 +185,9 @@ export function SpeakerHeadingText({ text }: { text: string }) {
 }
 
 function AuthorSpeakerHeading({ author }: { author: PublicPrincipal }) {
-  const { sender } = useOtherSender(author)
+  const { sender, owner } = useOtherSender(author)
   const text = sender
-    ? principalName(sender) || i18nT('sharedCrew.unattributed')
+    ? displayName(sender, owner) || i18nT('sharedCrew.unattributed')
     : i18nT('pages.chat.userMessage.speaker_heading')
   return <SpeakerHeadingText text={text} />
 }
@@ -237,7 +245,7 @@ export function useUserRowSpeaker(
   if (app) return { speaker: appName || i18nT('sharedCrew.sent_by_an_app'), own: false }
   if ((relay || seed) && relayedFrom) return { speaker: relayedFrom, own: false }
   const sender = author ? otherSender(author, team, reader).sender : null
-  if (sender) return { speaker: principalName(sender) || i18nT('sharedCrew.unattributed'), own: false }
+  if (sender) return { speaker: displayName(sender, reader.owner) || i18nT('sharedCrew.unattributed'), own: false }
   return { speaker: i18nT('pages.chat.userMessage.speaker_heading'), own: true }
 }
 
