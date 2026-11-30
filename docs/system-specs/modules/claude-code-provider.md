@@ -1179,6 +1179,29 @@ The files are read off the event loop. A native child's thinking stays off its c
 Contract tests: `test/test_claude_thinking_display.py`; the launch golden
 (`test/fixtures/acp_launch_goldens.json`) pins both defaults.
 
+### Claude Code's prompt-cache TTL
+
+Claude Code requests a one-hour prompt cache for its main conversation only on a
+subscription within plan usage, else five minutes, and takes `5m` or `1h` from
+`CLAUDE_CODE_PROMPT_CACHE_TTL` above its `promptCacheTtl` setting
+(<https://code.claude.com/docs/en/prompt-caching#choose-the-ttl-yourself>). A chat
+left idle past five minutes would otherwise write its whole history again on the
+next turn. So `_apply_claude_env_defaults` sets the variable to
+`session.claude_prompt_cache_ttl` (default `1h`; `auto` sets nothing) on a launch
+that serves a chat: a `dashboard:` key, a warm-pool child (no key yet), or the
+shared runtime, which serves only chats. Scheduled jobs, sub-agents and other keys
+keep Claude Code's choice. The default is withheld when the environment already
+names `CLAUDE_CODE_PROMPT_CACHE_TTL`, `FORCE_PROMPT_CACHING_5M` or
+`ENABLE_PROMPT_CACHING_1H`, or a settings file sets `promptCacheTtl` or names one of
+them in its `env` (`claude_settings_sources.a_source_decides_prompt_cache_ttl`, the
+same files as the thinking default). A one-hour write costs 2x the input price, a
+five-minute one 1.25x, a read 0.1x
+(<https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pricing>).
+The launch records the lifetime its environment named as
+`prompt_cache_lifetime_secs`, which idle compaction reads
+([session.md](session.md), *Idle compaction before cache expiry*). Contract tests:
+`test/test_claude_prompt_cache_ttl.py`.
+
 ### Claude's notices and mode changes
 
 `AcpClient` declares `clientCapabilities.session.notices` on this backend

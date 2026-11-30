@@ -479,6 +479,11 @@ def _spawn_env(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> dict[str
     monkeypatch.setattr(claude_harness, "_resolve_claude_code_executable", lambda: "/opt/claude")
     # The thinking default reads the host's Claude Code settings files.
     monkeypatch.setattr(claude_harness, "a_source_decides_thinking", lambda *_a, **_k: False)
+    # So does the prompt-cache default, beside Crew's own config.
+    monkeypatch.setattr(
+        claude_harness, "a_source_decides_prompt_cache_ttl", lambda *_a, **_k: False
+    )
+    monkeypatch.setattr(claude_harness, "_chat_prompt_cache_ttl", lambda: "1h")
     claude_harness.ClaudeLaunch().apply_spawn_env(env)
     return env
 
@@ -506,4 +511,5 @@ def test_the_default_holds_beside_an_operators_claude_executable(
         "CLAUDE_CODE_EXECUTABLE": "/srv/claude",
         claude_harness.CLAUDE_TODO_TOOLS_ENV: "1",
         claude_harness.CLAUDE_THINKING_DISPLAY_ENV: "summarized",
+        claude_harness.CLAUDE_PROMPT_CACHE_TTL_ENV: "1h",
     }
