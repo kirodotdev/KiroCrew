@@ -62,7 +62,7 @@
  * lock-file helpers, the Node search, the Python child argv, the suspend-aware clock,
  * the git pack reaper, the sandbox tier reads, the publish verdict, the GitLab host
  * list, the pre-publish credential verdict, the JSON sanitizer and the job and spawn
- * errors) and `ctx.skills_dir` and `ctx.is_restricted_session`; the dashboard gains
- * nothing at that level.
+ * errors) and `ctx.skills_dir`, `ctx.is_restricted_session` and `ctx.refresh_agents`;
+ * the dashboard gains nothing at that level.
  */
 export const APP_SDK_LEVEL = 22

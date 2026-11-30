@@ -10874,7 +10874,7 @@ that wants one helper does not pay for the security stack.
 | Host tools (level 22) | `node_bin_dirs()`, `find_node_tool(name, base_path)`, `isolated_python_argv(*args, executable, force_isolation)` | `env.node_bin_dirs`, `env.find_node_tool`, `platform_compat.isolated_python_argv` |
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
-| In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)` | `apps.bridges.app_skills_dir(ctx.name)`; the two halves of `dashboard.handlers.memory._memory_write_gate` in its order: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)` |
+| In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; the two halves of `dashboard.handlers.memory._memory_write_gate` in its order: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, only while `host_exec_grants.host_exec_granted` holds before and after |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
 | Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking` |
 | Outbound URLs (level 14) | `vet_public_url(url)`, `UrlRejectedError`, `address_is_not_public(address)` | `link_unfurl.vet_unfurl_url`, `link_unfurl.UnfurlRejected`, `link_unfurl.address_is_not_public` |
@@ -11004,7 +11004,20 @@ so a missing key, a key no live slot, session, channel or saved transcript owns,
 saved private mode answer `True`, and then the restricted-mode predicate. The recognition
 is audited under `<app>.session_check`, with the app half from the context. A request
 without dashboard state and a check that raises answer `True`, so it can only remove
-access. The pin tool counts both members at level 22 through `_CONTEXT_SEAMS`.
+access. `ctx.refresh_agents` rewrites the app's own declared agents now, for an app whose
+agents derive from something it changes at runtime (its MCP reach policy). It is
+`bridges.refresh_app_agents` for the context's name, so no other app's agents are named,
+and it writes dispatchable agent configs, so it runs only while the owner's enable stands,
+read from the sandbox-sealed marker `host_exec_grants.host_exec_granted` (the pod gate's and
+the app-token scope's source), never from `installed.json`, which in-sandbox code can forge.
+An absent or unreadable marker refuses before anything is written, and the marker is read
+again after the rewrite: a disable that landed meanwhile (the CLI disables from another
+process) has the app's agents deregistered, the before-and-after pair
+`backend_runtime/registration.py` uses. It runs under the app's lifecycle lock inside a
+30-second deadline, so a call from the app's own lifecycle hook answers `timed_out` instead
+of deadlocking. The answer is an `AgentRefresh`: the rewritten names, the declared count
+and a `refused` code. The pin tool counts all three members at level 22 through
+`_CONTEXT_SEAMS`.
 
 **Verified download** (level 20). `verified_download(url, dest, *, sha256, size)` in a
 spawned backend and `ctx.verified_download(...)` in-process are one call,
@@ -11349,12 +11362,7 @@ exists, `POST /api/notifications/push` with the app token on a channel the manif
 declares, attributed to the app and rate limited per app; a context call that delivered
 without the declared channel and the rate limit would widen what an app can post, and the
 by-reference form needs that handler's checks moved into a callable owner first.
-A context call that re-materializes the app's agents over
-`bridges.refresh_app_agents`: it rewrites the app's
-dispatchable agent configs, and a call that lands after the operator's disable puts back
-the agents the disable removed, the race `backend_runtime/registration.py` closes with an
-enablement read before and after the write; it needs that enabled-guarded shape, returning
-the counts, as its own change. The git checkout refusal
+The git checkout refusal
 (`platform.update_governance.repo_exec_driver_reason` and
 `nested_repo_exec_driver_reason`, and the dashboard's `_checkout_filter`): each probe runs
 git in the caller's process, outside the OS sandbox, with a binary the caller may name,
@@ -11384,7 +11392,8 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
 `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
 (`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
-`ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`),
+`ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`,
+`ctx.refresh_agents`), `apps/agent_refresh_sdk.py`,
 `apps/agent_template_values.py` (`host_values`), `apps/backend_sdk/errors.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
 `scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`,

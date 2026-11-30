@@ -1013,6 +1013,11 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"backend/routes.py": "def f(ctx, r):\n    return ctx.is_restricted_session(r)\n"},
             {"ctx.is_restricted_session": 22},
         ),
+        (
+            {},
+            {"backend/policy.py": "async def f(ctx):\n    return await ctx.refresh_agents()\n"},
+            {"ctx.refresh_agents": 22},
+        ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),
         (

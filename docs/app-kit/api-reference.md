@@ -2374,6 +2374,28 @@ A request with no dashboard state, and a check that fails, answer `True`. Each a
 audited as operation `<app>.session_check`. No permission gates it, because it only
 removes access. On a host without it, refuse the write, as above.
 
+### Agent refresh (`ctx.refresh_agents`)
+
+Level 22. A coroutine that rewrites your app's own declared agents now, instead of at the
+next restart. Call it after you change something those agents are built from, such as
+your app's MCP reach policy.
+
+```python
+async def apply_policy(ctx):
+    refresh = getattr(ctx, "refresh_agents", None)
+    if refresh is None:
+        return False  # an older host: the change applies at the next restart
+    result = await refresh()
+    return not result.refused and len(result.refreshed) == result.declared
+```
+
+The answer has `refreshed` (the agents rewritten, as `<app>/<agent>`), `declared` (how
+many your manifest declares) and `refused`: `""` when the rewrite ran, `"not_enabled"`
+when the owner has not enabled your app (or disabled it while the rewrite ran, in which
+case the rewritten agents are removed again), or `"timed_out"` when it could not finish
+within 30 seconds, which is also the answer from your own enable or disable hook. Only
+your own declared agents are rewritten. No permission gates it.
+
 ### Skills folder (`ctx.skills_dir`)
 
 Level 22. The absolute path of the folder your app's skills are registered in, under the

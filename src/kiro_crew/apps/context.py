@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.apps.agent_refresh_sdk import AgentRefresh
 from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
 from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 from kiro_crew.apps.app_storage import AppStorage
@@ -296,6 +297,24 @@ class AppContext:
         from kiro_crew.apps import bridges
 
         return Path(bridges.app_skills_dir(self.name))
+
+    async def refresh_agents(self) -> AgentRefresh:
+        """Rewrite this app's own declared agents now, while the owner's enable stands.
+
+        ``apps.agent_refresh_sdk.refresh_own_agents`` for this context's ``name``
+        (seam level 22): ``bridges.refresh_app_agents`` under the app's lifecycle lock,
+        only while the sandbox-sealed enable marker is present, checked before and
+        after the rewrite. Returns an ``AgentRefresh``: the agent configs rewritten,
+        the number the manifest declares, and ``refused`` (``"not_enabled"`` or
+        ``"timed_out"``) when nothing was left rewritten. For an app whose agents
+        derive from something it changes at runtime, such as its MCP reach policy.
+
+        Not gated by a permission: it rewrites only the agents this app's manifest
+        already declares, which the gateway rewrites itself on every enable and boot.
+        """
+        from kiro_crew.apps.agent_refresh_sdk import refresh_own_agents
+
+        return await refresh_own_agents(self.name)
 
     async def is_restricted_session(self, request: Any) -> bool:
         """Whether *request*'s session must not leave a durable trace (seam level 22).

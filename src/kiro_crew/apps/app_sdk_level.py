@@ -97,8 +97,8 @@ git's orphaned temporary packs; ``configured_sandbox_mode`` and
 ``gitlab_hosts``, the publish verdict and the operator's GitLab list;
 ``contains_credential_finding`` and ``sanitize_json_values``, the pre-publish verdict
 and the hidden-character pass; and ``JobError``, ``UnknownJobKind`` and ``SpawnError``,
-the classes ``ctx.job`` and ``ctx.spawn`` raise. It also adds ``ctx.skills_dir`` and
-``ctx.is_restricted_session``.
+the classes ``ctx.job`` and ``ctx.spawn`` raise. It also adds ``ctx.skills_dir``,
+``ctx.is_restricted_session`` and ``ctx.refresh_agents``.
 """
 
 APP_SDK_LEVEL = 22
