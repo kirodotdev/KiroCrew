@@ -470,7 +470,15 @@ the text keeps "throttling" for the same `_TRANSIENT_MARKERS` reason.
 `_raise_acp_error` also stamps `AcpError.user_rate_limit` on such a throttle, and
 `AcpError.server_error` on a transient provider 5xx (`acp_error_is_server_error` reads
 it, with the same text fallback as `acp_error_is_throttle`); the dashboard model
-fallback reads both (`modules/model-fallback.md`).
+fallback reads both (`modules/model-fallback.md`). On Kiro CLI and KAS a
+per-user frame also starts a minute (`USER_RATE_LIMIT_PAUSE_SECS`, the minute the text
+says to wait, restarted by every later frame) in which the dashboard's automatic
+chat title, title refresh, tips and welcome suggestions send nothing while the
+background runtime is on Kiro CLI or KAS (`agent_sdk/user_rate_limit_pause.py`): the
+automatic title takes its failed-call path, while the title refresh, tips and
+suggestions stand down and keep their milestone or cache; the chat's own retry
+ladders, the user's "Regenerate title" and every other background caller are
+unchanged (`modules/learn-cron-dashboard.md`).
 
 **Model-switch advice is per row.** The throttle, 5xx and two kiro-cli wrapper rows
 tell the user to switch model because the failure each one matches can belong to the

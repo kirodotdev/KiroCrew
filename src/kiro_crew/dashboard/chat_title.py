@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from aiohttp import web  # noqa: F401 - read by the composed chat_title_explicit
 
+from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ui_language_tag
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
@@ -1340,9 +1341,15 @@ async def _maybe_auto_title(state: DashboardState, slot: _ChatSlot) -> None:
         key = await _ticket_key_if_enabled(_ticket_key_from_messages(messages))
         failed = False
         try:
-            title = await _generate_title_via_kiro(
-                state, messages, session_key=effective_session_key(slot)
-            )
+            if user_rate_limit_pauses_background(state.sessions):
+                # Kiro's per-user limit is in force: this call would be throttled
+                # too, so take the failed-call path (unlocked) without sending it.
+                logger.info("Auto-title: paused under the rate limit for slot %s", slot.key)
+                title, failed = "", True
+            else:
+                title = await _generate_title_via_kiro(
+                    state, messages, session_key=effective_session_key(slot)
+                )
         except Exception:
             logger.warning("Auto-title: generation failed for slot %s", slot.key, exc_info=True)
             title, failed = "", True
@@ -1555,6 +1562,10 @@ async def maybe_refresh_title(state: DashboardState, slot: _ChatSlot) -> None:
     # becomes refresh-eligible at turn >= 24 — e.g. rehydrated mid-life — gets
     # ONE refresh, not a catch-up burst. The budget is a ceiling, not a quota.
     if not _title_refresh_due(slot._title_refresh_mark, user_count, every, milestones):
+        return
+    if user_rate_limit_pauses_background(state.sessions):
+        # Unspent: the milestone stays due for the next chat_done after the pause.
+        logger.info("Title refresh: paused under the rate limit for slot %s", slot.key)
         return
     slot._title_in_flight = True
     # Consume the milestone up-front: a failed/KEEP attempt must not be retried
