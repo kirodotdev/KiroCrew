@@ -1224,8 +1224,11 @@ async def export_lines(
 def parse_import(raw: bytes) -> tuple[list[MemoryItem], list[str], list[str]]:
     """``(items, errors, warnings)`` from a ``kirocrew-memory/1`` document.
 
-    A trailer that does not match the item lines is an error (the file was cut or
-    changed); a file with no trailer imports with a warning.
+    Each error refuses one line, or the whole file when no items come back. A trailer
+    that does not match the item lines is an error (the file was cut or changed); a
+    file with no trailer imports with a warning. A file of more than ``MAX_ITEMS``
+    items imports its first ``MAX_ITEMS`` with a warning that the read stopped there,
+    and its trailer is never read.
     """
     if len(raw) > MAX_IMPORT_BYTES:
         return [], ["the import is larger than 32 MB; export it in pages"], []
@@ -1246,6 +1249,7 @@ def parse_import(raw: bytes) -> tuple[list[MemoryItem], list[str], list[str]]:
     digest = hashlib.sha256()
     item_lines = 0
     trailer: dict[str, Any] | None = None
+    stopped = False
     for number, line in enumerate(lines[1:], start=2):
         if not line.strip():
             continue
@@ -1260,7 +1264,7 @@ def parse_import(raw: bytes) -> tuple[list[MemoryItem], list[str], list[str]]:
         digest.update((line if line.endswith("\n") else line + "\n").encode("utf-8"))
         item_lines += 1
         if len(items) >= MAX_ITEMS:
-            errors.append(f"stopped after {MAX_ITEMS} items")
+            stopped = True
             break
         if isinstance(record, dict):
             record.pop("revisions", None)
@@ -1279,7 +1283,9 @@ def parse_import(raw: bytes) -> tuple[list[MemoryItem], list[str], list[str]]:
             items.append(item_from_wire(record))
         except ProviderError as exc:
             errors.append(f"line {number}: {exc.message}"[:200])
-    if trailer is None:
+    if stopped:
+        warnings.append(f"stopped after {MAX_ITEMS} items")
+    elif trailer is None:
         warnings.append("the file has no trailer, so a cut-off export cannot be detected")
     elif trailer.get("sha256") != digest.hexdigest() or trailer.get("items") != item_lines:
         return [], ["the file does not match its trailer: it was cut off or changed"], warnings

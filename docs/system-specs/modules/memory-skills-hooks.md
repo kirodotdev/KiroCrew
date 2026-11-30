@@ -5075,6 +5075,11 @@ item count, the count per kind, the count of `cut` lines and the SHA-256 of the 
 lines. A line whose item was read past its kind's cap carries `cut: true`, and an import
 refuses it by name rather than restore it short. An import whose trailer does not match
 is refused as cut off or changed; one without a trailer imports with a warning. Import (32 MB at most) runs as a move job from `file:<hash>`.
+Its job notes name the first 20 refused lines and count the rest; a file with no
+importable line is refused (400 `invalid_import`) naming the first 5, counted the same
+way. A file of more than `MAX_ITEMS` (100,000) items imports the first `MAX_ITEMS`
+with one warning that the read stopped there (its trailer is never read); warnings
+are never cut.
 
 **Conformance kit.** `conformance.run(provider, write=...)` checks connect, health,
 context, search, list and get, paging to the end and `status=all` for a provider that
