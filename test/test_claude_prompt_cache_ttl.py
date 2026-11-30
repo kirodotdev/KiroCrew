@@ -92,7 +92,8 @@ def test_a_launch_that_serves_no_chat_is_left_to_claude_code(dirs: dict[str, Pat
     [
         ("dashboard:slot-1", True),
         ("dashboard:member-ada", True),
-        (None, True),  # a warm-pool child, claimed by a chat later
+        (None, True),
+        ("", True),  # a warm-pool child: the pool fills with an empty key
         ("cron:job-1:run-2", False),
         ("subagent:abc", False),
         ("slack:T1:C1", False),
@@ -248,3 +249,11 @@ async def test_a_cron_spawn_is_left_to_claude_code(dirs: dict[str, Path]) -> Non
     client, env = await _spawned(dirs, "cron:job-1:run-2")
     assert TTL not in env
     assert provider_prompt_cache_lifetime(SimpleNamespace(client=client)) is None
+
+
+@pytest.mark.asyncio
+async def test_a_warm_pool_spawn_carries_the_tier(dirs: dict[str, Path]) -> None:
+    """The pool fills with an empty key and rekeys the child when a chat claims it."""
+    client, env = await _spawned(dirs, "")
+    assert env[TTL] == "1h"
+    assert provider_prompt_cache_lifetime(SimpleNamespace(client=client)) == 3600.0

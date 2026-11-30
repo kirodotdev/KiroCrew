@@ -581,12 +581,12 @@ def _is_command_list(msg: Any) -> bool:
 def _serves_a_chat(session_key: str | None) -> bool:
     """Whether a launch for *session_key* serves a long-lived chat.
 
-    A dashboard key does. So does no key: a warm-pool child is spawned before any
-    session claims it, and the pool serves chats. shortcut: a scheduled job that
-    claims a pooled child keeps the chat default; key the pool by tier if that cost
-    shows up.
+    A dashboard key does. So does no key (``None`` or the pool's ``""``): a warm-pool
+    child is spawned before any session claims it, and the pool serves chats.
+    shortcut: a scheduled job that claims a pooled child keeps the chat default; key
+    the pool by tier if that cost shows up.
     """
-    return session_key is None or session_key.startswith(_CHAT_SESSION_KEY_PREFIX)
+    return not session_key or session_key.startswith(_CHAT_SESSION_KEY_PREFIX)
 
 
 def _chat_prompt_cache_ttl() -> str | None:
