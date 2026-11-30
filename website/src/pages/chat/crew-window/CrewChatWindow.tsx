@@ -29,6 +29,7 @@ import { GUIDE_KEEP_CLEAR } from '../../../guide/trustRoot'
 import RemoteBehindBadge from '../../../components/RemoteBehindBadge'
 import Glass from '../../../components/Glass'
 import ChatInput from '../../../components/ChatInput'
+import KeyboardChatViewport from '../../../components/chat-input/KeyboardChatViewport'
 import { Composer, type ComposerHandle, type ComposerVoiceOptions } from '../../../chat-core/composer/Composer'
 import { busySteerFlag } from '../../../components/chat-input/busySend'
 import ChatMessageList from '../../../app-sdk/ChatMessageList'
@@ -568,7 +569,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const shownNoticeLines = noticeLines.filter(([shown]) => shown).map(([, line]) => line)
 
   return (
-    <div ref={rootRef} tabIndex={-1} className="flex flex-col h-full min-h-0 outline-none" data-testid="crew-chat-window">
+    <KeyboardChatViewport ref={rootRef} tabIndex={-1} className="flex flex-col h-full min-h-0 outline-none" data-testid="crew-chat-window">
       <div className="flex items-center gap-2 px-4 py-2 border-b border-border">
         <Server size={14} className="text-info shrink-0" aria-hidden="true" />
         <span className="truncate font-semibold min-w-0">{title}</span>
@@ -793,6 +794,6 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       {picker.portal}
       {agentMode.portal}
       </div>
-    </div>
+    </KeyboardChatViewport>
   )
 }
