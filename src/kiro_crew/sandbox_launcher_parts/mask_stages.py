@@ -470,16 +470,26 @@ def _seal_path(launch, d, bind_flags, require_present):
 
 
 def _unescape_mount_point(field):
-    """A ``mountinfo`` mount point with its octal escapes (``\\040`` ...) decoded."""
+    """A ``mountinfo`` mount point with its octal escapes (``\\040`` ...) decoded.
+
+    An escape is a backslash and three octal digits naming one byte, the only form the
+    kernel writes. Every other backslash is kept as written, so no field raises.
+    """
     out = bytearray()
     i = 0
     while i < len(field):
-        if field[i : i + 1] == b"\\" and field[i + 1 : i + 4].isdigit():
-            out.append(int(field[i + 1 : i + 4], 8))
-            i += 4
-        else:
-            out.append(field[i])
-            i += 1
+        if field[i : i + 1] == b"\\":
+            digits = field[i + 1 : i + 4]
+            if (
+                len(digits) == 3
+                and all(digit in b"01234567" for digit in digits)
+                and int(digits, 8) <= 0o377
+            ):
+                out.append(int(digits, 8))
+                i += 4
+                continue
+        out.append(field[i])
+        i += 1
     return bytes(out)
 
 
