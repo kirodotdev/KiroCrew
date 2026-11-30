@@ -1257,6 +1257,12 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # fixed flags and a validated numeric port, no shell/user command.
         "platform_compat_ports.py::_macos_tcp_peer_pid",
         "platform_compat_runtime.py::find_python_interpreter",
+        # Windows opener child for os.startfile / webbrowser.open. Fixed argv:
+        # `sys.executable -I -c` plus a module constant (and an int for `new`); the
+        # target travels over stdin, no shell, and the env is the user's own
+        # os.environ. Not agent-influenced: the target is Kiro Crew's own dashboard,
+        # sign-in or cloud link, or a `kirocrew://` link for the desktop app.
+        "platform_compat_runtime.py::_run_opener_child",
         "platform_compat_kill.py::kill_pid",
         "platform_compat_kill.py::kill_process_tree",
         # ``subprocess.run`` with a timeout that also ends the child's tree on

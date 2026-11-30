@@ -184,6 +184,7 @@ def _floor_monkeypatch():
             "KIROCREW_SANDBOX_LEVEL",
             "PYTHONUTF8",
             "PYTHONIOENCODING",
+            "NoDefaultCurrentDirectoryInExePath",
         )
     }
     try:
@@ -193,6 +194,9 @@ def _floor_monkeypatch():
         for name, value in cli_process_environment.items():
             if value is None:
                 os.environ.pop(name, None)
+                if name == "NoDefaultCurrentDirectoryInExePath":
+                    # ensure_utf8_console() sets it with putenv, which os.environ cannot see.
+                    os.unsetenv(name)
             elif os.environ.get(name) != value:
                 os.environ[name] = value
 
