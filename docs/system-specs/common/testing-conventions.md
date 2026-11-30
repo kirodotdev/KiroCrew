@@ -5298,6 +5298,33 @@ fails is a genuine regression that must still red. A file that already has such 
 marker — `reaping = pytest.mark.skipif(not supervisor.can_reap(), ...)` — is telling
 you the precondition exists and this test forgot to use it.
 
+The same gate applies when the test never names the capability but waits for code
+that needs it. `platform_compat.terminate_pids_pinned` signals nothing when
+`pidfd_open` is refused, by design, so a test that starts real processes and waits
+for the pinned terminator to end them hangs out its whole `wait_until` budget there.
+
+```python
+# BAD: a Linux check alone; on a runner without pidfd_open nothing is signalled
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux-only")
+def test_the_kill_ends_the_left_job(...): ...
+
+# GOOD: gate on the same probe the terminator depends on
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not _process_group_supervisor.can_reap(),
+    reason="the pinned terminator needs Linux and a kernel that pins processes with pidfd_open",
+)
+def test_the_kill_ends_the_left_job(...): ...
+```
+
+MEASURED: `test_the_sync_provider_kill_ends_a_job_left_in_the_runtimes_session`
+passed on the pull request's `kirocrew-linux-4-core` (`ubuntu-26.04`) shards and
+then failed both parameters after 60 s on every CodeBuild `Backend Tests (3.12, 8)`
+shard of `main`, where its gated sibling
+`test_shutdown_ends_a_job_the_agent_left_in_its_session` was skipped. In a
+`python:3.12-slim` container whose seccomp profile refuses `pidfd_open` it failed
+6 of 6 runs; with the gate it is skipped there (3 of 3 file runs green) and
+still runs and passes where pidfd is allowed (3 of 3).
+
 **How to tell a capability gap from a real break, from the CI summary alone:** diff
 the counts between a passing and a failing run of the same shard. The failing
 `Backend Tests (3.12, 2)` read `22089 passed, 1030 skipped, 1 failed` against a
