@@ -163,11 +163,15 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: third-party agent tools the owner approved (``GET /api/app-tools/list``), through
 #: ``kiro_crew.mcp_core_parts.gateway``, the client the small servers use; every module
 #: that client imports was loaded already, so the count rose by that one file.
+#: Raised by 1 for each server: the line-cap split of ``security.argv_floor_ssh`` moved
+#: its same-line variable-assignment reader into the owner ``security.argv_floor_ssh_assign``,
+#: which the facade imports with the rest of its owners; the module count rose by that one
+#: file and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 511,
-    "mcp-cron": 375,
-    "mcp-guide": 369,
-    "mcp-mate": 372,
+    "mcp-core": 512,
+    "mcp-cron": 376,
+    "mcp-guide": 370,
+    "mcp-mate": 373,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
