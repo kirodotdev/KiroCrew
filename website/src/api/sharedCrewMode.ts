@@ -37,6 +37,8 @@ export interface CrewModeResponse {
   /** True when `owner_label` is only this machine's name (`owner.owner_named_by_machine`):
    *  the owner then reads "Crew owner" (`principalName`). Absent from an older gateway. */
   owner_label_is_machine?: boolean
+  /** Every principal id the owner writes under, sent only with `owner_label_is_machine`. */
+  owner_ids?: string[]
   /** Every connection source at once (`crew_mode.sources_view`). Absent from an
    *  older gateway, which `connectionSources` reads from the setup paths. */
   sources?: ConnectionSource[]

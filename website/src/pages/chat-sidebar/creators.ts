@@ -5,7 +5,7 @@
  *  filters do. */
 import { useMemo } from 'react'
 import type { SessionAttribution } from '../../api/sharedCrew'
-import { isUnknownPrincipal, principalName, type PeopleRow } from '../../api/sharedCrewUi'
+import { isOwnerNamedByMachine, isUnknownPrincipal, principalName, type PeopleRow } from '../../api/sharedCrewUi'
 import { i18nT } from '../../i18n/t'
 import type { Slot } from './types'
 
@@ -79,7 +79,7 @@ export function useSidebarCreators({ shown, selectedKeys, people, viewerIds, row
       // reach the Crew as a teammate, and then both rows carry one name.
       const name = principalName(row.principal)
       // An owner known only by a machine name already reads "Crew owner".
-      const tagged = row.is_owner && name && name !== i18nT('sharedCrew.crew_owner')
+      const tagged = row.is_owner && name && !isOwnerNamedByMachine(row.principal)
       push(row.principal.id, tagged ? i18nT('sharedCrew.started_by_owner', { name }) : name)
     }
     for (const [key, name] of counts.names) push(key, name)

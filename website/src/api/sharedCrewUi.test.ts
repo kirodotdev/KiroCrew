@@ -78,21 +78,26 @@ describe('principals', () => {
 
   describe('an owner known only by this machine name', () => {
     afterEach(() => { queryClient.removeQueries({ queryKey: SHARED_CREW_MODE_KEY }) })
-    const seed = (owner_label: string, owner_label_is_machine: boolean) =>
-      queryClient.setQueryData(SHARED_CREW_MODE_KEY, { owner_label, owner_label_is_machine } as Partial<CrewModeResponse>)
+    const HOST = 'ip-10-0-0-1.ec2.internal'
+    const owner = { ...person(HOST), id: 'p_' + 'o'.repeat(32) }
+    const seed = (owner_label_is_machine: boolean, owner_ids: string[] = []) =>
+      queryClient.setQueryData(SHARED_CREW_MODE_KEY, { owner_label: HOST, owner_label_is_machine, owner_ids } as Partial<CrewModeResponse>)
 
-    it('reads Crew owner on every surface, initials included', () => {
-      seed('ip-10-0-0-1.ec2.internal', true)
-      expect(principalName(person('ip-10-0-0-1.ec2.internal'))).toBe('Crew owner')
-      expect(principalInitials(person('ip-10-0-0-1.ec2.internal'))).toBe('CO')
-      // A teammate with a login keeps their name even if it matches.
-      expect(principalName(person('ip-10-0-0-1.ec2.internal', 'ann@example.test'))).toBe('ip-10-0-0-1.ec2.internal')
+    it('reads Crew owner for the owner, initials included', () => {
+      seed(true, [owner.id])
+      expect(principalName(owner)).toBe('Crew owner')
+      expect(principalInitials(owner)).toBe('CO')
     })
 
-    it('keeps the name while it is a person name or no mode is known', () => {
-      expect(principalName(person('Studio Mac'))).toBe('Studio Mac')
-      seed('bo@kiro.example', false)
-      expect(principalName(person('bo@kiro.example'))).toBe('bo@kiro.example')
+    it('keeps a teammate who chose the host name as their display name', () => {
+      seed(true, [owner.id])
+      expect(principalName(person(HOST))).toBe(HOST)
+    })
+
+    it('keeps the name while the owner has a person name or no mode is known', () => {
+      expect(principalName(owner)).toBe(HOST)
+      seed(false)
+      expect(principalName(owner)).toBe(HOST)
     })
   })
 

@@ -32,7 +32,7 @@ from kiro_crew.shared_crew.access import tailnet_identity_config_unreadable
 from kiro_crew.shared_crew.codec import SCHEMA_VERSION
 from kiro_crew.shared_crew.contracts import CapabilityState, Principal, PrincipalKind, Provenance
 from kiro_crew.shared_crew.identity import PROVIDER_LOCAL, local_operator_principal
-from kiro_crew.shared_crew.owner import LOCAL_BOOTSTRAP_SUBJECTS
+from kiro_crew.shared_crew.owner import LOCAL_BOOTSTRAP_SUBJECTS, owner_principal_ids
 from kiro_crew.shared_crew.owner import viewer_ids as owner_viewer_ids
 
 logger = logging.getLogger(__name__)
@@ -257,8 +257,9 @@ def mode_view(
     ``viewer_via`` names the path the viewer came in on (:func:`viewer_via`) and
     ``owner_label`` the owner's name (``owner.owner_name``), so a teammate's
     surfaces can say whom to ask; ``owner_label_is_machine`` says that name is
-    only this machine's (``owner.owner_named_by_machine``), so the browser names
-    the owner "Crew owner" wherever it would show it. ``sources`` lists every connection source at
+    only this machine's (``owner.owner_named_by_machine``), and then
+    ``owner_ids`` lists every principal id the owner writes under, so the
+    browser names exactly those principals "Crew owner". ``sources`` lists every connection source at
     once (:func:`sources_view`; *relay_team* is the Kiro relay's). Display only:
     none of these grants or refuses anything.
     """
@@ -289,6 +290,8 @@ def mode_view(
         "viewer_via": viewer_via(viewer),
         "owner_label": owner_label,
         "owner_label_is_machine": owner_label_is_machine,
+        # Matched by id, never by name: a teammate chooses their own display name.
+        "owner_ids": sorted(owner_principal_ids(owner_id)) if owner_label_is_machine else [],
     }
 
 

@@ -359,12 +359,13 @@ It labels the owner's local principals (`identity.local_operator_principal`, the
 owner's subjects only) and the mode route's `owner_label`, so the Sessions creator
 filter and the host sandbox line show the same name. A host name such as an EC2
 private DNS name names no one, so while the label is only step 4 the mode route
-says so (`owner_label_is_machine`) and the browser reads the owner as "Crew owner"
-everywhere it names a principal (`sharedCrewUi.principalName`, from the cached mode):
-message bylines, session creators and their initials, the Started by filter and
-People. The match is a principal with that exact name and no login, so a teammate,
-who always carries a login or an e-mail, keeps their name; old rows stamped with the
-host name match too. The host sandbox card then says "the Crew's owner"; People keeps
+says so (`owner_label_is_machine`) with the owner's principal ids (`owner_ids`,
+`owner.owner_principal_ids`, sent only then), and the browser reads the owner as
+"Crew owner" everywhere it names a principal (`sharedCrewUi.principalName`, from the
+cached mode): message bylines, session creators and their initials, the Started by
+filter and People. The match is by principal id with no login, never by name, since
+a teammate chooses their own display name; old rows stamped with the host name carry
+the owner's id and match too. The host sandbox card then says "the Crew's owner"; People keeps
 the machine name as the owner row's detail line. `owner.machine_name` is macOS `ComputerName` read once through the fixed path
 `/usr/sbin/scutil` (never `PATH`), else the Tailscale daemon's `Self.HostName`
 (`SelfNode.host_name`, published when the owner is learned), else the OS host
@@ -488,7 +489,8 @@ setup paths), `sources` (above) and `workload_identity_ref` (always `unavailable
 `viewer_via` (the viewer's path, `crew_mode.viewer_via`: `kiro_login`,
 `tailscale`, `ssm`, `local` or `unknown`), `owner_label` (`owner.owner_name`) and
 `owner_label_is_machine` (`owner.owner_named_by_machine`: true when that label is
-only step 4, this machine's name). Display only: none of them grants or refuses
+only step 4, this machine's name) with `owner_ids` (the owner's principal ids, empty
+otherwise). Display only: none of them grants or refuses
 anything.
 The Tailscale link
 is a fixed public documentation page.

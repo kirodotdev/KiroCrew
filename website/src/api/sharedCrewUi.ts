@@ -240,12 +240,15 @@ export function isUnknownPrincipal(p: PublicPrincipal | null | undefined): boole
 /** The mode route's cache key (`useSharedCrewMode`, `sharedCrewKeys.mode`). */
 export const SHARED_CREW_MODE_KEY = ['shared-crew', 'mode'] as const
 
-/** The owner's label while it is only this machine's name (the mode route's
- *  `owner_label_is_machine`), else `''`. Read from the cache the mode read
- *  fills, never fetched, as `cachedViewerIds` reads it. */
-function ownerMachineName(): string {
+/** Whether *p* is the Crew owner while this machine's name is all that names them:
+ *  the mode route says so (`owner_label_is_machine`) and lists the owner's
+ *  principal ids (`owner_ids`). Matched by id, never by name, since a teammate
+ *  chooses their own display name. Read from the cache the mode read fills,
+ *  never fetched, as `cachedViewerIds` reads it. */
+export function isOwnerNamedByMachine(p: PublicPrincipal | null | undefined): boolean {
+  if (isUnknownPrincipal(p) || !p || p.display.login) return false
   const mode = queryClient.getQueryData<CrewModeResponse>(SHARED_CREW_MODE_KEY)
-  return mode?.owner_label_is_machine ? (mode.owner_label || '').trim() : ''
+  return !!mode?.owner_label_is_machine && !!mode.owner_ids?.includes(p.id)
 }
 
 /** The label to show for a principal, or `''` when the caller must say Unknown.
@@ -254,9 +257,8 @@ function ownerMachineName(): string {
  *  owner", as People names them. */
 export function principalName(p: PublicPrincipal | null | undefined): string {
   if (isUnknownPrincipal(p) || !p) return ''
-  const name = (p.display.name || p.display.login || '').trim()
-  if (name && !p.display.login && p.kind === 'human' && name === ownerMachineName()) return i18nT('sharedCrew.crew_owner')
-  return name
+  if (isOwnerNamedByMachine(p)) return i18nT('sharedCrew.crew_owner')
+  return (p.display.name || p.display.login || '').trim()
 }
 
 /** One or two letters for a principal's chip; never fetched, never an avatar URL. */

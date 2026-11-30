@@ -39,7 +39,7 @@ const sharedCrew = machine => ({
     schema_version: 1, mode: 'network', crew_id: 'crew-capture', viewer: ANN, viewer_ids: [ANN.id],
     team_config: { state: 'not_configured', reason: '', capability: '', cause: '' },
     console: { state: 'not_offered', url: '' }, adapters: {}, workload_identity_ref: 'unavailable',
-    viewer_via: 'kiro_login', owner_label: HOST, ...(machine ? { owner_label_is_machine: true } : {}),
+    viewer_via: 'kiro_login', owner_label: HOST, ...(machine ? { owner_label_is_machine: true, owner_ids: [OWNER.id] } : {}),
   },
   '/api/shared-crew/people': {
     schema_version: 1, viewer: ANN, directory: unavailable('unavailable'), observed_since: 0,
