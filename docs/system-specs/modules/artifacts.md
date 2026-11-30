@@ -1663,8 +1663,12 @@ a secret. Whole means a bounded start: the first 64 KiB of an error message
 (`_SCAN_MESSAGE_CHARS`) and the first 4 KiB of a refused URL (`_SCAN_URL_CHARS`), since the
 page chooses their length and only a few hundred characters are shown. A longer one shows
 none of itself: a cut anywhere can split a secret or drop the context a redaction rule
-needs to know one, so the agent reads `(message of N characters, too long to show)`, and a
-refused URL is listed as `…`, after the frame's own CDN origin (`dashboard_frame.RESOURCE_ORIGINS`)
+needs to know one, so the agent reads `(message of N characters, too long to show)`, after
+the `console.error: ` or `console.assert failed: ` label the check itself wrote, if any. A
+longer http(s) URL whose `?` or `#` starts inside the 4 KiB keeps its part before it,
+redacted whole: that is the text the redactor reads for a shorter URL with the same start,
+so a secret-shaped host is redacted with the same context either way. Any other refused URL
+is listed as `…`, after the frame's own CDN origin (`dashboard_frame.RESOURCE_ORIGINS`)
 when it was sent to one; a host the page names could itself hold a secret.
 A refused URL is
 stored with its query cut and redacted, so requests that differ only in their query are
