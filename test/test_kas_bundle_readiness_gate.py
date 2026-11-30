@@ -690,7 +690,31 @@ class TestGate:
         vr.assert_not_called()
         # The session the turn runs on is what the sign-in check judges; with no
         # live session for it, the cold-start route decides (live route None).
-        ready.assert_awaited_once_with(_MEMBER_KEY, None, config=None, live_keyed=None)
+        ready.assert_awaited_once_with(
+            _MEMBER_KEY, None, config=None, live_keyed=None, fresh=True, pod_refusal=[]
+        )
+
+    @pytest.mark.asyncio
+    async def test_only_a_turn_that_rewrites_no_history_may_use_a_cached_lend(self):
+        """A destructive rerun asks fresh; ``/v1/chat/completions`` may reuse a recent lend."""
+        service = _signed_out_service()
+        ready = AsyncMock(return_value=True)
+        with (
+            patch.object(kiro_readiness, "kas_crew_signin_ready", ready),
+            patch.object(_SignedOutService, "verified_ready", AsyncMock(return_value=False)),
+        ):
+            assert (
+                await kiro_readiness.reject_if_kiro_unverified(
+                    _request(service),
+                    harness_turn=True,
+                    session_key=_MEMBER_KEY,
+                    rewrites_history=False,
+                )
+                is None
+            )
+        ready.assert_awaited_once_with(
+            _MEMBER_KEY, None, config=None, live_keyed=None, fresh=False, pod_refusal=[]
+        )
 
     @pytest.mark.asyncio
     async def test_harness_turn_without_crew_signin_falls_back_to_kiro_cli(self):

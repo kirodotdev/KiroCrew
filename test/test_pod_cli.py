@@ -543,6 +543,29 @@ class TestUpVerb:
             assert str(path) in err, "the refusal must name the record"
             assert rt.win_backend.MANUAL_RETIREMENT_POINTER in err, "`pod down` can refuse too"
 
+    def test_up_records_the_hosts_data_home_for_the_boot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The unit boots with a clean environment, so the host's home rides the env file."""
+        from kiro_crew import pod_host_sign_in
+
+        c = self._prep(tmp_path, monkeypatch)
+        host_home = tmp_path / "host-home"
+        monkeypatch.setenv("KIROCREW_HOME", str(host_home))
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        monkeypatch.setattr(rt, "is_active", lambda cfg, n: False)
+        monkeypatch.setattr(rt, "systemctl", lambda *a, **k: _cp(returncode=0))
+        monkeypatch.setattr(pod_cli, "_wait_healthy", lambda cfg, n, p, tries=0, **_kw: 403)
+        monkeypatch.setattr(rt, "mint_token", lambda cfg, n, ttl: "tok-9")
+        monkeypatch.setattr(pod_cli, "_audit", lambda *a, **k: None)
+
+        pod_cli._up(
+            c, argparse.Namespace(name="demo", json=True, seed="", ttl="2h", provision=False)
+        )
+
+        recorded = rt.read_env_file(c, "demo").get(getattr(pod_host_sign_in, "HOST_HOME_KEY", ""))
+        assert recorded == str(host_home.resolve()), "the boot must read this host's data home"
+
     def test_up_clears_a_stale_auto_marker_when_the_operator_takes_over(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
