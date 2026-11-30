@@ -6540,7 +6540,17 @@ process back. It is never silent: `kas_route.note_spawn_route` logs each change
 of route (WARNING when automatic) and keeps the last spawn's route in a process
 slot that `GET /api/kas-bundle` returns as `route` (the Agent Harness engine card
 says why Crew's engine runs) and that leads a KAS sign-in message written with
-no runtime in hand (`host_auth._with_kas_route`). A message for a runtime's own
+no runtime in hand (`host_auth._with_kas_route`). The same reply carries
+`restart_pending`, which the handler decides: `agent.kas_bundle` is saved and a
+process that is already running keeps that slot's engine until the gateway
+restarts. Saved on, it is true while that slot is a relay, since every spawn takes
+the engine once it is saved on. Saved off, the handler compares the last spawn's
+engine with the route a spawn takes now: true only while the slot is a bundle and
+a spawn started now takes the relay, because where kiro-cli cannot run a restart
+keeps the engine. The engine card shows its restart line only then, and no
+restart pill. It is false before the first spawn and with nothing saved, and it
+judges the last spawn only: once a newer process has started on the saved engine
+it is false, though an older chat keeps its engine until the restart. A message for a runtime's own
 failure names the route that runtime's harness recorded (`KasHarness.spawn_route`,
 read as `AcpRuntime.kas_spawn_route`), never this slot, which another chat's spawn
 can move first; `kirocrew doctor` prints a `route:` row computed

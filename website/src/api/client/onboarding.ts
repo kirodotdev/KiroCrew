@@ -195,6 +195,12 @@ export interface KasBundleStatus {
   /** Whether `agent.kas_bundle` is saved at all, so `engine_choice` is the user's. */
   choice_saved?: boolean
   /**
+   * Whether the saved choice is not yet the engine that runs: the last KAS process
+   * this gateway started took the other one, and keeps it until the gateway
+   * restarts. False before the first one. Optional: an older gateway sends no such key.
+   */
+  restart_pending?: boolean
+  /**
    * Owner only: kiro-cli is signed in here and Kiro Crew is not, so new chats stay on
    * kiro-cli until Kiro Crew is signed in once, then move to the built-in engine.
    */
