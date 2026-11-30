@@ -11800,6 +11800,16 @@ pinned one (D12). The repository's `app.json` declares the same `permissions`,
 the app lands in that repository first; a change to the wheel copy needs its
 `App repo:` line.
 
+The wheel copy also declares the two host paths the built-in reads as dashboard code,
+each as an exact entry ("Permission parity of the wheel copies", § 33): `=/api/models`,
+the model list its settings dialog reads through the dashboard's shared
+`useAvailableModels()`, and `=/api/recent-projects`, the recent project folders its
+project picker shows, which its backend reads from the dashboard's own
+`recent_projects.json`. The repository's release that reads both through the page's
+scoped client declares the same two, so the copy a deletion PR freezes carries them and
+adopting that release is no widening; a host that runs the copy grants both at its next
+start.
+
 Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_controls.py`,
 `apps/builtin_adoption_pins.py`,
 `apps/adoption-pins.json`, `dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
