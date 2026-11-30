@@ -254,11 +254,15 @@ at that size saves about 1.15 x P, a 1.25x rewrite replaced by a read. One such
 gap in a chat's life roughly pays for the premium. A chat always answered within
 five minutes pays about 60% more on its write tokens and gains nothing.
 
-| 650k-token chat, $8/MTok input | five-minute tier | one-hour tier |
+| 650k-token chat, $8/MTok input, read at 0.1x | five-minute tier | one-hour tier |
 |---|---|---|
-| wake 12 minutes after the last turn | about $6.50 (full rewrite at $10/MTok) | about $0.13 (read at $0.20/MTok) plus new tokens |
-| first write of the history | about $6.50 | about $10.40 |
-| a loop waking every 12 minutes, per hour | about $32 | about $11 |
+| first write of the history | about $6.50 ($10/MTok) | about $10.40 ($16/MTok) |
+| wake 12 minutes after the last turn | about $6.50 (full rewrite) | about $0.52 (read at $0.80/MTok) |
+| a loop waking every 12 minutes, first hour (one write, four wakes) | about $32.50 (five rewrites) | about $12.50 |
+| the same loop, each later hour (five wakes) | about $32.50 | about $2.60 (each read keeps the cache warm) |
+
+New tokens each turn are written on top, at the tier's write price. Models
+whose read price is below 0.1x make the one-hour column cheaper still.
 
 Bedrock caveat. On Amazon Bedrock the one-hour tier is offered per model
 ([supported models, regions and limits](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html#prompt-caching-models)).
