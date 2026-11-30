@@ -127,6 +127,65 @@ class TestReadiness:
         # Not kiro-cli's code: that one renders a ``kiro-cli login`` remedy.
         assert body["code"] != agents.KIRO_PREREQUISITE_REQUIRED_CODE
 
+    @staticmethod
+    def _dashboard_request(user: str, owner_id: str = "") -> MagicMock:
+        request = MagicMock()
+        request.app = {"state": SimpleNamespace(owner_id=owner_id)}
+        fields = {"app": "", "user": user}
+        request.__contains__.side_effect = fields.__contains__
+        request.__getitem__.side_effect = fields.__getitem__
+        request.get.side_effect = fields.get
+        return request
+
+    async def test_a_key_sign_in_serves_the_owner_its_recorded_list(self, monkeypatch):
+        """``agent.kas_api_key_sign_in`` with an empty vault: the owner is served."""
+        monkeypatch.setattr(bundle, "_bundle_installed", lambda: True)
+        monkeypatch.setattr(bundle, "_vault_signed_in", lambda: False)
+        monkeypatch.setattr(bundle, "_api_key_signed_in", lambda: True)
+        # The owner's match reads the key's identity; the vault names no account.
+        monkeypatch.setattr(catalog, "account_identity", lambda: _ID)
+        monkeypatch.setattr(catalog, "vault_identity", lambda: "")
+        _record({"id": "auto"}, {"id": "model-a"})
+        resp = await bundle.api_models_kas_bundle(self._dashboard_request("local-app"))
+        assert resp.status == 200
+        assert [row["model_name"] for row in _body(resp)] == ["auto", "model-a"]
+
+    async def test_a_key_sign_in_is_still_a_503_for_a_teammate(self, monkeypatch):
+        monkeypatch.setattr(bundle, "_bundle_installed", lambda: True)
+        monkeypatch.setattr(bundle, "_vault_signed_in", lambda: False)
+        monkeypatch.setattr(bundle, "_api_key_signed_in", lambda: True)
+        _record({"id": "auto"}, {"id": "model-a"})
+        teammate = self._dashboard_request("teammate", owner_id="owner")
+        resp = await bundle.api_models_kas_bundle(teammate)
+        assert resp.status == 503
+        assert _body(resp)["code"] == bundle.KAS_BUNDLE_SIGN_IN_REQUIRED_CODE
+
+    async def test_the_owner_with_the_key_off_is_still_a_503(self, monkeypatch):
+        monkeypatch.setattr(bundle, "_bundle_installed", lambda: True)
+        monkeypatch.setattr(bundle, "_vault_signed_in", lambda: False)
+        monkeypatch.setattr(bundle, "_api_key_signed_in", lambda: False)
+        resp = await bundle.api_models_kas_bundle(self._dashboard_request("local-app"))
+        assert resp.status == 503
+
+
+def test_an_unreadable_caller_is_not_the_owner():
+    request = MagicMock()
+    request.app = {"state": SimpleNamespace(owner_id="")}
+    request.__contains__.side_effect = RuntimeError("no fields")
+    assert bundle._host_owner(request) is False
+
+
+def test_the_key_probe_reads_this_process_environment(monkeypatch):
+    seen: list[object] = []
+
+    def _applies(environ, *, warn=True):
+        seen.append((environ, warn))
+        return True
+
+    monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", _applies)
+    assert bundle._api_key_signed_in() is True
+    assert seen == [(bundle.os.environ, False)]
+
 
 @pytest.mark.asyncio
 class TestTheList:

@@ -45,6 +45,7 @@ alone and kiro-cli's gate refuses.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -198,6 +199,32 @@ def vault_identity(machine: object = _CONFIGURED) -> str:
     from kiro_crew.auth.bridge import vault_identity_fingerprint
 
     return vault_identity_fingerprint()
+
+
+def account_identity(machine: object = _CONFIGURED) -> str:
+    """:func:`vault_identity`, or the ``KIRO_API_KEY`` the engine signs in with.
+
+    With no machine mode, no workload identity and no stored sign-in, and
+    ``agent.kas_api_key_sign_in`` applying, the engine signs in with the key, so
+    its select is keyed by the key's fingerprint (``auth.bridge.api_key_identity``):
+    a stored sign-in still wins, and a changed key, or the setting turned off,
+    starts cold. Read only by the KAS harness's stamp and the machine owner's
+    picker; every other reader keeps :func:`vault_identity`, so nothing derived
+    from the key reaches a Shared Crew teammate. Blocking; never raises.
+    """
+    from kiro_crew import workload_identity
+    from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+
+    if machine is _CONFIGURED:
+        machine = configured_machine_auth()
+    if machine is None and not workload_identity.active():
+        # Deferred for the ``cryptography`` reason in :func:`vault_identity`.
+        from kiro_crew.auth.bridge import api_key_identity
+
+        key = api_key_identity(os.environ)
+        if key:
+            return key
+    return vault_identity(machine)
 
 
 def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> bool:

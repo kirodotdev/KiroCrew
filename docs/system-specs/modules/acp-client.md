@@ -6558,8 +6558,13 @@ and the endpoint serves the recording: readiness is the bundle's (an installed
 engine, or one this host can install, since the first spawn installs the pinned
 engine, else 503 `kas_bundle_not_installed`; Crew's vault holding a usable
 identity, else 503 `kas_bundle_sign_in_required` -- never kiro-cli's code, which
-renders a `kiro-cli login` remedy); a cold process answers `auto` alone with 200,
-not a degraded 503, because nothing failed and the dashboard refetches the list
+renders a `kiro-cli login` remedy; an empty vault passes for the machine owner
+while the engine signs in with `KIRO_API_KEY` (`agent.kas_api_key_sign_in`), and
+the recording is then keyed by a per-process HMAC of the key
+(`kas_model_catalog.account_identity`, read only by the harness's stamp and the
+owner's picker), so a changed key, a stored sign-in or the setting turned off
+starts cold, and a Shared Crew teammate is served nothing from the key); a cold
+process answers `auto` alone with 200, not a degraded 503, because nothing failed and the dashboard refetches the list
 when a session spawns -- and "cold" includes a process whose Crew sign-in changed
 since the recording, because the rows are served only to the vault identity
 they were recorded for, whichever process changed the vault, and the dashboard

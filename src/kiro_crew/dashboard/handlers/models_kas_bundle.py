@@ -18,7 +18,10 @@ check only timed out.
   (``auth.bridge.vault_holds_identity``, the same question the KAS spawn asks),
   never kiro-cli's latch. An engine not installed yet passes when this host can
   install it (the first spawn does); a host that cannot, or a signed-out vault,
-  is a coded 503 and nothing is spawned.
+  is a coded 503 and nothing is spawned. An empty vault passes for the machine
+  owner while the engine signs in with ``KIRO_API_KEY``
+  (``auth.bridge.api_key_sign_in_applies``), and the rows are that key's
+  (``kas_model_catalog.account_identity``); a Shared Crew teammate keeps the 503.
 * **The list is the engine's ``model`` select**, recorded by the runtime
   driver into :mod:`kiro_crew.agent_sdk.kas_model_catalog` when a KAS session
   starts -- measured, that select is the only place the bundled engine
@@ -66,6 +69,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any
 
 from aiohttp import web
@@ -108,6 +112,26 @@ def _vault_signed_in() -> bool:
     # DEBUG diagnostics: this runs on a poll, where the spawn-time WARNING would
     # repeat on every tick.
     return vault_holds_identity(warn=False)
+
+
+def _api_key_signed_in() -> bool:
+    """Blocking (config, vault and ``.env`` reads); call off the loop. Never raises."""
+    # Deferred for the ``cryptography`` reason in :func:`_vault_signed_in`.
+    from kiro_crew.auth.bridge import api_key_sign_in_applies
+
+    return api_key_sign_in_applies(os.environ, warn=False)
+
+
+def _host_owner(request: web.Request) -> bool:
+    """Whether *request* is the machine owner's; ``False`` when it cannot be told."""
+    # Deferred, as ``agents.py`` defers it: keeps the source-provider registry off
+    # this module's import path.
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+
+    try:
+        return request.app.get("state") is not None and is_host_owner_dashboard_request(request)
+    except Exception:  # noqa: BLE001 - an unknown caller is not the owner
+        return False
 
 
 def _picker_row(
@@ -154,8 +178,15 @@ async def api_models_kas_bundle(request: web.Request) -> web.Response:
         )
     # KAS machine mode (``agent_sdk/kas_machine.py``): the engine's token file is its
     # sign-in, so the vault is not asked.
+    # ``agent.kas_api_key_sign_in``: the engine signs in with ``KIRO_API_KEY``, and
+    # only the machine owner is served the list the key's seat records.
     machine = await asyncio.to_thread(kas_machine.configured_machine_auth)
-    if machine is None and not await asyncio.to_thread(_vault_signed_in):
+    owner = _host_owner(request)
+    if (
+        machine is None
+        and not await asyncio.to_thread(_vault_signed_in)
+        and not (owner and await asyncio.to_thread(_api_key_signed_in))
+    ):
         return web.json_response(
             {
                 "error": host_auth.signed_out_message(ACP_BACKEND_KAS),
@@ -163,7 +194,7 @@ async def api_models_kas_bundle(request: web.Request) -> web.Response:
             },
             status=503,
         )
-    return await _serve_recording(request, start_probe=True)
+    return await _serve_recording(request, start_probe=True, api_key=owner)
 
 
 async def api_models_kas_workload(request: web.Request) -> web.Response:
@@ -206,17 +237,29 @@ async def api_models_kas_crew_relay(
 
 
 async def _serve_recording(
-    request: web.Request, *, start_probe: bool, cold: web.Response | None = None
+    request: web.Request,
+    *,
+    start_probe: bool,
+    cold: web.Response | None = None,
+    api_key: bool = False,
 ) -> web.Response:
     """The recorded select for the account the vault names, or ``auto`` while cold.
 
     *start_probe* starts a background session to record a cold account's list;
     without one, nothing sends ``models_changed``, so the cold ``auto`` is marked
     ``"cold": true``. *cold* is the answer a cold read gives in place of it.
+    *api_key* (the machine owner only) also matches a ``KIRO_API_KEY`` sign-in
+    (``kas_model_catalog.account_identity``).
     """
+
+    def read_identity() -> str:
+        if api_key:
+            return kas_model_catalog.account_identity()
+        return kas_model_catalog.vault_identity()
+
     # Which account the vault names NOW, whichever process wrote it last: the
     # recording is served only to the account it was recorded for.
-    identity = await asyncio.to_thread(kas_model_catalog.vault_identity)
+    identity = await asyncio.to_thread(read_identity)
     rows = kas_model_catalog.recorded_catalog_snapshot(identity)
     if rows is None:
         if start_probe:
@@ -241,7 +284,7 @@ async def _serve_recording(
         # previous account's, and the dashboard drops its own caches on its own
         # sign-in and sign-out; serving them now would hand it that list to
         # cache again. Cold is the answer the recording gives.
-        if await asyncio.to_thread(kas_model_catalog.vault_identity) != identity:
+        if await asyncio.to_thread(read_identity) != identity:
             return cold if cold is not None else _cold_response(marked=not start_probe)
     hidden = frozenset(kas_model_catalog.recorded_hidden_models_snapshot(identity) or ())
     return web.json_response([_picker_row(row, hidden) for row in rows])

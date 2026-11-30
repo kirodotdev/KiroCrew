@@ -20,7 +20,9 @@ tested so an embedded-KAS host later is a call, not a rewrite.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
+import secrets
 from collections.abc import Mapping
 from datetime import datetime, timezone
 
@@ -136,6 +138,40 @@ def api_key_sign_in_applies(environ: Mapping[str, str], *, warn: bool = True) ->
     except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
         logger.warning("KAS opt-in sign-in check failed (%s)", type(exc).__name__)
         return False
+
+
+#: The per-process key of :func:`api_key_identity`'s digest. Random and held in
+#: memory only, so the fingerprint cannot be tested against a guessed key outside
+#: this process, and a restart never serves a recording made under an earlier one.
+_API_KEY_DIGEST_KEY = secrets.token_bytes(32)
+
+
+def api_key_identity(environ: Mapping[str, str], *, warn: bool = False) -> str:
+    """WHICH ``KIRO_API_KEY`` the engine signs in with, as a fingerprint; ``""`` when none.
+
+    Non-empty only while :func:`api_key_sign_in_applies` holds, so a stored sign-in,
+    KAS machine mode and the setting turned off each answer ``""``. The key is read
+    where the launch reads it (``config.loader.inject_kiro_cli_api_key``: *environ*
+    first, then the data home's ``.env``) and keyed into an HMAC with
+    :data:`_API_KEY_DIGEST_KEY`, so a changed key is a different account and the key
+    itself is never returned. Blocking file IO; never raises.
+    """
+    if not api_key_sign_in_applies(environ, warn=warn):
+        return ""
+    try:
+        # Deferred, as in :func:`api_key_sign_in_applies`: the config loader stays
+        # off the auth package's import path.
+        from kiro_crew.config.loader import CRED_KIRO_API_KEY, read_env_file_credential
+
+        key = (environ.get(CRED_KIRO_API_KEY) or "").strip()
+        key = key or (read_env_file_credential(CRED_KIRO_API_KEY) or "").strip()
+    except Exception as exc:  # noqa: BLE001 - an unknown key is no account
+        logger.debug("KIRO_API_KEY read failed (%s)", type(exc).__name__)
+        return ""
+    if not key:
+        return ""
+    digest = hmac.new(_API_KEY_DIGEST_KEY, key.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"kiro-api-key:{digest}"
 
 
 #: The stored-identity fields that name WHICH account the vault is signed in as.

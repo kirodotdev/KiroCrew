@@ -84,6 +84,85 @@ def test_on_with_no_key_anywhere_keeps_the_vault(inputs):
     assert bridge.api_key_sign_in_applies({}) is False
 
 
+def test_the_key_identity_names_the_key_without_carrying_it(inputs):
+    identity = bridge.api_key_identity({"KIRO_API_KEY": _KEY})
+    assert identity.startswith("kiro-api-key:")
+    assert _KEY not in identity
+    assert identity == bridge.api_key_identity({"KIRO_API_KEY": f"  {_KEY} "})
+    assert identity != bridge.api_key_identity({"KIRO_API_KEY": _KEY + "-rotated"})
+
+
+def test_the_key_identity_reads_the_data_home_env_file(inputs):
+    inputs["env_file"].write_text(f"KIRO_API_KEY={_KEY}\n", encoding="utf-8")
+    assert bridge.api_key_identity({}) == bridge.api_key_identity({"KIRO_API_KEY": _KEY})
+
+
+def test_the_key_identity_is_empty_off_or_under_a_stored_sign_in(inputs):
+    inputs["on"] = False
+    assert bridge.api_key_identity({"KIRO_API_KEY": _KEY}) == ""
+    inputs["on"] = True
+    inputs["vault"] = True
+    assert bridge.api_key_identity({"KIRO_API_KEY": _KEY}) == ""
+
+
+def test_an_unreadable_env_file_is_no_key_identity(inputs, monkeypatch):
+    monkeypatch.setattr(bridge, "api_key_sign_in_applies", lambda *_a, **_kw: True)
+
+    def _unreadable(_name):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(loader_mod, "read_env_file_credential", _unreadable)
+    assert bridge.api_key_identity({}) == ""
+    monkeypatch.setattr(loader_mod, "read_env_file_credential", lambda _name: None)
+    assert bridge.api_key_identity({}) == ""
+
+
+def test_the_catalog_is_keyed_by_the_key_and_a_stored_sign_in_wins(inputs, monkeypatch):
+    from kiro_crew.agent_sdk import kas_model_catalog
+
+    monkeypatch.setattr("kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: None)
+    monkeypatch.setattr("kiro_crew.workload_identity.active", lambda: False)
+    monkeypatch.setattr(bridge, "vault_identity_fingerprint", lambda: "vault-account")
+    monkeypatch.setenv("KIRO_API_KEY", _KEY)
+    key = bridge.api_key_identity({"KIRO_API_KEY": _KEY})
+    assert kas_model_catalog.account_identity() == key
+    # Every other reader keeps the vault's answer, never the key's.
+    assert kas_model_catalog.vault_identity() == "vault-account"
+    inputs["vault"] = True
+    assert kas_model_catalog.account_identity() == "vault-account"
+
+
+def test_machine_mode_and_a_workload_skip_the_key(inputs, monkeypatch):
+    from kiro_crew.agent_sdk import kas_model_catalog
+
+    monkeypatch.setenv("KIRO_API_KEY", _KEY)
+    machine = SimpleNamespace(catalog_identity="machine-file")
+    assert kas_model_catalog.account_identity(machine) == "machine-file"
+    monkeypatch.setattr("kiro_crew.workload_identity.active", lambda: True)
+    monkeypatch.setattr("kiro_crew.workload_identity.catalog_identity", lambda: "workload")
+    assert kas_model_catalog.account_identity(None) == "workload"
+
+
+def test_a_chat_model_list_gets_nothing_from_the_key(inputs, monkeypatch):
+    """The chat's local model list reads the vault only, so a teammate's chat is empty."""
+    from kiro_crew.agent_sdk import kas_model_catalog
+    from kiro_crew.dashboard import kas_local_commands
+
+    monkeypatch.setattr("kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: None)
+    monkeypatch.setattr("kiro_crew.workload_identity.active", lambda: False)
+    monkeypatch.setattr(bridge, "vault_identity_fingerprint", lambda: "")
+    monkeypatch.setenv("KIRO_API_KEY", _KEY)
+    monkeypatch.setattr(kas_model_catalog, "_recorded", None)
+    monkeypatch.setattr(kas_model_catalog, "_recorded_identity", "")
+    select = {"id": "model", "type": "select", "options": [{"value": "m1"}, {"value": "m2"}]}
+    assert kas_model_catalog.record_catalog(
+        {"configOptions": [select]},
+        ACP_BACKEND_KAS,
+        identity=kas_model_catalog.account_identity(),
+    )
+    assert kas_local_commands._inspect_catalog_model_ids() == []
+
+
 def _bundle(tmp_path):
     return SimpleNamespace(
         version="0.66.104", node_version="22", node_bin=tmp_path / "node", acp_server=tmp_path / "s"

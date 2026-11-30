@@ -934,9 +934,10 @@ class KasHarness(MembershipHarness):
         # answers with is this account's catalog. Read before anything else, off
         # the loop, and carried on the payload for the catalog recorder.
         # Under the settings this process was started with, not the configured ones,
-        # which may have changed since without a restart.
+        # which may have changed since without a restart. A ``KIRO_API_KEY`` sign-in
+        # is keyed by the key (``kas_model_catalog.account_identity``).
         vault_identity = await asyncio.to_thread(
-            kas_model_catalog.vault_identity, getattr(self, "spawn_machine_auth", None)
+            kas_model_catalog.account_identity, getattr(self, "spawn_machine_auth", None)
         )
         if not agent:
             # No entry is built for this session, so a parent's denies have no carrier.
