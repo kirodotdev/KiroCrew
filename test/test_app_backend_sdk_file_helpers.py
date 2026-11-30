@@ -138,7 +138,10 @@ def test_open_lock_file_never_truncates_and_locks(tmp_path: Path) -> None:
     with sdk.open_lock_file(lock) as fd:
         assert isinstance(fd, int)
         with sdk.file_lock(fd, timeout=FALLBACK_TIMEOUT_SECS):
-            assert lock.read_bytes() == b"held"
+            # Through the locking descriptor itself: on Windows the locked byte
+            # range refuses a read from any other handle until it is released.
+            os.lseek(fd, 0, os.SEEK_SET)
+            assert os.read(fd, 16) == b"held"
     assert lock.read_bytes() == b"held"
 
 
