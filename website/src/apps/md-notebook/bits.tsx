@@ -85,21 +85,25 @@ export function Switch({
   on,
   onChange,
   label,
-  disabled,
+  busy,
 }: {
   on: boolean
   onChange: (next: boolean) => void
   label: string
-  disabled?: boolean
+  /** The switch's own request is running; a press is ignored until it settles. */
+  busy?: boolean
 }) {
+  // While busy: aria-disabled plus the guard, NOT native disabled, which drops
+  // a keyboard user's focus to the page for the whole request.
   return (
     <button
       type="button"
       role="switch"
       aria-checked={Boolean(on)}
       aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!on)}
+      aria-disabled={busy || undefined}
+      aria-busy={busy || undefined}
+      onClick={() => { if (!busy) onChange(!on) }}
       style={{
         flexShrink: 0,
         width: '34px',
@@ -107,8 +111,8 @@ export function Switch({
         borderRadius: '9999px',
         border: 'none',
         padding: '2px',
-        cursor: disabled ? 'default' : 'pointer',
-        opacity: disabled ? 0.5 : 1,
+        cursor: busy ? 'default' : 'pointer',
+        opacity: busy ? 0.5 : 1,
         background: on ? ACCENT : 'var(--border)',
         display: 'flex',
         justifyContent: on ? 'flex-end' : 'flex-start',

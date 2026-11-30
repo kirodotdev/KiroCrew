@@ -465,6 +465,30 @@ describe('MdNotebookPage — settings, guarded mutations and editor keys', () =>
     expect(screen.queryByRole('button', { name: 'One' })).toBeNull()
   })
 
+  it('moves focus to the connect form when the last vault is removed', async () => {
+    // The confirm button goes with the whole page here: with no vault left
+    // the connect form replaces it, and focus must not fall to the body.
+    api.listVaults.mockResolvedValue({ vaults: [aVault()], hasPat: false, hasGhAuth: false })
+    await mount()
+    await screen.findByRole('button', { name: 'One' }, TREE_READY)
+    api.listVaults.mockResolvedValue({ vaults: [], hasPat: false, hasGhAuth: false })
+    await openSettings()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove it' }))
+
+    await waitFor(() => expect(document.getElementById('mdnb-repoUrl')).toBeTruthy())
+    expect(api.forgetVault).toHaveBeenCalledWith('v1')
+    expect(screen.getByText('Connect a vault')).toHaveFocus()
+  })
+
+  it('leaves focus alone when a fresh load has no vault to show', async () => {
+    api.listVaults.mockResolvedValue({ vaults: [], hasPat: false, hasGhAuth: false })
+    await mount()
+    await waitFor(() => expect(document.getElementById('mdnb-repoUrl')).toBeTruthy(), TREE_READY)
+    expect(screen.getByText('Connect a vault')).not.toHaveFocus()
+  })
+
   it('reports a failure to forget a vault inline, without closing Settings', async () => {
     // A failed Remove is reported right next to the confirm buttons rather
     // than through the shared error banner, which only renders in the
