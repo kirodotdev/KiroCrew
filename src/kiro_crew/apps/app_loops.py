@@ -27,15 +27,34 @@ def app_disabled_for_slot(slot: Any) -> bool:
     """Whether *slot* belongs to an installed app whose record reads disabled.
 
     An app with no installed record is not judged here: uninstalling runs
-    :func:`stop_app_loops` in its own request.
+    :func:`stop_app_loops` in its own request. A record that is present but cannot
+    be read reads disabled: the app can rewrite it from its sandbox, so a torn
+    record must not keep its loops firing. The owner's disable, kept outside the
+    app's tree, is read first.
     """
-    from kiro_crew.apps.manager import _read_installed  # noqa: PLC0415
+    from kiro_crew.apps import protected_app_state  # noqa: PLC0415
+    from kiro_crew.apps.manager import (  # noqa: PLC0415
+        INSTALLED_META_FILENAME,
+        InstalledRecordShapeError,
+        _read_installed,
+        app_dir,
+    )
 
     owner = slot_owner_app(slot)
     if not owner:
         return False
-    meta = _read_installed(owner)
-    return meta is not None and not meta.enabled
+    if protected_app_state.owner_disabled(owner):
+        return True
+    try:
+        meta = _read_installed(owner)
+    except InstalledRecordShapeError:
+        meta = None
+    if meta is not None:
+        return not meta.enabled
+    if not (app_dir(owner) / INSTALLED_META_FILENAME).is_file():
+        return False
+    logger.warning("app %s: its installed record cannot be read; its loops stop", owner)
+    return True
 
 
 def _audit_stop(app: str, loop: Any) -> None:

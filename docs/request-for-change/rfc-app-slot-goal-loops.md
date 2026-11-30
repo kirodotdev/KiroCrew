@@ -206,6 +206,10 @@ close it:
    enabled, the loop is deactivated with the same `stopped_reason` and fires no
    turn. This covers a disable this process never saw: another process, a
    hand-edited `installed.json`, or a restart that emptied the hook registry.
+   The owner's disable, kept outside the app's tree, is read first. An
+   `installed.json` that is present but cannot be read counts as disabled,
+   since the app can rewrite it from its sandbox; a missing one does not, as
+   uninstalling stops the loops in its own request (`apps/app_loops.py`).
 
 A stopped loop stays stopped. Enabling the app again does not re-arm it; the app
 arms again through the routes in §4.1, which re-check the grant. The chat itself

@@ -362,6 +362,34 @@ def test_the_fire_backstop_judges_the_slots_app_record(monkeypatch: Any) -> None
     assert _app_loops().app_disabled_for_slot(_slot("gone", "uninstalled-app")) is False
 
 
+def _torn_record(app: str, text: str = '{"enabled": true,') -> None:
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
+
+    record = app_dir(app) / INSTALLED_META_FILENAME
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("text", ['{"enabled": true,', "[]"])
+def test_a_record_that_cannot_be_read_reads_disabled_but_a_missing_one_does_not(text: str) -> None:
+    _torn_record(APP, text)
+    assert _app_loops().app_disabled_for_slot(_slot(OWN, APP)) is True
+    assert _app_loops().app_disabled_for_slot(_slot("gone", "uninstalled-app")) is False
+
+
+def test_the_owners_disable_stands_over_a_torn_record(monkeypatch: Any) -> None:
+    from kiro_crew.apps import protected_app_state
+
+    _torn_record(APP)
+    monkeypatch.setattr(protected_app_state, "owner_disabled", lambda name: name == APP)
+
+    def _no_read(name: str, **_: Any) -> Any:
+        raise AssertionError("the app-writable record was read before the owner's disable")
+
+    monkeypatch.setattr("kiro_crew.apps.manager._read_installed", _no_read)
+    assert _app_loops().app_disabled_for_slot(_slot(OWN, APP)) is True
+
+
 # ── audit names the app ─────────────────────────────────────────────────────
 
 

@@ -654,21 +654,22 @@ def _confirm_tool_patterns() -> tuple[str, ...] | None:
     return _operator_tool_lists()[0]
 
 
-def _auto_deny_tool_patterns() -> tuple[str, ...]:
+def _auto_deny_tool_patterns() -> tuple[str, ...] | None:
     """The operator's ``hooks.auto_deny_tools`` patterns, as the gate reads them.
 
-    Read in the same load as ``confirm_tools`` (:func:`_operator_tool_lists`). A
-    load that stood in defaults gives the list the gate's own config holds too,
-    and a read that failed gives none.
+    Read in the same load as ``confirm_tools`` (:func:`_operator_tool_lists`), and
+    judged the same way when that load stood in defaults: ``None`` while a file
+    does not read as written and some config file names the key, so the patterns
+    the load missed may deny any grant.
     """
     return _operator_tool_lists()[1]
 
 
-def _operator_tool_lists() -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
+def _operator_tool_lists() -> tuple[tuple[str, ...] | None, tuple[str, ...] | None]:
     """``(confirm_tools, auto_deny_tools)`` from one config load, memoized.
 
     See :func:`_confirm_tool_patterns` for how a load that stood in defaults is
-    read; only the confirm list becomes unknown there.
+    read; each list is unknown there when some file names its own key.
     """
     global _CONFIRM_PATTERNS_MEMO
     loaded = True
@@ -712,9 +713,13 @@ def _operator_tool_lists() -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
         hooks, stood_in, loaded = None, True, False
     raw_deny = hooks.get("auto_deny_tools") if isinstance(hooks, dict) else None
     # As ``HooksConfig.from_dict`` reads it: a value that is not a list denies nothing.
-    deny = tuple(p for p in raw_deny if isinstance(p, str)) if isinstance(raw_deny, list) else ()
+    deny: tuple[str, ...] | None = (
+        tuple(p for p in raw_deny if isinstance(p, str)) if isinstance(raw_deny, list) else ()
+    )
     if stood_in:
-        torn, names_key = _config_files_state()
+        torn, names_key, names_deny = _config_files_state()
+        if (torn or not loaded) and names_deny:
+            deny = None
         if (torn or not loaded) and names_key:
             return None, deny
         if not loaded:
@@ -734,7 +739,9 @@ def _operator_tool_lists() -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
 #: :func:`_operator_tool_lists` answer read from a clean load, keyed on the
 #: config files' fingerprint and the loader cache's invalidation generation.
 #: Process-wide cache of file-derived data, never per-caller state.
-_CONFIRM_PATTERNS_MEMO: tuple[tuple, tuple[tuple[str, ...] | None, tuple[str, ...]]] | None = None
+_CONFIRM_PATTERNS_MEMO: (
+    tuple[tuple, tuple[tuple[str, ...] | None, tuple[str, ...] | None]] | None
+) = None
 
 
 def _patterns_from_hooks(hooks: object) -> tuple[str, ...] | None:
@@ -749,8 +756,8 @@ def _patterns_from_hooks(hooks: object) -> tuple[str, ...] | None:
     return tuple(p for p in raw if isinstance(p, str))
 
 
-def _config_files_state() -> tuple[bool, bool]:
-    """``(torn, names_key)`` for the config files on disk now.
+def _config_files_state() -> tuple[bool, bool, bool]:
+    """``(torn, names_key, names_deny)`` for the config files on disk now.
 
     *torn*: a present ``config.json`` / ``config.local.json`` cannot be read,
     does not parse as a JSON object, or holds a ``hooks`` value that is not an
@@ -758,7 +765,8 @@ def _config_files_state() -> tuple[bool, bool]:
     names the ``confirm_tools`` key, or cannot be read at all (bytes that cannot
     be read cannot show the key unset). Only an operator who wrote the key can
     have asked for a confirmation, so a torn file without it (a trailing comma)
-    keeps every grant, Crew's own ``@kirocrew-*`` included.
+    keeps every grant, Crew's own ``@kirocrew-*`` included. *names_deny* is the
+    same for the ``auto_deny_tools`` key.
     """
     try:
         from kiro_crew.config.loader import (
@@ -770,8 +778,8 @@ def _config_files_state() -> tuple[bool, bool]:
         paths = (config_path(), config_local_path())
     except Exception:  # noqa: BLE001 — a config read must not break a writer
         logger.debug("config paths unavailable", exc_info=True)
-        return True, True
-    torn = names_key = False
+        return True, True, True
+    torn = names_key = names_deny = False
     for path in paths:
         try:
             # As the load reads it: where the sandbox seals these files, a deleted or
@@ -781,8 +789,9 @@ def _config_files_state() -> tuple[bool, bool]:
             continue
         except Exception:  # noqa: BLE001 — bytes that cannot be read cannot show the key unset
             logger.debug("config file unreadable: %s", path, exc_info=True)
-            return True, True
+            return True, True, True
         names_key = names_key or "confirm_tools" in text
+        names_deny = names_deny or "auto_deny_tools" in text
         try:
             data = json.loads(text)
         except ValueError:
@@ -790,7 +799,7 @@ def _config_files_state() -> tuple[bool, bool]:
             continue
         if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
             torn = True
-    return torn, names_key
+    return torn, names_key, names_deny
 
 
 def confirm_tools_unknown() -> bool:
@@ -906,15 +915,20 @@ def _operator_denies(ref: str) -> bool:
     instead, so ``*curl*`` or ``web_fetch`` keeps ``@kirocrew-core`` and
     ``delete_*`` (its ``delete_message``) withholds it. Any other wildcard
     grant is withheld while a pattern is set, since what it covers is not known
-    here. Case-insensitive ``fnmatch``, as the gate matches.
+    here. Case-insensitive ``fnmatch``, as the gate matches. A list that cannot be
+    read (``None``) withholds every grant, as an unknown ``confirm_tools`` does.
     """
     import fnmatch
 
     from kiro_crew.platform.server_pattern_reach import may_name_server_call
     from kiro_crew.platform.tool_names import expand_kiro_cli_tool_exclusions
 
+    if not isinstance(ref, str):
+        return False
     patterns = _auto_deny_tool_patterns()
-    if not patterns or not isinstance(ref, str):
+    if patterns is None:
+        return True
+    if not patterns:
         return False
 
     def wild(text: str) -> bool:
