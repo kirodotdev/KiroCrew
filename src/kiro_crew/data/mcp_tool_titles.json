@@ -4,6 +4,7 @@
     "spawn_continue": "Continue sub-agent",
     "spawn_steer": "Steer sub-agent",
     "spawn_release": "Release sub-agent",
+    "spawn_stop": "Stop sub-agent",
     "spawn_list": "List sub-agents",
     "spawn_status": "Read sub-agent status",
     "spawn_sub_agents": "Run sub-agents",

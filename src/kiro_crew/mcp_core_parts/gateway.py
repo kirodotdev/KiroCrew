@@ -878,11 +878,18 @@ def _put(path: str, body: dict | None = None, session_key: str | None = None) ->
     return _send(path, data=data, headers=headers, method="PUT")
 
 
-def _delete(path: str, body: dict | None = None, *, session_key: str | None = None) -> dict:
+def _delete(
+    path: str,
+    body: dict | None = None,
+    *,
+    session_key: str | None = None,
+    mark_transport_error: bool = False,
+) -> dict:
     """DELETE a loopback gateway path with the internal-secret handshake.
 
     ``session_key``: as in :func:`_patch`. A caller gated on
     :func:`_resolve_session_key_strict` must send the key it verified.
+    ``mark_transport_error``: as in :func:`_post`, opt-in per verb.
     """
     data = json.dumps(body or {}).encode() if body else None
     headers = {
@@ -898,4 +905,11 @@ def _delete(path: str, body: dict | None = None, *, session_key: str | None = No
         headers["X-Session-Key"] = sk
     if data:
         headers["Content-Type"] = "application/json"
-    return _send(path, data=data, headers=headers, method="DELETE", timeout=10)
+    return _send(
+        path,
+        data=data,
+        headers=headers,
+        method="DELETE",
+        timeout=10,
+        mark_transport_error=mark_transport_error,
+    )

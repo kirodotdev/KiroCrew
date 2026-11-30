@@ -208,6 +208,13 @@ SPAWN_RELEASE_SCHEMA = ToolSchema(
     ],
 )
 
+SPAWN_STOP_SCHEMA = ToolSchema(
+    tool_name="spawn_stop",
+    fields=[
+        FieldSpec("agent_id", str, required=True, max_len=MAX_SHORT_STRING),
+    ],
+)
+
 SPAWN_SUB_AGENTS_SCHEMA = ToolSchema(
     tool_name="spawn_sub_agents",
     fields=[

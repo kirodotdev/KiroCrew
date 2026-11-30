@@ -262,6 +262,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SPAWN_RUN_TASK_ITEM_SCHEMA,
         SPAWN_STATUS_SCHEMA,
         SPAWN_STEER_SCHEMA,
+        SPAWN_STOP_SCHEMA,
         SPAWN_SUB_AGENTS_SCHEMA,
         TASK_RUN_SCHEMA,
         _validate_monitor_runtime,
