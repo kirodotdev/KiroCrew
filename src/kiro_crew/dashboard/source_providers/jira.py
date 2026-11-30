@@ -26,9 +26,9 @@ from kiro_crew.config.loader import (
     normalize_jira_host,
     read_env_file_credential,
 )
-from kiro_crew.dashboard.handlers._shared import read_capped_response
 from kiro_crew.dashboard.source_providers import adf, projection, sanitize
 from kiro_crew.dashboard.source_providers.contract import SourceProviderError, SourceRef
+from kiro_crew.dashboard.upstream_read import read_capped_response
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.secrets import SecretVault
 
