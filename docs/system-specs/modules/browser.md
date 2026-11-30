@@ -108,9 +108,14 @@ change it. Nothing is built, so the pillow check does not apply. The pip path
 reads the marker's source, independent of the venv's Python layout, and rebuilds
 a runtime-filled venv rather than repairing or reusing its packages.
 Kiro's own Chromium (Chrome for Testing `154.0.8037.0`, the build Playwright's
-`chromium-1244` ships, fetched from Google's bucket and then Playwright's CDN,
-which alone hosts linux-arm64) is downloaded into the same prefix for hosts with
-no usable Chrome (`chromium.py`). The prefix is a `READONLY` crew-home leaf, so
+`chromium-1244` ships, fetched from Google's bucket and then Playwright's CDN)
+is downloaded into the same prefix for hosts with no usable Chrome
+(`chromium.py`). Each archive's sha256 and size are pinned per version, platform
+and build (`ARCHIVE_PINS`); the bytes are checked as they stream and an archive
+that does not match, from either host, is refused before it is unpacked, so the
+installed copy stays as it was. A version with no pin is refused before any
+download, and a test fails a version bump that leaves one out. A copy already on
+disk is kept as it is; it is not downloaded or checked again. The prefix is a `READONLY` crew-home leaf, so
 a sandboxed process can neither replace the interpreter nor the browser the
 gateway executes; the install job (`POST /api/browser/install`, one at a time,
 `409` otherwise, `{"components": ["harness"|"chromium"]}` to redo one part) runs
