@@ -539,6 +539,55 @@ def test_send_defaults_to_the_cautious_provenance_and_can_skip_the_user_row(runn
     assert runner.calls[0]["_message_is_typed"] is True
 
 
+def test_a_usable_send_id_rides_the_user_row_as_sent(runner):
+    slot = _Slot()
+
+    async def _go():
+        await _sdk().send(_State(slot), slot, "go", meta={"sendId": "job-1_a", "pastes": [1]})
+
+    _run(_go())
+    assert slot.rows == [("user", "go", {"sendId": "job-1_a", "pastes": [1]})]
+
+
+@pytest.mark.parametrize(
+    "send_id",
+    ["bad/id", "", "x" * 129, 7, github_classic(seed=161)],
+    ids=["shape", "empty", "too-long", "not-text", "credential"],
+)
+def test_an_unusable_send_id_is_dropped_by_the_dashboards_own_check(runner, send_id):
+    """Persisted and pushed unredacted, so it is kept as sent or not at all."""
+    slot = _Slot()
+    other = _Slot(f"{APP}-job-2")
+
+    async def _go():
+        await _sdk().send(_State(slot), slot, "go", meta={"sendId": send_id, "pastes": [1]})
+        await _sdk().send(_State(other), other, "go", meta={"sendId": send_id})
+
+    _run(_go())
+    assert slot.rows == [("user", "go", {"pastes": [1]})]
+    assert other.rows == [("user", "go", None)]
+
+
+def test_a_queued_message_drops_an_unusable_send_id_too(monkeypatch):
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.session_control.containment_meta", lambda state, slot: {}
+    )
+    slot = _Slot()
+    state = _State(slot)
+    secret = github_classic(seed=162)
+
+    async def _go():
+        busy = asyncio.get_running_loop().create_future()
+        slot.task = busy  # type: ignore[assignment]
+        assert _sdk().send(state, slot, "later", meta={"sendId": secret}) is None
+        busy.cancel()
+
+    _run(_go())
+    ((message, meta, _origin),) = slot.queued
+    assert message == "later" and "sendId" not in meta
+    assert all(secret not in str(value) for value in meta.values())
+
+
 def test_a_restored_note_hold_is_delivered_above_the_user_row(runner, monkeypatch):
     order: list[str] = []
     slot = _Slot()

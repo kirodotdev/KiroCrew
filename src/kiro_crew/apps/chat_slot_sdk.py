@@ -146,6 +146,22 @@ async def _await_cancelled(task: asyncio.Task[Any], what: str) -> None:
         logger.debug("turn task raised while %s", what, exc_info=True)
 
 
+def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*meta* without its ``sendId`` when the dashboard's own check refuses it.
+
+    ``chat_delivery.normalize_send_id``, read when called: the shape (the id
+    alphabet, at most ``SEND_ID_MAX_LEN``) and a credential scan that finds nothing.
+    A refused id is removed, never rewritten, as every dashboard send treats it.
+    """
+    if not isinstance(meta, dict) or "sendId" not in meta:
+        return meta
+    normalize = _host("kiro_crew.dashboard.chat_delivery", "normalize_send_id")
+    if normalize(meta.get("sendId")) is not None:
+        return meta
+    kept = {key: value for key, value in meta.items() if key != "sendId"}
+    return kept or None
+
+
 class ChatSlotSDK:
     """Create and drive chat slots for one app, under that app's own key prefix."""
 
@@ -430,8 +446,17 @@ class ChatSlotSDK:
         a sidebar row must come through :meth:`open` or :meth:`restore` first, which
         read its rows in off the event loop; one that has not raises
         ``RuntimeError``.
+
+        A ``sendId`` in *meta* is checked by the dashboard's own rule
+        (``chat_delivery.normalize_send_id``, seam level 21): an id outside its
+        alphabet or length, or one the credential scan would redact, is dropped
+        before the user row or the queue entry carries it, as ``POST /api/chat``
+        treats it as absent. It is persisted and pushed without the outbound
+        redaction the message text gets, so it is never rewritten, only kept or
+        dropped.
         """
         self._require_live(state, slot)
+        meta = _with_usable_send_id(meta)
         if getattr(slot, "window_pending", False) is True:
             raise RuntimeError("open() the slot first: its rows are not read in yet")
         if reservation is not None and getattr(slot, "task", None) is reservation:

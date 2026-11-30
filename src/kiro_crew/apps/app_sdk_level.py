@@ -73,7 +73,11 @@ on the spawn names, which hides the gateway's own secret list from a child at th
 default and live data home and leaves only the four governance ceilings readable. Level 21 also
 adds ``ctx.appearance_packs``: the gateway's appearance-pack library (list, read, save,
 recolour and delete packs, bundles and the PetDex fetch), by reference over the app's
-own data directory.
+own data directory. On ``ctx.chat_slots``, ``open`` takes ``project`` and ``model``,
+stamped on a new slot as ``POST /api/chat/slots`` stamps a create's, with the project
+judged by that route's own check; ``archive`` keeps a slot registered and open while
+its cancelled turn outlives the wait; and ``send`` drops a ``sendId`` the dashboard's
+own check refuses.
 """
 
 APP_SDK_LEVEL = 21

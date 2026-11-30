@@ -50,6 +50,9 @@
  * no-replace rename, and the fenced-code scan), and a hide-only option on a sandboxed
  * spawn that hides the data home's secrets and keeps the policy files readable. It
  * also adds `ctx.appearance_packs` for an app's backend, the gateway's appearance-pack
- * library over the app's own data; the dashboard gains nothing from either.
+ * library over the app's own data; the dashboard gains nothing from either. Level 21
+ * also changes the chat slot SDK: `open` takes a project and model, `archive` keeps a
+ * slot whose cancelled turn is still running, and `send` checks `sendId` as the
+ * dashboard does.
  */
 export const APP_SDK_LEVEL = 21

@@ -8411,7 +8411,9 @@ backend SDK names, each by reference: the Windows sharing-violation retries,
 `restrict_to_owner`, `redact_local_paths`, `WINDOWS_DEVICE_STEMS`,
 `worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`, `rename_noreplace` with
 `RENAME_NOREPLACE_AVAILABLE`, and `iter_fence_spans`, with `hide_data_home_secrets` on
-the spawn names (§40), and `ctx.appearance_packs` (§48). Several seams
+the spawn names (§40), `ctx.appearance_packs` (§48), and on `ctx.chat_slots` the
+`project` and `model` of `open`, an `archive` that keeps a slot whose cancelled turn
+still runs, and a `send` that checks its `sendId` (§41). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18 and 21, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
@@ -11335,7 +11337,13 @@ title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredac
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.
 
-**Turns.** `send` on an idle slot delivers a note hold a restart restored
+**Turns.** `send` first passes a `sendId` in `meta` through
+`chat_delivery.normalize_send_id` (level 21), the sink rule every dashboard send applies:
+an id outside the id alphabet or `SEND_ID_MAX_LEN`, or one `redact_credentials` would
+rewrite, is dropped from `meta` before the user row or the queue entry carries it,
+because the id is persisted and pushed without the outbound redaction the text gets, and
+a rewritten id would mismatch the client's copy. On an idle slot it then delivers a note
+hold a restart restored
 (`slot_buffers.flush_restored_hold`, as every direct turn starter does), appends the user
 row (with `meta`), starts
 `_run_chat` with `_directive_user_origin=user_origin`, `_message_is_typed=typed`,
