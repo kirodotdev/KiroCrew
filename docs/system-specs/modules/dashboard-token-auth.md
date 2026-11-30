@@ -1662,7 +1662,9 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   so the cron keeps reaching the child, and is a cron-origin slot that is not
   counted as a person's session, as `slot_create` makes one. A cron admitted on
   `_created_by` is also held to that creator at the point of use, so a slot
-  replaced under the same key while the request awaits is refused. A caller naming
+  replaced under the same key while the request awaits is refused. With
+  `agent.session_control` off, that cron admission answers 403
+  `session_control_disabled`. A caller naming
   no attested session gets 403 `session_required`; any other slot, a missing one
   included, gets 403 `owner_only`. Both write an
   `internal_auth.sandboxed_chat_caller` `denied` row. An admitted caller is held
