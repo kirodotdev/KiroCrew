@@ -837,8 +837,24 @@ page without naming the app. A `BuiltinAppEntry` in
 parameter its page reads a path from. `website/src/apps/pathOpener.ts` takes the
 first such entry whose app `appNavTarget` routes to that entry's own route, which
 means enabled, not orphaned and not AppHost-routed, and builds
-`<route>?<param>=<encoded path>`. With no declaring entry the row is absent. The
-Files app's row is the one that declares it today (`path`).
+`<route>?<param>=<encoded path>`. The Files app's row is the one that declares it
+today (`path`). With no such entry it takes the first installed or adopted record in
+the `['apps']` list (`origin` other than `builtin`) whose manifest's first
+`ui.pages[]` entry declares `opensPathParam` (seam level 21, `UIPage.opensPathParam`,
+1 to 64 of `A-Z a-z 0-9 _ -`, refused otherwise by `AppManifest.validate` and
+re-checked by the dashboard), at the route `appNavTarget` gives it: `/apps/<name>`, or
+an adopted former built-in's legacy route, never an orphaned app's migration page. A
+record the gateway adopted from a pin compiled into the wheel (`adoption.state` is
+`adopted`) ranks ahead of one a person installed, and list order decides within each
+group, so a later install cannot take the row from an adopted former built-in by where
+it sits in the list. The
+declaration is the app's own bundle saying it reads the parameter, which is why it
+counts under AppHost while a builtin entry does not. A builtin record's manifest is not
+read: its registry entry is its declaration. So once a former built-in's registry row
+is deleted, its adopted record keeps the row by declaring the field. With neither the
+row is absent. The link carries only a path the person chose from the menu, and the
+app's backend gates every path it reads, so the field grants nothing. The adoption pin
+tool counts it at level 21 (§33).
 
 The Files app is held apart from the core on both sides.
 `test/test_core_file_explorer_decoupling.py` fails on any module under
@@ -8414,7 +8430,9 @@ backend SDK names, each by reference: the Windows sharing-violation retries,
 the spawn names (§40), `ctx.appearance_packs` (§48), and on `ctx.chat_slots` the
 `project` and `model` of `open`, an `archive` that keeps a slot whose cancelled turn
 still runs, and a `send` that checks its `sendId` (§41); level 21 also resolves a spawned
-backend's platform context inside the backend SDK, under no new name (§40). Several seams
+backend's platform context inside the backend SDK, under no new name (§40), and adds the
+manifest's `ui.pages[].opensPathParam` (§ A file opens in an app page through the page's
+registry row). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18 and 21, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
@@ -9045,7 +9063,8 @@ for the seams above level 1 it uses (`_seam_level_uses`): `agentTools`,
 `permissions.chatSlots`, `permissions.desktopCapabilities` and
 `permissions.webhookSource` (level 7), a directory entry in `credentialMasks`, a
 shortcut's `platformAccelerators` and `contributes.memoryProviders` (level 8),
-`permissions.chatLaunch` and any `credentialMasks` again (level 10), and `ctx.turns`,
+`permissions.chatLaunch` and any `credentialMasks` again (level 10), a `ui.pages[]`
+`opensPathParam` (level 21), and `ctx.turns`,
 `ctx.untrusted`, `ctx.lifecycle` or
 `ctx.auto_approve` in any `.py` file outside a `tests/` or `test/` directory, a `test_*.py` or a
 `conftest.py` (level 2), `ctx.app_token` or `ctx.gateway_origin` there (level 5), and

@@ -428,6 +428,7 @@ each replaced field with its old and new value (a WARNING line ending in
 | `ui.pages[].iconInactiveUrl` | string | | Optional sidebar icon for when the app is not selected (relative to ui/). Read from the first page. The sidebar row shows this file while another page is open, and the app's normal icon when its own page is open or the row is hovered. Use it for a greyed-out variant, the way built-in icons go grey. If the file fails to load, the row keeps the normal icon |
 | `ui.pages[].entryPoint` | string | | Per-page ESM bundle path, relative to ui/ (overrides `ui.entry`) |
 | `ui.pages[].mountFunction` | string | `"mount"` | Exported function name in the ESM bundle |
+| `ui.pages[].opensPathParam` | string | | The query parameter your page reads a file's absolute path from (1 to 64 of `A-Z a-z 0-9 _ -`). Read from the first page. The file viewer's ⋯ menu then offers "Open in <your app>" and opens your page at `<route>?<param>=<encoded path>`: `/apps/<name>`, or an adopted former built-in's legacy route. A built-in's page that qualifies comes first, then a former built-in the Gateway adopted from its pin, then the first enabled app in the apps list. The path is one the person chose; your backend still gates every path it reads. App Kit seam level 21 |
 | `ui.sidebar.section` | string | `"Apps"` | Sidebar section name |
 | `ui.sidebar.order` | number | `10` | Sort order within section |
 | `ui.overlays[].id` | string | | Overlay id; must match a bundled overlay component (see below) |

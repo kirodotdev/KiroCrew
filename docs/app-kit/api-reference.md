@@ -2902,7 +2902,8 @@ batch of backend SDK names, each by reference (the Windows sharing-violation ret
 `RENAME_NOREPLACE_AVAILABLE`, and `iter_fence_spans`) with `hide_data_home_secrets` on its
 spawns, [`ctx.appearance_packs`](#appearance-packs-ctxappearance_packs), and the
 [chat slots](#chat-slots-ctxchat_slots)' `open(..., project=, model=)`, an `archive` that
-keeps a slot whose cancelled turn still runs and a `send` that checks `sendId`; each level includes
+keeps a slot whose cancelled turn still runs and a `send` that checks `sendId`, with the
+manifest's `ui.pages[].opensPathParam`; each level includes
 every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18 and 21 by the backend SDK names of their batches, so an app that needs one

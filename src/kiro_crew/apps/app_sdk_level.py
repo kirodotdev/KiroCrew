@@ -70,10 +70,10 @@ the empty worktree config scope; ``open_file_no_reparse``, ``rename_noreplace`` 
 ``RENAME_NOREPLACE_AVAILABLE``, the no-reparse open and the no-replace rename; and
 ``iter_fence_spans``, the fenced-code scan. Level 21 also adds ``hide_data_home_secrets``
 on the spawn names, which hides the gateway's own secret list from a child at the
-default and live data home and leaves only the four governance ceilings readable. Level 21 also
-adds ``ctx.appearance_packs``: the gateway's appearance-pack library (list, read, save,
-recolour and delete packs, bundles and the PetDex fetch), by reference over the app's
-own data directory. On ``ctx.chat_slots``, ``open`` takes ``project`` and ``model``,
+default and live data home and leaves only the four governance ceilings readable.
+Level 21 also adds ``ctx.appearance_packs``: the gateway's appearance-pack library
+(list, read, save, recolour and delete packs, bundles and the PetDex fetch), by
+reference over the app's own data directory. On ``ctx.chat_slots``, ``open`` takes ``project`` and ``model``,
 stamped on a new slot as ``POST /api/chat/slots`` stamps a create's, with the project
 judged by that route's own check; ``archive`` keeps a slot registered and open while
 its cancelled turn outlives the wait; and ``send`` drops a ``sendId`` the dashboard's
@@ -81,7 +81,9 @@ own check refuses. A spawned backend's platform context is resolved inside the b
 SDK, so its spawn, git hook, scrub and audit names run under the edition's policy
 (composed as boot composes it, with only its policy slots installed and none of boot's
 registrations, so no edition credential provider) instead of failing on a
-non-standalone edition; no name is added for it.
+non-standalone edition; no name is added for it. Level 21 also adds
+``ui.pages[].opensPathParam``: the query parameter an installed or adopted app's page
+reads a file path from, which the file viewer's "Open in <app>" hands it.
 """
 
 APP_SDK_LEVEL = 21

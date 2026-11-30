@@ -187,7 +187,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     ``credentialMasks``, a shortcut's ``platformAccelerators`` and
     ``contributes.memoryProviders`` at level 8, and at level 10
     ``permissions.chatLaunch`` and any ``credentialMasks`` again, where the agent tool
-    gate fences an installed app's masks as it fences the built-ins'), the context
+    gate fences an installed app's masks as it fences the built-ins', and a page's
+    ``opensPathParam`` at level 21), the context
     seams any non-test ``.py`` file reaches, the backend SDK package (level 7) any of
     them names, and, once one of them names the package, each backend SDK name or
     keyword published above level 7 that any of them mentions, at that name's level,
@@ -238,6 +239,12 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json credentialMasks tool gate"] = 10
     if "chatLaunch" in permissions:
         uses["app.json permissions.chatLaunch"] = 10
+    ui = raw.get("ui")
+    pages = ui.get("pages") if isinstance(ui, dict) else None
+    if isinstance(pages, list) and any(
+        isinstance(p, dict) and "opensPathParam" in p for p in pages
+    ):
+        uses["app.json ui.pages opensPathParam"] = 21
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)

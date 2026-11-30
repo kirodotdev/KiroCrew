@@ -724,6 +724,7 @@ class AppManifest:
             refusal = path_refusal(page.entryPoint)
             if refusal:
                 report_path(refusal, f"ui page entryPoint {refusal}: {page.entryPoint!r}")
+            errors.extend(page.opens_path_param_errors())
 
         # UI overlay validation
         errors.extend(self.ui.frame_source_errors())
