@@ -820,12 +820,17 @@ class AcpSessionHandle:
         self._mcp_sign_in_dropped = 0
         # Servers whose last status entry for this session was ``failed`` with
         # an error that reads as a missing or refused credential (not an OAuth
-        # authorization failure, which the sign-in above handles), or whose
-        # call found the connection gone, and how many times each was
+        # authorization failure, which the sign-in above handles) or a start
+        # timeout, or that this session never saw start, or whose call found
+        # the connection gone, and how many times each was
         # re-attempted. Both bounded by ``BUCKET_CAP`` names.
         # See kiro_crew.acp.mcp_reattempt.
         self._mcp_reattempt_waiting: set[str] = set()
         self._mcp_reattempt_counts: dict[str, int] = {}
+        # Servers this session's own status entries showed ``connecting`` or
+        # ``connected``, at most ``BUCKET_CAP`` names: a first entry already
+        # ``failed`` is a failure the engine kept from another session.
+        self._mcp_seen_starting: set[str] = set()
         # Waiting servers a call found disconnected, until their reset starts:
         # KAS still lists them ``connected``, which must not end the wait.
         self._mcp_reattempt_dropped: set[str] = set()
