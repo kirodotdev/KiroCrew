@@ -226,15 +226,6 @@ def test_the_walk_finds_every_family() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("method", "path", "handler", "match_info"), GATED)
-async def test_a_session_that_is_neither_owner_nor_teammate_is_refused(
-    method: str, path: str, handler, match_info: dict
-) -> None:
-    request = _request(_app(), "other", method, path, match_info)
-    assert await _refused(handler, request)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), GATED)
 async def test_the_owner_passes(method: str, path: str, handler, match_info: dict) -> None:
     request = _request(_app(), "owner", method, path, match_info)
     assert await _admitted(handler, request)
@@ -468,25 +459,6 @@ async def _past_gate(handler, request) -> bool:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("method", "path", "handler", "match_info"), FOLLOWUP_ROWS)
-async def test_followup_refuses_a_session_that_is_neither_owner_nor_teammate(
-    method: str, path: str, handler, match_info: dict
-) -> None:
-    request = _request(_app(), "other", method, path, match_info)
-    assert await _refused(handler, request)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("who", ("owner", *TEAMMATES))
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), FOLLOWUP_ROWS)
-async def test_followup_admits_the_owner_and_each_teammate(
-    who: str, method: str, path: str, handler, match_info: dict
-) -> None:
-    request = _request(_app(), who, method, path, match_info)
-    assert await _past_gate(handler, request)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), FOLLOWUP_ROWS)
 async def test_followup_leaves_app_tokens_and_internal_callers_to_their_own_controls(
     method: str, path: str, handler, match_info: dict
 ) -> None:
@@ -666,8 +638,10 @@ def test_every_named_route_is_registered() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_host_untouched")
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), NAMED_ROWS)
-async def test_named_route_refuses_a_session_that_is_neither_owner_nor_teammate(
+@pytest.mark.parametrize(
+    ("method", "path", "handler", "match_info"), GATED + FOLLOWUP_ROWS + NAMED_ROWS
+)
+async def test_a_session_that_is_neither_owner_nor_teammate_is_refused(
     method: str, path: str, handler, match_info: dict
 ) -> None:
     request = _request(_app(), "other", method, path, match_info)
@@ -677,8 +651,8 @@ async def test_named_route_refuses_a_session_that_is_neither_owner_nor_teammate(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_host_untouched")
 @pytest.mark.parametrize("who", ("owner", *TEAMMATES))
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), NAMED_ROWS)
-async def test_named_route_admits_the_owner_and_each_teammate(
+@pytest.mark.parametrize(("method", "path", "handler", "match_info"), FOLLOWUP_ROWS + NAMED_ROWS)
+async def test_followup_and_named_routes_admit_the_owner_and_each_teammate(
     who: str, method: str, path: str, handler, match_info: dict
 ) -> None:
     request = _request(_app(), who, method, path, match_info)

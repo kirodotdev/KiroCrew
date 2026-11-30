@@ -742,7 +742,7 @@ async def test_a_member_id_that_is_not_text_is_never_in_range(
     assert await _ids(_as_app(_request(), store, tokens)) == [MAIN, REVIEWER]
     world.cfg = damaged
     assert await _ids(_as_app(_request(), store, tokens)) == [REVIEWER]
-    # Given while damaged, whole later.
+    # A grant made while damaged stays narrow after the repair.
     again = _grant(store, clock, [MAIN, REVIEWER], cfg=damaged)
     assert await _ids(_as_app(_request(), store, again)) == [REVIEWER]
     world.cfg = _plain_default(main="main")
