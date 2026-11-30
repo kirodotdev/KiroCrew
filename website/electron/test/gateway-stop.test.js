@@ -1356,3 +1356,68 @@ test("isKirocrewCommand: a composed edition's `-m kirocrew_<edition>` gateway is
   assert.ok(!isKirocrewCommand("python -m kiro_crew"));
   assert.ok(!isKirocrewCommand("python -m kiro_crew run /tmp/spec.md"));
 });
+
+const AGENT_CHILD_GATEWAY = {
+  getListenPids: async () => [4242],
+  getCommand: async () => "python -m kiro_crew gateway --port 5476",
+  getPpid: async () => "3310",
+};
+
+test("classifyPortOwner: a gateway whose parent is a LaunchAgent job is 'service'", async () => {
+  const asked = [];
+  const owner = await classifyPortOwner(5476, {
+    ...AGENT_CHILD_GATEWAY,
+    isLaunchdAgent: async (pid) => { asked.push(pid); return true; },
+  });
+  assert.strictEqual(owner, "service");
+  assert.deepStrictEqual(asked, [3310]);
+});
+
+test("classifyPortOwner: a gateway whose parent is no LaunchAgent stays 'kirocrew'", async () => {
+  assert.strictEqual(
+    await classifyPortOwner(5476, { ...AGENT_CHILD_GATEWAY, isLaunchdAgent: async () => false }),
+    "kirocrew",
+  );
+});
+
+test("classifyPortOwner: an unreadable LaunchAgent list keeps a child gateway 'service'", async () => {
+  for (const isLaunchdAgent of [async () => null, async () => { throw new Error("launchctl failed"); }]) {
+    assert.strictEqual(await classifyPortOwner(5476, { ...AGENT_CHILD_GATEWAY, isLaunchdAgent }), "service");
+  }
+});
+
+test("forceStopPort: an unreadable LaunchAgent list sends no signal", async () => {
+  const killed = [];
+  const res = await forceStopPort(5476, {
+    ...AGENT_CHILD_GATEWAY,
+    isLaunchdAgent: async () => null,
+    kill: (pid, sig) => killed.push([pid, sig]),
+    sleep: async () => {},
+  });
+  assert.deepStrictEqual(killed, []);
+  assert.strictEqual(res.serviceHolder, true);
+});
+
+test("classifyPortOwner: the LaunchAgent probe is not asked about a PID-1 holder", async () => {
+  let asked = 0;
+  const owner = await classifyPortOwner(5476, {
+    ...PID_1_GATEWAY,
+    isLaunchdJob: async () => false,
+    isLaunchdAgent: async () => { asked += 1; return true; },
+  });
+  assert.strictEqual(owner, "kirocrew");
+  assert.strictEqual(asked, 0);
+});
+
+test("forceStopPort: never SIGKILLs a gateway a LaunchAgent job started", async () => {
+  const killed = [];
+  const res = await forceStopPort(5476, {
+    ...AGENT_CHILD_GATEWAY,
+    isLaunchdAgent: async () => true,
+    kill: (pid, sig) => killed.push([pid, sig]),
+    sleep: async () => {},
+  });
+  assert.deepStrictEqual(killed, []);
+  assert.strictEqual(res.serviceHolder, true);
+  assert.strictEqual(res.freed, false);
+});

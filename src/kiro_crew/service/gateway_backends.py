@@ -92,6 +92,7 @@ from kiro_crew.service.macos import (
     loaded_restart_contract_current,
     render_live_program,
     restart_contract_current,
+    service_app_executable,
     write_live_program,
 )
 
@@ -634,6 +635,7 @@ class LaunchdBackend:
             str(kcbin),
             working_dir=str(worktree),
             path_prefix=cutover_path(worktree / ".venv" / "bin"),
+            app_executable=service_app_executable(),
         )
 
     def snapshot(self) -> str | None:

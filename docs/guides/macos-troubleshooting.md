@@ -221,6 +221,30 @@ which case it found.
 
 ---
 
+## Agents get "Operation not permitted" in Documents or Desktop
+
+**Symptoms:** with the gateway running as a service (`kirocrew service
+install`), agent reads and shell commands in a project under `~/Documents`,
+`~/Desktop` or `~/Downloads` fail with `Operation not permitted (os error 1)`.
+The same project works outside those folders.
+
+macOS decides folder access by the process responsible for the reader. When
+`KiroCrew.app` is in `/Applications` or `~/Applications`, the service starts
+the gateway through the app, so the app is that process and the access you
+gave it applies. Check which launch your service uses:
+
+```bash
+grep -c ELECTRON_RUN_AS_NODE "$HOME/Library/Application Support/KiroCrew/live-gateway"
+```
+
+A count of `0` means the gateway starts without the app. That is the case when
+the app is not installed in either folder, or when the gateway has not started
+since an update. Install the app, then run `kirocrew restart`. Granting Full
+Disk Access to the gateway's Python is not needed and gives it more access than
+it needs.
+
+---
+
 ## Chat shows "Connection unstable — please try again." behind a corporate proxy
 
 **Symptoms:** every chat turn fails with a "Connection unstable — please try

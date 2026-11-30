@@ -315,6 +315,7 @@ function createGatewaySupervisor({
     psCommand,
     psPpid,
     isLaunchdJob,
+    isLaunchdAgent,
     snapshotGatewayPortPids,
     mintPortPids,
     unverifiedIncumbent,
@@ -589,6 +590,7 @@ function createGatewaySupervisor({
       getPpid: psPpid,
       // A PID-1 holder launchd runs no job for is an orphan, not a service.
       isLaunchdJob: IS_MAC ? isLaunchdJob : null,
+      isLaunchdAgent: IS_MAC ? isLaunchdAgent : null,
       log: glog,
       holders,
     });

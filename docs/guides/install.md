@@ -933,6 +933,15 @@ macOS it writes a launchd plist and needs no sudo. That plist is a per-user
 LaunchAgent, so on a Mac the gateway starts when you log in, not at boot; see
 [The gateway does not start after a reboot until someone logs in](macos-troubleshooting.md#the-gateway-does-not-start-after-a-reboot-until-someone-logs-in).
 
+When `KiroCrew.app` is installed in `/Applications` or `~/Applications`, the
+agent starts the gateway through the app's own executable, run as Node
+(`ELECTRON_RUN_AS_NODE=1`). macOS then treats the app as the gateway's
+responsible process, so the access you gave the app to folders such as
+Documents and Desktop also covers the gateway and the agents it starts. Without
+the app, the agent starts the gateway directly, as before. An agent installed
+before this change switches over by itself the next time its gateway starts,
+and restarts once to do it.
+
 On a Linux host that systemd did not boot (no `/run/systemd/system`, as in a
 container whose PID 1 is something else, or WSL without systemd),
 `service install` refuses before anything is written, because no system unit

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import plistlib
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -109,6 +110,36 @@ def test_cutover_path_drops_the_venv_bin_of_the_checkout_it_replaces(monkeypatch
         AsyncMock(), lambda: "dev.kirocrew.gateway", platform="darwin", which=lambda _n: None
     )
     assert f"PATH='{expected}'" in launchd._render(wt, kcbin).splitlines()
+
+
+@_POSIX_ONLY
+def test_launchd_launcher_starts_the_gateway_through_the_app(monkeypatch, tmp_path):
+    from kiro_crew.service import macos as svc_macos
+
+    bundle = tmp_path / "Applications" / "KiroCrew.app"
+    (bundle / "Contents" / "Frameworks" / "Electron Framework.framework").mkdir(parents=True)
+    (bundle / "Contents" / "Info.plist").write_bytes(
+        plistlib.dumps(
+            {"CFBundleIdentifier": svc_macos.APP_BUNDLE_ID, "CFBundleExecutable": bundle.stem}
+        )
+    )
+    app = bundle / "Contents" / "MacOS" / bundle.stem
+    app.parent.mkdir(parents=True)
+    app.write_text("#!/bin/sh\nexit 0\n")
+    app.chmod(0o755)
+    monkeypatch.setattr(svc_macos, "APP_BUNDLES", (bundle,))
+    backend = live_mod.gateway_service.LaunchdBackend(
+        AsyncMock(), lambda: "dev.kirocrew.gateway", platform="darwin", which=lambda _n: None
+    )
+    wt = tmp_path / "wt"
+    kcbin = wt / ".venv" / "bin" / "kirocrew"
+    assert backend._render(wt, kcbin) == svc_macos.render_live_program(
+        str(kcbin),
+        working_dir=str(wt),
+        path_prefix=live_mod.gateway_service.cutover_path(wt / ".venv" / "bin"),
+        app_executable=str(app),
+    )
+    assert f"if [ -x '{app}' ]; then" in backend.plan(wt, kcbin)["live_program_content"]
 
 
 @pytest.mark.asyncio
