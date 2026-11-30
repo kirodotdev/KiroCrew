@@ -1197,6 +1197,9 @@ is stdio.
       (`server_pattern_reach._managed_spellings`, for any pattern), and after it the
       per-tool stand-ins for a server that judgment withheld while the probe cache
       holds no list (`operator_deny_grants.sibling_tool_grants`, governance.md).
+      For a user's server the stand-ins read the names its last successful probe
+      listed before a restart (`mcp_tool_names_store`, `mcp-tool-names.json` under
+      the data home); no other reader of the probe cache uses that file.
     - The substitution is logged at **WARNING**, once per server: `ok` here means
       "this package declares these tools", not "the server answered", and the
       default log level is WARNING, so at info it would be invisible on exactly the
