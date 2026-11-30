@@ -11491,13 +11491,13 @@ scanners over what the caller holds. The pin tool counts each name as a whole wo
 (§33), so `restrict_to_owner` is also counted where a tree passes it as
 `atomic_write`'s level-7 keyword, and a tree that vendors a function under one of these
 names (the meetings pin's `replace_with_retry` and `read_bytes_with_retry`) is counted at
-level 21 too; the meetings row carries `minAppSdkLevel` 21 for that reason, which a
-host at this level always meets.
+level 21 too.
 The same tree also defines its own `mkdirs_owner_only` and `owner_only_opener_for`
 (in its backend's file helpers), which level 22 publishes, so the whole-word scan counts it at 22. It
-calls neither name through the SDK, only its own copies, so the row is held at 21: no use
-in the tree needs level 22. A re-pin of that tree states `--min-sdk-level 22` until those
-copies are renamed or replaced by the SDK names.
+calls neither name through the SDK, only its own copies, so no use in the tree needs level
+22, but the tool refuses a lower level: the meetings row, re-pinned at `0.1.6`, carries
+`minAppSdkLevel` 22, which a host at this level always meets, until those copies are
+renamed or replaced by the SDK names.
 The owner-only and lock-file helpers (level 22) act in the caller's process on paths the
 caller names, so they only decide how a file the app could create anyway is born:
 `mkdirs_owner_only` makes every missing directory `0700`, `owner_only_opener_for`
