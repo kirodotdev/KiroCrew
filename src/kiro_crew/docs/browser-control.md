@@ -312,7 +312,13 @@ there answers "Open this in your Chrome, or ask Kiro". That list is also the onl
 way the agent's `browser` tool may open a loopback address, so an origin listed for
 the tab is open to the agent's browser too. A dev name you list there, such as
 `myapp.test:80`, is for the agent's browser alone; the tab frames the `localhost`,
-`127.0.0.1` and `[::1]` entries. Once the chat has browsed,
+`127.0.0.1` and `[::1]` entries. Kiro's own Chromium is started with each listed
+name that resolves nowhere on this computer (one mapped only in the hosts file of the
+machine you browse from) resolved to `127.0.0.1`, so it still opens, by that name;
+only its listed port is reachable. A listed name this computer resolves keeps its own
+answer. Changing the host names in the list restarts Kiro's Chromium.
+Your own Chrome or Edge is not started by Kiro and keeps resolving names itself.
+Once the chat has browsed,
 the tab has two modes, **Agent browser** (the expanded live view and replay) and
 **Local preview**; switching to Local preview brings the live view back to the
 chat.
