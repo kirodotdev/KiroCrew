@@ -52,6 +52,9 @@ RELEVANCE_RULE_MODES = ("off", "enforce")
 #: ``memory.member_lesson_dedup`` values; :mod:`kiro_crew.memory_lesson_dedup` says what each does.
 MEMBER_LESSON_DEDUP_MODES = ("off", "shadow", "enforce")
 
+#: ``memory.lesson_topic_index`` values; :mod:`kiro_crew.memory_lesson_topic_index`
+#: says what each does.
+LESSON_TOPIC_INDEX_MODES = ("off", "shadow", "enforce")
 #: ``memory.inject_lessons_per_turn`` values. ``shadow`` sends nothing and records
 #: what ``enforce`` would send (``context_assembly.store_admission.turn_lessons_block``).
 INJECT_LESSONS_PER_TURN_MODES = ("off", "shadow", "enforce")
@@ -610,6 +613,20 @@ class MemoryConfig:
             enum=list(LESSON_FOLD_MODES),
         ),
     )
+    lesson_topic_index: str = field(
+        default="off",
+        metadata=_meta(
+            "Lesson Topic Index",
+            "Whether the session-start rule block is followed by a short index of "
+            "the rules its budget left out: one line per topic (its top words and "
+            "rule count), at most 1,500 characters, and a hint to call memory_recall "
+            "with a topic's words. 'off' (default) adds nothing. 'shadow' adds "
+            "nothing either and records, in the local injection receipts, the index "
+            "'enforce' would add. 'enforce' adds it. Topics come from stored vectors "
+            "and categories; no model is called. The rule block itself is unchanged.",
+            enum=list(LESSON_TOPIC_INDEX_MODES),
+        ),
+    )
     rule_authority_order: str = field(
         default="enforce",
         metadata=_meta(
@@ -815,6 +832,13 @@ def lesson_fold_mode_from(raw: object) -> str:
     if isinstance(raw, str) and raw in LESSON_FOLD_MODES:
         return raw
     return str(field_default(MemoryConfig, "lesson_fold"))
+
+
+def lesson_topic_index_mode_from(raw: object) -> str:
+    """A stored ``memory.lesson_topic_index``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in LESSON_TOPIC_INDEX_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "lesson_topic_index"))
 
 
 def rule_authority_order_mode_from(raw: object) -> str:

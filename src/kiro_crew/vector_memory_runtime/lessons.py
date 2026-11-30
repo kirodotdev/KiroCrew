@@ -23,10 +23,12 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import context_omissions, injection_receipts
 from kiro_crew import memory_lesson_fold as _lesson_fold
+from kiro_crew import memory_lesson_topic_index as _topic_index
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_rule_authority as _rule_authority
 from kiro_crew.config.memory_sections import (
     lesson_fold_mode_from,
+    lesson_topic_index_mode_from,
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
@@ -896,6 +898,52 @@ def _keep_one_identity(val: object) -> str:
     return json.dumps(["value", norm], sort_keys=True, default=repr)
 
 
+def _with_topic_index(
+    store: VectorMemoryStore,
+    block: str,
+    directives: list[tuple[dict, str]],
+    kept: list[tuple[object, str]],
+    mode: str,
+    hard_cap: int,
+) -> str:
+    """*block* with the topic index of the rules it left out, under ``enforce``.
+
+    Under ``shadow`` the block is returned unchanged and the index ``enforce``
+    would add is recorded on the receipt. The index fits the room *hard_cap*
+    leaves after the block (0: no ceiling), so the ceiling that bounds the lesson
+    blocks still holds. A failure leaves the block unchanged.
+    """
+    # One for the newline the index adds before itself.
+    room = hard_cap - len(block) - 1 if hard_cap else _topic_index.INDEX_CHARS_CAP
+    if room <= 0:
+        return block
+    kept_ids = {id(row) for row, _ in kept}
+    omitted = [entry for entry in directives if id(entry[0]) not in kept_ids]
+    try:
+        # shortcut: a vector of the store's width from an older embedding space
+        # still groups (labels come from the text, so the index stays readable);
+        # check the recorded space if a provider switch leaves many such rows.
+        topics = _topic_index.group(omitted, directives, dim=int(store._embedding_dim))
+        index, shown = _topic_index.render(topics, len(omitted), room)
+    except Exception:  # noqa: BLE001 -- an index is optional; the rule block is not
+        logger.warning("Could not build the lesson topic index", exc_info=True)
+        return block
+    if not index:
+        return block
+    if mode == _topic_index.MODE_SHADOW:
+        injection_receipts.record_stage(
+            injection_receipts.LESSON_TOPIC_INDEX,
+            mode=mode,
+            policy=_topic_index.POLICY_VERSION,
+            chars=len(index) + 1,
+            topics=_topic_index.receipt_topics(shown),
+        )
+        return block
+    # The omission notice ends the block with a blank line; the index sits after
+    # the notice and keeps that blank line after itself.
+    return block.rstrip("\n") + "\n" + index + "\n\n"
+
+
 def get_lessons_context(
     store: VectorMemoryStore,
     query_text: str = "",
@@ -910,6 +958,7 @@ def get_lessons_context(
     authority_order: str = "off",
     lesson_fold: str = "off",
     relevance_rule: str = "off",
+    lesson_topic_index: str = "off",
 ) -> str:
     """Format lessons for prompt injection, most relevant first.
 
@@ -955,6 +1004,11 @@ def get_lessons_context(
             (:mod:`kiro_crew.memory_relevance_rule`). ``off`` admits the
             findings tier on any shared stemmed word; ``enforce`` admits the
             tier only on a shared token of that rule. The rule block is the same under every mode.
+        lesson_topic_index: ``memory.lesson_topic_index`` for a background read
+            (:mod:`kiro_crew.memory_lesson_topic_index`). ``off`` adds nothing;
+            ``shadow`` records the index on the receipt and adds nothing;
+            ``enforce`` adds the index of the rules the budget left out after the
+            rule block. What the rule block keeps is the same under every mode.
     """
     # Scope is applied BEFORE the counts are taken, so a lesson withheld as
     # out-of-scope is not reported as "omitted" -- omitted means "did not fit
@@ -1051,7 +1105,7 @@ def get_lessons_context(
         # The model-safety ceiling bounds the two blocks TOGETHER, and the
         # directive block is served first: when room is short, a past finding
         # yields to a standing rule rather than the two sharing the shortfall.
-        directive_tier = {
+        directive_tier: dict[str, Any] = {
             "header": LESSON_RULES_HEADER + "]" + fold_header,
             "footer": "[End of learned corrections]",
             "omission": (
@@ -1083,12 +1137,19 @@ def get_lessons_context(
                 mode=order_mode,
                 policy=_rule_authority.POLICY_VERSION,
             )
+        kept_directives: list[tuple[object, str]] = []
         directive_block, directive_omitted = render_lesson_tier(
             directives,
             directive_room,
             omission_kind=context_omissions.LESSON_RULES,
+            kept_out=kept_directives,
             **directive_tier,
         )
+        topic_mode = lesson_topic_index_mode_from(lesson_topic_index)
+        if directive_omitted and topic_mode != _topic_index.MODE_OFF:
+            directive_block = _with_topic_index(
+                store, directive_block, directives, kept_directives, topic_mode, hard_cap
+            )
         # ``max(1, …)`` rather than the bare remainder: ``tighter_lesson_budget``
         # reads 0 as "no limit from this source", so a directive block that
         # consumed the whole ceiling would hand the experience tier an

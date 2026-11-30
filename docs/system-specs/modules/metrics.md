@@ -1473,7 +1473,7 @@ and the line carries an `inject_lessons_per_turn` stage field instead (`mode`,
 `policy`, `would_add`, `would_drop`, `chars`, and `lessons`: each would-add key with
 its `tier`, `source` and `created_at`), on every follow-up turn while the stage
 caps allow; a line whose stage fields the caps all removed and that carries nothing
-else is not written. Its `stage-log.json` day counter also counts lines and
+else is not written. Under `memory.lesson_topic_index` `shadow` a `session_start` line whose rule block left rules out carries a `lesson_topic_index` stage field (`mode`, `policy`, empty `would_add` / `would_drop`, `chars`: what `enforce` would add, and `topics`: up to 64 of `{id, count, members}`, `members` being 6-hex SHA-256 tags of the rule keys, at most 1,500 in all); its day counter counts the indexed rules as `would_add`, by store too. Its `stage-log.json` day counter also counts lines and
 would-add keys by memory store (`stores`), past the caps. Only an admitted turn whose composition rendered a
 lesson block writes a line, so a per-turn build that added none writes nothing: the
 model still holds what the session's earlier lines recorded. Incognito and temporary sessions write nothing. The write runs on a worker
