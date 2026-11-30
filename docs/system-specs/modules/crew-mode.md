@@ -495,6 +495,14 @@ start's question (identical twins start, differing ones need an
 `agent.spec_pins` entry). A recorded private copy with twins is still
 `foreign_private_copy`.
 
+A binding writer that moves a crew OFF a template with a saved Capabilities
+intent is refused `409 capabilities_editor_required` (`require_unmanaged_template`,
+rechecked inside the locked rebind), never `409 stale_binding`: the refusal is
+by design and repeats on reload, while `stale_binding` means only that the
+crew's binding changed under the request. Both crew-update paths answer it with
+an `error` that names the template and says to change it in the Capabilities
+panel; publish and reset return the bare code.
+
 `GET /api/agents/templates` returns every global discovery row, every
 externally controlled string rendered through `_roster_mask` — the control
 `GET /api/agents` and the chat catalog apply — so a credential- or
