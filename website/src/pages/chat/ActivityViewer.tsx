@@ -54,11 +54,13 @@ const RemoteGitPanel = lazyRetry(() => import('./RemoteGitPanel'), {
   askAgent: false,
 })
 import SessionSummaryTab from './SessionSummaryTab'
+import ThinkingBlock from './ThinkingBlock'
+import { followsAfterScroll, tailPosition, type TailPosition } from './tailFollow'
 import { i18nT } from '../../i18n/t'
 import { isNeverStarted, neverStartedKind, queuedWaitText } from './subagentQueuedReason'
 import GitReposPanel from '../../components/GitReposPanel'
 import { fmtDateFields, fmtElapsed } from '../../i18n/format'
-import { isModelDowngrade } from './subagentCompletion'
+import { isModelDowngrade } from '../../lib/subagentCompletion'
 import { normalizeModelKey } from '../../lib/model'
 import { fmtCredits } from '../../i18n/format'
 import { formatCost } from '../../utils/formatCost'
@@ -212,6 +214,8 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
   const bodyRef = useRef<HTMLDivElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const autoScroll = useRef(true)
+  // Position as of the last scroll event or pin (see followsAfterScroll).
+  const lastPos = useRef<TailPosition | null>(null)
   const isPending = a.status === 'pending'
   const isDone = a.status === 'done' || a.status === 'error' || a.status === 'stopped'
   // Native cards have no SubagentManager record to lazy-load from disk; their
@@ -325,13 +329,17 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
 
   useEffect(() => {
     const el = bodyRef.current
-    if (el && autoScroll.current) el.scrollTop = el.scrollHeight
+    if (el && autoScroll.current) {
+      el.scrollTop = el.scrollHeight
+      lastPos.current = tailPosition(el)
+    }
   }, [a.streaming, a.lastTool])
 
   const onScroll = useCallback(() => {
     const el = bodyRef.current
     if (!el) return
-    autoScroll.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 20
+    autoScroll.current = followsAfterScroll(el, lastPos.current, autoScroll.current)
+    lastPos.current = tailPosition(el)
   }, [])
 
   const onCancel = useCallback((e: React.MouseEvent) => {
@@ -541,6 +549,8 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
       {/* Output (streaming body) */}
       {!isPending && !retired && !collapsed && (
       <>
+      {/* The agent's reasoning, collapsed like the transcript's; never part of Output. */}
+      {a.thinking && <div className="px-3 pb-1" data-testid="subagent-thinking"><ThinkingBlock content={a.thinking} /></div>}
       <div className="px-3 pb-2">
         <div className="text-[10px] text-muted/40 uppercase tracking-wider mb-1">{i18nT('pages.chat.activityViewer.output')}</div>
         {/* Sub-agent output is usually markdown (fences, lists, tables): render it

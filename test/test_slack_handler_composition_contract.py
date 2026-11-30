@@ -208,7 +208,6 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_answer_permission_request": "permission_ladder",
     "_batch_refusal_outcome": "permission_ladder",
     "_bang_agent": "commands",
-    "_bang_allowlist": "commands",
     "_bang_channel": "commands",
     "_bang_dashboard": "commands",
     "_bang_link_to_dashboard": "commands",
@@ -252,8 +251,9 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: ``requester`` on ``post_linked_approval`` (the shared user whose message opened
 #: the linked slot's turn may answer its card), and the keyword-only
 #: ``thread_trust`` on ``post_linked_approval`` and ``_build_approval_blocks`` (a
-#: Conductor thread's conductor's card reads "Trust this thread").
-_BASE_SHAPE_DIGEST = "fc8ec146418aa93d86018bd577305dde64ccc0f7653b48086015588f15aaf893"
+#: Conductor thread's conductor's card reads "Trust this thread"), and ``bot`` on
+#: ``_persist_channel_config`` (``!channel bot`` saves a channel's Bot).
+_BASE_SHAPE_DIGEST = "e2ecdfe2a66ef54328c857e4d83b699250b0cd285da4c1b07060d99374284828"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in

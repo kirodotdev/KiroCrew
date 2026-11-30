@@ -353,6 +353,10 @@ class TestAntiDrift:
             "last_error",
             "last_result",
             "last_result_stamp",
+            # Set only by the script run, from what the child printed.
+            "run_output",
+            # Set only by the gateway's cron approver, from the waiting call's title.
+            "awaiting_approval",
             "last_posted_hash",
             "last_failure_hash",
             "approval_mode",

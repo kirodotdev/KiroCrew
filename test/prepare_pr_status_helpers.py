@@ -77,6 +77,8 @@ def _fake_git_with(
         return 0, "\n".join(mine if "..." in rest[-1] else moved), ""
     if rest[:1] == ["show"]:
         return 0, "", ""
+    if rest[:1] == ["ls-tree"]:
+        return 0, "", ""
     raise AssertionError("unexpected git command: {}".format(args))
 
 
@@ -97,8 +99,8 @@ def _install_fake_gh(
             return fake_git(args)  # type: ignore[operator]
         if args[:3] == ["gh", "auth", "status"]:
             return 0, "", ""
-        # The green-age probe's own query, which asks for `files` and nothing else.
-        if args[:3] == ["gh", "pr", "view"] and "files" in args:
+        # The green-age probe's own query: the PR's REST files list.
+        if args[:3] == ["gh", "api", "--paginate"] and args[3].endswith("/files"):
             return 0, "\n".join(pr_files or []), ""
         if args[:3] == ["gh", "pr", "view"]:
             return 0, payload, ""

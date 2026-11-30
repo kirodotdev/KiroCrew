@@ -50,6 +50,9 @@ differently.
 | Needed on the remote | `sshd` | the SSM agent and an instance role for SSM |
 | Revoking access | rotate or remove the key | edit the IAM policy |
 
+On a Windows gateway the add form starts on **AWS SSM**, because the SSH tunnel is
+not supported there. A form filled in from an add link stays on SSH.
+
 Choose **SSH** for a machine you already `ssh` into — a dev host, a home server,
 anything with an `~/.ssh/config` entry. It is the shorter path: if
 `ssh <host>` works without a password prompt, so does this.
@@ -192,7 +195,9 @@ The window shows the remote's own transcript, running state and pending approval
 Send, stop, approve, continue, regenerate and rewind call the remote's own routes,
 so its prompts, tools and model all run over there, against its agents and
 workspace. Nothing is stored on this machine, and every reply is redacted before
-it renders.
+it renders. When a security rule blocks a command there and the crew offers to
+override it, the window offers only Reject; to run the command anyway, allow it on
+that machine's own dashboard.
 
 Two things follow from the split:
 
@@ -334,7 +339,8 @@ viewer answers that it is not set up.
 
 Once a list is loaded, the Crew switcher in the top header gains a **Remote Crews**
 group. It lists the Crews the control plane lists for you, each with its name,
-**Shared** or **Private**, and its status. It is one list with the SSH, SSM and
+**Shared** or **Private**, and its status. Your own Crew on this machine is not a
+remote one, so it is left out here; it shows in the list on your other machines. It is one list with the SSH, SSM and
 Fargate Crews this dashboard reaches itself: those sit above the relay rows under
 the same heading, each reading **Private** with its source and its host. A Crew is **online**, and choosing its
 row opens it, only while the relay reports its tunnel connected. A Crew whose host
@@ -557,6 +563,22 @@ first time such a Crew connects, the log and the bell say once that people the r
 lets open it can now reach it. Without the key, a Shared Crew does not connect, and
 the tunnel status names `tunnel.relay_lease_credential`. A host with a workload
 identity never falls back to the sign-in.
+
+The lease key does not run the Crew's chats. For the Crew's model turns to use
+the same key, put it in the data home's `.env` as `KIRO_API_KEY`, turn on
+`agent.kas_api_key_sign_in`, and restart:
+
+```bash
+kirocrew config set agent.kas_api_key_sign_in true
+kirocrew restart
+```
+
+Without the setting, Kiro Crew's own engine ignores the key and a chat asks for a
+Kiro sign-in; only kiro-cli's route reads the key unasked. A stored Kiro Crew
+sign-in, even an expired one, still wins over the key (`kirocrew kas logout`
+removes it). On this route the agent's own commands can read the key, so anyone
+who can chat on the Crew can read it.
+
 A Shared Crew pod under the Restricted Pod Security Standard has no inner sandbox;
 set `agent.sandbox_allow_unsandboxed_exec=true` and the container is the only
 boundary; `agent.sandbox_allow_no_isolation=true` quiets the per-process warning

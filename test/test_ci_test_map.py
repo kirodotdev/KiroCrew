@@ -6,10 +6,11 @@ Four properties are pinned:
 
 * RECORD -- the plugin, in a real pytest session, links each test file to the
   repository files its tests executed, and to nothing another test ran; for a
-  listed file, to the functions they ran.
-* BUILD -- plugin parts merge into the file -> test-file map, and the listed
-  files' function -> test-file table; `bundle` adds the co-change and guard
-  tables to it, leaving out a table it cannot build.
+  listed file, to the functions they ran; and marks a link it made only while
+  a module was being imported.
+* BUILD -- plugin parts merge into the file -> test-file map, the listed
+  files' function -> test-file table and the import-only links; `bundle` adds
+  the co-change and guard tables to it, leaving out a table it cannot build.
 * SELECT -- every fall-back rule in the module docstring yields the full suite,
   a mapped edit yields its tests plus the guard tier, and an edit inside one
   function of a listed file yields only the tests that ran it.
@@ -98,20 +99,35 @@ def test_parts_merge_into_test_files_and_node_counts() -> None:
         for span in ([3, 4], [6, 7])
     )
     assert ctm.merge_parts([getter, setter], commit="")["functions"] == {"x": {"C.p": [3, 7, [0]]}}
+    # The span widens both ways and the test sets join, whichever part comes first.
+    late = {"u.py": {"nodes": 1, "files": ["x"], "functions": [["x", "C.p", 2, 5]]}}
+    for parts in ([setter, late, getter], [late, getter, setter, getter]):
+        assert ctm.merge_parts(parts, commit="")["functions"] == {"x": {"C.p": [2, 7, [0, 1]]}}
     # One part saw C.p run during an import: no part's runs of it are trusted.
     imported = {ctm.IMPORT_TIME: [["x", "C.p"]]}
     assert ctm.merge_parts([getter, imported], commit="")["functions"] == {}
+    # A link is import-only when every part that has it says so.
+    body = {"t.py": {"nodes": 1, "files": ["x", "y"], "import_only": ["x", "y"]}}
+    ran = {"t.py": {"nodes": 1, "files": ["x"], "import_only": []}}
+    assert ctm.merge_parts([body, ran], commit="")["import_only"] == {"y": [0]}
 
 
-def test_build_cli_reads_parts_and_refuses_an_empty_directory(tmp_path: Path) -> None:
+def test_build_cli_reads_parts_and_refuses_an_empty_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     (tmp_path / "s1").mkdir()
+    entry = {"nodes": 1, "files": ["src/kiro_crew/a.py", "src/kiro_crew/b.py"]}
     (tmp_path / "s1" / "part-gw0.json").write_text(
-        json.dumps({"test/test_a.py": {"nodes": 1, "files": ["src/kiro_crew/a.py"]}}),
+        json.dumps({"test/test_a.py": {**entry, "import_only": ["src/kiro_crew/b.py"]}}),
         encoding="utf-8",
     )
     out = tmp_path / "map.json"
     assert ctm.main(["build", "--parts", str(tmp_path), "--out", str(out), "--commit", "c"]) == 0
-    assert ctm.load_map(out)["files"] == {"src/kiro_crew/a.py": [0]}
+    assert ctm.load_map(out)["files"] == {"src/kiro_crew/a.py": [0], "src/kiro_crew/b.py": [0]}
+    assert (
+        "import-only: 1 of 2 src links (50.0%); 1 of 2 src files have no other link (50.0%)"
+        in capsys.readouterr().out
+    )
     (tmp_path / "empty").mkdir()
     assert ctm.main(["build", "--parts", str(tmp_path / "empty"), "--out", str(out)]) == 2
 
@@ -211,7 +227,10 @@ def test_bundle_cli_writes_one_gzip_file_select_reads(
     assert before <= datetime.fromisoformat(doc.pop("built_at")) <= datetime.now(timezone.utc)
     assert "built_at" not in ctm.bundle(MAP, repo, timeout=FALLBACK_TIMEOUT_SECS)[0]
     # The map as it was, with the two tables beside it.
-    assert {k: v for k, v in doc.items() if k not in ctm.BUNDLE_TABLES} == MAP
+    built = (*ctm.BUNDLE_TABLES, ctm.UNRECORDED)
+    assert {k: v for k, v in doc.items() if k not in built} == MAP
+    # The tracked test files the map has no entry for.
+    assert doc[ctm.UNRECORDED] == [t for t in ctm.tracked_test_files(repo) if t not in MAP["tests"]]
     assert doc["guard"] == TIER
     assert doc["cochange"]["src/kiro_crew/a.py"] == ["test/test_a.py"]
     assert doc["os_sensitive"] == {"src/kiro_crew/lock.py": "W2"}
@@ -261,7 +280,10 @@ def test_a_table_that_cannot_be_built_is_absent_not_empty(
         # Every table is in the file with rows, or named as left out: never both, never empty.
         assert {t for t in ctm.BUNDLE_TABLES if t in doc} == set(ctm.BUNDLE_TABLES) - set(absent)
         assert all(doc[t] for t in ctm.BUNDLE_TABLES if t in doc)
-        assert {k: v for k, v in doc.items() if k not in ctm.BUNDLE_TABLES} == MAP
+        # The repository tracks test files the map has no entry for, so that table is built.
+        assert doc[ctm.UNRECORDED] and ctm.UNRECORDED not in absent
+        built = (*ctm.BUNDLE_TABLES, ctm.UNRECORDED)
+        assert {k: v for k, v in doc.items() if k not in built} == MAP
     # A table the map already carries is rebuilt or left out, never carried over.
     stale = {**MAP, "cochange": {"src/kiro_crew/a.py": ["test/test_stale.py"]}, "guard": ["x"]}
     monkeypatch.setattr(ctm, "guard_tier", scan_fails)
@@ -269,7 +291,7 @@ def test_a_table_that_cannot_be_built_is_absent_not_empty(
     assert sorted(absent) == ["cochange", "guard"] and not {"cochange", "guard"} & set(doc)
     # The same in a tree where no table can be built: the map alone is left.
     doc, absent = ctm.bundle(stale, tmp_path / "no-tree", timeout=FALLBACK_TIMEOUT_SECS)
-    assert doc == MAP and sorted(absent) == sorted(ctm.BUNDLE_TABLES)
+    assert doc == MAP and sorted(absent) == sorted((*ctm.BUNDLE_TABLES, ctm.UNRECORDED))
     # The CLI names each table it left out, and still writes the map.
     map_path = tmp_path / "map.json"
     map_path.write_text(json.dumps(MAP), encoding="utf-8")
@@ -281,7 +303,7 @@ def test_a_table_that_cannot_be_built_is_absent_not_empty(
     assert "bundle: tables os_sensitive, windows_targeting," in printed
     assert all(f"::warning::{table} left out" in printed for table in ("cochange", "guard"))
     left = {k: v for k, v in ctm.load_map(out).items() if k not in ctm.BUNDLE_TABLES}
-    assert {k: v for k, v in left.items() if k != "built_at"} == MAP
+    assert {k: v for k, v in left.items() if k not in ("built_at", ctm.UNRECORDED)} == MAP
 
 
 def _run_pytest_with_recorder(project: Path, out: Path) -> subprocess.CompletedProcess[str]:
@@ -341,7 +363,17 @@ def recorded_parts(tmp_path_factory: pytest.TempPathFactory) -> Path:
         encoding="utf-8",
     )
     (project / "pkg" / "two.py").write_text("def g():\n    return 2\n", encoding="utf-8")
-    (project / "pkg" / "consts.py").write_text("LIMIT = 3\n", encoding="utf-8")
+    (project / "pkg" / "consts.py").write_text(
+        "def three():\n    return 3\n\n\nLIMIT = three()\n", encoding="utf-8"
+    )
+    # A test's own first import of pkg/lazy.py runs build(), and then the test calls it.
+    (project / "pkg" / "lazy.py").write_text(
+        "def build():\n    return 4\n\n\nBUILT = build()\n", encoding="utf-8"
+    )
+    (project / "test_lazy.py").write_text(
+        "def test_lazy():\n    from pkg import lazy\n\n    assert lazy.build() == lazy.BUILT\n",
+        encoding="utf-8",
+    )
     (project / "test_one.py").write_text(
         "import threading\nfrom pkg import one, two\n\n"
         "def test_f():\n    t = threading.Thread(target=one.f)\n    t.start()\n    t.join()\n",
@@ -368,10 +400,12 @@ def test_the_plugin_records_what_each_test_file_ran(recorded_parts: Path) -> Non
     # test_one.py imported pkg first: the module bodies are linked to it alone.
     # Of the listed pkg/one.py, only the functions it ran are named: f in its test,
     # limit while its import ran pkg/one.py's body, which marks limit import time.
+    # Only pkg/__init__.py's and pkg/two.py's bodies ran for it: it ran no function of theirs.
     assert part["test_one.py"] == {
         "nodes": 1,
         "files": ["pkg/__init__.py", "pkg/one.py", "pkg/two.py", "test_one.py"],
         "functions": [["pkg/one.py", "f", 1, 2], ["pkg/one.py", "limit", 9, 10]],
+        "import_only": ["pkg/__init__.py", "pkg/two.py"],
     }
     assert part["sub/test_rate.py"]["functions"] == [["rates.py", "rate", 1, 2]]
     assert part[ctm.IMPORT_TIME] == [["pkg/one.py", "limit"], ["rates.py", "rate"]]
@@ -379,7 +413,13 @@ def test_the_plugin_records_what_each_test_file_ran(recorded_parts: Path) -> Non
         "nodes": 1,
         "files": ["pkg/two.py", "test_two.py"],
         "functions": [],
+        "import_only": [],
     }
+    # three() ran, but only while pkg/consts.py was being imported.
+    assert part["test_x.py"]["import_only"] == ["pkg/consts.py"]
+    # build() ran under the import first and then outside it, in the same test.
+    assert part["test_lazy.py"]["files"] == ["pkg/lazy.py", "test_lazy.py"]
+    assert part["test_lazy.py"]["import_only"] == []
 
 
 def test_a_module_body_run_at_collection_is_linked_to_its_test_file(
@@ -388,6 +428,7 @@ def test_a_module_body_run_at_collection_is_linked_to_its_test_file(
     built = ctm.merge_parts(ctm.read_parts(recorded_parts), commit="c")
     # pkg/consts.py is read only while test_x.py is imported, never during a test.
     assert built["files"]["pkg/consts.py"] == [list(built["tests"]).index("test_x.py")]
+    assert built["import_only"]["pkg/consts.py"] == built["files"]["pkg/consts.py"]
     # limit and rate built LIMIT and RATE at import, which later readers use without
     # running them: neither is trusted, though a test ran rate.
     assert built["functions"] == {
@@ -739,8 +780,10 @@ def test_workflow_is_shadow_only_and_cannot_be_cancelled_by_main() -> None:
     assert set(triggers) == {"schedule", "workflow_dispatch"}
     assert doc["permissions"] == {"contents": "read"}
     assert doc["concurrency"]["cancel-in-progress"] is False
-    for job in doc["jobs"].values():
-        assert "permissions" not in job
+    for name, job in doc["jobs"].items():
+        # The map job also reads actions, for the last published bundle its drift step reads.
+        widened = {"contents": "read", "actions": "read"} if name == "map" else None
+        assert job.get("permissions") == widened
         for step in job["steps"]:
             if "actions/checkout@" in str(step.get("uses", "")):
                 assert step["with"]["persist-credentials"] is False

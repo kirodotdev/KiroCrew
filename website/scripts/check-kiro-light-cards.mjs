@@ -87,7 +87,6 @@ const ROUTES = [
   // whose page reads a shape the generic `[]` / `{}` fallback cannot satisfy has
   // its answers in APP_FIXTURES below, so it renders its real page rather than
   // an error boundary or a "could not reach the backend" notice.
-  { path: '/worlds', name: 'app-agent-worlds', ready: 'Kiro Haunt' },
   { path: '/channels', name: 'app-channels', ready: 'No channels yet' },
   { path: '/auto-improvement', name: 'app-auto-improvement', ready: 'Measures a repository before it changes it' },
   { path: '/auto-research', name: 'app-auto-research', ready: 'Run autonomous research' },
@@ -97,9 +96,7 @@ const ROUTES = [
   { path: '/workflows', name: 'app-workflows', ready: 'Run a workflow to see its phases' },
   { path: '/dev-fleet', name: 'app-dev-fleet', ready: 'Manage the git worktrees' },
   { path: '/issue-radar', name: 'app-issue-radar', ready: 'Welcome to Issue Radar' },
-  { path: '/meetings', name: 'app-meetings', ready: 'Live notes, diagrams, and action items' },
   { path: '/papyrus', name: 'app-papyrus', ready: 'LaTeX papers with a live PDF preview' },
-  { path: '/pptx-maker', name: 'app-pptx-maker', ready: 'Quarterly review' },
   { path: '/ops-mission-control', name: 'app-ops-mission-control', ready: 'Checkout latency above budget' },
   { path: '/design-critique', name: 'app-design-critique', ready: 'Point me at a screen' },
   { path: '/crew-companion', name: 'app-crew-companion', ready: 'Set your break rhythm' },
@@ -107,9 +104,7 @@ const ROUTES = [
   { path: '/md-notebook', name: 'app-md-notebook', ready: 'Release checklist' },
   { path: '/mochi', name: 'app-mochi', ready: 'Write the release notes' },
   { path: '/spec-builder', name: 'app-spec-builder', ready: 'Plan your next feature with a spec' },
-  { path: '/personal-shopper', name: 'app-personal-shopper', ready: 'Your life-problem advisor' },
   { path: '/design-tweak', name: 'app-design-tweak', ready: 'Point, describe, and watch the code catch up' },
-  { path: '/project-scaffolder', name: 'app-project-scaffolder', ready: 'Scan a project directory' },
 ]
 
 /**
@@ -187,15 +182,6 @@ const APP_FIXTURES = new Map([
     { name: 'README.md', path: `${PROJECT}/README.md`, type: 'file', size: 2048, mtime: 1767225600 },
   ] }],
   ['/apps/file-explorer/api/git-status', null],
-  ['/api/apps/pptx-maker/engine', { ready: true, clone: true, venv: true, pinnedTag: 'v1.0.0', provision: { state: 'done', log: '', elapsed: 0 } }],
-  ['/api/apps/pptx-maker/deps', { labels: {}, present: {}, managed: {}, missing: [], hints: {} }],
-  ['/api/apps/pptx-maker/decks', { decks: [{ deckId: 'quarterly-review', name: 'Quarterly review', slideCount: 6, thumbnailUrl: null, pptxUrl: null, brief: '' }] }],
-  ['/api/apps/pptx-maker/deck', {
-    deckId: 'quarterly-review', name: 'Quarterly review', defsUrl: null, pptxUrl: null, dirPath: '/home/user/decks/quarterly-review',
-    pptxPath: null, specs: { brief: 'Results and plans for the quarter.' }, updatedAt: {}, slides: [],
-  }],
-  ['/api/apps/pptx-maker/styles', { styles: [] }],
-  ['/api/apps/pptx-maker/templates', { templates: [] }],
   ['/api/apps/ops-mission-control/state', {
     incidents: [INCIDENT], counts: { investigating: 1 }, providers: [], webhook_queue: 0,
     rotation: { on_shift: false, who: '', until: '', unknown: false, roster: null },

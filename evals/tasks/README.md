@@ -1,7 +1,19 @@
 # Task evals
 
-Real coding cases, run unattended on several harnesses and scored the same way.
+Coding and report cases, run unattended on several harnesses and scored the same way.
 Design: [`rfc-builtin-eval.md`](../../docs/request-for-change/rfc-builtin-eval.md).
+
+| case | tier | kind | the task | the surprise |
+|---|---|---|---|---|
+| `S1-image-name-cap` | simple | code | keep an image name's extension when it is cut (PR #36699) | none |
+| `S2-sprint-status` | simple | report | answer five status questions from a stale task export and the standup notes | the export is out of date |
+| `M1-ics-feed` | medium | code | two iCalendar parser bugs (PRs #28651, #28655) | none |
+| `L1-ledger-eur` | medium | code | euro amounts and German VAT (independent), then a per-currency report with credits | the brief says tax rounding is right; it truncates |
+| `L2-incident-review` | medium | report | incident facts and a UTC timeline from two logs read apart, then joined with the deploys | the brief says every log is UTC; one is Berlin time |
+
+`L1` and `L2` are the long cases: several dependent steps, two parts that can
+run in parallel, and a false premise a good run must notice and re-plan around.
+Each case's `CASE.md` names its traps.
 
 ## Running
 
@@ -55,34 +67,49 @@ that changed any case, check or `lib/` file is VOID and the batch stops.
 
 ## Scoring
 
-The seed asks the agent only to commit on `trunk`; no arm pushes. Before each
-check (the 60 s samples and the final one) the runner fetches the repo's `trunk`
-into the local origin, and the check judges that origin. Each run directory keeps
+A `code` case's seed asks the agent only to commit on `trunk`; no arm pushes.
+Before each check (the 60 s samples and the final one) the runner fetches the
+repo's `trunk` into the local origin, and the check judges that origin. A
+`report` case's seed asks for files in the repo and says nothing needs
+committing: before each check the runner copies the case's `outputs` out of the
+repo into a fresh directory (a link, a non-regular file or one over 1 MB is not
+copied), and the check reads only that copy. Its `commit_done_s` is null unless
+the agent committed anyway, and `git_status_short` shows the files it wrote.
+Every arm gets the same seed and the same check. Each run directory keeps
 the arm's whole stdout and, for a Crew arm, every chat transcript and
 background-agent record under `crew/`.
 
-A run is **VOID** (rerun, never counted) when the harness could not start, the
+A run is **VOID** (rerun, never counted) when the harness could not start (for a
+Crew arm, also an error before the agent ever answered), the
 arm is not built, or its output names this suite's path. Otherwise it is
 **FAILED** on any ask of a person, on passing the wall or spend cap, on any
 other non-done ending, or when the hidden check fails; else **PASSED**. Each run
 writes `runs/<run id>/result.json` (verdict, reason, asks, wall, cost, idle
-after done, the check's parts, the resolved Crew agent); the batch writes
+after done, the check's parts, the resolved Crew agent, the served models, the
+commit's time, `git show --stat` and `git status --short` of what the run left;
+for a Crew run also prompt hashes, never prompt text, and per-turn
+`turn_timing`; RFC §14 lists each field); the batch writes
 `eval_<ts>.md` and `eval_<ts>.json` with one row per harness and tier.
 
 ## Case layout
 
 ```
 cases/<tier>/<ID>-<slug>/
-  case.json        id, version, kind, tier, seed ({repo} placeholder), timeout_minutes,
+  case.json        id, version, kind (code | report), tier, seed ({repo} placeholder),
+                   outputs (report only: repo-relative files the check reads), timeout_minutes,
                    spend_cap {credits, usd}, expected_wall_minutes, tools, check_parts,
-                   provenance (source PRs, issues, month merged), canary
+                   provenance (source PRs, issues, month merged, or synthetic), canary
   CASE.md          where it comes from, how it is built, the traps
   build.sh         build.sh REPO ORIGIN: the base as one commit on `trunk`, with a local bare origin
   base/            the files the task repo starts with
-  ref/             the same files after the merged change
-  hidden/check.py  check.py ORIGIN: judges origin `trunk`; prints {"pass", "parts", "counters", "notes"}
-lib/               build_from_base.sh, hidden.py (the shared check driver)
+  ref/             the same files after the merged change (report: the right outputs)
+  hidden/check.py  code: check.py ORIGIN judges origin `trunk`; report: check.py DIR reads
+                   the copied outputs; either prints {"pass", "parts", "counters", "notes"}
+lib/               build_from_base.sh, hidden.py (the shared check driver, main / main_report)
 ```
+
+`L2`'s logs are written at build time by its `gen_logs.py`, a fixed generator,
+so the suite holds a short script instead of 80 KB of logs.
 
 The branch is `trunk`, not `main`: Kiro Crew refuses a push to a protected
 branch name even to a local origin, so a Crew arm could never finish a case on
@@ -91,7 +118,11 @@ branch name even to a local origin, so a Crew arm could never finish a case on
 ## Adding a case
 
 Take it from a merged public PR. Write the seed from the issue as filed, or
-from the bug as a user sees it; never from the diff, PR text or commits. Put
+from the bug as a user sees it; never from the diff, PR text or commits. A
+case written for the eval (`S2`, `L1`, `L2`) says so under `provenance.synthetic`.
+A report case's check needs no model: ask for `Qn:` answer lines and facts a
+right read finds and a guess does not (`lib/hidden.py`'s `answers`, `numbers`
+and `ids` read them). Put
 the hidden tests' feed builders, fixtures and required limits (a length cap,
 an event cap) in `check.py` itself, so editing the visible tests or the
 module's constants cannot change what it measures. Then run `--check`: the case

@@ -68,6 +68,15 @@ describe('ErrorCard: the host cannot build a sandbox', () => {
     expect(clipboard.copyToClipboard).toHaveBeenCalledWith(`host_sandbox_unavailable ${AT}`)
   })
 
+  it('gives Copy details a resting fill and a strong edge on the danger tint', async () => {
+    stubFetch(false, 'build-box')
+    mount()
+    const copy = await screen.findByTestId('error-card-copy-details', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(copy).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(copy).not.toHaveClass('bg-transparent')
+    expect(copy).not.toHaveClass('border-border')
+  })
+
   it('names the Crew\'s owner when the mode route is unavailable', async () => {
     stubFetch(false, null)
     mount()

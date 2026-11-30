@@ -1,5 +1,5 @@
 /** Connect a vault: clone a GitHub repo, or attach a folder already on disk. */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { FolderOpen } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
@@ -32,9 +32,15 @@ const label: CSSProperties = {
 export function ConnectVault({
   onConnected,
   onCancel,
+  focusTitle,
 }: {
   onConnected: (v: Vault) => void
   onCancel?: (() => void) | null
+  /**
+   * This form replaced the open Settings page, and the control pressed there
+   * went with it: focus left on the page body moves to the title.
+   */
+  focusTitle?: boolean
 }) {
   const [mode, setMode] = useState<'clone' | 'attach'>('clone')
   const [url, setUrl] = useState('')
@@ -47,6 +53,13 @@ export function ConnectVault({
   const [picking, setPicking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const attaching = mode === 'attach'
+  const titleRef = useRef<HTMLDivElement>(null)
+
+  // Focus the user put anywhere other than the page body stays there.
+  useEffect(() => {
+    const active = document.activeElement
+    if (focusTitle && (!active || active === document.body)) titleRef.current?.focus()
+  }, [focusTitle])
 
   const segment = (active: boolean): CSSProperties => ({
     flex: 1,
@@ -138,7 +151,11 @@ export function ConnectVault({
           padding: '20px',
         }}
       >
-        <div style={{ fontSize: '18px', fontWeight: 600 }}>
+        <div
+          ref={titleRef}
+          tabIndex={-1}
+          style={{ fontSize: '18px', fontWeight: 600, outline: 'none' }}
+        >
           {i18nT('apps.mdNotebook.connect.title')}
         </div>
 
@@ -189,10 +206,14 @@ export function ConnectVault({
                 onChange={e => setFolder(e.target.value)}
                 placeholder={i18nT('apps.mdNotebook.connect.localFolderPlaceholder')}
               />
+              {/* While choosing: `aria-disabled` plus the guard, NOT
+                  `disabled`, which drops a keyboard user's focus to the page
+                  until the chooser closes. */}
               <button
                 type="button"
-                disabled={picking}
-                onClick={choose}
+                aria-disabled={picking || undefined}
+                aria-busy={picking || undefined}
+                onClick={() => { if (!picking) void choose() }}
                 style={{
                   display: 'flex',
                   alignItems: 'center',

@@ -86,6 +86,7 @@ from kiro_crew.computer_use.types import (
     OVERLAY_MODULE,
     OVERLAY_READY_LINE,
 )
+from kiro_crew.testing.wait import default_timeout
 
 _SCREEN_W = 3008.0
 _SCREEN_H = 1692.0
@@ -1212,6 +1213,72 @@ class TestRendererEntryPoint:
             ),
         )
         assert proc_mod.main([]) == 0
+        assert runtime.origins()[-1][0] == pytest.approx(42.0 - 5.0)
+        assert "close" in runtime.selectors()
+
+    def test_main_runs_commands_the_reader_queued_right_after_an_empty_drain(self, monkeypatch):
+        """The reader can queue every command AND set ``stop`` between the main
+        loop's drain and its ``stop`` check.
+
+        That order is forced here: stdin blocks until the loop's first ``stop``
+        read, which then lets the reader run to EOF before it answers. The loop
+        must still run the queued move and quit, not return with them pending.
+        The gate rides on the loop-top read being ``main``'s first ``is_set``
+        call; an earlier read would open it before the drain it targets.
+        """
+        import io
+
+        runtime = _FakeRuntime()
+        reader_may_read = threading.Event()
+        gate_timed_out: list[bool] = []
+
+        class _Stdin(io.StringIO):
+            def readline(self, *args):
+                # A gate that never opens in time is EOF, not a reader-thread
+                # exception: the main thread asserts on it, so a harness failure
+                # reads as one instead of as the bug itself.
+                if not reader_may_read.wait(default_timeout()):
+                    gate_timed_out.append(True)
+                    return ""
+                return super().readline(*args)
+
+        class _StopReadAfterTheReaderFinishes(threading.Event):
+            def __init__(self) -> None:
+                super().__init__()
+                self._first_read = True
+
+            def is_set(self) -> bool:
+                if self._first_read:
+                    self._first_read = False
+                    reader_may_read.set()
+                    assert super().wait(default_timeout()), "the reader never reached EOF"
+                return super().is_set()
+
+        class _Threading:
+            Event = _StopReadAfterTheReaderFinishes
+
+            def __getattr__(self, name):
+                return getattr(threading, name)
+
+        monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+        monkeypatch.setattr(proc_mod, "ObjCRuntime", lambda: runtime)
+        monkeypatch.setattr(proc_mod, "threading", _Threading())
+        monkeypatch.setattr(
+            proc_mod.sys,
+            "stdin",
+            _Stdin(
+                json.dumps(
+                    {OVERLAY_CMD_KEY: OVERLAY_CMD_MOVE, OVERLAY_KEY_X: 42.0, OVERLAY_KEY_Y: 84.0}
+                )
+                + "\n"
+                + json.dumps({OVERLAY_CMD_KEY: OVERLAY_CMD_QUIT})
+                + "\n"
+            ),
+        )
+        assert proc_mod.main([]) == 0
+        assert reader_may_read.is_set(), "the loop never read stop, so the race was not forced"
+        assert not gate_timed_out, "the reader hit EOF before the loop read stop"
+        assert runtime.origins(), "the queued move was dropped"
         assert runtime.origins()[-1][0] == pytest.approx(42.0 - 5.0)
         assert "close" in runtime.selectors()
 

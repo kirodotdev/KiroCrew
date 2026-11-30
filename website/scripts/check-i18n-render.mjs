@@ -68,7 +68,7 @@
  * Exit codes: 0 clean · 1 regression · 2 cannot run (build missing, no browser,
  * pseudolocale not active).
  */
-import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { spawnSync, execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -77,7 +77,7 @@ import { serveDist } from './lib/serve-dist.mjs'
 import { stubDashboardApi, logPageProblems, json } from './lib/stub-dashboard-api.mjs'
 import { SURFACES, LOCALES, VIEWPORTS, FIXTURE_DETAIL_APP, FIXTURE_DETAIL_DESCRIPTION, partitionBaseSurfaces } from './lib/i18n-surfaces.mjs'
 import { browserBundle } from './lib/render-scan.mjs'
-import { baseUiAutoArgs, linkNodeModulesView } from './lib/base-node-modules.mjs'
+import { treeUiAutoArgs, linkNodeModulesView } from './lib/base-node-modules.mjs'
 import {
   SETTLE_POLL_MS,
   SETTLE_TIMEOUT_MS,
@@ -348,6 +348,9 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
   if (path === '/api/agents' || path === '/api/chat/agents') {
     return done([{ name: '0001', source: 'builtin' }])
   }
+  // The global Memory page mounts every tab: these two page on `retired` and `events`.
+  if (path === '/api/memory/retired') return done({ retired: [] })
+  if (path === '/api/memory/events') return done({ events: [] })
   if (path === '/api/memory/stores') {
     return done({
       active: 'default',
@@ -507,16 +510,21 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
 }
 
 /**
- * Run a DEV-mode vite build and return only whether it worked.
+ * Run a DEV-mode vite build of one tree and return only whether it worked.
  *
  * Output is CAPTURED, not inherited: vite prints a line per emitted asset, and this
  * gate runs two builds, so inheriting would bury the actual findings under ~200 lines
  * of asset table in the CI log. On failure the tail is printed, which is the only time
  * any of it is useful.
+ *
+ * The tree's own auto stamp manifest is written first, here rather than by each
+ * caller, so no build this gate runs can compile against a manifest cut from other
+ * text (see `writeTreeUiAuto`). `scratchDir` receives the generator's index.
  */
-function runViteDevBuild(cwd, outDir, label) {
+function runViteDevBuild(cwd, outDir, label, scratchDir) {
   const vite = fileURLToPath(new URL('../node_modules/vite/bin/vite.js', import.meta.url))
   if (!existsSync(vite)) die(`cannot find vite at ${vite}; run \`npm ci\` in website/ first.`)
+  writeTreeUiAuto(cwd, scratchDir, label)
   const started = Date.now()
   const res = spawnSync(
     process.execPath,
@@ -549,7 +557,9 @@ function runViteDevBuild(cwd, outDir, label) {
  * the same Windows ENOENT trap `check-source-strings.mjs` hit with `npx`.
  */
 function buildDevBundle(outDir) {
-  runViteDevBuild(fileURLToPath(new URL('..', import.meta.url)), outDir, 'HEAD')
+  const scratch = mkdtempSync(join(tmpdir(), 'i18n-render-head-'))
+  TEMP_DIRS.push(scratch)
+  runViteDevBuild(fileURLToPath(new URL('..', import.meta.url)), outDir, 'HEAD', scratch)
 }
 
 /**
@@ -733,32 +743,36 @@ function buildBaseBundle(sha) {
   // links directories as junctions on Windows, where a directory symlink needs
   // elevated privileges and would take the whole gate down with EPERM.
   linkNodeModulesView(NODE_MODULES, join(baseWeb, 'node_modules'))
-  writeBaseUiAuto(baseWeb, dir, sha)
 
-  runViteDevBuild(baseWeb, 'dist-dev', `base ${sha.slice(0, 8)}`)
+  runViteDevBuild(baseWeb, 'dist-dev', `base ${sha.slice(0, 8)}`, dir)
   TEMP_DIRS.push(dir)
   return { dist: join(baseWeb, 'dist-dev'), baseWeb }
 }
 
 /**
- * Write the base tree's OWN auto stamp manifest and auto tier, with the base
- * tree's own generator, into the empty `.cache` its `node_modules` view has.
+ * Write a tree's OWN auto stamp manifest and auto tier, with that tree's own
+ * generator, into the `.cache` its build reads.
  *
- * Without them the base build would stamp nothing and still pass, but it would
- * no longer be the bundle the base commit ships: the comparison must measure the
- * same kind of build on both sides. A base from before the auto tier existed has
- * no stamp plugin to feed, so there is nothing to write.
+ * Both trees need it. The base's `node_modules` view has an empty `.cache`: without
+ * a manifest the base build would stamp nothing and still pass, but it would no
+ * longer be the bundle the base commit ships, and the comparison must measure the
+ * same kind of build on both sides. HEAD's `.cache` holds whatever the last
+ * `npm run build` wrote, cut from the text as it was then. The stamp plugin fails a
+ * build on any listed file whose text differs, so a stamped file edited, pulled or
+ * rebased since that build would fail HEAD's build here, and a checkout with no
+ * earlier build (CI) would compile HEAD unstamped. A tree from before the auto tier
+ * existed has no stamp plugin to feed, so there is nothing to write.
  */
-function writeBaseUiAuto(baseWeb, dir, sha) {
-  if (!existsSync(join(baseWeb, 'scripts', 'lib', 'ui-auto-stamp.mjs'))) return
+function writeTreeUiAuto(web, scratchDir, label) {
+  if (!existsSync(join(web, 'scripts', 'lib', 'ui-auto-stamp.mjs'))) return
   const res = spawnSync(
     process.execPath,
-    [join('scripts', 'gen-ui-index.mjs'), ...baseUiAutoArgs(join(dir, 'ui-index.scratch.json'))],
-    { cwd: baseWeb, encoding: 'utf-8' },
+    [join('scripts', 'gen-ui-index.mjs'), ...treeUiAutoArgs(join(scratchDir, 'ui-index.scratch.json'))],
+    { cwd: web, encoding: 'utf-8' },
   )
   if (res.status !== 0) {
     out(`${res.stdout || ''}\n${res.stderr || ''}`.trim().split('\n').slice(-25).join('\n'))
-    die(`[base ${sha.slice(0, 8)}] could not write the base tree's auto stamp manifest (exit ${res.status})`)
+    die(`[${label}] could not write the tree's own auto stamp manifest (exit ${res.status})`)
   }
 }
 
@@ -915,7 +929,6 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
    * added the route" from "this branch only added the registry entry".
    */
   const unresolved = new Set()
-  let pseudoSeen = false
 
   try {
     for (const locale of locales) {
@@ -1017,11 +1030,24 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
               + 'the wrong shape for this surface (see lib/boot-api.mjs for the two shapes that '
               + 'error-boundary the whole shell). Re-run with --verbose to see the page errors.')
           }
+          if (locale.mode === 'pseudo' && !(await assertPseudoActive(page, surface))) {
+            out(`[i18n-render] [${label}] ${surface.url} rendered without the ${locale.code} catalog; loading it once more`)
+            pageErrors.length = 0
+            await page.goto(base + surface.url, { waitUntil: 'domcontentloaded' })
+            if (!(await assertPseudoActive(page, surface))) {
+              die(`[${label}] ${surface.url} rendered without the ${locale.code} catalog twice, so its findings `
+                + 'would be English no diff wrote. Either this is not a DEV build '
+                + '(node scripts/check-i18n-render.mjs --build), or the catalog chunk outlasted '
+                + 'CATALOG_LOAD_TIMEOUT_MS (src/i18n/index.ts) on both loads. Re-run with --verbose '
+                + 'to see the page console.')
+            }
+          }
           // Shell text does not prove a fetched panel is ready. App Details
           // resolves several requests before mounting its manifest; comparing a
           // loading frame with a populated frame invents a branch regression.
           if (surface.readyText) {
-            await page.getByText(surface.readyText, { exact: true }).waitFor({ state: 'visible', timeout: 15000 })
+            // `.first()`: a ready record can show its text in several places at once (list, detail, picker).
+            await page.getByText(surface.readyText, { exact: true }).first().waitFor({ state: 'visible', timeout: 15000 })
           }
           // Panels that fetch after mount need a beat more. `settle` stays as the
           // FLOOR for that beat, but it is no longer the whole of it: a fixed sleep
@@ -1050,10 +1076,6 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
               + 'lib/i18n-surfaces.mjs with a comment saying why.')
           }
           await page.addScriptTag({ content: scanScript })
-
-          if (locale.mode === 'pseudo' && !pseudoSeen) {
-            pseudoSeen = await assertPseudoActive(page, surface)
-          }
           const findings = await page.evaluate(
             o => window.__I18N_SCAN.scanDocument(o),
             { mode: locale.mode, minLetters: 1, dnt: locale.mode === 'real' ? dnt : [] },
@@ -1078,11 +1100,6 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
     srv.close()
   }
 
-  if (locales.some(l => l.mode === 'pseudo') && !pseudoSeen) {
-    die(`[${label}] the en-XA catalog never rendered — this build is not a DEV build, so the `
-      + 'text assertions would have passed against English.\n'
-      + '    node scripts/check-i18n-render.mjs --build')
-  }
   // DNT is not asserted here — see the `LOCALES` docstring in
   // `lib/i18n-surfaces.mjs`. It cannot run under the pseudolocale (every term
   // renders accented by design), and with no real locale in the list there is
@@ -1146,6 +1163,11 @@ async function waitForSurfaceQuiet(page, net, surface, label) {
  * bundle renders plain English, every string is un-accented but also outside any
  * `[` … `]` unit... and the scan happily reports whatever English text it finds as
  * leaks, or — if the ledger was recorded the same way — reports nothing at all.
+ *
+ * Asked on EVERY surface, not once per run: each surface is a fresh page load, and
+ * the app renders English whenever the catalog chunk outlasts its bounded load
+ * wait (`CATALOG_LOAD_TIMEOUT_MS`), so one slow load on a busy runner would charge
+ * that surface's whole app shell as a `[vs-base]` regression.
  */
 async function assertPseudoActive(page, surface) {
   try {

@@ -69,9 +69,9 @@ def create_export_zip(
 
     *include_agent_templates* adds the agent templates the crews name, and the ones
     those name in turn (:func:`bundled_agent_templates`), under ``agents/`` with every
-    MCP server ``env`` and ``headers`` value replaced by a placeholder. The manifest
-    then lists them in ``agent_templates``. Off by default; with it off the archive is
-    unchanged. A memory-only export carries none.
+    MCP server ``env``, ``headers`` and ``oauth.clientSecret`` value replaced by a
+    placeholder. The manifest then lists them in ``agent_templates``. Off by default;
+    with it off the archive is unchanged. A memory-only export carries none.
     """
     if memory_only:
         include_sessions = False

@@ -1,4 +1,4 @@
-"""Deliver a single-agent cron result to where the job belongs.
+"""Deliver an agent cron result to where the job belongs.
 
 The duplicate and silent paths, the dashboard tab and bell, the channel the job was
 scheduled from, and the Slack post with its uploads; the dedup anchor advances only
@@ -46,11 +46,20 @@ async def _deliver_cron_agent_result(
     rh: str,
     _ctx_reading: Any,
     _turn_stats: dict[str, Any] | None,
+    *,
+    mcp_report: dict[str, Any] | None = None,
 ) -> str:
-    """Deliver a single-agent cron result: dedup, silent, dashboard, channel, Slack.
+    """Deliver an agent cron result: dedup, silent, dashboard, channel, Slack.
 
-    Runs inside the turn's ``try``, so a delivery error reaches the turn's
-    failure handler as before. Returns the result the job stores.
+    The result of a single-agent run, or of a multi-agent run's last agent, with
+    *session_key* and *client* that agent's. On the single-agent path this runs
+    inside the turn's ``try``, so a delivery error reaches the turn's failure
+    handler as before. Returns the result the job stores.
+
+    *mcp_report* is that session's MCP report payload, read while the session was
+    live by a caller that delivers after its reset (a multi-agent run, whose last
+    step resets its session first), since the reset clears the report. ``None``
+    reads it from *client* here.
     """
     if rh != job.last_posted_hash and self.dashboard_state:
         # A changed result of a crewmate's scheduled turn reaches that crewmate's
@@ -64,7 +73,7 @@ async def _deliver_cron_agent_result(
             job,
             session_key,
             result_text,
-            mcp_report=provider_mcp_payload(client),
+            mcp_report=provider_mcp_payload(client) if mcp_report is None else mcp_report,
         )
     if rh == job.last_posted_hash:
         job.consecutive_dupes += 1
@@ -349,6 +358,10 @@ async def _deliver_cron_agent_result(
                 # agent can create crons via cron_add), and the
                 # hand-rolled version of this had already forgotten to
                 # redact it once.
+                #
+                # A table here stays bullets, on purpose, unlike an
+                # uncaptioned reply (post_reply_text): the mrkdwn caption
+                # and the ack button share the first part's section.
                 parts = render_for_slack(
                     _cron_body,
                     limit=_CRON_MSG_LIMIT,
@@ -499,6 +512,7 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
             if not channel and dm_user:
                 channel = await self._open_dm_with_retry(dm_user, job.name)
             if channel:
+                # A table stays bullets here too: the mrkdwn caption leads the post.
                 parts = render_for_slack(
                     text, limit=_CRON_MSG_LIMIT, header=f"⏰ *Reminder: {job.name}*\n\n"
                 )

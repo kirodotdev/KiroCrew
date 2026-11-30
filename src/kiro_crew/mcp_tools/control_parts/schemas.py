@@ -184,6 +184,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "Human-readable task name (auto-derived from spec if omitted)",
                     },
+                    "include_memory": {
+                        "type": "boolean",
+                        "description": "Unset follows agent.subagent_memory (on by default).",
+                    },
                 },
                 "required": ["spec"],
             },
@@ -445,8 +449,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "name": "monitor_watch",
             "description": (
                 "Watch a supported pull request with cheap provider probes. The owning session "
-                "is woken only when a new revision needs action; unchanged, pending, retry, "
-                "and terminal probes use no agent turn. Available from dashboard, Slack, and "
+                "is woken when a new revision needs action and, while the pull request is "
+                "pending (not ready and not blocked on its author), once when its checks finish "
+                "green outside draft and, on GitHub, once each time a person other than its "
+                "author comments or leaves a review with text; unchanged, retry, terminal and "
+                "other pending probes use no agent turn. Available from dashboard, Slack, and "
                 "Discord sessions. One structured monitor per session."
                 + (_WATCH_STEER_STRUCTURED_DEFAULT if prefer_structured else "")
             ),
@@ -530,7 +537,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "legacy timer loop is stopped and leaves no record behind, so a "
                 "later monitor_inspect reports it as not armed. When a loop's work "
                 "is done, send the user ONE final report (what landed, what is "
-                "left, links) first, and stop the loop in a later step."
+                "left, links) first, and stop the loop in a later step. From a "
+                "turn this loop woke, re-arm or revise it with monitor_update "
+                "(dashboard, Slack, Discord), not monitor_stop then monitor_start "
+                "or monitor_watch: on dashboard and Slack, once that turn stops "
+                "the loop that woke it, the turn may not start a replacement, so "
+                "nothing is watching until a new user message."
             ),
             "inputSchema": {
                 "type": "object",

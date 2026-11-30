@@ -249,6 +249,47 @@ class TestATooOldPiIsRefusedByName:
         assert acp_client._pi_installed_version(str(wrapper)) is None
         assert acp_client._pi_version_issue(str(wrapper)) == ""
 
+    def _shim_with_manifest(self, tmp_path, manifest):
+        """A ``pi.cmd`` beside ``node_modules`` holding pi's package with *manifest*."""
+        package_dir = tmp_path / "node_modules" / "@earendil-works" / "pi-coding-agent"
+        package_dir.mkdir(parents=True)
+        (package_dir / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+        shim = tmp_path / "pi.cmd"
+        shim.write_text("@echo off\r\n", encoding="utf-8")
+        return str(shim)
+
+    def test_a_release_reads_as_its_three_numbers(self, tmp_path):
+        pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, "0.70.2")
+        assert acp_client._pi_installed_version(pi_bin) == ((0, 70, 2), acp_client.PI_NPM_PKG)
+
+    def test_a_manifest_without_a_version_is_let_through(self, tmp_path):
+        pi_bin = self._shim_with_manifest(tmp_path, {"name": acp_client.PI_NPM_PKG})
+        assert acp_client._pi_installed_version(pi_bin) is None
+        assert acp_client._pi_version_issue(pi_bin) == ""
+
+    def test_a_part_of_nine_digits_still_reads(self, tmp_path):
+        pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, "999999999.0.1")
+        assert acp_client._pi_installed_version(pi_bin) == (
+            (999999999, 0, 1),
+            acp_client.PI_NPM_PKG,
+        )
+
+    @pytest.mark.parametrize(
+        "version",
+        [
+            pytest.param("9" * 5000 + ".1.1", id="first-part-5000-digits"),
+            pytest.param("0.80." + "9" * 5000, id="last-part-5000-digits"),
+            pytest.param("1234567890.0.1", id="first-part-10-digits"),
+            pytest.param("0.1234567890.1", id="middle-part-10-digits"),
+        ],
+    )
+    def test_an_overlong_part_reads_as_an_unreadable_version(self, tmp_path, version):
+        pi_bin = self._shim_with_manifest(
+            tmp_path, {"name": acp_client.PI_NPM_PKG, "version": version}
+        )
+        assert acp_client._pi_installed_version(pi_bin) is None
+        assert acp_client._pi_version_issue(pi_bin) == ""
+
     def test_the_floor_itself_passes(self, tmp_path):
         floor = ".".join(str(part) for part in acp_client.PI_MIN_VERSION)
         pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, floor)

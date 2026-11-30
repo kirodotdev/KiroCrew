@@ -1010,6 +1010,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "model name and the names of ignored fields go back as the owner sent them.",
     ),
     (
+        "Crew API conversation history",
+        "dashboard/crew_api_conversation_lists.py",
+        "The input texts and the reply text of each kept turn of a conversation, "
+        "served by GET /v1/conversations/{conversation_id}/items. Each is redacted "
+        "again with the route's _redact on its way out, as a turn read back is. A "
+        "turn's failure reason is not served here.",
+    ),
+    (
         "Crew API response stream",
         "dashboard/crew_api_response_stream.py",
         "The text deltas of a streamed POST /v1/responses turn pass through "
@@ -1127,6 +1135,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "cut to 200 characters.",
     ),
     (
+        "Managed-environment failed step output",
+        "managed_env/engine.py",
+        "What a managed environment printed in a launch step that failed, kept before "
+        "the environment is deleted: its last 20 lines go to the gateway log, and the "
+        "first and last line that names a cause, each cut to 120 characters, to the "
+        "launch error the dashboard shows. Both pass the exfiltration-URL and "
+        "credential redactors first.",
+    ),
+    (
         "Browser page text handed to an app",
         "apps/browser_page_port.py",
         "Every string `ctx.browser.page(slot)` returns to an app's backend: the page "
@@ -1152,5 +1169,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "row. The row's text passes both redactors (exfiltration URLs and "
         "credentials) whole before URLs are shortened and the excerpt is cut, so "
         "a credential inside a long URL never reaches the excerpt.",
+    ),
+    (
+        "A Bot's held limits on its Profile tab",
+        "mate_held_rules.py",
+        "The stored text of each limit a Bot's move held for a person, on its way "
+        "to the Bot's Profile tab. The text can quote an old permission rule's "
+        "match, so each one passes the "
+        "exfiltration-URL and credential redactors (`redact`) before it leaves the "
+        "record, and a release compares the list it was sent with that same view.",
     ),
 )

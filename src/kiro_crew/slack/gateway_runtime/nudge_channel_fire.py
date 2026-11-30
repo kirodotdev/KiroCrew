@@ -54,8 +54,8 @@ if TYPE_CHECKING:
         is_thread_temporary,
         logger,
         nudge_cycle_header,
+        post_reply_text,
         provider_last_turn_usage,
-        render_for_slack,
         reset_current_trigger,
         run_in_embed_pool,
         save_conversation_turn_off_loop,
@@ -501,8 +501,7 @@ async def _fire_slack_inner_nudge(
     # turn itself already ran, so failures here don't fail the cycle).
     try:
         if response:
-            for part in render_for_slack(response):
-                await self.slack.post_message(channel, part, thread_ts)
+            await post_reply_text(self.slack, channel, response, thread_ts)
     except Exception:
         logger.exception("AutoNudge: slack posting failed for %s (turn ran)", key)
     # Persist for dashboard replay (mirrors subagent Slack injection).

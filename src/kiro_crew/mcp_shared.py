@@ -56,13 +56,13 @@ from kiro_crew.port_resolution import resolve_client_port_src
 from kiro_crew.sel import sel
 from kiro_crew.session_directive import neutralize_markers
 from kiro_crew.session_token_sig import session_key_from_env_token
-from kiro_crew.validation import (
+from kiro_crew.validation_parts.field_engine import ValidationError
+from kiro_crew.validation_parts.wire_envelopes import (
     JSONRPC_INTERNAL_ERROR,
     JSONRPC_INVALID_PARAMS,
     JSONRPC_INVALID_REQUEST,
     JSONRPC_PARSE_ERROR,
     JsonRpcEnvelopeError,
-    ValidationError,
     build_tool_response,
     validate_jsonrpc_request,
     validate_jsonrpc_response,
@@ -281,6 +281,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         request_progress_token,
     )
     from kiro_crew.mcp_shared_dispatch import (  # noqa: F401
+        _EOF_JOIN_SECS,
         _POLL_SECS,
         _WORKER_WAIT_SECS,
         JSONRPC_METHOD_NOT_FOUND,
@@ -315,6 +316,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RETIRED_POLICY_CACHE_MAX,
         _STARTUP_RACE_CACHE_TTL,
         _UNRESOLVED_REFUSES_CALL,
+        ID_PATTERN_STARTS,
         REGISTRY_LOCAL_CONTROL_PLANE_FIELD,
         ToolPolicy,
         _ambient_audit_session,

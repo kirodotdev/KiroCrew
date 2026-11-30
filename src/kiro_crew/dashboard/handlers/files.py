@@ -221,6 +221,7 @@ from kiro_crew.dashboard.file_api.path_probe import (  # noqa: F401
     _probe_request_path,
     _run_path_probe,
     _tracked_path_probe,
+    _unc_path_refused,
     _validate_dashboard_path,
 )
 from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
@@ -342,6 +343,9 @@ from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     require_owner_dashboard_request,
 )
 from kiro_crew.dashboard.handlers.messaging import _resolve_session_target  # noqa: F401
+from kiro_crew.dashboard.handlers.prompts_paths import (  # noqa: F401 - owner: uploads
+    _is_path_too_long_error,
+)
 from kiro_crew.dashboard.origin import is_direct_local_request  # noqa: F401
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SESSION_FOLDER_ROOT_MAX_CHARS,
@@ -381,6 +385,7 @@ from kiro_crew.hooks import (  # noqa: F401
     is_unc_shape,
     safe_read_file_bytes,
     safe_read_prefix,
+    unc_probe_allowed,
 )
 from kiro_crew.image_refs import PATH_MARKS  # noqa: F401 - owner: uploads
 from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned_io
@@ -781,6 +786,9 @@ _ALLOWED_DOC_EXT = {
     ".ppt",
     ".pptx",
     ".potx",
+    # Outlook messages. No signature check: .msg also names plain-text files
+    # (ROS message definitions, Tcl message catalogs).
+    ".msg",
     ".odt",
     ".ods",
     ".odp",
@@ -894,6 +902,13 @@ _READ_PATH_EXTRA_MAGIC: tuple[tuple[bytes, str], ...] = (
 #: program holds the file without sharing it for reading (a Windows sharing or
 #: lock violation), and the same request succeeds once that program closes it.
 _FILE_BUSY_ERROR = "the file is open in another program; close it there and retry"
+#: The ``error`` a file read answers with its 400 ``unc_path_refused``: opening a
+#: network path makes Windows connect to that host, so only shares under the
+#: gateway's own folders are opened (see ``hooks.unc_probe_allowed``).
+_UNC_PATH_REFUSED_ERROR = (
+    "network (UNC) paths outside Kiro Crew's own folders are not opened; for a WSL "
+    "project, run Kiro Crew inside WSL and open its dashboard from the Windows browser"
+)
 
 
 #: Canonical upload extension per sniffed raster type: the suffix a mislabelled

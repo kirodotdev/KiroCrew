@@ -238,6 +238,27 @@ class TestSettingsStore:
         r._settings_path().write_text("not json")
         assert r._load_settings() == {"base_path": "", "model": ""}
 
+    def test_a_utf8_byte_order_mark_is_dropped_before_the_parse(self, tmp_path):
+        # PowerShell 5.1's ``Set-Content -Encoding UTF8`` and Windows editors
+        # prepend U+FEFF; ``json.loads`` refuses it, so the settings read as
+        # "no settings" and a new spec landed in the default folder.
+        r._settings_path().parent.mkdir(parents=True, exist_ok=True)
+        body = json.dumps({"base_path": str(tmp_path), "model": "test-model-x"})
+        r._settings_path().write_text(body, encoding="utf-8-sig")
+        assert r._load_settings() == {"base_path": str(tmp_path), "model": "test-model-x"}
+
+    def test_a_utf16_file_reads_as_the_default_and_names_the_repair(self, caplog):
+        import logging
+
+        r._settings_path().parent.mkdir(parents=True, exist_ok=True)
+        r._settings_path().write_text(json.dumps({"base_path": "x"}), encoding="utf-16")
+        with caplog.at_level(logging.WARNING, logger=r.logger.name):
+            assert r._load_settings() == {"base_path": "", "model": ""}
+        logged = [x.getMessage() for x in caplog.records if x.name == r.logger.name]
+        assert len(logged) == 1
+        assert str(r._settings_path()) in logged[0]
+        assert "UTF-16" in logged[0] and "re-save it as UTF-8" in logged[0]
+
     def test_a_non_string_base_path_is_normalized_at_the_read_chokepoint(self):
         # {"base_path": []} is a dict, so an outer-shape-only guard passed it and
         # every reader then called .strip() on a list -- a 500 on spec creation.

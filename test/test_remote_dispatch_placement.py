@@ -73,7 +73,7 @@ class Crews:
             return 200, {"ok": True}  # the title rename
         self.creates.append(iid)
         if crew.get("create") == "busy":
-            return 503, _BUSY
+            return 503, crew.get("busy", _BUSY)
         if crew.get("create") == "refused":
             return 500, {"error": "boom"}
         item_id = body["work_item"]["item_id"]
@@ -283,6 +283,69 @@ def test_every_crew_busy_leaves_the_item_open_and_unbound(recorded, crews):
     _run(crews, 1, body)
 
 
+@pytest.mark.parametrize(
+    "payload, detail",
+    [
+        (
+            {"short": "memory", "headroom": {"mem_free_gb": 23.4, "open_workers": 4}},
+            "23.4 GB available, 4 open hub workers each holding one estimate",
+        ),
+        (
+            {"short": "disk", "headroom": {"disk_free_gb": 3.0, "open_workers": 1}},
+            "3.0 GB free, 1 open hub worker holding one estimate",
+        ),
+        (
+            {"short": "cpu", "headroom": {"load_per_cpu": 1.25, "open_workers": 0}},
+            "load 1.25 per cpu, 0 open hub workers",
+        ),
+    ],
+)
+def test_crew_busy_names_what_the_peer_measured_and_reserved(payload, detail):
+    exc = routes.CrewBusyError(payload)
+    assert exc.message == f"that crew has no room: it is short on {payload['short']} ({detail})"
+    assert exc.reason == f"short on {payload['short']} ({detail})"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"short": "memory"},
+        {"short": "memory", "headroom": "23.4"},
+        {"short": "memory", "headroom": {"mem_free_gb": "23.4", "open_workers": True}},
+        {"short": "memory", "headroom": {"mem_free_gb": -1.0, "open_workers": -4}},
+        {"short": "memory", "headroom": {"mem_free_gb": float("nan"), "open_workers": 2.0}},
+        {"short": "memory", "headroom": {"mem_free_gb": 10**309, "open_workers": 10**309}},
+    ],
+)
+def test_crew_busy_with_no_readable_headroom_names_only_the_short_word(payload):
+    exc = routes.CrewBusyError(payload)
+    assert exc.message == "that crew has no room: it is short on memory"
+    assert exc.reason == "short on memory"
+
+
+def test_a_busy_crew_s_measurements_reach_the_none_available_refusal(recorded, crews):
+    crews.add(
+        "a",
+        create="busy",
+        busy={
+            "code": "crew_busy",
+            "short": "memory",
+            "headroom": {"mem_free_gb": 23.4, "open_workers": 4},
+        },
+    )
+    crews.add("b", mem=10, create="busy")
+
+    async def body(state, items):
+        exc = await _refused(state, items[0])
+        assert exc.code == placement.CREW_NONE_AVAILABLE
+        assert (
+            "a answered crew_busy: short on memory (23.4 GB available, "
+            "4 open hub workers each holding one estimate); b answered crew_busy: short on disk"
+        ) in exc.message
+
+    _run(crews, 1, body)
+
+
 def test_a_refusal_other_than_busy_stops_the_placement(recorded, crews):
     crews.add("a", mem=40, create="refused")
     crews.add("b", mem=10)
@@ -301,7 +364,6 @@ def test_a_refusal_other_than_busy_stops_the_placement(recorded, crews):
     "over",
     [
         {"state": "disconnected"},
-        {"version": "0.0.1"},
         {"headroom": {"mem_free_gb": 50, "disk_free_gb": 200, "load_per_cpu": 1.0}},
         {"headroom": {"mem_free_gb": 1.9, "disk_free_gb": 200, "load_per_cpu": 0}},
         {"headroom": {"mem_free_gb": 50, "disk_free_gb": 9.9, "load_per_cpu": 0}},
@@ -319,6 +381,17 @@ def test_an_ineligible_crew_is_skipped(recorded, crews, over):
 
     _run(crews, 1, body)
     assert crews.creates == ["b"]
+
+
+def test_a_version_skewed_crew_is_still_placed_on(recorded, crews):
+    crews.add("a", mem=99, version="0.0.1")
+    crews.add("b", mem=4)
+
+    async def body(state, items):
+        assert await _place(state, items[0]) == "a"
+
+    _run(crews, 1, body)
+    assert crews.creates == ["a"]
 
 
 def test_a_stalling_crew_probe_is_skipped(recorded, crews, monkeypatch):
@@ -634,8 +707,8 @@ def test_no_qualifying_crew_is_refused_naming_what_each_lacked(recorded, crews, 
 
 @pytest.mark.parametrize(
     "unread",
-    [{"headroom_status": 404}, {"version": "0.0.1"}],
-    ids=["headroom-404", "version-mismatch"],
+    [{"headroom_status": 404}],
+    ids=["headroom-404"],
 )
 def test_a_crew_that_could_not_be_read_is_named_in_the_refusal(recorded, crews, unread):
     crews.add("a", headroom=_room(tags=["cpu"]))

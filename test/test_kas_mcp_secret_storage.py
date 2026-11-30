@@ -301,6 +301,70 @@ async def test_a_stale_process_cannot_delete_a_grant_stored_since(tmp_path):
     assert await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {}
 
 
+def _sign_in(refresh: str, saved_at: int = 0, access: str = "") -> str:
+    """A ``tokens`` value shaped like the engine's: a re-save changes only the timestamps."""
+    doc = {
+        "access_token": access or f"at-{refresh}",
+        "refresh_token": refresh,
+        "created_at": saved_at,
+    }
+    return json.dumps(doc)
+
+
+async def _store_sign_in(server: kss.SecretStorageServer, value: str) -> dict:
+    return await server.answer(kss.METHOD_SECRET_STORE, {"key": _TOKENS_KEY, "value": value})
+
+
+async def _saved(tmp_path) -> dict:
+    return await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY})
+
+
+@pytest.mark.asyncio
+async def test_a_resave_does_not_put_back_a_refresh_token_replaced_since(tmp_path, caplog):
+    """A and B read R1, A refreshes to R2, then B re-saves R1 before its own refresh."""
+    caplog.set_level(logging.INFO, logger=kss.logger.name)
+    await _store_sign_in(_server(tmp_path), _sign_in("R1"))
+    a, b = _server(tmp_path), _server(tmp_path)
+    for engine in (a, b):
+        await engine.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY})
+    await _store_sign_in(a, _sign_in("R2"))
+
+    assert await _store_sign_in(b, _sign_in("R1", saved_at=1)) == {}
+    assert await _saved(tmp_path) == {"value": _sign_in("R2")}
+    skipped = (
+        f"MCP sign-in for server {_SERVER_ID}: sign-in not saved again: same tokens as this"
+        " engine last read or saved"
+    )
+    assert _sign_in_lines(caplog).count(skipped) == 1
+
+
+@pytest.mark.asyncio
+async def test_two_refreshes_from_one_refresh_token_both_land(tmp_path):
+    """Each carries newly issued tokens, so the last one is the saved sign-in."""
+    await _store_sign_in(_server(tmp_path), _sign_in("R1"))
+    a, b = _server(tmp_path), _server(tmp_path)
+    for engine in (a, b):
+        await engine.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY})
+    await _store_sign_in(a, _sign_in("R2"))
+    await _store_sign_in(b, _sign_in("R3"))
+    assert await _saved(tmp_path) == {"value": _sign_in("R3")}
+
+
+@pytest.mark.asyncio
+async def test_one_engine_saves_each_refresh_and_not_its_resaves(tmp_path):
+    server = _server(tmp_path)
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {}
+    await _store_sign_in(server, _sign_in("R1"))
+    await _store_sign_in(server, _sign_in("R1", saved_at=1))
+    assert await _saved(tmp_path) == {"value": _sign_in("R1")}
+    # A refresh that keeps the refresh token still brings a new access token.
+    await _store_sign_in(server, _sign_in("R1", access="at-2"))
+    assert await _saved(tmp_path) == {"value": _sign_in("R1", access="at-2")}
+    # The recorded revision is the last write's, so this engine's clear removes it.
+    await server.answer(kss.METHOD_SECRET_DELETE, {"key": _TOKENS_KEY})
+    assert await _saved(tmp_path) == {}
+
+
 @pytest.mark.asyncio
 async def test_a_process_that_read_nothing_cannot_delete_a_grant_stored_since(tmp_path):
     a, b = _server(tmp_path), _server(tmp_path)

@@ -9,6 +9,7 @@ import { DndContext, closestCenter, DragOverlay } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { toggleBottomTerminal } from '../../hooks/useBottomTerminal'
 import { focusPopout as focusTerminalPopout } from '../../utils/terminalPopout'
+import { preloadTerminalOnIntent } from '../../components/terminalSessions'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { isAppNavId } from '../../appNotificationBadges'
@@ -19,7 +20,8 @@ import { appPathname } from '../../lib/basePath'
 import { MOBILE_NAV_WIDTH, type AppShell } from '../appShell'
 import { NavItem, NavBadge, NavRowLayoutKey } from './navRow'
 import { AppRowPopoutAction } from './appRowPopoutAction'
-import { DockMatesSection, useDockMates } from './matesDock'
+import { appRegistryPrefetchHandlers } from '../../components/appRegistryPrefetch'
+import { DockMatesSection, useDockMates, useDockMatesSectionOpen } from './matesDock'
 import { hiddenChromeProps } from '../focus/focusChrome'
 import { coversPaneProps } from '../../hooks/paneVisibility'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
@@ -35,7 +37,7 @@ import { AccountAvatar, ACCOUNT_AVATAR_RAIL_PX, ACCOUNT_AVATAR_TOUCH_PX } from '
 export function ShellNavRail({ shell }: { shell: AppShell }) {
   const {
     settingsDotLabel, terminalEnabled, terminalPoppedOut, bottomTerminalOpen, mobileConnectOpen,
-    setMobileConnectOpen, hasRenderableMobileConnect, activeSlotProject, navigate, branding, botName, avatar,
+    setMobileConnectOpen, hasRenderableMobileConnect, getActiveSlotProject, navigate, branding, botName, avatar,
     isMobile, focusActive, focusChromeInert, railPeek, railPeekSurface, mobileNavMounted, mobileNavOpen, mobileNavX, mobileNavPanelRef,
     mobileNavScrimRef, mobileNavScrim, closeMobileNavDrawer, advertisedNavItems, sortedAppGroup,
     activeAppDragId, appDndSensors, handleAppDragStart, handleAppDragEnd, handleAppDragCancel, APPS_NAV_LIMIT,
@@ -45,8 +47,11 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
     discoverNavActive, isChat, navRowActive,
   } = shell
   // A docked mate's row is the lit one while its chat is open; lighting the
-  // Mates page row too would mark two rows as "you are here".
+  // Mates page row too would mark two rows as "you are here". With the
+  // section put away that row is gone, so the Mates page row stands in.
   const { openIsDocked } = useDockMates()
+  const [matesSectionOpen, toggleMatesSection] = useDockMatesSectionOpen()
+  const openMateLit = openIsDocked && (effectiveCollapsed || matesSectionOpen)
   // Everything above the bottom block scrolls as ONE region: the menu row, the
   // primary destinations, the starred mates and the Apps list. Its scrollbar is
   // hidden, so the bottom edge fades while anything sits below the fold. The
@@ -71,7 +76,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
       path={n.path}
       label={surfaceLabel(n)}
       icon={n.icon}
-      active={navRowActive(n.path) && !(n.id === 'members' && openIsDocked)}
+      active={navRowActive(n.path) && !(n.id === 'members' && openMateLit)}
       collapsed={effectiveCollapsed}
       onClick={closeMobileNav}
       // The chat row, while chat is the page on screen, toggles the sessions
@@ -171,7 +176,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           {!effectiveCollapsed && <div aria-hidden="true" className="h-px bg-border shrink-0 mb-[7px]" />}
           {advertisedNavItems.filter(n => n.group === 'Main').map(n => <div key={n.id}>{renderNavRow(n)}</div>)}
         </div>
-        <DockMatesSection collapsed={effectiveCollapsed} isMobile={isMobile} onNavigate={closeMobileNav} onDragActiveChange={setMateDragActive} />
+        <DockMatesSection collapsed={effectiveCollapsed} isMobile={isMobile} sectionOpen={matesSectionOpen} onToggleSection={toggleMatesSection} onNavigate={closeMobileNav} onDragActiveChange={setMateDragActive} />
         <div className="shrink-0 flex flex-col gap-0.5 px-2">
           {/* Apps section: the old single "Explore" header link split into two
               nav rows — Discover (the storefront, /apps) and Library
@@ -291,14 +296,14 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 <SortableContext items={sortableRows.map(n => n.id)} strategy={verticalListSortingStrategy}>
                   {sortableRows.map(n => (
                     <AppRailMenu key={n.id} row={n} dragActive={dragActive}>
-                      <div role="presentation"><SortableAppNavRow id={n.id}>{renderAppRow(n)}</SortableAppNavRow></div>
+                      <div role="presentation" {...appRegistryPrefetchHandlers}><SortableAppNavRow id={n.id}>{renderAppRow(n)}</SortableAppNavRow></div>
                     </AppRailMenu>
                   ))}
                 </SortableContext>
                 {/* Pulled-in active overflow row(s): static, non-draggable. */}
                 {pulledInRows.map(n => (
                   <AppRailMenu key={n.id} row={n} dragActive={dragActive}>
-                    <div role="presentation">{renderAppRow(n)}</div>
+                    <div role="presentation" {...appRegistryPrefetchHandlers}>{renderAppRow(n)}</div>
                   </AppRailMenu>
                 ))}
                 {/* The ghost has no menu because it is a second rendering of the dragged row. */}
@@ -348,8 +353,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   /* While popped out: focus only (a refused programmatic
                      focus is a harmless no-op). Explicit re-dock lives in the
                      TerminalDetachedBar below -- never a timing heuristic. */
-                  onClickOverride={() => { if (terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(activeSlotProject) }}
-                  {...uiLocation('shell.terminal')}
+                  onClickOverride={() => { if (terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(getActiveSlotProject()) }}
+                  {...uiLocation('shell.terminal', preloadTerminalOnIntent)}
                 />
               )}
               {hasRenderableMobileConnect && (

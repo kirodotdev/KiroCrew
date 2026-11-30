@@ -450,10 +450,8 @@ def parse_markdown_spec(text: str) -> dict[str, Any]:
     except yaml.YAMLError as exc:
         raise ValueError(f"markdown agent spec frontmatter is not valid YAML: {exc}") from exc
     except RecursionError as exc:
-        # PyYAML composes and constructs nested collections recursively, so a
-        # frontmatter nested hundreds of levels deep (well within the size cap)
-        # exhausts the interpreter stack. That is bad content, not a crash the
-        # caller should see: same class as any other unparseable frontmatter.
+        # The shared loader refuses nesting past its cap as a YAMLError above, so
+        # the composer stays far from the stack limit; this stays the last line.
         raise ValueError("markdown agent spec frontmatter is nested too deeply") from exc
     if loaded is None:
         loaded = {}

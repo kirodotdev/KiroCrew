@@ -73,6 +73,18 @@ class ChatSlotRefused(PermissionError):
     """The slot or loop is not one of this app's own."""
 
 
+class ChatSlotProjectRefused(ValueError):
+    """``open(project=)`` named a directory the new-chat route refuses (seam level 21).
+
+    *code* is the route's own: ``not_a_directory``, ``sensitive_path`` or
+    ``workspace_overlaps_data_home``.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 def _host(module: str, name: str) -> Any:
     """``module.name``, read when called so a moved or replaced name is seen."""
     return getattr(importlib.import_module(module), name)
@@ -132,6 +144,22 @@ async def _await_cancelled(task: asyncio.Task[Any], what: str) -> None:
         pass
     except Exception:
         logger.debug("turn task raised while %s", what, exc_info=True)
+
+
+def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*meta* without its ``sendId`` when the dashboard's own check refuses it.
+
+    ``chat_delivery.normalize_send_id``, read when called: the shape (the id
+    alphabet, at most ``SEND_ID_MAX_LEN``) and a credential scan that finds nothing.
+    A refused id is removed, never rewritten, as every dashboard send treats it.
+    """
+    if not isinstance(meta, dict) or "sendId" not in meta:
+        return meta
+    normalize = _host("kiro_crew.dashboard.chat_delivery", "normalize_send_id")
+    if normalize(meta.get("sendId")) is not None:
+        return meta
+    kept = {key: value for key, value in meta.items() if key != "sendId"}
+    return kept or None
 
 
 class ChatSlotSDK:
@@ -258,7 +286,15 @@ class ChatSlotSDK:
         await _load_window(restored)
         return restored
 
-    async def open(self, state: Any, key: str, *, hidden: bool = False) -> tuple[Any, bool]:
+    async def open(
+        self,
+        state: Any,
+        key: str,
+        *,
+        hidden: bool = False,
+        project: str | None = None,
+        model: str | None = None,
+    ) -> tuple[Any, bool]:
         """This app's slot under *key*, created when absent: ``(slot, created)``.
 
         A slot already under *key* that is not this app's (another app's, or an
@@ -279,9 +315,22 @@ class ChatSlotSDK:
         while ``may_hide_sessions`` holds for this app (read off the event loop);
         otherwise :class:`ChatSlotRefused` and nothing is created. An existing slot
         keeps the mode it has.
+
+        *project* and *model* (seam level 21) are stamped on a new slot only, as
+        ``POST /api/chat/slots`` stamps a create's: *project* is judged by the same
+        check that route runs (``slot_create._resolved_birth_project``: a directory,
+        no Windows share outside the gateway's roots, not a sensitive path, not
+        overlapping the data home), off the event loop and before the last lookup,
+        and a refusal raises :class:`ChatSlotProjectRefused` with the route's code
+        and creates nothing; *model* must be a string, ``""`` the default, which the
+        chat runner resolves at each turn as for any slot. An existing slot keeps the
+        project and model it has, and neither is judged then.
         """
         self.check_key(key)
+        if model is not None and not isinstance(model, str):
+            raise ValueError("model must be a string")
         existing = state.get_slot(key)
+        birth_project = ""
         if existing is None:
             meta = await asyncio.to_thread(self._saved_meta, state, key)
             if meta and str(meta.get("app") or "") != self._app:
@@ -293,21 +342,39 @@ class ChatSlotSDK:
                         f"{self._app!r} may not hide its chats: it must declare "
                         "permissions.hiddenSessions and be enabled and trusted"
                     )
+            if project is not None:
+                birth_project = await self._judged_project(project)
             existing = state.get_slot(key)
         if existing is not None:
             self._require_own(existing)
             await _load_window(existing)
             return existing, False
+        # An empty model leaves the choice to the chat runner, as the route does.
+        chosen: dict[str, Any] = {"model": model} if model else {}
         if hidden:
-            slot = state.get_or_create_slot(name=key, app=self._app, mode=self._app)
+            slot = state.get_or_create_slot(name=key, app=self._app, mode=self._app, **chosen)
         else:
-            slot = state.get_or_create_slot(name=key, app=self._app)
+            slot = state.get_or_create_slot(name=key, app=self._app, **chosen)
         # get_or_create_slot folds the key to the session-file charset and answers
         # a slot already under the folded form; one that is not this app's is
         # refused like an existing one.
         if getattr(slot, "_app", None) != self._app:
             raise ChatSlotRefused(f"chat slot {key!r} is held by someone else")
+        if birth_project and not getattr(slot, "project", ""):
+            slot.project = birth_project
         return slot, True
+
+    async def _judged_project(self, project: str) -> str:
+        """*project* resolved by the new-chat route's own check, or :class:`ChatSlotProjectRefused`."""
+        judge = _host("kiro_crew.dashboard.chat_handlers", "_resolved_birth_project")
+        resolved, refusal = await judge(project, caller=f"app:{self._app}")
+        if refusal is None:
+            return str(resolved)
+        _status, payload = refusal
+        raise ChatSlotProjectRefused(
+            str(payload.get("code") or "not_a_directory"),
+            f"project refused: {payload.get('error') or 'not a directory'}",
+        )
 
     def set_title(self, state: Any, slot: Any, title: str, *, only_untitled: bool = False) -> bool:
         """Title this app's *slot* and push it to the sidebar; whether it was set.
@@ -379,8 +446,17 @@ class ChatSlotSDK:
         a sidebar row must come through :meth:`open` or :meth:`restore` first, which
         read its rows in off the event loop; one that has not raises
         ``RuntimeError``.
+
+        A ``sendId`` in *meta* is checked by the dashboard's own rule
+        (``chat_delivery.normalize_send_id``, seam level 21): an id outside its
+        alphabet or length, or one the credential scan would redact, is dropped
+        before the user row or the queue entry carries it, as ``POST /api/chat``
+        treats it as absent. It is persisted and pushed without the outbound
+        redaction the message text gets, so it is never rewritten, only kept or
+        dropped.
         """
         self._require_live(state, slot)
+        meta = _with_usable_send_id(meta)
         if getattr(slot, "window_pending", False) is True:
             raise RuntimeError("open() the slot first: its rows are not read in yet")
         if reservation is not None and getattr(slot, "task", None) is reservation:
@@ -566,14 +642,44 @@ class ChatSlotSDK:
         (replaced since the caller captured it) is left alone. A slot-close hook
         this app registered runs, as for a person's close.
 
-        Returns ``False`` when the close did not commit: the gateway has put the
-        slot back where the key allows, and the caller should not report the
+        A running turn is cancelled BEFORE the close and waited for up to
+        :data:`TURN_CANCEL_WAIT_SECS` (seam level 21). One that outlives the wait
+        (a provider that suppresses cancellation) keeps the slot registered and
+        open, untouched by the close, and the archive answers ``False``: the slot
+        stays addressable for a retry once the turn ends, and the caller knows a
+        task that can still act for it is alive. So does a turn the queue started
+        on the slot during the wait, in place of the cancelled one.
+
+        Returns ``False`` when the close did not commit, too: the gateway has put
+        the slot back where the key allows, and the caller should not report the
         conversation gone.
         """
         self._require_own(slot)
         if state.get_slot(slot.key) is not slot:
             return True
         self.discard_queued(slot)
+        task = getattr(slot, "task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            await _await_cancelled(task, "archiving a slot")
+            if not task.done():
+                logger.warning(
+                    "%s: a cancelled turn outlived the wait; the slot stays open", self._app
+                )
+                return False
+            if state.get_slot(slot.key) is not slot:
+                return True
+            # The wait is an await: a send in it may have queued work again, and the
+            # queue's hand-off may already have started the next turn on this slot.
+            self.discard_queued(slot)
+            successor = getattr(slot, "task", None)
+            if successor is not None and successor is not task and not successor.done():
+                logger.warning(
+                    "%s: a queued turn started while the cancelled one ended; the slot "
+                    "stays open",
+                    self._app,
+                )
+                return False
         close = _host("kiro_crew.dashboard.chat_handlers", "close_slot")
         try:
             await close(state, slot, slot.key)
@@ -661,6 +767,7 @@ class ChatSlotSDK:
         max_cycles: int,
         stop_sentinel_path: str = "",
         caller: str = "",
+        max_runtime_secs: int | None = None,
     ) -> tuple[Any | None, str | None, int]:
         """Arm an AutoNudge loop on this app's *slot*: ``(loop, error, status)``.
 
@@ -670,8 +777,22 @@ class ChatSlotSDK:
         *caller* is the requesting user, for the audit row. A loop is armed only
         when *error* is ``None``. When AutoNudge is not running the answer is
         ``(None, <reason>, 503)``.
+
+        *max_runtime_secs* bounds the loop: 1 up to the owner's
+        ``monitoring.max_runtime_secs`` ceiling, which is also the default, so an
+        app loop always ends. Out of range is ``(None, <reason>, 400)``.
         """
         self._require_live(state, slot)
+        limits = _host("kiro_crew.monitoring.limits", "runtime_ceiling_secs")
+        validate = _host("kiro_crew.monitoring.limits", "validate_runtime_secs")
+        try:
+            runtime = (
+                limits()
+                if max_runtime_secs is None
+                else validate(max_runtime_secs, allow_unbounded=False)
+            )
+        except ValueError as exc:
+            return None, str(exc), 400
         get_instance = _optional_host("kiro_crew.autonudge", "get_instance")
         service = get_instance() if get_instance is not None else None
         if service is None:
@@ -685,6 +806,7 @@ class ChatSlotSDK:
             idle_secs=idle_secs,
             max_cycles=max_cycles,
             stop_sentinel_path=stop_sentinel_path,
+            max_runtime_secs=runtime,
             source=f"app:{self._app}",
             caller=caller,
         )

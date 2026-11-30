@@ -81,6 +81,7 @@ from kiro_crew.dashboard.chat_runner import (
 from kiro_crew.dashboard.harness_notice_rows import notice_row
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
@@ -1169,7 +1170,7 @@ def _ticking(client: AcpClient, clock: ManualClock, msg: JsonRpcMessage) -> None
         return _line(msg)
 
     stdout = types.SimpleNamespace(readline=readline)
-    client._process = types.SimpleNamespace(stdout=stdout, returncode=None)
+    client._process = types.SimpleNamespace(stdout=stdout, returncode=None, pid=UNALLOCATABLE_PID)
 
 
 @pytest.mark.asyncio

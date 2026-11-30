@@ -508,7 +508,8 @@ line.
 The table's probe carries no token, so a server whose saved sign-in stopped working answers
 it with its challenge and reads the same as a working one: Signed in, no tools listed. A row
 the owner added from the page (`ownerSignIn`) offers Sign in again there, which replaces
-tokens the engine could not refresh (the report table above). A row with a held grant that
+tokens the engine could not refresh (the report table above); one whose sign-in Crew holds
+(`authCrewHeld`) does not. A row with a held grant that
 the page cannot sign in to (added any other way, so the gateway refuses its mint) says in
 words instead of showing nothing: it is signed in, this page cannot list its tools, a tool
 call in chat is the real check, and if a tool fails a chat message naming the server signs
@@ -1704,6 +1705,14 @@ the row, the audit, a log line or the page. `access_denied` covers both a user
 who declined and an organization policy that blocks the client, so the card's
 copy names both. Every listener (the shared loopback, a pre-registered card's
 own port, the public route) answers through the same `SignIn._callback`.
+A callback with a usable code holds its page until `SignIn.finish` settles: it
+says "Signed in" only once the code swap and the vault write landed, says the
+sign-in did not finish when either failed or the sign-in was shut down, and
+after `_CALLBACK_PAGE_WAIT_SECS` (45 s) points the user back to Kiro Crew for
+the result. Each page is a fixed string. The dashboard's return-address relay
+waits `_CALLBACK_STATUS_TIMEOUT_SECS` for the status line, longer than that
+hold, so a slow swap is not reported as an unreachable callback. Both waits
+live in `connections/callback_timing.py`, so the relay never loads `crew_oauth`.
 
 A registry entry with an `org_admin_guide` (a `<file>.md#<anchor>` docs
 section, DCR entries only; Atlassian today) gets `signInRedirect` on its

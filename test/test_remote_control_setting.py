@@ -462,6 +462,49 @@ class TestTheTerminalCommand:
             "by_default": False,
         }
 
+    @pytest.mark.parametrize(
+        "url, why",
+        [
+            ("lease.example.com", "the lease service URL must start with https://"),
+            (
+                "http://lease.example.com",
+                "the lease service URL must be https:// (http:// only for a loopback port-forward)",
+            ),
+            ("https://lease.example.com", None),
+        ],
+    )
+    def test_status_says_a_lease_url_the_start_refuses_cannot_start(
+        self, config_file, monkeypatch, capsys, url, why
+    ) -> None:
+        from kiro_crew import edition
+        from kiro_crew.relay_client.provider import RelaySettings, RelaySettingsError
+        from kiro_crew.remote_control.cli import LOCKED_NOTICE, run
+
+        # The Region is not used while a URL is set, so an unknown one adds nothing.
+        tunnel = {"relay_enabled": True, "relay_lease_url": url, "relay_lease_region": "xx-test-9"}
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        problem = f"tunnel.relay_lease_url: {why}" if why else None
+        with pytest.raises(SystemExit):
+            run(_cli("status"))
+        text = f"Remote Control: can't start\n   {problem}\n" if why else "Remote Control: on\n"
+        assert capsys.readouterr().out == text
+        with pytest.raises(SystemExit):
+            run(_cli("status", "--json"))
+        state = {"requested": True, "locked": False, "by_default": False}
+        assert json.loads(capsys.readouterr().out) == (
+            {**state, "problem": problem} if why else state
+        )
+        if why:
+            # The words the start itself logs for these settings.
+            with pytest.raises(RelaySettingsError) as refused:
+                RelaySettings.from_config(KiroCrewConfig.load()).validate()
+            assert str(refused.value) == problem
+        # A locked build never starts the relay, so it names no problem.
+        monkeypatch.setattr(edition, "is_lts", lambda: True)
+        with pytest.raises(SystemExit):
+            run(_cli("status"))
+        assert capsys.readouterr().out == f"Remote Control: off\n{LOCKED_NOTICE}\n"
+
     def test_a_locked_build_refuses_on_and_status_says_why(
         self, config_file, monkeypatch, capsys
     ) -> None:

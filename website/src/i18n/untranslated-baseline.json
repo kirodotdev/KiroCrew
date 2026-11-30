@@ -217,10 +217,6 @@
       "total": 1,
       "expression": 1
     },
-    "hooks/usePopoutSync.ts": {
-      "total": 1,
-      "template": 1
-    },
     "hooks/useVoiceInput.ts": {
       "total": 1,
       "array": 1
@@ -279,47 +275,6 @@
     },
     "pages/LocalStorageDebug.tsx": {
       "total": 1,
-      "template": 1
-    },
-    "pages/scenes/GhostScene.tsx": {
-      "total": 3,
-      "template": 3
-    },
-    "pages/scenes/mission-control/MissionControlScene.tsx": {
-      "total": 17,
-      "array": 2,
-      "prose": 11,
-      "template": 4
-    },
-    "pages/scenes/NeuralConstellationScene.tsx": {
-      "total": 12,
-      "array": 4,
-      "prose": 1,
-      "template": 7
-    },
-    "pages/scenes/OfficeScene.tsx": {
-      "total": 3,
-      "prose": 1,
-      "template": 2
-    },
-    "pages/scenes/PandaOfficeScene.tsx": {
-      "total": 7,
-      "array": 4,
-      "prose": 1,
-      "template": 2
-    },
-    "pages/scenes/UnderwaterLabScene.tsx": {
-      "total": 2,
-      "prose": 1,
-      "template": 1
-    },
-    "pages/scenes/WateringHoleScene.tsx": {
-      "total": 1,
-      "template": 1
-    },
-    "pages/scenes/WizardTowerScene.tsx": {
-      "total": 6,
-      "prose": 5,
       "template": 1
     },
     "pages/SchedulePage.tsx": {

@@ -88,6 +88,8 @@ from kiro_crew.agent_files import (
     is_owned_agent_name,
     kas_wire_agent_id,
 )
+from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
+from kiro_crew.mcp_provenance import COPIED_KEY
 from kiro_crew.platform.tool_names import KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME
 from kiro_crew.sel import sel
 
@@ -193,17 +195,17 @@ _RECORD_REFUSES_NOTHING: dict[str, Any] = {
 }
 
 #: Server-entry keys that never change which process a server launches or which
-#: endpoint it reaches. ``disabledTools`` is carried in the target's own
-#: ``excludedTools`` whichever copy it reaches, and ``disabled`` as the whole
-#: ``@server`` there (:func:`_excluding_switched_off`), so the stub still serves
-#: the session's own agent and never the target that switched it off.
-#: ``autoApprove`` never crosses the wire, and ``timeout`` and its ``timeoutMs``
-#: alias are a start budget (``kas_settings_mcp._with_timeout``). ``poolable`` is a
-#: hint the pooling rewriter reads, not a launch input (``rewriter_launch.py``).
+#: endpoint it reaches (the shared ``mcp_cleanup.NOT_LAUNCH_KEYS`` plus the copy stamp). Here
+#: ``disabledTools`` is carried in the target's own ``excludedTools`` whichever copy
+#: it reaches, and ``disabled`` as the whole ``@server`` there
+#: (:func:`_excluding_switched_off`), so the stub still serves the session's own
+#: agent and never the target that switched it off. ``autoApprove`` never crosses
+#: the wire, and ``timeout`` and its ``timeoutMs`` alias are a start budget
+#: (``kas_settings_mcp._with_timeout``). ``poolable`` is a hint the pooling
+#: rewriter reads, not a launch input (``rewriter_launch.py``), and
+#: :data:`~kiro_crew.mcp_provenance.COPIED_KEY` records who copied the entry.
 #: Every other key counts, so a key not named here refuses rather than shares.
-_NOT_LAUNCH_KEYS = frozenset(
-    {"autoApprove", "disabled", "disabledTools", "poolable", "timeout", "timeoutMs"}
-)
+_NOT_LAUNCH_KEYS = NOT_LAUNCH_KEYS | {COPIED_KEY}
 
 #: The transport a command entry launches when it names none.
 _DEFAULT_TRANSPORT = "stdio"
@@ -808,7 +810,10 @@ def _project_target(
     elsewhere = _pooled_elsewhere(spec, parent_declared, stub_server_names, muted)
     if elsewhere:
         return _SHARED.format(servers=", ".join(elsewhere))
-    scope_rules, skill_copies = kas_harness._skill_scope(name, spec, prompt_dir, work_dir)
+    # The target runs in the parent's session, whose cwd *settings_dir* is.
+    scope_rules, skill_copies = kas_harness._skill_scope(
+        name, spec, prompt_dir, work_dir, own_notices, session_dir=settings_dir
+    )
     projected = spec
     if skill_copies:
         declared = spec.get("resources")
@@ -1220,7 +1225,7 @@ def _on_its_own_model(entry: dict[str, Any], spec: dict[str, Any]) -> dict[str, 
     from kiro_crew.validation import MODEL_ID_RE
 
     model = spec.get("model")
-    if not isinstance(model, str) or not MODEL_ID_RE.match(model):
+    if not isinstance(model, str) or not MODEL_ID_RE.fullmatch(model):
         return entry
     return {**entry, "model": model}
 

@@ -36,8 +36,9 @@ kirocrew cron add "board" "" --every 1800 --script ~/.kiro/crew/crons/board.py:r
 kirocrew cron add "disk" "" --every 600 --command "df -h /" --timeout 30 --timeout-secs 60  # zero-token command job
 kirocrew cron add "digest" "summarize the news" --every 86400 --folder "Veille"  # filed in a Schedule-page folder
 kirocrew cron update <job-id> --name "new name" --message "new prompt" --approval-mode auto
-kirocrew cron update <job-id> --folder "Reports"   # move to a folder; --folder "" moves it out
+kirocrew cron update <job-id> --folder "Reports"   # move to a folder; --folder= moves it out
 kirocrew cron update <job-id> --model <id> --timezone America/New_York --no-persistent-session --minimal-context
+kirocrew cron update <job-id> --on-tab-close fresh   # reopen its tab empty after you close it
 kirocrew cron list
 kirocrew cron list --folder "Veille"                # only that folder; --folder - lists ungrouped jobs
 kirocrew cron remove <id>
@@ -49,7 +50,7 @@ With `--script`, `--agent` must name a Bot. The job is then bound to that Bot, a
 
 A `--script` file must already live under `~/.kiro/crew/crons/`; the CLI registers it, it does not copy it. `--script` and `--command` are mutually exclusive, as are `--every`/`--cron`/`--at`; `--agent` goes with `--script` only as a Bot name (above). Every refusal prints on stderr and exits non-zero with nothing written (2 for a flag-combination error, 1 for a validation, security or store refusal), so an installer can register a job headlessly.
 
-`cron update` changes a job in place, so its id and run history stay. It takes `--model`, `--timezone`, `--[no-]persistent-session`, `--[no-]minimal-context`, `--[no-]hide-in-chat` and `--[no-]silent`, with the meanings they have on `cron add`; a flag left out leaves its setting alone. `--model ""` clears the model override and `--timezone ""` puts the job back on the configured timezone.
+`cron update` changes a job in place, so its id and run history stay. It takes `--model`, `--timezone`, `--[no-]persistent-session`, `--[no-]minimal-context`, `--[no-]hide-in-chat`, `--[no-]silent` and `--on-tab-close`, with the meanings they have on `cron add`; a flag left out leaves its setting alone. `--model=` clears the model override and `--timezone=` puts the job back on the configured timezone.
 
 ### Via Slack
 
@@ -210,6 +211,8 @@ The dashboard and Slack `cron list` command show the next scheduled run time for
 
 Jobs with `silent: true` suppress auto-delivery to Slack and dashboard. The agent decides when to notify using the `send_message` MCP tool. Useful for monitoring jobs that should only alert when something changes.
 
+A command job delivers what it printed when it exits 0 with output: a notification in the bell and, when the job has a `channel_type`/`target_id` destination, a message there, to the one set when the run started. It does not post into the chat that scheduled it, because a message there would start an agent turn and a command job runs no model. A job whose only destination is a Slack channel set with `--channel` gets the bell notification only for now. A command that prints nothing delivers nothing, and `silent: true` keeps its output in the job's last result only.
+
 ## Stateless Cron (Ephemeral Sessions)
 
 By default, each agent cron reuses the same session across runs — context accumulates and the agent can reference previous results. For polling or scanner-style jobs where context accumulation causes OOM or LLM slowdown, set `persistent_session: false`:
@@ -227,6 +230,8 @@ cron_add(
 |------|-------------|---------|----------|
 | `persistent_session: true` (default) | `cron:{id}` (stable) | Accumulates across runs; `last_result` is carried as fenced reference data ahead of the request | Digests, trend tracking |
 | `persistent_session: false` | `cron:{id}:{uuid}` (fresh each run) | Clean slate, no `last_result` | Polling, scanners, alerting |
+
+A multi-agent job (an app cron's `agent_sequence`) gives each agent its own session: `cron:{id}:{agent}` when persistent, and a fresh `cron:{id}:{uuid}` for each agent on every run when `persistent_session` is false.
 
 The reaper tracks per-run session keys so it can still SIGKILL stuck ephemeral sessions.
 
@@ -257,9 +262,10 @@ A job's tab, `Cron: <name>`, keeps the job's conversation. Close it and, by defa
 
 ```
 cron_update(job_id="<id>", on_tab_close="fresh")
+kirocrew cron update <job-id> --on-tab-close fresh
 ```
 
-It changes only what the tab shows. Nothing is deleted: the job's agent keeps what `persistent_session` gives it, and a reply in the reopened tab still has the earlier runs as context. The earlier messages are not shown in the tab, and History does not list them as a chat of their own yet. It applies to the job's own tab (a persistent job that is not `hide_in_chat`), and only a run reopens the tab fresh, after you closed it yourself: a tab archived automatically because it sat idle comes back with its history. `cron_add`, `cron_update` and the REST routes take it; the CLI and the Schedule page do not yet.
+It changes only what the tab shows. Nothing is deleted: the job's agent keeps what `persistent_session` gives it, and a reply in the reopened tab still has the earlier runs as context. The earlier messages are not shown in the tab, and History does not list them as a chat of their own yet. It applies to the job's own tab (a persistent job that is not `hide_in_chat`), and only a run reopens the tab fresh, after you closed it yourself: a tab archived automatically because it sat idle comes back with its history. `cron_add`, `cron_update`, the REST routes and `kirocrew cron add`/`update --on-tab-close resume|fresh` take it. On the Schedule page it is the job form's **Reopen the chat tab empty after you close it** switch. A job with no tab of its own (hidden in chat, a new chat per run, or a fresh session every run) cannot change it there.
 
 ## Skipping Dates
 
@@ -312,6 +318,8 @@ To avoid traffic spikes from thousands of users' jobs all firing at the same ins
 | Daily/weekly (every ≥24h, or daily cron like `0 9 * * *`) | 0–59 minutes |
 | Sub-hourly (every <1h, or `*/5 * * * *`) | None |
 | One-shot (`at`) | None |
+
+While a job waits out this delay, the Schedule page shows it as **Waiting**, with the time it starts by, not as Running: the run is held for the job and nothing has run yet. Its history gets a row when the run ends. Cancel stops the run before it starts.
 
 ### Opting out: strict schedule
 

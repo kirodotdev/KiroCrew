@@ -58,6 +58,7 @@ __all__ = [
     "context_provider_of",
     "crew_loads_spec_steering",
     "projected_session_mcp_servers",
+    "kas_session_spec",
     "spec_with_default_crew_servers",
     "spec_withholds_server_whole",
     "default_crew_servers_pass",
@@ -201,6 +202,22 @@ def resolve_usable_model(preferred: str, advertised: object, *, backend: str = "
     return _impl(preferred, advertised, backend=backend)  # type: ignore[arg-type]
 
 
+async def apply_configured_model(handle: object, configured_model: str, *, backend: str) -> None:
+    """Put a session that has just started on its configured model.
+
+    Thin delegation to
+    :func:`kiro_crew.acp.session_handle_model_selection.apply_configured_model`, the
+    function a process's own first session goes through, so a sub-agent's session on
+    its parent's process (``subagent_parts/model_choice.py``) reaches it through the
+    SDK surface instead of importing the ACP layer. *handle* is the session the
+    caller already holds; *backend* stays a plain string. Function-local import for
+    the same reason as :func:`resolve_pin_spelling`.
+    """
+    from kiro_crew.acp.session_handle_model_selection import apply_configured_model as _impl
+
+    await _impl(handle, configured_model, backend=backend)  # type: ignore[arg-type]
+
+
 def build_acp_provider(
     *,
     work_dir: "str | Path | None" = None,
@@ -231,6 +248,7 @@ def build_acp_provider(
     disposable_work_dir: bool = False,
     side_read_only: bool = False,
     include_memory: bool = True,
+    clear_effort_overlay: bool = False,
 ) -> "AcpProvider":
     """Construct an ``AcpProvider`` from already-resolved session parameters.
 
@@ -289,6 +307,7 @@ def build_acp_provider(
         disposable_work_dir=disposable_work_dir,
         side_read_only=side_read_only,
         include_memory=include_memory,
+        clear_effort_overlay=clear_effort_overlay,
     )
 
 
@@ -573,7 +592,8 @@ def backend_delivers_spec_servers(backend: str) -> bool:
 
     kiro-cli and KAS read the spec itself (``ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE``); a
     backend with a mirror (``providers.mirrors.has_mirror``) is handed them in its
-    ``session/new`` array. A broker-only backend runs only the pooled stubs. Asked here
+    ``session/new`` array. A broker-only backend (pi) runs the pooled stubs and, outside
+    crewmate sessions, only Crew's own control plane from the spec. Asked here
     so a caller above the boundary need not import the mirror registry.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE
@@ -723,6 +743,19 @@ def _with_default_crew_servers(agent: str, spec: dict[str, Any]) -> dict[str, An
 def spec_with_default_crew_servers(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
     """*spec* with Crew's default servers added, for a read-only check; see :func:`_with_default_crew_servers`."""
     return _with_default_crew_servers(agent, spec)
+
+
+def kas_session_spec(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
+    """*agent*'s user-level *spec* as a KAS spawn hands it to the session.
+
+    For a read-only check that must agree with the KAS spawn, such as whether the
+    session lists any tool. Never raises: see
+    :func:`kiro_crew.acp.default_crew_servers.session_spec_on`.
+    """
+    from kiro_crew.acp.default_crew_servers import session_spec_on
+    from kiro_crew.acp_backends import ACP_BACKEND_KAS
+
+    return session_spec_on(ACP_BACKEND_KAS, agent, spec)
 
 
 def default_crew_servers_pass() -> AbstractContextManager[None]:

@@ -805,6 +805,23 @@ def test_the_patrol_says_the_gateway_ends_it_and_keeps_stop_for_open_items():
     assert "says stop while items are open" in message
 
 
+def test_the_patrol_leaves_person_wait_items_to_the_user_and_old_loops_still_pass():
+    """An approval or needs_human item waits on a person: the patrol asks the user and
+    records the ask; the text from before that change stays a shipped one."""
+    message = conductor_patrol.PATROL_MESSAGE
+    assert "An item whose reason is approval waits on a person" in message
+    assert "needs_human unless your own rules let you decide it." in message
+    assert "Do not answer such an item yourself: load and call work_ask_record" in message
+    assert "put the question to the user in your reply, not with ask_question" in message
+    old = next(
+        text
+        for text in conductor_patrol.SHIPPED_PATROL_MESSAGES
+        if sha256(text.encode("utf-8")).hexdigest()
+        == "10329ba8f67d0a90a669a6d8eb10281220495297b90700b3831b828b06fd84e5"
+    )
+    assert "work_ask_record" not in old
+
+
 # Exact persisted text is the fire-time grant; fingerprints keep this expectation
 # independent of edits to PATROL_MESSAGE and its compatibility literals.
 SHIPPED_PATROL_FINGERPRINTS = (
@@ -815,6 +832,7 @@ SHIPPED_PATROL_FINGERPRINTS = (
     "8f43cc5a34af73ebbb070ed4fd95e8098b05f8cdd136abbb7bd3b2ba126bf599",
     "e7defe601f98ada0d43c9891bb6ee3bfe4a5c09851b95963e8f47e6c89b99963",
     "4e646a98e7e0110a2ce2b34d3320984fcae6fbf547e5416383b816bcb2d1054a",
+    "10329ba8f67d0a90a669a6d8eb10281220495297b90700b3831b828b06fd84e5",
 )
 
 

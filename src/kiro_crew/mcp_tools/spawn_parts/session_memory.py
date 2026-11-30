@@ -89,7 +89,7 @@ def _worker_line(row: Mapping[str, object]) -> str:
     test = row.get("test_mb")
     disk = row.get("volume_free_pct")
     parts = [
-        f"{_memory_mb(row.get('rss_mb'))}",
+        _memory_mb(row.get("rss_mb")),
         f"{_memory_count(row.get('procs'))} processes",
         "no test run" if test == 0 else f"tests {_memory_mb(test)}",
         str(row.get("turn") or "?"),

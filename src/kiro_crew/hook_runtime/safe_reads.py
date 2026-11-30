@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import enum
 import errno
+import logging
 import os
 import stat as _stat
 import tempfile
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import (
+        _VALIDATED_READ_REFUSALS_LOGGED,
         MAX_FILE_BYTES,
         FileTooLargeError,
         _fd_real_path,
@@ -34,6 +36,7 @@ if TYPE_CHECKING:
         is_unc_shape,
         is_unverifiable_path_refusal,
         jsonl_util,
+        logger,
         platform_compat,
         sensitive_path_refusal,
         unc_probe_allowed,
@@ -433,6 +436,19 @@ def stat_identity(raw: str) -> tuple[int, int] | None:
     return (st.st_dev, st.st_ino)
 
 
+def _note_validated_read_refusal(reason: str, nlink: int) -> None:
+    """Log which test of :func:`safe_read_file_bytes_nolink` refused the opened file.
+
+    Once per *reason* per process, since the read floor runs per file, and counted only
+    while DEBUG is on, so turning it on later still shows each reason. The reason word
+    and the link count only: never the path, a name or the content.
+    """
+    if reason in _VALIDATED_READ_REFUSALS_LOGGED or not logger.isEnabledFor(logging.DEBUG):
+        return
+    _VALIDATED_READ_REFUSALS_LOGGED.add(reason)
+    logger.debug("validated read refused: reason=%s nlink=%d", reason, nlink)
+
+
 def safe_read_file_bytes_nolink(
     raw: str,
     within_root: str | None = None,
@@ -515,17 +531,30 @@ def safe_read_file_bytes_nolink(
     try:
         st = os.fstat(fd)
         hardlinked = st.st_nlink > 1
-        if (hardlinked and admit_hardlinked is None) or not _stat.S_ISREG(st.st_mode):
+        if not _stat.S_ISREG(st.st_mode):
+            _note_validated_read_refusal("not_regular", st.st_nlink)
+            return None
+        if hardlinked and admit_hardlinked is None:
+            _note_validated_read_refusal("hardlink_not_admitted", st.st_nlink)
             return None
         if canonical_gate:
             matched = _opened_file_matches_validated_path(fd, path, canonical_gate=True)
         else:
             matched = _opened_file_matches_validated_path(fd, path)
         if not matched:
+            if logger.isEnabledFor(logging.DEBUG):
+                # The check folds three tests into one answer; ask the kernel's name
+                # again, only for the log line, to say which one refused.
+                opened = _fd_real_path(fd)
+                reason = "fd_path_unknown" if opened is None else "name_mismatch"
+                if opened is not None and sensitive(opened):
+                    reason = "sensitive"
+                _note_validated_read_refusal(reason, st.st_nlink)
             return None
         if within_root is not None:
             fd_real = _fd_real_path(fd)
             if fd_real is None:
+                _note_validated_read_refusal("fd_path_unknown", st.st_nlink)
                 return None  # cannot verify containment -> fail closed
             if hardlinked and _hardlink_alias_matches(fd, path, fd_real):
                 # The kernel named a sibling link (outside the root, for an
@@ -533,13 +562,16 @@ def safe_read_file_bytes_nolink(
                 # proved *path* holds this inode, so containment is judged on it.
                 # A sibling under a sensitive path still refuses the read.
                 if sensitive(fd_real):
+                    _note_validated_read_refusal("sensitive", st.st_nlink)
                     return None
                 fd_real = path
             if not _opened_path_within_root(
                 fd_real, within_root, root_is_canonical=within_root_is_canonical
             ):
+                _note_validated_read_refusal("outside_root", st.st_nlink)
                 return None  # opened inode escapes the approved tree
             if sensitive(fd_real):
+                _note_validated_read_refusal("sensitive", st.st_nlink)
                 return None
         with os.fdopen(fd, "rb") as fh:
             data = bounded_read(fh, read_limit + 1)
@@ -560,6 +592,7 @@ def safe_read_file_bytes_nolink(
                 f"File is {size:,} bytes, over the {read_limit:,}-byte safety cap", size=size
             )
         if hardlinked and not (admit_hardlinked is not None and admit_hardlinked(path, data)):
+            _note_validated_read_refusal("hardlink_not_admitted", st.st_nlink)
             return None
         return data
     except OSError:

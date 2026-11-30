@@ -381,6 +381,20 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
         "_init_cron",
     ):
         monkeypatch.setattr(orch, method, AsyncMock())
+
+    async def mcp_broker_start(*_a, **_kw):
+        # The broker starts from the post-bind auto-share task, never before the bind.
+        if "bound" not in order:
+            order.append("mcp-before-bind")
+
+    monkeypatch.setattr(orch, "_init_mcp_gateway", AsyncMock(side_effect=mcp_broker_start))
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mcp_gateway import overlay_prune
+
+    orch._cfg = KiroCrewConfig()
+    monkeypatch.setattr(
+        overlay_prune, "set_aside_overlays", lambda _dir: order.append("overlays-aside")
+    )
     for method in (
         "_init_mcp_discovery",
         "_init_subagents",
@@ -417,7 +431,10 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
         # replays every waiting row, so the pass sits after READY.
         # "ready" is the MEMORY barrier; "dispatch" (the subagent queue) follows it
         # so a recovered row never starts without its memory store.
+        # Last run's MCP overlays are dropped before the bind; the broker that
+        # rewrites them starts after it ("mcp-before-bind" never appears).
         assert order == [
+            "overlays-aside",
             "bound",
             "coordinator",
             "wire",

@@ -140,6 +140,8 @@ export interface McpSessionReport {
   reload_pending?: string[]
   /** Advisory: remote servers Crew's credential-free probe saw ask for a sign-in (opencode). Never a reason to call a server unusable. */
   sign_in_suspected?: string[]
+  /** True when a message naming a server in `awaiting_auth` starts its sign-in (KAS). Absent elsewhere. */
+  sign_in_by_name?: boolean
   /**
    * The servers this session cannot use right now, by what is true of each.
    * Optional: a gateway or an agent backend that does not report it sends no
@@ -726,6 +728,10 @@ export interface SubagentActivity {
   childSession?: string
   status: 'pending' | 'running' | 'tool' | 'done' | 'error' | 'stopped'
   streaming: string; lastTool: string
+  /** The agent's reasoning, from `subagent_thinking` frames, drawn above the
+   *  card's Output. Client-only and bounded, as the chat's own thinking is: no
+   *  snapshot or done frame carries it. */
+  thinking?: string
   startedAt: number; elapsed: number; credits?: number; error?: string
   /** The finished run's dollar cost, from a harness that bills in dollars. */
   costUsd?: number
@@ -943,6 +949,10 @@ export interface PendingApproval {
   request_id: string
   /** "1" when the slot approve route would honor a `trust` decision for it. */
   trust_grantable?: string
+  /** "1" on a first-use AWS card: `tool_input` is the server's own text (the
+   *  account and role the request resolved to), so a form shows it beside the
+   *  approving choice or offers none. */
+  aws_first_use?: string
 }
 
 export interface SubagentInfo {

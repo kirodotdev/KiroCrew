@@ -439,13 +439,17 @@ def test_client_capabilities_are_the_shared_constants():
 
 def test_kas_capabilities_open_only_settings_external_urls_and_user_input():
     """KAS's extra capabilities are the settings channel, ``openExternalUrl``,
-    ``userInput`` and ``approveForMeOption``.
+    ``userInput``, ``approveForMeOption`` and ``sessionScopedMcpStatus``.
 
     Any other ``_meta.kiro`` capability would invite a request with no handler
     (``secretStorage`` would make Crew the MCP token store). ``userInput`` is served
     by ``acp/elicitation.py``; ``approveForMeOption`` only lists a session option,
-    which ``acp/kas_approve_for_me.py`` sets. The settings channel carries only
-    ``codeIntelligence`` here; the runtime adds the rest at spawn.
+    which ``acp/kas_approve_for_me.py`` sets. ``sessionScopedMcpStatus`` invites no
+    request: it makes each session's ``_kiro/mcp/status`` list only that session's
+    servers, where KAS otherwise merges every session's on the process and a
+    sub-agent's readiness wait reads a sibling's "connecting" as its own. The
+    settings channel carries only ``codeIntelligence`` here; the runtime adds the
+    rest at spawn.
     """
     kas = harness_for(ACP_BACKEND_KAS).client_capabilities
     assert kas["_meta"] == {
@@ -454,6 +458,7 @@ def test_kas_capabilities_open_only_settings_external_urls_and_user_input():
             "openExternalUrl": True,
             "userInput": True,
             "approveForMeOption": True,
+            "sessionScopedMcpStatus": True,
         }
     }
     assert harness_for(ACP_BACKEND_KAS).opens_external_urls is True
@@ -697,6 +702,31 @@ async def test_kas_says_nothing_of_a_muted_servers_glob(
     )
     monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", lambda *_a, **_kw: [{"id": "a"}])
     extras = await harness_for(ACP_BACKEND_KAS).session_extras("a", work_dir=str(tmp_path))
+    assert not extras.withheld_credentials_notice
+
+
+@pytest.mark.asyncio
+async def test_kas_leaves_its_own_servers_out_of_the_registry_notice_where_they_are_pointers(
+    kas_projection_stubbed, monkeypatch, tmp_path
+):
+    """Marked as registry pointers, Crew's own servers run once the catalog lists
+    them, so the start says nothing of them; a gateway that does not serve the
+    loopback site keeps the conditional line."""
+    from kiro_crew import kas_registry_loopback
+
+    monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", tmp_path / "absent.json")
+
+    def build(*_a, withheld_out, **_kw):
+        withheld_out["kirocrew-core"] = ((), (kas_agents_mod.NOT_RUN_REGISTRY_IF_GOVERNED,), True)
+        return [{"id": "a"}]
+
+    monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", build)
+    harness = harness_for(ACP_BACKEND_KAS)
+    monkeypatch.setattr(harness, "bundle_engine_version", "0.66.117", raising=False)
+    extras = await harness.session_extras("a", work_dir=str(tmp_path))
+    assert "• kirocrew-core" in extras.withheld_credentials_notice
+    kas_registry_loopback.set_listening(True)
+    extras = await harness.session_extras("a", work_dir=str(tmp_path))
     assert not extras.withheld_credentials_notice
 
 

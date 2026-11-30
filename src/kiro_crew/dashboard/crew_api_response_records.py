@@ -12,7 +12,10 @@ A record is written once, when its turn has ended. A turn still running is held 
 memory only (:attr:`ResponseStore.live`), so a turn the gateway did not see end
 leaves nothing behind.
 
-Records are kept :data:`RETENTION_SECS`. A read treats an older one as absent and
+Records are kept :data:`RETENTION_SECS`: from the turn's own start, or, for a turn
+of a conversation, from when that conversation's latest turn was admitted or ended
+(:meth:`ResponseStore.keep_with`), so a conversation's turns are kept as long as the
+conversation is. A read treats an older one as absent and
 removes it; :meth:`ResponseStore.sweep` removes the others, at most once an hour,
 when a record is written.
 
@@ -30,6 +33,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import RLock
 from typing import Any, Final
 
 from kiro_crew import platform_compat
@@ -37,6 +41,10 @@ from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retr
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
 
 logger = logging.getLogger(__name__)
+
+# Serialize both stores' retention decisions and renewals in worker threads.
+# shortcut: one process; use a process-shared lock if gateways share a data home.
+RETENTION_LOCK: Final = RLock()
 
 #: The record kind under ``member-records/``; one of ``member_records.RECORD_KINDS``.
 RESPONSES_KIND: Final = "crew-api-responses"
@@ -70,6 +78,10 @@ MAX_REQUEST_BYTES: Final = 1024 * 1024
 MAX_FILE_BYTES: Final = 32 * 1024 * 1024
 
 #: The fields of a record, and nothing else, reach the file.
+#: ``created_by_grant`` and ``namespace`` have no reader yet. They say whose turn a
+#: record is: the contract lets a grant with only ``responses:write`` read the
+#: responses that grant created, and a record written without them could not be
+#: given an owner afterwards.
 FIELDS: Final = (
     "id",
     "created_at",
@@ -78,12 +90,22 @@ FIELDS: Final = (
     "stream",
     "created_by_grant",
     "namespace",
-    "slot",
 )
+#: A field an earlier build wrote and nothing read. A file that carries it is still
+#: a record; the field is left out of what a read is given.
+_FORMER_FIELDS: Final = ("slot",)
 #: Every record's namespace, as on a grant of local authorization.
 NAMESPACE: Final = "default"
 
+
+class RecordNotDurable(OSError):
+    """The record file was written, and a step after it failed (setting the file's
+    time, or syncing its directory): a read finds the record, and it is not confirmed
+    that it survives a power loss."""
+
+
 _ID_RE: Final = re.compile(r"resp_[0-9a-f]{32}")
+_CONVERSATION_ID_RE: Final = re.compile(r"conv_[0-9a-f]{32}")
 _ITEM_ID_RE: Final = re.compile(r"msg_[0-9a-f]{32}")
 _SUFFIX: Final = ".json"
 #: What follows a record's file name once ``crew_api_approval_records.set_aside``
@@ -94,6 +116,11 @@ _ASIDE: Final = ".damaged-"
 def is_response_id(value: str) -> bool:
     """Whether *value* is an id this gateway gives a response."""
     return _ID_RE.fullmatch(value) is not None
+
+
+def is_conversation_id(value: Any) -> bool:
+    """Whether *value* is an id this gateway gives a conversation."""
+    return isinstance(value, str) and _CONVERSATION_ID_RE.fullmatch(value) is not None
 
 
 def _need(ok: bool, what: str) -> None:
@@ -111,12 +138,13 @@ def _is_item_id(value: Any) -> bool:
 
 # What follows holds a record to the one shape this module's writer gives it. Every
 # field a read serves is one of three kinds, and a read route relies on that:
-#   fixed    an id of this gateway's shape, a number, or one of the values named here;
+#   fixed    an id of this gateway's shape (the turn's, an item's, the conversation's),
+#            a number, or one of the values named here;
 #   text     ``text``, ``message`` and the stream's ``deltas``: free text, which a
 #            read redacts;
 #   as sent  ``metadata``, ``model`` and ``crew.ignored_parameters``: the owner's own.
-# ``namespace``, ``slot`` and ``created_by_grant`` are kept and never served. A field
-# of no kind does not exist: the key sets are exact.
+# ``namespace`` and ``created_by_grant`` are kept and never served. A field of no
+# kind does not exist: the key sets are exact.
 
 _ROLES_SENT: Final = ("user", "assistant", "developer", "system")
 _ITEM_STATUSES: Final = ("in_progress", "completed", "incomplete")
@@ -140,6 +168,9 @@ _RESPONSE_KEYS: Final = frozenset(
         "crew",
     }
 )
+#: The conversation a turn ran in, as ``{"id": "conv_..."}``. A ``Response`` kept by
+#: a build that knew no conversations has no such field.
+_CONVERSATION_KEY: Final = "conversation"
 
 
 def _check_part(part: Any, kind: str) -> None:
@@ -177,7 +208,18 @@ def _check_item(item: Any, roles: tuple[str, ...], kind: str) -> None:
 
 def _check_response(response: Any, response_id: str) -> None:
     """A ``Response`` as ``POST /v1/responses`` builds it for a turn that ended."""
-    _need(isinstance(response, dict) and set(response) == _RESPONSE_KEYS, "response")
+    _need(
+        isinstance(response, dict) and set(response) - {_CONVERSATION_KEY} == _RESPONSE_KEYS,
+        "response",
+    )
+    if _CONVERSATION_KEY in response:
+        conversation = response[_CONVERSATION_KEY]
+        _need(
+            isinstance(conversation, dict)
+            and set(conversation) == {"id"}
+            and is_conversation_id(conversation["id"]),
+            "response conversation",
+        )
     error, cut, crew = response["error"], response["incomplete_details"], response["crew"]
     metadata = response["metadata"]
     _need(
@@ -257,16 +299,17 @@ def _check_stream(stream: Any, response: dict[str, Any]) -> None:
 
 def _checked(raw: Any, response_id: str) -> dict[str, Any]:
     """A stored record, or ``ValueError``: a record is never half believed."""
-    if not isinstance(raw, dict) or set(raw) != set(FIELDS):
+    if not isinstance(raw, dict) or not set(FIELDS) <= set(raw) <= {*FIELDS, *_FORMER_FIELDS}:
         raise ValueError("response record has the wrong fields")
+    _need(all(isinstance(raw[name], str) for name in _FORMER_FIELDS if name in raw), "value")
+    raw = {name: raw[name] for name in FIELDS}
     grant = raw["created_by_grant"]
     _need(
         raw["id"] == response_id
         and _is_int(raw["created_at"])
         and isinstance(raw["input"], list)
         and (grant is None or isinstance(grant, str))
-        and isinstance(raw["namespace"], str)
-        and isinstance(raw["slot"], str),
+        and isinstance(raw["namespace"], str),
         "value",
     )
     _check_response(raw["response"], response_id)
@@ -333,7 +376,8 @@ class ResponseStore:
         return created_at + RETENTION_SECS <= self.clock()
 
     def save(self, record: dict[str, Any]) -> None:
-        """Write *record* durably. Raises when it cannot be written or is too large."""
+        """Write *record* durably. Raises when it cannot be written or is too large,
+        and :class:`RecordNotDurable` when it was written and a later step failed."""
         response_id = record["id"]
         if not is_response_id(response_id):
             raise ValueError("not a response id")
@@ -351,13 +395,18 @@ class ResponseStore:
             platform_compat.restrict_dir_to_owner(path.parent)
         except OSError:
             pass
-        atomic_write(path, serialized, fsync=True, restrict_to_owner=True)
-        # The sweep reads a record's age from its file, without opening it.
-        os.utime(path, (kept["created_at"], kept["created_at"]))
-        fsync_dir(path.parent)
-        # Every save: an earlier failed save may have made the directory without
-        # syncing its parent. An existing directory is not proof it is durable.
-        fsync_dir(path.parent.parent)
+        # No newline translation: the file holds the bytes the size above counted.
+        atomic_write(path, serialized, fsync=True, restrict_to_owner=True, newline="\n")
+        # From here the record reads back, so a failure is not "nothing was written".
+        try:
+            # The sweep reads a record's age from its file, without opening it.
+            os.utime(path, (kept["created_at"], kept["created_at"]))
+            fsync_dir(path.parent)
+            # Every save: an earlier failed save may have made the directory without
+            # syncing its parent. An existing directory is not proof it is durable.
+            fsync_dir(path.parent.parent)
+        except OSError as exc:
+            raise RecordNotDurable(*exc.args) from exc
         self.sweep()
 
     def load(self, response_id: str) -> dict[str, Any] | None:
@@ -380,10 +429,45 @@ class ResponseStore:
             # RecursionError: a file nested deeper than the parser goes.
             self._set_aside(path)
             return None
-        if self._expired(record["created_at"]):
-            path.unlink(missing_ok=True)
-            return None
+        with RETENTION_LOCK:
+            kept_from = record["created_at"]
+            if "conversation" in record["response"]:
+                # Read the file's current retention time while renewal is excluded.
+                try:
+                    kept_from = max(kept_from, path.stat().st_mtime)
+                except FileNotFoundError:
+                    return None
+            if self._expired(kept_from):
+                path.unlink(missing_ok=True)
+                return None
         return record
+
+    def discard(self, response_id: str) -> None:
+        """Remove the record of *response_id*, so the turn reads as one not kept."""
+        if is_response_id(response_id):
+            with RETENTION_LOCK:
+                self._path(response_id).unlink(missing_ok=True)
+
+    def keep_with(self, response_ids: list[str], latest_turn_at: float) -> None:
+        """Keep the records of a conversation's turns as long as the conversation.
+
+        *latest_turn_at* is when the conversation's latest turn was admitted or ended,
+        the moment its own retention counts from. It becomes each file's time, which :meth:`load`
+        and :meth:`sweep` read a conversation turn's age from. A file's time is only
+        ever moved later. A record that is gone is skipped. A time that cannot be set
+        raises its ``OSError``: the caller then does not move the conversation's own
+        time later, so no turn's record goes before its conversation does.
+        """
+        with RETENTION_LOCK:
+            for response_id in response_ids:
+                if not is_response_id(response_id):
+                    continue
+                path = self._path(response_id)
+                try:
+                    if path.stat().st_mtime < latest_turn_at:
+                        os.utime(path, (latest_turn_at, latest_turn_at))
+                except FileNotFoundError:
+                    continue
 
     def set_aside(self, response_id: str) -> None:
         """Move the record of *response_id* out of the way: no answer could be built
@@ -397,8 +481,20 @@ class ResponseStore:
             # overwritten. Called off the event loop, with no lock held, so a retry
             # on Windows blocks no one.
             target = set_aside(path, self.clock())
+        except FileNotFoundError:
+            # Another read moved it first, or its time was up and it was removed.
+            logger.warning("Crew API response record %s is unreadable and already gone", path.name)
+            return
         except OSError:
-            logger.warning("Crew API response record %s is unreadable and stays", path.name)
+            # The move is a rename and then a sync of the directory: either can fail.
+            if os.path.lexists(path):
+                logger.warning("Crew API response record %s is unreadable and stays", path.name)
+            else:
+                logger.warning(
+                    "Crew API response record %s is unreadable and was moved aside; "
+                    "it is not confirmed that the move survives a power loss",
+                    path.name,
+                )
             return
         logger.warning("Crew API response record %s is unreadable; kept as %s", path.name, target)
 
@@ -425,9 +521,10 @@ class ResponseStore:
             if entry.name != name and not aside:
                 continue
             try:
-                if self._expired(entry.stat(follow_symlinks=False).st_mtime):
-                    os.unlink(entry.path)
-                    removed += 1
+                with RETENTION_LOCK:
+                    if self._expired(os.stat(entry.path, follow_symlinks=False).st_mtime):
+                        os.unlink(entry.path)
+                        removed += 1
             except OSError:
                 continue
         return removed

@@ -237,7 +237,7 @@ async def _on_permission_prompt(
         sanitized, _ = redact_credentials(sanitized)
         perm_meta["tool_input"] = sanitized
     # Flag read-only bash commands for context-aware buttons
-    cmd = _extract_bash_command(event.tool_input) if event.tool_input else ""
+    cmd = _extract_bash_command(event.tool_input) if event.is_shell and event.tool_input else ""
     if cmd:
         # Same rule as _on_permission_request's trust-reads branch, so
         # the card never offers a trust-reads grant that would not cover git.
@@ -384,12 +384,14 @@ async def _on_permission_prompt(
             # The card shows the refused command itself, redacted as the
             # label is, so the person reads what an allow would run.
             perm_meta["deny_override_command"] = _safe_full
-    from kiro_crew import web_ask_rule
+    from kiro_crew import person_ask
 
     if getattr(turn, "_web_ask", ""):
-        # An organisation's ``ask`` on this web call: a later trust grant's sweep
-        # of pending cards does not answer it (``web_ask_rule``).
-        perm_meta[web_ask_rule.CARD_META_KEY] = "1"
+        # A call only a person may approve: a later trust grant's sweep of pending
+        # cards does not answer it, and a first-use AWS card offers no standing grant.
+        perm_meta[person_ask.CARD_META_KEY] = "1"
+        person_ask.strip_standing_grants(turn._web_ask, perm_meta)
+        perm_meta.update(person_ask.aws_card_mark(turn._web_ask))
     # A decline known before the row exists is born into the row. Spec:
     # docs/system-specs/modules/app-notifications.md, "Sound events" (permission row).
     if tool_approval_timeout_secs() <= 0:
@@ -713,6 +715,7 @@ async def _on_permission_prompt(
             # Only a prompt that will really wait is bridged: one declined above for
             # lack of budget, or already answered, is not pending. One plain call,
             # never awaited, inside the try whose finally cleans the approval up.
+            from kiro_crew.messaging.renderer import trusted_mcp_identity
             from kiro_crew.notifications.bridge_approval_note import schedule_pending_approval
 
             schedule_pending_approval(
@@ -725,6 +728,8 @@ async def _on_permission_prompt(
                 session_title=slot.display_title,
                 slack_card=_slack_approval_ts is not None,
                 approval_detail=event.tool_input or event.title or "",
+                # The proven MCP server and tool, as the linked Slack card names them.
+                mcp_identity=trusted_mcp_identity(event),
                 # An override card is answered on the dashboard alone, and an
                 # unverified child request shows only agent-authored text.
                 answerable=_override_offer is None and not _child_lf_warning,

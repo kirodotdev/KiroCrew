@@ -339,6 +339,14 @@ GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 # this reason). See ``enable_state`` for the full rationale.
 STATE_FILE_NAME = "computer_use.json"
 STATE_KEY_ENABLED = "enabled"
+#: Which desktop driver runs: ``auto`` (the per-platform default), ``native``
+#: (Kiro Crew's own macOS/Windows driver) or ``upstream`` (the pinned open-source
+#: driver). Owner-only, like the enable.
+STATE_KEY_DRIVER = "driver"
+DRIVER_AUTO = "auto"
+DRIVER_NATIVE = "native"
+DRIVER_UPSTREAM = "upstream"
+DRIVER_CHOICES: tuple[str, ...] = (DRIVER_AUTO, DRIVER_NATIVE, DRIVER_UPSTREAM)
 STATE_KEY_ALLOWED_APPS = "allowed_apps"
 STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 
@@ -1222,10 +1230,15 @@ class PolicyConfig:
     denied). ``extra_denied_apps`` can only ADD to the built-in denylist —
     there is deliberately no mechanism to remove a built-in entry, so the
     floor in ``policy.py`` cannot be edited away from the dashboard.
+
+    ``bot_name`` is the one field that does not come from the keystone: it is
+    ``dashboard.bot_name`` from ``config.json``, the name the dashboard puts in its
+    browser tab title. It can only ADD the self-dashboard refusal, never remove one.
     """
 
     allowed_apps: tuple[str, ...] = ()
     extra_denied_apps: tuple[str, ...] = ()
+    bot_name: str = ""
 
     @classmethod
     def from_state(cls, state: Mapping[str, Any]) -> "PolicyConfig":

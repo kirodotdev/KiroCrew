@@ -789,8 +789,12 @@ class TestAnImportThatWritesNothingLeavesNoDatabase:
         dump = tmp_path / "rows.json"
         dump.write_text(json.dumps({"semantic": [None]}), encoding="utf-8")
 
-        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_ACME))
-        out = capsys.readouterr().out
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_ACME))
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        out = captured.out
+        assert "no row in" in captured.err
         assert "still has no" not in out
         assert db_path.exists()
         assert _semantic_keys(_ACME) == [_ACME_KEY]
@@ -1103,8 +1107,8 @@ class TestFacetsDroppedOnImportAreReported:
             json.dumps(
                 {
                     "semantic": [
-                        {"key": "k1", "value": "v1", "scope": "repo:x", "crew": "acme"},
-                        {"key": "k2", "value": "v2"},
+                        {"key": "pref.k1", "value": "v1", "scope": "repo:x", "crew": "acme"},
+                        {"key": "pref.k2", "value": "v2"},
                     ]
                 }
             ),
@@ -1124,7 +1128,7 @@ class TestFacetsDroppedOnImportAreReported:
     ) -> None:
         """Control: the note must not fire on an ordinary V1-to-V1 copy."""
         dump = tmp_path / "rows.json"
-        dump.write_text(json.dumps({"semantic": [{"key": "k1", "value": "v1"}]}), "utf-8")
+        dump.write_text(json.dumps({"semantic": [{"key": "pref.k1", "value": "v1"}]}), "utf-8")
 
         cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
         out = capsys.readouterr().out
@@ -1142,6 +1146,76 @@ class TestFacetsDroppedOnImportAreReported:
         from kiro_crew import memory_schema
 
         assert cc._IMPORT_FACET_KEYS == tuple(memory_schema.FACET_NAMES)
+
+
+class TestASkippedRowIsExplained:
+    """A skip names the rule it broke, and an import that landed nothing exits 1."""
+
+    def test_a_file_that_is_not_an_export_is_refused(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        dump.write_text(json.dumps({"hello": 1}), encoding="utf-8")
+        err = _refused(capsys, mem_action="import", file=str(dump), store=_BETA)
+        assert "is not a Kiro Crew memory export" in err
+        assert _semantic_keys(_BETA) == []
+
+    def test_every_row_skipped_names_the_prefixes_and_exits_one(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        dump.write_text(json.dumps({"semantic": [{"key": "k1", "value": "v1"}]}), "utf-8")
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        assert exc.value.code == 1
+        out, err = capsys.readouterr()
+        assert "Skipped:  1" in out
+        assert "Skipped 1 row(s)" in err
+        assert "pref.*" in err and "confidence" in err and "kirocrew -v memory import" in err
+        assert "Error: no row in" in err
+        assert _semantic_keys(_BETA) == []
+
+    def test_a_partial_import_explains_the_skip_and_exits_zero(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        rows = [{"key": _BETA_KEY, "value": "x"}, {"key": "k1", "value": "v1"}]
+        dump.write_text(json.dumps({"semantic": rows}), "utf-8")
+        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        out, err = capsys.readouterr()
+        assert "Semantic: 1" in out
+        assert "Skipped 1 row(s)" in err
+        assert "Error:" not in err
+        assert _semantic_keys(_BETA) == [_BETA_KEY]
+
+    def test_re_importing_stored_episodes_lands_none_and_exits_one(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        episodes = [{"text": "the deploy runs every friday afternoon"}]
+        dump.write_text(json.dumps({"episodic": episodes * 2}), "utf-8")
+        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        out, err = capsys.readouterr()
+        assert "Episodic: 1" in out and "Skipped:  1" in out
+        assert "Error:" not in err
+        dump.write_text(json.dumps({"episodic": episodes}), "utf-8")
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "the store already holds it" in err and "Error: no row in" in err
+
+    def test_every_episode_rejected_exits_one(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        dump.write_text(json.dumps({"episodic": [{"text": "tiny"}, None]}), "utf-8")
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "Skipped 2 row(s)" in err and "Error: no row in" in err
+        assert '"text" of 10 to 2000 characters' in err
 
 
 class TestAnInterruptedImportIsReportedNotDeleted:

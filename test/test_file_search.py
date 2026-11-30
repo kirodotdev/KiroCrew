@@ -71,7 +71,9 @@ class TestFileSearch:
     async def test_basic_match(self, tmp_path, mock_sel):
         _populate(tmp_path)
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=hello&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "hello", "project": str(tmp_path)}
+            )
             data = await resp.json()
             names = {r["name"] for r in data["results"]}
             assert "hello.py" in names
@@ -84,7 +86,9 @@ class TestFileSearch:
     async def test_skips_hidden_files(self, tmp_path, mock_sel):
         _populate(tmp_path)
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=secret&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "secret", "project": str(tmp_path)}
+            )
             names = {r["name"] for r in (await resp.json())["results"]}
             assert ".secret" not in names
 
@@ -92,7 +96,9 @@ class TestFileSearch:
     async def test_skips_excluded_dirs(self, tmp_path, mock_sel):
         _populate(tmp_path)
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=hello&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "hello", "project": str(tmp_path)}
+            )
             paths = [r["path"] for r in (await resp.json())["results"]]
             assert not any("node_modules" in p for p in paths)
             assert not any(".git" in p for p in paths)
@@ -126,7 +132,9 @@ class TestFileSearch:
         for i in range(20):
             (tmp_path / f"match_{i:02d}.txt").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=match&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "match", "project": str(tmp_path)}
+            )
             results = (await resp.json())["results"]
             assert len(results) == 15
 
@@ -136,7 +144,9 @@ class TestFileSearch:
         (tmp_path / "abcdef.py").write_text("x")
         (tmp_path / "abc.py").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=ab&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "ab", "project": str(tmp_path)}
+            )
             names = [r["name"] for r in (await resp.json())["results"]]
             assert names[0] == "ab.py"
             assert names[1] == "abc.py"
@@ -164,7 +174,9 @@ class TestFileSearch:
         (tmp_path / "findme.txt").write_text("x")
         with patch.dict(os.environ, {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}, clear=False):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/file-search?q=findme&project={tmp_path}")
+                resp = await client.get(
+                    "/api/file-search", params={"q": "findme", "project": str(tmp_path)}
+                )
                 names = {r["name"] for r in (await resp.json())["results"]}
                 assert "findme.txt" in names
 
@@ -175,7 +187,9 @@ class TestFileSearch:
         (proj_dir / "target.py").write_text("t")
         (tmp_path / "target_outside.py").write_text("o")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=target&project={proj_dir}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "target", "project": str(proj_dir)}
+            )
             data = await resp.json()
             names = {r["name"] for r in data["results"]}
             assert "target.py" in names
@@ -189,7 +203,7 @@ class TestFileSearch:
         with patch("kiro_crew.security.is_sensitive_path", return_value=True):
             async with TestClient(TestServer(_make_app())) as client:
                 resp = await client.get(
-                    f"/api/file-search?q=test&project={sensitive_dir}"
+                    "/api/file-search", params={"q": "test", "project": str(sensitive_dir)}
                 )
                 assert resp.status == 403
                 data = await resp.json()
@@ -209,7 +223,8 @@ class TestFileSearch:
             # the default kinds=all, so it is excluded here to keep the
             # assertion about the ranking rule under test.
             resp = await client.get(
-                f"/api/file-search?q=myfeature&kinds=files&project={tmp_path}"
+                "/api/file-search",
+                params={"q": "myfeature", "kinds": "files", "project": str(tmp_path)},
             )
             results = (await resp.json())["results"]
             assert results[0]["name"] == "myfeature.py"  # filename match ranked first
@@ -219,7 +234,9 @@ class TestFileSearch:
     async def test_project_not_found_returns_404(self, tmp_path, mock_sel):
         missing = tmp_path / "nonexistent"
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=test&project={missing}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "test", "project": str(missing)}
+            )
             assert resp.status == 404
             data = await resp.json()
             assert data["error"] == "Project directory not found"
@@ -232,7 +249,9 @@ class TestFileSearch:
         (tmp_path / "files.py").write_text("x")
         (tmp_path / "readme.md").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=flspy&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "flspy", "project": str(tmp_path)}
+            )
             names = {r["name"] for r in (await resp.json())["results"]}
             assert "files.py" in names
             assert "readme.md" not in names
@@ -244,7 +263,9 @@ class TestFileSearch:
         (tmp_path / "config_loader.py").write_text("x")
         (tmp_path / "myconfig.py").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=config&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "config", "project": str(tmp_path)}
+            )
             results = (await resp.json())["results"]
             # Exact stem match "config" should be first
             assert results[0]["name"] == "config.py"
@@ -255,7 +276,9 @@ class TestFileSearch:
         (tmp_path / "test_utils.py").write_text("x")
         (tmp_path / "my_test.py").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=test&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "test", "project": str(tmp_path)}
+            )
             results = (await resp.json())["results"]
             assert results[0]["name"] == "test_utils.py"
 
@@ -264,7 +287,9 @@ class TestFileSearch:
         """Internal _score field must not leak into API response."""
         (tmp_path / "hello.py").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=hello&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "hello", "project": str(tmp_path)}
+            )
             for r in (await resp.json())["results"]:
                 assert "_score" not in r
 
@@ -273,7 +298,9 @@ class TestFileSearch:
         """Query chars not all present in order should return no results."""
         (tmp_path / "abc.py").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=xyz&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "xyz", "project": str(tmp_path)}
+            )
             assert (await resp.json())["results"] == []
 
     # ---- caller-supplied ``limit`` ----------------------------------
@@ -284,7 +311,9 @@ class TestFileSearch:
         for i in range(25):
             (tmp_path / f"match_{i:02d}.txt").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=match&project={tmp_path}&limit=20")
+            resp = await client.get(
+                "/api/file-search", params={"q": "match", "project": str(tmp_path), "limit": "20"}
+            )
             assert len((await resp.json())["results"]) == 20
 
     @pytest.mark.asyncio
@@ -296,7 +325,10 @@ class TestFileSearch:
         for i in range(_SEARCH_LIMIT_CEILING + 10):
             (tmp_path / f"match_{i:03d}.txt").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=match&project={tmp_path}&limit=999999")
+            resp = await client.get(
+                "/api/file-search",
+                params={"q": "match", "project": str(tmp_path), "limit": "999999"},
+            )
             assert len((await resp.json())["results"]) == _SEARCH_LIMIT_CEILING
 
     @pytest.mark.asyncio
@@ -306,7 +338,10 @@ class TestFileSearch:
             (tmp_path / f"match_{i:02d}.txt").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
             for bad in ("abc", "1e9", "15.5", ""):
-                resp = await client.get(f"/api/file-search?q=match&project={tmp_path}&limit={bad}")
+                resp = await client.get(
+                    "/api/file-search",
+                    params={"q": "match", "project": str(tmp_path), "limit": bad},
+                )
                 assert resp.status == 200
                 assert len((await resp.json())["results"]) == 15, bad
 
@@ -317,7 +352,10 @@ class TestFileSearch:
             (tmp_path / f"match_{i}.txt").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
             for bad in ("-5", "0"):
-                resp = await client.get(f"/api/file-search?q=match&project={tmp_path}&limit={bad}")
+                resp = await client.get(
+                    "/api/file-search",
+                    params={"q": "match", "project": str(tmp_path), "limit": bad},
+                )
                 assert len((await resp.json())["results"]) == 1, bad
 
 

@@ -59,7 +59,7 @@ BASE_SURFACE: dict[str, str] = {
     "_CC_MCP_JSON": "value host",
     "_CONDUCTOR_AGENT_FILENAME": "value str 923f5ca0627d569f",
     "_CONDUCTOR_CORE_GRANTS": "value tuple 7152a6eb169c7c40",
-    "_CONDUCTOR_DASHBOARD_GRANTS": "value tuple 41cf09029e05ee1b",
+    "_CONDUCTOR_DASHBOARD_GRANTS": "value tuple 08d92575c62aa49c",
     "_CONDUCTOR_SYSTEM_PROMPT": "value str prompt",
     "_CREW_ONLY_HOOK_EVENTS": "value frozenset 9d900cfb866f983a",
     "_DEFAULT_KIRO_HOOKS_DIR": "value host",
@@ -71,7 +71,7 @@ BASE_SURFACE: dict[str, str] = {
     "_HEARTBEAT_SYSTEM_PROMPT": "value str prompt",
     "_HOME_DERIVING_ENV_KEYS": "value frozenset 816c277fc333b3e0",
     "_HOOK_EVENT_CANONICAL": "value dict a09f334fa63b1a4f",
-    "_HOOK_HEADER_RE": "value Pattern 905320879920c153",
+    "_HOOK_HEADER_RE": "value Pattern b53541ac7b9529ab",
     "_HOOK_HEADER_SCAN_LINES": "value int ef2d127de37b942b",
     "_HOOK_SPEC_AUDIT_TAG": "value str 872be442e26c62c8",
     "_HOOK_SUPPRESSED_CONFIRM": "value str 287cc46175706b5e",
@@ -104,7 +104,7 @@ BASE_SURFACE: dict[str, str] = {
     "_MAX_TOTAL_USER_HOOKS": "value int f5ca38f748a1d6ea",
     "_MAX_USER_HOOKS_PER_EVENT": "value int 4a44dc15364204a8",
     "_MCP_REGISTRY_TYPE": "value str 06c63899e16a32c5",
-    "_MEMBER_DASHBOARD_GRANTS": "value tuple efcd95e405400991",
+    "_MEMBER_DASHBOARD_GRANTS": "value tuple dec9045b86f9d0d2",
     # Moved for ``@kirocrew-panel/dashboard_types``, the dynamic dashboard's data-type
     # catalog. The readable pin for this tuple is
     # ``test_the_member_grants_extend_the_conductor_grants_in_order``, which spells the
@@ -226,7 +226,7 @@ BASE_SURFACE: dict[str, str] = {
     "_mcp_server_emission_eligible": "callable _mcp_server_emission_eligible(name: 'str', spec: 'object', *, gated_off: \"'frozenset[str] | None'\" = None) -> 'bool'",
     "_mcp_spec_gate_open": "callable _mcp_spec_gate_open(name: 'str', spec: 'dict') -> 'bool'",
     "_merge_kiro_hooks": "callable _merge_kiro_hooks(hooks: 'dict', user_hooks: 'dict') -> 'dict'",
-    "_merge_source_owned": "callable _merge_source_owned(mcps: 'dict', name: 'str', spec: 'dict', *, stale: 'set[str]', replaced: 'dict[str, dict]', edition_owned: 'bool' = False) -> 'None'",
+    "_merge_source_owned": "callable _merge_source_owned(mcps: 'dict', name: 'str', spec: 'dict', *, stale: 'set[str]', replaced: 'dict[str, dict]', edition_owned: 'bool' = False, copied: 'bool' = False) -> 'None'",
     "_migrations_dir": "callable _migrations_dir() -> 'Path'",
     "_norm_mcp_spec": "callable _norm_mcp_spec(spec: 'Any') -> 'Any'",
     "_normalize_mcp_server_keys": "callable _normalize_mcp_server_keys(config: 'dict', *, reserved_keys: 'Collection[str]' = (), removed_grants: 'list[str] | None' = None) -> 'dict[str, str]'",
@@ -238,7 +238,7 @@ BASE_SURFACE: dict[str, str] = {
     "_project_shadow_of": "callable _project_shadow_of(agent: 'str', work_dir: 'str | Path | None', *, markdown_specs: 'bool' = True, dispatchable_only: 'bool' = False) -> 'Path | None'",
     "_projected_ceiling_generation": "value state",
     "_prompt_path": "callable _prompt_path() -> 'Path'",
-    "_read_agent_spec": "callable _read_agent_spec(path: 'Path', *, operation: 'str' = 'list_agents', source: 'str' = 'list_agents', fence: 'Callable[[Path], bool] | None' = None, admit_hardlinked: 'Callable[[str, bytes], bool] | None' = None) -> 'dict[str, Any] | None'",
+    "_read_agent_spec": "callable _read_agent_spec(path: 'Path', *, operation: 'str' = 'list_agents', source: 'str' = 'list_agents', fence: 'Callable[[Path], bool] | None' = None, admit_hardlinked: 'Callable[[str, bytes], bool] | None' = None, held: 'list[Path] | None' = None) -> 'dict[str, Any] | None'",
     "_read_spec_capped": "callable _read_spec_capped(path: 'Path') -> 'dict | None'",
     "_reconcile_tool_aliases_from_disk": "callable _reconcile_tool_aliases_from_disk(path: 'Path', config: 'dict') -> 'bool'",
     "_refresh_dynamic_fields": "callable _refresh_dynamic_fields(config: 'dict', *, gated_off: \"'frozenset[str] | None'\" = None, fork: 'bool' = False) -> 'None'",
@@ -912,6 +912,7 @@ def test_the_member_grants_extend_the_conductor_grants_in_order() -> None:
         "@kirocrew-dashboard/session_create",
         "@kirocrew-dashboard/session_read_message",
         "@kirocrew-dashboard/session_status",
+        "@kirocrew-dashboard/worker_capabilities",
     )
     assert agent._MEMBER_DASHBOARD_GRANTS == agent._CONDUCTOR_DASHBOARD_GRANTS + (
         "@kirocrew-dashboard/session_send",

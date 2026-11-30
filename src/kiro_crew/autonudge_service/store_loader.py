@@ -38,7 +38,11 @@ from kiro_crew.autonudge_service.model import (
     stored_bound,
 )
 from kiro_crew.autonudge_service.store import _locked_file, _quarantine_row_key, _rows_or_empty
-from kiro_crew.autonudge_service.subject import _JUDGE_PR_SEEN_DIGEST_CHARS, _JUDGE_PR_SEEN_REMARKS
+from kiro_crew.autonudge_service.subject import (
+    _JUDGE_PR_SEEN_DIGEST_CHARS,
+    _JUDGE_PR_SEEN_REMARKS,
+    _PR_FACTS_STILL_COMPUTING,
+)
 from kiro_crew.constants import MAX_BANNER_CHARS
 from kiro_crew.monitoring.models import (
     MONITOR_STATE_VERSION,
@@ -148,11 +152,13 @@ def _bounded_judge_cursors(raw: object) -> dict:
 
 
 def _bounded_judge_pr_seen(raw: object) -> dict:
-    """The stored pull-request baseline, reduced to a fixed-width digest and capped ids.
+    """The stored pull-request baseline: a fixed-width digest, capped ids, settled values.
 
     The store is agent-writable, so the loader bounds whatever the file holds; unknown
-    keys are dropped. Keeping less costs at most a repeat delivery: an id missing from
-    the baseline reads as new and fires.
+    keys are dropped, and ``settled`` keeps only the facts GitHub computes in the
+    background, as bounded strings. Keeping less costs at most a repeat delivery: an id
+    missing from the baseline reads as new and fires, and a fact with no settled value
+    is compared as read, which fires too.
     """
     if not isinstance(raw, dict):
         return {}
@@ -168,6 +174,14 @@ def _bounded_judge_pr_seen(raw: object) -> dict:
         if isinstance(ident, str) and ident.strip():
             ids.append(ident.strip()[:_JUDGE_MAX_TARGET_CHARS])
     out["remarks"] = ids
+    stored_settled = raw.get("settled")
+    settled = {
+        name: value.strip()[:_JUDGE_MAX_TARGET_CHARS]
+        for name, value in (stored_settled.items() if isinstance(stored_settled, dict) else ())
+        if name in _PR_FACTS_STILL_COMPUTING and isinstance(value, str) and value.strip()
+    }
+    if settled:
+        out["settled"] = settled
     return out
 
 

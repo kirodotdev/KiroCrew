@@ -116,9 +116,7 @@ export const SURFACES = [
   { id: 'code-review-sage', url: '/code-review-sage' },
   { id: 'papyrus', url: '/papyrus' },
   { id: 'crew-companion', url: '/crew-companion' },
-  { id: 'meetings', url: '/meetings' },
   { id: 'md-notebook', url: '/md-notebook' },
-  { id: 'worlds', url: '/worlds' },
 
   // THE REST OF THE QUERY-PARAM TABS. `settings`, `capabilities` and `developer`
   // each hold more tabs than were registered: 8 of 16 settings tabs, 3 of 7
@@ -160,7 +158,7 @@ export const SURFACES = [
   //     `/popout/artifact/:slug` — each needs a fixture that makes ONE id
   //     resolve, and an id that 404s renders a not-found panel instead of the
   //     surface, which would charge a number for the wrong screen.
-  //   - `/embed/*`, `/popout/*`, `/worlds-popout` — a different shell with its
+  //   - `/embed/*`, `/popout/*`: a different shell with its
   //     own chrome, so they need their own boot fixtures before the
   //     `innerText > 100` liveness predicate can be trusted.
   //   - Modals, portals and dropdowns — unchanged from the note above: they need

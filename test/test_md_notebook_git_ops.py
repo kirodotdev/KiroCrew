@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -226,3 +228,44 @@ async def test_run_git_tree_kills_and_reaps_on_cancellation(monkeypatch) -> None
 
     reap.assert_awaited_once_with(proc)
     assert communicate.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_reaps_stale_tmp_packs_when_the_fetch_times_out(monkeypatch, tmp_path) -> None:
+    """A fetch killed by its timeout leaves its partial ``tmp_pack_*`` in the vault.
+
+    The auto-sync loop runs ``sync`` on a timer, so each killed fetch would add one
+    orphan forever. The reap must run on the timeout path and still let the
+    ``GitError`` through; a pack younger than the threshold may belong to a live
+    fetch and is left alone.
+    """
+    from kiro_crew.git_tmp_packs import TMP_PACK_MAX_AGE_S
+
+    vault = tmp_path / "vault"
+    pack_dir = vault / ".git" / "objects" / "pack"
+    pack_dir.mkdir(parents=True)
+    now = time.time()
+    stale = pack_dir / "tmp_pack_killed"
+    stale.write_bytes(b"\0" * 8)
+    os.utime(stale, (now - 10 * TMP_PACK_MAX_AGE_S, now - 10 * TMP_PACK_MAX_AGE_S))
+    live = pack_dir / "tmp_pack_inflight"
+    live.write_bytes(b"\0" * 8)
+
+    async def fake_run_git(args, cwd=None, **kwargs):
+        if args[0] == "fetch":
+            raise git_ops.GitError(f"git fetch timed out after {kwargs.get('timeout')}s")
+        if args[:2] == ["rev-parse", "--abbrev-ref"]:
+            return 0, "main\n", ""
+        if args[:2] == ["config", "--get-all"] and args[2] == "remote.origin.url":
+            return 0, "https://example.invalid/notes.git\n", ""
+        if args[0] == "config":
+            return 1, "", ""
+        return 0, "", ""
+
+    monkeypatch.setattr(git_ops, "run_git", fake_run_git)
+
+    with pytest.raises(git_ops.GitError, match="git fetch timed out"):
+        await git_ops.sync(str(vault), branch="main", notes_only=True)
+
+    assert not stale.exists(), "a timed-out fetch must not skip the reap"
+    assert live.exists(), "a pack younger than the threshold may be a live fetch"

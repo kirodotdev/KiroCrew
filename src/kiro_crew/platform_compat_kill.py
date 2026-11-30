@@ -206,8 +206,12 @@ def _killpg(pgid: int, sig: int) -> None:
         raise
 
 
-def kill_process_tree(pid: int, sig: int = SIGTERM) -> bool:
+def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bool:
     """Kill *pid* and all descendants. Returns True on success.
+
+    *timeout* bounds the Windows ``taskkill /T`` run. It walks the whole tree,
+    so a gateway with about 1,500 descendants took 11.9 s; a caller that stops
+    one large tree on purpose passes a longer bound.
 
     POSIX: ``os.killpg(os.getpgid(pid), sig)``; **lets exceptions
     propagate** (``ProcessLookupError`` if already dead, etc.).
@@ -250,9 +254,13 @@ def kill_process_tree(pid: int, sig: int = SIGTERM) -> bool:
             [taskkill_bin, "/T", "/F", "/PID", str(pid)],
             check=False,
             capture_output=True,
-            timeout=5,
+            timeout=timeout,
             creationflags=_SUBPROCESS_NO_WINDOW,
         )
+    except subprocess.TimeoutExpired as exc:
+        # An OSError still, so every ``except OSError`` caller is unchanged; a
+        # caller that can say "still stopping" catches it first.
+        raise TimeoutError(f"taskkill /T did not finish within {timeout:g}s") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise OSError(f"taskkill /T invocation failed: {exc}") from exc
     if r.returncode != 0:
@@ -274,30 +282,60 @@ def kill_process_tree_pinned(
     """
     if not IS_WINDOWS:
         return kill_process_tree(pid, sig)
-    try:
-        key = (pid, int(expected_start_time))
-    except (TypeError, ValueError):
+    state = _pin_windows_tree_root(pid, expected_start_time)
+    if state is None:
         return False
-    state = reserve_windows_tree_cleanup(key)
     with state.lock:
         if state.retired:
             return state.root_pid > 0
-        if not state.handles:
-            try:
-                handle = open_process_termination_handle(pid, expected_start_time)
-            except BaseException:
-                release_windows_tree_reservation(state)
-                raise
-            if handle is None:
-                release_windows_tree_reservation(state)
-                return False
-            state.root_pid = pid
-            state.handles[pid] = handle
         state.retire_app_tracking |= app_tracking
         with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
-            _PENDING_WINDOWS_TREE_CLEANUPS[key] = state
+            _PENDING_WINDOWS_TREE_CLEANUPS[state.key] = state
     drained, _ = _advance_owned_windows_tree(state)
     return drained
+
+
+def pin_windows_process_tree(pid: int, expected_start_time: str) -> bool:
+    """Admit *pid*'s Windows tree for cleanup with its root pinned, signalling nothing.
+
+    For a root that is still running: the admitted tree is what a Job handed to
+    ``apply_job_limits`` or ``assign_windows_tree_job`` is kept by, so a later
+    :func:`kill_process_tree_pinned` on the same identity reuses this pin and ends
+    the Job after its drain. The tree is NOT queued for maintenance retry, which
+    would drain a live root. Returns False on POSIX, when the identity cannot be
+    pinned, or when the cleanup reservation is refused (never raises for those).
+    """
+    if not IS_WINDOWS:
+        return False
+    try:
+        state = _pin_windows_tree_root(pid, expected_start_time)
+    except OSError as exc:  # WindowsCleanupCapacityError included
+        logger.warning("pid %d tree not admitted for cleanup: %s", pid, exc)
+        return False
+    return state is not None and not state.retired
+
+
+def _pin_windows_tree_root(pid: int, expected_start_time: str) -> Any:
+    """Return the admitted cleanup state for *pid* with its root handle pinned, or None."""
+    try:
+        key = (pid, int(expected_start_time))
+    except (TypeError, ValueError):
+        return None
+    state = reserve_windows_tree_cleanup(key)
+    with state.lock:
+        if state.retired or state.handles:
+            return state
+        try:
+            handle = open_process_termination_handle(pid, expected_start_time)
+        except BaseException:
+            release_windows_tree_reservation(state)
+            raise
+        if handle is None:
+            release_windows_tree_reservation(state)
+            return None
+        state.root_pid = pid
+        state.handles[pid] = handle
+    return state
 
 
 def kill_pid_pinned(pid: int, expected_start_time: str, sig: int = SIGTERM) -> bool:

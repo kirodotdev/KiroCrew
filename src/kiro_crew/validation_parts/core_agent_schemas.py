@@ -361,6 +361,8 @@ TASK_RUN_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("spec", str, required=True, max_len=MAX_LONG_STRING),
         FieldSpec("name", str, max_len=200),
+        # Unset: agent.subagent_memory decides whether the run's steps get memory.
+        FieldSpec("include_memory", bool),
     ],
 )
 

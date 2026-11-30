@@ -27,6 +27,43 @@ MAX_STATIC_BYTES = 64 * 1024 * 1024
 CLIENT_READ_TIMEOUT = 30
 OVERLAY_PATH = "/__kiro_select_to_edit__.js"
 
+# The only names the dashboard's iframe sends as `Host` to the loopback preview
+# listeners. A DNS-rebinding page always sends its OWN name, so refusing every
+# other one stops it reading a preview after it points that name at 127.0.0.1;
+# through the dev proxy it would also get past the dev server's own Host check,
+# because the proxy rewrites Host before relaying. Any port is accepted: the
+# port is not what a rebinding page controls, and a forwarded port must work.
+LOOPBACK_HOST_NAMES = frozenset({"127.0.0.1", "localhost", "[::1]"})
+_HOST_PORT_RE = re.compile(r"[0-9]{1,5}")
+
+
+def is_loopback_request(path: str, host_values: list[str] | None) -> bool:
+    """True when the request targets a loopback name in origin form.
+
+    ``host_values`` is every ``Host`` header the request carried: exactly one
+    is required. ``path`` must be origin form (``/...``); an absolute-form
+    target would carry an authority other than the checked Host.
+    """
+
+    if not path.startswith("/") or not host_values or len(host_values) != 1:
+        return False
+    host = host_values[0].strip(" \t").lower()
+    if host.startswith("["):
+        name, bracket, rest = host.partition("]")
+        name += bracket
+    else:
+        name, colon, port = host.partition(":")
+        rest = colon + port
+    if name not in LOOPBACK_HOST_NAMES:
+        return False
+    if not rest:
+        return True
+    port = rest[1:]
+    return (
+        rest.startswith(":") and _HOST_PORT_RE.fullmatch(port) is not None and 0 < int(port) < 65536
+    )
+
+
 # A closed map keeps attacker-influenced path text out of response headers and
 # makes unknown extensions inert and deterministic across hosts.
 CTYPE_OVERRIDES = {
@@ -616,6 +653,9 @@ class StaticInjectHandlerBase(BaseHTTPRequestHandler):
 
     def _dispatch(self) -> None:
         runtime = self.runtime
+        if not runtime._is_loopback_request(self.path, self.headers.get_all("Host")):
+            self.close_connection = True
+            return self._refuse(421, b"preview is served on 127.0.0.1 only")
         path = runtime.urlparse(self.path).path
         if path == runtime._OVERLAY_PATH:
             try:
@@ -646,6 +686,10 @@ class StaticInjectHandlerBase(BaseHTTPRequestHandler):
     do_HEAD = _dispatch
 
     def do_POST(self) -> None:  # noqa: N802
+        # The body is never read, so the connection cannot be framed again:
+        # kept open, the body would be parsed as a second request, Host check
+        # and all chosen by the sender.
+        self.close_connection = True
         self._refuse(405, b"read-only preview server")
 
     do_PUT = do_POST
@@ -709,6 +753,7 @@ __all__ = [
     "CTYPE_DEFAULT",
     "CTYPE_OVERRIDES",
     "ENTRY_CANDIDATES",
+    "LOOPBACK_HOST_NAMES",
     "MAX_STATIC_BYTES",
     "OVERLAY_PATH",
     "PEM_BODY_RE",
@@ -725,6 +770,7 @@ __all__ = [
     "contains_credential",
     "find_entry",
     "guess_ctype",
+    "is_loopback_request",
     "is_project_secret",
     "needs_dev_server_body",
     "no_entry_response",

@@ -32,14 +32,11 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import model_scope, turn_timing
+from kiro_crew import turn_timing
 from kiro_crew.acp import kiro_signin_hold
 from kiro_crew.acp.client import (
     DEFAULT_MODEL,
     AcpAuthRequired,
-    advertised_model_ids,
-    model_is_unusable,
-    resolve_pin_spelling_on,
     sandbox_init_failure_for_runtime,
 )
 from kiro_crew.acp.kas_cli_settings import default_model_notice, kiro_cli_default_model
@@ -52,6 +49,7 @@ from kiro_crew.acp.mcp_session_report import (
 )
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.session_handle import AcpSessionHandle
+from kiro_crew.acp.session_handle_model_selection import apply_configured_model
 from kiro_crew.acp.session_handle_runtime_contract import AcpResumeNotRestored, answer_lost
 from kiro_crew.acp.session_mcp import agent_spec_snapshot
 from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -67,10 +65,7 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_MEMBER_DISPATCH,
 )
 from kiro_crew.agent_sdk import host_auth
-from kiro_crew.agent_sdk.backends import (
-    ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS,
-    model_registry_namespace,
-)
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS
 from kiro_crew.agent_sdk.tool_gate import (
     ADAPTER_EXPOSED_CREDENTIAL_LEAVES,
     adapter_expose_files,
@@ -82,6 +77,12 @@ from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.platform_compat import pid_exists
 from kiro_crew.providers.cleanup import _is_safe_path
+from kiro_crew.providers.kas_start_pin import (
+    EarlyPinSlot,
+    drop_early_pin,
+    finish_early_pin,
+    start_pin_early,
+)
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.startup_deadline import cancel_outcome
 
@@ -369,7 +370,7 @@ def _emit_kiro_startup_metric(
     cold from warm on ``spawned``, so it is emitted unconditionally true.
 
     ``channel`` records WHICH conversation source paid the cost and
-    ``resumed`` which construction path ran (``session/load`` vs
+    ``resumed`` which construction path ran (a restore vs
     ``session/new``) — without them a duration cannot be attributed to a
     surface or a path, which is the whole diagnostic question for TTFT.
     """
@@ -1188,6 +1189,8 @@ async def _start_kiro_runtime_impl(
         meta["resumed"] = resumed
 
         _t_sess = time.monotonic()
+        # The configured pin's write when it went out during the MCP start wait.
+        _early_pin = EarlyPinSlot()
 
         if handle is None:
             self.kas_memory_mode = self.kas_memory_new_mode
@@ -1320,6 +1323,13 @@ async def _start_kiro_runtime_impl(
                     on_gate_acquired=self._on_gate_acquired,
                     on_gate_queued=self._on_gate_queued,
                     start_priority=start_priority,
+                    # A KAS pin goes out as soon as the mode is set, so the engine
+                    # answers it during the MCP start wait (``kas_start_pin``).
+                    on_mode_set=(
+                        functools.partial(start_pin_early, self, configured_model, _early_pin)
+                        if self._client.backend == ACP_BACKEND_KAS
+                        else None
+                    ),
                 )
             except AcpRuntimeError as exc:
                 sandbox_failure = await sandbox_init_failure_for_runtime(runtime)
@@ -1349,6 +1359,8 @@ async def _start_kiro_runtime_impl(
                     _name_credential_mask(runtime, exc)
                 raise
             finally:
+                if handle is None:
+                    await drop_early_pin(_early_pin)
                 # In a finally, mirroring session_load: a start that BLEW its
                 # budget is the one whose duration matters most, and recording
                 # it only after the try left startup telemetry with no row for
@@ -1357,7 +1369,6 @@ async def _start_kiro_runtime_impl(
                 # that would understate the phase's real distribution.
                 phases["session_new"] = (time.monotonic() - _t_sess) * 1000.0
                 turn_timing.phase("session_new", phases["session_new"])
-
         # The cloud session id this chat's row held before this start, when this
         # start replaced it with a new one (a new sandbox, without its files).
         replaced_cloud_session = ""
@@ -1375,23 +1386,32 @@ async def _start_kiro_runtime_impl(
                     # and a failed reopen falls back: each starts a new sandbox.
                     replaced_cloud_session = previous
             except BaseException:
-                if not resumed:
-                    # A sandbox this start created and could not record would be
-                    # left in Kiro's cloud with nothing pointing at it. It holds
-                    # no conversation yet, so it is deleted (bounded, best
-                    # effort) before the start fails. A reopened session is kept.
-                    # Shielded so a second cancel cannot skip the delete, and
-                    # waited for, so the failed start does not stop the runtime
-                    # under it.
-                    cleanup = asyncio.ensure_future(
-                        runtime.terminate_session(handle.session_id, delete_cloud_session=True)
-                    )
-                    try:
-                        await asyncio.shield(cleanup)
-                    except asyncio.CancelledError:
-                        await asyncio.wait({cleanup})
-                        raise
+                if _early_pin.task is not None:
+                    _early_pin.task.cancel()
+                try:
+                    if not resumed:
+                        # A sandbox this start created and could not record would be
+                        # left in Kiro's cloud with nothing pointing at it. It holds
+                        # no conversation yet, so it is deleted (bounded, best
+                        # effort) before the start fails. A reopened session is kept.
+                        # Shielded so a second cancel cannot skip the delete, and
+                        # waited for, so the failed start does not stop the runtime
+                        # under it.
+                        cleanup = asyncio.ensure_future(
+                            runtime.terminate_session(handle.session_id, delete_cloud_session=True)
+                        )
+                        try:
+                            await asyncio.shield(cleanup)
+                        except asyncio.CancelledError:
+                            await asyncio.wait({cleanup})
+                            raise
+                finally:
+                    await drop_early_pin(_early_pin)
                 raise
+
+        # Record a cloud session before this wait so a cancellation cannot leave
+        # its sandbox both unrecorded and undeleted.
+        _sent_early, _early_pin_ms = await finish_early_pin(_early_pin)
 
         # kiro-cli starts an unpinned chat on its cli.json chat.defaultModel,
         # which KAS never reads, so Crew applies it here as an INHERITED model:
@@ -1412,102 +1432,21 @@ async def _start_kiro_runtime_impl(
                     )
                 if not handle.inherited_model:
                     _default_model_notice = default_model_notice(_cli_default)
-        # Apply the configured model override (mirrors AcpClient handshake).
+        # Apply the configured model override: the one function a sub-agent's
+        # session on its parent's runtime also goes through.
         # DEFAULT_MODEL ("auto") means "let kiro-cli pick per agent config".
-        if configured_model and configured_model != DEFAULT_MODEL:
-            # Withhold a model this account cannot run. session/new already
-            # reported what is on offer, and this model was NOT picked for
-            # this turn (it comes from the agent spec, the config default, or
-            # a slot value saved before entitlements were known). kiro-cli
-            # ACCEPTS the id here, so the except below never fires; the
-            # service then rejects it mid-prompt with a raw "-32603 ... model
-            # is not available" on every turn. Left unset, the session uses the
-            # backend's default and the turn succeeds.
-            _advertised = advertised_model_ids(handle.available_models)
-            _send_model = configured_model
-            _namespace = model_registry_namespace(self._client.backend)
-            _foreign_scope = not model_scope.pin_applies(
-                configured_model,
-                _namespace,
-                advertised=_advertised,
+        # A pin sent during the MCP start wait is awaited instead, and its phase
+        # is only the wait it added after that.
+        _set_model_ms = (
+            _early_pin_ms
+            if _sent_early
+            else await apply_configured_model(
+                handle, configured_model, backend=self._client.backend
             )
-            if _foreign_scope:
-                # Harness ownership and account entitlement are separate
-                # decisions. A foreign pin inherits this harness's default.
-                _send_model = ""
-                logger.info(
-                    "Configured model %s belongs to another harness, not %s; "
-                    "leaving the session on the backend default",
-                    configured_model,
-                    _namespace,
-                )
-            elif model_is_unusable(configured_model, _advertised):
-                # A literal miss can be a stale `<namespace>::` qualifier on a
-                # model the backend fully serves: resolve to the advertised
-                # spelling and send THAT — same fold the display verdict uses,
-                # so chip and wire agree. It can also be a BARE pin on a harness
-                # that advertises only ``<model>[<effort>]`` rows while its
-                # ``model`` option takes the bare id, and the backend-aware
-                # resolver answers that with the model the operator pinned,
-                # leaving the adapter to own the effort. Try the fold FIRST,
-                # against the snapshot we already have: a qualifier-only miss
-                # resolves here with no wire traffic and must not pay a
-                # throwaway session/new on every cold start.
-                _send_model = resolve_pin_spelling_on(
-                    configured_model, _advertised, backend=self._client.backend
-                )
-                if not _send_model:
-                    # The fold found nothing, so this looks like a genuine
-                    # miss — but the snapshot was captured seconds ago at
-                    # session/new, always inside the startup race window where
-                    # an entitlement lookup racing a token refresh answers the
-                    # free-tier default. Withholding an entitled pin on that
-                    # unconfirmed answer drops the user's model for the whole
-                    # session with no retry, so revalidate ONCE against the
-                    # live backend and re-run both checks. A failed probe
-                    # leaves _advertised as it was (fail open: no evidence
-                    # never widens or narrows entitlement).
-                    try:
-                        # force=True: this is a one-shot per cold start
-                        # deciding whether to DROP a configured pin, not a
-                        # burst, so it must earn a fresh probe rather than
-                        # honour a recent no-evidence failure replay.
-                        _advertised = (
-                            advertised_model_ids(await handle.refresh_available_models(force=True))
-                            or _advertised
-                        )
-                    except Exception:
-                        pass
-                    if model_is_unusable(configured_model, _advertised):
-                        _send_model = resolve_pin_spelling_on(
-                            configured_model, _advertised, backend=self._client.backend
-                        )
-                    else:
-                        _send_model = configured_model
-            if not _send_model and not _foreign_scope:
-                logger.warning(
-                    "Configured model %s is not available to this account; "
-                    "leaving the session on the backend default (advertised: %s)",
-                    configured_model,
-                    ", ".join(_advertised),
-                )
-                # The pin never runs: record it where a caller billing or
-                # labelling the turn by the pin reads (model_pin_refused).
-                handle.model_pin_refused = configured_model
-            elif _send_model:
-                _t_model = time.monotonic()
-                try:
-                    await handle.set_model(_send_model)
-                    logger.info("Kiro runtime model set: %s", _send_model)
-                except Exception:
-                    logger.warning(
-                        "Failed to set model %s on kiro runtime session",
-                        _send_model,
-                        exc_info=True,
-                    )
-                finally:
-                    phases["set_model"] = (time.monotonic() - _t_model) * 1000.0
-                    turn_timing.phase("set_model", phases["set_model"])
+        )
+        if _set_model_ms is not None:
+            phases["set_model"] = _set_model_ms
+            turn_timing.phase("set_model", _set_model_ms)
 
         # A live reload re-sends exactly the policy this SID stated.
         self.kas_memory_mode = handle.kas_memory_mode

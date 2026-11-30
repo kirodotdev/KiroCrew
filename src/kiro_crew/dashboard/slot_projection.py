@@ -467,6 +467,10 @@ class SlotProjection:
                 # (the Crew Mode conductor's approval card) offers Trust only then.
                 if str(meta.get("trust_grantable") or "") == "1":
                     pending_approval_info["trust_grantable"] = "1"
+                # A first-use AWS card (``person_ask.aws_card_mark``): a form that
+                # relays it shows its text beside the approving choice, or offers none.
+                if meta.get("aws_first_use") == "1":
+                    pending_approval_info["aws_first_use"] = "1"
                 break
         if pending_approval_info is None and coordinator_pending:
             # No unresolved permission row supplied the card: the pending
@@ -485,6 +489,8 @@ class SlotProjection:
                 # (the Crew Mode conductor's approval card) pins its decision.
                 "request_instance": str(record.get("instance") or ""),
             }
+            if record.get("aws_first_use") == "1":
+                pending_approval_info["aws_first_use"] = "1"
             if record.get("tool_purpose"):
                 # Import after state initialization: chat_utils itself imports state.
                 from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE, _redact_tool_field

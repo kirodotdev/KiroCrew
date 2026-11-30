@@ -90,14 +90,6 @@ async function main() {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 })
   const page = await context.newPage()
 
-  await page.addInitScript((name) => {
-    try {
-      localStorage.setItem('kc.onboarded', '1')
-      localStorage.setItem('kc.changelogSeen', '9999')
-      localStorage.setItem('spec-builder:last-open', name)
-    } catch { /* private mode */ }
-  }, NAME)
-
   // Answers dispatched instructions without moving the phase on: the point of
   // these shots is the window BEFORE the agent has written the next document.
   // Each branch returns `true` explicitly — `json()` resolves to undefined, and

@@ -7,11 +7,12 @@ date parsing, the caller's workspace bucket, and the snippet a match is shown wi
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from datetime import datetime, timezone
 
 from kiro_crew.history import is_incognito_transcript
-from kiro_crew.history_search import snippet_needle_tiers, tiered_first_hit
+from kiro_crew.history_search import fold_clusters, snippet_needle_tiers, tiered_first_hit
 from kiro_crew.platform import redact_via_context as redact
 
 # ── Chat-history search helpers (Phase 1: search_chat_history / get_chat_session) ──
@@ -100,41 +101,29 @@ _HISTORY_SNIPPET_ROLES = frozenset({"user", "assistant"})
 
 
 def _casefold_match_span(text: str, needle_cf: str) -> tuple[int, int] | None:
-    """Locate *needle_cf* (already casefolded) inside *text* using full casefolding.
+    """Locate *needle_cf* (already folded) inside *text* using the search fold.
 
     Returns ``(start, end)`` source indices into *text* for the first match, or
     ``None``. Unlike ``re.search(..., re.IGNORECASE)`` — which does only simple
-    per-character case mapping — this mirrors ``str.casefold`` so multi-char
-    folds (e.g. ``ß`` ↔ ``ss``, ``ﬃ`` ↔ ``ffi``) match, keeping the wrap matcher
-    consistent with the ``str.casefold().find`` selection above. ``str.casefold``
-    is a per-character homomorphism, so casefolded offsets map back to source
-    character boundaries.
+    per-character case mapping — this mirrors :func:`~kiro_crew.history_search.fold_text`
+    (NFKC, then ``str.casefold``) so multi-char folds (``ß`` ↔ ``ss``, ``ﬃ`` ↔
+    ``ffi``) and composed/decomposed spellings (``é`` ↔ ``e`` plus U+0301) match,
+    keeping the wrap matcher consistent with the fold that picked the hit.
     """
     if not needle_cf:
         return None
-    # bounds[k] = length of casefold(text[:k]); the running offset into cf_text
-    # for each source char boundary, so a casefolded match offset maps back to
-    # the source index whose bounds entry equals it.
-    bounds = [0]
-    for ch in text:
-        bounds.append(bounds[-1] + len(ch.casefold()))
-    cf_text = text.casefold()
+    cf_text, source_starts, folded_starts = fold_clusters(text)
     cf_start = cf_text.find(needle_cf)
     if cf_start < 0:
         return None
     cf_end = cf_start + len(needle_cf)
-    # Map casefolded offsets to source char boundaries. A fold that expands
-    # length can leave an offset mid-expansion (no exact boundary); fall back to
-    # the enclosing boundary so the wrap never splits a source character.
-    try:
-        start = bounds.index(cf_start)
-    except ValueError:
-        start = next((k for k in range(len(bounds)) if bounds[k] > cf_start), 1) - 1
-    try:
-        end = bounds.index(cf_end)
-    except ValueError:
-        end = next((k for k in range(len(bounds)) if bounds[k] >= cf_end), len(bounds) - 1)
-    return start, end
+    # A match can start or end inside a run of source characters that fold
+    # together (a decomposed letter, or ``ß``); widen it to that run's edges so
+    # the wrap never splits a source character.
+    first = bisect_right(folded_starts, cf_start) - 1
+    last = bisect_left(folded_starts, cf_end)
+    end = source_starts[last] if last < len(source_starts) else len(text)
+    return source_starts[first], end
 
 
 def _snippet_contents(messages: list[dict]) -> Iterator[str]:
@@ -176,7 +165,9 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
         return ""
     content, idx, needle_cf = found
     start = max(0, idx - _SNIPPET_RADIUS)
-    end = min(len(content), idx + len(needle_cf) + _SNIPPET_RADIUS)
+    # The match's source text can run up to three characters per folded one
+    # (conjoining Hangul jamo), so the window is cut past that, not at the fold's length.
+    end = min(len(content), idx + 3 * len(needle_cf) + _SNIPPET_RADIUS)
     seg = content[start:end]
     # Redact BEFORE inserting <<<...>>> markers: marker insertion would
     # split a credential/URL token and defeat the contiguous-match

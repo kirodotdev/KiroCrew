@@ -25,8 +25,11 @@ uninstall, so a disabled app can never keep one.
 
 These functions are generic -- they act on whatever app name they are handed and know
 no specific app id, so core (`sandbox_leaves`, `manager_records`, `manager_uninstall`)
-stays app-agnostic. A marker for an app with no host-exec path is harmless: nothing
-reads it. The only reader is the pod gate inside ``apps/builtins/dev_fleet/``.
+stays app-agnostic. Every app gets the marker on its owner's enable, and it is read as
+the owner's enable for any app: by the pod gate inside ``apps/builtins/dev_fleet/``,
+the app-token exchange and scope check (``dashboard/token_auth_tokens.py``,
+``dashboard/token_auth_app_scope.py``) and the core-route grant seam
+(``apps/core_route_grants.py``).
 """
 
 from __future__ import annotations
@@ -66,15 +69,21 @@ def grant_host_exec(name: str) -> bool:
     return True
 
 
-def revoke_host_exec(name: str) -> None:
+def revoke_host_exec(name: str) -> bool:
     """Remove *name*'s grant. Safe to call for any app on any write that disables it
-    and on uninstall: a no-op when no grant exists."""
+    and on uninstall: a no-op when no grant exists.
+
+    ``False`` when the marker is still there (it could not be removed), so a caller that
+    reports an uninstall or a disable says so instead of reporting success. Never raises.
+    """
     try:
         _grant_path(name).unlink()
     except FileNotFoundError:
         pass
     except OSError:
         logger.warning("could not revoke host-exec grant for %r", name, exc_info=True)
+        return False
+    return True
 
 
 def host_exec_granted(name: str) -> bool:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import bisect
 import re
 
+from .. import platform_compat
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import shell_commands as _commands
 from . import shell_normalizer as _shell
@@ -160,6 +161,9 @@ def _target_kind(word: str) -> "str | None":
     base = word[:-2] if word.endswith("/*") else word
     base = base.rstrip("/") if base.strip("/") else ""
     if word.startswith("/") and base == "":
+        return "root"
+    drive = len(base) == 2 and base[0] == "/" and base[1].isascii() and base[1].isalpha()
+    if drive and platform_compat.IS_WINDOWS:  # Git Bash spells the C: drive root ``/c``
         return "root"
     return "home" if base in _HOME_WORDS else None
 

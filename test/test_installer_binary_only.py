@@ -644,7 +644,10 @@ def test_venv_rerun_carries_the_extras_the_existing_install_has(
     # The fake pip installs nothing, so the note names lark-oapi as well here.
     note = next((ln for ln in result.stdout.splitlines() if ln.startswith("Note: ")), "")
     assert "does not carry: faiss-cpu" in note, result.stdout
-    assert f"back with: {venv}/bin/python -m pip install faiss-cpu" in note
+    assert "back with: " in note, result.stdout
+    command = note.split("back with: ", 1)[1]
+    words = shlex.split(command)
+    assert words[:5] == [f"{venv}/bin/python", "-m", "pip", "install", "faiss-cpu"], command
 
 
 def test_venv_rerun_reads_the_versioned_tree_the_stable_link_names(

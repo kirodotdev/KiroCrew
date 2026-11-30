@@ -52,7 +52,7 @@ from kiro_crew.apps.registry import (
 from kiro_crew.apps.registry_pipeline.checkout import _HOOKS_NEUTRALIZER_ARGV
 from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
-    _git_network_env,
+    _git_network_step_env,
     _proxy_env_has_credentials,
 )
 from kiro_crew.apps.routes_static import _CONTENT_TYPES
@@ -568,10 +568,12 @@ async def _fetch_git_blob(
                 git_url,
                 tmp_root,
             ]
+            forward_applied: list[bool] = []
             sandboxed_cmd, _cleanup = await wrap_argv_async(
                 clone_cmd,
                 mode=clone_mode,
                 forward_ssh_auth_sock=owner_designated,
+                forward_ssh_auth_sock_out=forward_applied if owner_designated else None,
                 _prepare=wrap_argv,
             )
             sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
@@ -579,7 +581,9 @@ async def _fetch_git_blob(
                 *sandboxed_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=_git_network_env(clone_env, git_url),
+                env=await _git_network_step_env(
+                    clone_env, git_url, forward_applied=forward_applied
+                ),
             )
             try:
                 _, stderr = await asyncio.wait_for(proc.communicate(), timeout=_BLOB_FETCH_TIMEOUT)
@@ -664,7 +668,8 @@ async def handle_blob_proxy(request: web.Request) -> web.Response:
     # and the same-repo credential carve-out decision at fetch time.  The lookup
     # reads local sync caches only (never fetches), so it is cheap and safe here.
     entry = await asyncio.to_thread(get_registry_app_by_repo, repo) if repo else None
-    # Look up the registry entry's branch; fall back to query param or main
+    # A ``ref`` in the query wins; without one, the registry entry's branch, else main.
+    # Owner credentials still attach only to the entry's configured branch (below).
     ref = request.query.get("ref", "")
     if not ref:
         ref = entry.get("branch", "main") if entry else "main"

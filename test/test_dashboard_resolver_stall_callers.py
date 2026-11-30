@@ -21,8 +21,10 @@ from test_project_tree import (  # noqa: F401
     passthrough_sandbox,
     plain_project,
 )
+from theme_install_helpers import _make_theme
 
 from kiro_crew.dashboard import handlers
+from kiro_crew.dashboard.handlers import themes
 from kiro_crew.platform.defaults import DefaultPromptSourceProvider
 from kiro_crew.security import paths
 
@@ -109,3 +111,26 @@ class TestPrompts:
     @pytest.mark.asyncio
     async def test_a_fenced_edition_sop_is_still_dropped(self, tmp_path, monkeypatch):
         assert "a" not in await self._edition_sops(monkeypatch, tmp_path, _fenced("Pkg-1.0"))
+
+
+class TestThemeInstall:
+    @staticmethod
+    async def _install(source: Path) -> tuple[dict | None, str | None, int]:
+        _make_theme(source)
+        # _do_install runs on the discovery pool in the route; a worker thread here.
+        return await asyncio.to_thread(themes._do_install, "local", {"path": str(source / "theme")})
+
+    @pytest.mark.asyncio
+    async def test_a_stall_cooldown_installs_from_a_healthy_folder(self, tmp_path):
+        source = tmp_path / "packs"
+        source.mkdir()
+        _stall(source)
+        theme, err, status = await self._install(source)
+        assert err is None and theme is not None, (err, status)
+        assert theme["slug"] == "lcars"
+
+    @pytest.mark.asyncio
+    async def test_a_fenced_folder_is_still_refused(self):
+        theme, err, status = await self._install(Path(os.path.realpath(_fenced("packs"))))
+        assert theme is None and status == 400
+        assert err == "local path is not an allowed location"

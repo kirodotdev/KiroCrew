@@ -28,6 +28,11 @@ to custom agents, needs an explicit owner decision.
   a server is an approved per-template addition, kept outside the spec file in
   `src/kiro_crew/template_mcp_additions.py` and merged ADD-only by
   `_merge_template_additions` in the same installer.
+- **Told its worker's servers.** Each turn's context can carry a `[WORKER MCP]`
+  block naming the worker's MCP servers with one short description each
+  (`src/kiro_crew/context_assembly/worker_mcp.py`). That is text only: no
+  mount, grant or tool schema reaches the conductor. A Bot's own chat gets the
+  same block for its worker.
 - **Skills.** `_conductor_spec` maps the skills its prompt names
   (`goal-conductor`, `dashboard`, `widgets`, `living-ui`, `artifacts`) with
   `skill_resources.map_prompt_skills`. A mapped agent loads only its mapped
@@ -45,7 +50,9 @@ to custom agents, needs an explicit owner decision.
   (`_mirror_worker_skill_resources` in the same file). With none it is a
   whole-catalog template (`WHOLE_CATALOG_TEMPLATES` in
   `src/kiro_crew/agent_discovery_parts/skill_scope.py`) and sees every skill in
-  the catalog, a newly installed one included.
+  the catalog, a newly installed one included. Its triggers fire only over a
+  list its conductor passes (`session_create(skills=...)`), which narrows
+  matching and nothing else ([context-management](context-management.md)).
 
 ## Mate conductor
 

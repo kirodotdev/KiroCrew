@@ -466,6 +466,34 @@ def _refuse_unresolved_secret_references(
     raise SystemExit(_EXIT_UNRESOLVED_SECRET)
 
 
+def _secret_refusal_reason(args: argparse.Namespace) -> str:
+    """Why a confined chat cannot start this server itself, or ``""`` when it can.
+
+    Its declared env holds a ``secret://`` value, which only the gateway resolves,
+    so :func:`fallback_exec` would refuse the start
+    (:func:`_refuse_unresolved_secret_references`). The stub answers with this
+    reason instead (``stub_link._serve_refusal``). An env file that cannot be read
+    answers ``""``: the start itself then decides.
+    """
+    # Deferred: the module imports the vault, which only this rare path needs.
+    from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
+
+    try:
+        declared = _parse_env_file(getattr(args, "env_file", "") or "")
+    except Exception:  # noqa: BLE001 -- unreadable: the start decides
+        return ""
+    if not secret_reference_keys(declared):
+        return ""
+    server = getattr(args, "server", "") or "?"
+    logger.warning("refused per chat: MCP server %r needs the shared gateway", server)
+    return (
+        f"MCP server {server!r} is not available in this chat: its settings hold a "
+        "secret:// value, which only the shared MCP gateway can resolve, and this "
+        "chat's sandbox is stricter than the gateway's, so the gateway does not serve "
+        "it. Use this server from a chat with the standard sandbox."
+    )
+
+
 def fallback_exec(args: argparse.Namespace) -> None:
     """Replace the current process with the real MCP backend. ``execvpe``
     never returns on success; a return raises so the caller surfaces a

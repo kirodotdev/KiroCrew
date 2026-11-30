@@ -21,6 +21,7 @@ import types
 from pathlib import Path
 
 import pytest
+from image_destination_helpers import bare_destination, md_bare_image_dest, md_image_dest
 from redaction_structured_cases import github_classic
 
 from kiro_crew import image_artifacts
@@ -325,7 +326,7 @@ class TestRegisterImages:
         """
         img = tmp_path / "one.png"
         img.write_bytes(_png_bytes())
-        text = "\n".join(f"![a{i}]({img})" for i in range(40))
+        text = "\n".join(f"![a{i}]({md_image_dest(img)})" for i in range(40))
         slugs = image_artifacts.register_images(text, "ts-many", "chat-1")
         assert len(slugs) == image_artifacts.MAX_IMAGES_PER_MESSAGE
         assert len(store.list()) == image_artifacts.MAX_IMAGES_PER_MESSAGE
@@ -342,7 +343,7 @@ class TestRegisterImages:
         )
         # First image fits (60 <= 100); the second would exceed it.
         slugs = image_artifacts.register_images(
-            f"![a]({big})\n![b]({big})", "ts-budget", "chat-1"
+            f"![a]({md_image_dest(big)})\n![b]({md_image_dest(big)})", "ts-budget", "chat-1"
         )
         assert len(slugs) == 1
 
@@ -359,7 +360,9 @@ class TestRegisterImages:
         b = tmp_path / "b.png"
         a.write_bytes(_png_bytes(2, 2))
         b.write_bytes(_png_bytes(3, 3))
-        slugs = image_artifacts.register_images(f"![a]({a}) ![b]({b})", "ts-line", "c")
+        slugs = image_artifacts.register_images(
+            f"![a]({md_image_dest(a)}) ![b]({md_image_dest(b)})", "ts-line", "c"
+        )
         assert len(slugs) == 2
         widths = sorted(store.get(s).image.width for s in slugs)  # type: ignore[union-attr]
         assert widths == [2, 3]
@@ -374,7 +377,7 @@ class TestRegisterImages:
         """
         img = tmp_path / "one.png"
         img.write_bytes(_png_bytes())
-        text = "\n".join(f"![a{i}]({img})" for i in range(40))
+        text = "\n".join(f"![a{i}]({md_image_dest(img)})" for i in range(40))
         first = image_artifacts.register_images(text, "ts-replay", "chat-1")
         assert len(first) == image_artifacts.MAX_IMAGES_PER_MESSAGE
         # Replay: every eligible image is a duplicate, so nothing new is stored.
@@ -394,7 +397,7 @@ class TestRegisterImages:
         img = tmp_path / "chart.png"
         img.write_bytes(_png_bytes(6, 3))
         slugs = image_artifacts.register_images(
-            rf"![Revenue \[Q1\]]({img})", "ts-esc", "chat-1"
+            rf"![Revenue \[Q1\]]({md_image_dest(img)})", "ts-esc", "chat-1"
         )
         assert len(slugs) == 1
         art = store.get(slugs[0])
@@ -413,13 +416,15 @@ class TestRegisterImages:
         img = tmp_path / "x.png"
         img.write_bytes(_png_bytes())
         slugs = asyncio.run(
-            image_artifacts.register_images_off_loop(f"![a]({img})", "ts-thread", "c")
+            image_artifacts.register_images_off_loop(
+                f"![a]({md_image_dest(img)})", "ts-thread", "c"
+            )
         )
         assert len(slugs) == 1
         assert not hasattr(image_artifacts, "subprocess_executor")
 
     def test_parenthesised_filename_is_not_truncated(
-        self, store: ArtifactStore, tmp_path: Path
+        self, store: ArtifactStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """``screenshot(1).png`` is an ordinary filename, not a parse edge case.
 
@@ -427,9 +432,13 @@ class TestRegisterImages:
         path that does not exist — so the image is skipped and its only copy is
         lost to temp cleanup. Markdown permits unescaped parens while balanced.
         """
-        img = tmp_path / "screenshot(1).png"
-        img.write_bytes(_png_bytes(6, 3))
-        slugs = image_artifacts.register_images(f"![shot]({img})", "ts-paren", "chat-1")
+        with bare_destination(tmp_path, "screenshot(1).png") as destination:
+            img = destination.filesystem_path
+            img.write_bytes(_png_bytes(6, 3))
+            monkeypatch.setattr(image_artifacts, "local_destination", lambda _dest: img)
+            slugs = image_artifacts.register_images(
+                f"![shot]({md_bare_image_dest(destination.logical_path)})", "ts-paren", "chat-1"
+            )
         assert len(slugs) == 1
         art = store.get(slugs[0])
         assert art.image is not None
@@ -442,7 +451,9 @@ class TestRegisterImages:
         img = tmp_path / "chart.png"
         img.write_bytes(_png_bytes())
         alt = "Quarterly " * 40  # 400 chars, past the 200-char name limit
-        slugs = image_artifacts.register_images(f"![{alt}]({img})", "ts-long-alt", "chat-1")
+        slugs = image_artifacts.register_images(
+            f"![{alt}]({md_image_dest(img)})", "ts-long-alt", "chat-1"
+        )
         assert len(slugs) == 1
         name = store.get(slugs[0]).name
         assert 0 < len(name) <= 200
@@ -455,7 +466,7 @@ class TestRegisterImages:
         img = tmp_path / "titled.png"
         img.write_bytes(_png_bytes())
         slugs = image_artifacts.register_images(
-            f'![a]({img} "a title")', "ts-title", "chat-1"
+            f'![a]({md_image_dest(img)} "a title")', "ts-title", "chat-1"
         )
         assert len(slugs) == 1
         assert store.get(slugs[0]).image.original_filename == "titled.png"  # type: ignore[union-attr]
@@ -470,7 +481,7 @@ class TestRegisterImages:
         """BMP is a raster the chat surface renders, so it must be durable too."""
         img = tmp_path / "diagram.bmp"
         img.write_bytes(_bmp_bytes(9, 5))
-        slugs = image_artifacts.register_images(f"![d]({img})", "ts-bmp", "chat-1")
+        slugs = image_artifacts.register_images(f"![d]({md_image_dest(img)})", "ts-bmp", "chat-1")
         assert len(slugs) == 1
         art = store.get(slugs[0])
         assert art.image is not None
@@ -483,7 +494,7 @@ class TestRegisterImages:
     ) -> None:
         img = tmp_path / "shot.png"
         img.write_bytes(_png_bytes(5, 4))
-        text = f"Here is a screenshot:\n![my shot]({img})"
+        text = f"Here is a screenshot:\n![my shot]({md_image_dest(img)})"
         slugs = image_artifacts.register_images(text, "ts-1", "chat-1")
         assert slugs == [image_artifacts._derive_image_slug("ts-1", 0)]
         art = store.get(slugs[0])
@@ -501,7 +512,7 @@ class TestRegisterImages:
     ) -> None:
         img = tmp_path / "s.png"
         img.write_bytes(_png_bytes())
-        text = f"![a]({img})"
+        text = f"![a]({md_image_dest(img)})"
         first = image_artifacts.register_images(text, "ts-dup", "chat-1")
         assert first
         again = image_artifacts.register_images(text, "ts-dup", "chat-1")
@@ -513,7 +524,7 @@ class TestRegisterImages:
     ) -> None:
         img = tmp_path / "s.png"
         img.write_bytes(_png_bytes())
-        text = f"![a]({img})"
+        text = f"![a]({md_image_dest(img)})"
         slug = image_artifacts.register_images(text, "ts-e", "chat-1")[0]
         store.update(slug, name="renamed by user")
         image_artifacts.register_images(text, "ts-e", "chat-1")
@@ -537,14 +548,17 @@ class TestRegisterImages:
     def test_non_raster_extension_skipped(self, store: ArtifactStore, tmp_path: Path) -> None:
         svg = tmp_path / "vec.svg"
         svg.write_text("<svg/>")
-        assert image_artifacts.register_images(f"![v]({svg})", "ts-svg", "chat-1") == []
+        assert (
+            image_artifacts.register_images(f"![v]({md_image_dest(svg)})", "ts-svg", "chat-1")
+            == []
+        )
 
     def test_missing_message_ts_registers_nothing(
         self, store: ArtifactStore, tmp_path: Path
     ) -> None:
         img = tmp_path / "s.png"
         img.write_bytes(_png_bytes())
-        assert image_artifacts.register_images(f"![a]({img})", "", "chat-1") == []
+        assert image_artifacts.register_images(f"![a]({md_image_dest(img)})", "", "chat-1") == []
 
     def test_image_and_widget_slug_do_not_collide(self) -> None:
         from kiro_crew.widget_slug import derive_widget_slug
@@ -557,7 +571,7 @@ class TestRegisterImages:
 
         async def _run() -> list[str]:
             return await image_artifacts.register_images_off_loop(
-                f"![a]({img})", "ts-async", "chat-1"
+                f"![a]({md_image_dest(img)})", "ts-async", "chat-1"
             )
 
         slugs = asyncio.run(_run())
@@ -656,7 +670,7 @@ class TestAssetReadHardening:
             return _png_bytes()
 
         monkeypatch.setattr(image_artifacts, "safe_read_file_bytes_nolink", _fake_read)
-        assert image_artifacts.register_images(f"![a]({img})", "ts-cap", "chat-1")
+        assert image_artifacts.register_images(f"![a]({md_image_dest(img)})", "ts-cap", "chat-1")
         # The cap handed to the reader is the store's own limit.
         assert captured["max_bytes"] == MAX_CONTENT_BYTES
 
@@ -669,7 +683,10 @@ class TestAssetReadHardening:
         monkeypatch.setattr(
             image_artifacts, "safe_read_file_bytes_nolink", lambda *a, **k: None
         )
-        assert image_artifacts.register_images(f"![a]({img})", "ts-rej", "chat-1") == []
+        assert (
+            image_artifacts.register_images(f"![a]({md_image_dest(img)})", "ts-rej", "chat-1")
+            == []
+        )
         assert store.list() == []
 
     def test_oversize_error_is_skipped_without_failing_the_turn(
@@ -685,7 +702,10 @@ class TestAssetReadHardening:
             raise FileTooLargeError("too big")
 
         monkeypatch.setattr(image_artifacts, "safe_read_file_bytes_nolink", _too_large)
-        assert image_artifacts.register_images(f"![a]({img})", "ts-big", "chat-1") == []
+        assert (
+            image_artifacts.register_images(f"![a]({md_image_dest(img)})", "ts-big", "chat-1")
+            == []
+        )
         assert store.list() == []
 
     def test_read_image_bytes_does_not_hold_the_store_lock(

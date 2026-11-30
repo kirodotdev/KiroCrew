@@ -143,7 +143,9 @@ async def test_malformed_range_serves_whole_body_200(tmp_path, mock_sel, header)
     f.write_bytes(_MP4_BYTES)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}", headers={"Range": header})
+            resp = await client.get(
+                "/api/file-stream", params={"path": str(f)}, headers={"Range": header}
+            )
             assert resp.status == 200
             assert "Content-Range" not in resp.headers
             assert await resp.read() == _MP4_BYTES
@@ -158,7 +160,7 @@ async def test_full_body_200_with_accept_ranges(tmp_path, mock_sel):
     f.write_bytes(_MP4_BYTES)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["Accept-Ranges"] == "bytes"
             assert resp.headers["Content-Type"] == "video/mp4"
@@ -176,7 +178,7 @@ async def test_content_disposition_carries_real_filename(tmp_path, mock_sel):
     f.write_bytes(_MP4_BYTES)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 200
             assert (
                 resp.headers["Content-Disposition"]
@@ -192,7 +194,7 @@ async def test_content_disposition_percent_encodes_the_name(tmp_path, mock_sel):
     f.write_bytes(_MP4_BYTES)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 200
             assert (
                 resp.headers["Content-Disposition"]
@@ -207,7 +209,7 @@ async def test_range_request_returns_206_partial(tmp_path, mock_sel):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get(
-                f"/api/file-stream?path={f}", headers={"Range": "bytes=10-49"}
+                "/api/file-stream", params={"path": str(f)}, headers={"Range": "bytes=10-49"}
             )
             assert resp.status == 206
             assert resp.headers["Content-Range"] == f"bytes 10-49/{len(_MP4_BYTES)}"
@@ -222,7 +224,7 @@ async def test_suffix_range_serves_file_tail(tmp_path, mock_sel):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get(
-                f"/api/file-stream?path={f}", headers={"Range": "bytes=-16"}
+                "/api/file-stream", params={"path": str(f)}, headers={"Range": "bytes=-16"}
             )
             assert resp.status == 206
             assert await resp.read() == _WAV_BYTES[-16:]
@@ -235,7 +237,7 @@ async def test_unsatisfiable_range_416_with_star_size(tmp_path, mock_sel):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get(
-                f"/api/file-stream?path={f}",
+                "/api/file-stream", params={"path": str(f)},
                 headers={"Range": f"bytes={len(_MP4_BYTES) + 10}-"},
             )
             assert resp.status == 416
@@ -252,7 +254,7 @@ async def test_non_media_content_refused_415(tmp_path, mock_sel):
     f.write_bytes(b"PK\x03\x04" + b"\x00" * 64)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 415
             assert (await resp.json())["code"] == "not_media"
 
@@ -324,7 +326,7 @@ async def test_text_credentials_behind_forged_magic_refused(tmp_path, mock_sel):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
          patch("kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: "[REDACTED]"):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 400
             assert (await resp.json())["code"] == "content_redacted"
 
@@ -340,7 +342,7 @@ async def test_invalid_utf8_magic_cannot_skip_the_scan(tmp_path, mock_sel):
 
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 400
             assert (await resp.json())["code"] == "content_redacted"
 
@@ -354,7 +356,7 @@ async def test_clean_text_behind_media_magic_still_serves(tmp_path, mock_sel):
     f.write_bytes(b"ID3" + b"just plain notes\n" * 5)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 200
 
 
@@ -367,7 +369,7 @@ async def test_binary_media_is_not_affected_by_the_probe(tmp_path, mock_sel):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
          patch("kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: t):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 200
             assert await resp.read() == _MP4_BYTES
 
@@ -382,7 +384,7 @@ async def test_sensitive_path_403(tmp_path, mock_sel):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
          patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 403
             assert (await resp.json())["code"] == "sensitive_path"
 
@@ -392,7 +394,7 @@ async def test_missing_file_404(tmp_path, mock_sel):
     missing = tmp_path / "gone.mp4"
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(missing)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={missing}")
+            resp = await client.get("/api/file-stream", params={"path": str(missing)})
             assert resp.status == 404
             assert (await resp.json())["code"] == "not_found"
 
@@ -407,7 +409,7 @@ async def test_symlink_refused_403(tmp_path, mock_sel):
     link.symlink_to(real)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(link)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={link}")
+            resp = await client.get("/api/file-stream", params={"path": str(link)})
             assert resp.status == 403
             assert (await resp.json())["code"] == "symlink_refused"
 
@@ -420,7 +422,7 @@ async def test_oversize_file_413_via_fstat_not_read(tmp_path, mock_sel):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
          patch("kiro_crew.dashboard.handlers.files._STREAM_MAX_BYTES", 10):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 413
             assert (await resp.json())["code"] == "file_too_large"
 
@@ -433,7 +435,7 @@ async def test_range_streaming_is_chunked(tmp_path, mock_sel):
     f.write_bytes(payload)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 200
             assert await resp.read() == payload
 
@@ -486,7 +488,7 @@ async def test_allow_decision_logged_before_prepare(tmp_path, mock_sel):
          patch.object(web.StreamResponse, "prepare", side_effect=ConnectionResetError):
         async with TestClient(TestServer(_make_app())) as client:
             with contextlib.suppress(Exception):
-                await client.get(f"/api/file-stream?path={f}")
+                await client.get("/api/file-stream", params={"path": str(f)})
     outcomes = [c.kwargs.get("outcome") for c in mock_sel.log_tool_invocation.call_args_list]
     assert "success" in outcomes
 
@@ -504,5 +506,5 @@ async def test_mp3_with_jpeg_cover_art_streams(tmp_path, mock_sel):
     assert b"456789:CDEFGHIJ" in f.read_bytes()
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-stream?path={f}")
+            resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 200

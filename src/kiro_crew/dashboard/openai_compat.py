@@ -25,6 +25,7 @@ from aiohttp import web
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import _neutralize_structural_markers
+from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn, write_sse_or_abort
 from kiro_crew.dashboard.chat_runner import TURN_FAILED_META, _run_chat
 from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, _sync_dashboard_slots
@@ -89,14 +90,24 @@ _CALLER_FENCE_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<!-)[-]{3,}\s*CONTEXT\s*ENTRY\s*(?:BEGIN|END)\s*[-]{3,}", re.IGNORECASE),
     re.compile(r"(?<!-)[-]{3,}\s*USER\s*MESSAGE\s*(?:BEGIN|END)\s*[-]{3,}", re.IGNORECASE),
 )
+# The role labels below are this module's frames too: a ``[SYSTEM]`` line inside a
+# replayed reply would read as the caller's instructions. Kept out of the global set
+# for the fence reason above, and matched on the markers module's normalized view,
+# so spacing, case, full-width and zero-width variants are caught.
+_CALLER_ROLE_LABEL_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*SYSTEM\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*PREVIOUS\s*USER\s*MESSAGE\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*PREVIOUS\s*ASSISTANT\s*RESPONSE\s*\]", re.IGNORECASE),
+)
 _FENCE_NEUTRALIZED = "[marker-removed]"
 
 
 def _scrub_caller_fences(text: str) -> str:
-    """Remove this module's own framing fences from caller-supplied content."""
+    """Remove this module's own framing fences and role labels from caller content."""
     for pattern in _CALLER_FENCE_RES:
         text = pattern.sub(_FENCE_NEUTRALIZED, text)
-    return text
+    spans = _marker_spans(text, _CALLER_ROLE_LABEL_RES, drop_controls=True)
+    return _apply_marker_spans(text, spans, _FENCE_NEUTRALIZED)
 
 
 def _text_of_part(part: dict[str, Any]) -> str:

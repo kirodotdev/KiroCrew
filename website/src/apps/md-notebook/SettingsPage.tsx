@@ -6,7 +6,7 @@
  * Escape leaves the page; a click outside does NOT, because this is a
  * destination rather than a dialog.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { Folder as FolderIcon, GitBranch, Settings, X } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
@@ -51,6 +51,16 @@ const sectionLabel: CSSProperties = {
   letterSpacing: '.04em',
   color: 'var(--muted)',
   marginBottom: '6px',
+}
+
+/**
+ * Moves focus to `next` when `pressed`, a button that unmounts once its request
+ * succeeds, still holds it or it has already fallen to the page body. Focus the
+ * user moved elsewhere while the request ran stays where it is.
+ */
+function handFocus(pressed: HTMLElement, next: HTMLElement | null) {
+  const active = document.activeElement
+  if (!active || active === pressed || active === document.body) next?.focus()
 }
 
 export interface SettingsPageProps {
@@ -138,15 +148,20 @@ export function SettingsPage({
       }))
     }
   }, [])
-  const [knowledgeBusy, setKnowledgeBusy] = useState<string | null>(null)
+  // Per vault, so a second vault's request cannot clear the first one's guard.
+  const [knowledgeBusy, setKnowledgeBusy] = useState<ReadonlySet<string>>(() => new Set())
   const [confirmForget, setConfirmForget] = useState<string | null>(null)
   const [forgetError, setForgetError] = useState<string | null>(null)
   const [recording, setRecording] = useState(false)
   const [shortcutError, setShortcutError] = useState<string | null>(null)
+  // Where focus goes when the Remove-vault confirm or Clear token unmounts:
+  // text, not a control, so a second Enter on the way out does nothing.
+  const vaultsLabelRef = useRef<HTMLDivElement>(null)
+  const authStatusRef = useRef<HTMLDivElement>(null)
 
   const toggleKnowledge = useCallback(
     async (vault: Vault, next: boolean) => {
-      setKnowledgeBusy(vault.id)
+      setKnowledgeBusy(s => new Set(s).add(vault.id))
       setKnowledgeMsg(m => ({ ...m, [vault.id]: null }))
       const say = (text: string, error?: boolean) =>
         setKnowledgeMsg(m => ({ ...m, [vault.id]: { text, error } }))
@@ -184,7 +199,7 @@ export function SettingsPage({
       } catch (e) {
         say(e instanceof Error ? e.message : String(e), true)
       } finally {
-        setKnowledgeBusy(null)
+        setKnowledgeBusy(s => new Set([...s].filter(id => id !== vault.id)))
       }
     },
     [onSetKnowledge],
@@ -352,7 +367,11 @@ export function SettingsPage({
         >
           {/* ---- vaults ---- */}
           <div>
-            <div style={sectionLabel}>{i18nT('apps.mdNotebook.settings.vaultsSection')}</div>
+            {/* Focusable only from script: it takes focus when a removed
+                vault's confirm row unmounts. */}
+            <div ref={vaultsLabelRef} tabIndex={-1} style={{ ...sectionLabel, outline: 'none' }}>
+              {i18nT('apps.mdNotebook.settings.vaultsSection')}
+            </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {vaults.map(v => (
                 <div
@@ -511,7 +530,7 @@ export function SettingsPage({
                         <div
                           style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '1px' }}
                         >
-                          {knowledgeBusy === v.id
+                          {knowledgeBusy.has(v.id)
                             ? v.knowledge
                               ? i18nT('apps.mdNotebook.settings.knowledgeRemoving')
                               : i18nT('apps.mdNotebook.settings.knowledgeAdding')
@@ -522,7 +541,7 @@ export function SettingsPage({
                       </div>
                       <Switch
                         on={Boolean(v.knowledge)}
-                        disabled={knowledgeBusy === v.id}
+                        busy={knowledgeBusy.has(v.id)}
                         label={i18nT('apps.mdNotebook.knowledge.label')}
                         onChange={next => void toggleKnowledge(v, next)}
                       />
@@ -569,16 +588,24 @@ export function SettingsPage({
                   <span style={{ flex: 1, minWidth: '180px' }}>
                     {i18nT('apps.mdNotebook.settings.removeConfirm')}
                   </span>
+                  {/* While busy: aria-disabled plus the busy guard, NOT native
+                      disabled, which drops a keyboard user's focus to the page
+                      for the whole removal. */}
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={async () => {
+                    aria-disabled={busy || undefined}
+                    aria-busy={busy || undefined}
+                    onClick={async ev => {
                       const id = confirmForget
-                      if (!id) return
+                      if (busy || !id) return
+                      const pressed = ev.currentTarget
                       setBusy(true)
                       setForgetError(null)
                       try {
                         await onForget(id)
+                        // The confirm row closes and the vault's own row goes,
+                        // so focus moves to the Vaults heading above the list.
+                        handFocus(pressed, vaultsLabelRef.current)
                         setConfirmForget(null)
                       } catch (e) {
                         setForgetError(e instanceof Error ? e.message : String(e))
@@ -632,7 +659,13 @@ export function SettingsPage({
           {/* ---- github access ---- */}
           <div>
             <div style={sectionLabel}>{i18nT('apps.mdNotebook.settings.githubSection')}</div>
-            <div style={{ fontSize: '11px', color: 'var(--muted)', marginBottom: '6px' }}>
+            {/* Focusable only from script: it takes focus when Clear token
+                unmounts, and then reads out the access that is left. */}
+            <div
+              ref={authStatusRef}
+              tabIndex={-1}
+              style={{ fontSize: '11px', color: 'var(--muted)', marginBottom: '6px', outline: 'none' }}
+            >
               {authStatus}
             </div>
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
@@ -679,16 +712,23 @@ export function SettingsPage({
               >
                 {i18nT('apps.mdNotebook.settings.save')}
               </button>
+              {/* While busy: aria-disabled plus the busy guard, as on Save. */}
               {hasPat && (
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={async () => {
+                  aria-disabled={busy || undefined}
+                  aria-busy={busy || undefined}
+                  onClick={async ev => {
+                    if (busy) return
+                    const pressed = ev.currentTarget
                     setBusy(true)
                     setPatNote(null)
                     try {
                       await onSetPat('')
                       setPatNote({ text: i18nT('apps.mdNotebook.settings.tokenCleared') })
+                      // With no token stored this button unmounts, so focus
+                      // moves to the access status line above it.
+                      handFocus(pressed, authStatusRef.current)
                     } catch (e) {
                       setPatNote({
                         text: i18nT('apps.mdNotebook.settings.tokenClearFailed', {

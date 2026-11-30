@@ -24,6 +24,7 @@ import sys
 from typing import Any
 
 import pytest
+from acp_runtime_helpers import _answering_send_for_answer
 from redaction_structured_cases import github_classic
 
 from kiro_crew import agent as agent_mod
@@ -935,6 +936,9 @@ class TestTheRuntimeCallSitesAreWired:
             stack.enter_context(patch.object(rt, "_send_and_await", _send_and_await))
             stack.enter_context(patch.object(rt, "send_request", _send_request))
             stack.enter_context(
+                patch.object(rt, "send_request_for_answer", _answering_send_for_answer())
+            )
+            stack.enter_context(
                 patch.object(AcpSessionHandle, "_wait_for_response", _wait_for_response)
             )
             # codex is a mirrored host, so its array and the guard's snapshot arrive
@@ -1085,7 +1089,7 @@ class TestTheRuntimeCallSitesAreWired:
             return ["s"]
 
         monkeypatch.setattr(runtime_mod, "pooled_session_servers", _pooled)
-        servers, spec, mcp_json = _pooled_session_servers_and_ref_spec(
+        servers, spec, mcp_json, _dropped = _pooled_session_servers_and_ref_spec(
             None, "kirocrew-worker", "kiro", "/tmp"
         )
         assert servers == ["s"]
@@ -1364,7 +1368,7 @@ class TestServersTheSpecMountsFromMcpJson:
         self._global(tmp_path, monkeypatch)
         monkeypatch.setattr(runtime_mod, "agent_spec_snapshot", lambda _a, **_k: dict(self._SPEC))
         monkeypatch.setattr(runtime_mod, "pooled_session_servers", lambda *_a, **_k: [])
-        servers, spec, mcp_json = runtime_mod._pooled_session_servers_and_ref_spec(
+        servers, spec, mcp_json, _dropped = runtime_mod._pooled_session_servers_and_ref_spec(
             None, "kirocrew", ACP_BACKEND_KIRO, tmp_path / "w"
         )
         rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KIRO, expect_mcp_reports=False)

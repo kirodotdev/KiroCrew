@@ -154,7 +154,12 @@ default-patrol grant, not a self-arm: the fire-time guard admits its wakes only
 while the stored row still carries the fixed patrol
 (`conductor_patrol.is_fixed_patrol_payload`). The default patrol tells the conductor
 to send next steps and answers to `question` or `blocked` workers with
-`session_send` and `steer: true`. `SHIPPED_PATROL_MESSAGES` retains each shipped
+`session_send` and `steer: true`, except an item that waits on a person: one whose
+`reason` is `approval`, or `needs_human` unless the conductor's own rules let it
+decide. The conductor does not answer that item itself: it records the ask with
+`work_ask_record`, which the person-wait hold below requires, and puts the
+question in its reply rather than in a blocking `ask_question` card.
+`SHIPPED_PATROL_MESSAGES` retains each shipped
 text verbatim so persisted loops still pass the fixed-payload check. The grant
 vouches for no conversation reset (rfc-conductor-default-patrol.md section 10). An
 active record is left alone, so a bind never stacks a second loop. An inactive
@@ -214,7 +219,9 @@ errored (`consecutive_start_failures`, `consecutive_failed_cycles`), or when the
 revision is unknown (empty, or unreadable on load). A `gh-pr` watch waits
 `_REVIEW_WAIT_QUIET_FLOOR` (40) ticks while its whole reading only waits on a reviewer: open, not a
 draft, `MERGEABLE`, every check finished with none failed, and
-`REVIEW_REQUIRED` (`gate._pr_waits_only_on_review`). An unchanged reading then
+`REVIEW_REQUIRED` (`gate._pr_waits_only_on_review`). A mergeability GitHub is still
+computing (`UNKNOWN`) reads as its last settled value there, as in the reading
+digest, so a recompute does not cut the wait short. An unchanged reading then
 still skips the judge, because `_unchanged_reading_skips_judge` compares the
 judge's knob with the shipped floor, not with this loop's. Other cases keep
 the shipped floor.
@@ -416,6 +423,17 @@ stored one and is not re-checked. API creation caps the shipped runtime default
 to the ceiling and bound-checks only a budget the caller supplied.
 Explicit stops remain available.
 Quarantine remains inspectable even below the ordinary four-hour default.
+
+`monitoring.budget_notice_pct` (0, the default, is off; 1 to 99 turns it on, and
+any other value reads as 0 through `coerce_budget_notice_pct`) lets a structured
+watch's wake name its spend before a budget stops it. `budget_notice_pct()` reads
+only the live config snapshot, on every wake, so no restart is needed. When the
+agent turns, tokens or runtime have reached that share,
+`decision.monitor_budget_note` builds one `Budget:` line with each bound's used and
+total (the runtime as time left, the tokens as `at least` when a turn's usage went
+unreported), and `format_monitor_wake` places it above the next action. Below the
+share, or with the setting off, the envelope is unchanged. The line format is in
+[injected-messages](../common/injected-messages.md).
 
 `_timer` stops a prompt loop on a spent runtime budget only when it wakes, so
 `_arm_from_deadline` wakes it just after (`_BUDGET_WAKE_SLACK_SECS`) a budget that
@@ -954,10 +972,83 @@ own extra and end state, and it bumps `config_generation` so a probe that raced 
 is declined. A retarget onto a listed extra removes that entry. A dashboard restart
 of a stopped watch re-arms no extras: the restart route's copy clears the list,
 the records and the claim together, and the shared arming path forwards the field
-only when set. The dashboard monitor row does not draw extras yet; they are listed
-by `monitor_inspect` and `/api/monitors`.
+only when set. The chat composer's monitor popover lists each extra under the
+target with its state: waiting, merged, closed or can't be read, an ended one with
+the time it ended. On a stopped watch an open extra reads as stopped with the watch
+and an end state never delivered reads as not delivered, and one sentence after the
+exits text says Restart does not watch the extras. `monitor_inspect` and
+`/api/monitors` list them too.
 
-The engine is **level-triggered**, not edge-triggered, on both paths. `irq.py`
+### A pull request that waits on people
+
+A pull request whose checks are done and that waits only for a review or for its
+mergeability classifies `PENDING`, and on its own a `PENDING` reading wakes
+nobody. So without more, a watch stays silent through the two moments its
+author must act: the checks finishing, and a person writing.
+`pull_request_waiting_conditions` in `monitoring/pull_request.py` names those two
+moments by comparing the reading with the previous one the record holds, and
+attaches them to a `PENDING` reading only:
+
+| Key | Named on the tick when |
+|---|---|
+| `checks_settled` | every check of a non-draft board finished, with at least one pass and none failed, pending or unknown, read from the facts (so more than 100 passing rows count), and its head has not read settled since its last failure or draft reading |
+| `person_comment` | `person_comment_digest` differs from the previous reading's, on any `PENDING` reading, a draft's included |
+
+`_decide_effect` wakes on a `PENDING` reading that names a condition, at once and
+with no mask: the condition is gone on the next tick, so holding it for the floor
+or behind a retryable supplemental retry would lose it, and the window stays
+closed, so a failure on the next tick still wakes at once. Only the presence of a
+condition is read there, never its fields. A permanent supplemental failure
+(authorization, not found) still stops the watch. Every other `PENDING` tick
+records as before, and the stall count still ignores `PENDING`.
+
+These two are edges, unlike the rest of the engine (below). A reading with nothing
+to compare against is a baseline: a watch's first reading (so arming on a green
+board or under old comments wakes nobody), a previous reading without a board or a
+person digest, and, for the checks edge, a current one without a head. An empty
+board is not settled, so the moment after a push when the host reports no checks
+yet is not taken for a finish. The checks edge fires once per head between drafts:
+when the same head reads incomplete or pending again after a settled board (a
+failed read, green checks re-running after a description edit), the shared builder
+writes `checks_settled_head` into that unsettled reading's canonical and carries
+it while the board stays unsettled, and a failed check or a new head drops it, so
+a re-run that turns a red board green wakes and a repeat of a green one does not.
+A settled board is its own evidence and carries no latch, so its canonical keeps
+the shape every provider shares, unless the projection cut its passed list at the
+per-bucket cap: that canonical reads incomplete, so a settled one carries the
+latch. A draft reading never counts as having read settled: it woke nobody, and
+marking a pull request ready re-runs some checks on the same head, so a draft
+marked ready wakes once when its board next reads settled. The accepted cost: a
+check registered late on the same head, after the board already read settled once,
+finishes without a second wake. They are safe as edges because the reading they
+compare against moves only with a decision: a decided wake persists its reading
+beside the wake claim, and while that wake is in flight `apply_monitor_probe`
+refuses each probe without touching `last_observation`, so a settle or a comment
+that lands while the session is busy is still a difference on the next probe.
+
+`person_comment_digest` comes from the GitHub adapter alone
+(`monitoring/github_pull_request_people.py`). The comment read selects each body's
+author, and its first page also reads the pull request's reviews, unpaged, in the
+same document, so a document the host refuses blanks both comment digests for
+that tick, as a refused comment read always did. The digest covers the non-empty
+bodies a `User` other than the pull request's author wrote, logins compared
+without case; a `Bot` does not count, and a row whose author is null -- a deleted
+account -- is skipped rather than read as malformed. Unlike
+`pr_comment_body_digest` it is non-empty on a complete read that found no such
+body, so "nobody wrote" and "could not read" stay apart. An incomplete read (a
+second page of reviews included, which loses the person wake for that pull
+request's comments too) yields none, and the adapter then carries the previous
+reading's digest forward, so a comment posted while the read failed still differs
+once it recovers. Three costs are accepted rather than paid for with another read:
+a machine account GitHub types as a `User` counts as a person; the watching
+account's own comment, on a pull request it did not author, wakes it once (the
+bounded cost `review_comment_bodies` already carries, and reading `viewer` in this
+document would charge a token that cannot read it to every subject's comment
+read); and a review body a person posts while the reading is `ACTIONABLE` moves the
+digest without a wake of its own. `review_comment_bodies:<digest>` is unchanged: it
+covers every comment body and rides on an `ACTIONABLE` reading only.
+
+The engine is otherwise **level-triggered**, not edge-triggered, on both paths. `irq.py`
 level-triggers on the live kernel path: per-key `alerted` timestamps in its loaded
 state, `_dedupe_key` distinguishing `REVISION` from `NEVER` entries, a re-alert
 window defaulting to six hours through `DEFAULT_REALERT_SECS`, a coalescing
@@ -1610,7 +1701,7 @@ lifecycle stages, in different shapes:
 
 | Site | Lifecycle stage | Shape | Reachable from code |
 |---|---|---|---|
-| `mcp_shared_policy._resolve_tool_policy` | per call, cached per session | `ToolPolicy(excluded, unresolved, detail, included)` from `managedToolPolicy.exclude` and the gateway's `include` (per-server tool sets, present only for a spec that opts in with `managedToolPolicy.honourToolRefs`, or empty for a server the spec names in `managedToolPolicy.excludeServers`) | yes |
+| `mcp_shared_policy._resolve_tool_policy` | per call, cached per session | `ToolPolicy(excluded, unresolved, detail, included)` from `managedToolPolicy.exclude` (plus the spec's `excludedTools` entries that start with `@`, `*` or `?`; any `excluded` entry so starting, from either source, is matched against `@<server>/<tool>`) and the gateway's `include` (per-server tool sets, present only for a spec that opts in with `managedToolPolicy.honourToolRefs`, or empty for a server the spec names in `managedToolPolicy.excludeServers`) | yes |
 | the same function's unresolved returns | before the exclude list is parsed | empty set plus the reason it could not be read; `tools/call` refuses, `tools/list` still lists | nothing to migrate; the refusal is audited per call |
 | `acp/kas_agents.to_client_custom_agent` | startup projection, before the session exists | `excludedTools` list relayed to the agent host | yes |
 | `acp/session_mcp.session_mcp_disabled_tools` | session projection: Claude `permissions.deny`, codex `rawInput.server`/`tool` | `(server, tool)` pairs, unioned from the agent spec AND the dashboard-written global `mcp.json` | yes |
@@ -1697,8 +1788,8 @@ operator is actually buying, so the key's help text names them.
 
 **Half of a review-ready objective is invisible to the typed provider.** A
 structured observation carries lifecycle, checks, mergeability, review decision,
-review-thread counts and a digest over the PR-level comment bodies, and nothing
-else; `docs/architecture/mcp.md` states the same boundary from the tool's side
+review-thread counts, a digest over the PR-level comment bodies and, on GitHub,
+one over what a person other than the author wrote, and nothing else; `docs/architecture/mcp.md` states the same boundary from the tool's side
 ("requests that need comments or advisory findings route directly to the finite
 legacy tool whose agent turn can inspect them"). On this repository that is not a
 corner case: a pull request reaches `readiness: passed` only once every non-PASS

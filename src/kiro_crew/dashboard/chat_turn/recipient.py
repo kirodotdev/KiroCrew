@@ -843,8 +843,9 @@ def _notice_unsigned_mirror_refusal(state: Any, slot: Any, session_key: str, lin
 #: writes, and no session-resume pick can move the conversation, so one message from the
 #: DM links it to the session that answers there. Other channels get no notice: Discord,
 #: Teams and Webex spell the origin differently from the bound location, Telegram,
-#: Discord and Teams offer resume picks, WhatsApp, Weixin and iMessage bind nothing, and
-#: WeCom can push only into a conversation the user has written to.
+#: Discord and Teams offer resume picks, WhatsApp and iMessage bind nothing, WeCom can push
+#: only into a conversation the user has written to, and Weixin, which binds as Feishu
+#: does, has no notice of its own.
 _UNLINKED_ORIGIN_CHANNEL = "feishu"
 
 

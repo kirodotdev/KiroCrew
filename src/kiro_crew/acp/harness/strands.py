@@ -2,8 +2,7 @@
 
 Kiro Crew runs the official Strands CLI (``@strands-agents/cli``) in its Python-project
 ACP mode: ``strands --acp-server --agent <project>``. Four things are this harness's
-own, each measured on 0.2.3, whose code the verified release
-(``STRANDS_VERIFIED_VERSION``) ships unchanged:
+own, each measured on the verified release (``STRANDS_VERIFIED_VERSION``):
 
 * **The project is Crew's gate module.** In this mode the CLI sends
   ``session/request_permission`` only for a Strands interrupt, and nothing in the CLI
@@ -79,7 +78,11 @@ from kiro_crew.agent_sdk.host_auth import HOST_TERMINAL_NOTE
 from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.sections import AGENT_ENV_NAME_GRAMMAR, DEFAULT_MODEL
-from kiro_crew.config.sections_agent_env import STRANDS_ENV_NAMES, STRANDS_PROVIDER_CHOICES
+from kiro_crew.config.sections_agent_env import (
+    STRANDS_ENV_LITERAL_GUIDANCE,
+    STRANDS_ENV_NAMES,
+    STRANDS_PROVIDER_CHOICES,
+)
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX, resolve_secret_uris
 from kiro_crew.sandbox import (
     agent_env_scrub_prefixes,
@@ -107,7 +110,7 @@ __all__ = [
 
 #: The SHA-256 of the shipped gate module, LF line endings. A copy with other bytes is
 #: never loaded.
-STRANDS_GATE_SHA256 = "1be92fe1296481a3a51a6a77d708e20052aae5dfe4af7253700aaec0a989877b"
+STRANDS_GATE_SHA256 = "674d33da39d0a853fda56955a60588405991b987738528f690fb6f50c5eb8a28"
 
 #: What the gate module names itself in its load marker; the routing table's probe.
 STRANDS_GATE_NAME = "kiro-crew-strands-gate"
@@ -122,7 +125,7 @@ _ENV_STATE_DIR = "KIROCREW_STRANDS_STATE_DIR"
 _ENV_WITHHELD = "KIROCREW_STRANDS_WITHHELD"
 
 #: The CLI's own switches for its discovery of other tools' configuration
-#: (``tui/workspace/trust.js`` and ``tui/skills.js`` in the verified release). Off for
+#: (``config/trust.js`` and ``agent/skills.js`` in the verified release). Off for
 #: every Crew child: MCP servers come from Crew's ``--mcp-config`` file alone.
 STRANDS_DISCOVERY_OFF: dict[str, str] = {
     "STRANDS_CLI_MCP_DISCOVERY": "off",
@@ -279,13 +282,54 @@ def strands_python_env_issue(project_dir: str) -> str:
     return ""
 
 
+#: The SDK each provider's model imports, as ``(pip name, path under site-packages)``.
+#: strands-harness installs it only through that provider's extra, which
+#: ``STRANDS_PYTHON_REQUIREMENT`` carries; ``bedrock`` runs on boto3, which the harness
+#: itself needs, so it has no row.
+_STRANDS_PROVIDER_SDKS: dict[str, tuple[str, str]] = {
+    "bedrock-mantle": ("openai", "openai"),
+    "openai": ("openai", "openai"),
+    "anthropic": ("anthropic", "anthropic"),
+    "google": ("google-genai", "google/genai"),
+    "ollama": ("ollama", "ollama"),
+    "litellm": ("litellm", "litellm"),
+}
+
+
+def _strands_provider_sdk_issue(project_dir: str, model: str) -> str:
+    """Why the project environment cannot run *model*'s provider, or ``""``.
+
+    *model* is the ``--model`` value the launch passes (``<provider>/<id>``). File reads
+    only: the provider's SDK package is installed beside ``strands_harness``. An
+    environment created before the install requirement carried the provider extras has
+    the harness but not the SDK, and the CLI fails only once the session starts. No
+    ``--model`` (the CLI's own default runs) names no provider, so there is nothing to
+    check.
+    """
+    provider, sep, _ = model.partition("/")
+    sdk = _STRANDS_PROVIDER_SDKS.get(provider) if sep else None
+    if sdk is None:
+        return ""
+    package, directory = sdk
+    if any((site / directory).is_dir() for site in _site_packages(project_dir)):
+        return ""
+    return (
+        f"the Strands provider {provider!r} needs the {package!r} Python package, and "
+        f"the Python environment at {os.path.join(project_dir, '.venv')} does not have "
+        f"it. Install it in a terminal on the gateway host. {HOST_TERMINAL_NOTE} Run: "
+        f"{_pip_install_command(strands_python(project_dir))}"
+    )
+
+
 def strands_installed_version(strands_bin: str) -> str:
     """The release the npm install *strands_bin* runs, or ``""`` when unreadable.
 
     Read from ``@strands-agents/cli``'s own ``package.json``, never by running it. On
     POSIX the bin link resolves into the package; on Windows the bin is a
     ``strands.cmd`` shim in the npm prefix, with the package under that directory's
-    ``node_modules``. Blocking (reads files).
+    ``node_modules``. A Volta shim runs the package Volta keeps beside its ``bin``
+    folder (:func:`~kiro_crew.acp.launch._volta_package_manifests`). Blocking
+    (reads files).
     """
     try:
         here = Path(os.path.realpath(strands_bin)).parent
@@ -295,6 +339,7 @@ def strands_installed_version(strands_bin: str) -> str:
     if here.name == ".bin":
         roots.append(here.parent)
     candidates = [root / _STRANDS_NPM_PACKAGE / "package.json" for root in roots]
+    candidates += launch_mod._volta_package_manifests(strands_bin, _STRANDS_NPM_PACKAGE)
     candidates += [
         directory / "package.json"
         for directory in [here, *here.parents][:_STRANDS_MANIFEST_SEARCH_DEPTH]
@@ -341,10 +386,8 @@ def _validate_strands_env_mapping(mapping: dict[str, str]) -> None:
     for key, value in mapping.items():
         if not value.startswith(SECRET_URI_PREFIX):
             raise ValueError(
-                f"agent.strands_env entry {key!r} holds a literal value. This mapping "
-                f"takes a '{SECRET_URI_PREFIX}<vault name>' reference only, so a provider "
-                "key is never stored in config.json. Save the key under Settings > "
-                f"Secrets, then map it as '{SECRET_URI_PREFIX}<vault name>'."
+                f"agent.strands_env entry {key!r} holds a literal value. "
+                + STRANDS_ENV_LITERAL_GUIDANCE
             )
         if not AGENT_ENV_NAME_GRAMMAR.fullmatch(key) or key.startswith(
             _STRANDS_ENV_RESERVED_PREFIXES
@@ -430,7 +473,7 @@ def _strands_user_project() -> tuple[str, str]:
 
 
 #: The provider prefixes the pinned CLI's ``--model`` accepts
-#: (``provider/<model>``, ``tui/provider/environment.js``).
+#: (``provider/<model>``, ``config/store.js``).
 STRANDS_PROVIDERS = frozenset(STRANDS_PROVIDER_CHOICES)
 
 
@@ -981,6 +1024,13 @@ class StrandsLaunch(ProcessAdapter):
             )
         except ValueError as exc:
             raise AcpError(str(exc), transient=False, user_worded=True) from None
+        sdk_issue = await asyncio.to_thread(
+            _strands_provider_sdk_issue, project_dir, strands_launched_model(model_args)
+        )
+        if sdk_issue:
+            raise AcpError(
+                f"{sdk_issue}, then start a new chat.", transient=False, user_worded=True
+            )
         argv = [*argv, "--agent", sealed_module, *model_args, *strands_effort_args(session)]
         # What the session reports as its model is what it launched with: a pin
         # this harness left out (another harness's) never ran, so it is not kept.

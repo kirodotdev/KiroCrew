@@ -25,6 +25,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard import tailnet, tailnet_live_allowlist
+from kiro_crew.dashboard.ws_close_log import CLOSE_SIDE_KEY
 from kiro_crew.shared_crew import access_set, routes_invites, tailscale_allowlist
 from kiro_crew.shared_crew import tailscale_invite_store as store
 from kiro_crew.shared_crew import tailscale_invites as invites
@@ -986,6 +987,8 @@ async def test_revoke_closes_the_revoked_persons_open_sockets() -> None:
     closed = await routes_invites.close_revoked_sockets(app, frozenset({"ann@example.com"}))
     assert closed == 2
     assert ann.closed and unnamed.closed and not bob.closed and not local.closed
+    # The gateway ended these sockets, so their close lines name the server side.
+    assert ann[CLOSE_SIDE_KEY] == unnamed[CLOSE_SIDE_KEY] == "server"
 
 
 @pytest.mark.asyncio
@@ -1439,3 +1442,25 @@ async def test_two_creates_for_one_address_at_once_make_one_invite(fake) -> None
     assert len(store.load_state()["invites"]) == 1
     posts = [b for m, p, b in fake.requests if m == "POST" and p.endswith("/device-invites")]
     assert len(posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_second_create_reads_the_connection_after_the_first_write(
+    fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The connection read is under the commit lock, so it never overlaps a create's write."""
+    await invites.connect(KEY, "owner")
+    real_api = invites._api
+    seen: list[int] = []
+
+    def api_spy() -> Any:
+        seen.append(len(store.load_state()["invites"]))
+        return real_api()
+
+    monkeypatch.setattr(invites, "_api", api_spy)
+
+    def one(email: str) -> Any:
+        return invites.create_invites([email], multi_use=False, alias="", avatar_id="", actor="o")
+
+    await asyncio.gather(one("ann@example.com"), one("bob@example.com"))
+    assert seen == [0, 1]

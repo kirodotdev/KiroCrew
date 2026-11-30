@@ -17,8 +17,9 @@ to the test files that touched it.
     bundle  add the co-change history and the guard tier to a map and write
             the gzip selection file the scorer reads (below)
     check   describe a bundle file in one line (commit, build time, size, rows
-            per table) and exit 1 when it lacks a table: `test-map.yml`
-            publishes a bundle only after this passes
+            per table), count the tracked test files it has no entry for, and
+            exit 1 when it lacks a table: `test-map.yml` publishes a bundle
+            only after this passes
     select  given a diff (`--base B --head H`, or `--name-status FILE`) and a
             map or bundle, print the test files it would run, or fall back to
             the full suite and say why
@@ -37,12 +38,16 @@ The map
     {"schema": 1, "commit": SHA, "tests": {test file: node ids run},
      "files": {executed file: [index into sorted(tests)]},
      "functions": {listed file: {qualname: [first line, last line,
-                                            [index into sorted(tests)]]}}}
+                                            [index into sorted(tests)]]}},
+     "import_only": {executed file: [index into sorted(tests)]}}
 
 Paths are repository-relative POSIX paths. Files are the unit CI shards and
 runs, so a node id counts for its test FILE. `functions` holds the files in
 `scripts/ci_test_map_core.txt` when the map was recorded, less every function
 the recorder saw run during an import (its parts' `<import time>` list).
+`import_only` is the part of `files` no part saw run outside an import: the
+test file reached the file only while a repository module was being imported
+(the recorder's docstring says what counts). Nothing reads it to select yet.
 
 The bundle (gzip JSON)
 ----------------------
@@ -57,6 +62,16 @@ two tables the verdict's `windows` block is chosen from
 
     "os_sensitive": {src file: "W1" | "W2"},
     "windows_targeting": [test file, ...]
+
+one table that says which test files the map's own run recorded no node from:
+
+    "unrecorded": [test file, ...]   # tracked under a test path at the map's
+                                     # commit, with no entry in "tests"
+
+(a file a lane other than the sharded suite runs, one that skips at import, one
+that holds no test). A test file with no entry in "tests" and not in this
+table is newer than the map. `check` prints both counts. A bundle without the
+table is whole: every unknown test file then reads as newer than the map;
 
 and when the `bundle` command wrote the file, which says how old those tables are:
 
@@ -148,6 +163,8 @@ FULL = 3
 CO_CHANGE_COMMITS = 2000
 GIT_LOG_TIMEOUT_SECS = 600.0
 BUNDLE_TABLES = ("cochange", "guard", "os_sensitive", "windows_targeting")
+# Written when it can be built and has rows; no reader refuses a bundle without it.
+UNRECORDED = "unrecorded"
 NO_GUARD = "corpus_gates found no guard test"
 
 # Where pytest collects (setup.cfg `testpaths`). A changed test file outside
@@ -189,12 +206,16 @@ class Selection(NamedTuple):
 
 
 def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, Any]:
-    """Fold plugin parts (`{test file: {"nodes": N, "files": [...], "functions": [...]}}`)
-    into the map. One qualname run from two places (a property's getter and
-    setter) keeps the span of both; one any part ran during an import is left out."""
+    """Fold plugin parts (`{test file: {"nodes": N, "files": [...], "functions": [...],
+    "import_only": [...]}}`) into the map. One qualname run from two places (a
+    property's getter and setter) keeps the span of both; one any part ran during
+    an import is left out. A link is import-only when every part that has it says so."""
     nodes: dict[str, int] = {}
     links: dict[str, set[str]] = {}
-    functions: dict[str, dict[str, tuple[int, int, set[str]]]] = {}
+    called: dict[str, set[str]] = {}
+    # A qualname's span and test set are updated in place: a fresh set per hit costs
+    # the square of the test files that ran it, which on the nightly parts is minutes.
+    functions: dict[str, dict[str, tuple[list[int], set[str]]]] = {}
     imported: set[tuple[str, str]] = set()
     for part in parts:
         imported.update((path, name) for path, name in part.get(IMPORT_TIME, ()))
@@ -202,12 +223,21 @@ def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, An
             if test_file == IMPORT_TIME:
                 continue
             nodes[test_file] = nodes.get(test_file, 0) + int(entry["nodes"])
+            import_only = set(entry.get("import_only", ()))
             for executed in entry["files"]:
                 links.setdefault(executed, set()).add(test_file)
+                if executed not in import_only:
+                    called.setdefault(executed, set()).add(test_file)
             for path, qualname, first, last in entry.get("functions", ()):
                 table = functions.setdefault(path, {})
-                low, high, ran = table.get(qualname, (first, last, set()))
-                table[qualname] = (min(low, first), max(high, last), ran | {test_file})
+                found = table.get(qualname)
+                if found is None:
+                    table[qualname] = ([first, last], {test_file})
+                    continue
+                span, ran = found
+                span[0] = min(span[0], first)
+                span[1] = max(span[1], last)
+                ran.add(test_file)
     tests = sorted(nodes)
     index = {name: i for i, name in enumerate(tests)}
     return {
@@ -221,10 +251,15 @@ def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, An
             if (
                 kept := {
                     name: [first, last, sorted(index[t] for t in ran)]
-                    for name, (first, last, ran) in sorted(table.items())
+                    for name, ((first, last), ran) in sorted(table.items())
                     if (path, name) not in imported
                 }
             )
+        },
+        "import_only": {
+            path: sorted(index[t] for t in only)
+            for path, linked in sorted(links.items())
+            if (only := linked - called.get(path, set()))
         },
     }
 
@@ -489,6 +524,51 @@ def parse_ls_files(out: bytes) -> set[str]:
     return {name for name in out.decode("utf-8", "surrogateescape").split("\0") if name}
 
 
+def tracked_test_files(root: Path) -> list[str]:
+    """The test files git tracks under the paths pytest collects, in code point order."""
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--", *TESTPATHS],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    return sorted(path for path in parse_ls_files(listed.stdout) if is_test_file(path))
+
+
+def unknown_tests(
+    tests: Iterable[str], counts: Mapping[str, Any], unrecorded: Iterable[str]
+) -> dict[str, list[str]]:
+    """The test files of `tests` the map has no entry for, by why.
+
+    `never_runs`: the map's run recorded no node from the file though it was in
+    the tree (`unrecorded`). `new`: every other one, a file newer than the map.
+    """
+    known = set(unrecorded)
+    absent = sorted(test for test in set(tests) if test not in counts)
+    return {
+        "new": [test for test in absent if test not in known],
+        "never_runs": [test for test in absent if test in known],
+    }
+
+
+def node_weights(counts: Mapping[str, int], unrecorded: Iterable[str]) -> Callable[[str], float]:
+    """What a test file weighs in a would-run share: its node ids in the map.
+
+    A file newer than the map weighs the map's mean per file, since its own count
+    is unknown and a new test file is not a small one; a file the map's run
+    recorded no node from weighs nothing. With no map every file weighs 1.
+    """
+    mean = sum(counts.values()) / len(counts) if counts else 1.0
+    none = set(unrecorded) if counts else set()
+
+    def weigh(test: str) -> float:
+        if test in counts:
+            return counts[test]
+        return 0.0 if test in none else mean
+
+    return weigh
+
+
 def tracked_tests(root: Path) -> set[str] | None:
     """The files under `test/` in git's index, or None for a tree with no `.git`."""
     if not (root / ".git").exists():
@@ -616,7 +696,8 @@ def bundle(
 
     A table the map already carries is not kept: it is built here or left out.
     """
-    doc: dict[str, Any] = {k: v for k, v in test_map.items() if k not in BUNDLE_TABLES}
+    built = (*BUNDLE_TABLES, UNRECORDED)
+    doc: dict[str, Any] = {k: v for k, v in test_map.items() if k not in built}
     absent: dict[str, str] = {}
     tables: tuple[tuple[str, Callable[[], Any], str, str], ...] = (
         (
@@ -637,6 +718,12 @@ def bundle(
             lambda: _os_tables_module.windows_targeting(root),
             "test scan failed",
             "the scan found no test file that targets Windows",
+        ),
+        (
+            UNRECORDED,
+            lambda: [t for t in tracked_test_files(root) if t not in test_map["tests"]],
+            "test file listing failed",
+            "the map has an entry for every tracked test file",
         ),
     )
     for name, build, failed, empty in tables:
@@ -659,16 +746,18 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
     text = json.dumps(doc, separators=(",", ":"), sort_keys=True)
     data = gzip.compress(text.encode("utf-8"), mtime=0)
     Path(args.out).write_bytes(data)
-    tables = [t for t in BUNDLE_TABLES if t in doc]
+    tables = [t for t in (*BUNDLE_TABLES, UNRECORDED) if t in doc]
     print(f"bundle: tables {', '.join(tables) or 'none'}, {len(data) / 1e6:.2f} MB gzip")
     for table, why in sorted(absent.items()):
-        print(f"::warning::{table} left out: {why}")
+        # A map that has every test file is a whole bundle, not a short one.
+        level = "notice" if table == UNRECORDED else "warning"
+        print(f"::{level}::{table} left out: {why}")
     return 0
 
 
 def bundle_rows(doc: Mapping[str, Any]) -> dict[str, int]:
     """Rows in each table of a bundle; a table that is absent or empty has none."""
-    tables = {name: doc.get(name) for name in ("tests", "files", *BUNDLE_TABLES)}
+    tables = {name: doc.get(name) for name in ("tests", "files", *BUNDLE_TABLES, UNRECORDED)}
     return {n: len(t) if isinstance(t, (dict, list)) else 0 for n, t in tables.items()}
 
 
@@ -680,10 +769,40 @@ def _cmd_check(args: argparse.Namespace) -> int:
     built = f", built_at {doc['built_at']}" if "built_at" in doc else ""
     size = path.stat().st_size
     print(f"bundle: commit `{doc.get('commit', '')}`{built}, {size} bytes, rows: {counts}")
+    print(unknown_line(doc, Path(args.root).resolve()))
     missing = [name for name in BUNDLE_TABLES if not rows[name]]
     for name in missing:
         print(f"::error::the bundle has no {name} table")
     return 1 if missing else 0
+
+
+def unknown_line(doc: Mapping[str, Any], root: Path) -> str:
+    """One line for `check`: the tracked test files of `root` the bundle has no entry for."""
+    try:
+        tracked = tracked_test_files(root)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"unknown test files: not counted ({type(exc).__name__}: no tracked tree at {root})"
+    listed = doc.get(UNRECORDED)
+    unknown = unknown_tests(tracked, doc["tests"], listed if isinstance(listed, list) else ())
+    return (
+        f"unknown test files: {len(unknown['new']) + len(unknown['never_runs'])} of "
+        f"{len(tracked)} tracked have no entry in the map; {len(unknown['new'])} new since "
+        f"the map, {len(unknown['never_runs'])} the map's run recorded no node from "
+        "(they never run in the sharded backend lanes). Selection never skips either kind."
+    )
+
+
+def import_only_line(doc: Mapping[str, Any]) -> str:
+    """How many of the map's `src/` links, and of its `src/` files, are import-only."""
+    src = {path: linked for path, linked in doc["files"].items() if path.startswith("src/")}
+    only = {path: len(doc["import_only"].get(path, ())) for path in src}
+    links = sum(len(linked) for linked in src.values())
+    held = sum(only.values())
+    whole = sum(1 for path, linked in src.items() if only[path] == len(linked))
+    return (
+        f"import-only: {held} of {links} src links ({held / (links or 1):.1%}); "
+        f"{whole} of {len(src)} src files have no other link ({whole / (len(src) or 1):.1%})"
+    )
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
@@ -695,6 +814,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         f"map: {len(doc['files'])} executed files, {len(doc['tests'])} test files, "
         f"{nodes} test node ids, {len(text.encode()) / 1e6:.2f} MB"
     )
+    print(import_only_line(doc))
     if not doc["files"]:
         print("::error::the parts recorded no executed file")
         return 1

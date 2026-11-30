@@ -29,7 +29,9 @@ and `enabled`; the rail keeps `/md-notebook` and the `NotebookPen` glyph, and th
 the state move into `data/state/` has sealed, whether or not Notes is enabled (State Layout
 below). The repository's `app.json` declares the same `permissions` and the same
 `credentialMasks` as the wheel copy, so E9 holds nothing back, and the tool gate keeps
-fencing `data/state/` after adoption because it reads the shipped wheel copy's declaration.
+fencing `data/state/` after adoption because it reads the shipped wheel copy's declaration
+(once a release deletes that copy, the one its pin row froze from it, app-kit-platform.md
+§ 33).
 A fix to the app lands in that repository first; a change to the wheel copy needs its
 `App repo:` line.
 
@@ -128,7 +130,7 @@ masks nothing in any build, so nothing waits there. While one is alive the token
 off; every later start of the backend checks again. Spawn prep runs only the first move
 (`sandbox_staging._migrate_md_notebook_legacy_state`) and, until the second seals, creates
 the empty `data/state/` before each spawn so that every sandbox of this build masks it. It
-never makes a `data/` while an install, update or keep-data uninstall holds the tree at
+never makes a `data/` while an install or keep-data uninstall holds the tree at
 `apps/.md-notebook-data-tmp/` (the restore's rename would land inside it); the generic
 materialiser makes `state/` inside the moved-aside tree then, and the move itself waits.
 Adoption waits too: APPLY swaps the record onto its repository only once the move has
@@ -532,6 +534,14 @@ Git runs as the real `git` binary via `asyncio.create_subprocess_exec`, never a 
 * **Sync** commits pending work, fetches, and merges. On conflict the merge is ABORTED so
   the working tree keeps local content, and the result lists each conflicted path with both
   the local and remote versions. Nothing is overwritten.
+* **Orphaned temp packs.** A fetch killed by `GIT_NETWORK_TIMEOUT_SEC` leaves its partial
+  `tmp_pack_*` in the vault's `.git/objects/pack`, and git never goes back for it. Because
+  auto-sync runs `sync` on a timer, the wheel copy's fetch step reaps through core's
+  `kiro_crew.git_tmp_packs` in a `finally`, so the sweep runs on the timed-out cycles too and
+  the `GitError` still propagates. Only packs older than the module's age threshold are
+  removed: a younger one may belong to a live fetch and is left alone, so the pack a timed-out
+  fetch has just orphaned is reclaimed by a later sync, not the same one. A host on the adopted
+  tree runs that tree's `sync`, so whether it reaps is set at the commit the adoption pin names.
 * **Local-only vaults.** Attaching a repo with no `remote.origin.url` is supported: the
   descriptor records `localOnly: true` with `remoteUrl: null`, and sync stops after the
   commit (`{localOnly: true, pushed: false}`) instead of failing on a remote that does not

@@ -99,19 +99,21 @@ const mdnbApi = mdnbApiStub({ notes: NOTES_LIST, doc: NOTE_DOC })
  * `mode` is the light/dark preference (`mc-theme`) and `palette` is the named
  * colour theme (`mc-color-theme`); together they select the `data-theme` the
  * stylesheet keys off. The shared stub clears localStorage in its own init
- * script, so the palette is written in a LATER init script, which lands after
- * that clear only while Chromium runs init scripts in registration order:
- * Playwright does not define that order.
+ * script, so the palette rides in its `localStorageEntries`, written after
+ * that clear.
  */
 async function shoot(browser, base, { file, mode, palette, edit = false }) {
   const context = await browser.newContext({ viewport: VIEW, deviceScaleFactor: 2, locale: 'en-US' })
   const page = await context.newPage()
-  await stubDashboardApi(page, { theme: mode, extra: mdnbApi })
+  await stubDashboardApi(page, {
+    theme: mode,
+    extra: mdnbApi,
+    localStorageEntries: {
+      'mdnb-active-vault': MDNB_VAULT_ID,
+      ...(palette ? { 'mc-color-theme': palette } : {}),
+    },
+  })
   logPageProblems(page)
-  await page.addInitScript(([vaultId, colorTheme]) => {
-    localStorage.setItem('mdnb-active-vault', vaultId)
-    if (colorTheme) localStorage.setItem('mc-color-theme', colorTheme)
-  }, [MDNB_VAULT_ID, palette])
 
   await page.goto(base + '/md-notebook', { waitUntil: 'domcontentloaded' })
   await page.getByText(NOTE_TITLE).first().waitFor({ timeout: 15000 })

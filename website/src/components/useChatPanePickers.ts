@@ -12,7 +12,7 @@ import { useFilteredDropdown } from '../hooks/useFilteredDropdown'
 import { useAnchoredTriggerRect } from '../hooks/useAnchoredTriggerRect'
 import { useAvailableModelsQuery } from '../hooks/useAvailableModels'
 import { effortToCarry, filterInteractiveModels, legacyCodexEffort, modelWithoutEffort, shouldSeparateModelEffort, switchGroupedModel, useModelPickerConfigured, useModelPickerHiddenModelsQuery } from '../hooks/useInteractiveModels'
-import { effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../lib/effort'
+import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../lib/effort'
 import { JEV_ROUTE_MODEL, jevRouteOffered, withJevRoute } from '../lib/jevRoute'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { useDefaultEffort } from '../hooks/useDefaultEffort'
@@ -193,9 +193,15 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     shownModel,
   )
   const defaultEffort = useDefaultEffort(provider.capabilities.reasoningEffort)
-  const effectiveEffort = paneSlot?.reasoning_effort || legacyCodexEffort(
+  // What runs, when the model does not offer the slot's level (see ChatPage).
+  const ownEffort = paneSlot?.reasoning_effort || legacyCodexEffort(
     paneSlot?.model || '', '', codexPairModels,
-  ) || defaultEffort
+  )
+  const { level: effectiveEffort, notOffered: effortNotOffered } = effortInForce(
+    ownEffort || defaultEffort,
+    effortCaps,
+    !!ownEffort,
+  )
   // What the pin alone would say; differing from `shownModel` means the chip
   // is naming the served default an inheriting slot runs on (see ChatPage).
   const _pinShownModel = displayModel(
@@ -221,7 +227,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     installedAgents, displayAgents, agentChoices, defaultAgent, paneAgentName, queryClient, navigate, defaultAgentFailed, toggleDefaultAgent, agentDD, templatesOnly,
     selectionCapabilitiesQ, ownModelsQuery, ownModelsFailed, codexPairModels, hiddenModelsQ, modelPickerConfigured, jevRouteOn, modelDD,
     attachModelList, modelListEdges, agentBtnRect, anchorAgentBtn, modelBtnRect, anchorModelBtn, shownModel,
-    effortSupported, effortLevelsOverride, effortAutoNote, defaultEffort, effectiveEffort, chipDefault, modelMarker, kiroCliSignedOut, paneRunsHere, activeSlotRunsHere,
+    effortSupported, effortLevelsOverride, effortAutoNote, defaultEffort, effectiveEffort, effortNotOffered, chipDefault, modelMarker, kiroCliSignedOut, paneRunsHere, activeSlotRunsHere,
     projectLocked, projectPickerOpen, setProjectPickerOpen, projectBtnRect, anchorProjectBtn,
   }
 }
@@ -243,8 +249,9 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
   // not persist — the shared toast is transient feedback, not the error surface.
   const [switchError, setSwitchError] = useState('')
   // Leaving a conductor that is the default agent: a template pick (a bare name
-  // could resolve to a Bot), and the chat's Crew and Dashboard tabs go once it lands.
-  const switchAgent = useCallback(async (name: string, kind?: 'member' | 'template') => {
+  // could resolve to a Bot), and the chat's Board tab goes once it lands.
+  // Resolves `false` on a refused switch, which it reports itself (crewModeSwitch).
+  const switchAgent = useCallback(async (name: string, kind?: 'member' | 'template'): Promise<boolean> => {
     clearSlotWriteFailure(dispatch, setSwitchError)
     try {
       // Same protocol as switchModel below (#4523): the pane must not depend
@@ -254,8 +261,10 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
       if (templatesOnly) dropPanelViews(slotKey, BOARD_VIEWS)
       // The cold effort answer was judged on the previous crew's model.
       void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities', slotKey] })
+      return true
     } catch (e) {
       reportSlotWriteFailure(agentSwitchFailureNotice(e, name), dispatch, setSwitchError)
+      return false
     }
   }, [dispatch, queryClient, slotKey, templatesOnly])
   // Counted per slot, as the main chat's are, so overlapping picks clear the

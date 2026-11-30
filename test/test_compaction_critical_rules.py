@@ -47,6 +47,7 @@ def _head_session(monkeypatch, recorded_rules: str):
     return SimpleNamespace(
         essential_delivery=None,
         member_dispatch_mounted=None,
+        loads_project_memory=False,
         native_context_documents=held,
         native_steering=True,
         served_model="",

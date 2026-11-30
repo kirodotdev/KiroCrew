@@ -1725,7 +1725,7 @@ _userns_profile_notice() {
   echo "" >&2
   echo "NOTE: this host restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1)," >&2
   echo "so agents cannot run until Kiro Crew's AppArmor profile is installed. Install it with:" >&2
-  echo "  kirocrew service install    # needs sudo; it also runs Kiro Crew as a service" >&2
+  echo "  kirocrew service install    # asks for sudo itself; it also runs Kiro Crew as a service" >&2
 }
 _userns_profile_notice /proc/sys/kernel/apparmor_restrict_unprivileged_userns /etc/apparmor.d/kirocrew-userns
 # The Linux Kiro CLI installer refuses a host without unzip. Kiro Crew does not
@@ -1769,7 +1769,7 @@ else
   echo "Next steps:"
   _data_home_note
   echo "  kirocrew gateway            # start the dashboard now (http://localhost:5476)"
-  echo "  kirocrew service install    # needs sudo on Linux; run it 24/7 as a service (survives logout, restarts on crash)"
+  echo "  kirocrew service install    # asks for sudo on Linux; run it 24/7 as a service (survives logout, restarts on crash)"
   echo "  kirocrew stop               # stop it (a service starts again at the next boot or login; kirocrew service uninstall removes it)"
   echo "  kirocrew --help             # everything else"
   echo ""

@@ -31,7 +31,7 @@ The `spawn_run` tool accepts:
 - `task` — single task description
 - `tasks` — array of tasks for parallel execution
 - `agent` / `agents` — optional agent name(s) for each task
-- `include_memory` / `include_lessons` / `include_project` — booleans (default `true`) switching off a context group the sub-agent would otherwise inherit
+- `include_memory` / `include_lessons` / `include_project` — booleans (default `true`) switching off a context group the sub-agent would otherwise inherit. An unset `include_memory` follows `agent.subagent_memory`: `full` (default) keeps memory, `shadow` keeps it and logs what `withhold` would drop, `withhold` drops it. The same setting covers a workflow `ctx.agent()` node (`memory=True` always keeps memory) and a `task_run` step; a spawn or task a person starts and a crew delegation are not changed
 - `max_turns` — per-spawn tool-call budget override (0 = unset, max 1000)
 - `model` — model override for this spawn (e.g. `deepseek-3.2`)
 - `reasoning_effort` — `low` / `medium` / `high` / `xhigh` / `max`, batch-wide
@@ -41,8 +41,12 @@ The `spawn_run` tool accepts:
 - `cwd` — absolute launch directory, which must be under a configured `subagent_cwd_allowed_roots` entry
 - `isolate` — `"worktree"` gives each task its own git worktree of the repository `cwd` is in, detached at that checkout's HEAD (uncommitted changes there are not carried over) and placed beside the repository as `<repo>-wt-<run id>`, which must also be under `subagent_cwd_allowed_roots`; parallel writers on one repository then never share a working tree. The completion event names the worktree and its commits. A worktree with commits, changes or ignored files is kept; a clean one is removed when the run's record expires. Needs `cwd`
 
-Setting `model`, `reasoning_effort` or `backend`, or `keep: true`, forces the
-dedicated-process path instead of session sharing.
+Setting `reasoning_effort` or `backend`, or `keep: true`, forces the
+dedicated-process path instead of session sharing. A `model` alone keeps
+session sharing where the parent's backend sets a model per session (Kiro CLI,
+Codex and KAS); on any other backend, or together with a reasoning effort
+(per call, the Subagent Effort setting, or the default Reasoning Effort), it
+takes the dedicated-process path too.
 
 #### Light helpers
 
@@ -65,8 +69,8 @@ them yet:
 - A light spawn beats the plain `agent.role_models.subagent` pin; any other spawn
   keeps it.
 - A spawn that names an `agent`, a `crew` or a `backend` is not changed.
-- A pinned model or effort starts the sub-agent in its own process, like any
-  per-spawn pin (see above).
+- A pinned model or effort decides whether the sub-agent shares its parent's
+  process the way any per-spawn pin does (see above).
 - With the setting off, which is the default, every spawn picks the model and
   effort it always has, and a `light` flag is ignored without a word. With the
   setting on, a `light` flag that cannot apply (no pin is set for what the call
@@ -148,6 +152,10 @@ The other spawn tools:
 3. Results are automatically injected back as `[Subagent completion event]`
 4. Kiro Crew synthesizes the results into a final response
 
+While a sub-agent runs, its card shows the sub-agent's thinking in a collapsed
+block above Output. The thinking is shown live only, so a reload does not bring
+it back, and it never becomes part of the result or the report the parent gets.
+
 After a gateway restart the dashboard's Subagents panel is rebuilt with recent
 finished runs: the newest 50 from the last day. Dismissing a card is recorded
 durably, so it stays dismissed after a restart. A dismissal that answers HTTP 503
@@ -158,10 +166,37 @@ durably, so it stays dismissed after a restart. A dismissal that answers HTTP 50
 - **Max concurrent**: free memory bounds how many start (each start must leave `agent.spawn_min_memory_gb` free); the count is a high ceiling, `agent.subagent_auto_max` = 32 by default (`agent.max_subagents = 0`); set a positive integer (3 or more) to pin a fixed cap. See [dynamic-subagent-sizing.md](dynamic-subagent-sizing.md)
 - **Timeout**: 3 hours per subagent task (`agent.subagent_timeout_secs`, clamped to 60s..86400s at load; 0 means "use the default"; a running subagent keeps the deadline it started with, so a changed value applies to the next run), 20 minutes delivery (semaphore wait + injection), 15 minutes per injection attempt (`KIROCREW_INJECTION_TIMEOUT`, clamped to the delivery cap). A **blocking** `spawn_sub_agents` call collects for at most 2 hours regardless of that setting (`KIROCREW_SPAWN_SUB_AGENTS_MAX_WAIT`, itself capped at 7200s), so use `spawn_run` for work longer than 2 hours and read the results from its completion events
 - **Turn limit**: 1000 tool calls per subagent by default (configurable via `agent.subagent_max_turns`, maximum 1000). A stored value, including 100, is preserved on upgrade; an unset key automatically uses the current default. Run `kirocrew config defaults` to inspect an older stored default, then use `kirocrew config defaults --adopt agent.subagent_max_turns` only if you want to replace that pin with the current default.
-- **Memory guard**: a start is admitted only if at least 2 GB of memory stays available after it, counting what starts still warming up will take. A dedicated-process start (a `model`/`reasoning_effort` override, `keep`, `bare`, `allowed_tools`, or a role model pin) is priced at what such a runtime settles at: about 1 GB until runs of that agent have been measured, then their learned size capped at 2 GB, and never less than `agent.subagent_cost_gb` (0.5 GB by default). A start that shares its parent's runtime is priced about 0.35 GB lower, since it still starts the agent's MCP servers. Each owes that price until two reaper sweeps have measured it (or, where they cannot, two sweep intervals after it first answered), then nothing. If a shared start has to fall back to its own process, the guard re-checks before that process starts. When headroom is insufficient the start waits in the queue rather than failing (an incognito or temporary spawn, or one with the task queue off, waits in memory) and is re-checked as soon as memory can have moved (a subagent finishing, or a free-memory reading taken every few seconds while something waits, which also notices a warming one settling), at the latest when `agent.admit_wait_secs` passes, for at most `agent.subagent_queue_max_wait_secs` (30 minutes by default) of being held back; past that the spawn ends without starting and its parent gets the result `never started: waiting for memory (not enough memory freed up in time); retry once memory frees up`. While it waits, the chip names that limit as the time after which the spawn gives up. Only this floor holds a spawn: the "critically low" memory posture (`agent.resource_critical_gb`) defers cron firings, not subagents. While another chat's subagents wait for memory, a chat that already runs its share of dedicated subagents waits for its next top-level start too, so the memory goes to the waiting chat first (shares follow `agent.lane_weights`); a nested subagent that shares its parent's runtime starts at the floor itself, since its parent already holds its memory. Configure the floor with `agent.spawn_min_memory_gb`; set it to 0 to disable this guard. An install still carrying the old 4.0 default moves to 2.0 once; a value set back afterwards is kept.
+- **Memory guard**: a start is admitted only if at least 2 GB of memory stays available after it, counting what starts still warming up will take. A dedicated-process start (a `reasoning_effort` override or role effort pin, `keep`, `bare`, `allowed_tools`, or a `model` override or role model pin the parent's runtime cannot apply to one session) is priced at what such a runtime settles at: about 1 GB until runs of that agent have been measured, then their learned size capped at 2 GB, and never less than `agent.subagent_cost_gb` (0.5 GB by default). A start that shares its parent's runtime is priced about 0.35 GB lower, since it still starts the agent's MCP servers. Each owes that price until two reaper sweeps have measured it (or, where they cannot, two sweep intervals after it first answered), then nothing. If a shared start has to fall back to its own process, the guard re-checks before that process starts. When headroom is insufficient the start waits in the queue rather than failing (an incognito or temporary spawn, or one with the task queue off, waits in memory) and is re-checked as soon as memory can have moved (a subagent finishing, or a free-memory reading taken every few seconds while something waits, which also notices a warming one settling), at the latest when `agent.admit_wait_secs` passes, for at most `agent.subagent_queue_max_wait_secs` (30 minutes by default) of being held back; past that the spawn ends without starting and its parent gets the result `never started: waiting for memory (not enough memory freed up in time); retry once memory frees up`. While it waits, the chip names that limit as the time after which the spawn gives up. Only this floor holds a spawn: the "critically low" memory posture (`agent.resource_critical_gb`) defers cron firings, not subagents. While another chat's subagents wait for memory, a chat that already runs its share of dedicated subagents waits for its next top-level start too, so the memory goes to the waiting chat first (shares follow `agent.lane_weights`); a nested subagent that shares its parent's runtime starts at the floor itself, since its parent already holds its memory. Configure the floor with `agent.spawn_min_memory_gb`; set it to 0 to disable this guard. An install still carrying the old 4.0 default moves to 2.0 once; a value set back afterwards is kept.
 - **Nesting**: a subagent can spawn its own subagents. A nested spawn is tracked apart from the parent's wave, so its children are not counted against that wave's completion total
 - **macOS memory pressure**: on macOS the memory guard also reads the kernel's memory-pressure level (the one Activity Monitor graphs). While it is WARN or CRITICAL and one of this gateway's dedicated subagents is running, a new start waits even when the free-memory figure is above the floor; the chip says "macOS reports memory pressure". Temporary and incognito spawns wait the same way. A held start is re-checked every 15 seconds and whenever a subagent finishes; if it has been held for `agent.subagent_queue_max_wait_secs` (30 minutes by default) with no other top-level start from the same chat beginning in that time (the starts ahead of it in that chat's queue, from any `spawn_run` batch; scheduled and background jobs share one queue, so a start from any of them counts for all of them), it is ended without starting ("never started: waiting for memory"), and the wave's results count it among those that never started, to resubmit once memory eases; and while an episode lasts longer than that, new starts it would hold end at once. With no dedicated subagent of ours running, the start is judged on the figure alone, and a subagent's own nested subagents are never held. `agent.spawn_min_memory_gb = 0` turns this off with the rest of the guard
 - **Redaction**: task strings in SubagentInfo are redacted (credentials, inside URLs too) before surfacing to Slack/dashboard
+
+## Sub-agents on a KAS chat's process
+
+With `agent.session_sharing` on (the default), a `spawn_run` sub-agent of a KAS
+chat runs as a session on the chat's own KAS process, as it does on Kiro CLI and
+Codex, instead of starting a process of its own. The KAS engine runs one copy of
+an MCP server for all sessions of a process that use the same server settings in
+the same folder, so such a sub-agent reuses the chat's servers and starts only
+its own Kiro Crew servers.
+
+- **Where it works**: a sub-agent given no `cwd` works in Kiro Crew's workspace
+  folder, as Kiro CLI sub-agents on a shared process do. Sub-agents running at
+  the same time then share one working folder and one `$KIROCREW_SCRATCH`, so
+  give each one its own `cwd` (or `isolate: "worktree"`) when they write files.
+- **Resume**: when a sub-agent ends, its session is closed and its record kept,
+  so `spawn_continue` works as before; the record is deleted with the run's
+  folder.
+- **Who still gets a process of its own**: a sub-agent with a reasoning effort
+  (per call or a role pin), `keep`, `bare`, `allowed_tools`, a `backend` of its
+  own, a crew member context or an AWS profile other than the chat's, and every
+  one past 8 live at once in one chat. So does every sub-agent of a chat whose
+  process does not qualify: it must advertise `session/close`, run `@kiro/agent`
+  0.66.104 or newer, not be in KAS machine mode, not run under a looser
+  `agent.sandbox` level than the one set now, and not serve other chats
+  ("ACP runtime sharing").
+- **Off switch**: `agent.session_sharing: false` gives every sub-agent a process
+  of its own, on KAS as on every other backend.
 
 ## KAS sub-agents (a feature preview)
 

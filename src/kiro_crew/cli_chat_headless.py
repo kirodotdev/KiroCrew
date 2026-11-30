@@ -78,6 +78,9 @@ HEADLESS_ONLY = (
 
 #: Seconds between status reads. Overridable for tests.
 POLL_SECS = float(os.environ.get("KIROCREW_HEADLESS_POLL_SECS") or 5.0)
+#: The wall cap of a run given no ``--timeout`` (``--timeout 0`` turns it off), so a
+#: run that waits on an ask the poller does not recognise still ends.
+DEFAULT_TIMEOUT_SECS = 6 * 3600.0
 #: How long a finished background agent's result can be held before it reaches its
 #: parent: ``subagent_parts.run_limits._RESET_TIMEOUT + _TEARDOWN_REPORT_GRACE``.
 _DELIVERY_GRACE_SECS = 60.0
@@ -117,7 +120,7 @@ class Options:
     until_done: bool = False
     idle_grace: float = 900.0
     cwd: str = ""
-    timeout: float = 0.0
+    timeout: float = DEFAULT_TIMEOUT_SECS
     budget: float = 0.0
     json: bool = False
 
@@ -140,6 +143,10 @@ class Result:
     cwd: str = ""
     error: str = ""
     unclosed: list[str] = field(default_factory=list)
+    #: Whether the agent ever answered: a reply in the root chat, or spend. A run
+    #: that ends without one never started (a refused chat, a missing agent), so
+    #: an eval scores it VOID instead of FAILED.
+    started: bool = False
 
     def to_json(self) -> dict[str, Any]:
         out = dict(self.__dict__)
@@ -201,7 +208,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
         until_done=bool(args.until_done),
         idle_grace=900.0 if args.idle_grace is None else float(args.idle_grace),
         cwd=cwd,
-        timeout=float(args.timeout or 0),
+        timeout=DEFAULT_TIMEOUT_SECS if args.timeout is None else float(args.timeout),
         budget=float(args.budget or 0),
         json=bool(args.json),
     )
@@ -427,22 +434,33 @@ def last_agent_turn(messages: list[dict[str, Any]]) -> tuple[str, str]:
     reads as an error: once the chat is idle, it is how a turn that gave up on an
     empty reply ends. Other notices are not turn output.
     """
-    from kiro_crew.dashboard.chat_utils_injected_rows import EMPTY_TURN_NOTICE_KIND
-    from kiro_crew.dashboard.system_notices import is_harness_advisory_row
-
     for msg in reversed(messages or []):
-        role = msg.get("role")
-        meta = msg.get("meta")
-        if role == "notice" and is_harness_advisory_row(msg):
-            role = "assistant"
-        elif role == "notice" and isinstance(meta, dict):
-            role = "error" if meta.get("kind") == EMPTY_TURN_NOTICE_KIND else role
+        role = _turn_role(msg)
         if role in ("assistant", "error", "system"):
             content = msg.get("content")
             return role, content if isinstance(content, str) else json.dumps(content)
         if role == "user":
             return "", ""
     return "", ""
+
+
+def _turn_role(msg: dict[str, Any]) -> Any:
+    """The role *msg* plays in a turn's output (see :func:`last_agent_turn`)."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import EMPTY_TURN_NOTICE_KIND
+    from kiro_crew.dashboard.system_notices import is_harness_advisory_row
+
+    role = msg.get("role")
+    meta = msg.get("meta")
+    if role == "notice" and is_harness_advisory_row(msg):
+        return "assistant"
+    if role == "notice" and isinstance(meta, dict):
+        return "error" if meta.get("kind") == EMPTY_TURN_NOTICE_KIND else role
+    return role
+
+
+def agent_replied(messages: list[dict[str, Any]]) -> bool:
+    """Whether any row of *messages* is an agent's answer."""
+    return any(_turn_role(msg) == "assistant" for msg in messages or [])
 
 
 def classify_failure(text: str) -> str:
@@ -750,6 +768,8 @@ def run(
     # Closing a chat saves the stopped turn's usage, and `_stop` may have found
     # more chats: count the spend again now that it is all on disk.
     res.credits = max(res.credits, run_spend(client, run_slots, since, settled))
+    # From the final count: a turn's spend is written only when it ends or is stopped.
+    res.started = res.started or res.credits > 0
     return res
 
 
@@ -831,10 +851,12 @@ def _poll(
         run_slots |= descendant_slots(rows, run_slots | worker_slots(items))
         any_busy = any(busy(rows.get(k) or {}) for k in run_slots)
         detail = client.call("GET", f"/api/chat/slots/{res.slot}")
-        role, root_text = last_agent_turn((detail or {}).get("messages") or [])
+        messages = (detail or {}).get("messages") or []
+        role, root_text = last_agent_turn(messages)
         root_idle = not turn_busy(rows.get(res.slot) or {})
         cards = (client.call("GET", "/api/ask-question/pending") or {}).get("pending") or []
         res.credits = run_spend(client, run_slots, since, settled)
+        res.started = res.started or agent_replied(messages)
         # A background agent's result may still be on its way to its parent.
         any_busy = any_busy or settled.delivering(time.time(), _DELIVERY_GRACE_SECS + poll)
         _progress(poll_n, res, any_busy)
@@ -917,7 +939,8 @@ def _stop(client: GatewayClient, slots: set[str], res: Result, status: str) -> R
     gateway declines (the session is compacting) or leaves pending is pressed once
     more with ``force``, the dashboard's own second-press escape to a hard kill. The
     chat's Trust is left as is: the owner route's ``normal`` would also end a
-    process-wide YOLO grant, and a stopped chat with no automation starts no turn.
+    process-wide YOLO grant, and a stopped chat with no automation starts no turn, so
+    a Trust chat the gateway refuses to close is reported as left in Trust.
     *slots* is the last poll's view, so after each round of stops (root first) the
     slot list is read again and any chat created since then is stopped too; *slots*
     grows in place, so the caller's final spend count covers those chats.
@@ -948,7 +971,8 @@ def _stop(client: GatewayClient, slots: set[str], res: Result, status: str) -> R
                 # itself stays open, so the result names it.
                 res.unclosed.append(key)
     if res.unclosed:
-        note = "not closed: " + ", ".join(res.unclosed)
+        left = ", left in Trust" if res.approval_mode == "trust" else ""
+        note = f"not closed{left}: " + ", ".join(res.unclosed)
         res.error = f"{res.error}; {note}" if res.error else note
     return res
 

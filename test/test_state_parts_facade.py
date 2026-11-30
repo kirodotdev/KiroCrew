@@ -197,7 +197,12 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, request_id: 'str', message: 'dict | None' = None) -> 'str | " "None'",
     ),
+    "agent": ("property", False, False, "(self) -> 'str'"),
+    "agent_kind": ("property", False, False, "(self) -> 'str'"),
     "autocompact_pct": ("property", False, False, "(self) -> 'float | None'"),
+    "crew_mode_agent": ("property", False, False, "(self) -> 'str'"),
+    "memory_store": ("property", False, False, "(self) -> 'str'"),
+    "workspace": ("property", False, False, "(self) -> 'str'"),
     "begin_close": ("function", False, False, "(self) -> 'None'"),
     "blocks_reads": ("property", False, False, "(self) -> 'bool'"),
     "bump_tags_revision": ("function", False, False, "(self) -> 'str'"),
@@ -286,7 +291,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, content: 'str', kind: 'str' = '', meta: 'dict | None' = None, *, "
         "directive_user_origin: 'bool' = False, directive_channel_origin: 'bool' = "
-        "False, directive_owner_origin: 'bool' = False) -> 'str'",
+        "False, directive_owner_origin: 'bool' = False, source_channels: "
+        "'tuple[str, ...]' = ()) -> 'str'",
     ),
     "queue_depth": ("property", False, False, "(self) -> 'int'"),
     "queue_edit_by_id": (
@@ -306,7 +312,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "None, on_irreversibly_consumed: 'Callable[[], Awaitable[None] | None] | "
         "None' = None, directive_user_origin: 'bool' = False, "
         "directive_channel_origin: 'bool' = False, directive_owner_origin: 'bool' = "
-        "False) -> 'str'",
+        "False, source_channels: 'tuple[str, ...]' = ()) -> 'str'",
     ),
     "queue_persist_pending": ("property", False, False, "(self) -> 'bool'"),
     "queue_pop": ("function", False, False, "(self, index: 'int' = 0) -> 'dict[str, Any]'"),
@@ -491,6 +497,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_eager_spawn_reported_resume": ("value", "False"),
     "_eager_spawn_retry_at": ("value", "0.0"),
     "_eager_spawn_task": ("value", "None"),
+    "_effort_overlay_clear": ("value", "False"),
     "_effort_pick_gen": ("value", "0"),
     "_engine_promoted_model": ("value", "''"),
     "_embed_question_polled_at": ("value", "None"),
@@ -730,6 +737,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_turn_retries": ("value", "{}"),
     "_turn_user_sent": ("value", "False"),
     "_turn_wrote_text": ("value", "False"),
+    "_turn_row": ("value", "None"),
     "_turns_started": ("value", "0"),
     "_unknown_row_fields_bytes": ("value", "0"),
     "_unsent_resends": ("value", "None"),
@@ -744,10 +752,8 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_window_loader_thread": ("value", "None"),
     "_window_swap_applying": ("value", "None"),
     "_window_swap_epoch": ("value", "0"),
-    "agent": ("value", "''"),
-    "agent_kind": ("value", "''"),
     "backend": ("value", "''"),
-    "crew_mode_agent": ("value", "''"),
+    "trigger_skills": ("value", "None"),
     "app_agent_owner": ("value", "''"),
     "channel_origin": ("value", "False"),
     "color_hex": ("value", "None"),
@@ -766,7 +772,6 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "key": ("value", "'k'"),
     "linked_session_key": ("value", "''"),
     "memory_mode": ("value", "'persistent'"),
-    "memory_store": ("value", "''"),
     "mode": ("value", "''"),
     "model": ("value", "''"),
     "muted": ("value", "False"),
@@ -787,7 +792,6 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "theme_consent_sha": ("value", "None"),
     "title": ("value", "'k'"),
     "total_messages": ("value", "0"),
-    "workspace": ("value", "'default'"),
 }
 
 #: The collaborators whose ``init_<x>_fields`` the constructor calls, in the order their

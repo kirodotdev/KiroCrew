@@ -99,6 +99,12 @@ That proxy maps paths **1:1 on its own port** rather than sitting under a
 a path prefix every one of them would miss. Identity mapping means nothing needs
 rewriting except the one injected script tag.
 
+Both preview listeners answer only a request whose `Host` is `127.0.0.1`,
+`localhost` or `[::1]` (any port) and whose target starts with `/`; anything
+else gets `421`. The proxy replaces `Host` with the dev server's before
+relaying, so without this a DNS-rebinding page would get past the dev server's
+own Host check (Vite `server.allowedHosts`).
+
 ## How it works
 
 | Concern | Implementation |

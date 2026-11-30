@@ -12,6 +12,7 @@ import json
 import os
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import urlencode
 
 import pytest
 from aiohttp import web
@@ -771,7 +772,9 @@ class TestHandleDelete:
                     "specs/demo",
                     state=state,
                     match={"name": "demo"},
-                    query=f"spec_dir={spec}&slot_key=spec-builder-demo-0123abcd",
+                    query=urlencode(
+                        {"spec_dir": str(spec), "slot_key": "spec-builder-demo-0123abcd"}
+                    ),
                 )
             )
         assert _body(out) == {"ok": True}

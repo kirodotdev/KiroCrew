@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, type ComponentProps } from 'react'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { ExternalLink, Check, AlertTriangle, Plus, X, Lock, RefreshCw } from 'lucide-react'
+import { ExternalLink, Check, AlertTriangle, Plus, X, Lock, RefreshCw, Info } from 'lucide-react'
 import { SlackIcon } from '../../components/SlackIcon'
 import { SettingsSection, SettingsCard, SettingsInput, SettingsToggle } from '../../components/settings'
 import { SecretField } from '../../components/SecretField'
@@ -16,6 +16,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { SchemaRestartBadge } from '../../components/settingRef/RestartRequiredBadge'
 import { SlackCodeSection, slackCodeDraftFrom, slackCodePayload, type SlackCodeDraft } from './SlackCodePanel'
+import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { SLACK_CODE_SWITCHES } from './slackCodeSwitches'
 import { forgetSlackInstallReading } from './SlackManifestUpdate'
 import { lazyRetry } from '../../components/lazyRetry'
@@ -288,6 +289,7 @@ export function SlackPanel() {
   })
   // The Slack card under Settings → Connections exists only while that gallery is on.
   const connectionsUi = useConnectionsUiEnabled()
+  const conductorModeOffered = useCrewMode()
 
   const [draft, setDraft] = useState<Draft | null>(null)
   const [botToken, setBotToken] = useState('')
@@ -501,7 +503,7 @@ export function SlackPanel() {
     const trackRemove = trackingBaseline.current.filter(c => !draft.tracking_channels.includes(c))
     const base = codeBaseline.current ?? draft.code
     // config.local.json sets "Always use conductor mode", or may: never send it.
-    const conductorLocked = (data?.code_channel_conductor_mode_overlay_state ?? 'absent') !== 'absent'
+    const conductorLocked = (data?.conductor_mode_overlay_state ?? 'absent') !== 'absent'
     // The same for helper agents, read from the latest config like the card's lock.
     const dispatchLocked = data?.code_channel_dispatch_overlay === true
     const payload: Partial<SlackConfigSave> = {
@@ -527,16 +529,28 @@ export function SlackPanel() {
     const code = {
       ...draft.code,
       conductorMode: conductorLocked ? base.conductorMode : draft.code.conductorMode,
+      conductorCodeOnly: conductorLocked ? base.conductorCodeOnly : draft.code.conductorCodeOnly,
       dispatch: dispatchLocked ? base.dispatch : draft.code.dispatch,
     }
     saveMut.mutate({ body: payload, code, tracking: draft.tracking_channels })
-  }, [draft, botToken, appToken, botClear, appClear, saveMut, data?.code_channel_conductor_mode_overlay_state, data?.code_channel_dispatch_overlay])
+  }, [draft, botToken, appToken, botClear, appClear, saveMut, data?.conductor_mode_overlay_state, data?.code_channel_dispatch_overlay])
 
   if (isLoading) return <p className="text-[13px] text-muted p-4">{i18nT('pages.settings.slackPanel.loading_slack_config')}</p>
   // Nothing to lose here: the form is not mounted in this branch.
   if (isError || !data || !draft) return <ErrorNotice className="m-4" message={i18nT('pages.settings.slackPanel.cannot_load_slack_config_is_the_gateway_running')} askAgent />
 
   const upd = (patch: Partial<Draft>) => setDraft(d => (d ? { ...d, ...patch } : d))
+  // `config.local.json` sets "Always use conductor mode", or may: a save here could
+  // not change it. Pinned: the server's (overlay-applied) value, never a draft kept
+  // from before the pin; unreadable: off, as every reader of the switch takes it.
+  const conductorOverlay = data.conductor_mode_overlay_state ?? 'absent'
+  const conductorValue = conductorOverlay === 'pinned'
+    ? data.conductor_mode === true
+    : conductorOverlay === 'unreadable' ? false : draft.code.conductorMode
+  // On through the earlier code-channel key only: covers new code channels, not threads.
+  const conductorCodeOnly = conductorOverlay === 'absent' && draft.code.conductorMode && draft.code.conductorCodeOnly
+  // Where config.local.json lives, as the server names it (home shown as ~).
+  const overlayPath = data.code_channel_dispatch_overlay_path || '~/.kiro/crew/config.local.json'
   const showWizard = wizardOpen
   const ro = data.read_only
   // A click's own outcome (or one in flight) replaces the recorded reading:
@@ -821,6 +835,55 @@ export function SlackPanel() {
             onChange={v => upd({ show_thinking: v })}
             disabled={ro}
           />
+          {/* "Always use conductor mode": a new thread opens as a Conductor thread
+              and a new code channel runs in conductor mode. Drawn only where
+              conductor mode is offered (every build but LTS; the server reads the
+              same edition lock). */}
+          {conductorModeOffered && (
+            <div className="border-t border-border mt-3 pt-3" data-testid="slack-conductor-mode">
+              <SettingsToggle
+                label={i18nT('pages.settings.slackPanel.slackCode.conductor_mode')}
+                description={conductorCodeOnly
+                  ? i18nT('pages.settings.slackPanel.slackCode.conductor_mode_code_only')
+                  : i18nT('pages.settings.slackPanel.slackCode.conductor_mode_desc', { agent: data.code_channel_conductor_agent ?? '' })}
+                hint={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_hint')}
+                checked={conductorValue}
+                // Off is one step; on always covers threads too.
+                onChange={v => setDraft(d => (d ? { ...d, code: { ...d.code, conductorMode: v, conductorCodeOnly: false } } : d))}
+                disabled={ro || conductorOverlay !== 'absent'}
+                configKey="slack.conductor_mode"
+              />
+              {/* No hand-off: the switch sits beside the unsaved Slack draft. */}
+              {conductorOverlay === 'unreadable' && (
+                <div className="mt-1" data-testid="slack-conductor-mode-overlay" data-state="unreadable">
+                  <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_overlay_unreadable', { path: overlayPath })} />
+                </div>
+              )}
+              {conductorOverlay === 'pinned' && (
+                <div className="flex items-start gap-2 rounded-md border border-border bg-bg-elevated px-3 py-2 mt-1" data-testid="slack-conductor-mode-overlay" data-state="pinned">
+                  <Info size={12} className="text-muted flex-none mt-0.5" />
+                  <span className="text-[12px] text-muted">{conductorValue
+                    ? i18nT('pages.settings.slackPanel.slackCode.code_channel_dispatch_overlay_on', { path: overlayPath })
+                    : i18nT('pages.settings.slackPanel.slackCode.code_channel_dispatch_overlay_off', { path: overlayPath })}</span>
+                </div>
+              )}
+              {/* On through the earlier code-channel key alone: new code channels
+                  run in conductor mode and new threads do not. One click widens
+                  it to threads; the switch turns it off. */}
+              {conductorCodeOnly && (
+                <div className="mt-1" data-testid="slack-conductor-mode-earlier-key">
+                  <button
+                    type="button"
+                    className="text-[12px] text-accent hover:underline bg-transparent border-none p-0 cursor-pointer text-left disabled:opacity-50 disabled:cursor-default disabled:no-underline"
+                    disabled={ro}
+                    onClick={() => setDraft(d => (d ? { ...d, code: { ...d.code, conductorCodeOnly: false } } : d))}
+                  >
+                    {i18nT('pages.settings.slackPanel.slackCode.conductor_mode_cover_threads')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {/* Optional auto-connect of every new dashboard session, always into
               the owner's bot DM. Off by default: the thread carries the
               session's title and first prompt into Slack. */}

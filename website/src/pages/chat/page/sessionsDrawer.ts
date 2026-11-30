@@ -9,7 +9,8 @@ import { type SourceLinkKind, parseSourceLinkUrl, commitRevealedSource, type Rev
 import { useShellSlot } from '../../../hooks/useShellSlot'
 import { isTouchDevice } from '../../../utils/isTouchDevice'
 import { safeAreaLeft, registerDrawerTargets, animateDrawer, takeOverDrawer, useDrawerSwipe } from '../../../hooks/useDrawerSwipe'
-import { resumeFromHistory, requestFolderReveal, openActivityPanel, openActivityToTab } from '../../../store/chatSlice'
+import { requestFolderReveal, openActivityPanel, openActivityToTab } from '../../../store/chatSlice'
+import { openClosedSession, noLaterPick } from '../../../lib/openClosedSession'
 import { api } from '../../../api/client'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import { openPanelView } from '../../../hooks/usePanelTabs'
@@ -18,7 +19,6 @@ import { useAppSelector } from '../../../store'
 import { PREVIEW_EXPAND_EVENT } from '../../../components/WebPreviewPanel'
 import { useHoverIntent } from '../../../hooks/useHoverIntent'
 import { shouldMountSidePanel, isSidePanelHidden } from '../sidePanelMount'
-import { i18nT } from '../../../i18n/t'
 import { foldersForSessionList } from '../../../utils/mateFolders'
 
 /**
@@ -262,6 +262,8 @@ export function useSessionsDrawer({
   // A link to a CLOSED session: probe that one key (`GET /api/sessions/{key}/meta`),
   // and resume it the way the sidebar's Older-sessions row does (#9915). Only
   // consulted while the open roster is wired, so offline it is off as well.
+  const pickStore = useStore<RootState>()
+  const chipClickRef = useRef(0)
   const closedSessionActions = useMemo<ClosedSessionActions>(() => ({
     // Background: a failure leaves the text plain and says nothing, since the
     // reader did not ask for anything yet.
@@ -273,23 +275,16 @@ export function useSessionsDrawer({
     },
     // The click: ask again, because the session may have been deleted since
     // the chip appeared. A failed check is said by the chip itself, inline at
-    // the spot clicked, with a retry (`ClosedSessionNotice`).
-    open: async ({ key, title }) => {
-      let row: Awaited<ReturnType<typeof api.sessionMeta>>
-      try {
-        row = await api.sessionMeta(key)
-      } catch {
-        return 'failed'
-      }
-      if (!row) {
-        showActionError(i18nT('store.chatSlice.session_gone_open_failed_named', { name: title }))
-        return 'gone'
-      }
-      // The resume payload keeps its raw title (the key when untitled), never the label.
-      void dispatch(resumeFromHistory({ key: row.key, title: row.title || row.key }))
-      return 'opened'
+    // the spot clicked, with a retry (`ClosedSessionNotice`). A create, fork,
+    // resume or switch started while the check runs owns the pane: the click
+    // then ends quietly (`superseded`), and so does an earlier chip click once
+    // another chip is clicked, which no store field records before its check.
+    open: session => {
+      const click = ++chipClickRef.current
+      const noLater = noLaterPick(pickStore.getState)
+      return openClosedSession(session, dispatch, showActionError, () => click === chipClickRef.current && noLater())
     },
-  }), [dispatch, showActionError])
+  }), [dispatch, showActionError, pickStore])
   // A chip reveals a Sessions-list row, so it names only folders that list draws:
   // a Bot's home leaves it while none of its sessions is listed there.
   const sidebarFolderActions = useMemo<SidebarFolderActions>(() => ({

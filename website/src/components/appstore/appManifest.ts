@@ -67,20 +67,6 @@ type ManifestKeys = {
 }
 
 export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
-  'agent-worlds': {
-    displayName: 'apps.agentWorlds.manifest.display_name',
-    description: 'apps.agentWorlds.manifest.description',
-    pageLabel: 'apps.agentWorlds.manifest.page_label',
-    highlights: [
-      'apps.agentWorlds.manifest.highlight_1',
-      'apps.agentWorlds.manifest.highlight_2',
-      'apps.agentWorlds.manifest.highlight_3',
-      'apps.agentWorlds.manifest.highlight_4',
-      'apps.agentWorlds.manifest.highlight_5',
-    ],
-    useCases: ['apps.agentWorlds.manifest.use_case_1'],
-    configuration: ['apps.agentWorlds.manifest.configuration_1'],
-  },
   'auto-improvement': {
     displayName: 'apps.autoImprovement.manifest.display_name',
     description: 'apps.autoImprovement.manifest.description',
@@ -248,22 +234,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.mdNotebook.manifest.use_case_1'],
     configuration: ['apps.mdNotebook.manifest.configuration_1'],
   },
-  'meetings': {
-    displayName: 'apps.meetings.manifest.display_name',
-    description: 'apps.meetings.manifest.description',
-    pageLabel: 'apps.meetings.manifest.page_label',
-    highlights: [
-      'apps.meetings.manifest.highlight_1',
-      'apps.meetings.manifest.highlight_2',
-      'apps.meetings.manifest.highlight_3',
-      'apps.meetings.manifest.highlight_4',
-      'apps.meetings.manifest.highlight_5',
-      'apps.meetings.manifest.highlight_6',
-      'apps.meetings.manifest.highlight_7',
-    ],
-    useCases: ['apps.meetings.manifest.use_case_1'],
-    configuration: ['apps.meetings.manifest.configuration_1'],
-  },
   'mochi': {
     displayName: 'apps.mochi.manifest.display_name',
     description: 'apps.mochi.manifest.description',
@@ -309,50 +279,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     ],
     useCases: ['apps.papyrus.manifest.use_case_1'],
     configuration: ['apps.papyrus.manifest.configuration_1'],
-  },
-  'personal-shopper': {
-    displayName: 'apps.personalShopper.manifest.display_name',
-    description: 'apps.personalShopper.manifest.description',
-    pageLabel: 'apps.personalShopper.manifest.page_label',
-    highlights: [
-      'apps.personalShopper.manifest.highlight_1',
-      'apps.personalShopper.manifest.highlight_2',
-      'apps.personalShopper.manifest.highlight_3',
-      'apps.personalShopper.manifest.highlight_4',
-      'apps.personalShopper.manifest.highlight_5',
-    ],
-    useCases: ['apps.personalShopper.manifest.use_case_1'],
-    configuration: ['apps.personalShopper.manifest.configuration_1'],
-  },
-  'pptx-maker': {
-    displayName: 'apps.pptxMaker.manifest.display_name',
-    description: 'apps.pptxMaker.manifest.description',
-    pageLabel: 'apps.pptxMaker.manifest.page_label',
-    highlights: [
-      'apps.pptxMaker.manifest.highlight_1',
-      'apps.pptxMaker.manifest.highlight_2',
-      'apps.pptxMaker.manifest.highlight_3',
-      'apps.pptxMaker.manifest.highlight_4',
-      'apps.pptxMaker.manifest.highlight_5',
-      'apps.pptxMaker.manifest.highlight_6',
-    ],
-    useCases: ['apps.pptxMaker.manifest.use_case_1'],
-    configuration: ['apps.pptxMaker.manifest.configuration_1'],
-  },
-  'project-scaffolder': {
-    displayName: 'apps.projectScaffolder.manifest.display_name',
-    description: 'apps.projectScaffolder.manifest.description',
-    pageLabel: 'apps.projectScaffolder.manifest.page_label',
-    highlights: [
-      'apps.projectScaffolder.manifest.highlight_1',
-      'apps.projectScaffolder.manifest.highlight_2',
-      'apps.projectScaffolder.manifest.highlight_3',
-      'apps.projectScaffolder.manifest.highlight_4',
-      'apps.projectScaffolder.manifest.highlight_5',
-      'apps.projectScaffolder.manifest.highlight_6',
-    ],
-    useCases: ['apps.projectScaffolder.manifest.use_case_1'],
-    configuration: ['apps.projectScaffolder.manifest.configuration_1'],
   },
   // `spec-builder` ships no `highlights`, so its list is empty on both sides and
   // `appHighlights()` returns the manifest's own empty array. An entry is still

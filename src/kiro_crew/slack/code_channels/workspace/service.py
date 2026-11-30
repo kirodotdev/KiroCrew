@@ -1044,7 +1044,11 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 # adopt it as it stands (its HEAD may be off the channel branch).
                 made = await asyncio.to_thread(git_ops.adopt_confirmed_worktree, root, top, branch)
             else:
-                made = await asyncio.to_thread(git_ops.create_or_adopt_worktree, root, branch)
+                # The route's own lock: a create can now delete a recorded leftover
+                # at the derived path, so it must not run beside a dashboard create
+                # for the same repository.
+                async with git_ops.repo_lock(root):
+                    made = await asyncio.to_thread(git_ops.create_or_adopt_worktree, root, branch)
         except git_ops.SandboxUnavailable as exc:
             record.worktree_skipped = "sandbox_unavailable"
             _audit(

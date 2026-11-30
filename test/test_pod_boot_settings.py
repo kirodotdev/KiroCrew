@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -88,6 +90,33 @@ class TestBootTimeSettings:
         rt.boot(c, "x")
         assert len(seen) == 1, "boot did not exec exactly once"
         return seen[0]
+
+    def test_boot_keeps_inherited_signal_ignores_across_the_gateway_exec(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The pod gateway starts with the ignores its launcher asked for, not the released handler."""
+        from kiro_crew.pod import runtime_boot
+
+        events: list[str] = []
+
+        @contextlib.contextmanager
+        def recording_keep() -> Iterator[tuple[int, ...]]:
+            events.append("keep")
+            try:
+                yield ()
+            finally:
+                events.append("release again")
+
+        monkeypatch.setattr(runtime_boot, "kept_across_exec", recording_keep)
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(tmp_path / "env"))
+        monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
+        c = PodConfig.load()
+        rt.pin_checkout(c, "x", _ready_worktree(tmp_path, "x"))
+        monkeypatch.setattr(rt, "derive_port", lambda cfg, n: 7811)
+        monkeypatch.setattr(os, "execve", lambda path, argv, e: events.append("exec"))
+        # flake-ok: boot runs the real child probe only where PATH has kiro-cli -- as _booted_argv
+        rt.boot(c, "x")
+        assert events == ["keep", "exec", "release again"]
 
     def test_boot_forwards_the_recorded_mode(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

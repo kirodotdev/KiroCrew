@@ -107,6 +107,14 @@ class TestRender:
             "left out by the organization's MCP registry: banned",
         ]
 
+    def test_a_server_held_back_for_a_secret_reference_names_that_cause_and_its_fix(self):
+        block = render({"secret_withheld": ("secsrv",), "disabled": ("off",)})
+
+        assert "on, but held back for a secret:// reference in its env: secsrv" in block
+        assert "never say it is switched off or tell the user to switch it on" in block
+        assert "turn on Share for it in MCP Servers, Sharing tab" in block
+        assert "secret://" not in render({"disabled": ("off",)})
+
     def test_a_long_settled_row_names_twelve_and_counts_the_rest(self):
         row = render({"failed": tuple(f"s{i:02d}" for i in range(30))}).splitlines()[2]
 

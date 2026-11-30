@@ -15,8 +15,9 @@ SCAFFOLD NOTES / TODO:
     ``weixin/media.py`` (CDN + AES-128-ECB) and ``weixin/attachments.py``
     (shared ingest adapter). Inbound VIDEO is rejected with a visible note
     BEFORE any download (``messaging/attachments.py`` classifies and refuses it
-    ahead of the fetch), so it costs no CDN round trip; outbound media is still
-    unimplemented (``getuploadurl`` + encrypted CDN PUT).
+    ahead of the fetch), so it costs no CDN round trip. Outbound, an inline image
+    reference in a reply is sent as a picture, and a ``file_send`` file through
+    :meth:`WeixinTransport.send_document` (both upload in ``weixin/media_upload.py``).
   * Outbound chunking goes through ``renderer.render_chunks``, the Markdown-
     and fence-aware splitter.
   * Group delivery is intentionally unsupported for now (iLink bot identities
@@ -27,6 +28,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
+import os
 import time
 import uuid
 from collections import OrderedDict
@@ -34,6 +37,8 @@ from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from kiro_crew.config.sections import _coerce_opaque_str_ids
+from kiro_crew.messaging.outbound_files import OutboundFile
+from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.messaging.tables import TABLE_POLICY_NATIVE
 from kiro_crew.messaging.transport import (
     ConfiguredChannelTarget,
@@ -41,6 +46,8 @@ from kiro_crew.messaging.transport import (
     MessagingTransport,
     TransportCapabilities,
 )
+from kiro_crew.platform import redact_via_context
+from kiro_crew.security import refuses
 from kiro_crew.sel import sel
 from kiro_crew.weixin.client import (
     BACKOFF_DELAY_SECONDS,
@@ -55,6 +62,7 @@ from kiro_crew.weixin.client import (
     WeixinClient,
     protocol_error_code,
 )
+from kiro_crew.weixin.media_upload import MAX_IMAGE_BYTES, upload_file, upload_image
 from kiro_crew.weixin.renderer import WEIXIN_CHUNK_LIMIT, render_chunks
 
 logger = logging.getLogger(__name__)
@@ -84,16 +92,16 @@ MAX_RETAINED_USER_ID_LEN = 256
 # iLink renders Markdown natively; DM-only; no threads. ``files_inbound=True``
 # because inbound image/voice/file items are downloaded from the WeChat CDN and
 # AES-128-ECB decrypted (weixin/media.py) then handed to the shared attachment
-# pipeline (weixin/attachments.py). ``files_outbound`` stays False: send_message
-# carries text only — the upload half (getuploadurl + encrypted CDN PUT) is not
-# implemented, and declaring a capability the transport cannot perform makes the
-# contract lie to every future capability-aware caller.
+# pipeline (weixin/attachments.py). ``files_outbound=True`` because the renderer
+# uploads a local image reference in a reply as a picture (getuploadurl +
+# encrypted CDN upload, weixin/media_upload.py); ``send_document`` uploads a
+# ``file_send`` file the same way. send_message stays text only.
 WEIXIN_CAPABILITIES = TransportCapabilities(
     streaming=False,
     edit=False,
     reactions=False,
     files_inbound=True,
-    files_outbound=False,
+    files_outbound=True,
     rich_blocks=False,
     threads=False,
     # iLink clients render Markdown natively, tables included -- which is why
@@ -235,6 +243,74 @@ class WeixinTransport(MessagingTransport):
             )
             last = client_id
         return last
+
+    async def send_document(
+        self,
+        conversation_id: str,
+        document: OutboundFile,
+        *,
+        caption: str = "",
+        thread_id: str | None = None,
+    ) -> str:
+        """Deliver ONE ``file_send`` file into a Weixin DM; return the message's client id.
+
+        Resolved by ``upload_destination.resolve_channel`` and called by
+        ``api_channel_upload_file``; iLink has no threads, so *thread_id* is unused.
+        *document* carries the bytes the file_send gates validated; its path
+        supplies only the file name, screened as ``file_send`` screens a name before
+        anything is uploaded, and is never re-opened. A file named as an
+        image whose bytes are a raster image within :data:`MAX_IMAGE_BYTES` goes
+        as a picture, as an inline image in a reply does; anything else as a file
+        message under its name.
+
+        Re-decided against the live ``dm_policy`` at the send (:meth:`may_send_to`):
+        a peer off the roster raises before anything is uploaded, and again after
+        the upload, since a reload can revoke it during that await. Every failed
+        step raises. A non-empty *caption* follows as a text message once the file
+        landed; it is best-effort, so a failed caption is logged and the file still
+        counts as delivered.
+        """
+        if not self.may_send_to(conversation_id):
+            raise RuntimeError("Weixin delivers files only to a peer the DM policy allows")
+        data = document.data
+        if not data:
+            raise RuntimeError("Weixin does not send an empty file")
+        file_name = os.path.basename(document.path) or "file"
+        if await asyncio.to_thread(refuses, file_name, redact_via_context):
+            raise RuntimeError("Weixin does not send a file whose name contains sensitive content")
+        as_picture = (
+            (mimetypes.guess_type(file_name)[0] or "").startswith("image/")
+            and sniff_raster_mime(data[:SNIFF_BYTES]) is not None
+            and len(data) <= MAX_IMAGE_BYTES
+        )
+        if as_picture:
+            item = await upload_image(self._client, to_user_id=conversation_id, data=data)
+        else:
+            item = await upload_file(
+                self._client, to_user_id=conversation_id, data=data, file_name=file_name
+            )
+        if not self.may_send_to(conversation_id):
+            raise RuntimeError("the Weixin peer left the DM policy during the upload")
+        ctx_token = self._ctx.get(self._account_id, conversation_id)
+        client_id = uuid.uuid4().hex
+        if as_picture:
+            await self._client.send_image(
+                to=conversation_id, image_item=item, context_token=ctx_token, client_id=client_id
+            )
+        else:
+            await self._client.send_file(
+                to=conversation_id, file_item=item, context_token=ctx_token, client_id=client_id
+            )
+        if caption:
+            await asyncio.sleep(0.3)  # avoid iLink rate-limit drops
+            try:
+                if self.may_send_to(conversation_id):
+                    await self.send_message(conversation_id, caption)
+                else:
+                    logger.warning("weixin send_document: peer left the DM policy before caption")
+            except Exception:
+                logger.warning("weixin send_document: caption was not delivered", exc_info=True)
+        return client_id
 
     async def resolve_conversation(self, user_id: str) -> str:
         # iLink DM: the conversation id IS the peer's user id.

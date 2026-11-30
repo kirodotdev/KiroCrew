@@ -298,6 +298,66 @@ def _self_token_frames(text_lower: str, literal_single_quotes: bool = True) -> "
     return [tokens for _source, tokens in _self_frames(text_lower, literal_single_quotes)]
 
 
+def _powershell_assignment(tokens: "list[str]", idx: int) -> "re.Match[str] | None":
+    """PowerShell's ``$name = value`` at *idx*, which opens a statement, as ``name=value``.
+
+    Words split on whitespace, so a spaced ``=`` arrives at a word's edge and the word
+    beside it joins on. It binds only as a whole statement: ``[ $t = v ]`` compares in
+    either shell, and ``$out = kirocrew doctor`` runs a command.
+    """
+    word, end = tokens[idx], idx + 1
+    if not word.startswith("$"):
+        return None
+    for nxt in tokens[end : idx + 3]:
+        if not (word.endswith("=") or ("=" not in word and nxt.startswith("="))):
+            break
+        word, end = word + nxt, end + 1
+    after = tokens[end][:1] if end < len(tokens) else ";"
+    if not word.endswith((";", "&", "|")) and after not in ";&|)}#":
+        return None
+    return _shell_normalizer._LOCAL_ASSIGN_RE.match(word[1:])
+
+
+def _powershell_tokens(text_lower: str) -> "list[str] | None":
+    """*text_lower* as PowerShell reads its variables, or ``None`` when it assigns none.
+
+    ``$name = '<literal>'`` or ``$name = $other`` binds the name and a later word that is
+    exactly ``$name`` / ``${name}`` reads it; bash's ``NAME=value`` is a command there.
+    """
+    if "$" not in text_lower or "=" not in text_lower:
+        return None
+    n = _shell_normalizer
+    # Words split on whitespace only, so ``$a='x';$t='y'`` is one word and its second
+    # statement opens nowhere; an unquoted ``;`` or newline is padded to its own word.
+    spaced = "".join(
+        " ; " if step.active and step.char in ";\n" else step.text
+        for step in n._iter_shell_chars(text_lower)
+    )
+    tokens = n._split_shell_words(spaced)
+    values: dict[str, str] = {}
+    out: list[str] = []
+    for idx, token in enumerate(tokens):
+        word = n._dequote_token(token)
+        use = n._VAR_USE_RE.fullmatch(word)
+        opens = not idx or tokens[idx - 1].endswith((";", "&", "|", "{", "("))
+        # An assignment's destination is written, never read, whatever its value.
+        if use and not (opens and "".join(tokens[idx + 1 : idx + 2]).startswith("=")):
+            word = values.get(use.group(1) or use.group(2), word)
+        out.append(word)
+        spoken = _powershell_assignment(tokens, idx) if opens else None
+        if spoken is None:
+            continue
+        raw = spoken.group(2).rstrip(";&|")
+        copy = n._VAR_USE_RE.fullmatch(raw)
+        other = (copy.group(1) or copy.group(2)) if copy else ""
+        # Only a quoted literal holds a string; a bare word after ``=`` runs a command.
+        if len(raw) > 2 and raw[0] in "\"'" and raw[-1] == raw[0] and "$" not in raw:
+            values[spoken.group(1)] = n._dequote_token(raw)
+        elif other in values:
+            values[spoken.group(1)] = values[other]
+    return out if values else None
+
+
 def _shell_payload_sources(text_lower: str) -> "list[str]":
     """*text_lower* plus the source text of every nested shell payload in it."""
     return [source for source, _tokens in _shell_payload_walk(text_lower)]
@@ -418,7 +478,14 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     # next command's payload.
     submitted = raw_text if raw_text is not None else text_lower
     decoded_literals = _decoded_b64_literal_sources(submitted)
-    for tokens in _self_token_frames(text_lower):
+    readings = _self_token_frames(text_lower)
+    # PowerShell's reading of each source is judged BESIDE the bash one, never in its
+    # place: bash runs ``$T = v`` as a command and ``[ $T = v ]`` as a test.
+    for source, _tokens in _self_frames(text_lower):
+        spoken = _powershell_tokens(source)
+        if spoken is not None:
+            readings.append(spoken)
+    for tokens in readings:
         programs = _argv_programs(tokens)
         # The command-level half of ``_data_consumer_exempt`` reads only *tokens*, so its
         # answer is the same for every token in this frame.  Held here and computed at
@@ -1199,6 +1266,11 @@ def _self_program_index(tokens: "list[str]", i: int, scan: "_SelfModuleScan") ->
 #: Programs that only store or print a heredoc body: no word of it runs.
 _HEREDOC_DATA_PROGRAMS = frozenset({"cat", "tee"})
 
+#: Options that leave a stdin program running as it would bare (buffering, ``.pyc``
+#: writes, bytes warnings, site dirs). Lower-cased, as the self floors read lowered
+#: text; ``-U`` is no Python 3 option; ``-I`` lowers to ``-i`` and is not here.
+_PYTHON_INERT_OPTIONS = frozenset({"-u", "-b", "-s"})
+
 
 #: The call names a ``python -`` body may invoke as a top-level statement and still
 #: be inert: ``print`` writes to stdout; a ``Path(...)`` / ``open(...)`` write stores
@@ -1406,8 +1478,9 @@ def _heredoc_data_view(text_lower: str) -> str:
     """*text_lower* with each heredoc body that no shell or program runs blanked out.
 
     A body is data when bash expands nothing in it (a quoted tag, or no ``$``,
-    backtick or backslash in it) and its command is ``cat`` / ``tee`` or a bare
-    ``python [-]`` whose every statement only stores or prints
+    backtick or backslash in it) and its command is ``cat`` / ``tee`` or a
+    ``python [-]`` (options only from :data:`_PYTHON_INERT_OPTIONS`) whose every
+    statement only stores or prints
     (:func:`_python_body_is_data`), spelled as a bare word and the only command in
     the text. Every other body is kept, so ``bash <<'EOF'``, ``perl <<'EOF'`` and
     ``python3 script.py <<'EOF'`` are read as before. Nothing is blanked when the
@@ -1449,7 +1522,10 @@ def _heredoc_data_view(text_lower: str) -> str:
         if not argv or cmd.separator.startswith("|"):
             continue
         # The raw word, never a normalised one: ``$cat`` or ``/tmp/x/cat`` may run a shell.
-        python = _PYTHON_PROGRAM_RE.match(argv[0]) is not None and argv[1:] in ([], ["-"])
+        options = argv[1:-1] if argv[-1] == "-" else argv[1:]
+        python = _PYTHON_PROGRAM_RE.match(argv[0]) is not None and all(
+            word.lower() in _PYTHON_INERT_OPTIONS for word in options
+        )
         if argv[0] not in _HEREDOC_DATA_PROGRAMS and not python:
             continue
         for doc in cmd.heredocs:
