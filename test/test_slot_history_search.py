@@ -1106,6 +1106,45 @@ def test_a_user_hit_keeps_its_sender_stamps_and_a_reply_keeps_none():
     assert "meta" not in by_index[1]
 
 
+def test_a_credential_in_a_user_hits_sender_stamps_is_redacted():
+    token = SAMPLE_SLACK_BOT_TOKEN
+    author = {"id": "u1", "kind": "user", "display": {"name": f"ann {token}"}}
+    log = _PagedRows([_row(0, "plum", author=author, turnActor="app", appLabel=token)])
+
+    hits = _search(log, query=shs.message_query("plum"))["hits"]
+
+    assert [h["index"] for h in hits] == [0]
+    assert token not in json.dumps(hits[0]["meta"])
+    assert hits[0]["meta"]["author"]["id"] == "u1"
+    assert hits[0]["meta"]["turnActor"] == "app"
+
+
+def test_a_search_cache_stored_with_raw_sender_stamps_is_rebuilt(tmp_path):
+    """Format 3 stored a user hit's sender stamps unredacted, and a cached hit is
+    served as stored, so a format-3 cache is dropped and rebuilt."""
+    import sqlite3
+
+    from kiro_crew import chat_search_cache as csc
+    from kiro_crew._sqlite_compat import fts5_available
+    from kiro_crew.dashboard import chat_history_cached as chc
+    from kiro_crew.history import ConversationLog
+
+    if not fts5_available():
+        pytest.skip("SQLite has no FTS5")
+    log = ConversationLog(base_dir=tmp_path)
+    key = "dashboard:chat-1"
+    log.append(key, "user", "plum")
+    store = csc.store_for(log._dir)
+    store.update(log, key, chc.cache_entry)
+    store.close_all()
+    conn = sqlite3.connect(store.path(key))
+    conn.execute("PRAGMA user_version=3")
+    conn.close()
+    with store._use(key, 0) as reopened:
+        assert reopened.execute("SELECT count(*) FROM rows").fetchone()[0] == 0
+    store.close_all()
+
+
 def _mixed_rows(n: int, pic: Path) -> list[dict]:
     """*n* rows: every third has a link, every fifth attaches *pic*, an absolute
     path on this platform (a POSIX literal is not one on Windows)."""

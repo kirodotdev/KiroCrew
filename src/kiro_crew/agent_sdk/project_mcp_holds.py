@@ -37,6 +37,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_SEED_LOCAL_SETTINGS,
 )
 from kiro_crew.agent_sdk.mcp_json_reach import _MCP_JSON_HOSTS
+from kiro_crew.hooks import MAX_FILE_BYTES
 from kiro_crew.mcp_cleanup import include_mcp_json
 from kiro_crew.project_mcp_approvals import (
     FolderCheck,
@@ -53,8 +54,9 @@ logger = logging.getLogger(__name__)
 #: the same set :func:`kiro_crew.agent_sdk.mcp_json_reach.includes_mcp_json` answers for.
 _READS_KIRO_PROJECT_FILE = _MCP_JSON_HOSTS
 #: The largest project MCP file :func:`read_server_entries` reads; a larger one is
-#: held whole, as a file that cannot be read.
-NAMES_READ_MAX_BYTES = 256 * 1024 * 1024
+#: held whole, as a file that cannot be read. The strict reader's own ceiling, so
+#: an untrusted checkout cannot make the names read parse more than it already does.
+NAMES_READ_MAX_BYTES = MAX_FILE_BYTES
 
 
 def read_settings_file(path: Path) -> dict[str, Any]:

@@ -481,7 +481,8 @@ A launch that cannot be fingerprinted stays held. A project MCP
 file that the credential-gated settings reader refuses is still read for its server
 names (`read_server_entries`). A failed folder check or agent-spec check uses the
 same names reader. Each read requires a fresh file-safety screen, a regular file
-inside the folder, and the bounded, no-follow open with descriptor validation.
+inside the folder, and the no-follow open with descriptor validation, bounded at the
+settings reader's own `hooks.MAX_FILE_BYTES` (50 MiB).
 Every enabled name recovered after a failed check stays pending and gets the same
 hold and approval card as any other unapproved server. No unreadable-file notice
 is shown for a file whose names were recovered. When no names can be read, the

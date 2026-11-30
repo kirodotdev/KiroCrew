@@ -213,3 +213,12 @@ async def test_a_hold_alone_starts_on_a_verified_adapter(tmp_path, monkeypatch, 
     await client._pin_claude_starting_mode({**_RESP, "modes": {"currentModeId": "auto"}})
     assert sent == []
     assert killed == []
+
+
+def test_the_names_read_parses_no_more_than_the_settings_reader_does():
+    """The names read runs on a file from an untrusted checkout, which the strict
+    reader already parses up to ``hooks.MAX_FILE_BYTES``. A higher ceiling would
+    let that file make the gateway parse more than any other read of it does."""
+    from kiro_crew import hooks
+
+    assert holds.NAMES_READ_MAX_BYTES == hooks.MAX_FILE_BYTES
