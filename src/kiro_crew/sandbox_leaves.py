@@ -179,19 +179,19 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # same-UID agent cannot read the refresh token or swap in another person's
     # sign-in, which the gateway would then send on the owner's behalf.
     "market-registries",
+    # Which cron opened which dashboard slot (``kiro_crew.cron_slot_witness``). The
+    # gateway writes one file per cron-opened slot; ``metadata_codec._read_created_by``
+    # keeps a persisted ``cron:`` creator stamp only when this store confirms it, so a
+    # sandboxed writer that could forge a file here could claim the owner's own tab for
+    # a planted cron after a restart (R6-2). Only the unsandboxed gateway reads or writes
+    # it, and NOT under ``trust/``, for the ``vouched-executions`` reasons.
+    "cron-slot-creators",
     # Restart-surviving vouches (``kiro_crew._durable_vouch``). Each file is the
     # gateway's word that a session may reach its member's private store, so a
     # sandboxed writer could forge admission to a peer member's memory. Only the
     # unsandboxed gateway reads or writes it. Deliberately NOT under ``trust/``,
     # which stays read-write for the SEL log.
     "vouched-executions",
-    # Which cron opened which dashboard slot (``kiro_crew.cron_slot_witness``). The
-    # gateway writes one file per cron-opened slot; ``metadata_codec._read_created_by``
-    # keeps a persisted ``cron:`` creator stamp only when this store confirms it, so a
-    # sandboxed writer that could forge a file here could claim the owner's own tab for
-    # a planted cron after a restart (R6-2). Only the unsandboxed gateway reads or writes
-    # it, and NOT under ``trust/``, for the ``vouched-executions`` reasons above.
-    "cron-slot-creators",
     # Quarantine markers for auto-improvement clones whose provisional rollback AND
     # retirement both failed. Each marker is the only durable record that a clone still
     # carrying a REFUSED, unscanned commit must never be reused, and the process it has to
