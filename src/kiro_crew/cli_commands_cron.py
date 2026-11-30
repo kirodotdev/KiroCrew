@@ -689,6 +689,52 @@ def _running_since() -> dict[str, float]:
     return cron_inflight.running_since_by_job(config_dir())
 
 
+def _cron_adopt_tabs(args: argparse.Namespace) -> None:
+    """``kirocrew cron adopt-tabs``: re-approve held pre-upgrade scheduled-job tabs.
+
+    Host-only. The witness store is masked in every sandbox, so an in-sandbox caller
+    would write only a lost stand-in; this refuses such a caller outright so nothing
+    reads as done when it was not (finding R6-2, ``cron_tab_adoption``).
+    """
+    from kiro_crew.sandbox_unavailable import agent_confinement_evidence
+
+    if agent_confinement_evidence() is not None:
+        print(
+            "Error: this command runs inside the agent sandbox, which masks the "
+            "scheduled-job witness store, so it cannot adopt a tab and nothing was "
+            "changed. Run it from your own terminal on the host.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    from kiro_crew import cron_tab_adoption
+    from kiro_crew.history import ConversationLog
+
+    log = ConversationLog(base_dir=config_dir())
+    held = cron_tab_adoption.held_cron_tabs(log)
+
+    want_list = bool(getattr(args, "list", False))
+    slots = list(getattr(args, "slots", None) or [])
+    adopt_all = bool(getattr(args, "all", False))
+
+    if want_list or (not adopt_all and not slots):
+        if not held:
+            print("No held scheduled-job tabs.")
+            return
+        print(f"{len(held)} held scheduled-job tab(s):")
+        for tab in held:
+            created = f"  (created {tab.created_at})" if tab.created_at else ""
+            print(f"  {tab.slot_key}  [{tab.cron_key}]  {safe_terminal_line(tab.title)}{created}")
+        print("\nAdopt with: kirocrew cron adopt-tabs --all   (or name slot keys)")
+        return
+
+    adopted = cron_tab_adoption.adopt_cron_tabs(log, None if adopt_all else slots)
+    if not adopted:
+        print("No held scheduled-job tabs matched; nothing adopted.")
+        return
+    print(f"Adopted {len(adopted)} scheduled-job tab(s): {', '.join(adopted)}")
+
+
 def _cron_dispatch(args: argparse.Namespace) -> None:
     """Dispatch cron subcommands: list, add, remove, pause, resume."""
     from kiro_crew.cron import job_zone_name
@@ -697,6 +743,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
     if action not in (
         "list",
         "adopt",
+        "adopt-tabs",
         "add",
         "update",
         "remove",
@@ -708,6 +755,12 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
     ):
         # Before the service below, which creates cron-history/ on a fresh data home.
         print("Usage: kirocrew cron {list|add|update|remove|pause|resume|trigger|history|preview}")
+        return
+
+    if action == "adopt-tabs":
+        # No CronService: this acts on chat transcripts and the witness store, not
+        # the job store, and must run before any store side effect.
+        _cron_adopt_tabs(args)
         return
 
     svc = CronService(base_dir=config_dir())

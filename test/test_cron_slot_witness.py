@@ -5,15 +5,18 @@ sandboxed shell can write that transcript line, so the claim is only a claim: a
 session-named claim is checked against the crew log, and a plain ``cron:<id>``
 stamp is checked against the gateway-only witness store
 (:mod:`kiro_crew.cron_slot_witness`). The gateway records ``(slot key, cron key)``
-when it stamps a slot, and the restore keeps a ``cron:`` claim only when that store
-names the same cron for the slot. Without a witness the claim is fenced, so a
-forged ``cron:<id>`` stamp planted on the owner's OWN tab cannot capture it on
-restart (finding R6-2). A first-start migration window vouches a pre-upgrade stamp
-once, so a running cron keeps its own tab across the upgrade.
+when the cron sends a message to its slot, and the restore keeps a ``cron:`` claim
+only when that store names the same cron for the slot. Without a witness the claim
+is fenced, so a forged ``cron:<id>`` stamp planted on the owner's OWN tab cannot
+capture it on restart (finding R6-2).
+
+A tab a cron opened BEFORE the fix has a stamp but no witness, so it is HELD
+(fenced, like a forgery -- the two are identical on disk). Nothing auto-trusts it:
+the owner adopts the genuine ones through :mod:`kiro_crew.cron_tab_adoption`.
 
 These scenarios drive the real restore path (``restore_recent_sessions``), as
-``TestCreatedByRecentSessionRestore`` does, plus the witness store's own unit
-behaviour.
+``TestCreatedByRecentSessionRestore`` does, the reopen-admission guard, and the
+owner-gated adoption.
 """
 
 from __future__ import annotations
@@ -23,19 +26,24 @@ import json as _json
 import pytest
 from chat_test_helpers import _make_state
 
-from kiro_crew import cron_slot_witness
+from kiro_crew import cron_slot_witness, cron_tab_adoption
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat import restore_recent_sessions
+from kiro_crew.history import ConversationLog
+
+
+def _write_transcript(tmp_path, slot_key: str, created_by: str, *, title: str = "Tab") -> None:
+    meta_line = {"_type": "metadata", "title": title, "created_by": created_by}
+    (tmp_path / f"dashboard_{slot_key}.jsonl").write_text(
+        _json.dumps(meta_line) + "\n" + _json.dumps({"role": "user", "content": "hi"}) + "\n",
+        encoding="utf-8",
+    )
 
 
 def _restore_line(tmp_path, monkeypatch, slot_key: str, created_by: str):
     """Write one transcript line claiming *created_by* and run the recent restore."""
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    meta_line = {"_type": "metadata", "title": "Tab", "created_by": created_by}
-    (tmp_path / f"dashboard_{slot_key}.jsonl").write_text(
-        _json.dumps(meta_line) + "\n" + _json.dumps({"role": "user", "content": "hi"}) + "\n",
-        encoding="utf-8",
-    )
+    _write_transcript(tmp_path, slot_key, created_by)
     state = _make_state(tmp_path)
     assert restore_recent_sessions(state, window_minutes=60) == 1
     return state, state._slots[slot_key]
@@ -61,29 +69,19 @@ class TestWitnessStore:
         cron_slot_witness.record_cron_slot_creator("mytab", "")
         assert cron_slot_witness.witnessed_cron_creator("mytab") == ""
 
-    def test_the_migration_marker_closes_the_window(self):
-        assert cron_slot_witness.migration_window_open() is True
-        cron_slot_witness.close_migration_window()
-        assert cron_slot_witness.migration_window_open() is False
-
 
 class TestForgedCronStampIsDropped:
     def test_a_forged_cron_stamp_on_the_owner_tab_is_dropped_on_restart(
         self, tmp_path, monkeypatch
     ):
-        # The attack: a sandboxed write stamps the owner's own tab with a cron the
-        # attacker planted. With the migration closed and no witness for the slot,
-        # the restore must fence the claim, so the cron is not admitted on the tab.
-        cron_slot_witness.close_migration_window()
+        # The attack: a sandboxed write stamps the owner's own tab with a planted
+        # cron. With no witness for the slot, the restore fences the claim.
         _state, restored = _restore_line(tmp_path, monkeypatch, "chat-1-mine", "cron:planted")
 
         assert restored._created_by == sc.UNVERIFIED_CREATOR
         assert sc._created_by_other(restored, "cron:planted") is True
 
     def test_a_witness_for_another_cron_does_not_vouch_the_claim(self, tmp_path, monkeypatch):
-        # A witness naming a DIFFERENT cron for the slot (for example a reused key)
-        # must not vouch a forged claim; only an exact match keeps it.
-        cron_slot_witness.close_migration_window()
         cron_slot_witness.record_cron_slot_creator("chat-1-mine", "cron:real")
         _state, restored = _restore_line(tmp_path, monkeypatch, "chat-1-mine", "cron:planted")
 
@@ -93,9 +91,8 @@ class TestForgedCronStampIsDropped:
 
 class TestGenuineCronStampIsKept:
     def test_a_witnessed_cron_slot_keeps_its_stamp_across_restart(self, tmp_path, monkeypatch):
-        # A slot the gateway genuinely stamped has a witness; it survives a restart
-        # even after the migration window has closed.
-        cron_slot_witness.close_migration_window()
+        # A slot the gateway genuinely stamped (on the cron's send) has a witness;
+        # it survives a restart.
         cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:nightly")
         _state, restored = _restore_line(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
 
@@ -103,45 +100,13 @@ class TestGenuineCronStampIsKept:
         assert sc._created_by_other(restored, "cron:nightly") is False
 
 
-class TestRestoreIsWitnessOnly:
-    def test_an_unwitnessed_cron_stamp_is_fenced_even_in_the_migration_window(
-        self, tmp_path, monkeypatch
-    ):
-        # The restore reader never trusts the migration window (a swallowed marker
-        # write must not reopen the bypass): with no witness, a cron stamp is fenced
-        # even while the window is open. The one-time vouch is the boot scan's job.
-        assert cron_slot_witness.migration_window_open() is True
-        _state, restored = _restore_line(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
-
-        assert restored._created_by == sc.UNVERIFIED_CREATOR
-
-    def test_a_scanned_cron_tab_is_kept_on_restore(self, tmp_path, monkeypatch):
-        # Once the boot scan has recorded the witness, the restore keeps the claim.
-        cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:nightly")
-        _state, restored = _restore_line(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
-
-        assert restored._created_by == "cron:nightly"
-
-
 class TestClosedTabAdmission:
-    """cron_creator_admission judges a persisted cron claim against the witness too.
-
-    The restore fence covers a LIVE tab; a closed tab a cron reopens is judged here,
-    from the persisted metadata line. Without the witness, a forged cron stamp on
-    the owner's closed tab would admit the cron and the reopen would record a
-    permanent witness for the forgery.
-    """
+    """cron_creator_admission judges a persisted cron claim against the witness too."""
 
     @staticmethod
     def _persist(tmp_path, monkeypatch, slot_key: str, created_by: str):
-        from kiro_crew.dashboard.chat import restore_recent_sessions  # noqa: F401 (import parity)
-
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        meta_line = {"_type": "metadata", "title": "Tab", "created_by": created_by}
-        (tmp_path / f"dashboard_{slot_key}.jsonl").write_text(
-            _json.dumps(meta_line) + "\n" + _json.dumps({"role": "user", "content": "hi"}) + "\n",
-            encoding="utf-8",
-        )
+        _write_transcript(tmp_path, slot_key, created_by)
         return _make_state(tmp_path)
 
     @pytest.mark.asyncio
@@ -152,18 +117,14 @@ class TestClosedTabAdmission:
 
         from kiro_crew.dashboard.handlers import _shared_route_guards as guards
 
-        cron_slot_witness.close_migration_window()
         state = self._persist(tmp_path, monkeypatch, "chat-1-mine", "cron:planted")
         monkeypatch.setattr(guards, "_audit_cron_chat_denial", AsyncMock())
-        request = MagicMock()
 
         refusal, _persisted, _meta = await guards.cron_creator_admission(
-            request, state, "chat-1-mine", "cron:planted"
+            MagicMock(), state, "chat-1-mine", "cron:planted"
         )
 
-        assert refusal is not None
-        assert refusal.status == 403
-        # And the forgery never earns a witness.
+        assert refusal is not None and refusal.status == 403
         assert cron_slot_witness.witnessed_cron_creator("chat-1-mine") == ""
 
     @pytest.mark.asyncio
@@ -172,68 +133,105 @@ class TestClosedTabAdmission:
 
         from kiro_crew.dashboard.handlers import _shared_route_guards as guards
 
-        cron_slot_witness.close_migration_window()
         cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:nightly")
         state = self._persist(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
         monkeypatch.setattr(guards, "_audit_cron_chat_denial", AsyncMock())
-        request = MagicMock()
 
         refusal, persisted, _meta = await guards.cron_creator_admission(
-            request, state, "nightly-dispatch", "cron:nightly"
+            MagicMock(), state, "nightly-dispatch", "cron:nightly"
         )
 
         assert refusal is None
         assert persisted is True
 
 
-class TestFirstStartMigrationScan:
-    """The first start witnesses every pre-upgrade cron tab, not only restored ones.
+class TestHeldPreUpgradeTabs:
+    """A pre-upgrade cron tab is held until the owner adopts it; then it is restored."""
 
-    A cron whose own tab is closed or older than the restore window would otherwise
-    have no witness and be refused on its next run — a capability loss. The boot scan
-    records a witness for every persisted cron-stamped transcript.
-    """
-
-    def test_a_cold_closed_cron_tab_is_witnessed_by_the_boot_scan(self, tmp_path, monkeypatch):
-        import kiro_crew.dashboard.server  # noqa: F401 -- runs the facade compose so logger binds
-        from kiro_crew.dashboard.server_runtime.session_restore import (
-            _bootstrap_cron_slot_witnesses,
-        )
-
+    def test_a_pre_upgrade_cron_tab_is_held_then_restored_after_adoption(
+        self, tmp_path, monkeypatch
+    ):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        # A closed cron tab the boot restore would skip, persisted on disk.
-        (tmp_path / "dashboard_nightly-report.jsonl").write_text(
-            _json.dumps({"_type": "metadata", "title": "Report", "created_by": "cron:nightly"})
-            + "\n"
-            + _json.dumps({"role": "user", "content": "run"})
-            + "\n",
-            encoding="utf-8",
+        _write_transcript(tmp_path, "nightly-dispatch", "cron:nightly", title="Nightly")
+        log = ConversationLog(base_dir=tmp_path)
+
+        # Held: listed, and fenced on restore before adoption.
+        held = cron_tab_adoption.held_cron_tabs(log)
+        assert [t.slot_key for t in held] == ["nightly-dispatch"]
+        assert held[0].cron_key == "cron:nightly"
+        _state, restored = _restore_line(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
+        assert restored._created_by == sc.UNVERIFIED_CREATOR
+
+        # Owner adopts; the witness is written and the restore now keeps the stamp.
+        adopted = cron_tab_adoption.adopt_cron_tabs(log, ["nightly-dispatch"])
+        assert adopted == ["nightly-dispatch"]
+        assert cron_slot_witness.witnessed_cron_creator("nightly-dispatch") == "cron:nightly"
+        _state2, restored2 = _restore_line(
+            tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly"
         )
-        state = _make_state(tmp_path)
+        assert restored2._created_by == "cron:nightly"
 
-        assert cron_slot_witness.migration_window_open() is True
-        _bootstrap_cron_slot_witnesses(state)
-
-        assert cron_slot_witness.witnessed_cron_creator("nightly-report") == "cron:nightly"
-
-    def test_the_scan_leaves_a_non_cron_tab_alone(self, tmp_path, monkeypatch):
-        import kiro_crew.dashboard.server  # noqa: F401
-        from kiro_crew.dashboard.server_runtime.session_restore import (
-            _bootstrap_cron_slot_witnesses,
-        )
-
+    def test_the_held_list_leaves_a_non_cron_tab_out(self, tmp_path, monkeypatch):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        (tmp_path / "dashboard_chat-1-mine.jsonl").write_text(
-            _json.dumps({"_type": "metadata", "title": "Mine", "created_by": "member-x"})
-            + "\n"
-            + _json.dumps({"role": "user", "content": "hi"})
-            + "\n",
-            encoding="utf-8",
-        )
-        state = _make_state(tmp_path)
-        _bootstrap_cron_slot_witnesses(state)
+        _write_transcript(tmp_path, "chat-1-mine", "member-x")
+        log = ConversationLog(base_dir=tmp_path)
 
-        assert cron_slot_witness.witnessed_cron_creator("chat-1-mine") == ""
+        assert cron_tab_adoption.held_cron_tabs(log) == []
+        assert cron_tab_adoption.adopt_cron_tabs(log) == []
+
+    def test_adopt_all_writes_every_held_witness(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        _write_transcript(tmp_path, "tab-a", "cron:a")
+        _write_transcript(tmp_path, "tab-b", "cron:b")
+        log = ConversationLog(base_dir=tmp_path)
+
+        adopted = set(cron_tab_adoption.adopt_cron_tabs(log))
+        assert adopted == {"tab-a", "tab-b"}
+        assert cron_slot_witness.witnessed_cron_creator("tab-a") == "cron:a"
+        assert cron_slot_witness.witnessed_cron_creator("tab-b") == "cron:b"
+
+
+class TestAdoptTabsCliIsHostOnly:
+    """`kirocrew cron adopt-tabs` refuses an in-sandbox (non-owner) caller."""
+
+    def test_an_in_sandbox_caller_is_refused(self, tmp_path, monkeypatch):
+        import argparse
+
+        from kiro_crew import cli_commands_cron
+
+        monkeypatch.setattr("kiro_crew.cli_commands_cron.config_dir", lambda: tmp_path)
+        monkeypatch.setattr(
+            "kiro_crew.sandbox_unavailable.agent_confinement_evidence",
+            lambda *a, **k: "cgroup:/kirocrew.sandbox",
+        )
+        _write_transcript(tmp_path, "nightly-dispatch", "cron:nightly")
+        args = argparse.Namespace(cron_action="adopt-tabs", slots=["nightly-dispatch"], all=False)
+        setattr(args, "list", False)
+
+        with pytest.raises(SystemExit) as exc:
+            cli_commands_cron._cron_adopt_tabs(args)
+
+        assert exc.value.code == 1
+        # Nothing was adopted: the witness store is untouched.
+        assert cron_slot_witness.witnessed_cron_creator("nightly-dispatch") == ""
+
+    def test_the_host_caller_adopts(self, tmp_path, monkeypatch, capsys):
+        import argparse
+
+        from kiro_crew import cli_commands_cron
+
+        monkeypatch.setattr("kiro_crew.cli_commands_cron.config_dir", lambda: tmp_path)
+        monkeypatch.setattr(
+            "kiro_crew.sandbox_unavailable.agent_confinement_evidence", lambda *a, **k: None
+        )
+        _write_transcript(tmp_path, "nightly-dispatch", "cron:nightly")
+        args = argparse.Namespace(cron_action="adopt-tabs", slots=[], all=True)
+        setattr(args, "list", False)
+
+        cli_commands_cron._cron_adopt_tabs(args)
+
+        assert cron_slot_witness.witnessed_cron_creator("nightly-dispatch") == "cron:nightly"
+        assert "Adopted 1" in capsys.readouterr().out
 
 
 class TestSessionClaimsUnchanged:
@@ -241,8 +239,6 @@ class TestSessionClaimsUnchanged:
     def test_a_session_claim_the_crew_log_does_not_record_is_still_fenced(
         self, tmp_path, monkeypatch, recorded
     ):
-        # The session-claim branch is unchanged: a claim naming a session the crew
-        # log does not record for this slot is fenced, witness store or not.
         monkeypatch.setattr(
             sc, "_creation_parent", lambda key: recorded if key == "chat-1-mine" else ""
         )

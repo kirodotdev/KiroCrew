@@ -607,8 +607,9 @@ def _read_created_by(r: _Read) -> None:
     # writes when it stamps the slot and no sandboxed process can reach: the claim is
     # kept only when that store names the same cron for this slot (finding R6-2). A
     # cron fork that DID mint gateway lineage is confirmed by ``_creation_parent`` as
-    # any session claim is. The first start after the fix vouches a pre-upgrade stamp
-    # once (``migration_window_open``), so a running cron keeps its own tab.
+    # any session claim is. A tab a cron opened BEFORE this fix has a stamp but no
+    # witness, so it is fenced (held) until the owner adopts it through the owner-gated
+    # route (``cron_tab_adoption``); nothing here auto-trusts it.
     # ``created_by_sid`` is never restored, and ``_lineage_minted`` stays False.
     claimed = r.meta.get("created_by")
     if claimed:
@@ -622,11 +623,9 @@ def _read_created_by(r: _Read) -> None:
         if claimed.startswith(_CRON_CREATOR_PREFIX):
             from kiro_crew import cron_slot_witness
 
-            # Witness or gateway lineage only -- never the one-time migration window,
-            # which gates the first-start boot scan alone (``session_restore``). A
-            # request-reachable reader (a targeted rehydrate) that trusted the window
-            # would reopen the forgery bypass whenever the window's marker write
-            # failed, so the window is kept off every reader but the boot scan.
+            # Witness or gateway lineage only. A pre-upgrade stamp with neither is
+            # never auto-trusted here (a forged and a genuine one are identical on
+            # disk); the owner adopts the genuine ones out of band.
             verified = (
                 cron_slot_witness.witnessed_cron_creator(r.slot.key) == claimed
                 or _creation_parent(r.slot.key) == claimed

@@ -31,15 +31,14 @@ One file per slot, named by the slot key's SHA-256, so writers never
 read-modify-write a shared object. Every reader is TOTAL: a missing, unreadable or
 malformed file reads as "not recorded", the refusing answer.
 
-Migration. A slot a cron opened BEFORE this fix shipped has a genuine ``cron:``
-stamp but no witness here, and fencing it would stop a running cron from reaching
-its own tab. So the first gateway start after the upgrade runs a one-time window:
-while it is open, the startup restore records a witness for each ``cron:``-stamped
-slot it restores (trust on first use), and keeps the claim. ``session_restore``
-closes the window once the startup restore finishes, by writing the marker file;
-every later start finds the marker and trusts only stamps this store recorded.
-A stamp forged before that first start is vouched by the migration — the same
-accepted limit a first-start vouch always carries.
+Pre-upgrade tabs. A slot a cron opened BEFORE this fix shipped has a genuine
+``cron:`` stamp but no witness here, so it is HELD: fenced on restore and refused
+on reopen, exactly as a forged stamp is, because the two are indistinguishable on
+disk. Nothing auto-trusts them -- an automatic vouch would be an opening a planted
+cron could drive. The owner adopts them deliberately through the owner-gated route
+(``cron_tab_adoption``): the dashboard notice or ``kirocrew cron adopt-tabs``
+lists the held tabs and, on the owner's yes, writes their witnesses from the host.
+A held tab is a normal person tab meanwhile; its history is untouched.
 """
 
 from __future__ import annotations
@@ -57,12 +56,6 @@ from kiro_crew.config.paths import data_home
 logger = logging.getLogger(__name__)
 
 CRON_SLOT_WITNESS_DIR_NAME = "cron-slot-creators"
-
-#: The marker whose presence means the first-start migration has already run, so a
-#: ``cron:`` stamp with no witness is a forgery, not a pre-upgrade slot. A dotfile
-#: inside the leaf, which the precreate step leaves empty, so its absence is the
-#: clean "never bootstrapped" signal.
-_MIGRATION_MARKER_NAME = ".bootstrapped"
 
 # Every writer is in the one gateway process, so a process lock suffices.
 _WRITE_LOCK = threading.Lock()
@@ -134,41 +127,3 @@ def forget_cron_slot_creator(slot_key: str) -> None:
             _witness_path(slot_key).unlink(missing_ok=True)
         except OSError:
             logger.warning("could not forget the cron creator of slot %r", slot_key, exc_info=True)
-
-
-def _migration_marker_path() -> Path:
-    return cron_slot_witness_dir() / _MIGRATION_MARKER_NAME
-
-
-def migration_window_open() -> bool:
-    """Whether this is still the first gateway start after the fix shipped.
-
-    A pure read of the marker file, never a cached process global: the data home
-    is per-test in the suite and the marker is per-home, so a stale cache would
-    bleed one test's verdict into the next. While the marker is absent the startup
-    restore vouches a pre-upgrade ``cron:`` stamp on first use; once
-    :func:`close_migration_window` writes it, every later start trusts only stamps
-    this store recorded.
-    """
-    return not _migration_marker_path().exists()
-
-
-def close_migration_window() -> None:
-    """Record that the first-start migration has run, closing the window.
-
-    Called by ``session_restore`` once the startup restore finishes. Idempotent:
-    a later start finds the marker and never reopens the window. Best effort — a
-    failed marker write leaves the window open for one more start, which re-vouches
-    the same existing stamps, never a new forgery of a slot that did not exist.
-    """
-    marker = _migration_marker_path()
-    try:
-        with _WRITE_LOCK:
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                platform_compat.restrict_dir_to_owner(marker.parent)
-            except OSError:
-                logger.debug("could not tighten mode on %s", marker.parent, exc_info=True)
-            atomic_write(marker, "1", fsync=True, restrict_to_owner=True)
-    except OSError:
-        logger.warning("could not record the cron-slot-witness migration marker", exc_info=True)

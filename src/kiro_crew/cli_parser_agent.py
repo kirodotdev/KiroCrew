@@ -583,6 +583,29 @@ Examples:
         help="Clear the owning session, returning the job to CLI/dashboard-only management",
     )
 
+    cron_adopt_tabs = cron_sub.add_parser(
+        "adopt-tabs",
+        help="Re-approve chat tabs a scheduled job opened before the creator-stamp "
+        "upgrade, so that job can drive them again (host-only; owner action)",
+        description="A tab a scheduled job opened before the creator-stamp upgrade is "
+        "HELD after the upgrade: it behaves as an ordinary person tab and the job can no "
+        "longer act on it, because its on-disk creator stamp cannot be told apart from a "
+        "forged one. This re-approves the genuine ones, writing the gateway's own witness "
+        "for them. Host-only: refused inside the agent sandbox.",
+    )
+    cron_adopt_tabs.add_argument(
+        "slots",
+        nargs="*",
+        help="Slot keys to adopt (as `kirocrew cron adopt-tabs --list` prints them); "
+        "omit and pass --all to adopt every held tab",
+    )
+    cron_adopt_tabs.add_argument(
+        "--all", action="store_true", help="Adopt every held scheduled-job tab"
+    )
+    cron_adopt_tabs.add_argument(
+        "--list", action="store_true", help="List the held tabs without adopting any"
+    )
+
     cron_preview = cron_sub.add_parser(
         "preview",
         help="Run a script cron locally with real MCP tools; notifications are captured and printed instead of delivered",

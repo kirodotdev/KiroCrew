@@ -17,59 +17,27 @@ if TYPE_CHECKING:
     )
 
 
-def _bootstrap_cron_slot_witnesses(state: DashboardState) -> None:
-    """Record a witness for every pre-upgrade ``cron:`` tab, ONCE, at the first start.
+def _notify_held_cron_tabs(state: DashboardState) -> None:
+    """Tell the owner which pre-upgrade cron tabs are HELD, once per start.
 
-    Runs only while the migration window is open, and the window closes after this
-    one pass no matter what (the caller). The window is a WRITER -- this scan vouches
-    an unwitnessed ``cron:`` stamp -- so it must be strictly one-shot: a window held
-    open across restarts would let a sandboxed process keep it open (a planted
-    unreadable transcript keeps any "retry until complete" gate open) and have this
-    scan vouch each forged stamp planted since the last start, reopening the very
-    R6-2 bypass the fix closes. So an unreadable or corrupt transcript is skipped and
-    the window still closes; the cost is that a genuine cron transcript unreadable
-    during THIS one pass (a transient FS error) is not witnessed and its cron is
-    refused ``not_creator`` until the owner reopens the tab -- the fail-closed
-    direction, chosen over an attacker-held-open window. Scans every persisted
-    transcript, not only the restored ones, so a cron whose tab is closed or older
-    than ``restore_window_minutes`` is covered. A stamp forged before this first
-    start is vouched here once -- the accepted first-start-vouch limit. Blocking file
-    IO, so the caller runs it off the loop.
+    A tab whose persisted creator is a ``cron:`` key with no witness is held:
+    fenced on restore and refused on reopen, treated exactly as a forged stamp
+    would be, because the two cannot be told apart on disk. Nothing auto-trusts
+    them -- an automatic vouch would be an opening a planted cron could drive. This
+    surfaces them so the owner can adopt the genuine ones through the owner-gated
+    route (``cron_tab_adoption``). Purely informational: the security fence holds
+    whether or not this runs, so it is best effort and never blocks startup.
+    Blocking file IO, so the caller runs it off the loop.
     """
-    from kiro_crew import cron_slot_witness
-    from kiro_crew.dashboard.slot_persistence.restore_inputs import _recent_session_slot_name
+    from kiro_crew import cron_tab_adoption
 
-    log = getattr(state, "conversation_log", None)
-    if log is None:
-        return
     try:
-        sessions = log.list_sessions_indexed()
+        held = cron_tab_adoption.held_cron_tabs(getattr(state, "conversation_log", None))
     except Exception:
-        logger.debug("cron-witness migration: sessions unreadable", exc_info=True)
+        logger.debug("held cron-tab scan failed", exc_info=True)
         return
-    recorded = 0
-    for session in sessions:
-        history_key = str(session.get("key", ""))
-        slot_name = _recent_session_slot_name(history_key)
-        if not slot_name:
-            continue
-        try:
-            meta, readable = log.get_metadata_status(history_key)
-        except Exception:
-            logger.debug("cron-witness migration: metadata unreadable for %s", history_key)
-            continue
-        if not readable:
-            continue
-        created_by = str(meta.get("created_by") or "")
-        if not created_by.startswith("cron:") or cron_slot_witness.witnessed_cron_creator(
-            slot_name
-        ):
-            continue
-        cron_slot_witness.record_cron_slot_creator(slot_name, created_by)
-        if cron_slot_witness.witnessed_cron_creator(slot_name) == created_by:
-            recorded += 1
-    if recorded:
-        logger.info("cron-witness migration: vouched %d pre-upgrade cron tab(s)", recorded)
+    if held:
+        cron_tab_adoption.announce_held_cron_tabs(state, held)
 
 
 async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig) -> None:
@@ -122,17 +90,6 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         from kiro_crew.shared_crew.host_hooks import mark_sessions_restored
 
         try:
-            # First start after the fix: witness every pre-upgrade ``cron:`` tab
-            # BEFORE the restores read them, so a restored cron tab is verified by
-            # its witness rather than fenced (``cron_slot_witness``, R6-2). The scan
-            # covers every persisted transcript, not only the ones the restore
-            # rebuilds, so a cron whose own tab is closed or older than the restore
-            # window keeps it. Gated to the one-time window; off the loop for its IO.
-            from kiro_crew import cron_slot_witness
-
-            migration_pending = cron_slot_witness.migration_window_open()
-            if migration_pending:
-                await asyncio.to_thread(_bootstrap_cron_slot_witnesses, state)
             with state.suspend_slots_push():
                 await chat.restore_open_slots_async(state)
                 restored = await chat.restore_recent_sessions_async(
@@ -149,17 +106,11 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
                 # re-mint a colliding low index (which scrambles the tab -> session map).
                 state.reseed_slot_counter()
 
-                # Close the one-time migration window after this single scan, no
-                # matter what it found. The window is a WRITER (the scan vouches an
-                # unwitnessed cron stamp), so it must never span more than this one
-                # boot: a window held open "until the scan is complete" is one a
-                # sandboxed process keeps open with a planted unreadable transcript,
-                # and the scan would then vouch each forged stamp planted since the
-                # last start -- reopening the R6-2 bypass. A genuine cron transcript
-                # unreadable during this one pass is the fail-closed cost (the owner
-                # reopens the tab) (``cron_slot_witness``, R6-2).
-                if migration_pending:
-                    await asyncio.to_thread(cron_slot_witness.close_migration_window)
+                # A pre-upgrade cron tab (persisted ``cron:`` creator, no witness) is
+                # HELD, never auto-trusted. Tell the owner which ones exist so they
+                # can adopt the genuine ones through the owner-gated route; the fence
+                # holds regardless (``cron_tab_adoption``, R6-2). Off the loop.
+                await asyncio.to_thread(_notify_held_cron_tabs, state)
         finally:
             # Restart notes reconciliation owes a session land only once the slots
             # the restore builds exist (``shared_crew.host_hooks``).
