@@ -103,6 +103,14 @@ describe('AgentTemplatesTab: files not shown', () => {
     renderTab()
     const region = await section()
     expect(within(region).getByText('broken.json')).toBeInTheDocument()
+    // A long file name is cut to one line; its whole text shows in the tip on
+    // keyboard focus, never in a native title.
+    const name = within(region).getByText('broken.json')
+    expect(name).toHaveAttribute('title', '')
+    expect(name).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(name)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('broken.json')
+    fireEvent.blur(name)
     // broken.json and notes.md
     expect(within(region).getAllByText(/^Cannot be read as an agent spec/)).toHaveLength(2)
     expect(within(region).getByText('Declares the name “atlas”, which “atlas.json” already uses, so only that file is listed.')).toBeInTheDocument()
