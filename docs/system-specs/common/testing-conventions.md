@@ -290,7 +290,7 @@ module through any binding is the semgrep rule's), a `sys.modules` eviction with
 no restore in the same function, raw environment writes, duration bounds, literal waits
 under two seconds (the too-tight lost-run bound of class 6; a negative such as
 `assert not done.wait(0.3)` is not one), literal listener ports, fixed crew-log flush
-ceilings, crew-log removals outside `eager.paused()`, Event waits a test parks on a thread-pool executor, direct writes of asyncio Tasks or TimerHandles to a ``kiro_crew`` module attribute from a test function (K16), ``pytest.mark.xfail(strict=False)`` overrides (K18), a non-zero numeric literal used as a duration-named keyword argument or as a ``setattr`` value on a duration-named attribute — the production-deadline-as-test-boundary shape (K19), an `update_metadata` or `update_metadata_if` call in a coroutine's own frame (K20, [Async tests](#async-tests)), a wait on `p.exists` followed in the same function by a read of `p` (K23, [Filesystem tests](#filesystem-tests)), a bare `<obj>.wait(N)` statement with a literal `N` of two seconds or more, whose expiry it ignores, on a receiver that is not a process or a barrier (K24), a shared total pinned exactly in a module that walks the product tree: a count asserted `==` an integer literal of 10 or more in a function that reads the walk, or a count compared `==` / `!=` with a module-level ALL-CAPS constant whose name holds `BASELINE`, `COUNT`, `TOTAL`, `EXPECTED` or `ROWS` (K21, [Merge-safe ratchets and counts](#merge-safe-ratchets-and-counts)), a product registry's size or members pinned to literals (K22 and its frontend twin J7, [No change-detector tests](#no-change-detector-tests)), and the frontend shapes in `test/flake_pattern_js_detectors.py`. In a file
+ceilings, crew-log removals outside `eager.paused()`, Event waits a test parks on a thread-pool executor, direct writes of asyncio Tasks or TimerHandles to a ``kiro_crew`` module attribute from a test function (K16), ``pytest.mark.xfail(strict=False)`` overrides (K18), a non-zero numeric literal used as a duration-named keyword argument or as a ``setattr`` value on a duration-named attribute — the production-deadline-as-test-boundary shape (K19), an `update_metadata` or `update_metadata_if` call in a coroutine's own frame (K20, [Async tests](#async-tests)), a wait on `p.exists` followed in the same function by a read of `p` (K23, [Filesystem tests](#filesystem-tests)), a bare `<obj>.wait(N)` statement with a literal `N` of two seconds or more, whose expiry it ignores, on a receiver that is not a process or a barrier (K24), an assertion that the whole `caplog` capture is empty or holds exactly or at most N records, with nothing narrowing it but a level (K25, [Leaked async objects](#3-leaked-async-objects)), a shared total pinned exactly in a module that walks the product tree: a count asserted `==` an integer literal of 10 or more in a function that reads the walk, or a count compared `==` / `!=` with a module-level ALL-CAPS constant whose name holds `BASELINE`, `COUNT`, `TOTAL`, `EXPECTED` or `ROWS` (K21, [Merge-safe ratchets and counts](#merge-safe-ratchets-and-counts)), a product registry's size or members pinned to literals (K22 and its frontend twin J7, [No change-detector tests](#no-change-detector-tests)), and the frontend shapes in `test/flake_pattern_js_detectors.py`. In a file
 the pinned semgrep reads no line of, it counts the `time` patches the semgrep rule would
 refuse as well: a file over 1,000,000 bytes, or one holding both a lambda with a bare `*`
 (`lambda a, *, b: ...`) and a parenthesized `with (a as b, ...):`, which semgrep 1.78
@@ -4269,6 +4269,19 @@ happened to trigger the GC, so the reported test is rarely the guilty one.
 
 Fix: `MagicMock()` for sync methods; `await` the task after `cancel()`, absorbing
 `CancelledError`.
+
+A task that ENDS with an exception nobody retrieves reports the same way: asyncio logs
+`Task exception was never retrieved` at ERROR when the collector reclaims it, in
+whichever later test is running then. A stand-in for a helper that consumes its task's
+exception (`spawn_guarded_turn` does, through `finish_turn_task`) leaves that to the
+test, so a test that fails the stand-in's task awaits it:
+`with pytest.raises(RuntimeError): await await_until(task)`. The record fails the test
+it lands in only when that test asserts on a capture no logger filter narrows.
+`caplog`'s handler sits on the root logger, and `caplog.at_level(level, logger=...)`
+sets levels without narrowing it, so a log assertion reads the logger under test:
+`[r for r in caplog.records if r.name == "kiro_crew.<module>"]`. The flake-pattern
+ratchet counts an assertion that the whole capture is empty, or holds exactly or at
+most N records, with only a level filter (K25).
 
 The other member of this class is a **module-level asyncio primitive** in production
 code — a `Lock`, `Event`, `Future`, or an in-flight `dict` of tasks created at import.

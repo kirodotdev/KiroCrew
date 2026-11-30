@@ -33,6 +33,7 @@ import pytest
 import yaml
 from flake_pattern_js_detectors import JS_DETECTORS
 from flake_pattern_k8 import K8_CASES, k8_duration_bound
+from flake_pattern_log_capture import K25_CASES, K25_TRIGGERS, k25_unscoped_log_capture
 from flake_pattern_read_after_exists import K23_CASES, K23_TRIGGERS, k23_read_after_exists_wait
 from flake_pattern_registry_pin import J7_CASES, K22_CASES, K22_TRIGGERS, k22_registry_pin
 from flake_pattern_shared_total import (
@@ -917,6 +918,7 @@ PY_TRIGGERS: dict[str, tuple[str, ...]] = {
     "K20-on-loop-session-write": ("update_metadata",),
     "K23-read-after-exists-wait": K23_TRIGGERS,
     "K24-silent-park-expiry": K24_TRIGGERS,
+    "K25-unscoped-log-capture": K25_TRIGGERS,
     "K21-shared-total-pin": K21_TRIGGERS,
     "K22-registry-pin": K22_TRIGGERS,
 }
@@ -943,6 +945,7 @@ PY_DETECTORS: dict[str, Callable[..., Iterable[ast.AST]]] = {
     "K20-on-loop-session-write": _k20_on_loop_session_write,
     "K23-read-after-exists-wait": k23_read_after_exists_wait,
     "K24-silent-park-expiry": k24_silent_park_expiry,
+    "K25-unscoped-log-capture": k25_unscoped_log_capture,
     "K21-shared-total-pin": k21_shared_total_pin,
     "K22-registry-pin": k22_registry_pin,
 }
@@ -1407,6 +1410,7 @@ PY_CASES: dict[str, tuple[tuple[str, ...], str]] = {
     ),
     "K23-read-after-exists-wait": K23_CASES,
     "K24-silent-park-expiry": K24_CASES,
+    "K25-unscoped-log-capture": K25_CASES,
     "K21-shared-total-pin": K21_CASES,
     "K22-registry-pin": K22_CASES,
 }
