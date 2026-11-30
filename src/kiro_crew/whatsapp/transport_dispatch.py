@@ -50,6 +50,7 @@ from kiro_crew.messaging.dispatch import (
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.inbound_spool import InboundRoute
 from kiro_crew.messaging.link import build_dm_session_key, seed_generation
+from kiro_crew.messaging.queue_drain import owner_token
 from kiro_crew.messaging.renderer import display_safe
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.session_lifecycle import (
@@ -341,6 +342,17 @@ class WhatsAppDispatcher:
                 session_key, scope, lambda: self._say(scope, STOP_DECLINED_COMPACTING_TEXT)
             )
             return
+        # A message still waiting for fair admission holds no session, so
+        # ``stop_turn`` cannot reach it; it ends here, unstarted. The operator's
+        # Stop addresses the conversation, so it reaches both of a group's
+        # buckets, under the conversation's token every wait here carries.
+        # Imported here: the gate module loads the admission service.
+        from kiro_crew.shared_crew.turn_gate import cancel_waiting_channel_turns
+
+        owner = owner_token("whatsapp", (scope,))
+        await cancel_waiting_channel_turns(self._session_key(scope, is_operator=True), owner)
+        if is_group_jid(scope):
+            await cancel_waiting_channel_turns(self._session_key(scope, is_operator=False), owner)
         stopped = kind in ("soft", "hard")
         await self._say(scope, STOPPED_TEXT if stopped else STOP_NOTHING_RUNNING_TEXT)
 
@@ -512,6 +524,9 @@ class WhatsAppDispatcher:
             ChannelTurn(
                 start_priority=person_priority(inbound.person_origin),
                 channel_type="whatsapp",
+                # The conversation's token, whoever sent it: only the operator
+                # reaches ``/stop``, and their Stop addresses the conversation.
+                owner=owner_token("whatsapp", (scope,)),
                 session_key=session_key,
                 conversation_id=f"whatsapp:{scope}",
                 # Durable inbound spool: DMs ONLY. The replay is a

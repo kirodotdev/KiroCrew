@@ -617,6 +617,8 @@ class WebexDispatcher:
                 ChannelTurn(
                     start_priority=person_priority(inbound.person_origin),
                     channel_type="webex",
+                    # The token ``/stop`` and the queue name this sender by.
+                    owner=_entry_owner(inbound),
                     session_key=session_key,
                     inbound_route=inbound_route,
                     # Session-directive consumer: monitor_start / autonudge_stop /
@@ -1157,7 +1159,7 @@ class WebexDispatcher:
         # Recorded before the busy check, so a Stop landing while the session is
         # between an abandoned attempt and its replay still counts (see
         # ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         cancelled_turn = False
         if force:
             try:

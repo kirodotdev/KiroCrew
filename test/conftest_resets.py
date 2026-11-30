@@ -1352,18 +1352,18 @@ def _reset_ws_close_log_budget():
 
 @per_test_guard
 def _reset_waiting_sends():
-    """Start each test with no dashboard send recorded as waiting in fair admission.
+    """Start each test with no dashboard send or channel message waiting in fair admission.
 
     Each entry holds an admission bound to that test's own admission service, so an
-    entry one test left would let a later test's Stop on the same slot key cancel
-    work in the earlier test's service.
+    entry one test left would let a later test's Stop on the same key cancel work in
+    the earlier test's service.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.shared_crew.admission_entry")
-        # hasattr: prove.py runs the tests on a tree with this map reverted away.
-        if module is not None and hasattr(module, "_WAITING_SENDS"):
-            module._WAITING_SENDS.clear()
+        # getattr: prove.py runs the tests on a tree with these maps reverted away.
+        for name in ("_WAITING_SENDS", "_WAITING_CHANNEL_TURNS"):
+            getattr(module, name, {}).clear()
 
     clear()
     try:
