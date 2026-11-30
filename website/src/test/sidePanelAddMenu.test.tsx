@@ -650,3 +650,49 @@ describe('workspace tab close menu', () => {
     }
   })
 })
+
+describe('side panel all-tabs menu close', () => {
+  beforeEach(() => { localStorage.clear(); __resetPanelTabs(); fileReadMock.mockResolvedValue({ ok: true, status: 200, text: '', binary: false, truncated: false, redacted: false, lossy: false }) })
+  const openAllTabs = () => {
+    act(() => { fireEvent.pointerDown(screen.getByTestId('all-tabs-trigger'), { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
+  }
+
+  it('offers Close all tabs only once two tabs are open', () => {
+    renderPanel()
+    act(() => { panelController.openView('issues') })
+    openAllTabs()
+    expect(screen.queryByTestId('side-panel-tabs-close-all')).toBeNull()
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    act(() => { panelController.openView('browser') })
+    openAllTabs()
+    expect(screen.getByRole('menuitem', { name: 'Close all tabs' })).toBeTruthy()
+  })
+
+  it('closes every tab but the fixed views', async () => {
+    renderPanel()
+    act(() => {
+      panelController.openView('issues')
+      panelController.openView('browser')
+    })
+    openAllTabs()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close all tabs' }))
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /Preview/ })).toBeNull())
+    expect(screen.queryByRole('tab', { name: /Issues/ })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Files' })).toBeTruthy()
+  })
+
+  it('asks before it discards file edits, as the chip menu does', async () => {
+    renderPanel()
+    act(() => {
+      panelController.openFile('/tmp/draft.md', 'saved')
+      panelController.patchTab('file:/tmp/draft.md', { content: 'unsaved' })
+      panelController.openView('browser')
+    })
+    openAllTabs()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close all tabs' }))
+    expect(await screen.findByText('Discard unsaved changes?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('tab', { name: /draft.md/ })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /Preview/ })).toBeTruthy()
+  })
+})

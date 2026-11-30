@@ -6,7 +6,7 @@ import { AllTabsMenu } from '../../components/AllTabsMenu'
 import { useSidePanelTabNav } from './SidePanelTabNav'
 import { iconForKind } from './SidePanelTabIcons'
 import { Reorder } from 'framer-motion'
-import { Plus, MoreHorizontal, Globe, Layers, PanelRight, PanelBottom } from 'lucide-react'
+import { Plus, MoreHorizontal, Globe, Layers, PanelRight, PanelBottom, XSquare } from 'lucide-react'
 import { SidePanelDockHost, SidePanelGlyph } from '../../components/SidePanelGlyph'
 import ActivityViewer from './ActivityViewer'
 // Loaded with its tab, not the shell: the panel (attention cards, tile lists,
@@ -1066,7 +1066,21 @@ export default function SidePanel({
         <div aria-hidden="true" className="flex-1 min-w-0" />
         {/* Every open tab, for the ones the scrollers clip. Fixed at the trailing
             edge, outside both scrollers, so it never scrolls away or reads as part of +. */}
-        <AllTabsMenu groups={tabNav.groups} currentId={activeId} onSelect={tabNav.onSelect} label={i18nT('pages.chat.sidePanel.all_tabs')} />
+        {/* Close all runs the chip menu's batch close: the pinned views stay,
+            and unsaved edits, last copies and live shells are asked about
+            first. From two tabs, because one tab's own × closes it. */}
+        <AllTabsMenu
+          groups={tabNav.groups}
+          currentId={activeId}
+          onSelect={tabNav.onSelect}
+          label={i18nT('pages.chat.sidePanel.all_tabs')}
+          footer={dynamicTabs.length >= 2 ? {
+            label: i18nT('components.bottomTerminalPanel.close_all_tabs'),
+            icon: <XSquare size={13} />,
+            onSelect: () => handleCloseTabs(dynamicTabs),
+            testId: 'side-panel-tabs-close-all',
+          } : undefined}
+        />
         {/* Panel chrome, trailing edge. Collapse (frequent) stays a one-tap
             button; the rarely-used dock toggle moves into a ⋯ menu so the two
             panel-square glyphs are never adjacent look-alikes. A permanent

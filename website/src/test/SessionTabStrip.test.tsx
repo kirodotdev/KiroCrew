@@ -8,7 +8,7 @@
  * that a refactor can delete without any other test noticing.
  */
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
-import { render, screen, fireEvent, renderHook, act } from '@testing-library/react'
+import { render, screen, fireEvent, renderHook, act, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { createTestStore, expectWheelToScrollRow, openAllTabsMenu } from './helpers'
 import { sseDisconnected } from '../store/dashboardSlice'
@@ -39,6 +39,7 @@ function renderStrip(props: {
   activeKey?: string | null
   onSelect?: (k: string) => void
   onClose?: (k: string) => void
+  onCloseOthers?: () => void
   slots?: Slots
   unread?: string[]
   connected?: boolean
@@ -54,6 +55,7 @@ function renderStrip(props: {
         activeKey={props.activeKey ?? props.tabs[0] ?? null}
         onSelect={onSelect}
         onClose={onClose}
+        onCloseOthers={props.onCloseOthers}
         onReorder={vi.fn()}
         onTogglePin={onTogglePin}
         connected={props.connected}
@@ -242,6 +244,21 @@ describe('SessionTabStrip all-tabs menu', () => {
     expect(rows[1].getAttribute('aria-label')).not.toMatch(/gateway offline/)
     act(() => { fireEvent.click(rows[1]) })
     expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('closes the other tabs from the menu, offline too', async () => {
+    const onCloseOthers = vi.fn()
+    renderStrip({ tabs: ['chat-1', 'chat-2', 'chat-3'], activeKey: 'chat-2', onCloseOthers, connected: false })
+    openAllTabsMenu()
+    act(() => { fireEvent.click(screen.getByRole('menuitem', { name: 'Close other tabs' })) })
+    // The footer runs one macrotask after the menu closes (useMenuOpensDialog).
+    await waitFor(() => expect(onCloseOthers).toHaveBeenCalledTimes(1))
+  })
+
+  it('offers no close when every other tab is pinned', () => {
+    renderStrip({ tabs: ['chat-1', 'chat-2', 'chat-3'], pinned: ['chat-1', 'chat-2'], activeKey: 'chat-3', onCloseOthers: vi.fn() })
+    openAllTabsMenu()
+    expect(screen.queryByTestId('session-tabs-close-others')).not.toBeInTheDocument()
   })
 })
 
@@ -621,6 +638,16 @@ describe('useSessionTabs', () => {
     expect(result.current.tabs).toEqual(['chat-1', 'chat-3'])
     act(() => { landed = result.current.closeTab('chat-1') })
     expect(landed).toBe('chat-3')
+  })
+
+  it('closes every other tab in one step, keeping the pinned ones and the order', () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2', 'chat-3', 'chat-4']))
+    const live = [...LIVE, { key: 'chat-4' }]
+    const { result } = renderHook(() => useSessionTabs('chat', 'chat-3', live, true))
+    act(() => result.current.togglePin('chat-2'))
+    act(() => result.current.closeOtherTabs('chat-3'))
+    expect(result.current.tabs).toEqual(['chat-2', 'chat-3'])
+    expect(localStorage.getItem('mc-session-tabs-chat')).toBe('["chat-2","chat-3"]')
   })
 
   it('drops tabs whose session is gone from this surface', () => {

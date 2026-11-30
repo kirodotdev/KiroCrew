@@ -42,6 +42,12 @@ export interface SessionTabsApi {
   /** Close `key`; returns the session to activate, or null when none is left. */
   closeTab: (key: string) => string | null
   /**
+   * Close every tab except `keep` and the pinned ones. The active session is
+   * always a tab, so this is the strip's whole "close all": it never moves
+   * the user off the transcript they are reading.
+   */
+  closeOtherTabs: (keep: string) => void
+  /**
    * Replace the order with `keys`. Ignored unless `keys` holds exactly the
    * open tabs: the strip reports an order computed from what it last
    * rendered, and a tab opened or closed since then must not be dropped or
@@ -278,6 +284,16 @@ export function useSessionTabs(
     return nextActive
   }, [])
 
+  // Functional, like the reorder below: one update for the whole batch, so a
+  // prune or an open queued in the same flush is not undone.
+  const closeOtherTabs = useCallback((keep: string) => {
+    if (!enabledRef.current) return
+    setTabs(latest => {
+      const next = latest.filter(k => k === keep || pinnedRef.current.includes(k))
+      return next.length === latest.length ? latest : next
+    })
+  }, [])
+
   // Functional for the same reason as the activation effect: a prune queued in
   // the same flush must not be undone by writing back a stale array.
   const reorderTabs = useCallback((keys: string[]) => {
@@ -308,7 +324,8 @@ export function useSessionTabs(
     cue: enabled ? cue : null,
     openInNewTab,
     closeTab,
+    closeOtherTabs,
     reorderTabs,
     togglePin,
-  }), [enabled, tabs, pinned, cue, openInNewTab, closeTab, reorderTabs, togglePin])
+  }), [enabled, tabs, pinned, cue, openInNewTab, closeTab, closeOtherTabs, reorderTabs, togglePin])
 }
