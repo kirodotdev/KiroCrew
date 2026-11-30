@@ -120,6 +120,37 @@ async def cron_slot_creator(request: web.Request) -> str:
     return session
 
 
+def _corroborated_persisted_creator(slot_key: str, persisted_creator: str) -> str:
+    """The persisted ``created_by`` to judge a cron caller against, cron claims corroborated.
+
+    A non-cron claim is returned unchanged: it is the member ownership boundary's
+    own subject, judged elsewhere. A ``cron:<id>`` claim is only a claim the
+    sandbox-writable transcript line makes, so it is kept only when the gateway's
+    own witness (``cron_slot_witness``) names the same cron for this slot, when the
+    crew log's creation records name it (a cron fork that minted lineage), or during
+    the one-time first-start migration window. Otherwise it collapses to
+    ``UNVERIFIED_CREATOR`` — non-empty and matching no caller — so
+    :func:`_created_by_other` refuses the caller rather than minting a cron slot
+    onto the owner's transcript (finding R6-2). Synchronous, so the mint decision in
+    :func:`cron_creator_admission` still makes no ``await`` after the persisted read.
+    """
+    if not persisted_creator.startswith("cron:"):
+        return persisted_creator
+    from kiro_crew import cron_slot_witness
+    from kiro_crew.dashboard.session_control_parts.session_revive import (
+        UNVERIFIED_CREATOR,
+        _creation_parent,
+    )
+
+    if (
+        cron_slot_witness.witnessed_cron_creator(slot_key) == persisted_creator
+        or _creation_parent(slot_key) == persisted_creator
+        or cron_slot_witness.migration_window_open()
+    ):
+        return persisted_creator
+    return UNVERIFIED_CREATOR
+
+
 async def cron_creator_admission(
     request: web.Request, state: Any, slot_name: str | None, cron_creator: str
 ) -> tuple[web.Response | None, bool, dict[str, Any]]:
@@ -176,8 +207,17 @@ async def cron_creator_admission(
             logger.debug("persisted creator of slot %s unreadable", key, exc_info=True)
             refused = True
         else:
+            # The persisted line is writable from a sandbox, so a ``cron:`` claim on
+            # it is corroborated the same way a restored one is: against the
+            # gateway-only witness store, never the raw stamp. Without this a forged
+            # ``cron:<id>`` stamp on the owner's own CLOSED tab would admit that cron
+            # on reopen and the mint below would then record a witness for the
+            # forgery, surviving every later restart (``cron_slot_witness``, R6-2).
+            persisted_creator = _corroborated_persisted_creator(
+                key, str(persisted_meta.get("created_by") or "")
+            )
             refused = persisted and _created_by_other(
-                SimpleNamespace(_created_by=str(persisted_meta.get("created_by") or "")),
+                SimpleNamespace(_created_by=persisted_creator),
                 cron_creator,
             )
         slot = state._slots.get(key)

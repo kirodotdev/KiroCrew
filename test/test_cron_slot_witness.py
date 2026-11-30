@@ -123,6 +123,69 @@ class TestPreUpgradeMigration:
         assert restored._created_by == sc.UNVERIFIED_CREATOR
 
 
+class TestClosedTabAdmission:
+    """cron_creator_admission judges a persisted cron claim against the witness too.
+
+    The restore fence covers a LIVE tab; a closed tab a cron reopens is judged here,
+    from the persisted metadata line. Without the witness, a forged cron stamp on
+    the owner's closed tab would admit the cron and the reopen would record a
+    permanent witness for the forgery.
+    """
+
+    @staticmethod
+    def _persist(tmp_path, monkeypatch, slot_key: str, created_by: str):
+        from kiro_crew.dashboard.chat import restore_recent_sessions  # noqa: F401 (import parity)
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        meta_line = {"_type": "metadata", "title": "Tab", "created_by": created_by}
+        (tmp_path / f"dashboard_{slot_key}.jsonl").write_text(
+            _json.dumps(meta_line) + "\n" + _json.dumps({"role": "user", "content": "hi"}) + "\n",
+            encoding="utf-8",
+        )
+        return _make_state(tmp_path)
+
+    @pytest.mark.asyncio
+    async def test_a_forged_cron_stamp_on_a_closed_owner_tab_is_refused(
+        self, tmp_path, monkeypatch
+    ):
+        from unittest.mock import AsyncMock, MagicMock
+
+        from kiro_crew.dashboard.handlers import _shared_route_guards as guards
+
+        cron_slot_witness.close_migration_window()
+        state = self._persist(tmp_path, monkeypatch, "chat-1-mine", "cron:planted")
+        monkeypatch.setattr(guards, "_audit_cron_chat_denial", AsyncMock())
+        request = MagicMock()
+
+        refusal, _persisted, _meta = await guards.cron_creator_admission(
+            request, state, "chat-1-mine", "cron:planted"
+        )
+
+        assert refusal is not None
+        assert refusal.status == 403
+        # And the forgery never earns a witness.
+        assert cron_slot_witness.witnessed_cron_creator("chat-1-mine") == ""
+
+    @pytest.mark.asyncio
+    async def test_a_witnessed_closed_cron_tab_is_admitted(self, tmp_path, monkeypatch):
+        from unittest.mock import AsyncMock, MagicMock
+
+        from kiro_crew.dashboard.handlers import _shared_route_guards as guards
+
+        cron_slot_witness.close_migration_window()
+        cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:nightly")
+        state = self._persist(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
+        monkeypatch.setattr(guards, "_audit_cron_chat_denial", AsyncMock())
+        request = MagicMock()
+
+        refusal, persisted, _meta = await guards.cron_creator_admission(
+            request, state, "nightly-dispatch", "cron:nightly"
+        )
+
+        assert refusal is None
+        assert persisted is True
+
+
 class TestSessionClaimsUnchanged:
     @pytest.mark.parametrize("recorded", ["", "chat-conductor"], ids=["no-record", "another"])
     def test_a_session_claim_the_crew_log_does_not_record_is_still_fenced(

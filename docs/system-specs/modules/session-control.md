@@ -2114,7 +2114,13 @@ item. Three refusals had to move for that, and one deliberately did not:
   the chat routes carries `_created_by` as well, set to its `cron:<job id>` key,
   so that slot reads as the job's and never as the user's own tab, and the chat
   routes apply the same fence: a `cron:` caller that names another creator's
-  slot, live or persisted, is refused with `not_creator`.
+  slot, live or persisted, is refused with `not_creator`. The PERSISTED read is
+  corroborated the same way the restore is: a closed slot's `cron:<id>` metadata
+  claim is judged against the `cron_slot_witness` store (or `_creation_parent`, or
+  the first-start migration window), not the raw stamp
+  (`_corroborated_persisted_creator`), so a forged `cron:` stamp on the owner's own
+  CLOSED tab cannot admit a cron on reopen and be laundered into a witness
+  (finding R6-2).
 - **The global switch still gates a cron.** Unlike a member, a cron gets no
   bypass: the switch is the user's statement that agents may open and drive
   sessions at all, and a job running while they are asleep is the last caller
