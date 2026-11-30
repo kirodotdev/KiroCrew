@@ -545,6 +545,9 @@ def test_a_floor_lowered_after_the_spawn_keeps_the_runtime_confined(monkeypatch,
     _run_launch(host, _request(sandbox_mode="auto"), tools)
 
     assert host._spawn_sandbox_tier == "strict"
+    # The read after the wrap is guarded, so a cancellation there cannot orphan
+    # the sandbox file the wrap allocated.
+    assert "_effective_tier" in host.guarded
     host._sandbox_mode = "auto"
     assert runtime_confinement.confinement_mode(host) == "strict"
     assert runtime_confinement.runtime_confined("kas", runtime_confinement.confinement_mode(host))

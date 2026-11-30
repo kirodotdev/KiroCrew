@@ -1373,9 +1373,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             "this session must run with some folders hidden, but its sandbox wrap did "
             "not apply Kiro Crew's sandbox, so it was not started"
         )
-    host._spawn_sandbox_tier = stricter_tier(
-        tier_before, await asyncio.to_thread(tools.effective_sandbox_tier, request.sandbox_mode)
+    # Guarded: the wrap above allocated the sandbox temp file, so a cancellation
+    # here must not orphan it.
+    tier_after = await host._to_thread_guarding_sandbox(
+        tools.effective_sandbox_tier, request.sandbox_mode
     )
+    host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
     # The verdict this child's environment is built with -- the wrap's own, so a
