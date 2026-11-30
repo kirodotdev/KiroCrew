@@ -6,6 +6,7 @@ import logging
 import threading
 from collections.abc import Callable, Collection
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -18,6 +19,7 @@ from kiro_crew.dashboard.chat_utils import drained_to_thread
 from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read
 from kiro_crew.dashboard.handlers._shared import (
     SkillCatalogSnapshot,
+    _skill_key_roots,
     require_owner_dashboard_request,
     skill_uri_for_key,
     walk_skill_catalog,
@@ -29,9 +31,17 @@ logger = logging.getLogger(__name__)
 
 _SERVICE = web.AppKey("member_capability_service", CapabilityService)
 
+_CatalogEntry = tuple[list[tuple[str, Path]], SkillCatalogSnapshot, dict[str, str]]
+
 _CATALOG_LOCK = threading.Lock()
-_CATALOG_CACHE: dict[str, tuple[SkillCatalogSnapshot, dict[str, str]]] = {}
-_CATALOG_READ = threading.local()
+# Per project: the skill roots it walked, the walk, and the rendered mapping.
+_CATALOG_CACHE: dict[str, _CatalogEntry] = {}
+
+
+def _still_fresh(entry: _CatalogEntry | None, roots: list[tuple[str, Path]]) -> bool:
+    # A different root list (``skills.extra_paths`` edited) is a miss: ``changed()``
+    # only stats directories the earlier walk read, so it cannot see a new root.
+    return entry is not None and entry[0] == roots and not entry[1].changed()
 
 
 def _catalog(project: str) -> dict[str, str]:
@@ -39,6 +49,7 @@ def _catalog(project: str) -> dict[str, str]:
     view = cast(
         DashboardState, SimpleNamespace(_slots={"member": SimpleNamespace(project=project)})
     )
+    roots = _skill_key_roots(view, "member")
     # Catalog validation and walking can outlive a request. Hold the lock only
     # while reading or publishing cache state so filesystem I/O cannot poison later reads.
     while True:
@@ -46,13 +57,12 @@ def _catalog(project: str) -> dict[str, str]:
             cached = _CATALOG_CACHE.get(project)
         if cached is None:
             break
-        changed = cached[0].changed()
+        fresh = _still_fresh(cached, roots)
         with _CATALOG_LOCK:
             if _CATALOG_CACHE.get(project) is not cached:
                 continue
-            if not changed:
-                _CATALOG_READ.reused = True
-                return dict(cached[1])
+            if fresh:
+                return dict(cached[2])
             break
 
     snapshot = walk_skill_catalog(view, "member")
@@ -61,24 +71,14 @@ def _catalog(project: str) -> dict[str, str]:
     while True:
         with _CATALOG_LOCK:
             current = _CATALOG_CACHE.get(project)
-        current_changed = current[0].changed() if current is not None else None
+        current_fresh = _still_fresh(current, roots)
         with _CATALOG_LOCK:
             if _CATALOG_CACHE.get(project) is not current:
                 continue
-            if current is not None and current_changed is False:
-                _CATALOG_READ.reused = True
-                return dict(current[1])
-            _CATALOG_CACHE[project] = (snapshot, rendered)
-            _CATALOG_READ.reused = False
+            if current is not None and current_fresh:
+                return dict(current[2])
+            _CATALOG_CACHE[project] = (roots, snapshot, rendered)
             return dict(rendered)
-
-
-def _get_with_cache_evidence(service: CapabilityService, name: str) -> dict:
-    """Return one view plus explicit evidence from the catalog read's worker."""
-    _CATALOG_READ.reused = None
-    result = service.get(name)
-    result["cache"] = {"skill_catalog_reused": _CATALOG_READ.reused is True}
-    return result
 
 
 def _connections() -> dict[str, dict]:
@@ -218,11 +218,7 @@ async def api_member_capabilities(request: web.Request) -> web.Response:
             # Not ``drained_to_thread``: a GET mutates nothing, so a read still
             # blocked at the deadline is left to its thread instead of holding
             # the request open until the mount answers.
-            result = await bounded_read(
-                lambda member: _get_with_cache_evidence(service, member),
-                name,
-                what="Capabilities",
-            )
+            result = await bounded_read(service.get, name, what="Capabilities")
         else:
             try:
                 body = await request.json()

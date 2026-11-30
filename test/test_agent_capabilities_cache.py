@@ -19,12 +19,11 @@ class _Snapshot:
 
 
 @pytest.fixture(autouse=True)
-def _clear_catalog_cache():
-    with handler._CATALOG_LOCK:
-        handler._CATALOG_CACHE.clear()
-    yield
-    with handler._CATALOG_LOCK:
-        handler._CATALOG_CACHE.clear()
+def roots(monkeypatch):
+    """The configured skill roots, pinned; a test edits the list to change them."""
+    configured = [("kiro-user/", Path("/home/skills"))]
+    monkeypatch.setattr(handler, "_skill_key_roots", lambda _view, _session: list(configured))
+    return configured
 
 
 def _patch_render(monkeypatch):
@@ -43,7 +42,7 @@ def _join(worker: threading.Thread) -> None:
     worker.join()
 
 
-def test_stable_catalog_reuses_snapshot_and_reports_explicit_hit(monkeypatch):
+def test_stable_catalog_reuses_snapshot(monkeypatch):
     _patch_render(monkeypatch)
     walks = 0
 
@@ -54,17 +53,36 @@ def test_stable_catalog_reuses_snapshot_and_reports_explicit_hit(monkeypatch):
 
     monkeypatch.setattr(handler, "walk_skill_catalog", walk)
 
-    class Service:
-        def get(self, _name):
-            return {"skills": handler._catalog("project")}
+    first = handler._catalog("project")
+    first["mutated"] = "by the caller"
+    second = handler._catalog("project")
 
-    first = handler._get_with_cache_evidence(Service(), "A")
-    second = handler._get_with_cache_evidence(Service(), "A")
-
-    assert first["skills"] == second["skills"] == {"one": "skill://one"}
-    assert first["cache"] == {"skill_catalog_reused": False}
-    assert second["cache"] == {"skill_catalog_reused": True}
+    assert second == {"one": "skill://one"}
     assert walks == 1
+
+
+def test_a_changed_skill_root_list_rewalks(monkeypatch, roots):
+    # ``changed()`` stays False: only the configured roots moved (an
+    # ``skills.extra_paths`` edit), which no recorded directory mtime can show.
+    _patch_render(monkeypatch)
+    snapshots = [_Snapshot("one"), _Snapshot("two"), _Snapshot("one")]
+    walks = 0
+
+    def walk(_view, _session):
+        nonlocal walks
+        snapshot = snapshots[walks]
+        walks += 1
+        return snapshot
+
+    monkeypatch.setattr(handler, "walk_skill_catalog", walk)
+
+    assert handler._catalog("project") == {"one": "skill://one"}
+    roots.append(("", Path("/extra/skills")))
+    assert handler._catalog("project") == {"two": "skill://two"}
+    assert handler._catalog("project") == {"two": "skill://two"}
+    roots.pop()
+    assert handler._catalog("project") == {"one": "skill://one"}
+    assert walks == 3
 
 
 def test_changed_snapshot_invalidates_once(monkeypatch):
