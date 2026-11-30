@@ -389,7 +389,14 @@ async def _gateway(
     # rather than in the service installer keeps a hand-customized plist intact.
     if _should_reconcile_launchd_launcher():
         try:
-            svc_macos.ensure_live_program(restore_missing=_launchd_launcher_restore_allowed())
+            restore_allowed = _launchd_launcher_restore_allowed()
+            svc_macos.ensure_live_program(restore_missing=restore_allowed)
+            if (
+                restore_allowed
+                and svc_macos.adopt_app_launch()
+                and svc_macos.restart_into_app_launch()
+            ):
+                return
         except OSError as exc:
             logging.getLogger(__name__).warning(
                 "Could not restore the launchd live-gateway launcher: %s", exc

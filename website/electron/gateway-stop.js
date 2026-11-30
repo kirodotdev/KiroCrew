@@ -855,6 +855,7 @@ async function forceStopPort(
     sleep,
     getPpid = null,
     isLaunchdJob = null,
+    isLaunchdAgent = null,
     isKirocrew = isKirocrewCommand,
     verifyTimeoutMs = 4000,
     pollIntervalMs = 250,
@@ -914,7 +915,7 @@ async function forceStopPort(
       // A service-managed gateway is respawned by launchd/systemd the moment we
       // kill it, so evicting it cannot free the port — it only makes the retry
       // race the respawn. Leave it alone and tell the caller why.
-      if (await isServiceManaged(pid, getPpid, isLaunchdJob)) {
+      if (await isServiceManaged(pid, getPpid, isLaunchdJob, isLaunchdAgent)) {
         serviceHolder = true;
         log(`force-stop: SKIP pid=${pid} — service-managed KiroCrew gateway (${cmd.slice(0, 80)})`);
         continue;
@@ -1084,7 +1085,7 @@ async function probePortBinding(port, { getListenPids, log = () => {} }) {
 async function classifyPortOwner(
   port,
   {
-    getListenPids, getCommand, getPpid = null, isLaunchdJob = null,
+    getListenPids, getCommand, getPpid = null, isLaunchdJob = null, isLaunchdAgent = null,
     isKirocrew = isKirocrewCommand, isOwnChild = null, log = () => {}, holders = null,
   }
 ) {
@@ -1143,7 +1144,7 @@ async function classifyPortOwner(
     }
     const ours = isKirocrew(cmd);
     if (ours) {
-      if (await isServiceManaged(pid, getPpid, isLaunchdJob)) {
+      if (await isServiceManaged(pid, getPpid, isLaunchdJob, isLaunchdAgent)) {
         log(`port-owner: :${port} held by SERVICE-MANAGED KiroCrew pid=${pid} (${cmd.slice(0, 80)}) — reuse, never evict`);
         return "service";
       }
@@ -1172,14 +1173,22 @@ async function classifyPortOwner(
  * respawns, while mistaking a wedge for a service only costs an eviction we can
  * still explain to the user.
  */
-async function isServiceManaged(pid, getPpid, isLaunchdJob = null) {
+async function isServiceManaged(pid, getPpid, isLaunchdJob = null, isLaunchdAgent = null) {
   if (!getPpid) return false; // caller opted out of the probe (e.g. Windows)
+  let ppid;
   try {
-    const ppid = parseInt(String(await getPpid(pid)).trim(), 10);
+    ppid = parseInt(String(await getPpid(pid)).trim(), 10);
     if (!Number.isInteger(ppid)) return true;
-    if (ppid !== INIT_PPID) return false;
   } catch {
     return true;
+  }
+  if (ppid !== INIT_PPID) {
+    if (!isLaunchdAgent || ppid <= INIT_PPID) return false;
+    try {
+      return (await isLaunchdAgent(ppid)) !== false;
+    } catch {
+      return true;
+    }
   }
   if (!isLaunchdJob) return true;
   try {
