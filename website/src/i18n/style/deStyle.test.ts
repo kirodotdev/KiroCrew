@@ -113,17 +113,19 @@ describe('de register (style/de.md §4)', () => {
 
   /**
    * Blocks already moved to du whole, so they are held to it catalog-wide: the
-   * first screens a new user meets (setup, onboarding, import, AWS consent), the
-   * top bar and the dashboard pages. A block joins once its last Sie value is gone.
+   * top bar, the dashboard pages and their components, and the shared API, App SDK,
+   * hook, settings and shared-Crew messages. A block joins once its last Sie value is gone.
    */
   const DU_BLOCKS = [
+    'api.',
     'app.',
+    'appSdk.',
     'apps.commandBar.',
-    'components.agentImportFlow.',
-    'components.awsConsentGate.',
-    'components.kiroPrerequisiteGate.',
-    'components.onboardingFlow.',
+    'components.',
+    'hooks.',
     'pages.',
+    'settings.',
+    'sharedCrew.',
   ]
   // The Dev Fleet page belongs to a built-in app; its strings leave core with the app.
   const BUILT_IN_APP_PAGE = 'pages.devFleetPage.'
