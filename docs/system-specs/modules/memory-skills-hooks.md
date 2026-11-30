@@ -5927,16 +5927,27 @@ by name (a checkout spec shadowing a user-level name would set the scope of the
 user-level agent KAS runs) and never reads the session key's skill-scope pin
 (`skill_scope_pin.py`), which the gateway sets per turn after the session is
 built; an app-bound session's projected spec is already its registered file. It reads
-each matched skill's name through `hooks.safe_read_prefix` (frontmatter `name`,
-else its directory), and appends one rule to
+each matched skill's name through `hooks.safe_read_prefix` (frontmatter `name`
+as KAS reads it, else Crew's own reading of it, else its directory), and appends
+one rule to
 the agent's `permissions`: `{"capability": "skill", "exclude": [<names>],
 "effect": "deny"}`. Measured with that rule: 3 for the 3-skill spec, 35 for a
 35-skill spec, and an excluded skill still loads while a global one is refused.
 No rule is added for an unmapped `kirocrew` / `kirocrew-worker` (whole catalog)
-or for a scope that is exactly the default trees KAS already loads. An empty
-scope (an agent that may not inherit, or a workspace that turned inheritance off)
-denies every skill. KAS compiles `exclude` unsplit, and Crew bounds every rule at
-`kas_permissions._MAX_PATTERNS_PER_RULE` (KAS's compiler overflows near 114), so
+or for a scope that is exactly the default trees KAS already loads, unless the
+session `cwd` holds a workspace tree project trust has not admitted
+(`_unadmitted_workspace_skills`: the census below names a skill there, or cannot
+tell): KAS loads that tree anyway, so the scope becomes the default trees as Crew
+admits them (`~/.kiro/skills` and the replica), written as the rules below. The
+check runs once per session start, and the `exclude` form keeps only the names
+found then, so a skill added to either tree later is not offered in that session.
+Past the exclude bound on a platform that cannot walk the tree (Windows) such a
+scope keeps no rule, since only a deny of every skill could hold the tree back
+there. Those roots are glob-escaped, so a home path holding `[` keeps its skills.
+An empty scope (an agent that may not inherit, or a workspace that turned
+inheritance off) denies every skill. KAS compiles `exclude` unsplit, and Crew
+bounds every rule at `kas_permissions._MAX_PATTERNS_PER_RULE` (KAS's compiler
+overflows near 114), so
 past that many names the rule is written as split `match` denies of the
 default-tree skills outside the scope. That form cannot see a skill added to
 those trees after session start, and a name with glob characters is never
@@ -5997,9 +6008,11 @@ two things. The Skills page lists them read-only as sources `kiro-org` and
 `_resolve_skill_root` and refused by every write as `READONLY_SKILL_KEY_PREFIXES`).
 The KAS skill scope counts them among the trees KAS loads by default: a session with
 no skill rule (a whole-catalog agent, or one that inherits the default trees) is
-offered them, a spec's own allow by literal name keeps one in a narrowed scope (a
-deny would override the author), and the split `match` form denies the ones outside
-a wide scope. A mapped scope does not take them in, including one that adds
+offered them, and so is such a session held to the admitted trees (a replica KAS is
+still syncing at session start gives none), a spec's own allow by literal name
+keeps one in a narrowed scope (a deny would override the author), and the split
+`match` form denies the ones outside a wide scope. A mapped scope does not take
+them in, including one that adds
 `~/.kiro/skills` (the crewmate conductor's temporary inheritance names only the
 user and workspace trees). Measured on KAS before this: a mapped agent that allowed
 an org skill by name still had it denied by Crew's `exclude`
