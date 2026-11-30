@@ -514,6 +514,30 @@ describe('ChatHistorySearch', () => {
     expect(screen.getByTestId('chat-history-search')).not.toHaveAttribute('data-escape-owner')
   })
 
+  it('keeps the panel open on the Escape that cancels an IME composition, then closes on a plain Escape', () => {
+    const { onClose, input } = open()
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229, isComposing: true })
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('consumes a plain Escape so the browser and the host do not act on it too', () => {
+    const { onClose, input } = open()
+    expect(fireEvent.keyDown(input, { key: 'Escape' })).toBe(false)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not move the highlighted hit on an arrow key that belongs to an IME composition', async () => {
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await screen.findAllByRole('option')
+    fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229, isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByText('before it')).toBeInTheDocument()
+    expect(mocks.chatHistoryAround.mock.calls[0][4]).toBe('m-40')
+  })
+
   it('does not open a hit on the Enter that commits an IME composition', async () => {
     const { input } = open()
     fireEvent.change(input, { target: { value: 'plum' } })

@@ -235,7 +235,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') { e.preventDefault(); onClose(); return }
+    if (e.key === 'Escape') { if (!ime.claimKey(e)) return; e.preventDefault(); onClose(); return }
     if (e.key === 'Enter') { if (ime.claimEnter(e) && hits[active]) setSelected(hits[active]); return }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
     if (hits.length === 0) return
