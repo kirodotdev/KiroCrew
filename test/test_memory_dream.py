@@ -52,6 +52,7 @@ def _put(
     *,
     source: str = "consolidation",
     vec: list[float] | None = None,
+    created: str | None = None,
 ) -> None:
     """Insert one live row, each with a strictly later ``updated_at``, all before a run."""
     stamp = (_T0 - timedelta(days=100) + timedelta(seconds=next(_tick))).isoformat()
@@ -60,7 +61,7 @@ def _put(
         store.db.execute(
             "INSERT INTO semantic_memory (key, value_json, confidence, source, created_at, "
             "updated_at, is_deleted, embedding) VALUES (?, ?, 0.5, ?, ?, ?, 0, ?)",
-            (key, json.dumps(value), source, stamp, stamp, blob),
+            (key, json.dumps(value), source, created or stamp, stamp, blob),
         )
         store.db.commit()
 
@@ -868,6 +869,158 @@ def test_user_taught_and_user_quoted_rows_are_never_proposed_for_change(store) -
     assert changed.isdisjoint(
         {"lesson.taught", "lesson.quoted", "lesson.taught2", "project.kirocrew.pr_1_status"}
     )
+
+
+# mislabeled L1 (rule G): consolidation notes stored as user-taught before the cutoff
+
+#: Shapes of rows the stale-lesson audit caught, one per marker branch (key or text).
+_MISLABELED_CAUGHT = [
+    ("pr6955_status", "PR #6955 on fix/kill-and-reap: single commit 6a9ce90d2, rebased."),
+    ("autonudge_store_unchanged_33_days", "autonudge.json last written Aug 19 (33 days ago)."),
+    ("mcp_stub_target_map_immutability_root_cause_found", "Old gatewayd (PID 2624011) kept env."),
+    ("mcp_stub_drift.adopted_daemon_recheck_implemented", "Recheck drift every 300s."),
+    ("mcp_orphan_sweeper_deployed", "The sweeper is dry-run by default."),
+    ("pr5387_rebase_20260824", "Single commit on the feature branch."),
+    ("kas_migration_complete_nov2025", "KAS goes through the kiro-cli relay."),
+    ("i18n_locale_compare_fix", "localeCompare reads browser locale, not app language."),
+    ("mcp_deferral_threshold_symptom_amplification", "PR #3465 changed the deferral threshold."),
+    ("pr5184_monitor_exposure", "Exposing monitors to agents is OPEN, not merged."),
+]
+#: The audit's one false flag: a lasting how-to whose key ends in ``_fix``.
+_MISLABELED_FALSE_FLAG = (
+    "windows_bash_resolver_fix",
+    "On Windows runners, shutil.which('bash') finds WSL bash; call Git Bash by path.",
+)
+_AFTER_CUTOFF = "2026-10-01T09:00:00+00:00"
+
+
+def _mislabeled_row(
+    key: str, value: object, created: str = "2026-08-27T10:00:00", updated: str | None = None
+) -> md.Row:
+    stamp = created if updated is None else updated
+    return md.Row(f"lesson.{key}", value, "user_explicit", None, stamp, created)
+
+
+@pytest.mark.parametrize(("key", "text"), _MISLABELED_CAUGHT + [_MISLABELED_FALSE_FLAG])
+def test_rule_g_flags_the_audits_caught_rows_and_its_one_false_flag(key, text) -> None:
+    assert md.is_mislabeled_l1(_mislabeled_row(key, text))
+
+
+@pytest.mark.parametrize(
+    ("row", "why"),
+    [
+        (_mislabeled_row("pr6955_status", "PR #6955 rebased.", _AFTER_CUTOFF), "after the cutoff"),
+        (_mislabeled_row("4c4294743901", "PR #6955 MERGED, rebased."), "learn_add key"),
+        (_mislabeled_row("pr6955_status", {"rule": "PR #6955 MERGED"}), "mapping value"),
+        (_mislabeled_row("prefer_ripgrep", "Search with ripgrep, not grep."), "no marker"),
+        (
+            _mislabeled_row("pr6955_status", "PR #6955 rebased.", "", "2026-08-27T10:00:00"),
+            "no created_at",
+        ),
+        (
+            _mislabeled_row("pr6955_status", "PR #6955 rebased.", updated=_AFTER_CUTOFF),
+            "a person edited it after the cutoff",
+        ),
+        (
+            _mislabeled_row("pr6955_status", "PR #6955 rebased.", updated=""),
+            "no updated_at",
+        ),
+        (
+            md.Row("lesson.pr6955_status", "PR #6955.", "consolidation", None, "t", "2026-08-27"),
+            "not L1",
+        ),
+    ],
+)
+def test_rule_g_spares_every_other_shape(row, why) -> None:
+    assert not md.is_mislabeled_l1(row), why
+
+
+def test_rule_g_proposes_a_relabel_and_never_a_real_user_rule(store) -> None:
+    for key, text in _MISLABELED_CAUGHT + [_MISLABELED_FALSE_FLAG]:
+        _put(store, f"lesson.{key}", text, source="user_explicit", created="2026-08-27T10:00:00")
+    # A person taught this after the cutoff; it names a PR and a rebase but stays theirs.
+    real = "Before a push, read the lease from git ls-remote: PR #6955 rebased onto stale info."
+    _put(store, "lesson.lease_from_ls_remote", real, source="user_explicit", created=_AFTER_CUTOFF)
+    before = _dump(store)
+
+    receipt = _run(store)
+
+    entries = [p for p in _listing(store)["proposals"] if p["kind"] == md.KIND_MISLABELED]
+    flagged = {p["keys"][0] for p in entries}
+    want = {f"lesson.{k}" for k, _t in _MISLABELED_CAUGHT + [_MISLABELED_FALSE_FLAG]}
+    assert flagged == want
+    assert all(e["source"] == "consolidation" and e["applies"] == "on_topic" for e in entries)
+    assert all(e["changes"] == e["keys"] for e in entries)
+    assert receipt.proposed[md.KIND_MISLABELED] == len(want)
+    # Propose only: no memory row changed, the real rule is in no proposal.
+    assert _dump(store) == before
+    assert "lesson.lease_from_ls_remote" not in md.proposed_keys(_listing(store)["proposals"])
+
+
+def test_rule_g_spares_a_stored_row_a_person_edited_after_the_cutoff(store) -> None:
+    # A dashboard edit or re-teach keeps created_at and moves updated_at.
+    _put(store, "lesson.pr6955_status", "PR #6955 rebased.", source="user_explicit")
+    _put(store, "lesson.pr7000_status", "PR #7000 rebased.", source="user_explicit")
+    with store._db_lock:
+        store.db.execute(
+            "UPDATE semantic_memory SET updated_at = ? WHERE key = ?",
+            (_AFTER_CUTOFF, "lesson.pr7000_status"),
+        )
+        store.db.commit()
+    _run(store)
+    assert _kinds(store)[md.KIND_MISLABELED] == [["lesson.pr6955_status"]]
+
+
+def test_rule_g_reaches_rows_behind_the_watermark_and_proposes_each_once(store) -> None:
+    _put(store, "lesson.pr6955_status", "PR #6955 rebased.", source="user_explicit")
+    # The watermark is already past the row, as on a store Dreaming has walked.
+    state = {"cursor": [_stamp(store, "lesson.pr6955_status"), "lesson.pr6955_status"]}
+    with store._db_lock:
+        md._kind_log._upsert(store.db, md.STATE_KEY, json.dumps(state), _T0.isoformat())
+        store.db.commit()
+    first = _run(store)
+    assert first.rows == 0
+    _lesson(store, "new", "A new finding")
+    _run(store)
+    entries = [p for p in _listing(store)["proposals"] if p["kind"] == md.KIND_MISLABELED]
+    assert [e["keys"] for e in entries] == [["lesson.pr6955_status"]]
+
+
+def test_a_batch_that_fills_the_list_still_leaves_room_for_rule_g(store, monkeypatch) -> None:
+    monkeypatch.setattr(md, "PROPOSALS_CAP", 3)
+    for n in range(4):
+        _put(store, f"project.kirocrew.pr_{n}_status", "open")
+    _put(store, "lesson.pr6955_status", "PR #6955 rebased.", source="user_explicit")
+    receipt = _run(store)
+    assert _kinds(store)[md.KIND_MISLABELED] == [["lesson.pr6955_status"]]
+    assert receipt.stopped == "list_full"
+
+
+def test_the_gate_lets_rule_g_relabel_only_a_row_it_still_gives() -> None:
+    stale = _mislabeled_row("pr6955_status", "PR #6955 rebased.")
+    taught = _mislabeled_row("keep_prs_small", "Keep PRs small.", _AFTER_CUTOFF)
+    live = {r.key: r for r in (stale, taught)}
+
+    def check(key: str, kind: str = md.KIND_MISLABELED) -> str | None:
+        return md.gate(md.Proposal(kind, [key], [key]), read=set(live), live=live, claimed=set())
+
+    assert check(stale.key) is None
+    assert check(taught.key) == md.REFUSE_PROTECTED
+    # The exception is rule G's alone: any other kind still may not touch that row.
+    assert check(stale.key, md.KIND_TIER) == md.REFUSE_PROTECTED
+
+
+def test_the_recheck_drops_a_rule_g_entry_the_rule_no_longer_gives(store) -> None:
+    _put(store, "lesson.pr6955_status", "PR #6955 rebased.", source="user_explicit")
+    _run(store)
+    with store._db_lock:
+        store.db.execute(
+            "UPDATE semantic_memory SET created_at = ? WHERE key = ?",
+            (_AFTER_CUTOFF, "lesson.pr6955_status"),
+        )
+        store.db.commit()
+        kept, dropped = md.recheck(store, md.read_proposals(store.db))
+    assert kept == [] and dropped == {md.DROP_RULES: 1}
 
 
 # the gate

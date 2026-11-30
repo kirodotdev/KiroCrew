@@ -64,10 +64,16 @@ Candidates, by code:
   grouped for review; nothing would change.
 * ``legacy_tier`` -- an agent-inferred lesson (L3) in the rule tier, which would
   move to ``on_topic``.
+* ``mislabeled_l1`` -- a lesson labelled user-taught (L1) that history consolidation
+  wrote before :data:`MISLABEL_BEFORE`, when it stored any ``confidence: 1.0``
+  semantic item as ``user_explicit`` (:func:`is_mislabeled_l1`). It would be
+  relabelled ``source: consolidation`` and ``applies: on_topic``. Unlike the other
+  rules it reads the whole servable pool, not only the batch: the store's watermark
+  is long past these rows, and no new row can match, since the cutoff is in the past.
 
 The gate (:func:`gate`) refuses a proposal that cites an id this run did not read
 or that is deleted by now, that would change a user-taught (L1) or user-quoted (L2)
-row, whose merged sentence holds a content word its sources lack, that names a row
+row (a ``mislabeled_l1`` proposal only for a row that rule still gives), whose merged sentence holds a content word its sources lack, that names a row
 another proposal already holds, or that cites a row outside the pair the model was
 shown. Each refusal is counted by reason in the run receipt with its ids.
 
@@ -93,10 +99,11 @@ import itertools
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Final, Iterable, Mapping, Sequence
 
@@ -153,7 +160,16 @@ KIND_UNCERTAIN: Final = "uncertain_merge"
 KIND_STATE: Final = "work_state"
 KIND_FAMILY: Final = "numbered_family"
 KIND_TIER: Final = "legacy_tier"
-KINDS: Final = (KIND_EXACT, KIND_NEAR, KIND_UNCERTAIN, KIND_STATE, KIND_FAMILY, KIND_TIER)
+KIND_MISLABELED: Final = "mislabeled_l1"
+KINDS: Final = (
+    KIND_EXACT,
+    KIND_NEAR,
+    KIND_UNCERTAIN,
+    KIND_STATE,
+    KIND_FAMILY,
+    KIND_TIER,
+    KIND_MISLABELED,
+)
 
 REFUSE_UNREAD: Final = "unread_id"
 REFUSE_NOT_LIVE: Final = "not_live"
@@ -193,6 +209,10 @@ _NEW_SESSIONS_SQL: Final = (
 )
 _PROJECT_KEYS_SQL: Final = (
     "SELECT key, source FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'project.%'"
+)
+#: ``updated_at`` for the leader pool, whose shared query does not carry it.
+_LESSON_UPDATED_SQL: Final = (
+    "SELECT key, updated_at FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
 )
 
 #: Key words that mark a ``project.*`` row as work state: the status of a PR, issue,
@@ -256,6 +276,27 @@ _DURABLE_HEADS: Final = frozenset(
 )
 _ASCII_DIGITS: Final = "0123456789"
 
+#: The day consolidation's source label was fixed. Before it, history consolidation
+#: stored every semantic item the model scored ``confidence: 1.0`` as
+#: ``user_explicit``, so a ``lesson.*`` key in that list became a user-taught rule
+#: nobody taught.
+MISLABEL_BEFORE: Final = datetime(2026, 9, 10, tzinfo=timezone.utc)
+#: ``learn_add``'s key shape; it always stored a mapping, never a bare string.
+_HASH_LESSON_KEY: Final = re.compile(r"lesson\.[0-9a-f]{12}")
+#: A key that names work state: a PR number, a status, a done or fixed note, a date.
+_STATE_KEY_RE: Final = re.compile(
+    r"(pr\d+|_status|_complete|_fix\b|_fix_|root_cause|deployed|implemented|_\d{8})"
+)
+#: Text that records an event rather than a rule: a PR or issue number, a SHA, a
+#: PID, a check count, a PR state, a rebase, an age, a month-day date, a fix note.
+_STATE_TEXT_RE: Final = re.compile(
+    r"(PR #?\d{3,}|#\d{4,}\b|\b[0-9a-f]{9,40}\b|\bPID \d+|\b\d+ checks\b|\bhead now\b|"
+    r"\b(OPEN|MERGED|CLOSED)\b|\brebased\b|\b\d+ (days?|hours?) ago\b|"
+    r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}\b|\bfixed (in|by)\b|"
+    r"\bimplemented\b|\bdeployed\b|\bcomplete\b|\broot cause\b)",
+    re.IGNORECASE,
+)
+
 
 def configured_mode() -> str:
     """``memory.dream`` from the live config; the default when unreadable."""
@@ -281,6 +322,7 @@ class Row:
     source: str
     blob: object
     updated_at: str
+    created_at: str = ""
 
     @property
     def is_lesson(self) -> bool:
@@ -300,8 +342,9 @@ def _row(raw: Any) -> Row:
         value=_dedup._decode(raw["value_json"]),
         source=str(raw["source"] or ""),
         blob=raw["embedding"],
-        # The leader pool's query carries no ``updated_at``; only a batch row needs it.
+        # The leader pool's query carries no ``updated_at``; read_snapshot fills it in.
         updated_at=str(raw["updated_at"] or "") if "updated_at" in raw.keys() else "",
+        created_at=str(raw["created_at"] or "") if "created_at" in raw.keys() else "",
     )
 
 
@@ -328,7 +371,11 @@ def read_snapshot(store: "VectorMemoryStore", cursor: tuple[str, str], limit: in
     with store._db_lock:
         db = store.db
         batch = [_row(r) for r in db.execute(_BATCH_SQL, (since, since, after, limit)).fetchall()]
-        pool = [_row(r) for r in _dedup._live_lessons(store)]
+        updated = {str(k): str(u or "") for k, u in db.execute(_LESSON_UPDATED_SQL).fetchall()}
+        pool = [
+            dataclasses.replace(row, updated_at=updated.get(row.key, ""))
+            for row in map(_row, _dedup._live_lessons(store))
+        ]
         project = {str(k): str(s or "") for k, s in db.execute(_PROJECT_KEYS_SQL).fetchall()}
         signature = store._read_meta("embedding_space_sig")
     space = (signature, store._space_generation) if signature is not None else None
@@ -370,6 +417,9 @@ class Proposal:
             "seen": seen,
         }
         if self.kind == KIND_TIER:
+            out["applies"] = "on_topic"
+        if self.kind == KIND_MISLABELED:
+            out["source"] = "consolidation"
             out["applies"] = "on_topic"
         if self.text is not None:
             out["text"] = self.text
@@ -435,6 +485,29 @@ def family_of(key: str) -> str | None:
         else:
             out.extend(run)
     return "".join(out) if found else None
+
+
+def is_mislabeled_l1(row: Row) -> bool:
+    """Whether *row* is a user-taught (L1) lesson that consolidation wrote before the cutoff.
+
+    All must hold: source ``user_explicit``; a plain-string value (no tier, no
+    ``user_quote``: consolidation's semantic shape); a named key, not ``learn_add``'s
+    ``lesson.<12 hex>``; created and last updated before :data:`MISLABEL_BEFORE`; and
+    a state marker in the key (:data:`_STATE_KEY_RE`) or the text
+    (:data:`_STATE_TEXT_RE`). The ``updated_at`` bound spares a row a person edited or
+    re-taught after the cutoff: both writes keep ``created_at`` and set ``source`` to
+    ``user_explicit``. On the 82 rules a fresh session received, this flagged 29: 28
+    of the 43 stale ones and one lasting how-to note.
+    """
+    if not row.is_lesson or row.source != "user_explicit" or not isinstance(row.value, str):
+        return False
+    if _HASH_LESSON_KEY.fullmatch(row.key):
+        return False
+    for stamp in (row.created_at, row.updated_at):
+        instant = _kind_log._parse_instant(stamp)
+        if instant is None or instant >= MISLABEL_BEFORE:
+            return False
+    return bool(_STATE_KEY_RE.search(row.key[len("lesson.") :]) or _STATE_TEXT_RE.search(row.value))
 
 
 def find_candidates(
@@ -524,6 +597,20 @@ def find_candidates(
     return proposals, pairs
 
 
+def mislabeled_candidates(snap: Snapshot, claimed: set[str]) -> list[Proposal]:
+    """A ``mislabeled_l1`` proposal for each unclaimed pool row :func:`is_mislabeled_l1` gives.
+
+    Reads the whole servable pool, once a run, not the batch: the watermark passed
+    these rows long ago, and the set only shrinks, since the cutoff is in the past.
+    """
+    proposals = []
+    for row in snap.pool:
+        if row.key not in claimed and is_mislabeled_l1(row):
+            proposals.append(Proposal(KIND_MISLABELED, [row.key], [row.key]))
+            claimed.add(row.key)
+    return proposals
+
+
 # ── The model step ──────────────────────────────────────────────────────────
 
 
@@ -582,7 +669,11 @@ def gate(
         return REFUSE_NOT_LIVE
     if proposal.group is not None and not set(proposal.keys) <= set(proposal.group):
         return REFUSE_OUTSIDE_GROUP
-    if any(live[k].protected for k in proposal.changes):
+    if proposal.kind == KIND_MISLABELED:
+        # The one L1 exception, and only for a row the rule still gives.
+        if not proposal.changes or not all(is_mislabeled_l1(live[k]) for k in proposal.changes):
+            return REFUSE_PROTECTED
+    elif any(live[k].protected for k in proposal.changes):
         return REFUSE_PROTECTED
     if proposal.kind == KIND_UNCERTAIN:
         if any(live[k].protected for k in proposal.keys):
@@ -710,8 +801,9 @@ def recheck(store: "VectorMemoryStore", listed: list[dict]) -> tuple[list[dict],
 
     Dropped: a row gone (``gone``), a row updated after the run that listed it started
     (``changed``), a row it would change now L1 or L2 (``protected_row``), or a
-    ``work_state``, ``legacy_tier`` (servable, rule tier) or ``numbered_family``
-    proposal today's candidate rules do not give (``no_longer_qualifies``). Read-only; the
+    ``work_state``, ``legacy_tier`` (servable, rule tier), ``numbered_family`` or
+    ``mislabeled_l1`` proposal today's candidate rules do not give
+    (``no_longer_qualifies``). Read-only; the
     caller holds the store lock.
     """
     db = store.db
@@ -719,7 +811,7 @@ def recheck(store: "VectorMemoryStore", listed: list[dict]) -> tuple[list[dict],
     started = {str(r.get("run")): r.get("started_at") for r in read_runs(db)}
     dim, space = int(store._embedding_dim), _space_of(store)
     servable: set[str] = set()
-    if any(e.get("kind") == KIND_TIER for e in listed):
+    if any(e.get("kind") in (KIND_TIER, KIND_MISLABELED) for e in listed):
         servable = {str(r["key"]) for r in _dedup._live_lessons(store)}
     kept: list[dict] = []
     dropped: dict[str, int] = {}
@@ -755,6 +847,10 @@ def _stale_reason(
             return DROP_CHANGED
     kind = entry.get("kind")
     changes = [str(k) for k in entry.get("changes") or ()]
+    if kind == KIND_MISLABELED:
+        if not changes or not all(k in servable and is_mislabeled_l1(live[k]) for k in changes):
+            return DROP_RULES
+        return None
     protect = keys if kind == KIND_UNCERTAIN else changes
     if any(k in live and live[k].protected for k in protect):
         return DROP_PROTECTED
@@ -928,8 +1024,15 @@ async def run_store(
     # A full list does not stop the scan: :func:`persist` rolls the oldest open
     # proposals off to make room.
     cursor, claimed, snap = await offload(_start_state, store, now)
-    candidates: list[Proposal] = []
-    marks: list[tuple[int, tuple[str, str]]] = []
+    # Rule G goes first: it reads the pool, not the batch, so a store whose batch
+    # alone fills the list (a work_state backlog) still gets its few rows listed,
+    # and a caught-up store with no new rows still gets them. Its mark is the
+    # starting watermark, so a list full inside it re-reads every batch next run.
+    # shortcut: a row it holds is claimed, so a consolidation copy that folds into
+    # it as leader gets no copy proposal while its entry is open; let the fold
+    # step skip that claim if such copies show up in the counts.
+    marks: list[tuple[int, tuple[str, str]]] = [(0, cursor)]
+    candidates: list[Proposal] = await offload(mislabeled_candidates, snap, claimed)
     completed = True
     for start in range(0, len(snap.batch), BATCH_ROWS):
         marks.append((len(candidates), cursor))
