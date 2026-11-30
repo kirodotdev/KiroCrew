@@ -241,6 +241,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.text-link-patterns': ['auto link', 'linkify', 'ticket links', 'custom link rules', 'jira links'],
   'chat.text-streaming-style': ['typing animation', 'streaming animation', 'text appears word by word', 'smooth streaming'],
   'chat.title-lines-on-session-cards': ['title wrap', 'two line titles', 'session card title lines'],
+  'chat.title-only-session-cards': ['title only', 'one line session cards', 'hide session preview', 'hide agent row', 'denser session list'],
   'chat.tool-calls-start-expanded': ['expand tool calls', 'tool call details', 'collapse tool calls'],
   'chat.topic-tags': ['auto tags', 'topic labels', 'tag sessions by topic'],
   'chat.turn-time-limit-seconds': ['turn timeout', 'stops after 4 hours', 'long running turn', 'max turn duration', 'agent stopped after a while', 'time limit'],
