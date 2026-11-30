@@ -263,7 +263,7 @@ def test_every_new_module_level_cache_has_a_per_test_reset() -> None:
         "Module-level caches or scalar memos with no per-test reset in the test floor:\n"
         + "".join(f"  src/kiro_crew/{entry}\n" for entry in new)
         + "Add an autouse reset in test/conftest_resets.py (see "
-        "_isolate_context_store_caches, or _forget_resolved_kirocrew_bin for a "
+        "_isolate_context_store_caches, or _forget_resolved_bins for a "
         "scalar), or mark a value that cannot leak between tests with "
         "`# process-cache-ok: <reason>` on its line."
     )

@@ -4467,8 +4467,13 @@ command below. `agent._KIROCREW_BIN` keeps the first resolved `kirocrew` launche
 that patched a resolution step (`IS_WINDOWS`, `sys.exec_prefix`) left a launcher chosen
 under that patch, and a later `test_mcp_gateway_control_plane_repair.py` test on the same
 worker compared the managed launch in that spelling (`kirocrew.EXE`) with the stub's
-on-disk `kirocrew.exe`. The floor entry is
-`_forget_resolved_kirocrew_bin` in `test/conftest_resets_launcher.py` (#44659).
+on-disk `kirocrew.exe`. Dev Fleet's `runtime._TRUSTED_BIN_CACHE` is the same shape as a
+dict: `test_every_verb_answers_an_unusable_checkout` patches `IS_WINDOWS` off, the pod
+route's checkout discovery resolves `git` with no `.exe` suffix and caches `None`, and a
+later `test_git_config_hooks.py` dev_fleet test on that Windows worker got "no trusted
+executable for 'git'". Both are cleared by one floor entry, `_forget_resolved_bins` in
+`test/conftest_resets_launcher.py` (#44659): a cache that keeps a resolved program path
+goes there, whether it is a scalar or a dict.
 
 **Sharding does not just scatter this class, it hides it — so a full-suite run is the wrong
 place to be finding it.** `ci.yml` assigns whole files to Linux/Windows shards
