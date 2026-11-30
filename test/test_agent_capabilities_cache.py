@@ -19,10 +19,12 @@ class _Snapshot:
 
 
 @pytest.fixture(autouse=True)
-def roots(monkeypatch):
+def roots(_floor_monkeypatch):
     """The configured skill roots, pinned; a test edits the list to change them."""
-    configured = [("kiro-user/", Path("/home/skills"))]
-    monkeypatch.setattr(handler, "_skill_key_roots", lambda _view, _session: list(configured))
+    configured = [("kiro-user/", Path("/skills/user"))]
+    _floor_monkeypatch.setattr(
+        handler, "_skill_key_roots", lambda _view, _session: list(configured)
+    )
     return configured
 
 

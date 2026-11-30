@@ -316,7 +316,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_sandbox_launch_mark,
     _forget_tracing_switch,
     _forget_usage_account,
-    _fresh_abilities_skill_catalog_cache,
     _fresh_aws_bin_dir_trust,
     _fresh_config_load_debug_memories,
     _fresh_dev_fleet_service_reads,
@@ -407,6 +406,7 @@ from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound fo
     _reset_connected_computers_state,
 )
 from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_abilities_skill_catalog,
     _fresh_capability_reads,
     _fresh_crew_mode_conductor,
 )

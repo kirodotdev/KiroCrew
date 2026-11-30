@@ -176,28 +176,6 @@ def _fresh_harness_floor_warnings():
 
 
 @per_test_guard
-def _fresh_abilities_skill_catalog_cache():
-    """Clear the Abilities skill-catalog cache before and after each test.
-
-    ``dashboard.handlers.agent_capabilities._CATALOG_CACHE`` keeps one walked
-    catalog per project for the process, so one test's skill tree would answer
-    a later test's Abilities read for the same project path.
-    """
-
-    def clear():
-        handler = sys.modules.get("kiro_crew.dashboard.handlers.agent_capabilities")
-        if handler is not None:
-            with handler._CATALOG_LOCK:
-                handler._CATALOG_CACHE.clear()
-
-    clear()
-    try:
-        yield
-    finally:
-        clear()
-
-
-@per_test_guard
 def _approve_every_mcp_launch(request, _floor_monkeypatch):
     """Treat every gatewayd launch as operator-approved, except where it is the subject.
 
