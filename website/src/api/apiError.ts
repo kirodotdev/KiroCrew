@@ -105,6 +105,19 @@ export const isPermissionRefusal = (e: unknown): boolean => {
 }
 
 /**
+ * A 401 without the gateway's `X-Auth-Required` (`authRequired` false): the
+ * Kiro relay's own plain 401 for an expired or missing access token. The page
+ * cannot renew that token (the app holding it adds it to each request), so
+ * asking again at once gets the same answer. Duck-typed like
+ * {@link isPermissionRefusal}.
+ */
+export const isRelayUnauthorized = (e: unknown): boolean => {
+  if (typeof e !== 'object' || e === null) return false
+  const { status, authRequired } = e as { status?: unknown; authRequired?: unknown }
+  return status === 401 && authRequired !== true
+}
+
+/**
  * The `code` a raw refusal body names, or `''`. The body-level half of
  * {@link apiErrorCode}, for readers that run before an ApiError exists --
  * `friendlyErrText` builds the ApiError's message from the raw body.

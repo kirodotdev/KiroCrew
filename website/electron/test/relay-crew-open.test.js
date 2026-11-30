@@ -34,6 +34,7 @@ function fakeWindowModule() {
       close() { if (!w.closed) { w.closed = true; w.cbs.closed.forEach((cb) => cb()); } },
       isClosed: () => w.closed,
       onMainFrameStatus: (cb) => w.cbs.status.push(cb),
+      onProbeUnauthorized: () => {},
       onClosed: (cb) => w.cbs.closed.push(cb),
       onVisibilityChange: (cb) => w.cbs.visibility.push(cb),
     };

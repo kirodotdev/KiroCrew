@@ -207,6 +207,29 @@ describe('useDashboardHealthProbe', () => {
     expect(forceReconnect).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['the relay says the host is not connected', { status: 503, body: '{"reason":"crew_not_connected"}' }],
+    ['the relay refuses the token with a plain 401', { status: 401, body: 'Unauthorized', authRequired: false }],
+  ])('backs off from 3s to a 30s ceiling while %s', async (_label, fields) => {
+    const forceReconnect = vi.fn()
+    apiStatusMock.mockRejectedValue(Object.assign(new Error('relay'), fields))
+    await renderProbeAfterDisconnect(forceReconnect)
+    // Probes at 0, 3, 9, 21 and 45 s, then every 30 s (75, 105 s).
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(apiStatusMock).toHaveBeenCalledTimes(5)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(apiStatusMock).toHaveBeenCalledTimes(7)
+    expect(forceReconnect).not.toHaveBeenCalled()
+  })
+
+  it('keeps the 3s pace for a 401 that carries the gateway sign-in signal', async () => {
+    const forceReconnect = vi.fn()
+    apiStatusMock.mockRejectedValue(Object.assign(new Error('sign in'), { status: 401, authRequired: true }))
+    await renderProbeAfterDisconnect(forceReconnect)
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(apiStatusMock).toHaveBeenCalledTimes(4)
+  })
+
   it('stops polling when the hook unmounts', async () => {
     const forceReconnect = vi.fn()
     apiStatusMock.mockRejectedValue(new Error('still down'))
