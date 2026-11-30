@@ -205,8 +205,16 @@ async def _remove_slot_for_history_key(
     # no-op (``unlink(missing_ok=True)``).
     from kiro_crew import cron_slot_witness
 
-    for spelling in crew_log_slots:
-        cron_slot_witness.forget_cron_slot_creator(spelling)
+    # Off the loop: each forget takes the witness store's write lock, which a
+    # concurrent cron-create worker can hold across an fsync, so a synchronous call
+    # here would stall the gateway (``no-blocking-call-on-event-loop``).
+    forget_spellings = tuple(crew_log_slots)
+
+    def _forget_all() -> None:
+        for spelling in forget_spellings:
+            cron_slot_witness.forget_cron_slot_creator(spelling)
+
+    await asyncio.to_thread(_forget_all)
 
     if crew_log_units:
         spellings = frozenset(crew_log_slots)
