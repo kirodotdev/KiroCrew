@@ -488,7 +488,9 @@ class TestDeliverResultRouting:
             ds.notify.assert_not_called()
         else:
             new_client.open_dm.assert_not_awaited()
-            ds.notify.assert_called_once_with("heartbeat", "Title", "task\n\nresult")
+            ds.notify.assert_called_once_with(
+                "heartbeat", "Title", "task\n\nresult", i18n={"id": "heartbeat_result"}
+            )
 
     @pytest.mark.asyncio
     async def test_slack_channel_arm_without_ts_posts_to_the_channel(self, monkeypatch):
@@ -507,6 +509,7 @@ class TestDeliverResultRouting:
         assert orch.slack.post_message.await_args.args[2] is None
         ds.notify.assert_called_once()
         assert ds.notify.call_args.args[0] == "heartbeat"
+        assert ds.notify.call_args.kwargs == {"i18n": {"id": "heartbeat_result"}}
 
     @pytest.mark.asyncio
     async def test_slack_channel_arm_with_empty_channel_falls_back_to_dm(self, tmp_path):
@@ -532,7 +535,9 @@ class TestDeliverResultRouting:
             await orch._deliver_result("Title", "task", "result", "")
         orch.slack.open_dm.assert_awaited_once_with("U_OWNER")
         orch.slack.post_message.assert_not_awaited()
-        ds.notify.assert_called_once_with("heartbeat", "Title", "task\n\nresult")
+        ds.notify.assert_called_once_with(
+            "heartbeat", "Title", "task\n\nresult", i18n={"id": "heartbeat_result"}
+        )
 
     @pytest.mark.asyncio
     async def test_default_arm_notifies_after_post_failure(self):
@@ -546,7 +551,9 @@ class TestDeliverResultRouting:
         # The Slack failure is swallowed; the bell still fires.
         orch.slack.post_message.assert_awaited_once()
         assert orch.slack.post_message.await_args.args[0] == "D1"
-        ds.notify.assert_called_once_with("heartbeat", "Title", "task\n\nresult")
+        ds.notify.assert_called_once_with(
+            "heartbeat", "Title", "task\n\nresult", i18n={"id": "heartbeat_result"}
+        )
 
 
 # ═══════════════════════════════════════════════════════════════════════════

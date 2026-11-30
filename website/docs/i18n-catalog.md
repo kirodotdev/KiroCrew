@@ -380,8 +380,9 @@ A bell note the gateway writes follows the same additive rule: the note keeps it
 English, and names its copy with `NotificationPayload.i18n`, which `noteText`
 (`components/notifications/notifMeta.tsx`) resolves through two `as const` maps to
 keys under `components.notifications.systemNote`. Give a new producer an entry in
-both maps, keys in `en.manual.json` whose English matches the note's, and the eleven
-translations. The spec is `docs/system-specs/modules/app-notifications.md`
+both maps (when the body is the user's own text, as for `heartbeat_result`, the title
+map alone plus its branch in `noteText`, which shows the stored body), keys in
+`en.manual.json` whose English matches the note's, and the eleven translations. The spec is `docs/system-specs/modules/app-notifications.md`
 § Localized copy.
 
 A Discover editorial card's curator copy follows it too: the published editorial

@@ -7906,7 +7906,8 @@
         "crew_mode_chats_not_moved_title": "Un chat en Conductor mode n'a pas été basculé",
         "crew_mode_chats_not_moved_body": "Ces chats restent sur leur propre agent au lieu de {{target}} : {{names}}. {{productName}} réessaie après la prochaine modification de la configuration ou le prochain redémarrage.",
         "crew_mode_agent_unusable_title": "Agent du Conductor mode inchangé",
-        "crew_mode_agent_unusable_body": "agent.crew_mode_agent désigne {{configured}}, qui n'est pas un modèle d'agent ({{why}}). Les chats en Conductor mode restent sur {{fallback}} jusqu'à son installation ou jusqu'à ce que le réglage change."
+        "crew_mode_agent_unusable_body": "agent.crew_mode_agent désigne {{configured}}, qui n'est pas un modèle d'agent ({{why}}). Les chats en Conductor mode restent sur {{fallback}} jusqu'à son installation ou jusqu'à ce que le réglage change.",
+        "heartbeat_result_title": "Heartbeat"
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",

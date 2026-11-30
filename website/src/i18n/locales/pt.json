@@ -7906,7 +7906,8 @@
         "crew_mode_chats_not_moved_title": "Um chat em Conductor mode não foi trocado",
         "crew_mode_chats_not_moved_body": "Estes chats continuam no próprio agente em vez de {{target}}: {{names}}. O {{productName}} tenta de novo após a próxima mudança de configuração ou reinício.",
         "crew_mode_agent_unusable_title": "Agente do Conductor mode não alterado",
-        "crew_mode_agent_unusable_body": "agent.crew_mode_agent indica {{configured}}, que não é um modelo de agente ({{why}}). Os chats em Conductor mode continuam em {{fallback}} até que ele seja instalado ou a configuração mude."
+        "crew_mode_agent_unusable_body": "agent.crew_mode_agent indica {{configured}}, que não é um modelo de agente ({{why}}). Os chats em Conductor mode continuam em {{fallback}} até que ele seja instalado ou a configuração mude.",
+        "heartbeat_result_title": "Heartbeat"
       },
       "notificationBanner": {
         "dismiss_notification": "Dispensar notificação",
