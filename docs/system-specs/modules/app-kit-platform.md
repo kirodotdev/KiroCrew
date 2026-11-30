@@ -11742,7 +11742,11 @@ by hand (`admission_check=lambda: state.get_slot(slot.key) is slot`) and more (l
 records it and `test_app_chat_slot_sdk_nudge_admission.py` pins it), so `arm_nudge` takes
 no admission callable of its own. `max_cycles=0` arms a loop with no cycle cap, and its
 runtime stays bounded by `max_runtime_secs`: an app loop with no runtime bound waits on
-the owner's ruling on unbounded app loops.
+the owner's ruling on unbounded app loops. `nudge_stop_reasons()` (level 23) maps
+`stop_directive`, `session_start_failures` and `consecutive_failures` to
+`autonudge.AUTONUDGE_STOP_REASON`, `SESSION_START_FAILURE_REASON` and
+`CONSECUTIVE_FAILURE_REASON`, read at each call and answered as a fresh dict, so an
+app tells a deliberate stop from a stand-down by the gateway's own spelling.
 
 **The gateway functions are read when a method runs** (`importlib`), so a context
 built before the dashboard is ready works once it is, and a test that replaces one at
@@ -11777,7 +11781,8 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_co
 `test/test_app_chat_slot_sdk_revoke_trust.py`,
 `test/test_app_chat_slot_sdk_close_hooks.py`,
 `test/test_app_chat_slot_sdk_nudge_admission.py`,
-`test/test_app_chat_slot_sdk_notice_token.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_nudge_stop_reasons.py`, `test/test_app_chat_slot_sdk_notice_token.py`,
+`test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)

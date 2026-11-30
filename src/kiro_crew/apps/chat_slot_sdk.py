@@ -70,6 +70,15 @@ _APP_TURN_ACTOR = "app"
 #: The ``queued`` row's text when the message could not be redacted.
 QUEUED_TEXT_WITHHELD = "[unavailable: redaction is not available]"
 
+#: The stop reasons AutoNudge records on a loop it stopped by itself, by the name
+#: :meth:`ChatSlotSDK.nudge_stop_reasons` gives each, and the ``kiro_crew.autonudge``
+#: constant it reads.
+_NUDGE_STOP_REASONS = {
+    "stop_directive": "AUTONUDGE_STOP_REASON",
+    "session_start_failures": "SESSION_START_FAILURE_REASON",
+    "consecutive_failures": "CONSECUTIVE_FAILURE_REASON",
+}
+
 
 class ChatSlotRefused(PermissionError):
     """The slot or loop is not one of this app's own."""
@@ -904,6 +913,20 @@ class ChatSlotSDK:
         if service is None:
             return None
         return AppNudges(self, service, self._state(state))
+
+    def nudge_stop_reasons(self) -> dict[str, str]:
+        """The ``stopped_reason`` values AutoNudge writes on a loop it stopped (seam level 23).
+
+        By reference to ``kiro_crew.autonudge``, read at each call, so an app compares
+        a loop's ``stopped_reason`` with the gateway's own spelling:
+        ``stop_directive`` (the session asked its own loop to stop),
+        ``session_start_failures`` (its cycles kept failing to get a session) and
+        ``consecutive_failures`` (its delivered cycles kept failing).
+        """
+        return {
+            name: str(_host("kiro_crew.autonudge", constant))
+            for name, constant in _NUDGE_STOP_REASONS.items()
+        }
 
     @asynccontextmanager
     async def nudge_maintenance(self, state: Any = None) -> AsyncIterator[AppNudges]:
