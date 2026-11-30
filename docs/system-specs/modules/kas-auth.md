@@ -51,13 +51,20 @@
 > same check: `kas_route.bundle_route_lacks_sign_in` answers no when the key signs in, so the chat's
 > sign-in prompt and the Bots alert do not ask for a sign-in, and `GET /api/kas-bundle` carries
 > `api_key_in_use`, and `api_key_ignored` for a key that is set and not handed to the engine (flags
-> only, never the key), which Settings > Kiro account and the Agent Harness line print
-> (`kas_bundle.api_key_state`). The chat's prompt itself gains no line. Credit usage reports
+> only, never the key), which Settings > Kiro account and the Agent Harness line print.
+> Every reader that asks what signs the engine in, or whose model list this is, asks one function,
+> `agent_sdk.engine_sign_in.engine_sign_in`: it answers machine mode, the workload identity, a
+> stored sign-in, the key or nothing, in the spawn's order, with the account key the model catalog
+> is kept under. A key's account key is a digest of the key under a salt made per process and kept
+> in memory, so it is never the key and a changed key reads as another account. The model picker's
+> gate and the catalog's key read it, so `GET /api/models` lists the models the key is served once
+> a session has recorded them, and a retained engine is stamped with the key its own launch handed
+> it (`KasHarness.spawn_api_key_identity`). The chat's prompt itself gains no line. Credit usage reports
 > `reason: api_key` for it (no balance: nothing here reads a key's), and the chat's `/usage` says the
 > same. The key is not a stored sign-in, so no Sign out turns it off: the Settings card says to set
 > `agent.kas_api_key_sign_in` to false and restart, and `kirocrew kas logout` prints that line when
-> the same check holds after its sign-out, as the CLI's own environment and the data home's `.env` show it. `kirocrew kas whoami` and the model picker still report no
-> sign-in. The agent's own commands can read the key on that route, as on the kiro backend.
+> the same check holds after its sign-out, as the CLI's own environment and the data home's `.env` show it. `kirocrew kas whoami` still reports no
+> Kiro Crew sign-in and names the key. The agent's own commands can read the key on that route, as on the kiro backend.
 >
 > **Choosing KAS means Kiro Crew's own sign-in** (decision
 > [2026-10-30](../../decisions/2026-10-30-choosing-kas-runs-kiro-crews-own-engine-when-kiro-cli-cannot.md)).
