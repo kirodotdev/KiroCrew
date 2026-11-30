@@ -1,5 +1,10 @@
 """Per-test reset of the ``kirocrew`` launcher cache, ``kiro_crew.agent._KIROCREW_BIN``.
 
+The memo is defined in ``kiro_crew.agent_parts.kirocrew_launcher`` and the resolver
+is composed onto the ``agent`` facade, so the facade's binding is the one it reads and
+writes and the one this floor entry puts back (the process-cache ratchet keys the
+entry on ``kirocrew_launcher`` and ``_KIROCREW_BIN``).
+
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
 never collected.

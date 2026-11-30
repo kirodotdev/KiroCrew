@@ -161,8 +161,9 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   A `sys.modules` eviction restores the entry AND its parent package's attribute in the
   same scope (the rootdir package-attribute floor puts back a `kiro_crew` one a test
   left changed, and names the test), and a new process-global ships its floor entry
-  (`test/test_process_cache_floor_ratchet.py` fails a new module-level cache in
-  `src/kiro_crew` that no floor resets).
+  (`test/test_process_cache_floor_ratchet.py` fails a new module-level cache-named
+  container, and a new module-level `_NAME = None` that a function fills through
+  `global`, in `src/kiro_crew` when no floor resets it).
   Never fake a spawn or kill by patching an attribute of a module other code shares
   (a module's `subprocess` alias's `Popen` is `subprocess.Popen` for the whole worker, the
   subprocess pool's helper child included): rebind the name in the module under test
@@ -4441,10 +4442,14 @@ test that patches a step behind such a cache rebinds the cache to a fresh dict w
 `test_sandbox_interpreter_enoent_retry.py` does. To prove the fix, pre-fill the cache
 in a plugin: the test must fail on the old code and pass on the new.
 
-**A scalar memo leaks the same way, and the ratchet does not see it.**
-`test_process_cache_floor_ratchet.py` counts only empty containers with a cache-like
-name, so a `_NAME: str | None = None` that a function fills with `global` needs its floor
-entry by hand. `agent._KIROCREW_BIN` keeps the first resolved `kirocrew` launcher: a test
+**A scalar memo leaks the same way, and the ratchet counts it by its `global` fill.**
+`test_process_cache_floor_ratchet.py` counts empty containers with a cache-like name, and
+a module-level `_NAME: str | None = None` that a function in the same module (a nested
+function, a method or a class body too) declares `global` and binds, whatever the name
+(an assignment in any form, or an `import ... as`). A scalar
+memo first bound to something other than `None` (`_warned = False`, a counter) is not
+counted; it still needs its floor entry by hand. `agent._KIROCREW_BIN` keeps the first
+resolved `kirocrew` launcher: a test
 that patched a resolution step (`IS_WINDOWS`, `sys.exec_prefix`) left a launcher chosen
 under that patch, and a later `test_mcp_gateway_control_plane_repair.py` test on the same
 worker compared the managed launch in that spelling (`kirocrew.EXE`) with the stub's
@@ -4501,11 +4506,12 @@ The reset goes in `test/conftest_resets.py` as an autouse fixture, re-bound in
 the package it resets (`conftest_resets_acp.py`), re-bound by its own import block there.
 A reset in the new
 cache's own test file does not count: the next file on the worker is the one that
-inherits it. `test/test_process_cache_floor_ratchet.py` refuses the common shape, but
-only in a CI run whose checkout contains it, so a PR whose last green run is older than
-the ratchet can still merge the leak. The AUTOSDE rule
-`a-module-level-cache-ships-its-per-test-reset` asks for the same reset at review time,
-for every shape (an `lru_cache`, a `global` flag, a name the ratchet's pattern misses).
+inherits it. `test/test_process_cache_floor_ratchet.py` refuses the common shapes (a
+cache-named empty container, a `None` memo filled through `global`), but only in a CI run
+whose checkout contains it, so a PR whose last green run is older than the ratchet can
+still merge the leak. The AUTOSDE rule `a-module-level-cache-ships-its-per-test-reset`
+asks for the same reset at review time, for every shape (an `lru_cache`, a non-`None`
+`global` flag, a name the ratchet's pattern misses).
 
 ```python
 # WRONG: src/kiro_crew/subagent_persistence.py fills a module-level memo and no floor
@@ -4529,8 +4535,8 @@ def _reset_subagent_not_due_memo():
 
 No reset is needed for a constant nothing writes after import, a registry filled only at
 import time, or a memo of a pure function of its arguments. A cache-named empty
-container of that kind still trips the ratchet, so its line says
-`# process-cache-ok: <reason>`.
+container or a `global`-filled `None` memo of that kind still trips the ratchet, so its
+line says `# process-cache-ok: <reason>`.
 
 **A switch or allowlist snapshot that a handler test publishes is the same leak, and the
 grep above does not see it.** `dashboard.source_providers.hosts` holds the session-card
