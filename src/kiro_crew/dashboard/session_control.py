@@ -358,8 +358,10 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _revived_slot_refusal,
         _scan_archived_candidates,
         _scan_revivable_history,
+        lift_held_cron_fence,
         list_archived_sessions,
         reconfirm_restored_creators,
+        restore_held_cron_slot,
         revive_own_archived_worker,
         revive_session,
     )

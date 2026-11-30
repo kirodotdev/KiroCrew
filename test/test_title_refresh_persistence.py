@@ -368,6 +368,13 @@ class TestScriptCronSlotCreateTitles:
         slot._title_origin = _TITLE_ORIGIN_USER
         slot._created_by = self._CRON_KEY
         slot.created_at = "2000-01-01T00:00:00+00:00"
+        # Opening a slot through the route writes the gateway witness; this test
+        # stamps the slot directly, so record it here. The witness survives a close
+        # (only a transcript delete drops it), so the cron reopening its own closed
+        # tab is admitted against the persisted stamp (cron_slot_witness, R6-2).
+        from kiro_crew import cron_slot_witness
+
+        cron_slot_witness.record_cron_slot_creator(slot.key, self._CRON_KEY)
         await close_slot(state, slot, slot.key)
 
         folder_id = "folder-1"

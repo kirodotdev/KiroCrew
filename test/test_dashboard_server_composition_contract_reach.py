@@ -847,7 +847,7 @@ _DASHBOARD_ELSEWHERE = tuple("""
     S:_retake_hops_then_revive S:_revive_intended_instances
     S:_stt_idle_sweep
     S:_stt_startup_prewarm S:_sweep_remote_closes T:_apply_startup_yolo T:_claimed_dashboard_slots
-    T:_live_sibling_port T:_register_deploy_skills
+    T:_live_sibling_port T:_notify_held_cron_tabs T:_register_deploy_skills
     T:_take_prior_dropped_grant
     T:_write_instance_credentials T:_write_secret_file T:_write_secret_file
     T:_write_secret_file T:apply_config_duration T:cleanup_migrated_builtin

@@ -967,6 +967,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _cron_add,
         _cron_add_bounds,
         _cron_add_fail,
+        _cron_adopt_tabs,
         _cron_dispatch,
         _cron_folder_label,
         _cron_folder_ref,

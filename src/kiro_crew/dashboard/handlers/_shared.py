@@ -127,6 +127,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         RouteGuard,
         _admitted_chat_route_methods,
         _audit_cron_chat_denial,
+        _corroborated_persisted_creator,
         _cron_session_control_refusal,
         _member_admitted_to_chat_folder_tag_route,
         _single_id_segment,

@@ -181,6 +181,8 @@ Browsing is not a `kirocrew` subcommand.
 | `kirocrew cron resume JOB_ID` | Resume a paused job |
 | `kirocrew cron adopt JOB_ID --session-of SESSION` | Give the job an owning chat session, so that session manages it and receives its results |
 | `kirocrew cron adopt JOB_ID --release` | Clear the owning session, returning the job to CLI/dashboard-only management |
+| `kirocrew cron adopt-tabs --list` | List cron chat tabs opened before this version that await host confirmation (host-only) |
+| `kirocrew cron adopt-tabs --all` | Confirm all awaiting tabs (or name slots: `adopt-tabs "Cron: name"`), so each job resumes writing to its tab (host-only) |
 | `kirocrew cron trigger JOB_ID` | Trigger a job immediately |
 | `kirocrew cron history JOB_ID` | Show a job's past runs, newest first (read-only); `-n N` (default 20), `--status error` keeps every run that did not succeed, `--run RUN_ID` prints one full record with its trace, `--json` |
 | `kirocrew cron history --all` | Read every job's runs, newest first |
