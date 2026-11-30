@@ -1374,8 +1374,11 @@ class TestWindowsRespellings:
         r"Remove-Item -Recurse -Force C:\ ",
         r"Remove-Item -Path C:\ -Recurse -Force",
         r"Remove-Item -Path:D:/ -Recurse",
-        r"remove-item -r -fo c:",
+        r"remove-item -r -fo c:/",
         r"ri -Recurse -Force C:\* ",
+        r"Remove-Item -Recurse -Force D:\*",
+        r"Remove-Item -Recurse -Force D:/*",
+        r"Remove-Item -Recurse -Force D:\ ",
         r"Remove-Item -Recurse -Force D:\work,C:\ ",
         r"Remove-Item -Recurse -Force ~",
         r'Remove-Item -Recurse -Force "~"',
@@ -1408,13 +1411,19 @@ class TestWindowsRespellings:
         r"Remove-Item -Recurse -Force C:\ -wi:",
         "bash -c 'rm -r -f ~'",
         "rm -r -f ~",
-    )
-    #: Windows only: on Linux and macOS the GNU reading takes the ``f`` in ``-WhatIf``
-    #: as force, as on main.
-    _WINDOWS_PREVIEWS = (
+        # the rm reading keeps every refusal it has off Windows, -WhatIf or not: with
+        # POSIX ordering GNU rm reads a -WhatIf after the first operand as a file name
         r"rm -r -fo ~ -WhatIf",
         r"rm -r -fo ~ -WHATIF",
         r"rm -r -fo ~ -WhatIf:$True",
+        r"POSIXLY_CORRECT=1 rm -r -f ~ -WhatIf",
+        r"rm -WhatIf -r -f ~",
+        r"rm -r ~ -WhatIf",
+        r"rm -r / -WhatIf",
+        r"rm -rf C:/ -WhatIf",  # -rf is force without the -WhatIf
+    )
+    #: Windows only: a PowerShell preview deletes nothing.
+    _WINDOWS_PREVIEWS = (
         r"Remove-Item -Recurse -Force C:\ -WhatIf:1",
         r"Remove-Item -Recurse -Force ~ -wi:$true",
     )
@@ -1442,6 +1451,12 @@ class TestWindowsRespellings:
         r"rm -Recurse ~",  # rm with only one of the two switches stays allowed
         r"rm -Force C:\ ",
         r"rm -Recurse -Force C:/ -WhatIf",  # a preview; the f in -WhatIf is not GNU force
+        r"rm -WhatIf -Recurse -Force C:/",
+        r"Remove-Item -Recurse -Force D:*",  # drive-relative: the current folder on D
+        r"Remove-Item -Recurse -Force D:",
+        r"remove-item -r -fo c:",
+        r"rd /s /q D:",
+        r"rm -rf D:*",
         "bash -c 'rm -fr \\\n/tmp/x'",  # a line continuation is not a path separator
         "bash -c 'rm -r -f ~\\\n/.cache'",  # bash folds it into ~/.cache, not home
         "bash -c 'rm -r -f C:\\\n/build'",

@@ -125,9 +125,10 @@ _CMD_REMOVE_WORDS = frozenset({"rd", "rmdir", "del", "erase"})
 _WINDOWS_CAN_FIRE_RE = re.compile(r"(?i)remove-item|\b(?:ri|rd|del|erase)\b")
 #: A cmd switch word: ``/s``, ``/Q``, ``/s/q``, ``/a:h``. A bare ``/`` is an operand.
 _CMD_SWITCH_RE = re.compile(r"(?:/[A-Za-z?][-:A-Za-z]*)+")
-#: Windows only. A drive root: ``C:``, ``C:/``, ``C:\``, ``C:\*``, any letter. The POSIX
-#: reading drops an unquoted ``\``, so ``C:\*`` also arrives as ``C:*``.
-_DRIVE_ROOT_RE = re.compile(r"[A-Za-z]:[\\/]*\*?")
+#: Windows only. A drive root: ``C:/``, ``C:\``, ``C:\*``, any letter. A bare ``C:`` or
+#: ``C:*`` is drive-relative (the current folder on drive C), so the colon needs a
+#: separator; an unquoted ``C:\*`` reaches it as ``C:/*`` through the Windows view.
+_DRIVE_ROOT_RE = re.compile(r"[A-Za-z]:[\\/]+\*?")
 #: Windows only. The ``\`` right after a drive letter or a leading home word (``~\*``,
 #: ``$HOME\``), read as ``/`` for the Windows view. A ``\`` before a newline is a bash
 #: line continuation (``~\`` + newline + ``/.cache`` is ``~/.cache``) and stays.
@@ -199,10 +200,15 @@ def _names_rm_word(command: str) -> bool:
     return any(_RM_WORD_RE.search(text) for text in (command, resolved, _PARAM_RE.sub("", command)))
 
 
+def _is_drive_root(word: str) -> bool:
+    """*word* is a drive root on Windows (:data:`_DRIVE_ROOT_RE`)."""
+    return platform_compat.IS_WINDOWS and _DRIVE_ROOT_RE.fullmatch(word) is not None
+
+
 def _target_kind(word: str) -> "str | None":
     """``root`` / ``home`` when *word* is that dir itself, with an optional ``/`` or ``/*``.
     On Windows a drive root counts as ``root``."""
-    if platform_compat.IS_WINDOWS and _DRIVE_ROOT_RE.fullmatch(word):
+    if _is_drive_root(word):
         return "root"
     base = word[:-2] if word.endswith("/*") else word
     base = base.rstrip("/") if base.strip("/") else ""
@@ -293,9 +299,8 @@ def _rm_wipe_targets(command: str) -> "set[str]":
             continue
         if name not in _RM_WORDS and name.lower() not in _RM_WORDS - {"rm"}:  # Windows: any case
             continue
-        if platform_compat.IS_WINDOWS and _ps_previews(words[1:]):
-            continue  # PowerShell only previews, and GNU rm rejects the unknown ``-W``
         recursive = force = done = False
+        sure_force = False  # force from a word that is not a PowerShell ``-WhatIf`` preview
         operands = []
         for arg in words[1:]:
             if done or not arg.startswith("-") or arg == "-":
@@ -305,11 +310,22 @@ def _rm_wipe_targets(command: str) -> "set[str]":
             elif arg.startswith("--"):
                 recursive = recursive or arg == "--recursive"
                 force = force or arg == "--force"
+                sure_force = sure_force or arg == "--force"
             else:
                 recursive = recursive or "r" in arg or "R" in arg
-                force = force or "f" in arg
+                if "f" in arg:
+                    force = True
+                    sure_force = sure_force or not _ps_preview_word(arg)
         if recursive and force:
-            kinds |= {kind for arg in operands if (kind := _target_kind(arg))}
+            # The f of a ``-WhatIf`` preview is no GNU force: GNU rm rejects its ``-W``,
+            # or reads it as a file name after the first operand. So a drive root, which
+            # only the Windows reading counts, needs another force word; every other
+            # target keeps the plain reading, where that f is force.
+            kinds |= {
+                kind
+                for arg in operands
+                if (kind := _target_kind(arg)) and (sure_force or not _is_drive_root(arg))
+            }
     return kinds
 
 
@@ -357,16 +373,10 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
     return kinds
 
 
-def _ps_previews(args: "list[str]") -> bool:
-    """A word of *args* before ``--`` binds ``-WhatIf`` on (:func:`_ps_preview_on`): the
-    delete only previews. After ``--`` both shells read it as a file name."""
-    for arg in args:
-        if arg == "--":
-            return False
-        param, glued, value = arg[1:].partition(":") if arg[:1] == "-" else ("", "", "")
-        if _ps_param(param.lower()) == "whatif":
-            return _ps_preview_on(glued, value)
-    return False
+def _ps_preview_word(arg: str) -> bool:
+    """The option word *arg* binds ``-WhatIf`` on (:func:`_ps_preview_on`)."""
+    param, glued, value = arg[1:].partition(":")
+    return _ps_param(param.lower()) == "whatif" and _ps_preview_on(glued, value)
 
 
 def _ps_preview_on(glued: str, value: str) -> bool:
