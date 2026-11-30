@@ -2504,6 +2504,7 @@
         "worker_context_cap": false,
         "idle_compaction": false,
         "idle_compaction_min_context_pct": 50.0,
+        "claude_prompt_cache_ttl": "1h",
         "compact_wait_secs": 0.0,
         "pool_size": 0,
         "pool_agent": "",
@@ -2674,6 +2675,24 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 50.0
+    },
+    {
+      "path": "session.claude_prompt_cache_ttl",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Claude Chat Prompt Cache",
+      "help": "How long the Claude Code backend keeps a dashboard chat's prompt cached between turns. 1h (the default) keeps it through idle breaks up to an hour, so a reply after a pause re-reads the history at the cached rate; each cache write costs 2x the input price instead of 1.25x. 5m is cheaper for chats you answer within five minutes. auto leaves the choice to Claude Code (one hour on a subscription within plan usage, else five minutes). Scheduled jobs and other non-chat sessions are left to Claude Code. A CLAUDE_CODE_PROMPT_CACHE_TTL already in the environment, or a promptCacheTtl in a Claude Code settings file, wins. Applies to chats started after the change.",
+      "hasChildren": false,
+      "enumValues": [
+        "1h",
+        "5m",
+        "auto"
+      ],
+      "defaultValue": "1h"
     },
     {
       "path": "session.compact_wait_secs",
