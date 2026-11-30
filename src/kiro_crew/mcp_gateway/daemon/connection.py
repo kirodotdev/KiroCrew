@@ -265,7 +265,7 @@ async def _attest_control_plane(
     if conn.control_plane_target or pool_key.server_name not in CONTROL_PLANE_BACKENDS:
         return
     try:
-        target = await facade._resolve_target_off_loop(resolver)
+        target = await facade._resolve_target_off_loop(resolver, pool_key)
         if target is None:
             return
         command, args, env, work_dir = target
@@ -277,8 +277,13 @@ async def _attest_control_plane(
             env=env,
             work_dir=work_dir,
         )
-    except Exception:  # noqa: BLE001 -- not attested: the confined side
-        logger.debug("control-plane attestation failed for %s", conn.stub_uuid, exc_info=True)
+    except Exception as exc:  # noqa: BLE001 -- not attested: the confined side
+        logger.warning(
+            "stub %s: control-plane check of server %r failed (%s); not exempt",
+            conn.stub_uuid,
+            pool_key.server_name,
+            type(exc).__name__,
+        )
 
 
 def _admission(conn: _StubConn, backend: Optional[Backend]) -> Callable[[], bool]:
@@ -552,7 +557,12 @@ async def _handle_connection(
 
     conn = await _resolve_register_identity(register, writer, stub_uuid, pool_key)
     if _confined(conn):
-        await _attest_control_plane(conn, pool_key, resolver)
+        try:
+            await _attest_control_plane(conn, pool_key, resolver)
+        except BaseException:
+            # Identity resolution indexed conn; a cancelled check must not leave it.
+            _conn_index_discard(conn)
+            raise
     if _barred(conn, None):
         # Served from inside a runtime its owner said is fenced tighter than any
         # backend this daemon starts: refused with a fallback class, so the stub
