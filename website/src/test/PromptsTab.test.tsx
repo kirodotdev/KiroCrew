@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -74,6 +74,13 @@ beforeEach(() => {
   mockApi.createPrompt.mockResolvedValue({ ok: true })
   mockApi.updatePrompt.mockResolvedValue({ ok: true, hash: 'b'.repeat(64) })
   mockApi.deletePrompt.mockResolvedValue({ ok: true })
+})
+
+// A `vi.spyOn(window, ...)` spy outlives its test unless restored, and a later
+// `vi.spyOn` on the same method returns that same spy with its calls intact. So
+// a confirm one test triggered reads as a confirm in whichever test runs next.
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('PromptsTab authoring', () => {
