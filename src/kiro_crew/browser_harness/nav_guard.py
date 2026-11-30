@@ -56,6 +56,8 @@ class NavigationGuard:
         self._url_passes = url_passes
         self._session_id = ""
         self._tasks: set[asyncio.Task[None]] = set()
+        #: Paused requests not answered yet: request id -> the session it paused on.
+        self._pending: dict[str, str] = {}
         self.blocked: list[str] = []
 
     async def __aenter__(self) -> NavigationGuard:
@@ -81,9 +83,24 @@ class NavigationGuard:
             if self._tasks:
                 await asyncio.gather(*self._tasks, return_exceptions=True)
         finally:
-            # A takeover cancels the op while it waits above; the interception must
+            # A takeover cancels the op while it waits above, its answers with it.
+            # Fail every request still unanswered first: turning Fetch off would
+            # otherwise let the browser send them unjudged. The interception must
             # still come off before control passes to the person.
+            await self._fail_pending()
             await self._release()
+
+    async def _fail_pending(self) -> None:
+        pending, self._pending = self._pending, {}
+        for request_id, sid in pending.items():
+            try:
+                await self._relay.send(
+                    "Fetch.failRequest",
+                    {"requestId": request_id, "errorReason": "BlockedByClient"},
+                    sid,
+                )
+            except Exception:  # noqa: BLE001 - the request then fails with the session
+                logger.debug("nav guard: failing a pending request failed", exc_info=True)
 
     async def stop(self) -> None:
         """Stop the tab's pending navigation while the guard is still armed. Never raises.
@@ -115,6 +132,9 @@ class NavigationGuard:
     async def _on_event(self, msg: dict[str, Any]) -> None:
         if msg.get("method") != "Fetch.requestPaused":
             return
+        request_id = (msg.get("params") or {}).get("requestId")
+        if isinstance(request_id, str) and request_id:
+            self._pending[request_id] = msg.get("sessionId") or self._session_id
         task = asyncio.create_task(self._answer(msg))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -149,6 +169,9 @@ class NavigationGuard:
             await self._relay.send(method, body, sid)
         except Exception:  # noqa: BLE001 - the request then fails with the session
             logger.debug("nav guard: %s failed", method, exc_info=True)
+        # Only once the answer went out: a cancel during the send leaves the request
+        # pending, so teardown fails it (a second answer is refused by the browser).
+        self._pending.pop(request_id, None)
 
 
 async def guarded_move(ctx: Any, move: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:

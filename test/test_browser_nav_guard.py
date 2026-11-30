@@ -419,6 +419,43 @@ def test_a_takeover_while_answers_drain_releases_the_interception() -> None:
     assert relay.detached == ["S-T-agent"]
 
 
+def test_a_takeover_while_a_hop_is_being_judged_fails_it_before_the_guard_goes() -> None:
+    # An iframe hop is still waiting on its host-name lookup when a takeover cancels
+    # the teardown: switching Fetch off then would let the browser send it unjudged.
+    relay = FakeRelay()
+    judging = asyncio.Event()
+
+    async def slow_gate(_url: str) -> bool:
+        judging.set()
+        await asyncio.Event().wait()
+        return True
+
+    async def go() -> None:
+        guard = NavigationGuard(relay, "T-agent", slow_gate)
+        await guard.__aenter__()
+        await relay.on_event(
+            {
+                "method": "Fetch.requestPaused",
+                "sessionId": "S-T-agent",
+                "params": {"requestId": "R9", "frameId": "F-child", "request": {"url": _INWARD}},
+            }
+        )
+        await await_until(judging, what="the hop's lookup starting")
+        exiting = asyncio.create_task(guard.__aexit__(None, None, None))
+        await asyncio.sleep(0)
+        exiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await await_until(exiting, what="the cancelled teardown")
+
+    _run(go())
+    methods = relay.methods()
+    fail = [p for m, p, _s in relay.sent if m == "Fetch.failRequest"]
+    assert fail == [{"requestId": "R9", "errorReason": "BlockedByClient"}]
+    assert methods.index("Fetch.failRequest") < methods.index("Fetch.disable")
+    assert "Fetch.continueRequest" not in methods and relay.delivered == []
+    assert relay.detached == ["S-T-agent"]
+
+
 def test_the_route_pins_later_helpers_to_the_guarded_relay() -> None:
     from kiro_crew.dashboard.handlers import browser_ops as route
 
