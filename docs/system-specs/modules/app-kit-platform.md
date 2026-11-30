@@ -10607,8 +10607,10 @@ would be in that agent's view. The
 alias pass refuses a non-directory at a directory entry and still refuses a directory at a
 file entry. The backend gets a directory entry back while it is absent or a real directory
 (`_liftable_declared_dir`). The hard-link pass judges regular files at the declared names
-only, so the files inside a declared directory get what a core `HIDDEN` directory's files
-get: nothing outside the backend can name them. The tool gate treats a directory leaf
+and each regular file directly inside a declared directory
+(`sandbox_aliases._declared_dir_files`, read per spawn under every masked data home), so a
+second name for one of them inside a data home is masked too and one outside every data
+home refuses the spawn. The tool gate treats a directory leaf
 as any other: a row fences what is under it. An older
 host's grammar refuses the `/` ending (an empty segment), so it refuses to install such a
 manifest rather than run the app with the directory unmasked; `scripts/adoption_pin.py`

@@ -24,8 +24,9 @@ each Linux spawn the sandbox creates the directory when absent inside the app's 
 there (``sandbox_staging._materialize_declared_mask_dirs``), so the mask is in place
 before the backend first writes into it; a file or a link at the name refuses the spawn. Its backend gets the directory back only
 while it is absent or a real directory. A declared directory gets the protection a core
-``HIDDEN`` directory has: its files are not judged one by one for a second hard link,
-because nothing outside the app's backend can name them. A directory entry needs App Kit
+``HIDDEN`` directory has, and each regular file directly inside it is judged for a second
+hard link as a declared file is (``sandbox_aliases._declared_dir_files``), because a
+hard-linking backup of the data home names them all the same. A directory entry needs App Kit
 level 8, and an older host refuses a manifest carrying one (its grammar has no ``/``
 ending), so it never runs the app with the directory unmasked.
 

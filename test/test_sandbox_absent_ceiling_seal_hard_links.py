@@ -80,17 +80,51 @@ class TestAMaskedCredentialLeafRefusesASecondHardLink:
             "readable under it inside the sandbox"
         )
 
-    def test_the_moved_ops_store_with_a_second_name_is_MASKED(self, crew_home):
-        """Its declared directory is not judged file by file, so the store is named itself."""
-        target = crew_home / "apps/ops-mission-control/data/secrets/secrets.json"
+    #: A file inside each built-in's declared mask directory: the Ops provider-token store and
+    #: the Notes PAT. Neither is on the core list; the directory declaration covers them.
+    _DECLARED_DIR_FILES = (
+        "apps/ops-mission-control/data/secrets/secrets.json",
+        "apps/md-notebook/data/state/pat",
+    )
+
+    @pytest.mark.parametrize("leaf", _DECLARED_DIR_FILES)
+    def test_a_file_in_a_declared_directory_with_a_second_name_is_MASKED(self, crew_home, leaf):
+        """A hard-linking backup inside the data home: the second name is masked too."""
+        target = crew_home / leaf
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"{}")
-        alias = crew_home / "backup-secrets.json"
+        target.write_bytes(b"not-a-real-value")
+        alias = crew_home / "backup-copy"
         os.link(target, alias)
 
         to_hide = sandbox._refuse_aliased_masked_leaves()
 
         assert str(alias) in {m.path for m in to_hide}
+
+    @pytest.mark.parametrize("leaf", _DECLARED_DIR_FILES)
+    def test_a_file_in_a_declared_directory_linked_OUTSIDE_the_home_refuses(
+        self, crew_home, tmp_path, leaf
+    ):
+        """A snapshot tool's second name outside every data home: the spawn refuses."""
+        target = crew_home / leaf
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"not-a-real-value")
+        os.link(target, tmp_path / "rsnapshot-daily-0")
+
+        with pytest.raises(sandbox.SandboxCeilingUnsealable):
+            sandbox._refuse_aliased_masked_leaves()
+
+    def test_only_regular_files_in_a_declared_directory_are_judged(self, crew_home):
+        """A subdirectory or a link in a declared directory joins no list here."""
+        store = crew_home / "apps/ops-mission-control/data/secrets"
+        store.mkdir(parents=True)
+        (store / "secrets.json").write_bytes(b"{}")
+        (store / "nested").mkdir()
+        (store / "pointer").symlink_to(store / "secrets.json")
+
+        files = sandbox_aliases._declared_dir_files()
+
+        assert "apps/ops-mission-control/data/secrets/secrets.json" in files
+        assert not {f for f in files if f.endswith(("/nested", "/pointer"))}
 
     @pytest.mark.parametrize("leaf", sorted(sandbox._CREW_HARDLINK_REFUSED_LEAVES))
     def test_one_link_is_accepted(self, crew_home, leaf):
@@ -304,8 +338,6 @@ class TestAMaskedCredentialLeafRefusesASecondHardLink:
             "workspace/md-notebook/pat",
             # the ops provider-token store's retired root name; a restored copy is live
             "ops_mission_control_secrets.json",
-            # the same store at its live name, inside the app's declared secrets/ directory
-            "apps/ops-mission-control/data/secrets/secrets.json",
             # channel tokens
             ".env",
             # browser session material; a restored copy still carries live cookies

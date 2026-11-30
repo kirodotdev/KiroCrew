@@ -680,6 +680,7 @@ _LIMIT_INPUT_APPS = {
     limits.DECLARED_DIRS: {
         "md-notebook",
         "meetings",
+        "ops-mission-control",
         "spec-builder",
     },
 }

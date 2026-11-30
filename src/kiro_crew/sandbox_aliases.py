@@ -121,11 +121,8 @@ _CREW_ALIAS_CHAIN_DEGRADE_LEAVES: frozenset[str] = frozenset(_MD_NOTEBOOK_RETIRE
 #:   Notes backend is itself a sandboxed spawn holding a legitimate window on this leaf, so
 #:   one agent can create the second name and an ordinary session then reads the token.
 #: * ``ops_mission_control_secrets.json`` -- the app's provider-token store at its retired
-#:   root name, kept for the restore reason below.
-#: * ``apps/ops-mission-control/data/secrets/secrets.json`` -- the same store at its live
-#:   name, inside the app's declared ``secrets/`` directory. A directory declaration does
-#:   not judge the files in it, so the store file is named here, as the Notes PAT is: a
-#:   hard-linking backup of the data home makes a second, unmasked name for it all the same.
+#:   root name, kept for the restore reason below. The live store sits in the app's declared
+#:   ``secrets/`` directory, whose files :func:`_declared_dir_files` adds to the set.
 #: * ``browser-cookies.txt``, ``playwright-storage-state.json`` and
 #:   ``playwright-extension-token`` -- browser session material: site cookies, the storage
 #:   state that carries them plus localStorage tokens, and the extension's bearer token.
@@ -153,7 +150,6 @@ _CREW_HARDLINK_REFUSED_LEAVES: frozenset[str] = frozenset(
         _MD_NOTEBOOK_STATE_LEAVES[0],
         f"workspace/{MD_NOTEBOOK_APP_NAME}/pat",
         "ops_mission_control_secrets.json",
-        "apps/ops-mission-control/data/secrets/secrets.json",
         "browser-cookies.txt",
         "playwright-storage-state.json",
         "playwright-extension-token",
@@ -178,16 +174,43 @@ def _hidden_leaves() -> tuple[str, ...]:
 
 
 def _hardlink_refused_leaves() -> frozenset[str]:
-    """Every leaf an extra hard link refuses on: the core set and every app-declared mask.
+    """Every leaf an extra hard link refuses on: the core set, every app-declared mask, and
+    each file inside a declared mask directory.
 
     An app declares a mask because the file's bytes are a credential, which is this set's
     membership rule, so every declared leaf is in it. A file entry that is a directory
     refuses the spawn (:func:`_refuse_aliased_masked_leaves`), so no declared FILE hides
-    files these passes never judged. A directory entry is a directory by declaration and
-    these passes judge regular files only, so it gets what a core ``HIDDEN`` directory gets
-    (:mod:`kiro_crew.apps.credential_masks`).
+    files these passes never judged. A directory entry masks every file in it, and a
+    hard-linking backup of the data home gives each of them a second, unmasked name all the
+    same, so its files are judged one by one (:func:`_declared_dir_files`).
     """
-    return _CREW_HARDLINK_REFUSED_LEAVES | frozenset(_app_declared_leaves())
+    return _CREW_HARDLINK_REFUSED_LEAVES | frozenset(_app_declared_leaves()) | _declared_dir_files()
+
+
+def _declared_dir_files() -> frozenset[str]:
+    """Each regular file directly inside a declared mask directory, under any masked home.
+
+    Read per call, so a file the app wrote since the last spawn is judged by the next one.
+    shortcut: one level deep, which is every layout a built-in uses; walk deeper when an app
+    nests files in a declared directory.
+    """
+    found: set[str] = set()
+    dir_leaves = credential_masks.declared_crew_dir_leaves()
+    for root in _masked_crew_home_roots():
+        for leaf in dir_leaves:
+            base = os.path.join(root, leaf)
+            try:
+                names = os.listdir(base)
+            except OSError:
+                continue
+            for name in names:
+                try:
+                    info = os.lstat(os.path.join(base, name))
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    found.add(f"{leaf}/{name}")
+    return frozenset(found)
 
 
 def _app_declared_readonly_leaves() -> tuple[str, ...]:
