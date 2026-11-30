@@ -720,16 +720,16 @@ class TestTheCompositionPath:
         """
         self._spec(
             agents_dir,
-            servers={"kirocrew-core": dict(_CORE), "kirocrew-work": dict(_CORE)},
-            tools=["@kirocrew-core", "@kirocrew-cron", "@kirocrew-work"],
+            servers={"kirocrew-core": dict(_CORE), "kirocrew-guide": dict(_CORE)},
+            tools=["@kirocrew-core", "@kirocrew-cron", "@kirocrew-guide"],
         )
         with caplog.at_level(logging.WARNING, logger=mcp_ref_guard.__name__):
             wire, report = self._codex_wire(tmp_path)
         names = {e["name"] for e in wire}
         assert {"kirocrew-core", "kirocrew-cron"} <= names
-        assert "kirocrew-work" not in names
-        assert report.unresolved_refs == ("@kirocrew-work",)
-        assert "@kirocrew-work" in caplog.text
+        assert "kirocrew-guide" not in names
+        assert report.unresolved_refs == ("@kirocrew-guide",)
+        assert "@kirocrew-guide" in caplog.text
 
     def test_a_claude_session_whose_mirror_projects_the_server_is_silent(
         self, tmp_path, agents_dir, caplog

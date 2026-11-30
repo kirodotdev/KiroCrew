@@ -2814,7 +2814,10 @@ mutes, codex's withhold rules and session-bound stub shape, claude's deny rules.
 That read also re-checks them as KAS does (`withdrawn_worker_stubs`): a stub whose
 server it drops, mutes or marks registry-governed leaves the array, and its name
 stays withheld, so neither half mounts it. So a Codex worker reaches
-`kirocrew-work` through a stub bound to its own session token.
+`kirocrew-work` through a stub bound to its own session token when that lookup
+returns one, and through the managed launch bound to its own session when it
+returns none
+([providers](../system-specs/modules/providers.md#codex-dashboard-session-mount)).
 On pi, `AcpClient._resolve_session_mcp_servers` withholds from the
 worker's spec mounts the names of the stubs that keyed lookup returned, so the
 gateway, not pi, starts a Bot-added server and resolves its `secret://` values;
