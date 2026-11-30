@@ -289,8 +289,9 @@ which are **session directives**: the MCP tool returns an encoded marker in its
 own result string, and the turn loop decodes and applies it in-process.
 
 - Registry: `DIRECTIVE_TOOLS` (`session_directive.py`) — add `section_marker`.
-- Tool side: return `session_directive.encode(kind, validated_args, human)`
-  (`session_directive.py`); see `mcp_tools/control_parts/directive.py` for the pattern.
+- Tool side: return through `_emit_directive` (`mcp_tools/control_parts/directive.py`),
+  which encodes the marker with `session_directive.encode` and also publishes the
+  call out of band for backends without `_meta.kiro`.
 - Consumer side: `_on_tool_result` (`dashboard/chat_turn/tool_results.py`) decodes at the
   tool-result event and calls `apply_session_directive`.
 - Applier: a new branch in `dashboard/session_directive_apply.py` alongside
@@ -310,6 +311,34 @@ must never do. There is no visible-only mode, and the docstring says why — "th
 is no visible-only mode, because no caller wanted one"
 (`dashboard/chat_api/slot_note.py`). Adding one would graft a second, quieter feature
 onto an endpoint whose contract is "both writes always happen".
+
+**Beyond kiro-cli.** Raised on
+[#7163](https://github.com/kirodotdev/KiroCrew/pull/7163). A marker reaches the
+consumer by the same two paths every session directive uses today, and which one
+works depends on the harness.
+
+- **Marker in the result (trusted identity).** `dashboard/chat_turn/tool_rows.py`
+  records a directive tool call only from a trusted, harness-authored `_meta`
+  identity, such as kiro-cli's `_meta.kiro` (the channels are listed in
+  `_MCP_IDENTITY_META_CHANNELS`, `acp/_dispatch_parts/tool_call_identity.py`).
+  `_on_tool_result` (`dashboard/chat_turn/tool_results.py`) decodes the marker
+  only for a call it recorded. On a backend whose call frame carries no trusted
+  identity, the marker in the result is display only (`directive_queue.py`).
+- **Out of band (no trusted identity).** The tool also POSTs the call to the gateway
+  (`_emit_directive` in `mcp_tools/control_parts/directive.py`), which parks it
+  in `directive_queue.py`. `_on_tool_result` claims the parked record by the
+  call's input digest. That needs the call frame to name the tool:
+  `directive_tool_from_call` (`session_directive.py`) resolves the title
+  spellings of KAS (`@kirocrew-core/<tool>`), Claude
+  (`mcp__kirocrew-core__<tool>`) and opencode (`kirocrew-core_<tool>`).
+
+So a marker applies on kiro-cli, KAS, Claude and opencode, the same harnesses
+where `suggest_followup` and `nothing_to_do` apply. It fails closed when the
+call has no trusted identity and either the frame carries no `rawInput`, the
+title is not one of those spellings, or the tool could not reach the gateway.
+`_on_tool_result` logs a `session-directive NOT APPLIED` warning for that case
+when the marker is still in the tool result. No other harness in `acp/harness/`
+has been traced.
 
 ### 5.6 MCP tool signature
 
@@ -639,6 +668,26 @@ deliberate choice.
 **`cls` on an existing role.** Rejected in §5.1: `cls` survives the dashboard's
 serializer only for `role == "system"` (`chat_persistence.py`), so the
 marker would vanish on one of the two write paths.
+
+**Leave sections to the crew manager's section view.** Raised on
+[#7163](https://github.com/kirodotdev/KiroCrew/pull/7163): the crew manager
+work summarises session content into sections in a side panel. The two do
+different jobs and can share one source. The section view column below restates
+how #7163 describes that work. A search of `main` found no crew manager section
+view, so that column is not checked against code.
+
+| Part           | Section marker                         | Section view          |
+| -------------- | -------------------------------------- | --------------------- |
+| What it is     | a row in the transcript                | a summary in a panel  |
+| Who places it  | the agent, when it ends a unit of work | a summarizer, later   |
+| Where it shows | inline, in the chat                    | the side panel        |
+| What it holds  | a label and a time                     | summary text          |
+
+A summarizer that splits a session into sections has to guess where each one
+ends. A marker records the end at the moment it happens, so the section view
+could split on markers instead of guessing. That is open question 4 below. If
+the project wants one source of section boundaries, the marker row is a
+candidate for it, and the panel stays the place that shows summaries.
 
 ## 11. Open questions
 
