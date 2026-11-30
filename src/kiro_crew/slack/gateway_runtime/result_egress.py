@@ -435,10 +435,11 @@ async def _deliver_result(
                     resources=f"requested={slot_name},resolved={slot.key}",
                 )
                 # The gateway's words, not the person's: an `inject` row on the run
-                # and queued paths alike, and a synthetic payload for its turn.
+                # and queued paths alike, and a synthetic payload for its turn, sent
+                # as injected context, so a picture its text names stays a path.
                 ran = slot.enqueue_or_run_prompt(
                     prompt,
-                    functools.partial(_run_chat, _synthetic_payload=True),
+                    functools.partial(_run_chat, _synthetic_payload=True, _text_injected=True),
                     self.dashboard_state,
                     gateway_prompt_kind=HEARTBEAT_PROMPT_KIND,
                 )

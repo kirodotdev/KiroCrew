@@ -59,9 +59,10 @@ class TestPromptDashboardDeliver:
         prompt = call_args.args[0]
         assert "Fix these comments" in prompt
         # run_chat coro and state are passed through in the documented positional order;
-        # the turn runs as the gateway's synthetic payload, under the heartbeat kind.
+        # the turn runs as the gateway's synthetic payload, under the heartbeat kind,
+        # its text sent as injected context.
         assert call_args.args[1].func is _run_chat
-        assert call_args.args[1].keywords == {"_synthetic_payload": True}
+        assert call_args.args[1].keywords == {"_synthetic_payload": True, "_text_injected": True}
         assert call_args.args[2] is state
         assert call_args.kwargs == {"gateway_prompt_kind": "heartbeat_prompt"}
 

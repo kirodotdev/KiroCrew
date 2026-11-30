@@ -866,7 +866,8 @@ def enqueue_or_run_prompt(
     workflow follow-up, a heartbeat prompt) marks *prompt* as the gateway's
     own words: queued under that kind, or appended directly as the ``inject``
     row that kind drains to, so neither arm draws it as the person's bubble.
-    The caller hands a *run_chat_coro* that runs it as a synthetic payload.
+    The caller hands a *run_chat_coro* that runs it as a synthetic payload
+    with ``_text_injected``; the queued entry carries ``TEXT_INJECTED_META_KEY``.
 
     *at_head* queues the entry at the HEAD instead of the tail, for a held
     peer steer its turn outlived: steers outrank queued messages, as the
@@ -882,7 +883,10 @@ def enqueue_or_run_prompt(
     from kiro_crew import crew_pause
 
     # circular import: chat_utils_injected_rows imports through state.
-    from kiro_crew.dashboard.chat_utils_injected_rows import GATEWAY_PROMPT_INJECT_KINDS
+    from kiro_crew.dashboard.chat_utils_injected_rows import (
+        GATEWAY_PROMPT_INJECT_KINDS,
+        TEXT_INJECTED_META_KEY,
+    )
 
     # Checked before either arm, so an unknown kind fails the same way
     # whether the slot is idle or busy.
@@ -909,6 +913,8 @@ def enqueue_or_run_prompt(
         if relay_meta:
             _meta["relay"] = dict(relay_meta)
         _meta.update(containment_meta(state, self))
+        if gateway_prompt_kind:
+            _meta[TEXT_INJECTED_META_KEY] = True
         if at_head:
             from kiro_crew.tracing import steps as trace_steps
 
