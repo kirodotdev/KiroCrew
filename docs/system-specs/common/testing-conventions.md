@@ -1449,7 +1449,9 @@ It also carries the [Determinism contract](#determinism-contract-read-this-first
 floors. Two of them act: `_kiro_crew_package_attr_floor` puts back every `kiro_crew.*`
 module, parent-package attribute and root-package global a test replaced, evicted or
 rebound (and reports the test; `KIROCREW_PKG_ATTR_STRICT=1` fails it instead; a module the
-test imported meanwhile stays, bound to what it saw), and
+test imported meanwhile stays, bound to what it saw; an import another thread is still
+running is not a change, so its module and the names of a package whose body is still
+running are left to that import), and
 `_reset_member_eventlog_singleton` drains the member event-log queue (class 4). The rest
 only REPORT, in one `[determinism floors]` warning per worker at session end: a test that
 changed the process time zone, left work running or queued on a shared
