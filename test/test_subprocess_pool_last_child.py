@@ -31,10 +31,12 @@ from kiro_crew.subprocess_pool.executor import (
     _Child,
     _Unreaped,
 )
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _live_proc() -> types.SimpleNamespace:
-    return types.SimpleNamespace(poll=lambda: None, pid=0, kill=lambda: None)
+    return types.SimpleNamespace(poll=lambda: None, pid=UNALLOCATABLE_PID, kill=lambda: None)
 
 
 class _FakeChild(_Child):
@@ -119,9 +121,9 @@ def _kept(pool: SubprocessPoolExecutor) -> list[_FakeChild]:
 
 
 @pytest.fixture(autouse=True)
-def _direct_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+def _direct_requests(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     # A deadline bounds every lease; the request itself goes straight to the stand-in.
-    monkeypatch.setattr(executor_mod, "_CAN_SELECT_PIPES", True)
+    _floor_monkeypatch.setattr(executor_mod, "_CAN_SELECT_PIPES", True)
 
 
 @pytest.mark.parametrize("killed", [4, 2], ids=["killed-list-full", "at-the-bound-with-leases"])
@@ -214,7 +216,7 @@ def test_two_threads_racing_for_the_last_two_children_leave_one(
     # Both threads pop a slot before either takes the queue lock, so only the decision
     # made under that lock can keep one child back.
     pool = _pool(2, killed=4)
-    popped = threading.Barrier(2, timeout=10.0)
+    popped = threading.Barrier(2, timeout=FALLBACK_TIMEOUT_SECS)
     real_get = pool._free.get
 
     def _get_then_meet(*args: object, **kwargs: object) -> object:
@@ -235,7 +237,7 @@ def test_two_threads_racing_for_the_last_two_children_leave_one(
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(timeout=10.0)
+        thread.join(timeout=FALLBACK_TIMEOUT_SECS)
     assert not any(thread.is_alive() for thread in threads)
     assert sum(isinstance(o, SubprocessPoolLastChildHeld) for o in outcomes) == 1
     assert sum(isinstance(o, _Child) for o in outcomes) == 1
