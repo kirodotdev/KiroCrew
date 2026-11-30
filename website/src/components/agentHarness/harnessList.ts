@@ -2,6 +2,7 @@ import type { AcpBackendProbe } from '../../api/client'
 import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, acpBackendName, acpProbeBlocksUse, DEFAULT_ACP_BACKEND } from '../../api/acpBackend'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import type { GatewayPlatform } from '../../hooks/useGatewayPlatform'
 
 const KIRO = ACP_BACKEND_KIRO
 const KAS = ACP_BACKEND_KAS
@@ -34,17 +35,29 @@ const PINNED_ORDER = [KAS, KIRO, STRANDS]
 export const stable = (value: string) => value === DEFAULT_ACP_BACKEND || value === KIRO
 
 /**
+ * The host-cause sandbox refusal for *name*. Native Windows has no sandbox backend
+ * at all, so there the line says the agent does not run on Windows and names what
+ * to do instead, rather than a "right now" that never changes.
+ */
+export const hostSandboxBlockedLine = (name: string, gatewayPlatform?: GatewayPlatform): string =>
+  gatewayPlatform === 'windows'
+    ? i18nT('components.kiroPrerequisiteGate.sandbox_blocked_agent_detail_windows', { name })
+    : i18nT('components.kiroPrerequisiteGate.sandbox_blocked_agent_detail', { name })
+
+/**
  * The one harness list Settings > Agent Harness and first-run setup both read:
  * which ids get a row, in what order, which may be switched to, each row's
  * install and use verdict, its display name and its status sentence. Pure: the
  * caller owns the queries and passes their answers in.
  */
-export function harnessList({ backends, selectable, current }: {
+export function harnessList({ backends, selectable, current, gatewayPlatform }: {
   backends: AcpBackendProbe[] | undefined
   /** The `agent.acp_backend` schema enum; `undefined` while it is in flight. */
   selectable: string[] | undefined
   /** The configured harness, which always keeps a row. */
   current: string
+  /** The gateway host's OS, which words a host sandbox refusal. */
+  gatewayPlatform?: GatewayPlatform
 }) {
   /**
    * This machine's verdict for one backend, or `undefined` when there is none —
@@ -203,7 +216,7 @@ export function harnessList({ backends, selectable, current }: {
   const sandboxRefusalLine = (value: string): string =>
     probe(value)?.sandbox_refusal === 'setting'
       ? i18nT('components.kiroPrerequisiteGate.sandbox_off_agent_detail', { name: nameOf(value) })
-      : i18nT('components.kiroPrerequisiteGate.sandbox_blocked_agent_detail', { name: nameOf(value) })
+      : hostSandboxBlockedLine(nameOf(value), gatewayPlatform)
 
   /**
    * The one status sentence a harness carries, derived rather than authored per agent.

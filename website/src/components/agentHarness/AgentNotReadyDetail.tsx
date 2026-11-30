@@ -3,6 +3,8 @@ import { AgentInstallDetail } from './AgentDetail'
 import { CopyCommand } from './CopyCommand'
 import { ExternalLink } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
+import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
+import { hostSandboxBlockedLine } from './harnessList'
 
 /**
  * Why a harness cannot start a session yet, one value per cause a setup screen
@@ -67,6 +69,7 @@ export function AgentNotReadyDetail({
    *  names its one fix, which needs sudo from the gateway's own account. */
   sandboxRemedy?: string
 }) {
+  const gatewayPlatform = useGatewayPlatform()
   switch (reason) {
     case 'not_offered':
       return (
@@ -100,7 +103,7 @@ export function AgentNotReadyDetail({
       return (
         <div className="space-y-2 text-[13px] leading-relaxed text-text" role="status">
           <p>
-            {i18nT('components.kiroPrerequisiteGate.sandbox_blocked_agent_detail', { name })}
+            {hostSandboxBlockedLine(name, gatewayPlatform)}
           </p>
           {workloadPodNoSandbox && <WorkloadPodSandboxHint />}
           {sandboxRemedy === 'apparmor_userns' && (

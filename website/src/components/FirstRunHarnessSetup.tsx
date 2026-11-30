@@ -10,6 +10,7 @@ import { ACP_BACKEND_KAS, configuredAcpBackend, DEFAULT_ACP_BACKEND, setupMarker
 import { useKasLoginStatus } from '../hooks/useKasLogin'
 import { rereadModelsAfterSwitch } from '../providers/adapters/acp'
 import { KIRO_PREREQUISITE_KEY } from '../hooks/useKiroPrerequisite'
+import { classifyPlatform } from '../hooks/useGatewayPlatform'
 import { i18nT } from '../i18n/t'
 import { HarnessLogo } from './HarnessLogo'
 import { providerLabelFromWire } from './kasProviderLabel'
@@ -82,6 +83,7 @@ export default function FirstRunHarnessSetup({ status, onDone }: {
     backends: backendsQ.data?.backends,
     selectable: schema?.get('agent.acp_backend')?.enum,
     current: cfgQ.data ? configuredAcpBackend(cfgQ.data) : DEFAULT_ACP_BACKEND,
+    gatewayPlatform: classifyPlatform(status?.platform),
   })
   // The deployment's policy can deny a harness (the schema enum Settings reads):
   // a denied one gets no row here either, as in Settings.
