@@ -579,9 +579,12 @@ def _set_default_agent(name: str) -> None:
         update_config_locked(path, mutate=_apply)
     except ConfigReadError as e:
         # Fail closed: writing back a {} baseline would drop every other setting.
-        raise ValueError(f"Failed to read config: {e}") from e
+        # The error names a host path; it goes to the log, and the chat gets a fixed line.
+        logger.warning("Default agent not saved: config unreadable", exc_info=True)
+        raise ValueError("Failed to read config. The gateway log has the details.") from e
     except OSError as e:
-        raise ValueError(f"Failed to write config: {e}") from e
+        logger.warning("Default agent not saved", exc_info=True)
+        raise ValueError("Failed to write config. The gateway log has the details.") from e
     if skipped_not_object:
         raise ValueError("Config entry 'agent' is not an object; fix config.json first")
     _cached_default_agent = name
@@ -647,9 +650,11 @@ def _persist_channel_config(
         update_config_locked(path, mutate=_apply)
     except ConfigReadError as e:
         # Fail closed: writing back a {} baseline would drop every other setting.
-        raise ValueError(f"Failed to read config: {e}") from e
+        logger.warning("Channel config not saved: config unreadable", exc_info=True)
+        raise ValueError("Failed to read config. The gateway log has the details.") from e
     except OSError as e:
-        raise ValueError(f"Failed to write config: {e}") from e
+        logger.warning("Channel config not saved", exc_info=True)
+        raise ValueError("Failed to write config. The gateway log has the details.") from e
     if not_object:
         raise ValueError(f"Config entry '{not_object}' is not an object; fix config.json first")
 
