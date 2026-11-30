@@ -1,11 +1,12 @@
 /**
  * Settings -> Browser -> More -> the `dashboard.browser_local_origins`
  * editor (the addresses the Preview tab may open). Chips with a remove button, plus an add field that accepts
- * `localhost:5173` or a pasted `http://localhost:5173/`.
+ * `localhost:5173`, a dev name such as `myapp.test:80`, or a pasted
+ * `http://localhost:5173/`.
  *
  * The list is written as ONE value (the whole array) because that is the shape
  * the PATCH route stores; a malformed entry is refused here, before the round
- * trip, with the same rule the gateway applies (`normalizeLocalOrigin`).
+ * trip, with the same rule the gateway applies (`normalizeListedOrigin`).
  */
 import { Plus, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
@@ -13,7 +14,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { SettingsField } from '../../components/settings'
 import { Btn, Input } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
-import { normalizeLocalOrigin } from '../../utils/localPreviewOrigins'
+import { normalizeListedOrigin } from '../../utils/localPreviewOrigins'
 
 /** Mirrors the gateway's `BROWSER_LOCAL_ORIGINS_MAX`. */
 export const LOCAL_ORIGINS_MAX = 32
@@ -36,7 +37,7 @@ export function BrowserLocalOrigins({ origins, disabled, onChange }: {
   const full = origins.length >= LOCAL_ORIGINS_MAX
 
   const add = () => {
-    const origin = normalizeLocalOrigin(draft)
+    const origin = normalizeListedOrigin(draft)
     if (!origin) { setInvalid(true); return }
     setInvalid(false)
     setDraft('')

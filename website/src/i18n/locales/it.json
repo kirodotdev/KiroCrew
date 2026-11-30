@@ -19526,7 +19526,7 @@
         "origins_empty": "Nessuno ancora",
         "add_origin": "Aggiungi indirizzo",
         "remove_origin": "Rimuovi {{origin}}",
-        "origin_invalid": "Usa host:porta con host localhost, 127.0.0.1 o [::1], ad esempio localhost:5173.",
+        "origin_invalid": "Usa host:porta con host localhost, 127.0.0.1, [::1] o un nome di sviluppo, ad esempio localhost:5173 o myapp.test:80.",
         "origins_full": "Al massimo {{count}} indirizzi. Rimuovine uno per aggiungerne un altro.",
         "choice_label": "Quale browser",
         "choice_desc": "Automatico prova il tuo Chrome, poi Edge su Windows, poi il Chromium di Kiro. Una scelta manuale salta quest’ordine.",

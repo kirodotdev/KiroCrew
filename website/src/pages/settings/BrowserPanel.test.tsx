@@ -389,11 +389,16 @@ describe('BrowserPanel - controls and More', () => {
     await waitFor(() => expect(mocked.patchConfig).toHaveBeenCalledWith('dashboard.browser_local_origins', ['localhost:5173', '127.0.0.1:3000']))
     expect(input.value).toBe('')
 
-    fireEvent.change(input, { target: { value: 'example.com:80' } })
+    // A dev name that answers loopback (Valet, lvh.me), typed by the owner.
+    fireEvent.change(input, { target: { value: 'MyApp.Test:80' } })
+    fireEvent.click(screen.getByTestId('browser-origin-add'))
+    await waitFor(() => expect(mocked.patchConfig).toHaveBeenCalledWith('dashboard.browser_local_origins', ['localhost:5173', 'myapp.test:80']))
+
+    fireEvent.change(input, { target: { value: 'example.com' } })
     fireEvent.click(screen.getByTestId('browser-origin-add'))
     expect(screen.getByTestId('browser-origin-invalid')).toBeTruthy()
     expect(input.getAttribute('aria-invalid')).toBe('true')
-    expect(mocked.patchConfig).toHaveBeenCalledTimes(1)
+    expect(mocked.patchConfig).toHaveBeenCalledTimes(2)
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove localhost:5173' }))
     await waitFor(() => expect(mocked.patchConfig).toHaveBeenCalledWith('dashboard.browser_local_origins', []))

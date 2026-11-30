@@ -19526,7 +19526,7 @@
         "origins_empty": "Aucune pour l’instant",
         "add_origin": "Ajouter l’adresse",
         "remove_origin": "Retirer {{origin}}",
-        "origin_invalid": "Écris un hôte et un port séparés par deux-points, l’hôte étant localhost, 127.0.0.1 ou [::1] (par exemple le port 5173 de localhost).",
+        "origin_invalid": "Écris un hôte et un port séparés par deux-points, l’hôte étant localhost, 127.0.0.1, [::1] ou un nom de dev (par exemple localhost:5173 ou myapp.test:80).",
         "origins_full": "Au plus {{count}} adresses. Retire-en une pour en ajouter une autre.",
         "choice_label": "Quel navigateur",
         "choice_desc": "Automatique essaie ton Chrome, puis Edge sous Windows, puis le Chromium de Kiro. Un choix manuel ignore cet ordre.",

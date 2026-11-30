@@ -41,9 +41,9 @@ first.
 
 **Public `http(s)` URLs, plus loopback origins the user listed.** A loopback,
 `.localhost`, private, link-local, CGNAT or metadata address is refused. The
-one exception is an exact `host:port` (`localhost`, `127.0.0.1` or `[::1]`
-plus a port) the user listed under **Settings → Browser → Local preview
-origins**; the gateway's own port is refused even when listed, and so is this
+one exception is an exact `host:port` (`localhost`, `127.0.0.1`, `[::1]` or a
+dev name such as `myapp.test`, plus a port) the user listed under **Settings →
+Browser → Local preview origins**; the gateway's own port is refused even when listed, and so is this
 dashboard under the other names the gateway knows it by (its tunnel, tailnet
 name or `dashboard.url`). You cannot edit the Local preview list. So a local dev
 server is the **web-preview** marker (the dashboard's Preview tab) unless the

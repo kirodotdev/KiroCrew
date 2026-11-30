@@ -127,14 +127,17 @@ def _judge(url: str) -> tuple[bool, str | None]:
 
 
 def target_is_allowed_local(url: str, allowed: frozenset[str], gateway_port: int | None) -> bool:
-    """True iff ``url`` is a loopback origin the operator listed, exactly.
+    """True iff ``url`` is a local origin the operator listed, exactly.
 
     The exception to :func:`target_is_public`, never a relaxation of
     it: the same parser-differential refusals run first, then the URL's own
     ``host:port`` (default port filled in from the scheme) must equal an entry
-    byte for byte. Only the three spellings ``config.sections`` admits can ever
-    match, so an alternate IPv4 encoding (``0x7f000001``, ``2130706433``) or a
-    ``*.localhost`` name stays refused even when ``localhost:<port>`` is listed.
+    byte for byte. Only the shapes ``config.sections`` admits can ever match (the
+    three loopback spellings, or a host name the operator typed such as
+    ``myapp.test:80``), so an alternate IPv4 encoding (``0x7f000001``,
+    ``2130706433``) or a ``*.localhost`` name stays refused even when
+    ``localhost:<port>`` is listed. A listed name is not resolved by
+    ``host_vet``: the operator named it, and a page cannot write the list.
     Userinfo is refused outright so ``http://localhost:5173@host/`` cannot be
     read two ways. The gateway's own port (*gateway_port*) is refused even when
     listed: it is the control plane this gate exists to keep the browser away
@@ -202,17 +205,19 @@ def url_allowed(
     gateway_port: int | None,
     own_origins: Iterable[str] = (),
 ) -> bool:
-    """The navigate gate: public, or an operator-listed loopback origin (never the gateway's).
+    """The navigate gate: public, or an operator-listed local origin (never the gateway's).
 
     *own_origins* are the origins the gateway trusts as itself (its live
-    ``allowed_origins``). A public URL on one of them is this dashboard under another
-    name, refused like its loopback port; only the gateway knows them.
+    ``allowed_origins``). A public URL, or a listed host NAME, on one of them is this
+    dashboard under another name, refused like its loopback port; only the gateway
+    knows them.
     """
     if not isinstance(url, str):
         return False
     if target_is_allowed_local(url, allowed_local, gateway_port):
-        return True
-    if not target_is_public(url):
+        if public_dns_name(url) is None:
+            return True  # a loopback spelling: judged by the gateway port above
+    elif not target_is_public(url):
         return False
     origin = _browser_origin(url)
     return all(_browser_origin(own) != origin for own in own_origins)
