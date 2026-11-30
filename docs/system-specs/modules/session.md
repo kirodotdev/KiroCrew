@@ -74,7 +74,12 @@ end of that slot's turn. `settleEndedActiveTurn` in
 apply the same `_done`-equivalent settlement to the keyed run and cached
 transcript before recording the turn as ended. The slots row and terminal
 `chat_done` carry the slot's monotonic `_turn_generation` as `turn` together
-with the process-local `chunk_generation()` as `turn_gen`. A slot-detail history
+with the process-local `chunk_generation()` as `turn_gen`. While a turn is in
+flight the row also carries `run_started_ts`, the epoch second
+(`run_clock.wall_now()`, read with the `_run_started_at` stamp the run's final
+`chat_done` measures `run_seconds` from) that the chat's running-turn clock
+(`TurnClock.tsx`) counts up from; it is null while no turn is in flight or the
+run has no stamp. A slot-detail history
 reply carries the pair when its `running` value describes a numbered turn or an
 ended turn. During the send handler's admission-only reservation, `running` is
 true before a numbered turn exists, so slot detail omits both fields and the

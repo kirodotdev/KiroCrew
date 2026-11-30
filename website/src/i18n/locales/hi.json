@@ -13647,6 +13647,13 @@
         "untracked": "कुछ सर्वर ट्रैक नहीं किए गए",
         "list_label": "इस सत्र के MCP सर्वर"
       },
+      "turnClock": {
+        "running_for": "{{elapsed}} से चल रहा है",
+        "notify_offer": "पूरा होने पर मुझे बताना",
+        "notify_offer_hint": "जब तुम इस विंडो से दूर हो और कोई चैट पूरी हो, तो डेस्कटॉप सूचना दिखाता है।",
+        "dismiss_offer": "फिर से मत दिखाना",
+        "load_failed": "चलने का समय लोड नहीं हो सका। गेटवे से कनेक्शन जाँचो, फिर दोबारा कोशिश करो।"
+      },
       "taskProgressBar": {
         "all_tasks_complete": "सभी टास्क पूर्ण",
         "aria_collapse_task_list": "{{total}} में से {{done}} टास्क पूर्ण। टास्क सूची समेटें",

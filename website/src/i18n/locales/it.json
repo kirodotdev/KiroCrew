@@ -13983,6 +13983,13 @@
         "untracked": "Alcuni server non sono monitorati",
         "list_label": "Server MCP di questa sessione"
       },
+      "turnClock": {
+        "running_for": "In corso da {{elapsed}}",
+        "notify_offer": "Avvisami quando finisce",
+        "notify_offer_hint": "Mostra una notifica sul desktop quando una chat finisce mentre sei lontano da questa finestra.",
+        "dismiss_offer": "Non proporre più",
+        "load_failed": "Impossibile caricare il tempo di esecuzione. Controlla la connessione al gateway, poi riprova."
+      },
       "taskProgressBar": {
         "all_tasks_complete": "Tutte le attività completate",
         "aria_collapse_task_list": "{{done}} di {{total}} attività completate. Comprimi l’elenco delle attività",

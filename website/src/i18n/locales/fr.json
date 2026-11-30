@@ -13983,6 +13983,13 @@
         "untracked": "Certains serveurs ne sont pas suivis",
         "list_label": "Serveurs MCP de cette session"
       },
+      "turnClock": {
+        "running_for": "En cours depuis {{elapsed}}",
+        "notify_offer": "M’avertir à la fin",
+        "notify_offer_hint": "Affiche une notification de bureau quand une discussion se termine pendant que tu n’es pas sur cette fenêtre.",
+        "dismiss_offer": "Ne plus proposer",
+        "load_failed": "La durée d’exécution n’a pas pu se charger. Vérifie la connexion à la passerelle, puis réessaie."
+      },
       "taskProgressBar": {
         "all_tasks_complete": "Toutes les tâches sont terminées",
         "aria_collapse_task_list": "{{done}} sur {{total}} tâches terminées. Réduire la liste des tâches",

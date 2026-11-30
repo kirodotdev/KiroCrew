@@ -507,6 +507,9 @@ export interface ChatSlot extends TurnIdentityFields {
    * accepts the turn). Only ever true while `running`; absent from an older
    * gateway. */
   wake_starting?: boolean
+  /** Epoch seconds (backend clock) the running run started: the chat's live clock
+   * counts up from it. Null while no turn is in flight; absent from an older gateway. */
+  run_started_ts?: number | null
   /** The directory the running turn's process works in. `project` follows a
    * pick made mid-reply at once; this does not. Null when no turn has claimed
    * its session yet, absent from an older gateway. */

@@ -101,8 +101,10 @@ class _ChatSlot:
         "_turn_admission_reserved",
         "_turn_generation",
         "_run_started_at",
+        "_run_started_wall",
         "_run_started_turns",
         "_task_started_at",
+        "_task_started_wall",
         "_turn_lineage",
         "_turns_started",
         "_unstarted_generation",
@@ -589,11 +591,16 @@ class _ChatSlot:
     # ``run_clock.now()`` when the first turn of the running run started, or
     # None between runs; the run's final ``chat_done`` reads and clears it.
     _run_started_at: float | None
+    # ``run_clock.wall_now()`` read with ``_run_started_at``: the epoch second the
+    # chat's live clock counts up from.
+    _run_started_wall: float | None
     # ``_turns_started`` when ``_run_started_at`` was stamped. While the two are
     # equal no turn of the run has passed the dispatch gates yet.
     _run_started_turns: int
     # ``run_clock.now()`` when the task holding the slot was set, or None.
     _task_started_at: float | None
+    # ``run_clock.wall_now()`` read with ``_task_started_at``.
+    _task_started_wall: float | None
     # ``(generation, first generation)`` of a dispatch that retried the turn
     # before it (``queue_drain``); read through :meth:`_turn_lineage_generation`.
     _turn_lineage: tuple[int, int]
@@ -1196,7 +1203,9 @@ class _ChatSlot:
             # along, and the next run is not measured from it.
             if self._run_started_turns == self._turns_started:
                 self._run_started_at = None
+                self._run_started_wall = None
             self._task_started_at = None
+            self._task_started_wall = None
             if value is not None:
                 self._turn_generation += 1
                 # Every turn starts here, so the earliest turn of a run stamps it
@@ -1204,11 +1213,19 @@ class _ChatSlot:
                 # reports the whole run, whichever window is watching. A person's
                 # message restamps from ``_task_started_at`` at the dispatch gates.
                 now = _run_clock.now()
+                wall = _run_clock.wall_now()
                 self._task_started_at = now
+                self._task_started_wall = wall
                 if self._run_started_at is None:
-                    self._run_started_at = now
-                    self._run_started_turns = self._turns_started
+                    self.stamp_run_start(now, wall)
         self._task = value
+
+    def stamp_run_start(self, started: float, started_wall: float) -> None:
+        """Stamp the run as started at *started* (``run_clock.now()``) and
+        *started_wall* (``run_clock.wall_now()``, read with it)."""
+        self._run_started_at = started
+        self._run_started_wall = started_wall
+        self._run_started_turns = self._turns_started
 
     def _turn_lineage_generation(self) -> int:
         """The generation that started the turn of the latest dispatch: that
