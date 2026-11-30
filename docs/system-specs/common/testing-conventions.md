@@ -3521,9 +3521,22 @@ pytestmark = pytest.mark.xdist_group(name="tree_scan_<module>")
 ```
 
 `test/conftest.py` clears every module-level `lru_cache` of a `tree_scan_*` group's
-modules when the worker leaves the group. Measured: 361 -> 51 MiB retained after
+modules, and of the helper modules under `test/` they import, when the worker leaves the
+group (`test/conftest_tree_scan.py`). Measured: 361 -> 51 MiB retained after
 `test_facade_mirror_guards.py` (`-n0`, tracemalloc after `gc.collect()`). Outside a
 `tree_scan` group, stream the read or clear the memo from a module-scoped fixture.
+
+A helper module stays in `sys.modules` for the whole worker, so a memo of parsed `ast`
+trees in one is never released unless every test module that imports it is in a
+`tree_scan` group. Keep the trees for one call, or cache what the callers extract
+instead of the trees. `test/test_helper_tree_caches.py` fails on any other helper memo
+whose function parses source or returns an `ast` type, and on any helper's module-level
+variable, module-level container or `cached_property` that keeps parsed trees or a scan
+built from them, because the group release clears only memos. Measured:
+`metrics_schema_helpers._parse` kept 284,267 AST nodes alive after
+`test/metrics/test_metrics_schema.py`; keeping its trees for one scan left 0, and each
+full collection over the 2,233 `test/metrics` tests that ran next took 0.14-0.18 s
+instead of 0.65-0.66 s (two runs each).
 
 **3. Never leave a closure over a test's state in a module global.** A setter such as
 `set_share_tree_reader(lambda key: ...)` keeps the state, and every `MagicMock` call it
