@@ -1244,11 +1244,9 @@ def _expand_word(
     """The words bash makes of *value* by expanding the literal array references it
     names, or None once they would hold more than *room* characters.
 
-    A reference to an array this read did not see expands to nothing, as bash
-    expands an unset variable, so the command is never refused for it. None means
-    the expansion is not read, so the caller keeps the verdict the command has
-    without this read; the caller passes the length of the text it read, which keeps
-    the read's work in step with that text however often a word repeats an array.
+    An array this read did not see expands to nothing, as an unset one does in bash,
+    so it refuses nothing. None leaves the command its verdict without this read;
+    *room* (the length of the text read) bounds the work however often it repeats.
     """
     refs = _array_refs(value, quoting)
     if not refs:
@@ -1286,9 +1284,19 @@ def _git_grep_invocation_pagers(
     if found is None or found[0].lower() != "git":
         return []
     i = len(sub) - len(found[1])
-    # Every assignment before ``git`` is in its environment, whether it leads the
-    # command or follows ``env`` or ``sudo``.
-    env = dict(word.partition("=")[::2] for word in sub[: i - 1] if _is_assignment(word))
+    # The assignments before ``git`` (leading, or after ``env`` / ``sudo``) are its
+    # environment, less what a later ``env -i`` / ``-`` clears or ``-u NAME`` unsets.
+    env: "dict[str, str]" = {}
+    before = iter(sub[: i - 1])
+    for word in before:
+        if _is_assignment(word):
+            env[word.partition("=")[0]] = word.partition("=")[2]
+        elif word in ("-i", "--ignore-environment", "-"):
+            env.clear()
+        elif word in ("-u", "--unset"):
+            env.pop(next(before, ""), None)
+        elif word.startswith(("-u", "--unset=")):
+            env.pop(word[8:] if word[1] == "-" else word[2:], None)
     settings: "list[str]" = []
     paging = ""  # the last of -P / --no-pager ("off") and -p / --paginate ("on")
     is_grep = False
@@ -1350,12 +1358,11 @@ def _git_grep_invocation_pagers(
         args.extend(expanded)
     last, quiet, stops = _scan_grep_args(args)
     pagers: "dict[str, None]" = {}
-    if not stops and last is not None and last.strip():
-        # ``-O<cmd>`` names the pager itself, so no configured pager runs.
-        pagers[last] = None
-    elif grep_paged and (git_pages or (not stops and (last is not None or not quiet))):
-        # A bare ``-O`` pages with the default pager even under -q; without -O,
-        # grep skips its own pager under -q.
+    explicit = not stops and last is not None and bool(last.strip())
+    if explicit:  # ``-O<cmd>`` is grep's own pager; git may still start one first.
+        pagers[str(last)] = None
+    if grep_paged and (git_pages or not (explicit or stops or (last is None and quiet))):
+        # A bare ``-O`` uses the default pager even under -q; no ``-O`` skips it under -q.
         pagers[default_pager] = None
     return [pager for pager in pagers if pager.strip()]
 
@@ -1378,27 +1385,13 @@ def _git_grep_pager_commands(source: str) -> "list[str]":
     """The pager commands every ``git grep`` in *source* can run, for the kill check.
 
     ``git grep`` runs its pager on the matching files, so a pager that kills the
-    product is a self-kill no argv position shows. Parsed the way git parses it, one
-    invocation at a time and only from what that simple command line itself shows:
-
-    * the last ``-O`` / ``--open-files-in-pager=`` among grep's own arguments, with
-      each literal array reference there expanded from the arrays the text's earlier
-      commands set (last assignment wins);
-    * unless paging is off (``-P`` / ``--no-pager``, or a false ``pager.grep``
-      without ``-p``), the ``GIT_PAGER=`` / ``PAGER=`` assignments before ``git`` and
-      the last ``core.pager`` and ``pager.grep`` git reads from a ``-c`` on the same
-      command;
-    * none of grep's own when grep exits first or skips it (``-q`` without ``-O``,
-      see :func:`_scan_grep_args`), unless git itself pages under ``-p`` or a true
-      or command ``pager.grep``.
-
-    The commands and their words come from the shared reader
-    (:func:`shell_commands.read_commands`) after ``$'...'`` is decoded as every floor
-    reader decodes it, so a quoted ``;`` or ``|`` inside an argument does not cut one
-    ``git grep`` in two. Each distinct command is returned once. A value this read
-    cannot see on the same line (an environment variable set earlier, a non-literal
-    array, a config file, an alias, a here-document, ``find -exec``) is not read, and
-    the command is not refused for it.
+    product is a self-kill no argv position shows. Each invocation is read from its
+    own simple command (:func:`_git_grep_invocation_pagers`), with literal array
+    references expanded from the arrays earlier top-level assignments set (last one
+    wins). Commands come from :func:`shell_commands.read_commands` after ``$'...'`` is
+    decoded as every floor decodes it; each distinct pager is returned once. A value
+    this read cannot see on the line (set earlier, non-literal, in a config file, an
+    alias, a here-document, ``find -exec``) is not read and refuses nothing.
     """
     commands: "dict[str, None]" = {}
     text = _shell._decode_shell_quoted_literals(source)
@@ -1406,16 +1399,22 @@ def _git_grep_pager_commands(source: str) -> "list[str]":
         return []  # no ``git`` word can be read from it
     arrays: "dict[str, list[str]]" = {}
     opener: "tuple[str, bool] | None" = None
+    depth, tick, prev = 0, False, ""  # open ``(`` / ``$(``, open backtick, last separator
     for command in _shell_commands.read_commands(text):
         words = [_shell_word(word) for word in command.argv]
         sub = [value for value, _quoting in words]
+        depth += {"(": 1, ")": -1}.get(prev, 0) if opener is None else 0
+        tick ^= prev == "`"
+        # An assignment bash may not apply to the shell that runs a later ``git``: in
+        # a subshell, substitution, pipeline or background job, or after ``&&``/``||``.
+        live = not (depth or tick or command.separator in ("|", "&") or prev in ("|", "&&", "||"))
+        prev = command.separator
         if opener is not None:
             # The elements of ``name=( ... )``: the reader ends the opener at ``(``
             # and this command at ``)``.
             name, appends = opener
-            elements = [value for value, _quoting in words]
-            arrays[name] = (arrays.get(name, []) if appends else []) + elements
-            opener = None
+            arrays[name] = (arrays.get(name, []) if appends else []) + sub
+            opener, prev = None, ""
             continue
         if sub[:1] == ["unset"] and "-f" not in sub:
             for name in sub[1:]:
@@ -1424,18 +1423,19 @@ def _git_grep_pager_commands(source: str) -> "list[str]":
         parts = [_assignment_parts(word) for word in sub]
         drops = [_subscript_assignment_name(word) for word in sub]
         if sub and all(p is not None or d is not None for p, d in zip(parts, drops)):
-            # A command of only assignment words: apply the simple ones (last wins,
-            # ``+=`` appends, ``a=(`` opens a literal array), and mark unreadable any
-            # array a subscript write touches.
+            # A command of only assignment words: apply the simple ones (a scalar
+            # sets element 0, ``a=(`` opens a literal array), and mark unreadable a
+            # name a subscript write or an assignment that is not ``live`` touches.
             for index, (part, drop) in enumerate(zip(parts, drops)):
-                if part is None:
-                    arrays.pop(drop or "", None)  # set: the guard above holds for each word
+                if part is None or not live:
+                    arrays.pop(part[0] if part else drop or "", None)
                     continue
                 name, appends, pvalue = part
                 if index == len(parts) - 1 and command.separator == "(" and not pvalue:
                     opener = (name, appends)
                 else:
-                    arrays[name] = (arrays.get(name, []) if appends else []) + [pvalue]
+                    old = arrays.get(name) or [""]  # a scalar write sets element 0 only
+                    arrays[name] = [(old[0] if appends else "") + pvalue] + old[1:]
             continue
         for pager in _git_grep_invocation_pagers(words, arrays, len(text)):
             commands[pager] = None

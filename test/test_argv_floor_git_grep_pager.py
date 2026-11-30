@@ -161,8 +161,8 @@ def test_ansi_c_quoting_in_the_pager_is_decoded(cmd: str) -> None:
 
 
 # ---- arrays as bash runs the text's literal assignments --------------------------
-# The floor's own pass: the last assignment wins, ``+=`` appends, a plain scalar is
-# element 0, and ``$a`` / ``${a[0]}`` / ``${a[N]}`` read one element.
+# The floor's own pass: the last assignment wins, ``+=(...)`` appends, a plain scalar
+# sets element 0, and ``$a`` / ``${a[0]}`` / ``${a[N]}`` read one element.
 
 
 @pytest.mark.parametrize(
@@ -353,6 +353,82 @@ def test_a_git_grep_that_starts_no_pager_is_allowed(cmd: str) -> None:
 )
 def test_a_git_grep_that_still_runs_its_pager_is_refused(cmd: str) -> None:
     assert _is_kill(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    ("cmd", "kills"),
+    [
+        # git starts its own pager before grep, so an explicit -O<cmd> hides nothing.
+        (f"GIT_PAGER={_PG} git -p grep -Ocat x", True),
+        (f"git -c pager.grep={_PG} grep -Ocat x", True),
+        (f"git -p -c core.pager={_PG} grep -Ocat x", True),
+        (f"git -c pager.grep=true -c core.pager={_PG} grep -Ocat x", True),
+        (f"GIT_PAGER={_PG} git -p grep --open-files-in-pager=cat x", True),
+        # Controls: no pager git starts itself, so only ``cat`` runs.
+        ("git grep -Ocat x", False),
+        ("git -p grep -Ocat x", False),
+    ],
+)
+def test_an_explicit_pager_does_not_hide_the_pager_git_starts(cmd: str, kills: bool) -> None:
+    assert _is_kill(cmd) is kills, _verdict(cmd)
+
+
+@pytest.mark.parametrize(
+    ("cmd", "kills"),
+    [
+        # A scalar write to an array sets element 0 only, as bash does, so the
+        # killing element 1 stays.
+        (f"a=(-n '-O{_K} -f {_TARGET} #'); a=-n; git grep \"${{a[@]}}\" -e x -- src", True),
+        (f"a=(-n '-O{_K} -f {_TARGET} #'); a+=i; git grep \"${{a[@]}}\" -e x -- src", True),
+        # ``+=`` on a scalar appends to its string, so the pager is built from parts.
+        (f"p=-O; p+='{_K} -f {_TARGET}'; git grep \"$p\" x", True),
+        # Controls: the same writes with no killing value.
+        ('a=(-n); a=-i; git grep "${a[@]}" -e x', False),
+        ('a=(-n); a+=i; git grep "${a[@]}" -e x', False),
+        ('p=-O; p+=cat; git grep "$p" x', False),
+    ],
+)
+def test_a_scalar_write_to_an_array_sets_element_zero(cmd: str, kills: bool) -> None:
+    assert _is_kill(cmd) is kills, _verdict(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        f"GIT_PAGER='{_K} -f {_TARGET}' PAGER=cat env -u GIT_PAGER git grep -O x -- src",
+        f"GIT_PAGER='{_K} -f {_TARGET}' env --unset=GIT_PAGER git grep -O x -- src",
+        f"GIT_PAGER='{_K} -f {_TARGET}' env -i PAGER=cat git grep -O x -- src",
+    ],
+)
+def test_an_environment_env_removes_is_not_read_as_the_pager(cmd: str) -> None:
+    # ``env -u`` / ``env -i`` take the killing value away before git starts.
+    assert not _is_kill(cmd), _verdict(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        f"p=-Ocat; (p='-O{_K} -f {_TARGET} #'); git grep \"$p\" x",
+        f"p='-O{_K} -f {_TARGET} #' | true; git grep \"$p\" x",
+        f"echo $(p='-O{_K} -f {_TARGET} #'); git grep \"$p\" x",
+        f"(a=('-O{_K} -f {_TARGET} #')); git grep \"${{a[@]}}\" x",
+        f"false && p='-O{_K} -f {_TARGET} #'; git grep \"$p\" x",
+    ],
+)
+def test_an_assignment_bash_does_not_keep_is_not_read_as_the_pager(cmd: str) -> None:
+    # A subshell, substitution, pipeline or skipped branch does not set it for git.
+    assert not _is_kill(cmd), _verdict(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        f"env -i GIT_PAGER='{_K} -f {_TARGET}' git grep -O x -- src",
+        f"(p=cat); p='-O{_K} -f {_TARGET} #'; git grep \"$p\" x",
+    ],
+)
+def test_a_killing_pager_env_or_the_shell_keeps_is_still_refused(cmd: str) -> None:
+    assert _is_kill(cmd), _verdict(cmd)
 
 
 def test_a_subscript_too_long_to_convert_keeps_mains_verdict() -> None:
