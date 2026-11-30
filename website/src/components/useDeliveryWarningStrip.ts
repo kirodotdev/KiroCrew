@@ -2,7 +2,7 @@
  *  them on its own. */
 import { useCallback, useEffect, useRef } from 'react'
 import { useAppDispatch, useAppSelector, useAppStore, type AppDispatch, type RootState } from '../store'
-import { appendSlotMessage, dropUnconfirmedRow, endLocalTurn, selectSendAccepted, selectSlotMessages, selectSlotRunEpoch } from '../store/chatSlice'
+import { appendSlotMessage, dropUnconfirmedRow, endLocalTurn, retireRecoveredNotice, selectSendAccepted, selectSlotMessages, selectSlotRunEpoch } from '../store/chatSlice'
 import {
   adoptRecoveredSends, claimRecoveredSends, dismissDeliveryWarnings, pruneDeliveryWarnings, releaseRecoveredSends, removedSendsFor,
   takeRemovedSend, useDeliveryWarnings, type DeliveryWarningSurface,
@@ -21,11 +21,12 @@ const sendPending = (state: RootState, slot: string, sendId: string): boolean =>
  *  composer now holds a copy of a delivered message. */
 export function announceIfRemovedSendDelivered(dispatch: AppDispatch, slot: string, sendId: string): void {
   const how = takeRemovedSend(slot, sendId)
+  if (how === 'recovered') dispatch(retireRecoveredNotice({ slot, sendId }))
   if (how) postNotice(dispatch, slot, how === 'recovered' ? 'pages.chatPage.delivery_recovered_delivered' : 'pages.chatPage.delivery_removed_delivered')
 }
 
-const postNotice = (dispatch: AppDispatch, slot: string, key: string) =>
-  dispatch(appendSlotMessage({ slot, message: { role: 'notice', content: '\u26A0\uFE0F ' + i18nT(key), cls: '' } }))
+const postNotice = (dispatch: AppDispatch, slot: string, key: string, meta?: Record<string, unknown>) =>
+  dispatch(appendSlotMessage({ slot, message: { role: 'notice', content: '\u26A0\uFE0F ' + i18nT(key), cls: '', ...(meta ? { meta } : {}) } }))
 
 export interface RecoveredSends {
   ids: readonly string[]
@@ -105,10 +106,12 @@ export function useDeliveryWarningStrip<P>(host: DeliveryWarningStripHost<P>): {
         if (put(slot, group.map(b => b.sent).reduce(fold), { ids: groupIds, applied: isApplied }) === true) for (const id of groupIds) forgetSendRecovery(slot, id)
       }
       const inDraft = back.filter(b => wasIn.has(b.sendId))
-      handBack(back.filter(b => !inDraft.includes(b)), false)
+      const putBack = back.filter(b => !inDraft.includes(b))
+      handBack(putBack, false)
       handBack(inDraft, true)
-      if (inDraft.length === back.length) return
-      dispatch(appendSlotMessage({ slot, message: { role: 'notice', content: '\u26A0\uFE0F ' + i18nT('pages.chatPage.delivery_recovered_after_reload'), cls: '' } }))
+      if (!putBack.length) return
+      const recoveredNoticeFor = claims.filter(r => putBack.some(b => b.sendId === r.sendId)).map(sendIdsOf)
+      postNotice(dispatch, slot, 'pages.chatPage.delivery_recovered_after_reload', { recoveredNoticeFor })
     })
     return () => {
       live = false

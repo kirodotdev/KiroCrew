@@ -371,6 +371,24 @@ describe('useDeliveryWarningStrip', () => {
       expect([echo('s5'), echo('r5')]).toEqual([1, 1])
     })
 
+    it('takes back the never-confirmed notice once every send it names turns out delivered, whichever id lands', async () => {
+      const slot = 'reload-slot-retire'
+      serverHas([{ messages: [], has_more: false }])
+      parkSendRecovery(slot, { sendId: 'r40', surface: 'page', sent: { text: 'first' } })
+      parkSendRecovery(slot, { sendId: 'r41', surface: 'page', sent: { text: 'second' } })
+      markSendRecoveryResent(slot, ['r41'], 's41')
+      mountReady(slot, true)
+      await settled()
+      const delivered = '\u26A0\uFE0F ' + i18nT('pages.chatPage.delivery_recovered_delivered')
+      const echo = (sendId: string) => {
+        act(() => { store.dispatch(sseChatMessage({ slot, role: 'user', content: 'sent', meta: { sendId, mid: `m-${sendId}` } })) })
+        return [notices(slot, recoveredNotice).length, notices(slot, delivered).length]
+      }
+      expect(notices(slot, recoveredNotice)).toHaveLength(1)
+      expect(echo('s41'), 'r40 is still unconfirmed').toEqual([1, 1])
+      expect(echo('r40')).toEqual([0, 2])
+    })
+
     it('is left for the surface that raised it', async () => {
       const slot = 'reload-slot-d'
       serverHas([{ messages: [], has_more: false }])
