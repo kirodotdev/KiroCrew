@@ -60,6 +60,7 @@ from kiro_crew.acp_backends import (
 from kiro_crew.acp_tool_gate import gate_extension_issue
 from kiro_crew.config.paths import config_dir
 from kiro_crew.instances import run_marker
+from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
@@ -164,6 +165,23 @@ def test_the_adapter_is_told_to_run_the_launcher(monkeypatch, tmp_path) -> None:
         "KIROCREW_PI_STEER_KEY": steer.key.hex(),
     }
     assert len(rig.adapter._mcp_key) == 32
+
+
+def test_only_a_bot_worker_spawn_keeps_pi_own_mcp_config_out(monkeypatch, tmp_path) -> None:
+    """A worker's grant is the handed-off servers: its read-back and its child tell the
+    gate to leave pi's built-in MCP support out; a chat's inherited flag is dropped."""
+    seen = {}
+    for agent, inherited in (
+        (MATE_WORKER_AGENT, {}),
+        ("kirocrew", {"KIROCREW_PI_MCP_GRANT_ONLY": "1"}),
+    ):
+        (tmp_path / agent).mkdir()
+        rig = _PiLaunchRig(monkeypatch, tmp_path / agent)
+        rig.run(agent=agent)
+        env = dict(inherited)
+        rig.adapter.apply_spawn_env(env)
+        seen[agent] = (rig.args_of("verify")[4], env.get("KIROCREW_PI_MCP_GRANT_ONLY"))
+    assert seen == {MATE_WORKER_AGENT: (True, "1"), "kirocrew": (False, None)}
 
 
 def test_no_launcher_is_named_before_the_gate_is_verified() -> None:
