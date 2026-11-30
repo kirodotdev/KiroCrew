@@ -100,7 +100,6 @@ const ROUTES = [
   { path: '/crew-companion', name: 'app-crew-companion', ready: 'Set your break rhythm' },
   { path: '/projects', name: 'app-task-runner', ready: 'No runs yet' },
   { path: '/mochi', name: 'app-mochi', ready: 'Write the release notes' },
-  { path: '/spec-builder', name: 'app-spec-builder', ready: 'Plan your next feature with a spec' },
 ]
 
 /**

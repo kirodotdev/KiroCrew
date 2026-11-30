@@ -6,8 +6,8 @@ script (Chinese, Korean, Arabic, ...) filters to the empty string. Substituting
 a bare constant there makes every such name derive the SAME identifier, so
 distinct names collide.
 
-Mirror ``knowledge.agent_source.document_slug`` and the frontend Spec Builder's
-``slugify`` instead: fall back to a stable hash of the ORIGINAL input, so the
+Mirror ``knowledge.agent_source.document_slug`` instead: fall back to a stable
+hash of the ORIGINAL input, so the
 same name always derives the same id and distinct names derive distinct ids.
 
 A slug VALIDATOR refuses rather than derives -- a name that becomes a directory

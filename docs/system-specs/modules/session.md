@@ -4021,8 +4021,8 @@ state a close compensates is not all scoped the same way.
   a person starts (`slot_buffers.flush_restored_hold`) above that turn's user
   row: neither the queue drain nor the cycle end runs before such a turn.) The
   callers are `_api_chat_send`, the OpenAI-compatible route, a linked channel
-  thread (`route_linked_thread`), a Spec Builder turn that writes its own row
-  (`_dispatch_turn`), Edit & Resend and rewind. The last two flush on the live
+  thread (`route_linked_thread`), an app chat-slot send that writes its own row
+  (`ChatSlotSDK.send`), Edit & Resend and rewind. The last two flush on the live
   slot before they build their scratch copy, which shares the hold, and carry the
   note rows into the copy above the edited row; a refused edit leaves the notes
   delivered. Regenerate writes no row, so it flushes after it records the reply

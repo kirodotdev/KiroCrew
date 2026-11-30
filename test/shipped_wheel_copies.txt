@@ -16,5 +16,4 @@ file-explorer
 issue-radar
 mochi
 ops-mission-control
-spec-builder
 workflows

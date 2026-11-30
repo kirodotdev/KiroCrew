@@ -4,7 +4,7 @@
  *
  * Split out of `useTheme.tsx` so the i18n lint does not read stylesheet text as
  * user-visible copy — the same named-boundary idiom as
- * `apps/spec-builder/inlineStyles.ts`, and this module is ignored by path in
+ * `api/authBannerStyles.ts`, and this module is ignored by path in
  * `website/eslint.i18n.config.js`. The rest of
  * `useTheme.tsx` stays fully gated, which is the point of the split: the theme
  * picker's 19 display names live there and must keep being reported.

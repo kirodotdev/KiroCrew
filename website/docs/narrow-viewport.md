@@ -605,7 +605,7 @@ sets `pan-x pan-y` under a coarse pointer to switch page zoom off, and treating 
 ownership would kill the gesture everywhere.
 
 Reading the property is what keeps this from being a list that goes stale. There are
-around a dozen such widget families in `src/` today (`ResizeHandle`, `ColumnSplitter`,
+around a dozen such widget families in `src/` today (`ResizeHandle`,
 `BottomTerminalPanel`, `SessionGridLayout`, `DiagramLightbox`, the `Slider` in
 `components/ui.tsx`, …); asking each to remember an attribute means the next one
 silently fights the nav drawer instead.
