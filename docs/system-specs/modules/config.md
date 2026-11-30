@@ -2066,11 +2066,14 @@ config files belong there. Users: the turn ceiling and the cancel-ack budget in
 `dashboard.turn_dispatch` (read on the event loop at every turn dispatch), the
 transport's prompt-timeout inputs in `acp.client_timeouts.resolve_prompt_timeout`
 (the turn's own limit stays live), `skills.project_skills_enabled` in
-`skill_trust`, and two reads gateway boot repeats: the effective half of the
+`skill_trust`, and three reads gateway boot repeats: the effective half of the
 builtin-app adoption markers (`apps.builtin_adoption_state.read_adoption_markers`,
-asked once per builtin app) and the operator's `registries` rows in
+asked once per builtin app), the operator's `registries` rows in
 `apps.registry_pipeline.sources._effective_registries` (asked once per clone-host
-check). Both hand each caller its own copies. Pinned by `test_turn_path_memos.py`.
+check), and the app execution-grant fields (`agent.apps_allow_third_party`,
+`apps_trusted`, `apps_trusted_repositories`, `apps_trusted_local`) behind every
+decision in `apps.execution` (asked once per enabled app). Each hands every caller
+its own copies. Pinned by `test_turn_path_memos.py`.
 
 **Content provenance on the cache entry.** Beside the `data` dict and its sidecar, each
 cache entry carries a third fact: the digest of the bytes that data was parsed from.
