@@ -49,7 +49,9 @@ value also denies.
 An allowed user ID is the id iLink reports for the sender, `wxid_…` or
 `<opaque>@im.wechat`. It is **not** the WeChat handle (微信号) shown in a profile,
 a nickname or a phone number: none of those ever matches a sender, so the panel
-refuses to save one (`invalid WeChat user id: …`). To collect a user ID, have
+refuses to add one (`invalid WeChat user id: …`). An entry of that kind that is
+already in the list, saved before this check existed, is left alone: it still
+matches nobody, and the panel can remove it. To collect a user ID, have
 the person DM the bot once and read the id from the security event log (`~/.kiro/crew/security_events.jsonl`): the
 refused DM is recorded as a denied `weixin_transport.authorize` event whose
 `caller` is their user id. The gateway log does not show it, because it logs a

@@ -314,10 +314,53 @@ def test_config_save_rejects_a_bad_body_and_writes_nothing(monkeypatch, tmp_path
         ("wxid_", False),
         ("@im.wechat", False),
         ("o9cq 801Z@im.wechat", False),
+        # these two fail only at the end anchor
+        ("wxid_abc def", False),
+        ("o9cq@im.wechat/x", False),
     ],
 )
 def test_only_an_ilink_peer_id_passes_the_allow_list_shape_check(value, is_peer_id):
     assert qr._is_ilink_peer_id(value) is is_peer_id
+
+
+def test_config_save_refuses_an_added_entry_that_is_not_text(monkeypatch, tmp_path):
+    saved = _save(monkeypatch, tmp_path, {"allowed_user_ids": [[2]]}, config='{"keep": 1}')
+    assert (saved.status, saved.body["code"]) == (400, "invalid_id")
+    assert saved.path.read_text(encoding="utf-8") == '{"keep": 1}'
+
+
+# A list saved before the shape check can hold entries the check refuses. The
+# panel sends the whole list on every change, so those must not block a save.
+_STORED_BEFORE_THE_CHECK = json.dumps(
+    {"weixin": {"allowed_user_ids": ["some-handle", "a nickname", "wxid_real"]}}
+)
+
+
+@pytest.mark.parametrize(
+    "wanted",
+    [
+        ["a nickname", "wxid_real"],  # one refused entry removed
+        ["some-handle", "a nickname"],  # the real sender removed
+        ["some-handle", "a nickname", "wxid_real", "o9cq@im.wechat"],  # a valid id added
+        [],
+    ],
+)
+def test_config_save_lets_an_already_stored_entry_stay_or_go(monkeypatch, tmp_path, wanted):
+    saved = _save(
+        monkeypatch, tmp_path, {"allowed_user_ids": wanted}, config=_STORED_BEFORE_THE_CHECK
+    )
+    assert saved.status == 200
+    written = json.loads(saved.path.read_text(encoding="utf-8"))
+    assert written["weixin"]["allowed_user_ids"] == wanted
+
+
+def test_config_save_still_refuses_a_new_handle_beside_stored_ones(monkeypatch, tmp_path):
+    body = {"allowed_user_ids": ["some-handle", "a nickname", "another-handle"]}
+    saved = _save(monkeypatch, tmp_path, body, config=_STORED_BEFORE_THE_CHECK)
+    assert (saved.status, saved.body["code"]) == (400, "invalid_id")
+    assert "another-handle" in saved.body["error"]
+    assert saved.path.read_text(encoding="utf-8") == _STORED_BEFORE_THE_CHECK
+    saved.applied.assert_not_awaited()
 
 
 @pytest.mark.parametrize("config", ["{not json", "[1, 2]"])
