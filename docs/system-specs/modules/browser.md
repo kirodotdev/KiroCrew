@@ -1163,7 +1163,15 @@ per `(stream, seq)` even when no live turn shows them (so the relay never
 stalls), kept in a ring (1800 frames / 48 MB; only the newest two turns of a
 session keep theirs) and painted to a `<canvas>` outside React's render
 cycle (`createImageBitmap`, newest frame wins, mask boxes after the image); the
-first frame is the one React render, later frames none. Visibility is posted only
+first frame is the one React render, later frames none. While the person holds the
+takeover, the mask box under a click or tap whose reply names a focused password
+field also shows a ring, a still caret and one dot per character the card sent to it
+(a Backspace takes one off), drawn inside the box over its fill. The card's keyboard
+blurring hides it, and a click back into the same box shows it again with its count;
+a Tab, a click whose reply names anything else, an Enter, a wheel or swipe from the
+card, or the hand back forgets the count. The count is the card's own: never read
+from the page or sent.
+Visibility is posted only
 on a change of (any card instance showing the CURRENT turn intersecting) AND
 (document visible): a finished turn's card still on screen does not keep a later
 turn's screencast running while that turn's card is scrolled off. A new turn
