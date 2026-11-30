@@ -682,6 +682,7 @@ from kiro_crew.subagent_completion_meta import (
     OUTCOME_FAILED,
     OUTCOME_OK,
     OUTCOME_STOPPED,
+    emit_credits,
     single_completion_meta,
     wave_chunk_meta,
     wave_final_meta,
