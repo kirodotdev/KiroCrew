@@ -113,6 +113,16 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         from kiro_crew.shared_crew.host_hooks import mark_sessions_restored
 
         try:
+            # First start after the fix: witness every pre-upgrade ``cron:`` tab
+            # BEFORE the restores read them, so a restored cron tab is verified by
+            # its witness rather than fenced (``cron_slot_witness``, R6-2). The scan
+            # covers every persisted transcript, not only the ones the restore
+            # rebuilds, so a cron whose own tab is closed or older than the restore
+            # window keeps it. Gated to the one-time window; off the loop for its IO.
+            from kiro_crew import cron_slot_witness
+
+            if cron_slot_witness.migration_window_open():
+                await asyncio.to_thread(_bootstrap_cron_slot_witnesses, state)
             with state.suspend_slots_push():
                 await chat.restore_open_slots_async(state)
                 restored = await chat.restore_recent_sessions_async(
@@ -129,16 +139,10 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
                 # re-mint a colliding low index (which scrambles the tab -> session map).
                 state.reseed_slot_counter()
 
-                # First start after the fix: witness every pre-upgrade ``cron:`` tab
-                # that already exists -- not only the ones this boot rebuilt, so a
-                # cron whose own tab is closed or older than the restore window still
-                # keeps it on its next run -- then close the migration window. From
-                # here on a ``cron:`` stamp with no witness is a forgery, fenced on
-                # restore and refused on reopen (``cron_slot_witness``, R6-2).
-                from kiro_crew import cron_slot_witness
-
-                if cron_slot_witness.migration_window_open():
-                    await asyncio.to_thread(_bootstrap_cron_slot_witnesses, state)
+                # The pre-upgrade cron tabs were witnessed by the scan above, so
+                # close the one-time migration window now the boot restore is done.
+                # From here on a ``cron:`` stamp with no witness is a forgery, fenced
+                # on restore and refused on reopen (``cron_slot_witness``, R6-2).
                 await asyncio.to_thread(cron_slot_witness.close_migration_window)
         finally:
             # Restart notes reconciliation owes a session land only once the slots

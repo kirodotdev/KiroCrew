@@ -126,9 +126,11 @@ def _corroborated_persisted_creator(slot_key: str, persisted_creator: str) -> st
     A non-cron claim is returned unchanged: it is the member ownership boundary's
     own subject, judged elsewhere. A ``cron:<id>`` claim is only a claim the
     sandbox-writable transcript line makes, so it is kept only when the gateway's
-    own witness (``cron_slot_witness``) names the same cron for this slot, when the
-    crew log's creation records name it (a cron fork that minted lineage), or during
-    the one-time first-start migration window. Otherwise it collapses to
+    own witness (``cron_slot_witness``) names the same cron for this slot or the
+    crew log's creation records name it (a cron fork that minted lineage). The
+    first-start migration establishes those witnesses at startup, so this
+    request-time reader never trusts the migration window -- a swallowed marker-write
+    failure must not reopen the bypass. Otherwise it collapses to
     ``UNVERIFIED_CREATOR`` — non-empty and matching no caller — so
     :func:`_created_by_other` refuses the caller rather than minting a cron slot
     onto the owner's transcript (finding R6-2). Synchronous, so the mint decision in
@@ -145,7 +147,6 @@ def _corroborated_persisted_creator(slot_key: str, persisted_creator: str) -> st
     if (
         cron_slot_witness.witnessed_cron_creator(slot_key) == persisted_creator
         or _creation_parent(slot_key) == persisted_creator
-        or cron_slot_witness.migration_window_open()
     ):
         return persisted_creator
     return UNVERIFIED_CREATOR

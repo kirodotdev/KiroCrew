@@ -622,19 +622,15 @@ def _read_created_by(r: _Read) -> None:
         if claimed.startswith(_CRON_CREATOR_PREFIX):
             from kiro_crew import cron_slot_witness
 
+            # Witness or gateway lineage only -- never the one-time migration window,
+            # which gates the first-start boot scan alone (``session_restore``). A
+            # request-reachable reader (a targeted rehydrate) that trusted the window
+            # would reopen the forgery bypass whenever the window's marker write
+            # failed, so the window is kept off every reader but the boot scan.
             verified = (
                 cron_slot_witness.witnessed_cron_creator(r.slot.key) == claimed
                 or _creation_parent(r.slot.key) == claimed
             )
-            if not verified and r.purpose.purpose in _STARTUP:
-                # First start after the fix: a genuine pre-upgrade cron tab has a
-                # stamp but no witness yet. Vouch it once so a running cron keeps
-                # reaching its own slot, then record the witness so later starts
-                # judge it like any other. Gated to the boot restore purposes and to
-                # the one-time window, so a later resume can never vouch a forgery.
-                if cron_slot_witness.migration_window_open():
-                    cron_slot_witness.record_cron_slot_creator(r.slot.key, claimed)
-                    verified = True
         else:
             verified = _creation_parent(r.slot.key) == claimed
         r.slot._created_by = claimed if verified else UNVERIFIED_CREATOR

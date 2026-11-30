@@ -909,10 +909,14 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             slot._created_by = cron_creator
             # Witness the stamp in the gateway-only store so a restart can tell this
             # genuine cron tab from a forged ``cron:`` stamp on the owner's own tab
-            # (``cron_slot_witness`` / ``metadata_codec._read_created_by``, R6-2).
+            # (``cron_slot_witness`` / ``metadata_codec._read_created_by``, R6-2). The
+            # write fsyncs, so it runs off the event loop; the slot is already
+            # stamped, so nothing downstream waits on the record.
             from kiro_crew import cron_slot_witness
 
-            cron_slot_witness.record_cron_slot_creator(slot.key, cron_creator)
+            await asyncio.to_thread(
+                cron_slot_witness.record_cron_slot_creator, slot.key, cron_creator
+            )
         if is_new_slot:
             # Shared Crew creator: the actor the auth middleware published,
             # write-once. Function-local: this module runs on the facade globals.

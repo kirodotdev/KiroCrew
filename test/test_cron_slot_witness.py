@@ -103,24 +103,24 @@ class TestGenuineCronStampIsKept:
         assert sc._created_by_other(restored, "cron:nightly") is False
 
 
-class TestPreUpgradeMigration:
-    def test_a_pre_upgrade_cron_stamp_is_vouched_once_and_recorded(self, tmp_path, monkeypatch):
-        # First start after the fix: a genuine cron tab has a stamp but no witness.
-        # The open window vouches it AND records the witness, so it is kept now and
-        # judged by the witness on every later start.
+class TestRestoreIsWitnessOnly:
+    def test_an_unwitnessed_cron_stamp_is_fenced_even_in_the_migration_window(
+        self, tmp_path, monkeypatch
+    ):
+        # The restore reader never trusts the migration window (a swallowed marker
+        # write must not reopen the bypass): with no witness, a cron stamp is fenced
+        # even while the window is open. The one-time vouch is the boot scan's job.
         assert cron_slot_witness.migration_window_open() is True
         _state, restored = _restore_line(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
 
-        assert restored._created_by == "cron:nightly"
-        assert cron_slot_witness.witnessed_cron_creator("nightly-dispatch") == "cron:nightly"
+        assert restored._created_by == sc.UNVERIFIED_CREATOR
 
-    def test_after_the_window_closes_an_unwitnessed_stamp_is_fenced(self, tmp_path, monkeypatch):
-        # Once the migration has run, a cron stamp that the gateway never witnessed
-        # is a forgery, so it is fenced — the hole the fix closes.
-        cron_slot_witness.close_migration_window()
+    def test_a_scanned_cron_tab_is_kept_on_restore(self, tmp_path, monkeypatch):
+        # Once the boot scan has recorded the witness, the restore keeps the claim.
+        cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:nightly")
         _state, restored = _restore_line(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
 
-        assert restored._created_by == sc.UNVERIFIED_CREATOR
+        assert restored._created_by == "cron:nightly"
 
 
 class TestClosedTabAdmission:

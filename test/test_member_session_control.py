@@ -434,8 +434,13 @@ class TestCreatedByRecentSessionRestore:
         ) == ("member-x")
 
     def test_a_cron_keeps_its_own_tab_across_a_restart(self, tmp_path, monkeypatch):
-        # A tab a cron's chat routes opened carries the cron's own key, which
-        # names no session, so the crew log holds nothing to check it against.
+        # A tab a cron's chat routes opened carries the cron's own key, which names
+        # no session, so the crew log holds nothing to check it against. Its witness
+        # is the gateway-only cron_slot_witness store the stamp site records; with it
+        # the restore keeps the stamp (``metadata_codec._read_created_by``, R6-2).
+        from kiro_crew import cron_slot_witness
+
+        cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:nightly")
         state, restored = self._restore_line(
             tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly"
         )
