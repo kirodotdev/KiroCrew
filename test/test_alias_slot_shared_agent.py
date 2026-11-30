@@ -245,7 +245,16 @@ def test_surfacing_beside_a_switched_tab_keeps_the_peers_unit(tmp_path, monkeypa
     live = state.get_or_create_slot("w", linked_session_key=CHANNEL_KEY)
     _give(live, "research", "template", "", "ws-new", "store-new")
 
-    slot = _surface(state, {"agent": "older", "workspace": "ws-old", "memory_store": "store-old"})
+    slot = _surface(
+        state,
+        {
+            "agent": "older",
+            "agent_kind": "member",
+            "crew_mode_agent": "conductor-old",
+            "workspace": "ws-old",
+            "memory_store": "store-old",
+        },
+    )
 
     assert slot is not None and slot._binding is live._binding
     assert _unit(slot) == _unit(live) == ("research", "template", "", "ws-new", "store-new")
@@ -260,20 +269,57 @@ def test_surfacing_beside_an_agent_less_tab_gives_it_the_lines_unit(tmp_path, mo
     state = _state(tmp_path, monkeypatch)
     fallback = state.get_or_create_slot("workflow-r1", linked_session_key=CHANNEL_KEY)
 
-    slot = _surface(state, {"agent": "research", "workspace": "ws-disk", "memory_store": "s-disk"})
+    slot = _surface(state, {**_SURFACED_LINE, "agent_kind": "", "crew_mode_agent": ""})
 
     assert slot is not None and slot._binding is fallback._binding
     assert _unit(fallback) == ("research", "", "", "ws-disk", "s-disk")
 
 
+_SURFACED_LINE = {
+    "agent": "research",
+    "agent_kind": "template",
+    "crew_mode_agent": "conductor-disk",
+    "workspace": "ws-disk",
+    "memory_store": "s-disk",
+}
+
+
 def test_a_lone_surfaced_tab_seeds_its_unit_from_the_line(tmp_path, monkeypatch):
-    """With no live tab, a surfaced tab takes the line's agent, workspace and store."""
+    """With no live tab, a surfaced tab takes the line's whole agent unit."""
     state = _state(tmp_path, monkeypatch)
 
-    slot = _surface(state, {"agent": "research", "workspace": "ws-disk", "memory_store": "s-disk"})
+    slot = _surface(state, _SURFACED_LINE)
 
     assert slot is not None
-    assert (slot.agent, slot.workspace, slot.memory_store) == ("research", "ws-disk", "s-disk")
+    assert _unit(slot) == ("research", "template", "conductor-disk", "ws-disk", "s-disk")
+
+
+def test_a_surfaced_tabs_save_writes_the_lines_namespace_and_stamp_back(tmp_path, monkeypatch):
+    """The surfaced tab's first full save keeps the namespace and stamp on the line."""
+    earlier = _state(tmp_path, monkeypatch)
+    writer = earlier.get_or_create_slot("w", linked_session_key=CHANNEL_KEY)
+    _give(writer, "research", "template", "conductor-disk", "ws-disk", "s-disk")
+    writer.messages.append({"role": "user", "content": "hi", "ts": 1.0})
+    _save_slot_to_history(earlier, writer, force=True)
+    state = _state(tmp_path, monkeypatch)
+    slot = _surface(state, earlier.conversation_log._read_metadata(CHANNEL_KEY))
+    assert slot is not None
+    slot.messages.append({"role": "user", "content": "again", "ts": 2.0})
+
+    _save_slot_to_history(state, slot, force=True)
+
+    line = state.conversation_log._read_metadata(CHANNEL_KEY)
+    assert (line.get("agent_kind"), line.get("crew_mode_agent")) == ("template", "conductor-disk")
+
+
+def test_a_surfaced_tab_ignores_an_unknown_namespace(tmp_path, monkeypatch):
+    """Only the two known namespaces are read back, as a History reopen reads them."""
+    state = _state(tmp_path, monkeypatch)
+
+    slot = _surface(state, {**_SURFACED_LINE, "agent_kind": "other", "crew_mode_agent": 3})
+
+    assert slot is not None
+    assert (slot.agent_kind, slot.crew_mode_agent) == ("", "")
 
 
 # -- cron ----------------------------------------------------------------------------

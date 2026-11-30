@@ -300,15 +300,22 @@ def joined_agent_holder(slot: Any, held: list[TranscriptBinding]) -> bool:
     return any(binding is other for other in held)
 
 
-def seed_workspace_and_store(slot: Any, line: dict, held: list[TranscriptBinding]) -> None:
-    """Seed a surfaced channel tab's workspace and store from its *line*.
+def seed_surfaced_unit(slot: Any, line: dict, held: list[TranscriptBinding]) -> None:
+    """Seed the rest of a surfaced channel tab's agent unit from its *line*.
 
-    Skipped whole when the tab joined a live agent's unit (*held* is
-    :func:`agent_holders` read before the tab was built), as the line's agent the
-    tab was built with already gave way to that unit at the join.
+    The tab was built with the line's agent; this adds the namespace, the conductor
+    stamp, the workspace and the store, read as a History reopen reads them. Skipped
+    whole when the tab joined a live agent's unit (*held* is :func:`agent_holders`
+    read before the tab was built), as the line's agent the tab was built with
+    already gave way to that unit at the join.
     """
     if joined_agent_holder(slot, held):
         return
+    if line.get("agent_kind") in ("member", "template"):
+        slot.agent_kind = line["agent_kind"]
+    stamp = line.get("crew_mode_agent")
+    if isinstance(stamp, str) and stamp:
+        slot.crew_mode_agent = stamp
     if line.get("workspace"):
         slot.workspace = line["workspace"]
     if line.get("memory_store"):
