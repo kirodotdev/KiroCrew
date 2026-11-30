@@ -303,15 +303,16 @@ confirm". Where the build differs from the text above:
 - **The bearer names a process, and is not enough alone.** The listener also
   requires the asking process to be inside that process's own tree, and hands
   out nothing on a process that several chats share or that was handed from
-  one chat to another. Sub-agents and workflow steps on a chat's own process
-  share that chat's confirm; another chat never does. So on a host where one
+  one chat to another. A person's yes for an identity covers every chat until
+  the gateway stops (the 2026-11-29 entry under `docs/decisions/`); these two
+  rules stay from the per-chat build. So on a host where one
   process serves several chats (`codex`), no chat is served: the grant is not
   per runtime, as "The bearer" above says, but absent.
 - **The request carries a profile name or nothing** (Open questions 1), and a
   refusal is one line on the helper's stderr with a non-zero exit. **The record**
   (Open questions 2) is one security event log row per request, operation
-  `aws_handout`: the session, the account, the role or user, the partition and
-  the profile.
+  `aws_handout`: the session, the account, the role or user, the partition,
+  the profile and the session the person's yes was given in.
 - **Governance** (Decisions needed 4) is not ruled. Until it is, a governed host
   is not served at all.
 

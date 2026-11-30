@@ -43,12 +43,15 @@ there.
 The agent can then ask Kiro Crew for access instead, with the `aws_access`
 tool. It does not matter what hides the files: a sandbox tier of Kiro Crew's,
 or a sandbox the host runs agents in. You are shown the account and the role
-your own AWS setup resolves to, and you answer once or no. After a yes, each
-`aws` command in that chat is handed credentials from your setup as it runs,
-until the chat ends. The agent is told the account and the role, never a
+your own AWS setup resolves to, and you answer once or no. A yes covers that
+account and role in every chat until Kiro Crew restarts: each `aws` command an
+agent runs with it is handed credentials from your setup as it runs, and no
+chat asks you again for the same account and role. Another account or role
+asks again. The agent is told the account and the role, never a
 credential, and a credential with no end time is not handed out.
 
-Every such request asks a person. No approval mode answers it, so a chat with
+The first request for an account and role asks a person. No approval mode
+answers it, so until you have said yes a chat with
 nobody to ask (a scheduled run, for example) gets no AWS access. If your setup
 does not resolve, for example because a sign-in ran out, the agent is told to
 report the step you take in your own terminal.

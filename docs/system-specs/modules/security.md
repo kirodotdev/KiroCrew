@@ -2468,12 +2468,13 @@ Design: [rfc-aws-owner-granted-access](../../request-for-change/rfc-aws-owner-gr
 §6.2 and §8, and the AWS half of
 [rfc-host-credential-vending](../../request-for-change/rfc-host-credential-vending.md).
 The rule the code holds: no session is handed a credential unless a person said
-yes to that account and role in that session, and no secret value is logged,
-recorded or returned to a tool.
+yes to that account and role since the gateway started, and no secret value is
+logged, recorded or returned to a tool.
 
 **The path.** The agent calls the `aws_access` tool on `kirocrew-core`. The gate
-holds the call for a person. On a yes, the tool's gateway leg marks the identity
-confirmed for the session and gives the agent a command prefix, which carries
+holds the first call for an account and role for a person. On a yes, the tool's
+gateway leg marks the identity confirmed, for every chat until the gateway
+stops, and gives the agent a command prefix, which carries
 the confirmed profile's region when the host setup names one. From then on an
 `aws` command with that prefix runs a helper as its `credential_process`; the
 helper asks the gateway's hand-out
@@ -2490,10 +2491,11 @@ written once before the child exists. No AWS variable is set, so plain `aws`
 reads what it read before. The hand-out is used only through the prefix the
 tool's reply gives, which names that config file.
 
-**Only a person answers** (`person_ask`, `aws_vend.hold`). Four mechanisms, each
-needed:
+**Only a person answers the first ask for an identity** (`person_ask`,
+`aws_vend.hold`). Four mechanisms, each needed:
 
-1. The call is held at every caller that can answer a permission request on its
+1. A call that resolves to an identity no person confirmed, or to none, is held
+   at every caller that can answer a permission request on its
    own, by the transport's trusted server and tool identity, never by a title or
    a payload. No Trust, YOLO, `auto` job, hook grant, trusted pattern, channel
    trust or approve-for-me answers it; a surface with nobody to ask refuses it
@@ -2510,10 +2512,28 @@ needed:
    `mediated_request_capability.ApprovalMint`). A call that was pre-approved, or
    approved by a rung that never asked the hold, finds no record and is refused.
 
+**One yes covers every chat until the gateway stops** (`aws_vend.state.confirm`).
+A confirm is kept per identity (account, role or user, partition) with the
+session it was given in, and never per profile name or per session. A later
+call that resolves to a confirmed identity, from any chat, worker chat,
+sub-agent or workflow step, is not held (`aws_vend.hold.first_use` names no term
+for it). It is then an ordinary tool call: the asking chat's approval mode
+answers it as it answers any other, so YOLO, Trust or an `auto` job approves it
+with no card, and a chat that asks about every tool shows its ordinary card.
+The gateway still answers only against an approval its gate recorded for that
+call, reads the identity again, and refuses when it is no longer the one the
+call was let through for. A call that resolves to another identity is held
+again, also under a profile name that was confirmed before. A no, a timeout
+and a request that does not resolve record nothing. The approval mode answers
+the tool call only. The hand-out itself asks nobody: an `aws` command behind a
+chat's own prefix is served for a confirmed identity whether or not that chat
+called the tool first, and the command is a shell command like any other.
+
 **What the person confirms.** The gateway reads the identity itself
 (`sts:GetCallerIdentity` through `cloud.aws.run_aws`, no cache) when the hold
 first sees the call, and the card shows that account, role or user, and
-partition first; the agent's task text comes last, redacted and cut. The agent
+partition first, then that a yes covers every chat until Kiro Crew restarts;
+the agent's task text comes last, redacted and cut. The agent
 learns the account only after a yes. A request that does not resolve is still
 held; its card says a yes gives nothing.
 
@@ -2529,14 +2549,18 @@ no approve for one.
 
 **The hand-out** (`aws_vend.handout`), in this order: the bearer names a live
 spawn; the kernel's peer pid is a descendant of that spawn's own, still running,
-agent process; the profile was confirmed in a session that is on that process;
+agent process;
 the process is not one that several chats share (`aws_vend.state.chat_shared`
-reads the runtime registry's shared placements); the identity
-is read again and equals the confirmed one; then the credential is read with
+reads the runtime registry's shared placements); the identity the profile
+resolves to is read, with no cache, and is one a person confirmed; then the
+credential is read with
 `aws configure export-credentials`. A credential with no end time is refused.
 The resolver runs only in the gateway: `run_aws` refuses that call from an
-agent's process. Every answer writes one `aws_handout` record with the session,
-the identity and the profile.
+agent's process. Every answer writes one `aws_handout` record with the session
+the access tool last answered on that process, the profile and, for a hand-out,
+the identity and the session the person's yes was given in (`confirmed_in`).
+The access tool's own record carries `confirmed_in` too when its answer rode on
+an earlier yes.
 
 **The listener** (`aws_vend.listener`) is its own Unix socket under the gateway's
 runtime directory, mode `0600`, started with the dashboard's Unix sites. It is
@@ -2571,9 +2595,13 @@ confirm. Nothing is written to disk as a grant.
   as it. Kiro Crew's sandbox adds no guard against that.
 - A command started detached from the chat's shell leaves the tree and gets no
   hand-out.
-- Sub-agents and workflow steps on a chat's own process share that chat's
-  confirm; another chat never does. On a process that several chats share (the
-  chat runtime sharing preview) nothing is handed out, and a process handed
+- A confirm is not per chat. Text a chat read that the owner did not write can
+  use an identity a person confirmed in another chat. It cannot get another
+  identity confirmed. There is no list of confirmed identities and no way to
+  take one back short of restarting the gateway.
+- On a process that several chats share (the
+  chat runtime sharing preview) nothing is handed out, because its record could
+  not name the chat, and a process handed
   from one chat to another loses its bearer (`AcpClient.rekey`,
   `AcpSessionHandle.bind_session_key`) until it is replaced.
 - An ask is keyed by the call id the engine generates, not by session. Two
@@ -2588,7 +2616,10 @@ confirm. Nothing is written to disk as a grant.
   Read on one host with a launcher and an outside sandbox between the gateway
   and the engine: the gateway's own child is still an ancestor of the chat's
   shell there. No hand-out was run on it.
-- A sub-agent that runs as its own process cannot ask and gets no hand-out.
+- A sub-agent that runs as its own process cannot ask. Its process is handed
+  only an identity a person already confirmed.
+- An engine that runs the tool without a request to the gate (no `ask` rule
+  reaches it) is refused by the gateway, also for a confirmed identity.
 - Each `aws` command costs two runs of the host setup in the gateway.
 
 ### OS-Level Sandbox (`sandbox.py`)

@@ -6,7 +6,7 @@ created: 2026-11-27
 last-audited: 2026-11-27
 audited-at: c48cd2bdcb
 doc-pr: 43318
-implementation-prs: [43560, 44032]
+implementation-prs: [43560, 44032, 44445]
 tracking-issues: [43263]
 supersedes: []
 superseded-by: []
@@ -344,18 +344,26 @@ from the design above and in §8 and §9.
 - **PR 2 carries the neighbour's AWS half** (§16, question 2): the listener, the
   helper, the config, the bearer and the record of each hand-out are built here,
   and the neighbour's document says so.
-- **Confirm answers are "once" and "no".** "Always", the record of confirmed
+- **Confirm answers are "once" and "no".** A "once" lasts until the gateway
+  stops and covers every chat (next item). "Always", the record of confirmed
   identities on disk, the dashboard page that lists, adds and removes them, and
   new `kirocrew doctor` lines are not built. "Always" is future work together
   with a list and remove, and not before: with no list there is no undo, and
   its prompt would name a page that does not exist. So no identity is ever
   "on the record": every clause of §8 and §11.2 that speaks of the record does
   not apply to this build.
-- **Every call of the access tool asks.** With no record, the hold
-  (`aws_vend.hold.first_use`) holds each call by the tool's trusted identity,
-  also for an identity already confirmed in that chat. The agent is told to
-  call it once per profile. What a confirmed identity is answered at once with
-  is the hand-out, not the tool call.
+- **The first call for an identity asks; a later one does not.** The hold
+  (`aws_vend.hold.first_use`) holds a call by the tool's trusted identity until
+  a person has confirmed the account and role it resolves to. That yes is kept
+  in the gateway's memory per identity, for every chat, until the gateway
+  stops (the maintainer's decision of 2026-11-29,
+  `docs/decisions/2026-11-29-one-yes-for-an-aws-account-and-role-covers-every-chat-until-kiro-crew-restarts.md`,
+  which replaces "every call asks" and "per chat" as first built). From then
+  on a call that resolves to that identity, from any chat, is an ordinary tool
+  call that the asking chat's approval mode answers, and the hand-out is
+  matched on the identity, never on the profile name or the chat. A call that
+  resolves to another identity is held again. The agent is told to call the
+  tool once per profile, for the prefix of its own chat.
 - **The tool is `aws_access` on `kirocrew-core`, not a new server.** A whole-server
   grant reaches it, so its safety does not rest on a spec: four mechanisms,
   each needed (the hold at every caller, the person-only mark on all three card
@@ -396,15 +404,18 @@ from the design above and in §8 and §9.
 - **Not served**: a governed host, a host whose sandbox floor raises the tier
   (§16, question 8), Windows, and a credential with no end time (the
   neighbour's Decision 2: refused, with the owner's step).
-- **One chat per process.** Sub-agents and workflow steps on a chat's own
-  process share that chat's confirm; another chat never does. Two rules keep
-  it so, with no record of which sessions a process served: a process that
-  several chats share gets no hand-out, and a process handed from one chat to
-  another loses its bearer. A hand-out also goes only to a process inside the
+- **One yes for every chat, and two rules kept from the per-chat build.** A
+  confirm covers every chat, worker chat, sub-agent and workflow step until the
+  gateway stops (the decision of 2026-11-29 named above). A process that
+  several chats share still gets no hand-out, because its record could not name
+  the chat, and a process handed from one chat to another still loses its
+  bearer. A hand-out also goes only to a process inside the
   engine's process tree. This is stricter than §8's sentence on `codex`: where
   one process serves several chats, no chat gets a hand-out on it.
-- **A scheduled run is refused at once**, and nothing can add its identity ahead
-  of time, so a scheduled run cannot use this route in this build.
+- **A scheduled run is refused at once for an identity no person confirmed**,
+  and nothing can add an identity ahead of time. After a person's yes for that
+  identity in a chat, a scheduled run's call is answered by its own approval
+  policy until the gateway stops.
 - **The text names the route once, after a failed lookup.** `AWS_HANDOUT_LINE`
   in `deny_guidance.py` follows `AWS_HIDDEN_LINE` in the refusal advice, the
   skill and the `[AWS ACCESS]` note; the prompt and the user doc name the tool
@@ -830,9 +841,9 @@ own item.
 | 3 | The refusal rules change on upgrade. | Revert the PR. |
 
 PR 2's row, as built: there is no "always" and no dashboard page. A scheduled
-run that needs AWS through this route stays refused. A confirm is undone by
-ending the chat or restarting the gateway, which forgets every confirm; the PR
-is undone by reverting it.
+run that needs AWS through this route stays refused until a person has said yes
+to its identity in a chat. A confirm is undone by restarting the gateway, which
+forgets every confirm; the PR is undone by reverting it.
 
 ## 12. Relation to other documents
 

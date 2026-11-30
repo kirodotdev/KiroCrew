@@ -1,14 +1,15 @@
 """One hand-out: a bearer and a profile in, a credential or a refusal out.
 
 The order is the safety argument. The bearer names a live spawn; the process that
-asks must run under that spawn's own process; the profile must have been
-confirmed by a person in a session that is still on that spawn, alone; the host
-setup is read again, with no cache, and must still resolve to the identity that
-person was shown; only then is the credential read. A profile that was repointed
-after the confirm is refused, not followed.
+asks must run under that spawn's own process; the host setup is read, with no
+cache, and the account and role it resolves to now must be one a person
+confirmed since the gateway started, in any chat; only then is the credential
+read. A yes covers the identity the person was shown, not a profile name: a
+profile that resolves to another identity is refused, not followed.
 
-Every request leaves one record with the session, the identity and the profile.
-The credential is never in it, in a log line or in a refusal.
+Every request leaves one record with the session, the identity, the profile and
+the session the person's yes was given in. The credential is never in it, in a
+log line or in a refusal.
 """
 
 from __future__ import annotations
@@ -60,9 +61,9 @@ def _refuse(caller: str, resources: str, reason: str, code: str) -> dict[str, An
 def ask_first_line(profile: str) -> str:
     """The refusal for an identity nobody confirmed. It names the tool to call."""
     return (
-        f"No AWS identity is confirmed for {profile_label(profile)} in this chat. "
-        f"Call the {ACCESS_TOOL} tool on {ACCESS_SERVER} first; a person confirms the "
-        "account and role, and then this command works."
+        f"No person has confirmed the AWS account and role that {profile_label(profile)} "
+        f"resolves to now. Call the {ACCESS_TOOL} tool on {ACCESS_SERVER} first; a person "
+        "confirms the account and role, and then this command works."
     )
 
 
@@ -131,27 +132,20 @@ async def hand_out(bearer: Any, profile: Any, peer_pid: Any = None) -> dict[str,
         return _refuse("unknown", "-", OUTSIDE_TREE, "foreign_process")
     if not isinstance(profile, str) or (profile and not _PROFILE_RE.match(profile)):
         return _refuse("unknown", "-", "The profile name is not valid.", "bad_profile")
+    caller = state.session_on(host) or "unknown"
     if state.chat_shared(host):
-        return _refuse("unknown", f"profile={profile or '-'}", SHARED_PROCESS, "shared_process")
-    entry = state.confirm_for(host, profile)
-    if entry is None:
+        return _refuse(caller, f"profile={profile or '-'}", SHARED_PROCESS, "shared_process")
+    key = (await resolve.identity(profile)).key
+    confirmed_in = state.confirmed_in(key)
+    if key is None or not confirmed_in:
+        # Not followed, and not named: no person confirmed what this resolves to now.
         return _refuse(
-            "unknown", f"profile={profile or '-'}", ask_first_line(profile), "not_confirmed"
+            caller, f"profile={profile or '-'}", ask_first_line(profile), "not_confirmed"
         )
-    resources = identity_resources(entry.key, profile)
-    now = await resolve.identity(profile)
-    if now.key != entry.key:
-        # Not followed, and not named: the person confirmed another identity.
-        return _refuse(
-            entry.session_key,
-            resources,
-            f"The host setup for {profile_label(profile)} no longer resolves to the AWS "
-            f"identity a person confirmed for this chat. Call the {ACCESS_TOOL} tool again.",
-            "identity_changed",
-        )
+    resources = f"{identity_resources(key, profile)} confirmed_in={confirmed_in}"
     try:
         granted = await resolve.credentials(profile)
     except resolve.Refused as exc:
-        return _refuse(entry.session_key, resources, str(exc), "not_resolved")
-    audit("ok", entry.session_key, resources)
+        return _refuse(caller, resources, str(exc), "not_resolved")
+    audit("ok", caller, resources)
     return {"ok": True, "credentials": granted}
