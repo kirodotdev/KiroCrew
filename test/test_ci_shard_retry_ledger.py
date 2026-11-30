@@ -219,7 +219,9 @@ def test_a_test_retried_green_on_two_unrelated_pull_requests_is_a_case(tmp_path:
 @pytest.mark.parametrize(
     "second",
     [
-        pytest.param(_run(12, pull=1), id="the same pull request, a new head"),
+        pytest.param(
+            _run(12, pull=1, head_branch="branch-11"), id="the same pull request, a new head"
+        ),
         pytest.param(
             _run(12, pull=2, sha=f"{11:040x}"), id="another pull request on the same head"
         ),
@@ -288,6 +290,22 @@ def test_a_fork_pull_request_is_named_by_its_branch(tmp_path: Path) -> None:
     section = _pass(api, tmp_path / "out")
     assert _case_tests(section) == [FLAKY]
     assert "| someone/crew:branch-12 |" in section
+
+
+def test_a_pull_request_read_before_and_after_it_closed_counts_once(tmp_path: Path) -> None:
+    # The API lists a run's pull request only while it is open, so its later runs read
+    # with none. Two heads of one branch are one pull request, not two unrelated ones.
+    api = Api()
+    api.upload(_run(11, pull=5, head_branch="topic"), 3, _record(tmp_path, (FLAKY, True)))
+    api.upload(_run(12, head_branch="topic"), 3, _record(tmp_path, (FLAKY, True)))
+    section = _pass(api, tmp_path / "out")
+    assert _case_tests(section) == []
+    assert {row["pull"] for row in _kept(tmp_path / "out")} == {"#5", f"{REPO}:topic"}
+    # Another branch with its own head is unrelated, and makes the case.
+    api.upload(_run(13, pull=6, head_branch="other"), 3, _record(tmp_path, (FLAKY, True)))
+    section = _pass(api, tmp_path / "out")
+    assert _case_tests(section) == [FLAKY]
+    assert "on 2 pull requests that share no head commit" in section
 
 
 def test_a_record_that_cannot_be_read_is_unread_and_read_by_a_later_pass(tmp_path: Path) -> None:

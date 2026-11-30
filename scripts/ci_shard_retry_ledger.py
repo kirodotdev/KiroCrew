@@ -200,6 +200,7 @@ class _Reader:
             "artifact": artifact["id"],
             "run": run["id"],
             "pull": _pull(run),
+            "branch": _branch(run),
             "head_sha": run["head_sha"],
             "created": artifact["created_at"],
             "url": run.get("html_url") or "",
@@ -244,6 +245,21 @@ def _pull_request_run(run: object, repo: str) -> bool:
         and isinstance(run.get("head_sha"), str)
         and (run.get("repository") or {}).get("full_name") == repo
     )
+
+
+def _branch(run: dict[str, Any]) -> str:
+    """The run's head branch with its repository: a pull request's identity across nights.
+
+    The API lists a run's pull request only while it is open, so the same pull request
+    reads as `#N` on one night and as its branch on a later one; the branch is the same.
+    """
+    repository = (run.get("head_repository") or {}).get("full_name") or "?"
+    return f"{repository}:{run.get('head_branch') or '?'}"
+
+
+def _who(one: dict[str, Any]) -> str:
+    """The pull request a row counts for: its branch, or the label of a row kept without one."""
+    return str(one.get("branch") or one["pull"])
 
 
 def _pull(run: dict[str, Any]) -> str:
@@ -425,10 +441,10 @@ def cases(rows: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]]]]:
     for nodeid, its in green.items():
         heads: dict[str, set[str]] = {}
         for one in its:
-            heads.setdefault(one["pull"], set()).add(one["head_sha"])
+            heads.setdefault(_who(one), set()).add(one["head_sha"])
         if _unrelated(list(heads.values())):
             found.append((nodeid, sorted(its, key=lambda one: (one["created"], one["run"]))))
-    found.sort(key=lambda case: (-len({one["pull"] for one in case[1]}), case[0]))
+    found.sort(key=lambda case: (-len({_who(one) for one in case[1]}), case[0]))
     return found
 
 
@@ -458,7 +474,7 @@ def section(
             "",
         ]
     for nodeid, its in found[:MAX_CASES]:
-        pulls = len({one["pull"] for one in its})
+        pulls = len({_who(one) for one in its})
         lines += [
             f"**Test:** `{ledger.cell(nodeid)}`",
             "",
