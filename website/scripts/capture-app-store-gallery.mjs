@@ -44,7 +44,6 @@ const APPS = [
   ['dev-fleet', 'dev_fleet', 'dev-fleet', '/dev-fleet'],
   ['file-explorer', 'file_explorer', 'file-explorer', '/file-explorer'],
   ['issue-radar', 'issue_radar', 'issue-radar', '/issue-radar'],
-  ['md-notebook', 'md_notebook', 'md-notebook', '/md-notebook'],
   ['mochi', 'mochi', 'mochi', '/mochi', 'shot-1-gallery.png'],
   ['ops-mission-control', 'ops_mission_control', 'ops-mission-control', '/ops-mission-control'],
   ['papyrus', 'papyrus', 'papyrus', '/papyrus'],
@@ -96,11 +95,6 @@ const FIXTURES = {
   '/apps/file-explorer/api/git-status': null,
   '/api/apps/issue-radar/repos': { repos: [], configured: false },
   '/api/apps/issue-radar/overview': { issues: [], pulls: [], totals: {} },
-  '/apps/md-notebook/api/health': { ok: true, features: ['trash', 'vaults', 'settings'] },
-  '/apps/md-notebook/api/settings': {
-    settings: { autoSync: false, autoSyncMins: 10, lastSync: null },
-  },
-  '/apps/md-notebook/api/vaults': { vaults: [], hasPat: false, hasGhAuth: false },
   '/api/apps/ops-mission-control/state': {
     incidents: [], counts: {}, providers: [], rotation: null,
     ledger: { total: 0, promoted: 0, demoted: 0 },

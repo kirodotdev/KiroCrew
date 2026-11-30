@@ -59,7 +59,6 @@ from kiro_crew.owner_only_files import (
     open_log_for_append_owner_only as _open_log_for_append_owner_only,
 )
 from kiro_crew.sandbox import (
-    MD_NOTEBOOK_APP_NAME,
     RLIMIT_PROFILE_BUILD,
     RLIMIT_PROFILE_TOOL,
     app_backend_secret_mask_targets,
@@ -566,16 +565,6 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # the record so a later ceiling re-check never re-resolves a path the app owns.
     _admitted_builtin = is_builtin_app(app_name=app_name, app_root=execution_path)
 
-    # Whether this spawn executes the SHIPPED md-notebook backend — provenance on the
-    # executed path the admission gate above vetted. Only the isolated-startup branch
-    # below reads it: that is the one spawn whose namespace holds an unmasked PAT, so
-    # interpreter startup hooks must not ride along. The state-file carve-out further
-    # down is keyed off the GENERIC ``is_builtin_app`` check instead, because it applies
-    # to every app that owns hidden leaves.
-    _shipped_md_notebook = app_name == MD_NOTEBOOK_APP_NAME and is_builtin_app(
-        app_name=app_name, app_root=execution_path
-    )
-
     if is_module_entry:
         entry = None  # sentinel; no file path for module-style entries
     else:
@@ -1059,35 +1048,16 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # Bundled app backends start with the user site disabled through the shared
     # helper. A non-bundled module-style child keeps its parent's policy because
     # Kiro Crew may itself be installed in the user site, and this ``-m`` launch
-    # supplies no independent import path. md-notebook keeps its stronger ``-I``
-    # contract because it re-admits the exact package root in its script body.
-    #
-    # ``-I`` drops cwd-on-sys.path and ``PYTHONPATH`` (it implies ``-E``), so the
-    # import universe md-notebook needs is restated EXPLICITLY: ``runpy`` (the
-    # machinery behind ``-m``) runs the module after inserting the root Kiro Crew
-    # itself was imported from. Correct across a venv install, a --user install,
-    # and a source tree; ``repr`` keeps both injected strings inert literals.
+    # supplies no independent import path.
     elif entry is None:
         python_bin = sys.executable
         _import_root = str(Path(__file__).resolve().parent.parent.parent)
         cwd = _import_root
-        if _shipped_md_notebook:
-            cmd = platform_compat.isolated_python_argv(
-                "-I",
-                "-c",
-                (
-                    "import runpy, sys; "
-                    f"sys.path.insert(0, {_import_root!r}); "
-                    f"runpy.run_module({entry_point!r}, run_name='__main__', alter_sys=True)"
-                ),
-                executable=python_bin,
-            )
-        else:
-            cmd = platform_compat.isolated_python_argv(
-                "-m",
-                entry_point,
-                executable=python_bin,
-            )
+        cmd = platform_compat.isolated_python_argv(
+            "-m",
+            entry_point,
+            executable=python_bin,
+        )
 
     # --- Exec (shell-launcher) backend ---
     # Explicit `backend.type: "exec"` (exec the entry point file as-is — also

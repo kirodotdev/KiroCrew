@@ -12,7 +12,6 @@ disable each such hook by name. Two kinds of test:
 
 from __future__ import annotations
 
-import asyncio
 import os
 import re
 import shutil
@@ -271,63 +270,6 @@ def test_disable_args_stop_the_hook_even_with_an_event_named_hook(
         check=True,
         capture_output=True,
     )
-    assert not marker.exists()
-
-
-# ── md_notebook ──
-
-
-def _md_use_path_git(monkeypatch) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    monkeypatch.setattr(git_ops, "_git_bin", lambda: shutil.which("git"))
-    # TRUSTED_PATH would hide a newer git a developer put first on PATH.
-    monkeypatch.setattr(git_ops, "TRUSTED_PATH", os.environ["PATH"])
-
-
-@pytest.mark.asyncio
-async def test_md_notebook_run_git_carries_the_disable(
-    repo: Path, tmp_path: Path, monkeypatch
-) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    _md_use_path_git(monkeypatch)
-    _plant(repo, tmp_path / "marker")
-    seen: list[tuple[str, ...]] = []
-    real = asyncio.create_subprocess_exec
-
-    async def spy(*argv, **kw):
-        seen.append(argv)
-        return await real(*argv, **kw)
-
-    monkeypatch.setattr(git_ops.asyncio, "create_subprocess_exec", spy)
-    await git_ops.run_git(["status", "--porcelain"], str(repo))
-    assert seen and "hook.pwn.enabled=false" in seen[-1]
-    assert seen[-1].index("hook.pwn.enabled=false") < seen[-1].index("status")
-
-
-@pytest.mark.asyncio
-async def test_md_notebook_scan_failure_is_a_git_error(repo: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    _md_use_path_git(monkeypatch)
-    with (repo / ".git" / "config").open("a") as fh:
-        fh.write('[hook "a=b"]\n\tcommand = true\n')
-    with pytest.raises(git_ops.GitError):
-        await git_ops.run_git(["status"], str(repo))
-
-
-@needs_config_hooks
-@pytest.mark.asyncio
-async def test_md_notebook_commit_does_not_fire(repo: Path, tmp_path: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    _md_use_path_git(monkeypatch)
-    marker = tmp_path / "marker"
-    _plant(repo, marker)
-    (repo / "a.txt").write_text("b\n")
-    await git_ops.run_git(["add", "-A"], str(repo))
-    await git_ops.run_git(["commit", "-qm", "x"], str(repo))
     assert not marker.exists()
 
 

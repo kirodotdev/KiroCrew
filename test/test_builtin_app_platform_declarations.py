@@ -66,7 +66,6 @@ _NEEDS_BACKEND_CHILD_PROCESS = frozenset(
     {
         "dev_fleet",
         "file_explorer",
-        "md_notebook",
         "workflows",
     }
 )

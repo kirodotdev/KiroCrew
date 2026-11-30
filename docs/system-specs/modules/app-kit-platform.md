@@ -907,8 +907,8 @@ served by its own route through the `agentTools` seam (section 30.1; `issue-rada
 "Repository boundary").
 Notes' gate (`test/test_core_md_notebook_decoupling.py`) pins the rows that still name
 it: the masks, stubs, sweeps and moves for its earlier state layouts, which core keeps
-for a host still holding them, and the security-posture row for its error middleware
-(`md-notebook.md`, "State Layout").
+for a host still holding them (`md-notebook.md`, "State Layout"). Notes ships no wheel
+copy; it runs from its repository at the commit its pin row names.
 Create Folders From Project's gate (`test/test_core_project_scaffolder_decoupling.py`)
 pins that no core string names it: the two host routes its page calls are turned on by
 an enabled app's approved `permissions.api` grant (section 30.2).
@@ -9162,7 +9162,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth and Design Critique the seventh. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh and Notes the eighth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can.
@@ -9208,7 +9208,7 @@ both paths and compares their grants, `test_a_pin_that_declares_more_than_the_fr
 `test_a_grant_family_registered_later_is_frozen_with_no_change`,
 `test_a_frozen_copy_stands_for_the_record_registering_that_copy_writes` and the
 `freeze` and `verify` tests). Personal Shopper's, Create Folders From Project's, Meetings',
-PPTX Maker's, Agent Worlds', Design Tweak's and Design Critique's rows each carry the copy frozen from the parent of the commit that deleted it.
+PPTX Maker's, Agent Worlds', Design Tweak's, Design Critique's and Notes' rows each carry the copy frozen from the parent of the commit that deleted it.
 
 **The row freezes the limit inputs too.** Rows 1 to 4 and 9 of the table below are
 limits whose input only the wheel copy supplied, so with the copy deleted each failed
@@ -10628,7 +10628,7 @@ a directory the app creates later is in that session's view until it ends. For t
 reason a backend replaces the files inside a declared directory, never the directory: one
 it removes and creates again is in the view of every session that started before.
 
-**Built-ins.** Notes (`md-notebook`) declares its `state/` directory. Ops Mission Control's provider tokens live at the
+**Built-ins.** Notes (`md-notebook`) declares its `state/` directory; it ships no wheel copy, so its pin row's frozen `credentialMasks` keeps that mask in the built-in leg (§ 33, row 9). Ops Mission Control's provider tokens live at the
 data-home root, outside its data directory, so they keep their core rows until the
 store moves under `apps/ops-mission-control/data/` (#32681; see `ops-mission-control.md`,
 "Repository boundary").

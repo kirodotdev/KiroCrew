@@ -12,8 +12,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { lazy } from 'react'
 
-// No editor stub is needed for the code surfaces any more. The editor pages
-// (/papyrus, /md-notebook) reach Pierre only through `src/pierre`, whose public
+// No editor stub is needed for the code surfaces any more. The editor page
+// (/papyrus) reaches Pierre only through `src/pierre`, whose public
 // wrappers hold the `@pierre/diffs` runtime behind `React.lazy` — importing a
 // page module therefore pulls no highlighter and no shadow-DOM renderer, only a
 // thenable that this test never resolves. (Monaco, which the earlier revision

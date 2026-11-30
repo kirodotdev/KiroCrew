@@ -110,7 +110,7 @@ agent loads only the one it needs.
 | [turn-stats-footer.md](turn-stats-footer.md) | The per-turn token and timing footer: capture, persistence, and the frontend render gates. |
 | [workflow-chat-cards.md](workflow-chat-cards.md) | Rendering a workflow run's progress as a chat card. |
 | [themes.md](themes.md) | The theme tier model and the CSS variable contract. |
-| [md-notebook.md](md-notebook.md) | The inline markdown viewer and editor. |
+| [md-notebook.md](md-notebook.md) | The Notes app's state moves and sandbox masks core keeps; the app ships from its own repository. |
 | [side.md](side.md) | The chat side panel. |
 | [browser.md](browser.md) | The agent's browser: Browser Harness behind a gateway CDP relay, streamed into the chat as a live card the person can take over; the `browser` MCP tool's ops, the Preview tab, and the retired keys. |
 

@@ -1347,11 +1347,6 @@
         "skip": "Skip"
       }
     },
-    "mdNotebook": {
-      "row": {
-        "deleteConfirm": "You can restore it from <trash>.trash</trash>. Trashed notes aren't synced to the remote."
-      }
-    },
     "mochi": {
       "chatPanel": {
         "open_in_file_explorer": "Open in File Explorer",

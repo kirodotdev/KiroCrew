@@ -484,7 +484,6 @@
   "apps.mochi.stats.peeks",
   "apps.mochi.stats.screenshots",
   "apps.mochi.watchPanel.clear_confirm_desc",
-  "apps.mdNotebook.settings.knowledgeAddedCount",
   "components.reportProblemModal.diagnostics_secrets_redacted",
   "components.reportProblemModal.diagnostics_in_files",
   "apps.mochi.stats.walks",

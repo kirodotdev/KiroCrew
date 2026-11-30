@@ -2,8 +2,8 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Fourteen apps ship inside the Kiro Crew package (Papyrus,
-Mochi, Dev Fleet, Notes and the rest), and almost all of them are **off
+backend process. Thirteen apps ship inside the Kiro Crew package (Papyrus,
+Mochi, Dev Fleet, Files and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
 
@@ -77,7 +77,6 @@ Each line below is drawn from the app's own manifest description.
 | App | What it does |
 |---|---|
 | **Papyrus** (`papyrus`) | A LaTeX paper editor with live PDF preview and an AI co-author. |
-| **Notes** (`md-notebook`) | A markdown notebook that lives in a git repository, so your notes are versioned and readable by any other editor. |
 
 ### Run work on its own
 
@@ -187,8 +186,8 @@ After the switch the app updates and uninstalls like any App Store app, and once
 uninstalled it stays uninstalled.
 
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
-From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak and Design Critique no
-longer ship one.
+From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique and
+Notes no longer ship one.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro

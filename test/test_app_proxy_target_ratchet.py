@@ -50,7 +50,7 @@ def test_no_builtin_rebuilds_the_signed_target_from_decoded_request() -> None:
     # If the glob or the markers ever stop matching anything, the ratchet is
     # dead and would pass vacuously -- fail loudly instead.
     assert scanned >= 2, (
-        f"expected to scan at least the md_notebook and dev_fleet backends, scanned {scanned}; "
+        f"expected to scan at least two backends (dev_fleet's among them), scanned {scanned}; "
         "the discovery glob or the HMAC markers no longer match the tree"
     )
     assert not offenders, (

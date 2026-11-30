@@ -189,23 +189,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.issueRadar.manifest.use_case_1'],
     configuration: ['apps.issueRadar.manifest.configuration_1'],
   },
-  'md-notebook': {
-    displayName: 'apps.mdNotebook.manifest.display_name',
-    description: 'apps.mdNotebook.manifest.description',
-    pageLabel: 'apps.mdNotebook.manifest.page_label',
-    highlights: [
-      'apps.mdNotebook.manifest.highlight_1',
-      'apps.mdNotebook.manifest.highlight_2',
-      'apps.mdNotebook.manifest.highlight_3',
-      'apps.mdNotebook.manifest.highlight_4',
-      'apps.mdNotebook.manifest.highlight_5',
-      'apps.mdNotebook.manifest.highlight_6',
-      'apps.mdNotebook.manifest.highlight_7',
-      'apps.mdNotebook.manifest.highlight_8',
-    ],
-    useCases: ['apps.mdNotebook.manifest.use_case_1'],
-    configuration: ['apps.mdNotebook.manifest.configuration_1'],
-  },
   'mochi': {
     displayName: 'apps.mochi.manifest.display_name',
     description: 'apps.mochi.manifest.description',

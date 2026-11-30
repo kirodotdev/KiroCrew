@@ -234,9 +234,6 @@ PermissionOption
 # The separate KiroCrewApps repository (app-kit-platform.md)
 EditorialAssets
 
-# Browser File System Access API (md-notebook.md)
-showDirectoryPicker
-
 # neonize, the WhatsApp client library (messaging.md)
 build_audio_message
 build_poll_vote_creation

@@ -114,11 +114,6 @@ function selectRowLive(st: RootState, localSlotKey: string) {
 
 /* ROW_META_CLS / ROW_TITLE_CLS / ROW_STATUS_CLS come from components/listShell,
  * shared with the Crew Members roster so the two lists sit on one type scale. */
-/* A SECOND surface tracks the three listShell row sizes: the Notes app's left rail
- * (`apps/md-notebook/constants.ts`, `RAIL_TYPE`) mirrors them so the two
- * sidebars read as one scale. The agreement is by copied value, not a shared
- * token — nothing goes red if these move. Change a size in listShell and update
- * `RAIL_TYPE` in the same commit, or the rail silently diverges. */
 
 /** The secondary line's three shapes, as whole class strings. The eight status
  *  branches that render this line each used to spell the type classes out, so a

@@ -100,7 +100,6 @@ const ROUTES = [
   { path: '/ops-mission-control', name: 'app-ops-mission-control', ready: 'Checkout latency above budget' },
   { path: '/crew-companion', name: 'app-crew-companion', ready: 'Set your break rhythm' },
   { path: '/projects', name: 'app-task-runner', ready: 'No runs yet' },
-  { path: '/md-notebook', name: 'app-md-notebook', ready: 'Release checklist' },
   { path: '/mochi', name: 'app-mochi', ready: 'Write the release notes' },
   { path: '/spec-builder', name: 'app-spec-builder', ready: 'Plan your next feature with a spec' },
 ]
@@ -142,7 +141,6 @@ const detail = {
  */
 const ACC = '111122223333'
 const nullSummary = { storage: null, sites: null, tasks: null, costMonthToDate: null }
-const NOTE_PATH = 'release-checklist.md'
 const INCIDENT = {
   incident_id: 'inc-1', status: 'investigating', operating_mode: 'observe', claimed_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z', slot_key: '', slack_thread_ts: '', ledger_matches: [], diagnosis: '',
@@ -200,17 +198,6 @@ const APP_FIXTURES = new Map([
   ['/api/apps/mochi/plan', { tasks: [{ id: 't1', type: 'remind', action: 'Write the release notes', done: false }], narrative: 'Write the release notes', mood: 'calm' }],
   ['/api/apps/mochi/activity', { entries: [] }],
   ['/api/apps/mochi/manifest', { version: '1.0.0' }],
-  ['/apps/md-notebook/api/health', { ok: true, features: [
-    'trash', 'move', 'createdAt', 'attach', 'changes', 'saveGuard', 'forget', 'pat', 'newNote', 'duplicate',
-    'localOnly', 'autoCommit', 'trashOpen', 'knowledge', 'pickFolder', 'settings', 'autoSyncLoop',
-  ] }],
-  ['/apps/md-notebook/api/vaults', { vaults: [{
-    id: 'local-notes', name: 'My Notes', repo: '', branch: 'main', localPath: '/home/user/notes', readOnly: false,
-    external: true, localOnly: true, knowledge: false, knowledgeSourceId: null,
-  }], hasPat: false, hasGhAuth: false }],
-  ['/apps/md-notebook/api/settings', { settings: { autoSync: false, autoSyncMins: 10, lastSync: {} } }],
-  ['/apps/md-notebook/api/notes', { notes: [{ path: NOTE_PATH, title: 'Release checklist', mtime: 1767225600, size: 120, createdAt: 1767225600 }] }],
-  ['/apps/md-notebook/api/changes', { rev: 1, changed: [], watching: true }],
 ])
 
 /** Runs in the page: returns every element that is a card in a reference theme and nothing in kiro-light. */

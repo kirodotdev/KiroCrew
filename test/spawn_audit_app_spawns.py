@@ -390,31 +390,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "apps/builtins/code_review_sage/tests/test_backend_routes_coverage.py::_drive",
         "apps/builtins/code_review_sage/tests/test_routes_parts_composition_contract.py"
         "::test_a_patched_function_on_a_copy_is_what_a_moved_caller_awaits",
-        # md-notebook shells out to the real git binary rather than a pure-Python
-        # implementation, because a server refuses a push from the shallow clone
-        # isomorphic-git produces. The command is the literal "git"; the remote
-        # URL and branch are validated by `validate_remote_url` / `validate_ref`
-        # before they reach argv (rejecting a leading "-" and the ext::/fd::
-        # transport helpers, which name a program for git to run), and a "--"
-        # terminates option parsing ahead of the positionals. No shell.
-        "apps/builtins/md_notebook/git_ops.py::run_git",
-        # Fixed argv `<gh> auth token`: the subcommand is constant and the
-        # binary comes from `_find_gh()`, which probes known install paths —
-        # neither is caller- or agent-supplied.
-        "apps/builtins/md_notebook/server.py::_gh_token_sync",
-        # Fixed argv `osascript -e <constant AppleScript>` for the macOS folder
-        # picker; the script is a module constant with nothing substituted in.
-        "apps/builtins/md_notebook/server_host.py::_pick_folder_sync",
-        # Fixed argv `<file manager> <dir>` to reveal a vault's `.trash` in
-        # Finder / the desktop file manager. No shell. The binary is an absolute
-        # module constant (`/usr/bin/open`, `/usr/bin/xdg-open`) resolved from a
-        # platform map and existence-checked — deliberately NOT from PATH, whose
-        # front is agent-writable and could hold an `open` shim. The single
-        # argument is not caller-supplied: `api_trash_open` takes no path and
-        # derives the directory from the vault descriptor via
-        # `vault_mutation_path`, which rejects `..`, absolute values and any
-        # symlink escaping the vault, so the argv cannot be pointed elsewhere.
-        "apps/builtins/md_notebook/server_host.py::_reveal_folder_sync",
         # Issue Radar GitLab access — the glab counterpart of _gh_run, and benign
         # for the same reasons, with ONE extra agent-reachable input that gh does
         # not have: the HOST.

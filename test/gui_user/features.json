@@ -3,16 +3,16 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 161,
+    "nightly": 160,
     "native-only": 13,
     "needs-secret": 25,
     "excluded": 24,
-    "total": 265
+    "total": 264
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
-    "P2": 156,
+    "P2": 155,
     "P3": 62
   },
   "per_feature": {
@@ -123,7 +123,7 @@
     },
     "apps": {
       "smoke": 3,
-      "nightly": 8,
+      "nightly": 7,
       "native-only": 2,
       "needs-secret": 5,
       "excluded": 2
@@ -3431,36 +3431,6 @@
         "app-file-explorer-browse"
       ],
       "component": "website/src/apps/file-explorer/FileExplorerPage.tsx"
-    },
-    {
-      "id": "app-md-notebook-attach-edit",
-      "feature": "apps",
-      "title": "Notes: enable the app, attach a local vault and edit a note",
-      "user_story": "As a writer, I want to attach an existing markdown folder as a vault and edit a note in place, so that my notes stay versioned and portable beside the agent.",
-      "start_url": "/md-notebook",
-      "entry_path": "Apps > Library > Notes > Enable > Rail > Notes (/md-notebook) > Connect vault > Attach existing folder > open note > click block to edit",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Attach-folder path needs no credentials; use a scratch git repo created by the lane. Backend is a managed subprocess on an auto port proxied at /apps/md-notebook/api. Cloning a private repo or sync needs a PAT/gh and a remote and is not asserted."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 6,
-      "rationale": "Local folder attach + in-place edit is fully offline and headless-capable, spawning only the app backend and git on a local tree; git clone/push variants would be needs-secret.",
-      "source": [
-        "src/kiro_crew/apps/builtins/md_notebook/app.json",
-        "src/kiro_crew/apps/builtins/md_notebook/server.py",
-        "website/src/apps/md-notebook/MdNotebookPage.tsx",
-        "website/src/apps/md-notebook/ConnectVault.tsx",
-        "docs/system-specs/modules/md-notebook.md"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-md-notebook-attach-edit",
-        "apps-notes-enable-and-attach-local-vault"
-      ],
-      "component": "website/src/apps/md-notebook/MdNotebookPage.tsx"
     },
     {
       "id": "app-spec-builder-requirements",

@@ -2201,11 +2201,6 @@ jobs:
         group: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       SHARD_COUNT: 8
-      # windows-latest subprocess spawn + filesystem latency is slow and
-      # highly variable; the md_notebook git-ops default (30s) intermittently
-      # times out on plain `git add` here (#1673). Give git invocations a
-      # wider budget on this job only.
-      MDNB_GIT_TIMEOUT_SEC: 120
       KIROCREW_TMP_RESIDUE_STRICT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -3224,12 +3219,6 @@ jobs:
 
       - name: Install dependencies
         run: uv pip install --system -e ".[voice,desktop]" --group dev
-
-      - name: Widen git-operation timeout (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          echo "MDNB_GIT_TIMEOUT_SEC=120" >> "$GITHUB_ENV"
 
       - name: Select test files to repeat
         id: scope
