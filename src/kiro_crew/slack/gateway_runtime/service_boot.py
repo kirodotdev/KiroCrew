@@ -151,8 +151,10 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     would trade a blocking bug for a thread-affinity one. The session map,
     which holds no asyncio primitives, is the exception: it is built in a
     worker thread so its startup read can retry a Windows sharing violation.
-    So is the skills loader, which holds none either and resolves every
-    ``skills.extra_paths`` root while it is built.
+    So is the skills loader, which holds none either. It is built without the
+    ``skills.extra_paths`` roots, whose resolve waits on a slow or unreachable
+    mount; a tracked background task screens and adds them, so neither the loop
+    nor the dashboard bind waits for that mount.
     (Other sync
     filesystem steps — e.g. agent-config install — remain on the loop;
     they are bounded small-file work, not usage-scaled. The builtin-skills
@@ -330,7 +332,38 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     # it may replace them, so its cost scales with what users put in the
     # skills dir — it must gate neither the event loop nor the dashboard
     # socket. Listings pick the synced skills up as soon as it completes.
-    skills = await asyncio.to_thread(lambda: SkillsLoader(install_builtins=False))
+    # The configured extra roots follow the same rule: the loader is built
+    # without them and a tracked task screens and adopts them, so a root on an
+    # unreachable share holds neither the loop nor the bind. A session started
+    # before the adoption lands has no skills from those roots in its index.
+    from dataclasses import replace
+
+    cfg = self._cfg
+    no_extra_roots = replace(cfg, skills=replace(cfg.skills, extra_paths=[]))
+    skills = await asyncio.to_thread(
+        lambda: SkillsLoader(install_builtins=False, config=no_extra_roots)
+    )
+    boot_roots = skills._configured_extra_paths
+
+    def _adopt_unless_reloaded(screened: list[Path]) -> None:
+        # An empty result is what the loader was built with. A config reload that
+        # adopted while the screening ran holds the newer roots: each adoption
+        # installs a new list, so identity tells. The lock keeps one from landing
+        # between the check and the adoption.
+        with skills._roots_lock:
+            if screened and skills._configured_extra_paths is boot_roots:
+                skills._adopt_extra_paths(screened)
+
+    async def _adopt_extra_skill_roots() -> None:
+        try:
+            screened = await asyncio.to_thread(skills._screen_extra_paths, cfg)
+            await asyncio.to_thread(_adopt_unless_reloaded, screened)
+        except Exception:
+            logger.warning("skills.extra_paths screening failed", exc_info=True)
+
+    _extra_roots_task = asyncio.create_task(_adopt_extra_skill_roots())
+    self._background_tasks.add(_extra_roots_task)
+    _extra_roots_task.add_done_callback(self._background_tasks.discard)
     # The in-place restarts end in os.execv, which kills the usage ledger's
     # daemon flush thread with up to 60 s of hits still in memory. The pre-exec
     # seam runs this before both of them; _shutdown_and_exit flushes on its own.
