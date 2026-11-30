@@ -133,9 +133,7 @@ class HostCheck(NamedTuple):
     addresses: tuple[str, ...]
 
 
-_pool: concurrent.futures.ThreadPoolExecutor | None = (
-    None  # process-cache-ok: worker threads, no per-test data
-)
+_pool: concurrent.futures.ThreadPoolExecutor | None = None  # process-cache-ok: worker threads only
 _pool_lock = threading.Lock()
 #: host -> the lookup running for it now, shared by every caller on any loop.
 _inflight: dict[str, concurrent.futures.Future[list[str]]] = {}
