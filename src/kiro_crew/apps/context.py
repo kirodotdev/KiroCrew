@@ -297,26 +297,47 @@ class AppContext:
 
         return Path(bridges.app_skills_dir(self.name))
 
-    def is_restricted_session(self, request: Any) -> bool:
-        """Whether *request* comes from a restricted session (seam level 22).
+    async def is_restricted_session(self, request: Any) -> bool:
+        """Whether *request*'s session must not leave a durable trace (seam level 22).
 
-        ``kiro_crew.dashboard.handlers._shared._is_restricted_session``, the predicate
-        the host's own memory routes ask, keyed on the request's ``X-Session-Key``: an
-        incognito or guest session, one that inherited a memory mode other than
-        persistent, a restricted slot, or a channel conversation marked private. A
-        route handler refuses a write such a session must not make. A request with no
-        dashboard state cannot be judged, so it answers ``True``.
+        The two halves of the host's own memory write gate, in its order
+        (``dashboard.handlers.memory._memory_write_gate``). First
+        ``_recognize_session``: a missing ``X-Session-Key``, a key no live slot,
+        session, channel conversation or saved transcript owns, and a saved private
+        mode all answer ``True``, because the second half alone answers ``False`` for a
+        key it does not know. Then ``_is_restricted_session``: an incognito or guest
+        session, one that inherited a memory mode other than persistent, a restricted
+        slot, or a channel conversation marked private. The recognition is audited as
+        operation ``<app>.session_check``, the app half taken from this context. A
+        request with no dashboard state, and a check that raises, answer ``True``.
 
-        Not gated by a permission: it only ever removes access. The import is lazy so
-        this module keeps its aiohttp-free import.
+        Not gated by a permission: it only ever removes access. The imports are lazy
+        so this module keeps its aiohttp-free import.
         """
         http_app = getattr(request, "app", None)
         state = http_app.get("state") if http_app is not None else None
         if state is None:
             return True
-        from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+        from kiro_crew.dashboard.handlers._shared import (
+            _is_restricted_session,
+            _read_session_key,
+        )
+        from kiro_crew.dashboard.handlers.cron import _recognize_session
+        from kiro_crew.history import is_incognito_transcript
 
-        return bool(_is_restricted_session(state, request))
+        try:
+            refusal = await _recognize_session(
+                state,
+                _read_session_key(request),
+                f"{self.name}.session_check",
+                blocks_persisted_mode=is_incognito_transcript,
+            )
+            if refusal is not None:
+                return True
+            return bool(_is_restricted_session(state, request))
+        except Exception:  # noqa: BLE001 - an unjudged session is a restricted one
+            self.logger.warning("the session check failed; treating the session as restricted")
+            return True
 
 
 def manifest_declares_routes(manifest: dict[str, Any]) -> bool:

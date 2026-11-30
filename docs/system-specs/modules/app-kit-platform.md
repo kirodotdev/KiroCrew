@@ -10874,7 +10874,7 @@ that wants one helper does not pay for the security stack.
 | Host tools (level 22) | `node_bin_dirs()`, `find_node_tool(name, base_path)`, `isolated_python_argv(*args, executable, force_isolation)` | `env.node_bin_dirs`, `env.find_node_tool`, `platform_compat.isolated_python_argv` |
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
-| In-process context (level 22) | `ctx.skills_dir`, `ctx.is_restricted_session(request)` | `apps.bridges.app_skills_dir(ctx.name)`; `dashboard.handlers._shared._is_restricted_session(request.app["state"], request)` |
+| In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)` | `apps.bridges.app_skills_dir(ctx.name)`; the two halves of `dashboard.handlers.memory._memory_write_gate` in its order: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
 | Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking` |
 | Outbound URLs (level 14) | `vet_public_url(url)`, `UrlRejectedError`, `address_is_not_public(address)` | `link_unfurl.vet_unfurl_url`, `link_unfurl.UnfurlRejected`, `link_unfurl.address_is_not_public` |
@@ -10998,9 +10998,13 @@ from their owners, so an `except` against either spelling catches both. Two cont
 members join them for an in-process app, neither gated by a permission. `ctx.skills_dir` is
 `app_skills_dir` for the context's own name, the namespaced folder registration writes,
 so it names no other app's folder and asking creates nothing. `ctx.is_restricted_session`
-is the memory routes' own predicate over the request's session key, and a request without
-dashboard state answers `True`, so it can only remove access. The pin tool counts both at
-level 22 through `_CONTEXT_SEAMS`.
+is a coroutine that runs both halves of the memory write gate in its order, because the
+restricted-mode half alone answers `False` for a key it does not know: recognition first,
+so a missing key, a key no live slot, session, channel or saved transcript owns, and a
+saved private mode answer `True`, and then the restricted-mode predicate. The recognition
+is audited under `<app>.session_check`, with the app half from the context. A request
+without dashboard state and a check that raises answer `True`, so it can only remove
+access. The pin tool counts both members at level 22 through `_CONTEXT_SEAMS`.
 
 **Verified download** (level 20). `verified_download(url, dest, *, sha256, size)` in a
 spawned backend and `ctx.verified_download(...)` in-process are one call,

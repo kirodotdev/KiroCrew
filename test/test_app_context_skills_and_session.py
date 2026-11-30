@@ -4,11 +4,12 @@
 What is pinned: the error names are the gateway's own classes, so an ``except`` against
 either spelling catches both; ``ctx.skills_dir`` is the registration's own folder for the
 context's name and no other; and ``ctx.is_restricted_session`` is the host's own predicate,
-answering ``True`` when it has no state to judge by.
+answering ``True`` for a session it has no state, no key or no record for.
 """
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,6 +20,7 @@ from kiro_crew.apps import backend_sdk as sdk
 from kiro_crew.apps import bridges, job_sdk, spawn_sdk
 from kiro_crew.apps.backend_sdk import errors as sdk_errors
 from kiro_crew.apps.context import AppContext
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 APP = "seam-probe"
 
@@ -79,26 +81,100 @@ def test_skills_dir_is_read_at_each_access(monkeypatch, tmp_path: Path) -> None:
 
 # ── ctx.is_restricted_session ───────────────────────────────────────────────
 
+_RECOGNIZE = "kiro_crew.dashboard.handlers.cron._recognize_session"
+_RESTRICTED = "kiro_crew.dashboard.handlers._shared._is_restricted_session"
 
-def _request(state: Any, session_key: str = "dashboard:ui") -> SimpleNamespace:
-    return SimpleNamespace(app={"state": state}, headers={"X-Session-Key": session_key})
+
+def _request(state: Any, session_key: str | None = "dashboard:ui") -> SimpleNamespace:
+    headers = {} if session_key is None else {"X-Session-Key": session_key}
+    return SimpleNamespace(app={"state": state}, headers=headers)
 
 
-def test_is_restricted_session_is_the_host_predicate(monkeypatch, tmp_path: Path) -> None:
-    seen: list[tuple] = []
+def _check(ctx: AppContext, request: Any) -> bool:
+    return asyncio.run(
+        asyncio.wait_for(ctx.is_restricted_session(request), timeout=FALLBACK_TIMEOUT_SECS)
+    )
+
+
+def _never(*args: Any, **kwargs: Any) -> bool:
+    raise AssertionError("the restricted-mode half ran for a session it did not recognise")
+
+
+def test_both_halves_of_the_host_gate_run_in_its_order(monkeypatch, tmp_path: Path) -> None:
+    from kiro_crew.history import is_incognito_transcript
+
+    calls: list[tuple] = []
+
+    async def recognize(state, sk, operation, *, blocks_persisted_mode):
+        calls.append(("recognize", state, sk, operation, blocks_persisted_mode))
+        return None
 
     def judge(state: Any, request: Any) -> bool:
-        seen.append((state, request))
-        return request.headers["X-Session-Key"] == "web:guest-1"
+        calls.append(("restricted", state, request))
+        return request.headers["X-Session-Key"].strip() == "web:guest-1"
 
-    monkeypatch.setattr("kiro_crew.dashboard.handlers._shared._is_restricted_session", judge)
+    monkeypatch.setattr(_RECOGNIZE, recognize)
+    monkeypatch.setattr(_RESTRICTED, judge)
     ctx = _ctx(tmp_path)
     state = object()
-    guest = _request(state, "web:guest-1")
+    guest = _request(state, " web:guest-1 ")
     owner = _request(state)
-    assert ctx.is_restricted_session(guest) is True
-    assert ctx.is_restricted_session(owner) is False
-    assert seen == [(state, guest), (state, owner)]
+    assert _check(ctx, guest) is True
+    assert _check(ctx, owner) is False
+    operation = f"{APP}.session_check"
+    assert calls == [
+        ("recognize", state, "web:guest-1", operation, is_incognito_transcript),
+        ("restricted", state, guest),
+        ("recognize", state, "dashboard:ui", operation, is_incognito_transcript),
+        ("restricted", state, owner),
+    ]
+
+
+def test_a_session_the_host_does_not_recognise_is_restricted(monkeypatch, tmp_path: Path) -> None:
+    async def refuse(state, sk, operation, *, blocks_persisted_mode):
+        return object()
+
+    monkeypatch.setattr(_RECOGNIZE, refuse)
+    monkeypatch.setattr(_RESTRICTED, _never)
+    assert _check(_ctx(tmp_path), _request(object(), "dashboard:made-up-slot")) is True
+
+
+@pytest.fixture
+def audit_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    recorder = SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: recorder)
+    return rows
+
+
+def test_a_missing_session_key_is_restricted_and_audited_as_the_app(
+    monkeypatch, tmp_path: Path, audit_rows
+) -> None:
+    monkeypatch.setattr(_RESTRICTED, _never)
+    assert _check(_ctx(tmp_path), _request(SimpleNamespace(), None)) is True
+    assert [(r["operation"], r["outcome"], r["resources"]) for r in audit_rows] == [
+        (f"{APP}.session_check", "denied", "missing_session_key")
+    ]
+
+
+def test_a_made_up_session_key_is_restricted(monkeypatch, tmp_path: Path, audit_rows) -> None:
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.cron_caller_session._probe_persisted_session",
+        lambda slot_name: (False, None),
+    )
+    monkeypatch.setattr(_RESTRICTED, _never)
+    state = SimpleNamespace(_slots={}, _restricted_keys=set(), sessions=None, subagents=None)
+    assert _check(_ctx(tmp_path), _request(state, "dashboard:made-up-slot")) is True
+    assert [r["outcome"] for r in audit_rows] == ["denied"]
+
+
+def test_a_check_that_raises_is_restricted(monkeypatch, tmp_path: Path) -> None:
+    async def broken(state, sk, operation, *, blocks_persisted_mode):
+        raise RuntimeError("state unreadable")
+
+    monkeypatch.setattr(_RECOGNIZE, broken)
+    monkeypatch.setattr(_RESTRICTED, _never)
+    assert _check(_ctx(tmp_path), _request(object())) is True
 
 
 @pytest.mark.parametrize(
@@ -106,8 +182,5 @@ def test_is_restricted_session_is_the_host_predicate(monkeypatch, tmp_path: Path
     [SimpleNamespace(app={}, headers={}), SimpleNamespace(headers={}), object()],
 )
 def test_a_request_with_no_state_is_restricted(monkeypatch, tmp_path: Path, request_) -> None:
-    def never(state: Any, request: Any) -> bool:
-        raise AssertionError("judged without a state")
-
-    monkeypatch.setattr("kiro_crew.dashboard.handlers._shared._is_restricted_session", never)
-    assert _ctx(tmp_path).is_restricted_session(request_) is True
+    monkeypatch.setattr(_RESTRICTED, _never)
+    assert _check(_ctx(tmp_path), request_) is True

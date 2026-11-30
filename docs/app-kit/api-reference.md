@@ -2355,20 +2355,23 @@ if gate is None:
 
 ### Restricted session (`ctx.is_restricted_session`)
 
-Level 22. Whether a request comes from a session that must not leave a durable trace:
-an incognito or guest chat, one that inherited a non-persistent memory mode, a
-restricted slot, or a channel conversation marked private. It is the check the host's
-own memory routes make, read from the request's `X-Session-Key`.
+Level 22. A coroutine: whether a request's session must not leave a durable trace. It
+runs the host's own memory write check, both halves in its order. First the session must
+be one the host recognises: a request with no `X-Session-Key`, or a key no live chat,
+session, channel conversation or saved transcript owns, answers `True`. Then its mode: an
+incognito or guest chat, one that inherited a non-persistent memory mode, a restricted
+slot, or a channel conversation marked private answers `True` too.
 
 ```python
 async def save_note(request, ctx):
     restricted = getattr(ctx, "is_restricted_session", None)
-    if restricted is None or restricted(request):
+    if restricted is None or await restricted(request):
         return web.json_response({"error": "not saved from this session"}, status=403)
     ...
 ```
 
-A request with no dashboard state answers `True`. No permission gates it, because it only
+A request with no dashboard state, and a check that fails, answer `True`. Each answer is
+audited as operation `<app>.session_check`. No permission gates it, because it only
 removes access. On a host without it, refuse the write, as above.
 
 ### Skills folder (`ctx.skills_dir`)
