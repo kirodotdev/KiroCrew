@@ -1,4 +1,4 @@
-"""Every level-23 chat slot refusal leaves exactly one SEL denial row, and an allowed call none.
+"""Every level-24 chat slot refusal leaves exactly one SEL denial row, and an allowed call none.
 
 A refusal an app meets through ``ctx.chat_slots`` must be as visible in the security
 event log as the one it meets through the matching dashboard route, so each writes one

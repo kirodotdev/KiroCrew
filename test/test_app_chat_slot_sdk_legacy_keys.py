@@ -2,7 +2,7 @@
 
 A built-in that opened its worker slots under a prefix of its own (a crew's
 ``crew-<id>``) would lose them on moving to ``ctx.chat_slots``, whose keys are
-``<app>-<id>``. Its pin row carries that prefix (App Kit seam level 23), and what these
+``<app>-<id>``. Its pin row carries that prefix (App Kit seam level 24), and what these
 tests pin is how narrow it is: only the app whose row froze it may spell a key under it,
 a slot under it is the app's only when it carries the app's name, and ``open`` never
 creates a slot under it, so a prefix that is not namespaced to the app opens no key

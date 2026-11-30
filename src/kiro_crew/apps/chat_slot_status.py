@@ -1,4 +1,4 @@
-"""The read-only status of an app's own chat slot, with no transcript (seam level 23).
+"""The read-only status of an app's own chat slot, with no transcript (seam level 24).
 
 An app that drives worker slots needs to know whether each one is busy, queued,
 waiting on a person or interrupted, to paint its own board or decide whether to wake

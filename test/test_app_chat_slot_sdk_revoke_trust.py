@@ -2,7 +2,7 @@
 
 An app that stops its worker (a paused crew, a disabled app) must make the worker's
 session ask again before the next tool call runs, and reached
-``chat_utils_slots.revoke_slot_trust`` by private name to do it (App Kit seam level 23).
+``chat_utils_slots.revoke_slot_trust`` by private name to do it (App Kit seam level 24).
 What these tests pin is that the seam only ever removes: it clears the trust of the
 app's own live slot and of the slots sharing its session, drops the session's cached
 auto policy, grants nothing, touches no other session, and leaves a record of the

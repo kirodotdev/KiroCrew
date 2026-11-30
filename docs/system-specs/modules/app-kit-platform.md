@@ -11516,7 +11516,7 @@ approval and stop paths a typed dashboard message takes.
 **One level for the batch.** Level 7 is the level of every seam in the open batch
 (#26967, comment 6844003956), as `strictSession` joined level 2
 (§30.1). An app tests for `ctx.chat_slots` itself, never the level alone. Level 21 added
-keywords to `open`, `archive` and `send`, and level 23 the methods `slots`, `status`,
+keywords to `open`, `archive` and `send`, and level 24 the methods `slots`, `status`,
 `set_model`, `revoke_trust`, `set_close_hooks`, `clear_close_hooks` and
 `nudge_stop_reasons` and the `agent` and `workspace` keywords of `open`; an app tests for a method with `getattr` and
 an older host raises `TypeError` for a keyword it lacks. The pin tool counts
@@ -11563,7 +11563,7 @@ probe; not a sensitive path; not overlapping the data home), audited under
 carrying the route's `code`) and creates nothing; `model` must be a string and rides
 `get_or_create_slot(model=)`, `""` leaving the choice to the chat runner's own
 resolution at each turn. `_project_picked` is not set: the app chose the directory, not
-a person. `open(..., agent=, workspace=)` (level 23) stamps a NEW slot too. `agent` is
+a person. `open(..., agent=, workspace=)` (level 24) stamps a NEW slot too. `agent` is
 resolved off the event loop before that last lookup by
 `slot_create._resolved_birth_bindings`, the resolution the route runs (in the judged
 project's scope, re-read once after a snapshot rescan); one whose bindings run the session
@@ -11595,9 +11595,9 @@ object to be the live slot under its key (`_require_live`): an object the app ke
 after archiving still carries its stamp, while the key may hold another app's slot. `get`, `restore` and
 `transcript` answer only the app's own slot: a restored transcript another owner holds
 is not returned, a foreign live slot's transcript is `[]`, and a saved transcript is
-read (off the loop) only when its metadata's `app` is `ctx.name`. `slots` (level 23)
+read (off the loop) only when its metadata's `app` is `ctx.name`. `slots` (level 24)
 lists the live slots `owns` holds for, read from the registry without blocking, so a
-slot whose key only spells the app's prefix is not listed. `status` (level 23) answers
+slot whose key only spells the app's prefix is not listed. `status` (level 24) answers
 only the app's own live slot, through `get`, and carries no transcript
 (`apps/chat_slot_status.py`): the state fields of the slot's own sidebar row
 (`STATUS_ROW_FIELDS`, so `pending_approval` and `needs_input` are the dashboard's
@@ -11611,7 +11611,7 @@ title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredac
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.
 
-**Model** (level 23). `set_model` (`apps/chat_slot_controls.py`, `switch_model`) is the
+**Model** (level 24). `set_model` (`apps/chat_slot_controls.py`, `switch_model`) is the
 between-turns switch an app made by writing `slot.model` and arming the reset by name. It
 requires the live slot (`_require_live`) and holds the id to the model picker's rules
 for a caller that is not the owner: `_is_jev_route_pick` refuses "Auto (decision
@@ -11641,7 +11641,7 @@ wording, an object the app kept after its key moved on writes `STALE_SLOT_DENIED
 the refused "Auto (decision model)" arm writes `switch_slot_model`'s owner-only row
 (`chat_slot_model_jev_route`, `source="owner_only"`), attributed to `app:<ctx.name>`.
 
-**Trust revoke** (level 23). `revoke_trust` (`chat_slot_controls.revoke_trust`) is the
+**Trust revoke** (level 24). `revoke_trust` (`chat_slot_controls.revoke_trust`) is the
 stop an app ran by name on a worker it had to halt. It requires the live slot and the
 slot's own session and transcript (`slot_ownership.app_owns_slot_session`, the mode
 picker's rule for an app), before anything changes, because the revoke clears
@@ -11658,7 +11658,7 @@ that took a held `_trust` away writes one `mode_change:normal` / `disabled` row 
 `app:<ctx.name>`, the operation the mode picker's own revoke records; a failed row is
 logged and the revoke stands.
 
-**Close hooks** (level 23). `set_close_hooks(on_closed, on_undone)` registers both of
+**Close hooks** (level 24). `set_close_hooks(on_closed, on_undone)` registers both of
 `apps.teardown`'s slot-close hooks under `ctx.name`, together, as the registry's own
 contract asks (a stop that cannot be taken back is the half-applied state the undo
 exists to avoid), replacing an earlier pair; `clear_close_hooks` drops both. The close
@@ -11671,7 +11671,7 @@ hook fails the close (`app_close_hook_failed`), so the tab stays. The
 registries stay process memory: a restart empties them, an uninstall drops them
 (`forget_app_hooks`), and an app registers again from its own startup.
 
-**Legacy keys** (level 23). A former built-in opened its worker slots under a prefix of
+**Legacy keys** (level 24). A former built-in opened its worker slots under a prefix of
 its own before this seam existed (Research Lab's workers under `research-<cid>`, Issue
 Radar's crews under `crew-<id>`), and its pin row may carry those prefixes
 (`legacySlotKeyPrefixes`, §33). No shipped row carries one yet: a PR that changes a row
@@ -11712,7 +11712,7 @@ on (`BackgroundTurnAbandoned`) gets the gateway's never-started card from that s
 `finish_turn_task`, tokenized `background_turn_abandoned` with its `waited_minutes`, so
 the dashboard renders it in the reader's language with nothing the app writes; this is
 the localization token a former built-in added by hand to a no-permit card of its own
-(level 23 records it, `test_app_chat_slot_sdk_notice_token.py` pins it). An app is
+(level 24 records it, `test_app_chat_slot_sdk_notice_token.py` pins it). An app is
 handed no notice token to stamp on a row itself: a row carrying one renders as the
 gateway's own status copy. `user_origin` defaults to
 `False` and `typed` to `True`, the answers a template-composed turn must not claim
@@ -11771,11 +11771,11 @@ message limits, sensitive stop-sentinel refusal and audit row are the ones
 (`_dashboard_admission`), which the service asks under its lock as the arm commits: the
 armed slot must still be the live slot under its key, in the mode it was authorized in,
 not closing and not refused as a loop host. That is the check a former built-in passed
-by hand (`admission_check=lambda: state.get_slot(slot.key) is slot`) and more (level 23
+by hand (`admission_check=lambda: state.get_slot(slot.key) is slot`) and more (level 24
 records it and `test_app_chat_slot_sdk_nudge_admission.py` pins it), so `arm_nudge` takes
 no admission callable of its own. `max_cycles=0` arms a loop with no cycle cap, and its
 runtime stays bounded by `max_runtime_secs`: an app loop with no runtime bound waits on
-the owner's ruling on unbounded app loops. `nudge_stop_reasons()` (level 23) maps
+the owner's ruling on unbounded app loops. `nudge_stop_reasons()` (level 24) maps
 `stop_directive`, `session_start_failures` and `consecutive_failures` to
 `autonudge.AUTONUDGE_STOP_REASON`, `SESSION_START_FAILURE_REASON` and
 `CONSECUTIVE_FAILURE_REASON`, read at each call and answered as a fresh dict, so an

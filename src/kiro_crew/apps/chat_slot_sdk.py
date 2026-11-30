@@ -70,7 +70,7 @@ _APP_TURN_ACTOR = "app"
 #: The ``queued`` row's text when the message could not be redacted.
 QUEUED_TEXT_WITHHELD = "[unavailable: redaction is not available]"
 
-#: The app-isolation denial reasons the level-23 refusals record with no host route
+#: The app-isolation denial reasons the level-24 refusals record with no host route
 #: wording to reuse: the seam's own checks, written through the host's writer
 #: (``slot_ownership.audit_app_slot_denial``). An agent that cannot be judged records
 #: the host's own ``slot_ownership.AGENT_CHECK_UNAVAILABLE``, as the new-chat route does.
@@ -217,7 +217,7 @@ class ChatSlotSDK:
         )
 
     def is_legacy_key(self, key: object) -> bool:
-        """Whether *key* is spelled under a legacy prefix the app's pin row froze (seam level 23).
+        """Whether *key* is spelled under a legacy prefix the app's pin row froze (seam level 24).
 
         A former built-in opened its worker slots under a prefix of its own (a crew's
         ``crew-<id>``) before this seam existed. Its pin row carries those prefixes
@@ -289,7 +289,7 @@ class ChatSlotSDK:
     def _require_live_audited(
         self, state: Any, slot: Any, operation: str, *, foreign_reason: str = ""
     ) -> Any:
-        """:meth:`_require_live`, with one SEL denial row when it refuses (seam level 23).
+        """:meth:`_require_live`, with one SEL denial row when it refuses (seam level 24).
 
         The reason is the host route's for a slot that is not the app's (``foreign_reason``
         when that route words it its own way, else ``deny_app_slot_access``'s), and
@@ -339,7 +339,7 @@ class ChatSlotSDK:
         return slot if self.owns(slot) else None
 
     def slots(self, state: Any) -> list[Any]:
-        """Every live slot this app owns, in the registry's order (seam level 23).
+        """Every live slot this app owns, in the registry's order (seam level 24).
 
         A slot is listed when :meth:`owns` holds for it, so a slot whose key merely
         starts with this app's prefix (another app's, a person's chat under that
@@ -350,7 +350,7 @@ class ChatSlotSDK:
         return [slot for slot in list(registry.values()) if self.owns(slot)]
 
     def status(self, state: Any, key: str) -> dict[str, Any] | None:
-        """A read-only status of this app's live slot *key*, with no transcript (seam level 23).
+        """A read-only status of this app's live slot *key*, with no transcript (seam level 24).
 
         ``None`` when no live slot under *key* is this app's. Otherwise the slot's
         state as its own sidebar row answers it (running, queued, waiting on an
@@ -415,7 +415,7 @@ class ChatSlotSDK:
         the gateway folds it to the charset of a session file name. A slot restored
         as a sidebar row has its rows read in, off the event loop, before it is
         returned; :meth:`send` refuses one that has not. A legacy key
-        (:meth:`is_legacy_key`, seam level 23) opens only a slot this app already
+        (:meth:`is_legacy_key`, seam level 24) opens only a slot this app already
         holds, live or saved under its name; with neither it raises
         :class:`ChatSlotRefused` and creates nothing.
 
@@ -437,7 +437,7 @@ class ChatSlotSDK:
         chat runner resolves at each turn as for any slot. An existing slot keeps the
         project and model it has, and neither is judged then.
 
-        *agent* and *workspace* (seam level 23) are stamped on a new slot only too.
+        *agent* and *workspace* (seam level 24) are stamped on a new slot only too.
         *agent* is resolved by the route's own resolution
         (``slot_create._resolved_birth_bindings``, in the judged *project*'s scope),
         off the event loop and before the last lookup: one that would run the session
@@ -582,7 +582,7 @@ class ChatSlotSDK:
     def set_model(self, state: Any, slot: Any, model: str) -> str:
         """Point this app's *slot*'s next turn at *model*; ``""`` once set, else why it waits.
 
-        Seam level 23. Between turns only, as a queued ``session_set_model`` pick lands:
+        Seam level 24. Between turns only, as a queued ``session_set_model`` pick lands:
         a running slot, a picker transaction in flight, another alias mid-turn or a
         queued pick answers its reason and writes nothing, so the caller asks again
         later; otherwise the deferred session reset is armed, so the next turn resumes
@@ -601,7 +601,7 @@ class ChatSlotSDK:
         return str(switch(state, slot, model, app=self._app))
 
     def revoke_trust(self, state: Any, slot: Any) -> bool:
-        """Take auto-approval off this app's *slot*; whether it held it (seam level 23).
+        """Take auto-approval off this app's *slot*; whether it held it (seam level 24).
 
         Only removes: the slot's trust and that of every slot sharing its session are
         cleared and the session's cached auto policy is dropped, so the next tool call
@@ -622,7 +622,7 @@ class ChatSlotSDK:
     ) -> None:
         """Be told, by slot key, when one of this app's slots is closed and when that is undone.
 
-        Seam level 23, by reference to the teardown registry under this app's name, so
+        Seam level 24, by reference to the teardown registry under this app's name, so
         the gateway calls the pair only for a slot stamped with it. *on_closed* runs
         before a person's close (or :meth:`archive`) commits, and one that raises fails
         the close; *on_undone* runs when a close that already told the app fails after
@@ -634,7 +634,7 @@ class ChatSlotSDK:
         )
 
     def clear_close_hooks(self) -> None:
-        """Drop this app's close hook pair (seam level 23). Safe when none is registered."""
+        """Drop this app's close hook pair (seam level 24). Safe when none is registered."""
         _host("kiro_crew.apps.chat_slot_controls", "clear_close_hooks")(self._app)
 
     def track(self, state: Any, task: asyncio.Task[Any]) -> None:
@@ -970,7 +970,7 @@ class ChatSlotSDK:
         return AppNudges(self, service, self._state(state))
 
     def nudge_stop_reasons(self) -> dict[str, str]:
-        """The ``stopped_reason`` values AutoNudge writes on a loop it stopped (seam level 23).
+        """The ``stopped_reason`` values AutoNudge writes on a loop it stopped (seam level 24).
 
         By reference to ``kiro_crew.autonudge``, read at each call, so an app compares
         a loop's ``stopped_reason`` with the gateway's own spelling:

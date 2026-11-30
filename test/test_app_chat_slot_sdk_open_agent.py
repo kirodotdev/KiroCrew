@@ -1,7 +1,7 @@
 """``ctx.chat_slots.open(agent=, workspace=)``: a new slot's agent, judged as the route judges it.
 
 An app that opens its own chat slot may name the agent and workspace the slot runs on
-(App Kit seam level 23), as ``POST /api/chat/slots`` lets an app name the agent of a
+(App Kit seam level 24), as ``POST /api/chat/slots`` lets an app name the agent of a
 slot it creates. What these tests pin is the refusal the route applies to an app, an
 agent that would run the session as a Bot's own, and that it is decided by the same
 resolution the route runs before anything is created; plus that an agent resolution

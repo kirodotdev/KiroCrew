@@ -2,7 +2,7 @@
 
 A former built-in armed its worker's AutoNudge loop with ``svc.add(...,
 admission_check=lambda: state.get_slot(slot.key) is slot)``, so a slot replaced between
-the arm and its commit gets no loop (App Kit seam level 23 asks for that check on the
+the arm and its commit gets no loop (App Kit seam level 24 asks for that check on the
 seam). The seam already arms through ``authorize_and_add_nudge``, which hands the
 service its own dashboard admission check. What these tests pin is that the check an
 app's arm commits under is at least the one the built-in wrote: the armed slot must

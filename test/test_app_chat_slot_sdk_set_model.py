@@ -2,7 +2,7 @@
 
 A former built-in that picks the model its worker's next turn runs on (a cheap one for
 a triage turn, the work model for an acting one) wrote ``slot.model`` and armed the
-deferred session reset by private name (App Kit seam level 23). What these tests pin is
+deferred session reset by private name (App Kit seam level 24). What these tests pin is
 that the switch lands between turns only, through the same deferral and reset a queued
 ``session_set_model`` pick takes, that it takes only an id the model picker would take
 from a caller that is not the owner, and that it reaches only the app's own live slot.

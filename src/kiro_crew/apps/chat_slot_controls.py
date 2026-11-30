@@ -1,4 +1,4 @@
-"""What an app changes on its own chat slot between turns (App Kit seam level 23).
+"""What an app changes on its own chat slot between turns (App Kit seam level 24).
 
 A former built-in that drives worker slots changed things on them through private
 gateway names. Each change here is the gateway's own operation, reached by name at

@@ -1,7 +1,7 @@
 """``ctx.chat_slots.slots`` and ``status``: an app lists its own slots and reads their state.
 
 An app with many worker slots needs the list of the ones it holds and, for each, whether
-it is busy, queued or waiting on someone (App Kit seam level 23), without walking the
+it is busy, queued or waiting on someone (App Kit seam level 24), without walking the
 gateway's slot registry by key prefix or reading a slot's private attributes. What
 these tests pin is that the list and the status reach only slots stamped with the app's
 name, and that a status never carries a row's text.

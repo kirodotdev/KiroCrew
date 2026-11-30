@@ -2,7 +2,7 @@
 
 An app that watches its worker's AutoNudge loop tells a deliberate stop from a stand-down
 by the loop's ``stopped_reason``, and imported the three constants by private name (App
-Kit seam level 23). What these tests pin is that the seam answers the gateway's own
+Kit seam level 24). What these tests pin is that the seam answers the gateway's own
 values, read when asked, so an app never carries a copy that drifts.
 """
 

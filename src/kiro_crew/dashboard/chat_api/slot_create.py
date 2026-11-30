@@ -283,10 +283,9 @@ async def _resolved_birth_bindings(
     The one resolution ``POST /api/chat/slots`` and ``ChatSlotSDK.open(agent=)`` ask.
     Resolved in the STATED namespace (*agent_kind*, ``""`` for a name alone), so a
     template pick takes the template's workspace rather than a same-name member's,
-    and in *project_dir*'s scope when one is given. An unresolved pick outside the
-    member namespace is resolved once more after a snapshot rescan, since the
-    snapshot may lack a template whose file is on disk (a member comes from the
-    config just loaded).
+    and in *project_dir*'s scope when given. An unresolved pick outside the member
+    namespace is resolved once more after a snapshot rescan: the snapshot may lack a
+    template whose file is on disk (a member comes from the config just loaded).
     """
     from kiro_crew.config.loader_snapshots import rescan_before_refusal
 

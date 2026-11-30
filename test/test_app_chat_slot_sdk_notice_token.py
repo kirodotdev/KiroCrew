@@ -2,7 +2,7 @@
 
 A former built-in whose worker turn waited behind the operator's background-turn cap and
 gave up wrote its own error row and tagged it with a gateway notice token by private
-name, so the dashboard could render it in the reader's language (App Kit seam level 23
+name, so the dashboard could render it in the reader's language (App Kit seam level 24
 asks for that token on the seam's failure row). ``ctx.chat_slots.send`` already starts
 its turn under ``run_background_turn`` through ``spawn_guarded_turn``, whose done callback
 is ``finish_turn_task``; what this test pins is that the composition gives an app's slot

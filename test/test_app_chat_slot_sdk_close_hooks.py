@@ -3,7 +3,7 @@
 An app whose tab is only the visible half of a worker it drives on a timer must stop
 the worker when a person closes the tab, and take that stop back when the close then
 fails; it registered both by private name in the teardown registry (App Kit seam
-level 23). What these tests pin is that the seam registers the pair under the app's own
+level 24). What these tests pin is that the seam registers the pair under the app's own
 name only, so the gateway calls it for that app's slots and no other, that a plain
 function and a coroutine function both serve, and that a hook that raises is reported
 as the failure the close refuses on.
