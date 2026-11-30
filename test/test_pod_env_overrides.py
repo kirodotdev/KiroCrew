@@ -299,6 +299,20 @@ def test_boot_drops_a_hand_edited_value_that_fails_the_check(
 
 
 @requires_posix_pod_lifecycle
+def test_pod_exec_is_never_lent_the_host_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the pod's gateway is answered, so a `pod exec` command gets no socket."""
+    from kiro_crew import pod_host_sign_in as phs
+
+    c = _plane(tmp_path, monkeypatch)
+    rt.write_env_file(c, "x", {})
+    monkeypatch.setattr(phs, "host_socket_for_pod", lambda port: "/run/host-dashboard.sock")
+    _, env = rt.pod_context(c, "x")
+    assert phs.SOCKET_ENV not in env
+
+
+@requires_posix_pod_lifecycle
 def test_pod_exec_sees_the_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     c = _plane(tmp_path, monkeypatch)
     fake = str(_fake_bin(tmp_path))

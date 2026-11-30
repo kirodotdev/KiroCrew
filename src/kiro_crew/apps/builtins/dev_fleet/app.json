@@ -38,6 +38,7 @@
       "=/api/gateway/live-target",
       "=/api/gateway/live-target/removal-lease",
       "=/api/restart",
+      "/api/pods/host-sign-in/*",
       "=/api/apps"
     ],
     "network": true,

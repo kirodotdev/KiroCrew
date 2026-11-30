@@ -16,7 +16,8 @@ check only timed out.
 * **Readiness is the bundle's**: the installed engine
   (``kas_bundle.installed_bundle``) and whatever signs it in
   (``agent_sdk.engine_sign_in``: machine mode, a stored Kiro Crew sign-in, or
-  ``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in``), never kiro-cli's latch.
+  ``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in``; in a pod, an active pod
+  host-sign-in source), never kiro-cli's latch.
   An engine not installed yet passes when this host can install it (the first
   spawn does); a host that cannot, or one with no sign-in for the engine, is a
   coded 503 and nothing is spawned.
@@ -106,7 +107,13 @@ def _engine_signed_in() -> bool:
     """Whether anything signs a new chat's engine in. Blocking; call off the loop. Never raises."""
     # DEBUG diagnostics: this runs on a poll, where the spawn-time WARNING would
     # repeat on every tick.
-    return engine_sign_in.engine_sign_in(warn=False).kind != engine_sign_in.NONE
+    if engine_sign_in.engine_sign_in(warn=False).kind != engine_sign_in.NONE:
+        return True
+    # A pod given its host's socket borrows the host's sign-in on this bundle
+    # route; the token request reports a host refusal.
+    from kiro_crew import pod_host_sign_in
+
+    return pod_host_sign_in.active()
 
 
 def _picker_row(

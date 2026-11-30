@@ -172,7 +172,8 @@ def vault_identity(machine: object = engine_sign_in.CONFIGURED) -> str:
     both the KAS harness's stamp (:func:`spawn_identity`) and the picker's match go
     through: :func:`engine_sign_in.engine_sign_in`'s ``identity``. A stored sign-in
     gives the vault identity fingerprint; on a workload-identity host it is the
-    workload's own key, and the vault is not read.
+    workload's own key, and the vault is not read. A pod with no sign-in of its own
+    uses its host socket's key (``pod_host_sign_in.catalog_identity``).
 
     In KAS machine mode (``agent_sdk/kas_machine.py``) the rows are keyed by the token
     file, first, as the spawn gives machine mode precedence on any host. The
@@ -181,7 +182,14 @@ def vault_identity(machine: object = engine_sign_in.CONFIGURED) -> str:
     file it still reads after the configuration changes; the picker leaves it out
     and matches the configured file, or the ``KIRO_API_KEY`` a new chat signs in with.
     """
-    return engine_sign_in.engine_sign_in(machine, warn=False).identity
+    identity = engine_sign_in.engine_sign_in(machine, warn=False).identity
+    if identity:
+        return identity
+    # Deferred: kiro_crew.auth pulls the ``cryptography`` wheel, which must not
+    # load on the session drivers' import path (see kiro_crew.acp.kas_host_auth).
+    from kiro_crew import pod_host_sign_in
+
+    return pod_host_sign_in.catalog_identity()
 
 
 def spawn_identity(harness: object) -> str:

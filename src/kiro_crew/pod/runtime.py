@@ -1425,6 +1425,7 @@ def build_pod_env(
     checkout: Path,
     *,
     skip_model_download: bool = False,
+    host_home: str = "",
 ) -> dict[str, str]:
     """Construct the isolated gateway environment for a pod.
 
@@ -1577,6 +1578,12 @@ def build_pod_env(
 
     drop_inherited_scratch_env(env)
     _share_host_kas_engines(env)
+    # The host's dashboard socket, only while the pod_host_sign_in preview is on
+    # in *host_home* (the data home of the host that ran `pod up`): the pod's
+    # bundled KAS engine borrows the host's Crew sign-in through it.
+    from kiro_crew import pod_host_sign_in
+
+    pod_host_sign_in.apply_to_pod_env(env, cfg.live_port, host_home)
     if skip_model_download:
         # Set AFTER the scrub loop so no present-or-future scrub pattern can strip
         # the guarantee back out.
