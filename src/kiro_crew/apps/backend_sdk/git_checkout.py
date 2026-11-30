@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import os
 
+from kiro_crew.apps.backend_sdk import _platform
+
 __all__ = ["checkout_filter_reason"]
 
 
@@ -32,8 +34,11 @@ def checkout_filter_reason(repo: str | os.PathLike[str]) -> str:
     read. ``""`` means no repository-supplied filter driver: refuse the checkout on any
     other answer. The user's own global and system config are not the repository's and
     are not read. Raises ``SandboxUnavailableError`` when the host cannot sandbox the
-    probe, and then no git runs. It blocks on git, so call it off the event loop.
+    probe, and then no git runs. It blocks on git, so call it off the event loop. In a
+    spawned backend the platform context is resolved first (``_platform.ensure_context``),
+    as for the git hook names, since the sandbox chokepoint reads it.
     """
+    _platform.ensure_context()
     from kiro_crew import sandbox
     from kiro_crew.dashboard.handlers import worktree
 

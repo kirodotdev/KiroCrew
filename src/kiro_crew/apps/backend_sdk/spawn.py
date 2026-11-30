@@ -66,8 +66,11 @@ def effective_sandbox_mode(mode: str) -> str:
     whether the agent is sandboxed, so that it trusts the tier that runs rather than
     the raw config value. It reads the governance policy, so call it off the event
     loop. When the policy of a host that must be governed cannot be composed it
-    raises: refuse whatever depended on the answer.
+    raises: refuse whatever depended on the answer. In a spawned backend the
+    platform context is resolved first (``_platform.ensure_context``), as for the
+    spawn names, since the governed floor is read from it.
     """
+    _platform.ensure_context()
     return str(sandbox.effective_sandbox_mode(mode))
 
 

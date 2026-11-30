@@ -11340,7 +11340,9 @@ its identity and credential providers included, as the calling process's global.
 the spawned backends that call it need is for the SDK's own names to resolve a context
 on a non-standalone edition, and from level 21 they do, inside the SDK and under no
 name (`backend_sdk/_platform.py`): the four spawn names, the two git hook names,
-`scrub_outbound` and `audit_log` first call
+`scrub_outbound` and `audit_log`, and the level-22 names whose control reads the
+context too (`effective_sandbox_mode`, the governed floor; `checkout_filter_reason`, the
+sandbox chokepoint; `publish_denied_reason`, the publish ceiling) first call
 `platform.bootstrap.resolve_context_unbooted` (the async names on a worker thread),
 after their own argument checks and before the control runs. An installed context
 (the gateway's, an in-process app's, a backend that booted itself) and the standalone

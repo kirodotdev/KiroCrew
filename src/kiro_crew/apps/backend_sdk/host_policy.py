@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.apps.backend_sdk import _platform
+
 __all__ = ["gitlab_ambient_token_allowed", "gitlab_hosts", "publish_denied_reason"]
 
 
@@ -25,8 +27,10 @@ def publish_denied_reason(request: Any, provider_name: str) -> str | None:
     fails closed: a policy or config that cannot be read is a reason. A denial is
     audited by the gateway. *provider_name* is the destination id the app's own
     publish provider is registered under. It reads the policy and config from disk, so
-    call it off the event loop.
+    call it off the event loop. In a spawned backend the platform context is resolved
+    first (``_platform.ensure_context``), since the ceiling is read from it.
     """
+    _platform.ensure_context()
     from kiro_crew import publish_governance
 
     reason = publish_governance.publish_denied_reason(request, provider_name)
