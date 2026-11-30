@@ -290,6 +290,9 @@ export function useChatPageSessionController({
   // being set says nothing about whether the USER chose it during this visit —
   // only a change away from this snapshot does.
   const mountSlotRef = useRef(activeSlot)
+  // `requestBurst` as of MOUNT. It moves when a resume or fork starts, so a
+  // later value is a pick of the user's that `activeSlot` shows only once it lands.
+  const mountRequestBurstRef = useRef(store.getState().chat.requestBurst)
   // A deep link (?sid=) naming a DIFFERENT session than the one Redux carried
   // over owns the first switch of this mount — see the mount re-fetch effect.
   const deepLinkPendingRef = useRef(!!initialSidRef.current && initialSidRef.current !== activeSlot)
@@ -1114,6 +1117,12 @@ export function useChatPageSessionController({
       // The mount effect clears the ref when the user picked a session first.
       if (initialSidRef.current !== urlSlot) return
       initialSidRef.current = null
+      // A resume or fork they started since, such as an Older Sessions pick, is
+      // a pick too before it lands: the link ends, opening nothing, saying nothing.
+      if (store.getState().chat.requestBurst !== mountRequestBurstRef.current) {
+        popInFlightRef.current = false
+        return
+      }
       const matches = shortNameMatches(short, filteredSlotsRef.current, onDisk ?? [])
       if (!matches.length) {
         // Keep the URL held while no session is active; a user switch releases
