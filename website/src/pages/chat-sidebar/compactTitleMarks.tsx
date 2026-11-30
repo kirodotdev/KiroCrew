@@ -3,10 +3,10 @@
  *  a crew that works, keeps one mark after its title, with the glyph and label
  *  the full card's line already uses. `SessionRow` places them. */
 import type { ReactNode } from 'react'
-import { Bot, Goal, Hand, MessageCircleQuestionMark, Pause, ShieldCheck, TriangleAlert, Zap } from 'lucide-react'
+import { Bot, ExternalLink, EyeOff, Goal, Hand, MessageCircleQuestionMark, Moon, Pause, Pin, ShieldCheck, TriangleAlert, VenetianMask, Zap } from 'lucide-react'
 import MonitorRadar from '../../components/MonitorRadar'
 import { i18nT } from '../../i18n/t'
-import type { CrewWorkFacts } from '../../types'
+import type { ChatSlot, CrewWorkFacts } from '../../types'
 import { useCrewRootAttention } from '../../components/crew/useCrewRootAttention'
 import { codeChannelCrewMark } from './CodeChannelCrewRow'
 import type { CrewState } from './codeChannelCrew'
@@ -57,6 +57,31 @@ export function CompactMarkView({ mark }: { mark: CompactMark }) {
   return (
     <span className="inline-flex shrink-0 items-center" role="img" aria-label={mark.label} title={mark.label} data-testid="session-compact-attention" data-state={mark.key}>
       {mark.glyph}
+    </span>
+  )
+}
+
+function StateMark({ label, testId, children }: { label: string; testId?: string; children: ReactNode }) {
+  return <span className="ml-1.5 inline-flex shrink-0 items-center" data-testid={testId} role="img" aria-label={label} title={label}>{children}</span>
+}
+
+/** The state marks the full card draws on the lines a title-only card hides:
+ *  popped out, incognito or temporary, process released and pinned, with the
+ *  full card's glyph, tone and words, in its order. Their group shrinks and
+ *  clips before any other mark on the line, so these give way first; the gap
+ *  before each mark is its own margin inside the group, so a fully clipped
+ *  group takes no room from the mark before it. */
+export function CompactStateMarks({ out, memoryMode, released, pinned, iconPx }: {
+  out: boolean; memoryMode: ChatSlot['memory_mode']; released: boolean; pinned: boolean; iconPx: number
+}) {
+  if (!out && memoryMode !== 'incognito' && memoryMode !== 'temporary' && !released && !pinned) return null
+  return (
+    <span className="-ml-1.5 inline-flex min-w-0 shrink-[100000] overflow-x-clip items-center">
+      {out && <StateMark label={i18nT('pages.chatSidebar.popped_out_to_a_separate_window')}><ExternalLink size={iconPx} className="shrink-0 text-accent" aria-hidden /></StateMark>}
+      {memoryMode === 'incognito' && <StateMark label={i18nT('pages.chatSidebar.incognito_no_memory_writes')}><EyeOff size={iconPx} className="shrink-0 text-muted" aria-hidden /></StateMark>}
+      {memoryMode === 'temporary' && <StateMark label={i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes')}><VenetianMask size={iconPx} className="shrink-0 text-aim" aria-hidden /></StateMark>}
+      {released && <StateMark label={i18nT('pages.chatSidebar.process_released')} testId="session-row-released"><Moon size={iconPx} className="shrink-0 text-muted" aria-hidden /></StateMark>}
+      {pinned && <StateMark label={i18nT('pages.chatSidebar.pinned')}><Pin size={iconPx} className="shrink-0 text-accent" aria-hidden /></StateMark>}
     </span>
   )
 }

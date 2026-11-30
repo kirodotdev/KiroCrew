@@ -68,7 +68,7 @@ import { SessionCreatorByline } from './SessionCreatorByline'
 import { CODE_CHANNEL_AGENT_FIT } from '../../components/CodeChannelBadge'
 import { CodeChannelCrewLine, CodeChannelRowMarks } from './CodeChannelCrewRow'
 import { CrewRootSummaryLine } from './CrewRootSummaryLine'
-import { COMPACT_WIDE_ACTION_CLS, CompactCrewMarks, CompactMarkView, CompactTitleRow, compactAttentionMark } from './compactTitleMarks'
+import { COMPACT_WIDE_ACTION_CLS, CompactCrewMarks, CompactMarkView, CompactStateMarks, CompactTitleRow, compactAttentionMark } from './compactTitleMarks'
 import { ExecutorCrewChip } from './ExecutorCrewChip'
 
 /** A row's slot-scoped live facts, read in ONE subscription. Flat, so the
@@ -1857,6 +1857,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   <CodeChannelRowMarks info={s.code_channel} crew={crew} isUnread={isUnread} iconPx={ROW_ICON_PX} onToggle={() => toggleConductor(rowIdentity)} />
                 </span>
               )}
+              {/* Last, so these give way first. */}
+              <CompactStateMarks out={isOut} memoryMode={s.memory_mode} released={s.process === 'released'} pinned={isPinned} iconPx={ROW_ICON_PX} />
             </>}>
             <div
               data-session-title

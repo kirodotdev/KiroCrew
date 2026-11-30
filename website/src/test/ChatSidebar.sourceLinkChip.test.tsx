@@ -74,6 +74,7 @@ import { expandSessionLinks } from './SessionLinksTestUtils'
 import { i18nT } from '../i18n/t'
 import { COMPACT_WIDE_ACTION_CLS } from '../pages/chat-sidebar/compactTitleMarks'
 import type { GuideStepPlan } from '../guide/guideActions'
+import { openPopout, __resetForTests as resetChatPopouts } from '../utils/chatPopout'
 
 const PR_URL = 'https://github.com/kirodotdev/KiroCrew/pull/634'
 const ISSUE_URL = 'https://github.com/kirodotdev/KiroCrew/issues/701'
@@ -296,6 +297,38 @@ describe('ChatSidebar – PR chip', () => {
     expect(marker.getAttribute('role')).toBe('img')
     expect(marker.getAttribute('aria-label')).toBe('Muted: no chime, toast or badge')
     expect(marker.closest('[data-testid="session-compact-marks"]')).toBeTruthy()
+  })
+
+  it('keeps the popped-out, incognito, temporary, released and pinned marks on a title-only card', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ compactSessionCards: true }))
+    const marks = () => [...document.querySelectorAll('[data-slot-key="s2"] [data-testid="session-compact-marks"] [role="img"]')]
+      .map(m => m.getAttribute('aria-label'))
+    const withS2 = (patch: Partial<ChatSlot>) => [slots[0], { ...slots[1], ...patch }] as ChatSlot[]
+    renderSidebar({ onOpenSource: took(), rows: withS2({}) })
+    expect(marks()).toEqual([])
+    cleanup()
+    for (const [patch, label] of [
+      [{ memory_mode: 'incognito' }, i18nT('pages.chatSidebar.incognito_no_memory_writes')],
+      [{ memory_mode: 'temporary' }, i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes')],
+      [{ process: 'released' }, i18nT('pages.chatSidebar.process_released')],
+      [{ pinned: true }, i18nT('pages.chatSidebar.pinned')],
+    ] as [Partial<ChatSlot>, string][]) {
+      renderSidebar({ onOpenSource: took(), rows: withS2(patch) })
+      expect(marks()).toEqual([label])
+      cleanup()
+    }
+    const open = vi.spyOn(window, 'open').mockReturnValue({ focus: () => {}, close: () => {}, closed: false } as unknown as Window)
+    try {
+      act(() => { openPopout('s2') })
+      renderSidebar({ onOpenSource: took(), rows: withS2({}) })
+      expect(marks()).toEqual([i18nT('pages.chatSidebar.popped_out_to_a_separate_window')])
+      // Their group gives way before every other mark; jsdom has no layout, so the class is the pin.
+      expect(document.querySelector('[data-slot-key="s2"] [data-testid="session-compact-marks"] [role="img"]')!
+        .parentElement!.classList.contains('shrink-[100000]')).toBe(true)
+    } finally {
+      resetChatPopouts()
+      open.mockRestore()
+    }
   })
 
   it('keeps the sign-in advice in an interrupted mark on a title-only card', () => {
