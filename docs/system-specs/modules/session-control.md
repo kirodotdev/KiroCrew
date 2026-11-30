@@ -1552,19 +1552,19 @@ Two rules give a member caller its shape:
   judges the claim again. A cron's `cron:<job id>` stamp names no session, so the
   crew log holds no edge to check a plain stamp against; its witness is instead the
   gateway-only `cron_slot_witness` store, which records `(slot key, cron key)` when
-  a cron's chat route stamps a slot (`chat_send`, `slot_create`). A restart keeps a
-  `cron:` claim only when that store names the same cron for the slot (or, for a
-  cron fork that minted gateway lineage, when `_creation_parent` names it); an
-  unwitnessed stamp is fenced as `unverified:creator`, so a forged `cron:` stamp
-  written onto the owner's own tab is dropped on restart (finding R6-2). The first
-  gateway start after the fix runs a one-time migration window
-  (`cron_slot_witness.migration_window_open`, closed by `session_restore` once the
-  boot restore finishes): while it is open the boot restore vouches a pre-upgrade
-  `cron:` stamp once and records its witness, so a running cron keeps its own tab.
-  The store is a HIDDEN leaf (`cron-slot-creators/`), masked from every sandbox and
-  refused by the file tools, so no sandboxed process can forge a witness. A stamp
-  forged before that first start is vouched by the migration — the same accepted
-  limit a first-start vouch always carries.
+  a cron SENDS to a slot it owns (`chat_send`), so a witness exists exactly when a
+  transcript does. A restart keeps a `cron:` claim only when that store names the
+  same cron for the slot (or, for a cron fork that minted gateway lineage, when
+  `_creation_parent` names it); an unwitnessed stamp is fenced as
+  `unverified:creator`, so a forged `cron:` stamp written onto the owner's own tab
+  is dropped on restart (finding R6-2). The store is a HIDDEN leaf
+  (`cron-slot-creators/`), masked from every sandbox and refused by the file tools,
+  so no sandboxed process can forge a witness. A tab a cron opened BEFORE this fix
+  has a stamp but no witness, so it is HELD (fenced, like a forgery — the two are
+  indistinguishable on disk, which is the finding): nothing auto-trusts it. The
+  owner adopts the genuine ones deliberately through `cron_tab_adoption` — a startup
+  notice lists them, and the host-only `kirocrew cron adopt-tabs` (refused in the
+  agent sandbox) writes their witnesses on the owner's say-so.
   `authorize_target` refuses a member caller whose key does not match the
   target's `created_by` (`not_creator`, 403) — and this ownership boundary binds
   **even when the global switch is enabled**, so a member never widens to the
@@ -2116,11 +2116,10 @@ item. Three refusals had to move for that, and one deliberately did not:
   routes apply the same fence: a `cron:` caller that names another creator's
   slot, live or persisted, is refused with `not_creator`. The PERSISTED read is
   corroborated the same way the restore is: a closed slot's `cron:<id>` metadata
-  claim is judged against the `cron_slot_witness` store (or `_creation_parent`, or
-  the first-start migration window), not the raw stamp
-  (`_corroborated_persisted_creator`), so a forged `cron:` stamp on the owner's own
-  CLOSED tab cannot admit a cron on reopen and be laundered into a witness
-  (finding R6-2).
+  claim is judged against the `cron_slot_witness` store (or `_creation_parent`),
+  not the raw stamp (`_corroborated_persisted_creator`), so a forged `cron:` stamp
+  on the owner's own CLOSED tab cannot admit a cron on reopen and be laundered into
+  a witness (finding R6-2).
 - **The global switch still gates a cron.** Unlike a member, a cron gets no
   bypass: the switch is the user's statement that agents may open and drive
   sessions at all, and a job running while they are asleep is the last caller
