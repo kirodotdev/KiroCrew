@@ -195,6 +195,19 @@ async def _remove_slot_for_history_key(
         else:
             proved.discard(own)
         crew_log_units = frozenset(proved)
+
+    # The cron-creator witness (``cron_slot_witness``, R6-2) is keyed by the SLOT
+    # key, so its slot's deletion takes it too — otherwise a witness outlives its
+    # slot into a later reuse of the same key, where a forged ``cron:`` stamp whose
+    # claim equals the old cron would be trusted again. Keyed by slot name, which is
+    # ``key`` without the ``dashboard:`` prefix and the live slot's own key; every
+    # spelling is unlinked best-effort, and a spelling that names no witness is a
+    # no-op (``unlink(missing_ok=True)``).
+    from kiro_crew import cron_slot_witness
+
+    for spelling in crew_log_slots:
+        cron_slot_witness.forget_cron_slot_creator(spelling)
+
     if crew_log_units:
         spellings = frozenset(crew_log_slots)
 

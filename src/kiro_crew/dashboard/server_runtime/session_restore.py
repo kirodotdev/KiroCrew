@@ -82,6 +82,14 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
                 # Reseed it past the highest restored index so the next new chat can't
                 # re-mint a colliding low index (which scrambles the tab -> session map).
                 state.reseed_slot_counter()
+
+                # Close the cron-slot-witness first-start window now the boot restore
+                # has vouched every pre-upgrade ``cron:`` tab it restored. From here
+                # on, a ``cron:`` stamp with no witness is a forgery and is fenced on
+                # the next restart (``cron_slot_witness`` / ``_read_created_by``, R6-2).
+                from kiro_crew import cron_slot_witness
+
+                await asyncio.to_thread(cron_slot_witness.close_migration_window)
         finally:
             # Restart notes reconciliation owes a session land only once the slots
             # the restore builds exist (``shared_crew.host_hooks``).

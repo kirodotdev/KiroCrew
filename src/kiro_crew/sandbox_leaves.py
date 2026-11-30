@@ -185,6 +185,13 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # unsandboxed gateway reads or writes it. Deliberately NOT under ``trust/``,
     # which stays read-write for the SEL log.
     "vouched-executions",
+    # Which cron opened which dashboard slot (``kiro_crew.cron_slot_witness``). The
+    # gateway writes one file per cron-opened slot; ``metadata_codec._read_created_by``
+    # keeps a persisted ``cron:`` creator stamp only when this store confirms it, so a
+    # sandboxed writer that could forge a file here could claim the owner's own tab for
+    # a planted cron after a restart (R6-2). Only the unsandboxed gateway reads or writes
+    # it, and NOT under ``trust/``, for the ``vouched-executions`` reasons above.
+    "cron-slot-creators",
     # Quarantine markers for auto-improvement clones whose provisional rollback AND
     # retirement both failed. Each marker is the only durable record that a clone still
     # carrying a REFUSED, unscanned commit must never be reused, and the process it has to

@@ -599,8 +599,16 @@ def _read_created_by(r: _Read) -> None:
     # ``created_by`` is only a claim. A claim naming a session is kept when the crew
     # log's creation records, which no sandboxed process can write, name the same
     # creator, and is otherwise ``UNVERIFIED_CREATOR`` (fenced, matching no caller),
-    # the rule a revive applies. A cron's stamp names no session, so the crew log
-    # holds no edge to check it against, and it is kept as written.
+    # the rule a revive applies.
+    #
+    # A cron's stamp names no session, so the crew log holds no edge to check a PLAIN
+    # cron stamp against (``chat_send`` / ``slot_create`` set ``_created_by`` without
+    # minting lineage). Its witness is the ``cron_slot_witness`` store the gateway
+    # writes when it stamps the slot and no sandboxed process can reach: the claim is
+    # kept only when that store names the same cron for this slot (finding R6-2). A
+    # cron fork that DID mint gateway lineage is confirmed by ``_creation_parent`` as
+    # any session claim is. The first start after the fix vouches a pre-upgrade stamp
+    # once (``migration_window_open``), so a running cron keeps its own tab.
     # ``created_by_sid`` is never restored, and ``_lineage_minted`` stays False.
     claimed = r.meta.get("created_by")
     if claimed:
@@ -611,9 +619,24 @@ def _read_created_by(r: _Read) -> None:
         )
 
         claimed = str(claimed)
-        verified = (
-            claimed.startswith(_CRON_CREATOR_PREFIX) or _creation_parent(r.slot.key) == claimed
-        )
+        if claimed.startswith(_CRON_CREATOR_PREFIX):
+            from kiro_crew import cron_slot_witness
+
+            verified = (
+                cron_slot_witness.witnessed_cron_creator(r.slot.key) == claimed
+                or _creation_parent(r.slot.key) == claimed
+            )
+            if not verified and r.purpose.purpose in _STARTUP:
+                # First start after the fix: a genuine pre-upgrade cron tab has a
+                # stamp but no witness yet. Vouch it once so a running cron keeps
+                # reaching its own slot, then record the witness so later starts
+                # judge it like any other. Gated to the boot restore purposes and to
+                # the one-time window, so a later resume can never vouch a forgery.
+                if cron_slot_witness.migration_window_open():
+                    cron_slot_witness.record_cron_slot_creator(r.slot.key, claimed)
+                    verified = True
+        else:
+            verified = _creation_parent(r.slot.key) == claimed
         r.slot._created_by = claimed if verified else UNVERIFIED_CREATOR
         # A fence here is a verdict on what the tree held at THIS moment. The tree can
         # learn the creation record later in the same process, so the claim is kept for

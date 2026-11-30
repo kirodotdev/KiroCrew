@@ -654,6 +654,12 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # window after the mint, as session_control.create_session does for an
         # agent cron's child. Never re-stamped on an existing slot a cron names.
         slot._created_by = cron_creator
+        # Witness the stamp in the gateway-only store so a restart can tell this
+        # genuine cron tab from a forged ``cron:`` stamp on the owner's own tab
+        # (``cron_slot_witness`` / ``metadata_codec._read_created_by``, R6-2).
+        from kiro_crew import cron_slot_witness
+
+        cron_slot_witness.record_cron_slot_creator(slot.key, cron_creator)
 
     # App ownership check (App Kit §5.2): deny-by-default for app tokens.
     # Apps keep access to their own slots. The sessionApproval grant lets an

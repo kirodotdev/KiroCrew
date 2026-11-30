@@ -1549,8 +1549,22 @@ Two rules give a member caller its shape:
   Otherwise the slot comes back as `unverified:creator`: fenced and matching no
   caller. That sentinel is never written over a claim the line holds (whichever
   path set it: this restore, a revive, a History reopen), so the next restore
-  judges the claim again. A cron's `cron:<job id>` stamp names no session and is
-  kept as written.
+  judges the claim again. A cron's `cron:<job id>` stamp names no session, so the
+  crew log holds no edge to check a plain stamp against; its witness is instead the
+  gateway-only `cron_slot_witness` store, which records `(slot key, cron key)` when
+  a cron's chat route stamps a slot (`chat_send`, `slot_create`). A restart keeps a
+  `cron:` claim only when that store names the same cron for the slot (or, for a
+  cron fork that minted gateway lineage, when `_creation_parent` names it); an
+  unwitnessed stamp is fenced as `unverified:creator`, so a forged `cron:` stamp
+  written onto the owner's own tab is dropped on restart (finding R6-2). The first
+  gateway start after the fix runs a one-time migration window
+  (`cron_slot_witness.migration_window_open`, closed by `session_restore` once the
+  boot restore finishes): while it is open the boot restore vouches a pre-upgrade
+  `cron:` stamp once and records its witness, so a running cron keeps its own tab.
+  The store is a HIDDEN leaf (`cron-slot-creators/`), masked from every sandbox and
+  refused by the file tools, so no sandboxed process can forge a witness. A stamp
+  forged before that first start is vouched by the migration — the same accepted
+  limit a first-start vouch always carries.
   `authorize_target` refuses a member caller whose key does not match the
   target's `created_by` (`not_creator`, 403) — and this ownership boundary binds
   **even when the global switch is enabled**, so a member never widens to the

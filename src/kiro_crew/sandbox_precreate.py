@@ -618,6 +618,10 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # First created by the first member-born session's vouch, so a sandbox spawned
     # before then would otherwise see the directory appear unmasked.
     "vouched-executions",
+    # Cron-slot creator witnesses (``cron_slot_witness``): first created when a cron
+    # first opens a slot, so a sandbox spawned before then would otherwise find the
+    # name absent, the mask loop skip it, and the directory appear unmasked (R6-2).
+    "cron-slot-creators",
     # md-notebook's write-staging directory, for the same reason and by the same rule: a
     # direct child of the data home, so the plain ``mkdir`` above is sound. Left to lazy
     # creation, a sandbox spawned before the first state write finds it absent, the

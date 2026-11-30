@@ -1,0 +1,138 @@
+"""A persisted ``cron:`` creator stamp is kept on restart only with a witness.
+
+``metadata_codec._read_created_by`` restores a slot's ``created_by`` claim. A
+sandboxed shell can write that transcript line, so the claim is only a claim: a
+session-named claim is checked against the crew log, and a plain ``cron:<id>``
+stamp is checked against the gateway-only witness store
+(:mod:`kiro_crew.cron_slot_witness`). The gateway records ``(slot key, cron key)``
+when it stamps a slot, and the restore keeps a ``cron:`` claim only when that store
+names the same cron for the slot. Without a witness the claim is fenced, so a
+forged ``cron:<id>`` stamp planted on the owner's OWN tab cannot capture it on
+restart (finding R6-2). A first-start migration window vouches a pre-upgrade stamp
+once, so a running cron keeps its own tab across the upgrade.
+
+These scenarios drive the real restore path (``restore_recent_sessions``), as
+``TestCreatedByRecentSessionRestore`` does, plus the witness store's own unit
+behaviour.
+"""
+
+from __future__ import annotations
+
+import json as _json
+
+import pytest
+from chat_test_helpers import _make_state
+
+from kiro_crew import cron_slot_witness
+from kiro_crew.dashboard import session_control as sc
+from kiro_crew.dashboard.chat import restore_recent_sessions
+
+
+def _restore_line(tmp_path, monkeypatch, slot_key: str, created_by: str):
+    """Write one transcript line claiming *created_by* and run the recent restore."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    meta_line = {"_type": "metadata", "title": "Tab", "created_by": created_by}
+    (tmp_path / f"dashboard_{slot_key}.jsonl").write_text(
+        _json.dumps(meta_line) + "\n" + _json.dumps({"role": "user", "content": "hi"}) + "\n",
+        encoding="utf-8",
+    )
+    state = _make_state(tmp_path)
+    assert restore_recent_sessions(state, window_minutes=60) == 1
+    return state, state._slots[slot_key]
+
+
+class TestWitnessStore:
+    """The gateway-only record of which cron opened which slot."""
+
+    def test_record_then_read_round_trips(self):
+        cron_slot_witness.record_cron_slot_creator("mytab", "cron:nightly")
+        assert cron_slot_witness.witnessed_cron_creator("mytab") == "cron:nightly"
+
+    def test_an_unrecorded_slot_reads_as_empty(self):
+        assert cron_slot_witness.witnessed_cron_creator("never-stamped") == ""
+
+    def test_forget_removes_the_witness(self):
+        cron_slot_witness.record_cron_slot_creator("mytab", "cron:nightly")
+        cron_slot_witness.forget_cron_slot_creator("mytab")
+        assert cron_slot_witness.witnessed_cron_creator("mytab") == ""
+
+    def test_a_blank_key_records_nothing(self):
+        cron_slot_witness.record_cron_slot_creator("", "cron:nightly")
+        cron_slot_witness.record_cron_slot_creator("mytab", "")
+        assert cron_slot_witness.witnessed_cron_creator("mytab") == ""
+
+    def test_the_migration_marker_closes_the_window(self):
+        assert cron_slot_witness.migration_window_open() is True
+        cron_slot_witness.close_migration_window()
+        assert cron_slot_witness.migration_window_open() is False
+
+
+class TestForgedCronStampIsDropped:
+    def test_a_forged_cron_stamp_on_the_owner_tab_is_dropped_on_restart(
+        self, tmp_path, monkeypatch
+    ):
+        # The attack: a sandboxed write stamps the owner's own tab with a cron the
+        # attacker planted. With the migration closed and no witness for the slot,
+        # the restore must fence the claim, so the cron is not admitted on the tab.
+        cron_slot_witness.close_migration_window()
+        _state, restored = _restore_line(tmp_path, monkeypatch, "chat-1-mine", "cron:planted")
+
+        assert restored._created_by == sc.UNVERIFIED_CREATOR
+        assert sc._created_by_other(restored, "cron:planted") is True
+
+    def test_a_witness_for_another_cron_does_not_vouch_the_claim(self, tmp_path, monkeypatch):
+        # A witness naming a DIFFERENT cron for the slot (for example a reused key)
+        # must not vouch a forged claim; only an exact match keeps it.
+        cron_slot_witness.close_migration_window()
+        cron_slot_witness.record_cron_slot_creator("chat-1-mine", "cron:real")
+        _state, restored = _restore_line(tmp_path, monkeypatch, "chat-1-mine", "cron:planted")
+
+        assert restored._created_by == sc.UNVERIFIED_CREATOR
+        assert sc._created_by_other(restored, "cron:planted") is True
+
+
+class TestGenuineCronStampIsKept:
+    def test_a_witnessed_cron_slot_keeps_its_stamp_across_restart(self, tmp_path, monkeypatch):
+        # A slot the gateway genuinely stamped has a witness; it survives a restart
+        # even after the migration window has closed.
+        cron_slot_witness.close_migration_window()
+        cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:nightly")
+        _state, restored = _restore_line(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
+
+        assert restored._created_by == "cron:nightly"
+        assert sc._created_by_other(restored, "cron:nightly") is False
+
+
+class TestPreUpgradeMigration:
+    def test_a_pre_upgrade_cron_stamp_is_vouched_once_and_recorded(self, tmp_path, monkeypatch):
+        # First start after the fix: a genuine cron tab has a stamp but no witness.
+        # The open window vouches it AND records the witness, so it is kept now and
+        # judged by the witness on every later start.
+        assert cron_slot_witness.migration_window_open() is True
+        _state, restored = _restore_line(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
+
+        assert restored._created_by == "cron:nightly"
+        assert cron_slot_witness.witnessed_cron_creator("nightly-dispatch") == "cron:nightly"
+
+    def test_after_the_window_closes_an_unwitnessed_stamp_is_fenced(self, tmp_path, monkeypatch):
+        # Once the migration has run, a cron stamp that the gateway never witnessed
+        # is a forgery, so it is fenced — the hole the fix closes.
+        cron_slot_witness.close_migration_window()
+        _state, restored = _restore_line(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
+
+        assert restored._created_by == sc.UNVERIFIED_CREATOR
+
+
+class TestSessionClaimsUnchanged:
+    @pytest.mark.parametrize("recorded", ["", "chat-conductor"], ids=["no-record", "another"])
+    def test_a_session_claim_the_crew_log_does_not_record_is_still_fenced(
+        self, tmp_path, monkeypatch, recorded
+    ):
+        # The session-claim branch is unchanged: a claim naming a session the crew
+        # log does not record for this slot is fenced, witness store or not.
+        monkeypatch.setattr(
+            sc, "_creation_parent", lambda key: recorded if key == "chat-1-mine" else ""
+        )
+        _state, restored = _restore_line(tmp_path, monkeypatch, "chat-1-mine", "member-x")
+
+        assert restored._created_by == sc.UNVERIFIED_CREATOR

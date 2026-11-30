@@ -275,6 +275,12 @@ _CREW_SECRET_LEAVES: list[str] = [
     # spawned shell's `open()` never routes through this gate.
     "quarantined-clones",
     "vouched-executions",  # member-store vouches; also sandbox-masked
+    # Which cron opened which dashboard slot (``cron_slot_witness``). The gateway
+    # writes one file per cron-opened slot; ``_read_created_by`` keeps a persisted
+    # ``cron:`` creator stamp only when this store confirms it, so a sandboxed
+    # session that could write here could vouch a forged stamp on the owner's own
+    # tab (R6-2). Masked at OS level too (``sandbox._CREW_HIDDEN_LEAVES``).
+    "cron-slot-creators",
     "browser-cookies.txt",
     "playwright-storage-state.json",
     # The refused-inbound spool (messaging/inbound_spool.py). Not a secret: it is
