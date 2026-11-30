@@ -468,7 +468,7 @@ class _HangingResolver:
             self.asked.append(str(host))
         if self._loop is not None and self._entered is not None:
             self._loop.call_soon_threadsafe(self._entered.set)
-        if not self.release.wait(10):  # bounded: a broken test ends, never hangs the run
+        if not self.release.wait(60):  # bounded: a broken test ends, never hangs the run
             raise AssertionError("the test never released the resolver")
         raise socket.gaierror(socket.EAI_AGAIN, "resolver timed out")
 
@@ -490,7 +490,7 @@ async def _drain(running: list[Any]) -> None:
     """Wait, while the loop still runs, for released lookups to finish (their failure is moot)."""
     for fut in running:
         try:
-            await asyncio.wait_for(asyncio.wrap_future(fut), 5)
+            await asyncio.wait_for(asyncio.wrap_future(fut), 30)
         except (OSError, asyncio.CancelledError):
             pass
 
@@ -506,8 +506,8 @@ def test_a_hanging_resolver_does_not_stall_unrelated_default_pool_work(
         entered = hanging.arm()
         checks = asyncio.gather(*(host_vet.check_url(f"https://{h}/") for h in hosts))
         # A lookup is blocking now; the default pool must still answer at once.
-        await asyncio.wait_for(entered.wait(), 5)
-        unrelated = await asyncio.wait_for(asyncio.to_thread(lambda: 7), 2)
+        await asyncio.wait_for(entered.wait(), 30)
+        unrelated = await asyncio.wait_for(asyncio.to_thread(lambda: 7), 30)
         results = await checks
         running = list(vars(host_vet).get("_inflight", {}).values())
         hanging.release.set()

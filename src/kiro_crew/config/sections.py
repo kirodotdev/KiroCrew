@@ -288,6 +288,8 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
 from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
     _BITBUCKET_CLOUD_HOSTS,
     _BROWSER_LOCAL_HOSTS,
+    _BROWSER_LOCAL_NAME,
+    _BROWSER_LOCAL_NAME_RE,
     _GITHUB_PUBLIC_HOSTS,
     _GITLAB_HOST_NAME_RE,
     BROWSER_LOCAL_ORIGIN_MAX_LEN,
@@ -620,10 +622,6 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(name for name in set(globals()) | set(_EXPORTS) if not name.startswith("_"))
 
 if TYPE_CHECKING:  # the owner-defined names this module serves, for type checkers
-    from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
-        _BROWSER_LOCAL_NAME,
-        _BROWSER_LOCAL_NAME_RE,
-    )
     from kiro_crew.config.sections_stt import (  # noqa: F401
         _LAST_WARNED_TRANSCRIBE_LANGUAGES,
         _LAST_WARNED_TRANSCRIBE_VOCABULARY,
