@@ -44,6 +44,7 @@ from kiro_crew.computer_use.types import (
     DEFAULT_SCREENSHOT_MAX_PX,
     MAX_SCREENSHOT_MAX_PX,
     MIN_SCREENSHOT_MAX_PX,
+    OMITTED_CAPTURE_FAILED,
     SCREENSHOT_DIR_NAME,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
@@ -546,6 +547,7 @@ def test_non_secure_snapshot_is_captured_and_persisted(spool: Path, encoded):
     """The control case: without a secure element the frame is spooled."""
     result = capture_macos.capture_snapshot_image(_snapshot())
     assert result.image_path
+    assert result.image_omitted == ""
     assert Path(result.image_path).read_bytes() == _JPEG
     assert (result.image_width, result.image_height) == (1280, 1008)
     assert len(encoded) == 1
@@ -558,15 +560,28 @@ def test_capture_is_skipped_without_a_window_id(spool: Path, encoded):
     assert encoded == []
 
 
+def _dropped(snap: Snapshot, result: Snapshot) -> None:
+    """*result* is *snap* with no image and the failure stamped, nothing else changed.
+
+    The stamp is what tells the model not to retry the capture; the field-by-field
+    comparison keeps it purely additive, as the Windows capture's tests do.
+    """
+    import dataclasses
+
+    assert result.image_path == "" and result.image_jpeg == b""
+    assert result.image_omitted == OMITTED_CAPTURE_FAILED
+    for f in dataclasses.fields(Snapshot):
+        if f.name != "image_omitted":
+            assert getattr(result, f.name) == getattr(snap, f.name), f.name
+
+
 def test_capture_degrades_to_tree_only_when_the_encode_yields_nothing(
     spool: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """A closed window yields a NULL image; the observation still succeeds."""
     monkeypatch.setattr(macos_ffi, "capture_window_jpeg", lambda wid, **kw: (b"", 0, 0))
     snap = _snapshot()
-    result = capture_macos.capture_snapshot_image(snap)
-    assert result is snap
-    assert result.image_path == ""
+    _dropped(snap, capture_macos.capture_snapshot_image(snap))
 
 
 def test_capture_never_raises_when_the_native_call_fails(
@@ -579,7 +594,7 @@ def test_capture_never_raises_when_the_native_call_fails(
 
     monkeypatch.setattr(macos_ffi, "capture_window_jpeg", _boom)
     snap = _snapshot()
-    assert capture_macos.capture_snapshot_image(snap) is snap
+    _dropped(snap, capture_macos.capture_snapshot_image(snap))
 
 
 def test_capture_degrades_when_persistence_fails(
@@ -588,9 +603,7 @@ def test_capture_degrades_when_persistence_fails(
     """Bytes with nowhere to live are dropped, not reported as a phantom path."""
     monkeypatch.setattr(capture_macos, "persist_jpeg", lambda raw: "")
     snap = _snapshot()
-    result = capture_macos.capture_snapshot_image(snap)
-    assert result is snap
-    assert result.image_jpeg == b""
+    _dropped(snap, capture_macos.capture_snapshot_image(snap))
 
 
 # ── compression parameters ──

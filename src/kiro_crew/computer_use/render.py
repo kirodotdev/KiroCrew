@@ -22,9 +22,11 @@ from __future__ import annotations
 
 from kiro_crew.computer_use import policy
 from kiro_crew.computer_use.types import (
+    CAPTURE_FAILED_NOTE,
     DEPTH_NOTE,
     FOCUS_MARKER,
     FOCUS_NOTE,
+    IMAGE_OMITTED_NOTES,
     NO_APPS_NOTE,
     SCREENSHOT_NOTE,
     SCREENSHOT_SCALE_NOTE,
@@ -301,16 +303,25 @@ def _render_image_note(snap: Snapshot) -> str:
     snapshot a backend built directly, with no budget stamped) keeps the
     announcement, because there the request is unknown and a spurious note is
     cheaper than a silent omission.
+
+    A capture that RAN and attached nothing is the third case: the backend stamps
+    why on ``image_omitted`` as an ``OMITTED_*`` code (a blank frame, a minimized
+    window, a failed capture, encode or spool) and this function picks the note,
+    under the same two conditions: after the two refusals above, so a window that is
+    also secure or truncated keeps the more specific reason, and only when an image
+    was requested. The code is mapped here rather than carried as text because this
+    note is appended after redaction (see ``render_tree``), so every line it can
+    produce must be one this module owns; an unrecognised code gets the generic
+    failure note, because a stamp with no note is the silent omission again.
     """
     if snap.has_secure:
         return SECURE_WINDOW_NOTE
-    if (
-        not snap.image_path
-        and (snap.truncated or snap.depth_truncated)
-        and (snap.walk_budget is None or snap.walk_budget.want_image)
-    ):
+    requested = snap.walk_budget is None or snap.walk_budget.want_image
+    if not snap.image_path and (snap.truncated or snap.depth_truncated) and requested:
         return TRUNCATED_WINDOW_NOTE
     if not snap.image_path:
+        if snap.image_omitted and requested:
+            return IMAGE_OMITTED_NOTES.get(snap.image_omitted, CAPTURE_FAILED_NOTE)
         return ""
     note = SCREENSHOT_NOTE.format(
         path=snap.image_path,
