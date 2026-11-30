@@ -11571,7 +11571,8 @@ as a Bot's own (`selects_bot_identity`) raises `ChatSlotRefused` with
 `BOT_IDENTITY_DENIED`, audited by `audit_app_slot_denial` under the app as the route's
 app refusal is, and creates nothing. Unlike the route, which skips its checks when the
 config cannot be loaded, a load or resolution that raises refuses the agent, since the
-Bot check could not be asked. An agent that resolves to none is stamped as named, as the
+Bot check could not be asked, with one `chat_slot_create` denial row
+(`AGENT_UNCHECKED_DENIED`) through the same writer. An agent that resolves to none is stamped as named, as the
 route stores it. With no `workspace` the agent's bound workspace
 (`_workspace_name_for_dir`) is stamped, the one the route derives; a named `workspace` is
 stamped as named, as `POST /api/chat/slots/{slot}/workspace` lets an app set on its own
@@ -11619,15 +11620,21 @@ generation still tells a person's later pick from its own),
 reset and resumes the conversation on the new model while a running session is never
 cut, and the slot marked `_dirty`. The same model writes nothing. Before any of it, a
 slot whose `effective_session_key` is not its `own_session_key` (one bound to a channel
-thread) raises `ChatSlotRefused`, audited by `audit_app_slot_denial`, the condition the
-picker's `_app_cancel_denied` holds an app to, so an app never moves the model of a
-session it has no claim on.
+thread) raises `ChatSlotRefused`, audited by `audit_app_slot_denial` under
+`chat.slot_model` in the picker's wording, the condition the picker's `_app_cancel_denied`
+holds an app to, so an app never moves the model of a session it has no claim on. A slot
+that is not the app's writes the picker's `slot_model` row in `deny_app_slot_access`'s
+wording, an object the app kept after its key moved on writes `STALE_SLOT_DENIED`, and
+the refused "Auto (decision model)" arm writes `switch_slot_model`'s owner-only row
+(`chat_slot_model_jev_route`, `source="owner_only"`), attributed to `app:<ctx.name>`.
 
 **Trust revoke** (level 23). `revoke_trust` (`chat_slot_controls.revoke_trust`) is the
 stop an app ran by name on a worker it had to halt. It requires the live slot and the
-slot's own session (the `own_session_key` check above, audited, before anything
-changes: the revoke clears session-shared state, which on a channel thread's session
-would be someone else's), then runs `chat_utils_slots.revoke_slot_trust`: `_trust` off
+slot's own session and transcript (`slot_ownership.app_owns_slot_session`, the mode
+picker's rule for an app), before anything changes, because the revoke clears
+session-shared state, which on a channel thread's session would be someone else's; any
+other slot writes the mode picker's `chat_mode` denial row (`SESSION_CONTROL_DENIED`),
+and a kept object whose key moved on `STALE_SLOT_DENIED`. Then it runs `chat_utils_slots.revoke_slot_trust`: `_trust` off
 the slot and every slot sharing its `effective_session_key`, and the session's cached
 `approval_policy` written `""`, so the spawn gate and a child's tool approval ask again
 ([session](session.md), "A revoke clears `_trust` and writes `""`"). It only removes:
@@ -11665,7 +11672,8 @@ app's only when `slot._app` is `ctx.name`, or, for a saved transcript, when its 
 records it. A legacy prefix is not namespaced to the app (another app's keys or a core
 key may share it), so `open` never creates a slot under one: with no live slot it opens
 the key only when the saved transcript under it records the app, and otherwise raises
-`ChatSlotRefused` and creates nothing, before any project or agent is judged. New slots
+`ChatSlotRefused` and creates nothing, before any project or agent is judged, with one
+`chat_slot_create` denial row (`LEGACY_KEY_DENIED`) through `audit_app_slot_denial`. New slots
 take `<app>-<id>`. An installed app's manifest cannot name a prefix: only the wheel's pin
 table can.
 
@@ -11794,7 +11802,7 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_co
 `test/test_app_chat_slot_sdk_close_hooks.py`,
 `test/test_app_chat_slot_sdk_nudge_admission.py`,
 `test/test_app_chat_slot_sdk_nudge_stop_reasons.py`, `test/test_app_chat_slot_sdk_notice_token.py`,
-`test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_refusal_audit.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)

@@ -70,6 +70,13 @@ _APP_TURN_ACTOR = "app"
 #: The ``queued`` row's text when the message could not be redacted.
 QUEUED_TEXT_WITHHELD = "[unavailable: redaction is not available]"
 
+#: The app-isolation denial reasons the level-23 refusals record with no host route
+#: wording to reuse: the seam's own checks, written through the host's writer
+#: (``slot_ownership.audit_app_slot_denial``).
+AGENT_UNCHECKED_DENIED = "app's agent choice could not be checked"
+LEGACY_KEY_DENIED = "a legacy slot key opens only a slot the app already holds"
+STALE_SLOT_DENIED = "app's slot object is not the live slot under its key"
+
 #: The stop reasons AutoNudge records on a loop it stopped by itself, by the name
 #: :meth:`ChatSlotSDK.nudge_stop_reasons` gives each, and the ``kiro_crew.autonudge``
 #: constant it reads.
@@ -269,6 +276,40 @@ class ChatSlotSDK:
             raise ChatSlotRefused(f"chat slot {slot.key!r} is not the live slot under its key")
         return slot
 
+    def _audit_denial(self, operation: str, key: object, reason: str) -> None:
+        """One app-isolation SEL denial row for this app, through the host's own writer.
+
+        ``slot_ownership.audit_app_slot_denial``, the row a dashboard route writes when it
+        refuses an app a slot, named by the host *operation* the refusal stands for.
+        Best-effort, as there: a log fault never changes the refusal.
+        """
+        audit = _host("kiro_crew.dashboard.chat_handlers", "audit_app_slot_denial")
+        audit(self._app, operation, str(key or ""), reason)
+
+    def _require_live_audited(
+        self, state: Any, slot: Any, operation: str, *, foreign_reason: str = ""
+    ) -> Any:
+        """:meth:`_require_live`, with one SEL denial row when it refuses (seam level 23).
+
+        The reason is the host route's for a slot that is not the app's (``foreign_reason``
+        when that route words it its own way, else ``deny_app_slot_access``'s), and
+        :data:`STALE_SLOT_DENIED` for an object that is still this app's but is not
+        the live slot under its key.
+        """
+        try:
+            return self._require_live(state, slot)
+        except ChatSlotRefused:
+            if self.owns(slot):
+                reason = STALE_SLOT_DENIED
+            elif foreign_reason:
+                reason = foreign_reason
+            elif getattr(slot, "_app", ""):
+                reason = "app does not own this slot"
+            else:
+                reason = "app cannot access unscoped slots"
+            self._audit_denial(operation, getattr(slot, "key", ""), reason)
+            raise
+
     def _saved_meta(self, state: Any, key: str) -> dict[str, Any]:
         """The metadata line of the saved transcript under *key*; ``{}`` for none. Blocking."""
         log = getattr(state, "conversation_log", None)
@@ -422,6 +463,7 @@ class ChatSlotSDK:
             if self.is_legacy_key(key) and str(meta.get("app") or "") != self._app:
                 # A legacy prefix is not namespaced to this app: it reaches a slot the
                 # app already holds (live, or saved under its name) and mints none.
+                self._audit_denial("chat_slot_create", key, LEGACY_KEY_DENIED)
                 raise ChatSlotRefused(
                     f"{key!r} is a legacy key: it opens only a slot this app already holds"
                 )
@@ -490,10 +532,11 @@ class ChatSlotSDK:
             bindings = await resolve(cfg, agent, project_dir=project or None)
         except Exception as exc:  # noqa: BLE001 - an unchecked agent is refused
             logger.warning("%s: could not resolve agent %r", self._app, agent, exc_info=True)
+            self._audit_denial("chat_slot_create", key, AGENT_UNCHECKED_DENIED)
             raise ChatSlotRefused(f"agent {agent!r} could not be checked") from exc
         if _host(handlers, "selects_bot_identity")(bindings):
             reason = str(_host(handlers, "BOT_IDENTITY_DENIED"))
-            _host(handlers, "audit_app_slot_denial")(self._app, "chat_slot_create", key, reason)
+            self._audit_denial("chat_slot_create", key, reason)
             raise ChatSlotRefused(reason)
         if not getattr(bindings, "requested_resolved", True):
             logger.info("%s: agent %r resolves to no agent yet; stamped as named", self._app, agent)
@@ -540,7 +583,7 @@ class ChatSlotSDK:
         "Auto (decision model)" entry raises :class:`ChatSlotRefused`
         (``chat_slot_controls.switch_model``).
         """
-        self._require_live(state, slot)
+        self._require_live_audited(state, slot, "slot_model")
         if not isinstance(model, str):
             raise ValueError("model must be a string")
         switch = _host("kiro_crew.apps.chat_slot_controls", "switch_model")
@@ -556,7 +599,8 @@ class ChatSlotSDK:
         slot bound to a session that is not its own raises :class:`ChatSlotRefused`
         (``chat_slot_controls.revoke_trust``).
         """
-        self._require_live(state, slot)
+        denied = str(_host("kiro_crew.dashboard.chat_handlers", "SESSION_CONTROL_DENIED"))
+        self._require_live_audited(state, slot, "chat_mode", foreign_reason=denied)
         revoke = _host("kiro_crew.apps.chat_slot_controls", "revoke_trust")
         return bool(revoke(state, slot, app=self._app))
 

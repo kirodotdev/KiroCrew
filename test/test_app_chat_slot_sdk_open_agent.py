@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused, ChatSlotSDK
+from kiro_crew.apps.chat_slot_sdk import AGENT_UNCHECKED_DENIED, ChatSlotRefused, ChatSlotSDK
 from kiro_crew.dashboard import chat_handlers
 
 APP = "slot-probe"
@@ -89,6 +89,7 @@ def test_open_stamps_the_agent_and_the_workspace_it_is_bound_to(resolution):
     assert created
     assert (slot.agent, slot.workspace) == ("reviewer", "team")
     assert resolution["calls"] == [(resolution["cfg"], "reviewer", None, "")]
+    assert resolution["denials"] == []
 
 
 def test_a_named_workspace_is_stamped_as_named(resolution):
@@ -131,6 +132,7 @@ def test_an_agent_that_cannot_be_resolved_is_refused_and_creates_nothing(monkeyp
     with pytest.raises(ChatSlotRefused, match="could not be checked"):
         _run(ChatSlotSDK(APP).open(state, KEY, agent="reviewer"))
     assert state.created == []
+    assert resolution["denials"] == [(APP, "chat_slot_create", KEY, AGENT_UNCHECKED_DENIED)]
 
 
 def test_an_unresolved_agent_is_stamped_as_named_like_the_route_stores_it(resolution):

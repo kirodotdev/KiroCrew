@@ -12,13 +12,14 @@ nobody gave it.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from builtin_adoption_helpers import NAME, install_pins, pin_row
 
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
-from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused, ChatSlotSDK
+from kiro_crew.apps.chat_slot_sdk import LEGACY_KEY_DENIED, ChatSlotRefused, ChatSlotSDK
 
 LEGACY = "crew-"
 KEY = f"{LEGACY}abc123"
@@ -37,6 +38,17 @@ def _fresh_cache():
 def legacy_row(tmp_path, monkeypatch):
     """A pin table whose fixture row froze ``crew-``."""
     install_pins(monkeypatch, tmp_path / "pins.json", [_row(legacySlotKeyPrefixes=[LEGACY])])
+
+
+@pytest.fixture
+def sel_rows(monkeypatch):
+    """The app-isolation SEL rows the host's writer records, captured."""
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.slot_ownership.sel",
+        lambda: SimpleNamespace(log_api_access=lambda **row: rows.append(row)),
+    )
+    return rows
 
 
 def _row(**overrides: Any) -> dict[str, Any]:
@@ -166,19 +178,23 @@ def test_open_reaches_the_live_slot_the_app_holds_under_a_legacy_key(legacy_row)
     assert state.created == []
 
 
-def test_open_never_creates_a_slot_under_a_legacy_key_nobody_holds(legacy_row):
+def test_open_never_creates_a_slot_under_a_legacy_key_nobody_holds(legacy_row, sel_rows):
     state = _State()
     with pytest.raises(ChatSlotRefused, match="legacy key"):
         _run(ChatSlotSDK(NAME).open(state, KEY))
     assert state.created == []
+    assert [(row["operation"], row["error"]) for row in sel_rows] == [
+        ("chat_slot_create", LEGACY_KEY_DENIED)
+    ]
 
 
-def test_open_reopens_a_legacy_key_whose_saved_transcript_is_the_apps(legacy_row):
+def test_open_reopens_a_legacy_key_whose_saved_transcript_is_the_apps(legacy_row, sel_rows):
     state = _State(owners={KEY: NAME})
     slot, created = _run(ChatSlotSDK(NAME).open(state, KEY))
     assert created
     assert state.created == [(KEY, NAME)]
     assert slot._app == NAME
+    assert sel_rows == []
 
 
 def test_open_refuses_a_legacy_key_whose_saved_transcript_is_someone_elses(legacy_row):

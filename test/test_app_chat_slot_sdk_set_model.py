@@ -14,6 +14,7 @@ the seam reads them from; no session runs.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -63,6 +64,7 @@ def gateway(monkeypatch):
         "checked": [],
         "linked": {},
         "denials": [],
+        "sel": [],
     }
 
     def _rejected(model, *, session_keys):
@@ -78,6 +80,10 @@ def gateway(monkeypatch):
         lambda slot: seen["linked"].get(slot.key, f"dashboard:{slot.key}"),
     )
     monkeypatch.setattr(f"{handlers}.own_session_key", lambda slot: f"dashboard:{slot.key}")
+    monkeypatch.setattr(
+        "kiro_crew.sel.sel",
+        lambda: SimpleNamespace(log_api_access=lambda **row: seen["sel"].append(row)),
+    )
     monkeypatch.setattr(
         f"{handlers}.audit_app_slot_denial",
         lambda app, op, name, reason: seen["denials"].append((app, op, name)),

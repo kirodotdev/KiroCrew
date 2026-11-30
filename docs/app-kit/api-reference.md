@@ -2610,7 +2610,10 @@ yours), and every call that acts on a slot raises
 `ChatSlotRefused` (a `PermissionError`) for any other slot: a person's chat, a core
 session, another app's slot, or an unscoped chat someone opened under your key.
 `send`, `reserve`, `set_title`, `stop_turn` and `arm_nudge` also refuse a slot object
-that is not the live slot under its key, such as one kept after `archive`. A
+that is not the live slot under its key, such as one kept after `archive`. Each refusal
+of a level-23 call (an agent that runs as a Bot or cannot be checked, a legacy key, a slot
+or session that is not yours, the "Auto (decision model)" arm) is recorded once in the
+security event log, as the matching dashboard route records it. A
 turn runs under your app's name, recorded and admitted as the app's (actor `app`, as an
 app's own `/api/chat` send), so the operator's profile for your app applies to
 its tools, and through the same admission, approval and stop paths a typed message

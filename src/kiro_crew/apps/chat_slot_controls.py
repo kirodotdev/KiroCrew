@@ -43,19 +43,48 @@ def _host(module: str, name: str) -> Any:
     return getattr(importlib.import_module(module), name)
 
 
-def _own_session_key(slot: Any, app: str, operation: str) -> str:
+#: The model picker's app refusal for a slot bound to a session it does not own
+#: (``chat_api.app_admission._app_cancel_denied``).
+FOREIGN_SESSION_DENIED = "app does not own the session this slot is linked to"
+
+
+def _deny(app: str, operation: str, slot: Any, reason: str) -> ChatSlotRefused:
+    """The refusal, after one app-isolation SEL denial row through the host's writer."""
+    _host(_HANDLERS, "audit_app_slot_denial")(app, operation, str(getattr(slot, "key", "")), reason)
+    return ChatSlotRefused(reason)
+
+
+def _own_session_key(slot: Any, app: str) -> str:
     """*slot*'s session key when it is the slot's own, else an audited :class:`ChatSlotRefused`.
 
     Owning a slot does not imply owning the session it runs on: a slot bound to a
     channel thread runs that thread's session (``slot_ownership.own_session_key``), and
-    the dashboard's own routes refuse an app there (``_app_cancel_denied``).
+    the model picker refuses an app there (``_app_cancel_denied``), recorded under
+    ``chat.slot_model`` with :data:`FOREIGN_SESSION_DENIED`, as here.
     """
     session_key = str(_host(_HANDLERS, "effective_session_key")(slot))
     if session_key == _host(_HANDLERS, "own_session_key")(slot):
         return session_key
-    reason = "app does not own the session this slot is linked to"
-    _host(_HANDLERS, "audit_app_slot_denial")(app, operation, str(slot.key), reason)
-    raise ChatSlotRefused(reason)
+    raise _deny(app, "chat.slot_model", slot, FOREIGN_SESSION_DENIED)
+
+
+def _audit_owner_only(app: str, slot: Any) -> None:
+    """The model picker's SEL row for a refused "Auto (decision model)" arm, under *app*.
+
+    ``switch_slot_model`` writes it for a caller that is not the owner; the seam writes
+    the same row, attributed to the app. Best-effort: the refusal stands regardless.
+    """
+    try:
+        _host("kiro_crew.sel", "sel")().log_api_access(
+            caller=f"app:{app}",
+            operation="chat_slot_model_jev_route",
+            outcome="denied",
+            source="owner_only",
+            resources=f"slot={getattr(slot, 'key', '')}",
+            error="non-owner identity rejected",
+        )
+    except Exception:  # noqa: BLE001 - the refusal must still be raised
+        logger.warning("%s: could not record a refused decision-model arm", app, exc_info=True)
 
 
 def switch_model(state: Any, slot: Any, model: str, *, app: str) -> str:
@@ -65,8 +94,8 @@ def switch_model(state: Any, slot: Any, model: str, *, app: str) -> str:
     (a channel thread) is refused with :class:`ChatSlotRefused` and audited under *app*,
     as the model picker refuses an app there. Then the model picker's id rules, for a
     caller that is not the owner: the
-    "Auto (decision model)" entry is refused (``ChatSlotRefused``; arming it is the
-    owner's), a deprecated id is mapped to its replacement, and an id the slot's
+    "Auto (decision model)" entry is refused (``ChatSlotRefused``, with the picker's
+    ``chat_slot_model_jev_route`` denial row; arming it is the owner's), a deprecated id is mapped to its replacement, and an id the slot's
     harness cannot run is refused (``ValueError``, ``_model_rejected_reason``). Then,
     synchronously, so no turn can start in between: a running slot answers
     :data:`MODEL_SWITCH_TURN_RUNNING`, a deferral ``model_switch_deferred`` names
@@ -79,8 +108,9 @@ def switch_model(state: Any, slot: Any, model: str, *, app: str) -> str:
     is not cut) and the slot marked for the next save. The same model is ``""`` with
     nothing written.
     """
-    session_key = _own_session_key(slot, app, "chat.slot_model")
+    session_key = _own_session_key(slot, app)
     if _host(_HANDLERS, "_is_jev_route_pick")(model):
+        _audit_owner_only(app, slot)
         raise ChatSlotRefused("routing the model choice to the decision model is owner-only")
     model = str(_host(_HANDLERS, "_normalize_model")(model))
     reason = _host(_HANDLERS, "_model_rejected_reason")(model, session_keys=(session_key,))
@@ -110,9 +140,11 @@ def switch_model(state: Any, slot: Any, model: str, *, app: str) -> str:
 def revoke_trust(state: Any, slot: Any, *, app: str) -> bool:
     """Take auto-approval off *slot* and its session; whether the slot held it.
 
-    Only on the slot's own session, as :func:`switch_model`: a slot bound to a session
-    the app has no claim on is refused (audited) before anything changes, because the
-    revoke clears the session's shared state, which there would be someone else's.
+    Only on the slot's own session and transcript, the mode picker's rule for an app
+    (``slot_ownership.app_owns_slot_session``): any other slot is refused before anything
+    changes, with the picker's ``chat_mode`` denial row (``SESSION_CONTROL_DENIED``),
+    because the revoke clears the session's shared state, which there would be someone
+    else's.
     Then ``chat_utils_slots.revoke_slot_trust``, the revoke a stopped crew runs: the
     slot's ``_trust`` and that of every slot sharing its session are cleared, and the
     session's cached ``approval_policy`` is written ``""``, so the spawn gate and a
@@ -123,7 +155,8 @@ def revoke_trust(state: Any, slot: Any, *, app: str) -> bool:
     (``mode_change:normal``), under ``app:<app>``; a failed record never keeps the
     trust.
     """
-    _own_session_key(slot, app, "chat.slot_revoke_trust")
+    if not _host(_HANDLERS, "app_owns_slot_session")(app, slot):
+        raise _deny(app, "chat_mode", slot, str(_host(_HANDLERS, "SESSION_CONTROL_DENIED")))
     held = bool(getattr(slot, "_trust", False))
     _host("kiro_crew.dashboard.chat_utils_slots", "revoke_slot_trust")(state, slot)
     if held:

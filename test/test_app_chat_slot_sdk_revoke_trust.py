@@ -66,6 +66,7 @@ class _Sel:
 def audit(monkeypatch):
     recorder = _Sel()
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: recorder)
+    monkeypatch.setattr("kiro_crew.dashboard.slot_ownership.sel", lambda: recorder)
     return recorder
 
 
@@ -126,7 +127,7 @@ def test_a_slot_linked_to_a_session_it_does_not_own_is_refused_untouched(audit, 
         ChatSlotSDK(APP).revoke_trust(state, slot)
     assert slot._trust is True
     assert state.sessions.policies == {"slack:1700000000.000100": "auto"}
-    assert denials == [(APP, "chat.slot_revoke_trust", KEY)]
+    assert denials == [(APP, "chat_mode", KEY)]
 
 
 @pytest.mark.parametrize("owner", [None, "", f"{APP}-tools", "another"])
