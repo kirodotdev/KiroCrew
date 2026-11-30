@@ -157,10 +157,6 @@ class Backend:
     # so its ``identity_unattested`` refusal can say what the daemon saw; the
     # daemon's own log line is the only other place the reason exists.
     control_plane_denial: str = ""
-    # Whether this backend's environment held values resolved from ``secret://``
-    # references at spawn. Such a server cannot run per chat (only the gateway
-    # reads the vault), so a connection the fence would hand off keeps it here.
-    holds_secret_values: bool = False
     # The owner port a Kiro Crew control-plane backend was spawned for (its
     # ``KIROCREW_BOUND_PORT``); 0 for every other backend. After the owner
     # announces a different port, the pool retires a backend whose value differs

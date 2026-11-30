@@ -164,39 +164,21 @@ from kiro_crew.mcp_gateway.daemon.cli import (  # noqa: F401
 )
 from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
     _ERA_PROBE_METHOD,
-    _FENCE_DRAIN,
-    _FENCE_DRAIN_MAX_SECS,
-    _FENCE_DRAIN_POLL_SECS,
-    _FENCE_DROP,
-    _FENCE_SERVE,
-    _FENCE_UNOWNED_METHODS,
     _JSONRPC_METHOD_NOT_FOUND,
     REGISTERED_CAPABILITIES,
-    UNFORWARDED_TYPE,
     _await_declaring_agent,
     _confined,
     _declaring_agent,
-    _drain_pending,
     _drop_if_confined,
-    _fence_verdict,
-    _fenced_unproven,
     _frame_lines,
     _handle_connection,
     _holds_answer_off_the_table,
     _is_era_probe,
     _method_not_found,
-    _note_unforwarded,
-    _owned_calls,
     _read_line_or_gone,
-    _remember_sender,
-    _settles_in_flight,
     _should_leave_unshareable,
-    _still_admitted,
-    _stub_in_flight,
     _teardown_connection,
-    _unproven_caller,
     _warn_no_declared_env,
-    _writes_settled,
 )
 from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _RECYCLE_SERVER_NAME_MAX,
@@ -1621,7 +1603,6 @@ async def _acquire_backend(
         for _sk in _secret_keys:
             spawn_env.pop(_sk, None)
         backend.control_plane = control_plane
-        backend.holds_secret_values = bool(_secret_keys)
         backend.control_plane_denial = denial[0] if not control_plane and denial else ""
         # The folders the server was configured with stay in its roots once the
         # gateway answers them (``backend_caller_scope``).

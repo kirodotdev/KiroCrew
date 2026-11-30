@@ -137,7 +137,7 @@ class _Run:
             events.append(("errors", list(ids)))
 
         async def reconnect_while_draining(
-            socket_path, payload, session, stop, *, poolable, pool_label, settle=None
+            socket_path, payload, session, stop, *, poolable, pool_label
         ):
             events.append(("reconnect", session.reason))
             self.reconnect_payloads.append(payload)

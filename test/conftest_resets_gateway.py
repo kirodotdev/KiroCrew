@@ -28,7 +28,7 @@ def _forget_stub_agent_bindings():
     def clear():
         # An in-process ``run_gatewayd(owner_pid=...)`` sets the daemon's owner as
         # a module global; left set, it makes the next test's daemon an owned one,
-        # which serves only the stubs its owner bound.
+        # which takes an agent binding or a confinement only from that owner.
         gatewayd = sys.modules.get("kiro_crew.mcp_gateway.gatewayd")
         if gatewayd is not None:
             gatewayd._OWNER_PID = 0

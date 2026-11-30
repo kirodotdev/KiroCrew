@@ -58,15 +58,6 @@ _BRIDGE_PING_TYPE = "ping"
 # that path is to stop a caller hanging — an unbounded write to a wedged reader
 # would reproduce the defect it exists to fix.
 _ERROR_EMIT_TIMEOUT_SECS = 5.0
-
-#: Bounds on the request lines a session keeps for a one-time replay to a per-chat
-#: server: a request over either is failed instead of replayed.
-_REPLAYABLE_MAX = 64
-
-#: The gateway's note that a request was never forwarded
-#: (``daemon.connection.UNFORWARDED_TYPE``).
-_UNFORWARDED_TYPE = "unforwarded"
-_REPLAYABLE_LINE_MAX = 1024 * 1024
 _BRIDGE_PONG_TYPE = "pong"
 # Reserved type for the gateway->stub keepalive control frame. The gateway
 # writes one to every live stub each heartbeat sweep so that a half-open
@@ -206,10 +197,6 @@ class StubSession:
         #: server (it was switched off sharing): the gateway answered, so the
         #: terminal error must not say it stopped responding.
         self.target_withdrawn: bool = False
-        #: Why a hand-off to a per-chat server could not start, when it could not
-        #: (``stub_handoff.live_handoff``): the terminal error names it instead of
-        #: blaming the gateway, which answered.
-        self.handoff_refused: str = ""
         self._subscribed: bool = False
         self._line_q: Optional["asyncio.Queue[bytes]"] = None
         #: Lines already taken off the queue that no pump has forwarded yet.
@@ -217,25 +204,10 @@ class StubSession:
         #: :meth:`next_line` empties it before touching the queue, so the next
         #: bridge forwards them ahead of anything that arrives later.
         self._head: list[bytes] = []
-        #: Request lines forwarded and not yet answered, by id, so a hand-off to a
-        #: per-chat server (``stub_handoff``) can send a call the gateway dropped
-        #: once more instead of failing it. Bounded by :data:`_REPLAYABLE_MAX`.
-        self._request_lines: dict[Any, bytes] = {}
-        #: Ids the gateway said it never sent to a backend (its ``unforwarded``
-        #: frame): the only kept requests a per-chat server may run again.
-        self.unforwarded: set[Any] = set()
 
     def note_outbound(self, line: bytes, msg: dict) -> None:
         """Record what a forwarded frame means for a future reconnect."""
         method = msg.get("method")
-        if method and "id" in msg and method != "initialize":
-            rid = msg["id"]
-            if (
-                isinstance(rid, (str, int))
-                and len(self._request_lines) < _REPLAYABLE_MAX
-                and len(line) <= _REPLAYABLE_LINE_MAX
-            ):
-                self._request_lines[rid] = line if line.endswith(b"\n") else line + b"\n"
         if self.captured_init is None and method == "initialize":
             # Bounded by construction: one frame, replaced never, and only the
             # handshake matches -- so this cannot grow with session traffic.
@@ -267,23 +239,6 @@ class StubSession:
         the same outcome it had before, rather than a new quiet one.
         """
         return self._subscribed
-
-    def forget_request(self, rid: Any) -> None:
-        """A request was answered or cancelled: drop its kept line, it is not replayed."""
-        if isinstance(rid, (str, int)):
-            self._request_lines.pop(rid, None)
-
-    def take_request_lines(self, ids: list) -> tuple[list[bytes], list]:
-        """``(lines, ids without one)`` for *ids*, in order; the lines are dropped."""
-        lines: list[bytes] = []
-        missing: list = []
-        for rid in ids:
-            line = self._request_lines.pop(rid, None) if isinstance(rid, (str, int)) else None
-            if line is None:
-                missing.append(rid)
-            else:
-                lines.append(line)
-        return lines, missing
 
     def note_init_result(self, msg: dict) -> None:
         """Remember the handshake result the FIRST daemon gave this session."""
@@ -414,12 +369,8 @@ async def run_bridge(
     ping_max_misses: int = _BRIDGE_PING_MAX_MISSES,
     peer_supports_ping: bool = False,
     session: StubSession,
-    local_peer: bool = False,
 ) -> None:
     """Pump stdin ↔ socket until either side closes or ``stop_event`` fires.
-
-    ``local_peer`` is set when the other end is the real MCP server this stub
-    started, not the daemon: no ``unregister`` frame is written to it on EOF.
 
     ``stdin``/``stdout_writer`` are dependency-injected so tests can drive
     the bridge through in-process pipes; ``None`` falls back to real
@@ -493,8 +444,6 @@ async def run_bridge(
             line = await _next_line()
             if not line:
                 session.reason = session.reason or "stdin_eof"
-                if local_peer:
-                    return
                 try:
                     await _write_frame(writer, {"type": "unregister"})
                 except Exception:
@@ -518,7 +467,6 @@ async def run_bridge(
                         _cparams = msg.get("params")
                         if isinstance(_cparams, dict) and "requestId" in _cparams:
                             _outstanding_ids.discard(_cparams["requestId"])
-                            session.forget_request(_cparams["requestId"])
                 except (ValueError, TypeError):
                     pass
             try:
@@ -626,15 +574,6 @@ async def run_bridge(
                             # gateway learns what it needs from whether the
                             # write succeeded. Swallow it.
                             _is_control = True
-                        elif _mtype == _UNFORWARDED_TYPE:
-                            # The gateway held this request back behind a fence;
-                            # it never reached a backend, so it may run elsewhere.
-                            if (
-                                isinstance(msg.get("id"), (str, int))
-                                and len(session.unforwarded) < _REPLAYABLE_MAX
-                            ):
-                                session.unforwarded.add(msg["id"])
-                            _is_control = True
                         elif _mtype == _SPAWN_QUEUED_TYPE:
                             # Our backend is being respawned behind the spawn
                             # gate. The daemon is alive and still holds our
@@ -646,7 +585,6 @@ async def run_bridge(
                             # A response (has id, no method) — clear from
                             # outstanding set.
                             _outstanding_ids.discard(msg["id"])
-                            session.forget_request(msg["id"])
                             if msg["id"] == session.captured_init_id():
                                 # What this session was told at handshake time.
                                 # A later daemon generation answering the

@@ -32,7 +32,7 @@ import json
 import sys
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway import transport
@@ -317,23 +317,15 @@ def must_degrade_nonce_blind(server: str, poolable: bool, capabilities: list[str
 class FallbackRequestedError(Exception):
     """Handshake cannot complete; caller must exec the real backend.
 
-    ``reject_class`` is the daemon's ``class`` on a ``rejected`` Register, so a
-    reconnect can tell a refusal of this caller from a daemon still starting.
+    ``reject_class`` is the daemon's ``class`` on a ``rejected`` Register, so the
+    stub can tell a refusal of this caller (``isolation``, a confined runtime)
+    from any other reason to run the server itself.
     """
 
     def __init__(self, reason: str, reject_class: Optional[str] = None) -> None:
         super().__init__(reason)
         self.reason = reason
         self.reject_class = reject_class
-
-
-class IsolationRefused(Exception):
-    """A reconnect was refused with class ``isolation``: this caller may not share.
-
-    Every later attempt is answered the same way, so it is not retried. The
-    stub hands its session to a per-chat server instead
-    (``stub_handoff.live_handoff``), which keeps the tools working.
-    """
 
 
 class StaleGenerationError(FallbackRequestedError):
@@ -924,13 +916,8 @@ async def _reconnect(
     *,
     poolable: bool,
     pool_label: str,
-    settle: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> Optional[tuple[asyncio.StreamReader, asyncio.StreamWriter, dict, str]]:
     """Re-attach to a restarted gateway, or give up within a finite budget.
-
-    *settle* is awaited before the first backoff wait: by then the answer is not
-    an ``isolation`` refusal (which raises :class:`IsolationRefused` without
-    waiting), so the caller fails what it held back for a possible hand-off.
 
     Retries the Register handshake because the daemon's supervisor respawns it
     with its own backoff, so the endpoint is typically absent for a moment
@@ -955,8 +942,6 @@ async def _reconnect(
     async def _pause() -> bool:
         """Burn one backoff step. False means a stop arrived; give up."""
         nonlocal delay
-        if settle is not None:
-            await settle()
         if not await _reconnect_wait(stop_event, delay):
             return False
         delay = min(delay * 2, _RECONNECT_BACKOFF_MAX_SECS)
@@ -995,14 +980,6 @@ async def _reconnect(
             )
             return None
         except (asyncio.TimeoutError, FallbackRequestedError) as exc:
-            if getattr(exc, "reject_class", None) == _REJECT_CLASS_ISOLATION:
-                logger.warning(
-                    "stub reconnect: gateway refused this caller (%s); running the "
-                    "server in this session instead pool=%s",
-                    exc,
-                    pool_label,
-                )
-                raise IsolationRefused(str(exc)) from exc
             now = _reconnect_now()
             logger.info(
                 "stub reconnect: gateway not back yet (%s) elapsed=%.0fs "
@@ -1079,14 +1056,6 @@ async def _reconnect(
             if outcome != _ADMIT_READY:
                 await _safe_close(writer)
                 cls = _rejection_class(verdict) if verdict is not None else None
-                if outcome == _ADMIT_REJECTED and cls == _REJECT_CLASS_ISOLATION:
-                    logger.warning(
-                        "stub reconnect: gateway refused this caller at ensure_backend "
-                        "(%s); running the server in this session instead pool=%s",
-                        (verdict or {}).get("reason"),
-                        pool_label,
-                    )
-                    raise IsolationRefused(str((verdict or {}).get("reason") or "isolation"))
                 refuse = outcome == _ADMIT_REJECTED and (
                     cls in _FALLBACK_CLASSES
                     or (cls is None and not bool((verdict or {}).get("fallback")))
@@ -1191,7 +1160,6 @@ async def _reconnect_while_draining(
     *,
     poolable: bool,
     pool_label: str,
-    settle: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> Optional[tuple[asyncio.StreamReader, asyncio.StreamWriter, dict, str]]:
     """:func:`_reconnect`, with kiro-cli's stream still being read while it runs.
 
@@ -1222,7 +1190,6 @@ async def _reconnect_while_draining(
             stop_event,
             poolable=poolable,
             pool_label=pool_label,
-            settle=settle,
         )
     finally:
         # ASKED to stop, not cancelled: the drain removes a frame from its hold

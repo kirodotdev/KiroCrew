@@ -472,27 +472,6 @@ def fallback_exec(args: argparse.Namespace) -> None:
     diagnostic. Windows has no in-place exec, so there the backend runs as a
     child inheriting this process's stdio -- see :func:`_fallback_spawn_child`
     for why the emulated ``exec*`` would kill the session outright."""
-    argv, exec_env = _fallback_argv_env(args)
-    if platform_compat.IS_WINDOWS:
-        _fallback_spawn_child(argv, exec_env)
-    # exec IS this fallback stub's whole purpose: when the gateway is
-    # unavailable, replace this process with the operator's real MCP backend.
-    # argv (target_command / target_args) and exec_env (the server's declared
-    # env) both originate from the operator's own ~/.kiro/agents/*.json via the
-    # rewriter — never from a peer or stub — so the tainted-input audit rule is
-    # a false positive under this threat model.
-    # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
-    os.execvpe(argv[0], argv, exec_env)
-    raise RuntimeError(f"execvpe({argv[0]!r}) returned unexpectedly")
-
-
-def _fallback_argv_env(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
-    """The real backend's argv and environment, for every per-session start.
-
-    Shared by :func:`fallback_exec` and the mid-session hand-off
-    (``stub_handoff.live_handoff``), so a server started either way gets the same
-    declared env, the same ``secret://`` refusal and the same token rule.
-    """
     target_args = _resolve_target_args(args)
     argv = [args.target_command, *target_args]
     # Restore the server's declared env. The rewriter moves declared env
@@ -528,4 +507,14 @@ def _fallback_argv_env(args: argparse.Namespace) -> tuple[list[str], dict[str, s
         exec_env["PYTHONSAFEPATH"] = "1"
         if not _fallback_user_site_holds_our_package():
             exec_env["PYTHONNOUSERSITE"] = "1"
-    return argv, exec_env
+    if platform_compat.IS_WINDOWS:
+        _fallback_spawn_child(argv, exec_env)
+    # exec IS this fallback stub's whole purpose: when the gateway is
+    # unavailable, replace this process with the operator's real MCP backend.
+    # argv (target_command / target_args) and exec_env (the server's declared
+    # env) both originate from the operator's own ~/.kiro/agents/*.json via the
+    # rewriter — never from a peer or stub — so the tainted-input audit rule is
+    # a false positive under this threat model.
+    # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
+    os.execvpe(argv[0], argv, exec_env)
+    raise RuntimeError(f"execvpe({argv[0]!r}) returned unexpectedly")

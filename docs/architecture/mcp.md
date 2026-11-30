@@ -6411,10 +6411,8 @@ sandbox tier, or an enforced harness under the credential mask) also carries
 gatewayd takes that flag only from its owner, keeps it for
 the runtime and the token until the runtime is gone, and refuses every Register
 from under that runtime or carrying that token with a fallback class, so the
-stub runs the server per chat inside the runtime's own sandbox. Once an owned
-daemon holds a confined runtime, it also serves a Register only when an
-owner-sent agent binding places the peer under a runtime the owner bound; any
-other stub runs per chat
+stub runs the server per chat inside the runtime's own sandbox. A caller
+outside every confined runtime is served as before
 ([daemon lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)).
 
 **The token narrows within a runtime; the runtime bounds who may present the

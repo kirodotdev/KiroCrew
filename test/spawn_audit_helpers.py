@@ -1180,14 +1180,6 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # keep serving kiro-cli's existing pipe, which is the whole fix, and a
         # scrubbed env would drop the credentials the sidecar exists to restore.
         "mcp_gateway/stub_fallback.py::_fallback_spawn_child",
-        # The mid-session hand-off: the same per-chat server the cold-start
-        # fallback execs (``_fallback_argv_env``: the operator's own agent spec plus
-        # the 0600 sidecar), started as a child of the stub so the session's
-        # captured ``initialize`` can be replayed to it. The stub already runs inside
-        # the chat's sandbox, so the child does too; a scrubbed env would drop the
-        # credentials the sidecar restores. Nothing on this path is agent-supplied.
-        # Pinned by test_the_handoff_child_is_the_stubs_own_child_with_the_cold_start_launch.
-        "mcp_gateway/stub_handoff.py::live_handoff",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
         # runs the command and env the gateway recorded in an owner-only snapshot

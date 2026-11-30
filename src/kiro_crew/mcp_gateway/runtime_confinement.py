@@ -45,9 +45,8 @@ def confinement_mode(runtime: Any) -> str:
 def runtime_confined(acp_backend: str, sandbox_mode: str) -> bool:
     """Whether a runtime of *acp_backend* spawned at *sandbox_mode* is confined.
 
-    True when the tier ``wrap_argv`` applies for *sandbox_mode* (the governed
-    ``sandbox.min_level`` floor included) is stricter than ``standard``, or when
-    *acp_backend* is an enforced harness whose credential mask applies at that
+    The rule the provider factory marks a session per chat by
+    (``session_confinement.uses_shared_backends``), asked of the runtime's own
     tier. An empty *sandbox_mode* (a caller that names no runtime) is not
     confined. A tier that cannot be read answers True: the cost is a per-chat
     server, never a fence lost.
@@ -55,34 +54,8 @@ def runtime_confined(acp_backend: str, sandbox_mode: str) -> bool:
     if not sandbox_mode:
         return False
     try:
-        from kiro_crew.agent_sdk.tool_gate import is_enforced
-        from kiro_crew.sandbox_spawn import credential_mask_applies
-        from kiro_crew.sandbox_tiers import _TIER_ORDINALS, _mode_to_level, effective_sandbox_mode
+        from kiro_crew.mcp_gateway.session_confinement import uses_shared_backends
 
-        level = _mode_to_level(effective_sandbox_mode(sandbox_mode))
-        if _TIER_ORDINALS[level] > _TIER_ORDINALS["standard"]:
-            return True
-        return (
-            bool(acp_backend) and is_enforced(acp_backend) and credential_mask_applies(sandbox_mode)
-        )
+        return not uses_shared_backends(acp_backend or "", sandbox_mode)
     except Exception:  # fail closed: an unreadable tier is treated as confined
         return True
-
-
-async def mark_launch_stubs(acp_backend: str, runtime: Any, entries: list[Any]) -> list[Any]:
-    """*entries* a launch harness writes into its launch file, per chat when confined.
-
-    A launch file (Strands' and Copilot CLI's MCP config, pi's hand-off) is written
-    before the runtime's agent binding can be sent, so an unacknowledged binding
-    cannot mark those stubs later (``claim.with_stubs_per_chat`` reaches only the
-    wire array). gatewayd refuses a confined runtime's stubs anyway, so marking
-    them here changes nothing for an acknowledged one. The tier is read off the
-    event loop: it reads the governance profiles.
-    """
-    import asyncio
-
-    if not await asyncio.to_thread(runtime_confined, acp_backend, confinement_mode(runtime)):
-        return entries
-    from kiro_crew.mcp_gateway.claim import with_stubs_per_chat
-
-    return list(with_stubs_per_chat(entries))

@@ -497,9 +497,10 @@ review dialog or folder question for such a server.
   stricter tier, or an enforced harness under the credential mask, is marked
   through its environment and on each stub element's own env
   (`session_confinement.PER_CHAT_ENV`), and each of its stubs runs the server per
-  chat through the local fallback, which refuses an unresolved `secret://` value.
-  The mount check leaves such stubs out, since they never register with the
-  broker.
+  chat through the local fallback. A server whose env holds a `secret://` value,
+  which only the gateway resolves, is not started: its stub answers with why it
+  is not available (`stub_secret_refusal.serve_secret_refusal`). The mount check
+  leaves such stubs out, since they never register with the broker.
 - **Live, not only at start.** The same task then watches the declaration files
   (`_watch_mcp_declarations`: a stat pass every 15 s, a full read only when one
   moved). When an MCP file the agent spec is built from changed by hand

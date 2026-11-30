@@ -55,26 +55,6 @@ logger = logging.getLogger(__name__)
 #: task is fire-and-forget, but leaked tasks pile up).
 _CLAIM_TIMEOUT_SECS = 5.0
 
-
-class AgentBindingUnacknowledged(RuntimeError):
-    """A confined runtime's agent binding reached a daemon that did not acknowledge it.
-
-    Raised by :func:`send_agent_binding` with ``require_ack=True``. The session
-    still starts: its callers mark its stubs per chat (:func:`with_stubs_per_chat`),
-    because served by a daemon holding no record of the confinement they would
-    run outside the runtime's sandbox.
-    """
-
-
-#: Set to ``"1"`` in a stub's environment: run the server per chat, inside the
-#: session's sandbox, without contacting the gateway (``stub_handoff``).
-PER_CHAT_ENV = "KIROCREW_MCP_PER_CHAT"
-
-
-class _DaemonNotListening(OSError):
-    """The daemon's endpoint refused the connection: nothing is listening there."""
-
-
 #: Env variable carrying a stub's per-session token. Read by
 #: ``mcp_gateway.stub`` and forwarded on the Register frame; see
 #: :func:`mint_stub_session_token` for what it is for.
@@ -523,43 +503,6 @@ def stub_entry_agents(params: Any) -> frozenset[str]:
     return frozenset(found)
 
 
-def with_stubs_per_chat(params: Any) -> Any:
-    """*params* with every gateway stub entry marked :data:`PER_CHAT_ENV`.
-
-    Found the way :func:`stub_entry_agents` finds them. Returns copies along the
-    path to each stub, never editing the caller's objects (an entry list can be
-    shared with another session). An ACP entry's ``env`` is a ``name``/``value``
-    array; a kiro-agent-JSON entry's is a mapping.
-    """
-    from kiro_crew.mcp_gateway import STUB_MODULE
-    from kiro_crew.mcp_gateway.rewriter_launch import _WRAPPER_MARKER, _WRAPPER_MARKER_LEGACY
-
-    def _mark(node: Any, depth: int) -> Any:
-        if depth > _STUB_SCAN_DEPTH:
-            return node
-        if isinstance(node, list):
-            return [_mark(value, depth + 1) for value in node]
-        if not isinstance(node, dict):
-            return node
-        out = {key: _mark(value, depth + 1) for key, value in node.items()}
-        raw_args = node.get("args")
-        marked = node.get(_WRAPPER_MARKER) is True or node.get(_WRAPPER_MARKER_LEGACY) is True
-        runs_stub = isinstance(raw_args, list) and any(
-            isinstance(a, str) and STUB_MODULE in a for a in raw_args
-        )
-        if marked or runs_stub:
-            env = node.get("env")
-            if isinstance(env, dict):
-                out["env"] = {**env, PER_CHAT_ENV: "1"}
-            else:
-                kept = [e for e in env if isinstance(e, dict)] if isinstance(env, list) else []
-                kept = [e for e in kept if e.get("name") != PER_CHAT_ENV]
-                out["env"] = [*kept, {"name": PER_CHAT_ENV, "value": "1"}]
-        return out
-
-    return _mark(params, 0)
-
-
 def build_agent_binding_frame(
     pid: int,
     stub_session_token: str,
@@ -602,10 +545,7 @@ async def _send_agent_binding_inner(
     confined: bool = False,
 ) -> bool:
     frame = build_agent_binding_frame(pid, stub_session_token, agents, pid_start_id, confined)
-    try:
-        reader, writer = await transport.connect(socket_path)
-    except OSError as exc:
-        raise _DaemonNotListening(str(exc)) from exc
+    reader, writer = await transport.connect(socket_path)
     try:
         writer.write(json.dumps(frame).encode("utf-8") + b"\n")
         await writer.drain()
@@ -613,13 +553,8 @@ async def _send_agent_binding_inner(
         resp = json.loads(raw.decode("utf-8")) if raw else {}
         if isinstance(resp, dict) and resp.get("type") == "agent-bound":
             return True
-        if isinstance(resp, dict) and resp.get("type") == "agent-binding-rejected":
-            # The owner check refused this sender, so the daemon records nothing
-            # from it, confinement included. A confined runtime's session must not
-            # be served shared, so its caller treats this like a missing ack.
-            logger.warning("agent binding rejected: pid=%d reason=%r", pid, resp.get("reason", ""))
-            raise ValueError("agent binding rejected by the owner check")
-        raise ValueError(f"agent binding not acknowledged: pid={pid} resp={resp!r}")
+        logger.warning("agent binding not acknowledged: pid=%d resp=%r", pid, resp)
+        return False
     finally:
         writer.close()
         try:
@@ -636,7 +571,6 @@ async def send_agent_binding(
     pid_start_id: Optional[str] = _UNSET_START_ID,
     acp_backend: str = "",
     sandbox_mode: str = "",
-    require_ack: bool = False,
 ) -> bool:
     """Tell gatewayd which agents' stubs run under *stub_session_token*.
 
@@ -654,18 +588,9 @@ async def send_agent_binding(
 
     *acp_backend* and *sandbox_mode* name the runtime's harness and spawn tier.
     When the runtime is confined the token joins :data:`_CONFINED_BINDINGS`, and
-    every binding for it, a replay included, carries ``"confined": true``.
-
-    *require_ack* is set by the callers that write ``session/new``, ``load`` or
-    ``resume`` next. For a confined runtime, a daemon that did not answer in
-    time, broke the exchange, or answered anything but ``agent-bound`` raises
-    :class:`AgentBindingUnacknowledged` instead of returning False. That includes
-    ``agent-binding-rejected``, which the owner check sends a non-owner (a
-    ``kirocrew run`` while the dashboard owns the daemon), and which an unowned
-    daemon or one that cannot read the sender's pid sends too: the daemon then
-    records no confinement for it, so its stubs must run per chat. Only a connection the
-    endpoint refuses still returns False: no stub can reach a daemon that is not
-    listening either. A runtime that is not confined always gets False.
+    every binding for it, a replay included, carries ``"confined": true``. An
+    unacknowledged binding returns False here too and the session still starts:
+    a confined session's stubs already run per chat (``session_confinement``).
     """
     if (
         not socket_path
@@ -709,25 +634,16 @@ async def send_agent_binding(
     _BOUND_AGENTS.pop(stub_session_token, None)
     _BOUND_AGENTS[stub_session_token] = (pid, pid_start_id, agents)
     _evict_dead_bindings_over_cap()
-    must_ack = require_ack and confined
     try:
-        acked = await asyncio.wait_for(
+        return await asyncio.wait_for(
             _send_agent_binding_inner(
                 socket_path, pid, stub_session_token, agents, pid_start_id, confined
             ),
             timeout=_CLAIM_TIMEOUT_SECS,
         )
-    except _DaemonNotListening as exc:
-        logger.warning("agent binding failed: pid=%d: %s", pid, exc)
-        return False
     except (OSError, asyncio.TimeoutError, ValueError) as exc:
         logger.warning("agent binding failed: pid=%d: %s", pid, exc)
-        if must_ack:
-            raise AgentBindingUnacknowledged(
-                "the MCP gateway did not acknowledge this sandboxed session, so it was not started"
-            ) from exc
         return False
-    return acked
 
 
 def _new_generation(recorded: Optional[str], current: Optional[str]) -> bool:

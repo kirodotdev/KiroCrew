@@ -265,11 +265,9 @@ its `claim` and on the `agent-binding` it awaits before the session starts any
 stub, gatewayd takes the mark only from its owner and never lets a later
 claim clear it, and every Register from under that runtime or carrying that
 session's token is refused with a fallback class, so the server runs per chat
-inside the runtime's sandbox. A process can leave that tree (a double fork), so
-an owned daemon that holds a confined runtime also serves a Register only when
-an owner-sent agent binding places the peer under a runtime the owner bound; any
-other stub runs the server per chat. A daemon with no confined runtime serves as
-before. Which stubs that sends per chat is listed in the
+inside the runtime's sandbox. A caller outside every confined runtime is served
+as before; a process that leaves that tree (a double fork) and presents no token
+is one of them. The orderings and residuals are in the
 [daemon lifecycle spec](mcp-gateway-daemon-lifecycle.md).
 
 The generated `mcp-gateway/agents/` overlays and `mcp-gateway/stubs/` sidecars

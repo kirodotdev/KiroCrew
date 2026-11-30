@@ -87,12 +87,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS,
 )
 from kiro_crew.json_line import parse_json_object_line
-from kiro_crew.mcp_gateway.claim import (
-    AgentBindingUnacknowledged,
-    send_agent_binding,
-    stub_entry_agents,
-    with_stubs_per_chat,
-)
+from kiro_crew.mcp_gateway.claim import send_agent_binding, stub_entry_agents
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -235,7 +230,7 @@ def _next_req_id(self: AcpClient) -> int:
 # ── JSON-RPC Transport ──
 
 
-async def _bind_stub_agents(client: AcpClient, params: dict) -> dict:
+async def _bind_stub_agents(client: AcpClient, params: dict) -> None:
     """Tell gatewayd which agents' stubs a ``session/new``, ``/load`` or ``/resume`` starts.
 
     Awaited before the request is written, because the harness starts the stubs
@@ -247,15 +242,12 @@ async def _bind_stub_agents(client: AcpClient, params: dict) -> dict:
     through its launch file rather than the wire array, which is left empty.
     No-op without a token, a gateway socket or a live process, and without a
     stub entry unless the runtime is confined (``claim.send_agent_binding``).
-    Returns the params to write. A confined runtime's binding the daemon does
-    not acknowledge still starts the session, with every stub entry marked to
-    run its server per chat (``claim.with_stubs_per_chat``).
     """
     token = getattr(client, "_stub_session_token", "")
     socket_path = getattr(client, "_mcp_gateway_socket", None)
     process = getattr(client, "_process", None)
     if not token or not socket_path or process is None:
-        return params
+        return
     agents = stub_entry_agents(params)
     # A launch harness puts its stubs in the launch file and sends an empty wire
     # array, so the agents are not in ``params``; read them off the launch roster.
@@ -264,22 +256,14 @@ async def _bind_stub_agents(client: AcpClient, params: dict) -> dict:
         agents = agents | stub_entry_agents({"mcpServers": launched})
     # Sent with no agents too: ``send_agent_binding`` then names only a
     # confined runtime, and sends nothing for any other.
-    try:
-        await send_agent_binding(
-            socket_path,
-            process.pid,
-            token,
-            agents,
-            acp_backend=getattr(client, "_acp_backend", ""),
-            sandbox_mode=confinement_mode(client),
-            require_ack=True,
-        )
-    except AgentBindingUnacknowledged:
-        logger.warning(
-            "gateway did not acknowledge a sandboxed session; its MCP servers run per chat"
-        )
-        return with_stubs_per_chat(params)
-    return params
+    await send_agent_binding(
+        socket_path,
+        process.pid,
+        token,
+        agents,
+        acp_backend=getattr(client, "_acp_backend", ""),
+        sandbox_mode=confinement_mode(client),
+    )
 
 
 async def _send_request(
@@ -314,7 +298,7 @@ async def _send_request(
     if projection is not None:
         params = projection.request(method, params)
     if method in (METHOD_SESSION_NEW, METHOD_SESSION_LOAD, METHOD_SESSION_RESUME):
-        params = await _bind_stub_agents(self, params)
+        await _bind_stub_agents(self, params)
     req_id = self._next_req_id()
     if on_id is not None:
         on_id(req_id)

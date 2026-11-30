@@ -88,10 +88,6 @@ class _StubConn:
         "resource_holder",
         "bound_agents",
         "attested_pids",
-        "peer_pid_readable",
-        "owner_registered",
-        "fence_dropped",
-        "kept_for_secret",
     )
 
     def __init__(
@@ -154,17 +150,6 @@ class _StubConn:
         #: factor :func:`_token_agents` is asked with again when a binding
         #: arrives after this connection registered (:func:`_refresh_bound_agents`).
         self.attested_pids: tuple[int, ...] = ()
-        #: Whether the socket layer reported the registering peer's pid, and
-        #: whether that peer is this daemon's owner; set at Register
-        #: (``connection._remember_sender``) for the per-frame caller check.
-        self.peer_pid_readable = False
-        self.owner_registered = False
-        #: Set when a fence check dropped this connection (``connection._drop_if_confined``):
-        #: its teardown cancels its in-flight calls but never kills a shared backend.
-        self.fence_dropped = False
-        #: Set when the fence left this already-served connection on a backend
-        #: that holds ``secret://`` values (``connection._fence_verdict``).
-        self.kept_for_secret = False
 
 
 #: Live stub connections indexed by every ancestor PID of the kiro-cli
@@ -327,9 +312,9 @@ def _token_is_unbound(token: str) -> bool:
 #: ONLY from a ``claim`` or ``agent-binding`` frame carrying ``"confined": true``
 #: that ``control._owner_sender_refusal`` finds the owner sent
 #: (``control._apply_claim``, ``control._apply_agent_binding``). Nothing removes
-#: an entry except the cap below,
-#: which drops only entries whose runtime is gone: a later claim that omits the
-#: flag, whoever sends it, leaves the confinement in place.
+#: an entry except the cap below, which drops only entries whose runtime is gone:
+#: a later claim that omits the flag, whoever sends it, leaves the confinement in
+#: place.
 _CONFINED_RUNTIMES: "OrderedDict[int, Optional[str]]" = OrderedDict()
 _CONFINED_TOKENS: "OrderedDict[str, tuple[int, Optional[str]]]" = OrderedDict()
 

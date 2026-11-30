@@ -11,8 +11,9 @@ over a real unix socket and check that:
 * the flag is taken only from the daemon's owner, and a later claim without it
   does not clear it,
 * a stub that registered before the confining claim is dropped on its next frame,
-* a recycled runtime pid is not taken for the confined runtime, and
-* the gateway sets the flag from the runtime's own tier.
+* a recycled runtime pid is not taken for the confined runtime,
+* the gateway sets the flag from the runtime's own tier, and
+* a stub outside every confined runtime is served exactly as before.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from kiro_crew.mcp_gateway import launch_approval, runtime_confinement
 from kiro_crew.mcp_gateway.daemon import control, session_describe
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.testing.ids import unallocatable_pids
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import async_wait_until, finished
 
 pytestmark = [
     pytest.mark.xdist_group("mcp_gateway"),
@@ -154,7 +155,6 @@ async def daemon(monkeypatch) -> AsyncIterator[_Daemon]:
     backend.forward_from_stub = AsyncMock()
     backend.quarantined = False
     backend._pending_requests = {}
-    backend.holds_secret_values = False
 
     async def _acquire(pool, pool_key, resolver, **kw):
         acquired.append({"pool_key": pool_key, **kw})
@@ -266,7 +266,7 @@ async def test_a_stub_registered_before_the_confining_claim_is_dropped(daemon, m
     writer.write((json.dumps(request) + "\n").encode())
     await writer.drain()
 
-    await _closed_after_notice(reader, 1)
+    await _closed(reader)
     assert daemon.acquired == []
 
 
@@ -402,7 +402,6 @@ async def test_a_flag_landing_during_acquisition_stops_the_connection(
     backend.forward_from_stub = AsyncMock()
     backend.quarantined = False
     backend._pending_requests = {}
-    backend.holds_secret_values = False
 
     async def _acquire(pool, pool_key, resolver, **kw):
         identity._confine("", RUNTIME_PID, None)
@@ -424,110 +423,38 @@ async def test_a_flag_landing_during_acquisition_stops_the_connection(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["tokenless", "claim-only", "non-owner-session", "after-restart"])
-async def test_a_stub_the_owner_did_not_bind_still_answers_per_chat(
-    daemon, monkeypatch, tmp_path, case
-) -> None:
-    """On a daemon holding a confined runtime, each unbound kind runs per chat and answers.
+async def test_a_reparented_child_with_its_sessions_token_is_refused(daemon, monkeypatch) -> None:
+    """A helper double-forked out of its runtime's tree, presenting the session's token.
 
-    A real stub process against the real handler: the daemon refuses the Register
-    with the fallback class, the stub execs the server itself, and ``initialize``
-    and a ``tools/call`` come back from that per-chat process, with no backend
-    acquired from the daemon.
-    """
-    from mcp_resource_subscription_helpers import (
-        FAKE_SERVER,
-        INIT_PARAMS,
-        StubProcess,
-        clean_env,
-        stub_argv,
-    )
-
-    from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
-
-    token = "" if case == "tokenless" else TOKEN
-    _record_a_confined_runtime(monkeypatch)
-    if case == "claim-only":
-        assert (await daemon.send(_claim(confined=False)))[2]["type"] == "claim-noop"
-    if case == "after-restart":
-        assert (await daemon.send(_binding(confined=False)))[2]["type"] == "agent-bound"
-        gw._AGENT_BINDINGS.clear()  # the restarted daemon holds no binding yet
-    _not_the_owner(monkeypatch)
-    if case == "non-owner-session":
-        assert (await daemon.send(_binding(confined=False)))[2]["type"] == (
-            "agent-binding-rejected"
-        )
-
-    launches, callers = tmp_path / "launches.txt", tmp_path / "callers.txt"
-    argv = stub_argv(daemon.sock, tmp_path)
-    argv[argv.index("--target-args") + 1] = f"{FAKE_SERVER}|{launches}|{callers}"
-    home = tmp_path / "home"
-    home.mkdir()
-    env = clean_env(home)
-    if token:
-        env[STUB_SESSION_TOKEN_ENV] = token
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "kiro_crew.mcp_gateway.stub",
-        *argv,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        cwd=tmp_path,
-        env=env,
-    )
-    stub = StubProcess(proc)
-    try:
-        assert "result" in await stub.request(1, "initialize", INIT_PARAMS)
-        assert "result" in await stub.request(2, "tools/call", {"name": "noop"})
-        assert daemon.acquired == []
-    finally:
-        await stub.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("token", ["", TOKEN], ids=["tokenless", "bound-token"])
-async def test_a_reparented_child_is_not_served(daemon, monkeypatch, token) -> None:
-    """A helper double-forked out of its runtime's tree and reparented elsewhere.
-
-    Its runtime is confined, but this peer's attested chain does not pass
-    through it, so neither no token nor the session's own token places it under a
-    runtime the gateway bound.
+    Its attested chain does not pass through the confined runtime, but the
+    owner's confined binding named that token, which is enough. A tokenless one
+    is not refused: nothing the daemon holds ties it to the runtime.
     """
     assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
     _not_the_owner(monkeypatch)
     monkeypatch.setattr(gw, "_resolve_peer_identity", lambda _pid: ("", [OTHER_RUNTIME_PID]))
 
-    _r, _w, reply = await daemon.send(_register(token))
+    _r, _w, reply = await daemon.send(_register(TOKEN))
 
     _assert_refused(reply, daemon)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "ordering",
-    ["before-binding", "after-binding", "after-restart-before-replay", "after-restart-replayed"],
-)
-async def test_a_confined_runtimes_stub_is_refused_at_register_in_every_ordering(
+@pytest.mark.parametrize("ordering", ["after-binding", "after-restart-replayed"])
+async def test_a_confined_runtimes_stub_is_refused_once_its_binding_is_recorded(
     daemon, monkeypatch, ordering
 ) -> None:
-    """Wherever the Register falls against the owner's confined binding, it is refused.
+    """After the owner's confined binding, or its replay after a daemon restart.
 
-    Before the runtime's own binding lands (the first two orderings) the refusal
-    needs a confined runtime already on this daemon; with none recorded those two
-    are the documented residual
-    (``test_with_nothing_confined_recorded_the_two_early_orderings_are_served``).
+    Before the binding lands nothing refuses the Register; its next frame after
+    the binding does
+    (``test_a_stub_served_before_its_runtimes_binding_is_dropped_once_it_lands``).
     """
-    if ordering in ("after-binding", "after-restart-before-replay", "after-restart-replayed"):
-        assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
-    if ordering.startswith("after-restart"):
+    assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
+    if ordering == "after-restart-replayed":
         # A restarted daemon holds nothing in memory.
         for table in (gw._AGENT_BINDINGS, gw._CONFINED_RUNTIMES, gw._CONFINED_TOKENS):
             table.clear()
-    if ordering in ("before-binding", "after-restart-before-replay"):
-        _record_a_confined_runtime(monkeypatch)
-    if ordering == "after-restart-replayed":
         # The owner's replay (``claim.replay_agent_bindings``) carries the flag.
         assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
     _not_the_owner(monkeypatch)
@@ -535,6 +462,26 @@ async def test_a_confined_runtimes_stub_is_refused_at_register_in_every_ordering
     _r, _w, reply = await daemon.send(_register(TOKEN))
 
     _assert_refused(reply, daemon)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ordering", ["before-binding", "after-restart-before-replay"])
+async def test_a_stub_served_before_its_runtimes_binding_is_dropped_once_it_lands(
+    daemon, monkeypatch, ordering
+) -> None:
+    """Pins the residual and its bound: until the confined binding lands nothing
+    refuses the Register, and the stub's next frame after it reaches no backend."""
+    if ordering == "after-restart-before-replay":
+        assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
+        for table in (gw._AGENT_BINDINGS, gw._CONFINED_RUNTIMES, gw._CONFINED_TOKENS):
+            table.clear()  # the daemon restarted
+    with monkeypatch.context() as stub_side:
+        _not_the_owner(stub_side)
+        reader, writer = await _served_and_ready(daemon, TOKEN)
+
+    assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
+
+    await _assert_next_frame_drops(daemon, reader, writer)
 
 
 @pytest.mark.asyncio
@@ -555,7 +502,7 @@ async def test_a_served_connection_whose_runtime_becomes_confined_is_dropped(
     writer.write(b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n')
     await writer.drain()
 
-    await _closed_after_notice(reader, 1)
+    await _closed(reader)
     daemon.backend.forward_from_stub.assert_not_awaited()
 
 
@@ -709,20 +656,6 @@ async def test_with_no_confined_runtime_an_unbound_stub_is_served_as_before(
     assert reply["type"] == "registered", reply
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("token", ["", TOKEN], ids=["tokenless", "unbound-token"])
-async def test_with_a_confined_runtime_an_unbound_stub_falls_back_per_chat(
-    daemon, monkeypatch, token
-) -> None:
-    """Once the daemon holds a confined runtime, an unbound stub runs per chat."""
-    _record_a_confined_runtime(monkeypatch)
-    _not_the_owner(monkeypatch)
-
-    _r, _w, reply = await daemon.send(_register(token))
-
-    _assert_refused(reply, daemon)
-
-
 async def _served_and_ready(daemon, token: str) -> tuple[Any, Any]:
     reader, writer, reply = await daemon.send(_register(token))
     assert reply["type"] == "registered", reply
@@ -732,97 +665,68 @@ async def _served_and_ready(daemon, token: str) -> tuple[Any, Any]:
     return reader, writer
 
 
-async def _closed_after_notice(reader, request_id: int) -> None:
-    """The daemon names the request it held back, then closes."""
-    notice = json.loads(await finished(reader.readline(), "the unforwarded notice"))
-    assert notice == {"type": "unforwarded", "id": request_id}, notice
+async def _a_call_is_forwarded(daemon, writer) -> None:
+    """A ``tools/call`` reaches the shared backend, and its write-time check admits it."""
+    writer.write(b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}\n')
+    await writer.drain()
+    await async_wait_until(lambda: daemon.backend.forward_from_stub.await_count == 1)
+    assert daemon.backend.forward_from_stub.await_args.kwargs["admitted"]() is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["tokenless", "claim-only", "non-owner-session", "after-restart"])
+async def test_with_a_confined_runtime_an_unconfined_stub_is_served_as_before(
+    daemon, monkeypatch, case
+) -> None:
+    """Another chat on this daemon runs confined; a stub outside it is served shared.
+
+    None of these is placed by an owner binding: a tokenless stub (a hand-written
+    config), a session that sent a claim but no binding, a non-owner's session
+    (``kirocrew chat`` run locally, ``kirocrew run``), and a stub that starts after
+    a daemon restart before the owner's replay. Each is served as on main.
+    """
+    token = "" if case == "tokenless" else TOKEN
+    _record_a_confined_runtime(monkeypatch)
+    if case == "claim-only":
+        assert (await daemon.send(_claim(confined=False)))[2]["type"] == "claim-noop"
+    if case == "after-restart":
+        assert (await daemon.send(_binding(confined=False)))[2]["type"] == "agent-bound"
+        gw._AGENT_BINDINGS.clear()  # the restarted daemon holds no binding yet
+    _not_the_owner(monkeypatch)
+    if case == "non-owner-session":
+        rejected = (await daemon.send(_binding(confined=False)))[2]
+        assert rejected["type"] == "agent-binding-rejected", rejected
+
+    _reader, writer = await _served_and_ready(daemon, token)
+
+    assert daemon.acquired, "served a shared backend"
+    await _a_call_is_forwarded(daemon, writer)
+
+
+@pytest.mark.asyncio
+async def test_a_stub_served_before_the_first_confined_chat_keeps_its_backend(
+    daemon, monkeypatch
+) -> None:
+    """A tokenless stub already served when a confined chat starts on the daemon goes on."""
+    with monkeypatch.context() as stub_side:
+        _not_the_owner(stub_side)
+        _reader, writer = await _served_and_ready(daemon, "")
+
+    _record_a_confined_runtime(monkeypatch)
+
+    await _a_call_is_forwarded(daemon, writer)
+
+
+async def _closed(reader) -> None:
+    """The daemon closes the connection without answering."""
     assert await finished(reader.readline(), "the daemon closing the connection") == b""
 
 
 async def _assert_next_frame_drops(daemon, reader, writer) -> None:
     writer.write(b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n')
     await writer.drain()
-    await _closed_after_notice(reader, 1)
+    await _closed(reader)
     daemon.backend.forward_from_stub.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_a_window_admitted_connection_is_dropped_after_the_replay(
-    daemon, monkeypatch
-) -> None:
-    """A helper admitted before the owner's replay is dropped on its first frame after it.
-
-    It left a confined runtime's tree and registers, tokenless, after a daemon
-    restart: nothing confined is recorded yet, so it is served. The replay records
-    the confinement, and its next frame reaches no backend.
-    """
-    assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
-    for table in (gw._AGENT_BINDINGS, gw._CONFINED_RUNTIMES, gw._CONFINED_TOKENS):
-        table.clear()  # the daemon restarted
-    monkeypatch.setattr(gw, "_resolve_peer_identity", lambda _pid: ("", [OTHER_RUNTIME_PID]))
-    with monkeypatch.context() as stub_side:
-        _not_the_owner(stub_side)
-        reader, writer = await _served_and_ready(daemon, "")
-
-    assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"  # the replay
-
-    await _assert_next_frame_drops(daemon, reader, writer)
-
-
-@pytest.mark.asyncio
-async def test_an_unbound_stub_served_before_the_first_confined_chat_is_dropped(
-    daemon, monkeypatch
-) -> None:
-    """The cost of the per-frame check: a hand-written stub loses its server for that chat.
-
-    Served while nothing confined was recorded, it is dropped on its next frame once
-    a confined chat starts on the daemon; its reconnect is then refused, and with
-    ``initialize`` already consumed it cannot fall back per chat.
-    """
-    with monkeypatch.context() as stub_side:
-        _not_the_owner(stub_side)
-        reader, writer = await _served_and_ready(daemon, "")
-
-    _record_a_confined_runtime(monkeypatch)
-
-    await _assert_next_frame_drops(daemon, reader, writer)
-    _not_the_owner(monkeypatch)
-    _r, _w, reply = await daemon.send(_register(""))
-    assert reply["type"] == "rejected" and reply["class"] == "isolation", reply
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("ordering", ["before-binding", "after-restart-before-replay"])
-async def test_with_nothing_confined_recorded_the_two_early_orderings_are_served(
-    daemon, monkeypatch, ordering
-) -> None:
-    """Pins the residual: with no confinement recorded at all, nothing refuses these."""
-    if ordering == "after-restart-before-replay":
-        assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
-        for table in (gw._AGENT_BINDINGS, gw._CONFINED_RUNTIMES, gw._CONFINED_TOKENS):
-            table.clear()
-    _not_the_owner(monkeypatch)
-
-    _r, _w, reply = await daemon.send(_register(TOKEN))
-
-    assert reply["type"] == "registered", reply
-
-
-@pytest.mark.asyncio
-async def test_a_reconnecting_stub_recovers_sharing_after_the_binding_replay(
-    daemon, monkeypatch
-) -> None:
-    """On a daemon holding a confined runtime, an unbound stub's retry is served after the replay."""
-    _record_a_confined_runtime(monkeypatch)
-    _not_the_owner(monkeypatch)
-    _r, _w, reply = await daemon.send(_register(TOKEN))
-    _assert_refused(reply, daemon)
-
-    # The owner's replay (``claim.replay_agent_bindings``) of this session's binding.
-    gw._bind_agents(TOKEN, frozenset({"probe"}), RUNTIME_PID, None)
-
-    _r, _w, reply = await daemon.send(_register(TOKEN))
-    assert reply["type"] == "registered", reply
 
 
 @pytest.mark.asyncio
@@ -898,20 +802,27 @@ async def test_a_tool_call_waiting_for_the_write_lock_is_not_written_once_confin
 
 @pytest.mark.asyncio
 async def test_the_connection_hands_its_admission_to_the_backend_write(daemon, monkeypatch) -> None:
-    """A confinement recorded while the forward waits for the lock withdraws it."""
-    from kiro_crew.mcp_gateway.backend_wire import ForwardWithdrawn
+    """A confinement recorded while the forward waits for the lock withdraws it.
 
-    assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
-    for table in (gw._AGENT_BINDINGS, gw._CONFINED_RUNTIMES, gw._CONFINED_TOKENS):
-        table.clear()  # the daemon restarted
-    monkeypatch.setattr(gw, "_resolve_peer_identity", lambda _pid: ("", [OTHER_RUNTIME_PID]))
+    Nothing is written, the connection closes, and the ordinary teardown cancels
+    and detaches this stub's other calls.
+    """
+    from kiro_crew.mcp_gateway.backend_wire import ForwardWithdrawn
+    from kiro_crew.mcp_gateway.daemon import identity
+
+    assert (await daemon.send(_binding(confined=False)))[2]["type"] == "agent-bound"
+    register = _register(TOKEN)
     with monkeypatch.context() as stub_side:
         _not_the_owner(stub_side)
-        reader, writer = await _served_and_ready(daemon, "")
+        reader, writer, reply = await daemon.send(register)
+        assert reply["type"] == "registered", reply
+        writer.write(b'{"type":"ensure_backend"}\n')
+        await writer.drain()
+        assert json.loads(await finished(reader.readline(), "ready"))["type"] == "ready"
     written: list[dict[str, Any]] = []
 
     async def _forward(stub_uuid, msg, *, admitted=None, **_kw):
-        _record_a_confined_runtime(monkeypatch)  # the replay lands during the lock wait
+        identity._confine(TOKEN, RUNTIME_PID, None)  # the binding lands during the lock wait
         if admitted is not None and not admitted():
             raise ForwardWithdrawn("withdrawn")
         written.append(msg)
@@ -920,201 +831,19 @@ async def test_the_connection_hands_its_admission_to_the_backend_write(daemon, m
     writer.write(b'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"x"}}\n')
     await writer.drain()
 
-    await _closed_after_notice(reader, 3)
+    await _closed(reader)
     assert written == []
-
-
-@pytest.mark.asyncio
-async def test_a_fence_exit_leaves_forwarded_calls_to_the_teardown(daemon, monkeypatch) -> None:
-    """A withdrawn write is named unforwarded; the sibling call this daemon had
-    already forwarded is not named, and the ordinary teardown cancels it (the stub
-    fails it itself and never resends it)."""
-    from types import SimpleNamespace
-
-    from kiro_crew.mcp_gateway.backend_wire import ForwardWithdrawn
-
-    assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
-    for table in (gw._AGENT_BINDINGS, gw._CONFINED_RUNTIMES, gw._CONFINED_TOKENS):
-        table.clear()  # the daemon restarted
-    monkeypatch.setattr(gw, "_resolve_peer_identity", lambda _pid: ("", [OTHER_RUNTIME_PID]))
-    register = _register("")
-    with monkeypatch.context() as stub_side:
-        _not_the_owner(stub_side)
-        reader, writer, reply = await daemon.send(register)
-        assert reply["type"] == "registered", reply
-        writer.write(b'{"type":"ensure_backend"}\n')
-        await writer.drain()
-        assert json.loads(await finished(reader.readline(), "ready"))["type"] == "ready"
-    # Call 2 is running on the shared backend when call 3 is withdrawn.
-    daemon.backend._pending_requests = {
-        "gw-1-2": SimpleNamespace(
-            stub_uuid=register["stub_uuid"], original_id=2, method="tools/call"
-        )
-    }
-
-    async def _forward(stub_uuid, msg, *, admitted=None, **_kw):
-        _record_a_confined_runtime(monkeypatch)
-        if admitted is not None and not admitted():
-            raise ForwardWithdrawn("withdrawn")
-
-    daemon.backend.forward_from_stub = AsyncMock(side_effect=_forward)
-    writer.write(b'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"x"}}\n')
-    await writer.drain()
-
-    # Call 3 was never written: the stub may resend it. Call 2 may have run.
-    await _closed_after_notice(reader, 3)
     daemon.backend.cancel_in_flight_for_stub.assert_awaited_with(register["stub_uuid"])
     daemon.backend.detach_stub.assert_awaited_with(register["stub_uuid"])
 
 
 @pytest.mark.asyncio
-async def test_a_draining_connection_settles_its_open_call_and_names_new_requests(
-    daemon, monkeypatch
-) -> None:
-    """While its call runs, a fenced unproven caller still answers the server and
-    cancels, is told which new requests were held back, and closes once the call
-    is answered."""
-    from types import SimpleNamespace
-
-    inboxes: list[asyncio.Queue] = []
-
-    def _attach(*_a, **_k):
-        inboxes.append(asyncio.Queue())
-        return inboxes[-1]
-
-    daemon.backend.attach_stub = AsyncMock(side_effect=_attach)
-    with monkeypatch.context() as stub_side:
-        _not_the_owner(stub_side)
-        register = _register("")
-        reader, writer, reply = await daemon.send(register)
-        assert reply["type"] == "registered", reply
-        writer.write(b'{"type":"ensure_backend"}\n')
-        await writer.drain()
-        assert json.loads(await finished(reader.readline(), "ready"))["type"] == "ready"
-    open_call = SimpleNamespace(stub_uuid=register["stub_uuid"], original_id=2, method="tools/call")
-    daemon.backend._pending_requests = {"gw-1-2": open_call}
-    forwarded: list[dict[str, Any]] = []
-
-    async def _forward(stub_uuid, msg, **_kw):
-        forwarded.append(msg)
-
-    daemon.backend.forward_from_stub = AsyncMock(side_effect=_forward)
-    _record_a_confined_runtime(monkeypatch)
-    reply_to_server = {"jsonrpc": "2.0", "id": "srv-1", "result": {}}
-    cancel = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}}
-    new_call = {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "x"}}
-    for frame in (new_call, reply_to_server, cancel, {"type": "ping"}):
-        writer.write((json.dumps(frame) + "\n").encode())
-    await writer.drain()
-
-    assert json.loads(await finished(reader.readline(), "notice")) == {
-        "type": "unforwarded",
-        "id": 4,
-    }
-    assert json.loads(await finished(reader.readline(), "pong")) == {"type": "pong"}
-    assert forwarded == [reply_to_server, cancel]
-    # The shared backend answers call 2: off its table, onto this stub's inbox.
-    daemon.backend._pending_requests = {}
-    inboxes[-1].put_nowait(b'{"jsonrpc":"2.0","id":2,"result":{}}\n')
-    answered = json.loads(await finished(reader.readline(), "call 2's answer"))
-    assert answered == {"jsonrpc": "2.0", "id": 2, "result": {}}
-    assert await finished(reader.readline(), "the daemon closing the connection") == b""
-
-
-async def _served_unbound(daemon, monkeypatch) -> tuple[Any, Any]:
-    with monkeypatch.context() as stub_side:
-        _not_the_owner(stub_side)
-        return await _served_and_ready(daemon, "")
-
-
-@pytest.mark.asyncio
-async def test_an_already_served_caller_keeps_a_secret_holding_server(daemon, monkeypatch) -> None:
-    """Owner-accepted residual: a server whose env holds secret:// values cannot run
-    per chat, so an already-served unproven caller keeps it shared."""
-    reader, writer = await _served_unbound(daemon, monkeypatch)
-    daemon.backend.holds_secret_values = True
-    _record_a_confined_runtime(monkeypatch)
-
-    writer.write(b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}\n')
-    writer.write(b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"y"}}\n')
-    await writer.drain()
-    from kiro_crew.testing.wait import async_wait_until
-
-    await async_wait_until(lambda: daemon.backend.forward_from_stub.await_count == 2)
-
-    admitted = daemon.backend.forward_from_stub.await_args.kwargs["admitted"]
-    assert admitted() is True, "the write-time check keeps the same exemption"
-
-
-@pytest.mark.asyncio
-async def test_a_plain_server_still_hands_an_unproven_caller_off(daemon, monkeypatch) -> None:
-    """The exemption is the secret-holding backend's only."""
-    reader, writer = await _served_unbound(daemon, monkeypatch)
-    _record_a_confined_runtime(monkeypatch)
-    await _assert_next_frame_drops(daemon, reader, writer)
-
-
-@pytest.mark.asyncio
-async def test_a_confined_caller_is_cut_even_from_a_secret_server(daemon, monkeypatch) -> None:
-    monkeypatch.setattr(gw, "_resolve_peer_identity", lambda _pid: ("", [CONFINED_PID]))
-    reader, writer = await _served_unbound(daemon, monkeypatch)
-    daemon.backend.holds_secret_values = True
-    _record_a_confined_runtime(monkeypatch)
-    await _assert_next_frame_drops(daemon, reader, writer)
-
-
-@pytest.mark.asyncio
-async def test_a_new_unproven_caller_is_refused_even_for_a_secret_server(
-    daemon, monkeypatch
-) -> None:
-    """Only a caller already served keeps it: a new one (terminal chat D, a strict
-    run) is refused at Register and its stub tries the server per chat."""
-    daemon.backend.holds_secret_values = True
-    _record_a_confined_runtime(monkeypatch)
-    with monkeypatch.context() as stub_side:
-        _not_the_owner(stub_side)
-        _reader, _writer, reply = await daemon.send(_register(""))
-    assert reply["type"] == "rejected" and reply.get("class") == "isolation", reply
-
-
-@pytest.mark.asyncio
-async def test_a_fence_neither_waits_on_nor_claims_calls_no_one_will_answer(
-    daemon, monkeypatch
-) -> None:
-    """A cancelled call does not hold the conn open, and a lease transition other
-    sessions ride on is left for detach, not answered here."""
-    from types import SimpleNamespace
-
-    with monkeypatch.context() as stub_side:
-        _not_the_owner(stub_side)
-        register = _register("")
-        reader, writer, reply = await daemon.send(register)
-        assert reply["type"] == "registered", reply
-        writer.write(b'{"type":"ensure_backend"}\n')
-        await writer.drain()
-        assert json.loads(await finished(reader.readline(), "ready"))["type"] == "ready"
-    uuid_ = register["stub_uuid"]
-    lease = SimpleNamespace(stub_uuid=uuid_, original_id=5, method="resources/subscribe")
-    daemon.backend._pending_requests = {
-        "gw-1-2": SimpleNamespace(
-            stub_uuid=uuid_, original_id=2, method="tools/call", cancelled=True
-        ),
-        "gw-1-5": lease,
-    }
-    _record_a_confined_runtime(monkeypatch)
-
-    before = dict(daemon.backend._pending_requests)
-    await _assert_next_frame_drops(daemon, reader, writer)
-    # Neither is claimed or answered here; detach settles them.
-    assert daemon.backend._pending_requests == before
-
-
-@pytest.mark.asyncio
 async def test_the_residual_writes_a_resource_read_and_a_retry_without_admission() -> None:
     """Pinned residual: only a ``tools/call`` asks admission under the write
-    lock. A ``resources/read`` from a window-admitted helper, and the one automatic
-    retry after a lost-session refusal, are still written once confinement lands; the
-    connection itself is dropped on its next frame."""
+    lock. A ``resources/read`` from a connection served before its runtime's
+    confinement landed, and the one automatic retry after a lost-session refusal,
+    are still written once it lands; the connection itself is dropped on its next
+    frame."""
     from mcp_gateway_backend_coverage_helpers import _make_backend
 
     from kiro_crew.mcp_gateway.backend_wire import _PendingRequest
@@ -1147,67 +876,22 @@ _REJECTED = b'{"type":"agent-binding-rejected","reason":"not the owner"}\n'
 _NEITHER = b'{"type":"error"}\n'
 
 
-def _daemon_replies(monkeypatch, reply: bytes) -> None:
-    """A daemon that is up and answers the binding with *reply*."""
-    reader = asyncio.StreamReader()
-    reader.feed_data(reply)
-    reader.feed_eof()
-    writer = MagicMock()
-    writer.drain = AsyncMock()
-    writer.wait_closed = AsyncMock()
+def _daemon_replies(monkeypatch, reply: bytes) -> list[dict[str, Any]]:
+    """A daemon that is up and answers each binding with *reply*; returns the frames sent."""
+    sent: list[dict[str, Any]] = []
 
     async def _connect(_path):
+        reader = asyncio.StreamReader()
+        reader.feed_data(reply)
+        reader.feed_eof()
+        writer = MagicMock()
+        writer.write = lambda data: sent.append(json.loads(data))
+        writer.drain = AsyncMock()
+        writer.wait_closed = AsyncMock()
         return reader, writer
 
     monkeypatch.setattr(claim_mod.transport, "connect", _connect)
-
-
-async def _too_slow(socket_path, pid, token, agents, pid_start_id, confined=False):
-    raise asyncio.TimeoutError
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("answer", ["neither", "timeout"])
-async def test_an_unacknowledged_confined_binding_refuses_the_session(monkeypatch, answer) -> None:
-    """A daemon that is up but did not record the confinement must not get the stubs."""
-    monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
-    if answer == "neither":
-        _daemon_replies(monkeypatch, _NEITHER)
-    else:
-        monkeypatch.setattr(claim_mod, "_send_agent_binding_inner", _too_slow)
-
-    with pytest.raises(claim_mod.AgentBindingUnacknowledged):
-        await claim_mod.send_agent_binding(
-            "/s", RUNTIME_PID, TOKEN, frozenset(), sandbox_mode="strict", require_ack=True
-        )
-    # Without the start-time contract, and for a runtime that is not confined, the
-    # binding stays best-effort.
-    assert not await claim_mod.send_agent_binding(
-        "/s", RUNTIME_PID, TOKEN, frozenset(), sandbox_mode="strict"
-    )
-    assert not await claim_mod.send_agent_binding(
-        "/s",
-        OTHER_RUNTIME_PID,
-        "d" * 64,
-        frozenset({"a"}),
-        sandbox_mode="standard",
-        require_ack=True,
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_confined_session_still_starts_when_no_daemon_is_listening(monkeypatch) -> None:
-    """A refused connection means no daemon: its stubs cannot reach one either."""
-    monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
-
-    async def _refused(_path):
-        raise ConnectionRefusedError("nothing listening")
-
-    monkeypatch.setattr(claim_mod.transport, "connect", _refused)
-
-    assert not await claim_mod.send_agent_binding(
-        "/s", RUNTIME_PID, TOKEN, frozenset(), sandbox_mode="strict", require_ack=True
-    )
+    return sent
 
 
 def _confined_client() -> Any:
@@ -1235,159 +919,41 @@ def _confined_runtime(monkeypatch) -> Any:
     return runtime
 
 
-#: A stub entry as the session hands it to the harness (ACP array shape).
-_STUB_ENTRY = {
-    "name": "fs",
-    "command": "python",
-    "args": ["-m", "kiro_crew.mcp_gateway.stub", "--stub-flags-b64", "x"],
-    "env": [{"name": "KIROCREW_STUB_SESSION_TOKEN", "value": "t"}],
-}
-
-
-def _per_chat(entry: Any) -> bool:
-    return {"name": claim_mod.PER_CHAT_ENV, "value": "1"} in entry["env"]
+_ANSWERS = [b'{"type":"agent-bound","agents":0}\n', _NEITHER, _REJECTED]
 
 
 @pytest.mark.asyncio
-async def test_the_client_starts_an_unacknowledged_sandboxed_session_per_chat(
-    monkeypatch,
+@pytest.mark.parametrize("answer", _ANSWERS, ids=["bound", "neither", "rejected"])
+async def test_the_client_names_a_confined_runtime_before_its_session_starts(
+    monkeypatch, answer
 ) -> None:
-    """``_bind_stub_agents`` hands back params whose stubs run their servers per chat."""
+    """``_bind_stub_agents`` sends the confined binding with no stub entry in the
+    request, and returns whatever the daemon answers: the session still starts, and
+    its stubs already run per chat (``session_confinement``)."""
     from kiro_crew.acp import client_transport
 
     monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
-    _daemon_replies(monkeypatch, _NEITHER)
-    params = {"mcpServers": [dict(_STUB_ENTRY)]}
+    sent = _daemon_replies(monkeypatch, answer)
 
-    sent = await client_transport._bind_stub_agents(_confined_client(), params)
+    await client_transport._bind_stub_agents(_confined_client(), {"mcpServers": []})
 
-    assert _per_chat(sent["mcpServers"][0])
-    assert not _per_chat(params["mcpServers"][0]), "the caller's params are not edited"
+    assert [(f["type"], f.get("confined")) for f in sent] == [("agent-binding", True)]
 
 
 @pytest.mark.asyncio
-async def test_the_runtime_starts_an_unacknowledged_sandboxed_session_per_chat(
-    monkeypatch,
+@pytest.mark.parametrize("answer", _ANSWERS, ids=["bound", "neither", "rejected"])
+async def test_the_runtime_names_a_confined_runtime_before_its_session_starts(
+    monkeypatch, answer
 ) -> None:
-    """``_own_stub_session`` returns entries whose stubs run their servers per chat."""
+    """``_own_stub_session`` does the same on the ``AcpRuntime`` path."""
     import kiro_crew.acp.runtime as rt_mod
 
     monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
-    _daemon_replies(monkeypatch, _NEITHER)
+    sent = _daemon_replies(monkeypatch, answer)
     monkeypatch.setattr(rt_mod, "send_claim", AsyncMock(return_value=True))
     runtime = _confined_runtime(monkeypatch)
 
-    entries, token = await runtime._own_stub_session([dict(_STUB_ENTRY)], "dashboard:x")
+    entries, token = await runtime._own_stub_session([], "dashboard:x")
 
-    assert token and all(_per_chat(e) for e in entries)
-
-
-@pytest.mark.asyncio
-async def test_only_an_acknowledged_binding_keeps_a_confined_sessions_stubs_shared(
-    monkeypatch,
-) -> None:
-    """A rejected binding (a non-owner strict run) records no confinement, so its
-    stubs run per chat and never reach a shared backend."""
-    from kiro_crew.acp import client_transport
-
-    monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
-    for reply, per_chat in ((b'{"type":"agent-bound","agents":1}\n', False), (_REJECTED, True)):
-        _daemon_replies(monkeypatch, reply)
-        sent = await client_transport._bind_stub_agents(
-            _confined_client(), {"mcpServers": [dict(_STUB_ENTRY)]}
-        )
-        assert _per_chat(sent["mcpServers"][0]) is per_chat, reply
-
-
-@pytest.mark.asyncio
-async def test_a_rejected_binding_leaves_an_unconfined_session_on_the_gateway(
-    monkeypatch,
-) -> None:
-    """A normal (not strict) terminal chat is unchanged: rejected, still shared."""
-    from kiro_crew.acp import client_transport
-
-    monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
-    _daemon_replies(monkeypatch, _REJECTED)
-    client = _confined_client()
-    client._spawn_sandbox_tier = "standard"
-    sent = await client_transport._bind_stub_agents(client, {"mcpServers": [dict(_STUB_ENTRY)]})
-    assert not _per_chat(sent["mcpServers"][0])
-
-
-class _StrandsLaunchSession:
-    """The session members ``strands.launch_mcp_servers`` reads."""
-
-    def __init__(self, sandbox_mode: str) -> None:
-        self._side_read_only = False
-        self._sandbox_mode = sandbox_mode
-        self._spawn_sandbox_tier = ""
-
-    def _session_mcp_servers(self) -> list[dict[str, Any]]:
-        return [dict(_STUB_ENTRY)]
-
-
-@pytest.mark.asyncio
-async def test_a_confined_launch_file_runs_its_stubs_per_chat(monkeypatch) -> None:
-    """A launch harness writes its stubs into the launch file before the binding
-    can be sent, so a confined runtime marks them per chat there; a normal one
-    keeps them on the gateway."""
-    from kiro_crew.acp.harness import strands as strands_mod
-    from kiro_crew.mcp_gateway import runtime_confinement
-
-    monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
-    monkeypatch.setattr(strands_mod, "prune_unstartable", lambda servers: (list(servers), []))
-    monkeypatch.setattr(
-        runtime_confinement, "runtime_confined", lambda _backend, mode: mode == "strict"
-    )
-
-    strict = await strands_mod.launch_mcp_servers(_StrandsLaunchSession("strict"))  # type: ignore[arg-type]
-    normal = await strands_mod.launch_mcp_servers(_StrandsLaunchSession("standard"))  # type: ignore[arg-type]
-
-    assert [_per_chat(e) for e in strict] == [True]
-    assert [_per_chat(e) for e in normal] == [False]
-
-
-@pytest.mark.parametrize(
-    ("module", "writer"),
-    [
-        ("kiro_crew.acp.harness.copilot", "copilot_mcp_config(kept)"),
-        ("kiro_crew.acp.harness.pi", "pi_mcp_handoff_payload(elements"),
-    ],
-)
-def test_every_other_launch_file_writer_marks_its_stubs_first(module, writer) -> None:
-    """Copilot CLI's MCP config and pi's hand-off are launch files too: each marks
-    its entries (``mark_launch_stubs``) before it serializes them."""
-    import importlib
-    import inspect
-
-    source = inspect.getsource(importlib.import_module(module))
-    marked = source.index("await mark_launch_stubs(self.backend, session, ")
-    assert marked < source.index(writer, marked - 400)
-
-
-def test_the_per_chat_mark_reaches_nested_and_mapping_shaped_stubs() -> None:
-    nested = {
-        "agents": [
-            {"mcpServers": {"fs": {"args": ["-m", "kiro_crew.mcp_gateway.stub"], "env": {}}}}
-        ],
-        "mcpServers": [{"name": "plain", "command": "srv", "args": [], "env": []}],
-    }
-    out = claim_mod.with_stubs_per_chat(nested)
-    assert out["agents"][0]["mcpServers"]["fs"]["env"] == {claim_mod.PER_CHAT_ENV: "1"}
-    assert out["mcpServers"][0]["env"] == [], "a server that is not a stub is untouched"
-
-
-@pytest.mark.asyncio
-async def test_a_rejected_binding_starts_the_runtimes_session_per_chat(monkeypatch) -> None:
-    """The owner check's refusal records no confinement, so the runtime site still
-    starts the session, with every stub running its server per chat."""
-    import kiro_crew.acp.runtime as rt_mod
-
-    monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
-    _daemon_replies(monkeypatch, _REJECTED)
-    monkeypatch.setattr(rt_mod, "send_claim", AsyncMock(return_value=True))
-    runtime = _confined_runtime(monkeypatch)
-
-    entries, token = await runtime._own_stub_session([dict(_STUB_ENTRY)], "dashboard:x")
-
-    assert token and entries and all(_per_chat(e) for e in entries)
+    assert token and entries == []
+    assert [(f["type"], f.get("confined")) for f in sent] == [("agent-binding", True)]

@@ -83,7 +83,6 @@ from kiro_crew.config.sections_agent_env import (
     STRANDS_ENV_NAMES,
     STRANDS_PROVIDER_CHOICES,
 )
-from kiro_crew.mcp_gateway.runtime_confinement import mark_launch_stubs
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX, resolve_secret_uris
 from kiro_crew.sandbox import (
     agent_env_scrub_prefixes,
@@ -968,7 +967,7 @@ async def launch_mcp_servers(session: ProcessSession) -> list[Any]:
     if getattr(session, "_side_read_only", False):
         return []
     kept, _pruned = await asyncio.to_thread(prune_unstartable, session._session_mcp_servers())
-    return await mark_launch_stubs(ACP_BACKEND_STRANDS, session, kept)
+    return kept
 
 
 class StrandsLaunch(ProcessAdapter):
