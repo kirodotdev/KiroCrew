@@ -891,8 +891,13 @@ Turning selection off on them is safe.
   test retried green on two or more pull requests that share no head commit as
   a flaky-test case, ready to post on #43056, and lists by artifact every record
   it could not read, or had no requests left for, as unread: a later pass reads
-  it, and it never counts as no retry. A failure in this part never fails the
-  pass or keeps the ledger from being uploaded.
+  it, and it never counts as no retry. A pull request's own run uploads the
+  record, so a record a shard could not have written (more than five rows, a
+  node id over 1,000 characters, a line nested too deep to parse) is listed as
+  unread too, its text fields are kept only as strings cut to length, and
+  `retries.jsonl` stays under 4 MiB, half the restore's limit, the oldest rows
+  leaving first. A failure in this part never fails the pass or keeps the
+  ledger from being uploaded.
   `test/test_ci_shard_retry_ledger.py` pins each rule.
 - **A pass keeps out of a low pool.** It reads nothing unless the hour's pool
   holds 7,500 requests beyond what it may spend. Under that it uploads nothing

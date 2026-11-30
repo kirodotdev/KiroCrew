@@ -417,6 +417,143 @@ def test_record_text_cannot_add_markup(tmp_path: Path) -> None:
     assert "@" not in section and "\n# heading" not in section
 
 
+# -- A record's content never ends the pass: one test per cap, each with a bad record ----
+#
+# A pull request's own run uploads the record, so it can hold anything. Each record
+# here is the plugin's writer's output where the writer can produce it, with the bad
+# part added to that file otherwise.
+
+# Far deeper than any parser's recursion limit, and far under `MAX_RECORD_BYTES`.
+TOO_DEEP = "[" * 200000
+
+
+def _written(tmp_path: Path, rows: list[dict[str, Any]], tail: str = "") -> bytes:
+    """A record from the plugin's writer, `tail` appended, zipped as the upload stores it."""
+    runner = tmp_path / f"runner-{len(list(tmp_path.glob('runner-*')))}"
+    path = RETRY.record_path({"RUNNER_TEMP": str(runner)})
+    record.append(path, rows)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(tail)
+    return _zip({path.name: path.read_bytes()})
+
+
+def _green(nodeid: str = FLAKY, failure: str = "AssertionError: x", shard: Any = "windows-3"):
+    return record.row(nodeid, failure, True, shard, None)
+
+
+def test_a_line_nested_too_deep_to_parse_is_no_row_and_the_pass_reads_on(
+    tmp_path: Path,
+) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)), TODAY - timedelta(hours=3))
+    # The oldest unread record is read first: this one, then the two after it.
+    mixed = _written(tmp_path, [_green()], TOO_DEEP + "\n")
+    api.upload(_run(12, pull=2), 4, mixed, TODAY - timedelta(hours=2))
+    only = api.upload(_run(13, pull=3), 5, _written(tmp_path, [], TOO_DEEP + "\n"))
+    api.upload(_run(14, pull=4), 6, _record(tmp_path, (FLAKY, True)), TODAY)
+    section = _pass(api, tmp_path / "out")
+    assert [row["run"] for row in _kept(tmp_path / "out")] == [11, 12, 14]
+    assert f"- artifact {only} (run 13): NoBundle: the record holds no row" in section
+    assert _case_tests(section) == [FLAKY]
+
+
+def test_the_plugins_own_summary_reads_past_a_line_nested_too_deep(tmp_path: Path) -> None:
+    path = tmp_path / record.NAME
+    record.append(path, [_green()])
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(TOO_DEEP + "\n")
+    assert [row["nodeid"] for row in RETRY.read_record(path)] == [FLAKY]
+
+
+def test_a_restored_line_nested_too_deep_is_dropped_and_said(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / retries.RETRIES_NAME).write_text(TOO_DEEP + "\n", encoding="utf-8")
+    section = _pass(Api(), out)
+    assert "1 restored lines were not retry rows and were dropped." in section
+
+
+def test_a_record_with_more_rows_than_a_shard_writes_is_unread(tmp_path: Path) -> None:
+    # One session that loads the retry per shard, and at most this many retried tests.
+    assert retries.MAX_RECORD_ROWS == RETRY.MAX_RETRY
+    api = Api()
+    rows = [_green(f"test/test_{n}.py::test_flaky") for n in range(retries.MAX_RECORD_ROWS + 1)]
+    many = api.upload(_run(11, pull=1), 3, _written(tmp_path, rows))
+    api.upload(_run(12, pull=2), 3, _written(tmp_path, rows[: retries.MAX_RECORD_ROWS]))
+    section = _pass(api, tmp_path / "out")
+    assert (
+        f"- artifact {many} (run 11): NoBundle: the record holds {len(rows)} rows; "
+        f"a shard writes at most {retries.MAX_RECORD_ROWS}"
+    ) in section
+    assert {row["run"] for row in _kept(tmp_path / "out")} == {12}
+
+
+def test_a_record_with_an_overlong_node_id_is_unread(tmp_path: Path) -> None:
+    api = Api()
+    long_id = "test/test_long.py::test_" + "x" * retries.MAX_NODEID_CHARS
+    long_one = api.upload(_run(11, pull=1), 3, _written(tmp_path, [_green(long_id)]))
+    at_cap = long_id[: retries.MAX_NODEID_CHARS]
+    api.upload(_run(12, pull=2), 3, _written(tmp_path, [_green(at_cap)]))
+    section = _pass(api, tmp_path / "out")
+    assert f"- artifact {long_one} (run 11): NoBundle: a node id in the record is over" in section
+    assert [row["nodeid"] for row in _kept(tmp_path / "out")] == [at_cap]
+
+
+def test_a_records_text_fields_are_kept_as_strings_cut_to_length(tmp_path: Path) -> None:
+    api = Api()
+    rows = [
+        _green(failure="E" * (retries.MAX_FAILURE_CHARS + 50), shard="w" * 100),
+        _green(OTHER, failure=["not", "text"], shard={"group": 3}),  # type: ignore[arg-type]
+    ]
+    api.upload(_run(11, pull=1), 3, _written(tmp_path, rows))
+    _pass(api, tmp_path / "out")
+    first, second = sorted(_kept(tmp_path / "out"), key=lambda row: row["nodeid"])
+    assert first["first_failure"] == "E" * retries.MAX_FAILURE_CHARS
+    assert first["shard"] == "w" * retries.MAX_SHARD_CHARS
+    assert (second["first_failure"], second["shard"]) == ("", "")
+
+
+@pytest.mark.parametrize("error", [TypeError, KeyError, RecursionError])
+def test_any_record_shaped_failure_is_unread_and_the_pass_reads_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    api = Api()
+    bad = api.upload(
+        _run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)), TODAY - timedelta(hours=1)
+    )
+    api.upload(_run(12, pull=2), 3, _record(tmp_path, (FLAKY, True)), TODAY)
+    parse = retries.record.parse
+
+    def failing_once(text: str) -> list[dict[str, Any]]:
+        if not getattr(failing_once, "done", False):
+            failing_once.done = True  # type: ignore[attr-defined]
+            raise error("from the record")
+        return parse(text)
+
+    monkeypatch.setattr(retries.record, "parse", failing_once)
+    section = _pass(api, tmp_path / "out")
+    assert f"- artifact {bad} (run 11): {error.__name__}: " in section
+    assert [row["run"] for row in _kept(tmp_path / "out")] == [12]
+
+
+def test_retries_jsonl_stays_under_its_cap_and_the_oldest_rows_leave_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Half the restore's limit: the next pass always restores the file it writes.
+    assert 2 * retries.MAX_FILE_BYTES <= night.causes.MAX_NOTES_BYTES
+    api = Api()
+    for number in range(3):
+        day = TODAY - timedelta(hours=3 - number)
+        api.upload(_run(11 + number, pull=1 + number), 3, _record(tmp_path, (FLAKY, True)), day)
+    _pass(api, tmp_path / "full")
+    sizes = [len(json.dumps(row, sort_keys=True)) + 1 for row in _kept(tmp_path / "full")]
+    monkeypatch.setattr(retries, "MAX_FILE_BYTES", sum(sizes[1:]))
+    section = _pass(api, tmp_path / "out")
+    assert [row["run"] for row in _kept(tmp_path / "out")] == [12, 13]
+    assert (tmp_path / "out" / retries.RETRIES_NAME).stat().st_size <= retries.MAX_FILE_BYTES
+    assert f"The 1 oldest rows were dropped to keep {retries.RETRIES_NAME} under" in section
+
+
 def test_the_record_rows_are_the_plugins_fields() -> None:
     row = record.row("test/a.py::t", "Boom", True, None, "")
     assert row == {

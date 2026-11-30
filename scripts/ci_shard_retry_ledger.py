@@ -30,7 +30,10 @@ rows kept so far stay.
 Trust: a record is uploaded by the pull request's own run, so its rows are
 evidence for a person, as the ledger's are. The run, its pull request and its
 head commit come from the API, not from the record; every value from the
-record reaches the summary through `ci_test_selection_ledger.cell`.
+record reaches the summary through `ci_test_selection_ledger.cell`. A record
+can hold anything, so none ends the pass: one a shard could not have written
+(`MAX_RECORD_ROWS`, `MAX_NODEID_CHARS`, a line too deep to parse) is unread,
+its text is kept cut to length, and `retries.jsonl` stays under `MAX_FILE_BYTES`.
 """
 
 from __future__ import annotations
@@ -62,6 +65,17 @@ WINDOW_DAYS = 7
 PER_PAGE = 100
 # A record holds at most five rows (`ci_shard_retry.MAX_RETRY`); this is far above that.
 MAX_RECORD_BYTES = 256 * 1024
+# A shard runs one session that loads the retry, and it retries at most
+# `ci_shard_retry.MAX_RETRY` tests: a record with more rows is not one a shard wrote.
+MAX_RECORD_ROWS = 5
+MAX_NODEID_CHARS = 1000
+# `ci_shard_retry.SUMMARY_CHARS`, and a shard's name (`windows-<group>`) with room.
+MAX_FAILURE_CHARS = 200
+MAX_SHARD_CHARS = 40
+# What `retries.jsonl` may hold: half the restore's limit
+# (`ci_test_selection_ledger_causes.MAX_NOTES_BYTES`), so the next pass always restores
+# it. Past it the oldest rows leave first, and the section says how many.
+MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_CASES = 20
 MAX_UNREAD_SHOWN = 30
 
@@ -129,6 +143,12 @@ class _Reader:
         rows = record.parse(text.decode("utf-8", errors="replace"))
         if not rows:
             raise step.NoBundle("the record holds no row the shard retry writes")
+        if len(rows) > MAX_RECORD_ROWS:
+            raise step.NoBundle(
+                f"the record holds {len(rows)} rows; a shard writes at most {MAX_RECORD_ROWS}"
+            )
+        if any(len(one["nodeid"]) > MAX_NODEID_CHARS for one in rows):
+            raise step.NoBundle(f"a node id in the record is over {MAX_NODEID_CHARS} characters")
         common = {
             "artifact": artifact["id"],
             "run": run["id"],
@@ -142,11 +162,16 @@ class _Reader:
                 **common,
                 "nodeid": one["nodeid"],
                 "outcome": one["outcome"],
-                "shard": str(one.get("shard") or ""),
-                "first_failure": str(one.get("first_failure") or ""),
+                "shard": _text(one.get("shard"), MAX_SHARD_CHARS),
+                "first_failure": _text(one.get("first_failure"), MAX_FAILURE_CHARS),
             }
             for one in rows
         ]
+
+
+def _text(value: object, most: int) -> str:
+    """A record's text field: a string cut to `most` characters, anything else empty."""
+    return value[:most] if isinstance(value, str) else ""
 
 
 def _artifact(item: object, name: str) -> bool:
@@ -196,7 +221,7 @@ def kept_rows(path: Path, oldest: str) -> tuple[list[dict[str, Any]], int]:
     for line in text.splitlines():
         try:
             one = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             bad += 1
             continue
         if not isinstance(one, dict) or not all(
@@ -253,7 +278,8 @@ def read(
         except step.RateLimited as limited:
             ended = f"GitHub refused a request for a {limited}"
             unread.append(f"{what}: {ended}")
-        except (step.NoBundle, ValueError) as error:
+        except (step.NoBundle, ValueError, TypeError, KeyError, RecursionError) as error:
+            # Whatever a record holds, it is listed as unread; it never ends the pass.
             unread.append(f"{what}: {type(error).__name__}: {error}")
     return fresh, unread, read_count, reader.calls
 
@@ -364,8 +390,13 @@ def night_pass(
         )
     if bad:
         status += f" {bad} restored lines were not retry rows and were dropped."
-    rows += fresh
-    path.write_text(
-        "".join(json.dumps(one, sort_keys=True) + "\n" for one in rows), encoding="utf-8"
-    )
-    return section(rows, unread, status)
+    rows = sorted(rows + fresh, key=lambda one: (one["created"], one["artifact"]))
+    lines = [json.dumps(one, sort_keys=True) + "\n" for one in rows]
+    size, cut = sum(len(line.encode("utf-8")) for line in lines), 0
+    while cut < len(lines) and size > MAX_FILE_BYTES:
+        size -= len(lines[cut].encode("utf-8"))
+        cut += 1
+    if cut:
+        status += f" The {cut} oldest rows were dropped to keep {RETRIES_NAME} under {MAX_FILE_BYTES} bytes."
+    path.write_text("".join(lines[cut:]), encoding="utf-8")
+    return section(rows[cut:], unread, status)

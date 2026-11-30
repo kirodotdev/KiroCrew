@@ -48,12 +48,16 @@ def append(path: Path, rows: Iterable[dict[str, Any]]) -> None:
 
 
 def parse(text: str) -> list[dict[str, Any]]:
-    """The rows of a record's text; a malformed line or an unknown outcome gives no row."""
+    """The rows of a record's text; a malformed line or an unknown outcome gives no row.
+
+    A line nested too deep to parse is malformed too: the ledger reads records a
+    pull request's own run uploaded, so no line may end the read.
+    """
     rows = []
     for line in text.splitlines():
         try:
             one = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(one, dict) or not isinstance(one.get("nodeid"), str):
             continue
