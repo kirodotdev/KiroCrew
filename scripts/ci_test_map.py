@@ -213,7 +213,9 @@ def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, An
     nodes: dict[str, int] = {}
     links: dict[str, set[str]] = {}
     called: dict[str, set[str]] = {}
-    functions: dict[str, dict[str, tuple[int, int, set[str]]]] = {}
+    # A qualname's span and test set are updated in place: a fresh set per hit costs
+    # the square of the test files that ran it, which on the nightly parts is minutes.
+    functions: dict[str, dict[str, tuple[list[int], set[str]]]] = {}
     imported: set[tuple[str, str]] = set()
     for part in parts:
         imported.update((path, name) for path, name in part.get(IMPORT_TIME, ()))
@@ -228,8 +230,14 @@ def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, An
                     called.setdefault(executed, set()).add(test_file)
             for path, qualname, first, last in entry.get("functions", ()):
                 table = functions.setdefault(path, {})
-                low, high, ran = table.get(qualname, (first, last, set()))
-                table[qualname] = (min(low, first), max(high, last), ran | {test_file})
+                found = table.get(qualname)
+                if found is None:
+                    table[qualname] = ([first, last], {test_file})
+                    continue
+                span, ran = found
+                span[0] = min(span[0], first)
+                span[1] = max(span[1], last)
+                ran.add(test_file)
     tests = sorted(nodes)
     index = {name: i for i, name in enumerate(tests)}
     return {
@@ -243,7 +251,7 @@ def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, An
             if (
                 kept := {
                     name: [first, last, sorted(index[t] for t in ran)]
-                    for name, (first, last, ran) in sorted(table.items())
+                    for name, ((first, last), ran) in sorted(table.items())
                     if (path, name) not in imported
                 }
             )
