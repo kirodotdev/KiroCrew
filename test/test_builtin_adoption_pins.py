@@ -330,7 +330,7 @@ _SHIPPED_PINS = [
         "version": "0.1.4",
         "treeSha256": "8a0ed67bccc9624e874569c90f545189afc1ca83a9e6e9f7792c2ef766af5a9e",
         "archiveSha256": "5082d2fcab5db742973aad3e8c5ecf27db8c69ac74a8e75f50048601a3246ab6",
-        "minAppSdkLevel": 14,
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/meetings", "icon": "CalendarClock"},
         # ``adoption_pin.py freeze meetings``: the copy at the parent of the commit
         # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).
@@ -974,6 +974,16 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"app.json permissions.chatLaunch": 10},
         ),
         (
+            {
+                "ui": {
+                    "entry": "dist/index.mjs",
+                    "pages": [{"route": "/apps/x", "label": "F", "opensPathParam": "path"}],
+                }
+            },
+            {},
+            {"app.json ui.pages opensPathParam": 21},
+        ),
+        (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},
             {"ctx.webhook_source": 7},
@@ -982,6 +992,16 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {},
             {"backend/engine.py": "def f(ctx):\n    return ctx.verified_download\n"},
             {"ctx.verified_download": 20},
+        ),
+        (
+            {},
+            {"backend/hooks.py": "def f(ctx):\n    return ctx.appearance_packs.list_packs()\n"},
+            {"ctx.appearance_packs": 21},
+        ),
+        (
+            {},
+            {"backend/_host.py": '_TRANSFER = "kiro_crew.appearance_packs.transfer"\n'},
+            {},
         ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),

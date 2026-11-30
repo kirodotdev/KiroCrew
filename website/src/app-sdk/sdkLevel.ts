@@ -43,5 +43,19 @@
  *
  * Level 20 adds the backend's verified download (`ctx.verified_download` and the
  * backend SDK's `verified_download`); the dashboard gains nothing at that level.
+ *
+ * Level 21 adds a batch of backend SDK names, each by reference (the Windows
+ * sharing-violation retries, the owner-only lockdown, the local-path pass, the
+ * reserved device names, the empty worktree config scope, the no-reparse open and
+ * no-replace rename, and the fenced-code scan), and a hide-only option on a sandboxed
+ * spawn that hides the data home's secrets and keeps the policy files readable. It
+ * also adds `ctx.appearance_packs` for an app's backend, the gateway's appearance-pack
+ * library over the app's own data; the dashboard gains nothing from either. Level 21
+ * also changes the chat slot SDK: `open` takes a project and model, `archive` keeps a
+ * slot whose cancelled turn is still running, and `send` checks `sendId` as the
+ * dashboard does. A spawned backend's backend SDK names also resolve the platform
+ * context themselves. And an installed or adopted app's first page may declare
+ * `ui.pages[].opensPathParam`, so the file viewer's "Open in <app>" can open that page
+ * with the file's path.
  */
-export const APP_SDK_LEVEL = 20
+export const APP_SDK_LEVEL = 21

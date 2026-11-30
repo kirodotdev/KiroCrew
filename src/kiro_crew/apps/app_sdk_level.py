@@ -60,6 +60,30 @@ Level 20 adds the verified download: ``ctx.verified_download`` in-process and th
 backend SDK's ``verified_download`` and ``VerifiedDownloadError`` in a spawned backend.
 One https file, pinned by its sha256 and exact size, into the app's own data
 directory, with one fetch per destination folder at a time.
+
+Level 21 adds backend SDK names, one batch, each by reference to the gateway's own:
+``read_bytes_with_retry``, ``replace_with_retry`` and ``rename_with_retry``, the
+Windows sharing-violation retries; ``restrict_to_owner``, the owner-only lockdown of an
+existing file; ``redact_local_paths``, the local-path pass over an error body;
+``WINDOWS_DEVICE_STEMS``, the reserved device names; ``worktree_probe_failure_is_empty_scope``,
+the empty worktree config scope; ``open_file_no_reparse``, ``rename_noreplace`` and
+``RENAME_NOREPLACE_AVAILABLE``, the no-reparse open and the no-replace rename; and
+``iter_fence_spans``, the fenced-code scan. Level 21 also adds ``hide_data_home_secrets``
+on the spawn names, which hides the gateway's own secret list from a child at the
+default and live data home and leaves only the four governance ceilings readable.
+Level 21 also adds ``ctx.appearance_packs``: the gateway's appearance-pack library
+(list, read, save, recolour and delete packs, bundles and the PetDex fetch), by
+reference over the app's own data directory. On ``ctx.chat_slots``, ``open`` takes ``project`` and ``model``,
+stamped on a new slot as ``POST /api/chat/slots`` stamps a create's, with the project
+judged by that route's own check; ``archive`` keeps a slot registered and open while
+its cancelled turn outlives the wait; and ``send`` drops a ``sendId`` the dashboard's
+own check refuses. A spawned backend's platform context is resolved inside the backend
+SDK, so its spawn, git hook, scrub and audit names run under the edition's policy
+(composed as boot composes it, with only its policy slots installed and none of boot's
+registrations, so no edition credential provider) instead of failing on a
+non-standalone edition; no name is added for it. Level 21 also adds
+``ui.pages[].opensPathParam``: the query parameter an installed or adopted app's page
+reads a file path from, which the file viewer's "Open in <app>" hands it.
 """
 
-APP_SDK_LEVEL = 20
+APP_SDK_LEVEL = 21

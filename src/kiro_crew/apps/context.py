@@ -19,6 +19,7 @@ from typing import Any
 from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
 from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 from kiro_crew.apps.app_storage import AppStorage
+from kiro_crew.apps.appearance_packs_sdk import AppearancePacks
 from kiro_crew.apps.audit_sdk import AuditSDK
 from kiro_crew.apps.browser_sdk import BrowserSDK, browser_sdk_for
 from kiro_crew.apps.browser_sdk import preview_on as browser_preview_on
@@ -157,9 +158,15 @@ class AppContext:
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
+    # The gateway's appearance-pack library over this app's own `data_dir` (seam
+    # level 21, ``appearance_packs_sdk``). Unconditional, like `untrusted`: it reads
+    # and writes only under the data directory the app can already write, and it
+    # builds its store on first use, so a context that never touches it costs nothing.
+    appearance_packs: AppearancePacks = field(init=False)
 
     def __post_init__(self) -> None:
         self.untrusted = UntrustedTextSDK(self.name)
+        self.appearance_packs = AppearancePacks(self.data_dir)
 
     @property
     def browser(self) -> BrowserSDK | None:

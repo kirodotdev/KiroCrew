@@ -213,6 +213,23 @@ installs the context. `bootstrap_context`:
    names no destination still resolves `DEFAULT_PROVIDER`, which stays unregistered,
    and gets a 503; a companion edition registers its own destination instead).
 
+Steps 1 to 3 are `_composed_and_checked`, which installs nothing. A process that runs
+no boot but reaches the sandbox and redaction chokepoints, a spawned app backend
+calling the backend SDK's spawn, git hook, scrub or audit names
+([app-kit-platform](app-kit-platform.md) §40, seam level 21), resolves its context
+through `resolve_context_unbooted()`: an installed context, or the standalone default
+`current_context()` builds, is returned as it is; where `current_context()` refuses
+(a profile other than standalone with nothing installed), the steps-1-to-3 context is
+composed under `_BOOT_LOCK`, so the companion is exactly one boot accepts, and only its
+`UNBOOTED_POLICY_SLOTS` (`sandbox`, `credentials`, `security`, `denied_rules`,
+`agent_executable`, `governance`) are installed over the public default context: no
+edition identity, token-vending, browser-cookie, model, speech, tunnel or remote-launch
+provider reaches that process.
+Steps 4 and 5 and the STT re-read do not run, so such a process registers no ACP
+backend, narrows nothing and registers no publish provider, and `_BOOTED` stays unset:
+a later `boot_platform` still boots in full. A refused composition raises
+`PlatformCompositionError` and installs nothing.
+
 ## Profile resolution
 
 `resolve_profile(cfg, *, entry_points)` precedence (first match wins):

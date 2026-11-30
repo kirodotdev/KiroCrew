@@ -29,6 +29,9 @@ How a provider gets here:
   unloaded (a disable, an update, an uninstall), :func:`release_app` hands each seam
   back to the builtin's provider, which answers as it did before the copy was
   installed.
+* A pin row whose builtin's wheel copy a release deleted carries the worker slot mode
+  that copy registered, and the same one-time load registers it from the row. No
+  provider is carried that way: a provider is code, and the row holds only data.
 
 A provider answers whether or not its app is ENABLED. Every core feature above
 worked with its app switched off, which is the default, and a seam must not change
@@ -44,6 +47,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import threading
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -228,9 +232,11 @@ def register_worker_slot_mode(app_id: str) -> None:
 def worker_slot_modes() -> tuple[str, ...]:
     """Every registered worker slot mode, builtins in ``BUILTIN_NAMES`` order.
 
-    ``dashboard.chat_handlers`` reads it once, at import, so only a builtin's seams
-    module reaches the create paths: it is loaded by the first lookup, before any
-    installed app runs. Empty when no app registered one.
+    Then the modes pin rows froze for builtins whose wheel copy is gone
+    (:func:`_register_frozen_worker_slot_modes`), by name. ``dashboard.chat_handlers``
+    reads it once, at import, so only a builtin's seams module or a pin row reaches the
+    create paths: both are loaded by the first lookup, before any installed app runs.
+    Empty when no app registered one.
     """
     _load_builtin_seams()
     with _lock:
@@ -246,7 +252,8 @@ def _load_builtin_seams() -> None:
 
     A lookup on another thread waits on :data:`_load_lock` until the import ends, so
     it never sees a half-loaded registry. A lookup from a seams module mid-import, on
-    the loading thread itself, returns at once with what is registered so far.
+    the loading thread itself, returns at once with what is registered so far. The
+    worker slot modes pin rows froze for deleted copies are registered last.
     """
     global _builtins_loaded, _loading_thread
     if _builtins_loaded or _loading_thread == threading.get_ident():
@@ -267,6 +274,35 @@ def _load_builtin_seams() -> None:
                     importlib.import_module(module)
                 except Exception:
                     logger.warning("could not load the seam providers in %s", module, exc_info=True)
+            _register_frozen_worker_slot_modes(root)
         finally:
             _loading_thread = None
             _builtins_loaded = True
+
+
+def _register_frozen_worker_slot_modes(root: Path) -> None:
+    """Register the worker slot mode each pin row froze for a builtin whose copy is gone.
+
+    app-kit-platform.md § 33 row 5: a host adopted at a pin whose page creates its worker
+    slots under the app's own mode keeps creating them once the release that deleted the
+    copy took its seams module away (``builtin_adoption_pins.WORKER_SLOT_MODES_KEY``,
+    always the row's own name). A package whose ``app.json`` is still under *root*
+    registers its own mode from its seams module, so a frozen value beside it is never
+    read. Never raises: a failure is logged and registers nothing, so the create paths
+    refuse the mode, as with no frozen value.
+    """
+    try:
+        from kiro_crew.apps.builtin_adoption_pins import (
+            WORKER_SLOT_MODES_KEY,
+            frozen_limit_input,
+            load_adoption_pins,
+        )
+
+        for name, pin in sorted(load_adoption_pins().items()):
+            modes = frozen_limit_input(pin, WORKER_SLOT_MODES_KEY)
+            if not modes or os.path.lexists(root / name.replace("-", "_") / "app.json"):
+                continue
+            for mode in modes:
+                register_worker_slot_mode(mode)
+    except Exception:
+        logger.warning("could not read the frozen worker slot modes", exc_info=True)

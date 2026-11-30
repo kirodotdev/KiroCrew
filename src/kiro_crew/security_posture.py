@@ -461,6 +461,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # baseline pass and finishes the text through `redact_via_context`, so a
         # loaded companion's patterns still apply to whatever the app publishes.
         "apps/scrub_sdk.py",
+        # The backend SDK's spellings of that pass and of the local-path pass
+        # (`scrub_outbound`, `redact_local_paths`): each returns the redacted text to
+        # the spawned app's own code and emits nothing, so, as for
+        # `apps/scrub_sdk.py`, the app's own write is the boundary.
+        "apps/backend_sdk/redaction.py",
         # Scrubs, through ScrubSDK, the two texts an app writes onto its own chat
         # slot that the dashboard pushes to every client: a queued message's
         # `queued` row and the slot title. It owns no output -- both leave only in

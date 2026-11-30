@@ -260,6 +260,19 @@ class UIPage:
     # ``UIConfig.entry`` below, because one static route serves both.
     entryPoint: str = ""  # noqa: N815
     mountFunction: str = "mount"  # exported function name  # noqa: N815
+    # The query parameter this page reads a file's absolute path from, so the file
+    # viewer's "Open in <app>" can hand it one (seam level 21; app-kit-platform.md).
+    opensPathParam: str = ""  # noqa: N815
+
+    def opens_path_param_errors(self) -> list[str]:
+        """``opensPathParam`` must sit in a link unencoded: ``website/src/apps/pathOpener.ts``.
+
+        The grammar is that file's ``PATH_PARAM_RE``, capped at 64 characters; the
+        dashboard re-checks it.
+        """
+        if not self.opensPathParam or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.opensPathParam):
+            return []
+        return [f"ui page opensPathParam must be 1-64 of A-Z a-z 0-9 _ -: {self.opensPathParam!r}"]
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -276,6 +289,8 @@ class UIPage:
             d["entryPoint"] = self.entryPoint
         if self.mountFunction != "mount":
             d["mountFunction"] = self.mountFunction
+        if self.opensPathParam:
+            d["opensPathParam"] = self.opensPathParam
         return d
 
     @classmethod
@@ -288,6 +303,7 @@ class UIPage:
             iconInactiveUrl=str(data.get("iconInactiveUrl", "")),  # noqa: N815
             entryPoint=str(data.get("entryPoint", "")),  # noqa: N815
             mountFunction=str(data.get("mountFunction", "mount")),  # noqa: N815
+            opensPathParam=str(data.get("opensPathParam", "")),  # noqa: N815
         )
 
 

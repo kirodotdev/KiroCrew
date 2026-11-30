@@ -1,4 +1,8 @@
-"""File helpers with the gateway's own refusals: the path gate, no-follow reads, atomic writes."""
+"""File helpers with the gateway's own refusals: the path gate, no-follow reads, atomic writes.
+
+The gateway's Windows sharing-violation retries for a read, a replace and a rename
+are here too (seam level 21).
+"""
 
 from __future__ import annotations
 
@@ -6,7 +10,7 @@ import os
 from pathlib import Path
 
 from kiro_crew import atomic_write as _atomic_write
-from kiro_crew import hooks, owner_only_files
+from kiro_crew import hooks, owner_only_files, platform_compat
 
 #: Raised by :func:`read_bytes_nofollow` when the file is over its byte cap. The
 #: gateway's own class, so ``except FileTooLargeError`` catches what it raises.
@@ -93,3 +97,59 @@ def ensure_owner_only_dir(path: str | os.PathLike[str]) -> None:
     for.
     """
     owner_only_files.ensure_directory(path)
+
+
+def restrict_to_owner(path: str | os.PathLike[str]) -> None:
+    """Make the existing FILE at *path* owner-only, or raise ``OSError`` (level 21).
+
+    ``kiro_crew.platform_compat.restrict_to_owner``, looked up at call time: ``chmod
+    0o600`` on POSIX; on Windows an owner-only DACL with inheritance removed, granting
+    the file's owner and the calling user, refused with ``OSError`` before anything is
+    applied when the caller's SID cannot be read. It is for a file that already exists
+    (a secret re-locked when it is read); a new file is written owner-only with
+    :func:`atomic_write`'s ``restrict_to_owner``. It only narrows who can open a file
+    the caller already owns. On the event loop, a Windows network path can block on the
+    DACL write: call it from a worker thread.
+    """
+    platform_compat.restrict_to_owner(path)
+
+
+def read_bytes_with_retry(path: Path | str, *, max_bytes: int | None = None) -> bytes:
+    """``Path.read_bytes()``, retrying the Windows sharing-violation window (level 21).
+
+    ``kiro_crew.atomic_write.read_bytes_with_retry``: on Windows a read loses with
+    ``PermissionError`` while another handle holds the file open for write, so only
+    that error is retried, only on Windows and only off the event loop, under the
+    gateway's own budget. ``FileNotFoundError`` and every other error propagate at
+    once. *max_bytes* bounds what is read and returned, so a caller enforcing a cap
+    passes ``cap + 1``. It is a plain read of the app's own file: it follows links
+    and asks no gate, so a path a person named is read through
+    :func:`read_bytes_nofollow` instead.
+    """
+    data: bytes = _atomic_write.read_bytes_with_retry(path, max_bytes=max_bytes)
+    return data
+
+
+def replace_with_retry(src: Path | str, dst: Path | str) -> None:
+    """``os.replace(src, dst)``, retrying the Windows sharing-violation window (level 21).
+
+    ``kiro_crew.atomic_write.replace_with_retry``, the last step of the gateway's own
+    temp-file-plus-rename writers: on Windows an indexer or a scanner holding either
+    path fails the rename with ``PermissionError``, so it is retried under the
+    gateway's own budget, off the event loop only. On POSIX it is a plain
+    ``os.replace``. A whole-file write goes through :func:`atomic_write`; this is for
+    a rename the app stages itself.
+    """
+    _atomic_write.replace_with_retry(src, dst)
+
+
+def rename_with_retry(src: Path | str, dst: Path | str) -> None:
+    """``os.rename(src, dst)``, retrying the same window as :func:`replace_with_retry` (level 21).
+
+    ``kiro_crew.atomic_write.rename_with_retry``, for a move that must not overwrite
+    on Windows, where ``os.rename`` refuses an existing *dst* with
+    ``FileExistsError``, which is never retried. POSIX ``os.rename`` replaces an
+    existing file, so a move that must never replace on every platform uses
+    :func:`rename_noreplace`.
+    """
+    _atomic_write.rename_with_retry(src, dst)
