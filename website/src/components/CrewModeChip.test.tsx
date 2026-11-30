@@ -127,6 +127,13 @@ describe('CrewModeChip', () => {
     expect(bolt()).toHaveClass('conductor-mode-accent')
   })
 
+  it('draws no border of its own, so the glass outline is its one edge', () => {
+    render(<CrewModeChip onTurnOn={vi.fn()} />)
+    const chip = screen.getByTestId('crew-mode-chip')
+    expect(chip).toHaveClass('liquid-glass')
+    expect(chip).toHaveClass('border-transparent')
+  })
+
   it('keeps the accessible name conductor mode', () => {
     render(<CrewModeChip onTurnOn={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Conductor mode', pressed: false })).toBeInTheDocument()
