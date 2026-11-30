@@ -26,6 +26,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew.dashboard import revocation_gen, token_auth
+from kiro_crew.dashboard.chat_delivery import DRAINED_QUEUE_ID_META_KEY
 from kiro_crew.dashboard.chat_handlers import RESERVED_ROW_META_KEYS
 from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 from kiro_crew.dashboard.chat_utils import slot_history_key
@@ -113,6 +114,7 @@ def _user_rows(rows: list[dict]) -> list[dict]:
 
 def _assert_server_meta_stripped(meta: dict) -> None:
     assert _RESERVED not in meta
+    assert DRAINED_QUEUE_ID_META_KEY not in meta
     assert _RELAY not in meta
     assert "mergedFrom" not in meta
     assert "noteId" not in meta
@@ -155,6 +157,7 @@ async def test_feature_request_stamp_survives_ingress_persistence_echo_and_fetch
                     "sendId": "s-fr-seed",
                     _STAMP: True,
                     _RESERVED: {"forged": True},
+                    DRAINED_QUEUE_ID_META_KEY: "forged-queue-id",
                     _RELAY: {"senderKey": "chat-forged", "via": "session_send"},
                     "mergedFrom": {"forged": True},
                     "noteId": "forged-note",
