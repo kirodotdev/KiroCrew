@@ -1,5 +1,5 @@
 # Tests that read the repository's own files as text or AST and assert nothing about
-# the host. test/static_scan_marks.py marks every one of them `static_scan`, with all of
+# the host. test/conftest_floor_reporting.py marks every one of them `static_scan`, with all of
 # its parameters, and the Windows full-suite shard run in ci.yml deselects that mark;
 # Linux and macOS run them. test/test_static_scan_marks.py holds each entry to the
 # definition.

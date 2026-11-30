@@ -215,10 +215,11 @@ def posix_test_shell() -> str:
 
 
 # ── Windows and macOS CI ────────────────────────────────────────────────
-# The backend runs natively on Windows (kiro_crew.platform_compat), but a handful of suites
-# exercise POSIX-only-by-design features (OS-level sandbox, process groups / PGID semantics,
-# PTY, AF_UNIX sockets -- see docs/guides/windows-install.md's per-feature table). Skip
-# collecting them on Windows rather than marking test-by-test: several fail at import or
+# The backend runs natively on Windows (kiro_crew.platform_compat), but a
+# handful of suites exercise POSIX-only-by-design features (OS-level
+# sandbox, process groups / PGID semantics, PTY, AF_UNIX sockets -- see
+# docs/guides/windows-install.md's per-feature table). Skip collecting them on
+# Windows rather than marking test-by-test: several fail at import or
 # fixture time on win32.
 #
 # macOS reuses the same file-driven mechanism (macos-collect-ignore.txt). macOS is
@@ -227,7 +228,6 @@ def posix_test_shell() -> str:
 # one documented home instead of an inline literal. The hook, and why it is a hook
 # rather than a ``collect_ignore`` list, is in platform_collect_ignore_helpers.py.
 from platform_collect_ignore_helpers import pytest_ignore_collect  # noqa: E402,F401
-from static_scan_marks import pytest_itemcollected  # noqa: E402,F401 -- the static_scan mark
 
 from kiro_crew import platform_compat  # noqa: E402
 
