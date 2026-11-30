@@ -726,6 +726,78 @@ def test_an_error_text_from_the_boundary_cannot_add_markup(
     assert "\n# heading" not in section
 
 
+# -- The input sweep: each input when missing, damaged, too large, repeated or stale -------
+#
+# The table is in the pull request's description; these pin the gaps it found.
+
+
+def test_a_listed_artifact_whose_created_is_not_a_date_is_not_read(tmp_path: Path) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    api.listed[3][0]["created_at"] = "not a date"
+    _pass(api, tmp_path / "out")
+    # Compared as a string, it would sort after every real date and never age out.
+    assert api.downloads() == [] and _kept(tmp_path / "out") == []
+
+
+def test_a_restored_line_whose_created_is_not_a_date_is_dropped(tmp_path: Path) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    _pass(api, tmp_path / "out")
+    path = tmp_path / "out" / retries.RETRIES_NAME
+    (row,) = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    path.write_text(json.dumps({**row, "created": "zzzz"}) + "\n", encoding="utf-8")
+    section = _pass(Api(), tmp_path / "out")
+    assert "1 restored lines were not retry rows and were dropped." in section
+
+
+def test_an_artifact_listed_twice_is_read_once(tmp_path: Path) -> None:
+    api = Api()
+    twice = api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    api.listed[3].append(dict(api.listed[3][0]))
+    _pass(api, tmp_path / "out")
+    assert api.downloads() == [twice] and len(_kept(tmp_path / "out")) == 1
+
+
+def test_a_run_answer_for_another_run_is_not_trusted(tmp_path: Path) -> None:
+    api = Api()
+    asked = api.upload(_run(12, pull=2), 3, _record(tmp_path, (FLAKY, True)))
+    api.runs[12] = _run(99, pull=9)
+    section = _pass(api, tmp_path / "out")
+    assert f"- artifact {asked} (run 12): NoBundle: the API did not answer for run 12" in section
+    assert _kept(tmp_path / "out") == []
+
+
+def test_a_pass_with_no_restored_file_says_the_count_starts_from_tonight(tmp_path: Path) -> None:
+    said = f"No {retries.RETRIES_NAME} was restored, so the count starts from tonight's reads."
+    assert said in _pass(Api(), tmp_path / "out")
+    assert said not in _pass(Api(), tmp_path / "out")
+
+
+def test_a_restored_row_repeated_is_kept_once(tmp_path: Path) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    _pass(api, tmp_path / "out")
+    path = tmp_path / "out" / retries.RETRIES_NAME
+    path.write_text(path.read_text(encoding="utf-8") * 2, encoding="utf-8")
+    assert len(_kept(tmp_path / "out")) == 1
+
+
+def test_a_page_holding_one_older_artifact_does_not_end_the_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The fake lists the newest upload first: pages [A, B] and [C], with B older than the
+    # window. An order the API does not promise must not hide C.
+    monkeypatch.setattr(retries, "PER_PAGE", 2)
+    api = Api()
+    beyond = TODAY - timedelta(days=retries.WINDOW_DAYS + 1)
+    api.upload(_run(13, pull=3), 3, _record(tmp_path, (FLAKY, True)), TODAY - timedelta(hours=1))
+    api.upload(_run(12, pull=2), 3, _record(tmp_path, (FLAKY, True)), beyond)
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)), TODAY)
+    _pass(api, tmp_path / "out")
+    assert sorted(row["run"] for row in _kept(tmp_path / "out")) == [11, 13]
+
+
 @pytest.mark.parametrize(
     "error", [TypeError, KeyError, RecursionError, EOFError, zlib.error, LookupError]
 )

@@ -102,6 +102,9 @@ _MARK_FIELDS = {
     "tries": int,
     "why": str,
 }
+# The API's timestamp form; a `created` in any other form is not a date, and would
+# never age out of the window.
+_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 # An error's text in the summary: no character that is markup in a list item.
 _NOT_PLAIN = re.compile(r"[^\w .,;:/#()'=-]")
 
@@ -156,24 +159,26 @@ class _Reader:
         return step._json(self.counted, f"{step.API_URL}/repos/{self.repo}/{path}", self.token)
 
     def listed(self, name: str, oldest: str) -> list[dict[str, Any]]:
-        """`name`'s live artifacts created on `oldest` or later; raises `step.NoBundle`."""
-        found: list[dict[str, Any]] = []
+        """`name`'s live artifacts created on `oldest` or later, each once; raises `step.NoBundle`.
+
+        Paging stops at a short page or at one whose every artifact is older than
+        `oldest`: the API lists newest first, but one older artifact on a page does
+        not end the listing, so an order it does not promise cannot hide a later page.
+        """
+        found: dict[int, dict[str, Any]] = {}
         page = 1
         while True:
             body = self.json(f"actions/artifacts?name={name}&per_page={PER_PAGE}&page={page}")
             items = body.get("artifacts") if isinstance(body, dict) else None
             if not isinstance(items, list):
                 raise step.NoBundle("the artifacts API did not return a list")
-            older = False
-            for item in items:
-                if not _artifact(item, name):
-                    continue
-                if item["created_at"][:10] < oldest:
-                    older = True
-                elif item.get("expired") is False:
-                    found.append(item)
-            if older or len(items) < PER_PAGE:
-                return found
+            dated = [item for item in items if _artifact(item, name)]
+            for item in dated:
+                if item["created_at"][:10] >= oldest and item.get("expired") is False:
+                    found.setdefault(item["id"], item)
+            all_older = bool(dated) and all(item["created_at"][:10] < oldest for item in dated)
+            if all_older or len(items) < PER_PAGE:
+                return list(found.values())
             page += 1
 
     def rows(self, artifact: dict[str, Any], run: dict[str, Any]) -> list[dict[str, Any]]:
@@ -223,6 +228,7 @@ def _artifact(item: object, name: str) -> bool:
     return (
         isinstance(item.get("id"), int)
         and isinstance(item.get("created_at"), str)
+        and bool(_STAMP.fullmatch(item["created_at"]))
         and isinstance(run, dict)
         and isinstance(run.get("id"), int)
     )
@@ -268,17 +274,23 @@ def kept_rows(
     except OSError:
         return [], {}, 0
     rows, marks, bad = [], {}, 0
+    seen: set[tuple[Any, ...]] = set()
     for line in text.splitlines():
         try:
             one = json.loads(line)
         except (ValueError, RecursionError):
             bad += 1
             continue
-        if _fits(one, _MARK_FIELDS) and one["kind"] == MARK and one["state"] in (SKIPPED, FAILED):
+        dated = isinstance(one, dict) and bool(_STAMP.fullmatch(str(one.get("created"))))
+        if not dated:
+            bad += 1
+        elif _fits(one, _MARK_FIELDS) and one["kind"] == MARK and one["state"] in (SKIPPED, FAILED):
             if one["created"][:10] >= oldest:
                 marks[one["artifact"]] = one
         elif _fits(one, _ROW_FIELDS) and "kind" not in one:
-            if one["created"][:10] >= oldest:
+            key = (one["artifact"], one["nodeid"], one["outcome"])
+            if one["created"][:10] >= oldest and key not in seen:
+                seen.add(key)
                 rows.append(one)
         else:
             bad += 1
@@ -350,6 +362,8 @@ def read(
             run_id = artifact["workflow_run"]["id"]
             if run_id not in runs:
                 runs[run_id] = reader.json(f"actions/runs/{run_id}")
+            if not isinstance(runs[run_id], dict) or runs[run_id].get("id") != run_id:
+                raise step.NoBundle(f"the API did not answer for run {run_id}")
             if not _pull_request_run(runs[run_id], repo):
                 why = f"not a {EVENT} run of {WORKFLOW_PATH}"
                 done.marks[artifact["id"]] = _mark(artifact, SKIPPED, 1, why)
@@ -510,6 +524,7 @@ def night_pass(
     repo, token = env.get("GITHUB_REPOSITORY", ""), env.get("GH_TOKEN", "")
     oldest = (today - timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%d")
     path = out / RETRIES_NAME
+    restored = path.exists()
     rows, marks, bad = kept_rows(path, oldest)
     low = pool()
     done = Read(marks=dict(marks))
@@ -525,6 +540,8 @@ def night_pass(
     if loud:
         print(f"::warning::shard retries: {loud}")
         status = f"**{loud}**\n\n{status}"
+    if not restored:
+        status += f" No {RETRIES_NAME} was restored, so the count starts from tonight's reads."
     if bad:
         status += f" {bad} restored lines were not retry rows and were dropped."
     rows = sorted(rows + done.fresh, key=lambda one: (one["created"], one["artifact"]))
