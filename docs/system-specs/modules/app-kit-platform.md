@@ -4690,6 +4690,17 @@ a catalog row. There is no host allowlist; the Details card
 URL's host under its label and opens it in a new tab with
 `rel="noopener noreferrer"`. An app with no `links` renders as before.
 
+The Details card's Contributors row reads `POST /api/source/contributors`
+(`source_providers.cache.fetch_app_contributors`) for the first GitHub repo URL
+among the row's `repo`, the manifest's `repo`, `trustRepository` and `source`,
+through the React Query key `['app-contributors', <url>]`. The row hides when no
+GitHub URL resolves or the read returns no entries. A failed read shows a minor
+`ErrorNotice` with a Retry button that reads again with `refresh: true`. When
+`gh` is missing (`executable_not_found`) the error is the short contributors
+notice from `runner._provider_needed_message`: that the row needs the GitHub CLI,
+this OS's install line (winget, Homebrew, or the distro's package manager) and
+`gh auth login`, never the pull-request setup guide.
+
 **Where the detail page's code lives.** `website/src/pages/AppDetailPage.tsx` is the
 page and its only import path: it loads the app (`load()` resolves the art fields
 described here), holds the page's state, and renders the actions and the info
