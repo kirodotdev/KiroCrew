@@ -1696,7 +1696,7 @@ Each channel can have its own activation mode controlling when the bot responds:
 - What a set changes for other people: every new thread in the channel, the owner's included, runs as that Bot, with its template, workspace and memory, including the tools that template runs without a prompt. Approvals do not change: a Slack turn still reads the gateway's approval mode, YOLO and the thread's Trust, never the Bot's `approval_mode`. The reply says so in the channel, naming the Bot by `channel_crew.bot_label` (the Bots page's name) next to the key the setting holds.
 - It writes `agent` and `shared_agent` only. Every set, clear and refusal is a `slack.channel_agent` audit row with the sender's id.
 
-**Implementation**: `events.py:_route_message()` checks `orch._cfg.channel_config(channel)` before dispatching. The `@mention` prefix is stripped from text before sending to the LLM. `_persist_channel_config()` (`slack/handler_runtime/inbound.py`, re-exported by `slack/handler.py`) writes to `config.json` atomically via tmp+rename.
+**Implementation**: `events.py:_route_message()` checks `orch._cfg.channel_config(channel)` before dispatching. The `@mention` prefix is stripped from text before sending to the LLM. `_persist_channel_config()` (`slack/handler_runtime/inbound.py`, re-exported by `slack/handler.py`) writes to `config.json` atomically via tmp+rename. When it or `_set_default_agent()` cannot read or write the file, the chat gets a fixed line that points to the gateway log, where the error goes; a refused value or a wrong-shaped entry keeps its own text.
 
 ## Tracking Channel Monitoring
 

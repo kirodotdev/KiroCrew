@@ -580,9 +580,11 @@ thread, turning global replies on or off, and choosing a voice, engine, speed, o
 pitch. `!voice global on` and `!voice global off` set `voice_reply.enabled` in
 config.json (a bare `!voice global` toggles it; any other word gets a usage reply
 and writes nothing) under the config write lock first and change the live flag only
-after the write lands; when config.local.json sets that key, the overlay's value
-stays live and the reply says so. `!voice off` clears the thread's own setting and
-does not silence a thread while `voice_reply.enabled` is `true`.
+after the write lands; a failed read or write of the file replies with a fixed line
+that points to the gateway log, a refused value with its own text; when
+config.local.json sets that key, the overlay's value stays live and the reply says
+so. `!voice off` clears the thread's own setting and does not silence a thread while
+`voice_reply.enabled` is `true`.
 Both Slack turn paths call `_reply_by_voice()` (`slack/handler_runtime/voice.py`)
 once the answer is out: the default transport path
 (`transport_dispatch.handle_message_transport()`, `messaging.use_transport`) and
