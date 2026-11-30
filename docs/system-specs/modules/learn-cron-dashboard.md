@@ -4433,6 +4433,13 @@ Contract:
   naming its own `wait_id` and uses to say which session ended the sleep. The
   tool breaks its loop and returns a normal string — deliberately **not**
   `ToolCancelled`, whose response is suppressed.
+- **Result text** states the time measured on the sleep's own monotonic clock,
+  to a tenth of a second, beside the requested (clamped) seconds:
+  `Waited 300.2s of the requested 300s. Resuming: <reason>` at the deadline,
+  `Wait ended early by the user after 42.0s of the requested 300s. Resuming: …`
+  for the End-wait button or a steer (the reply cannot tell those two apart),
+  and ``Wait ended early by session `<key>` (session_end_wait) after …`` for a
+  session-requested end. A cancelled sleep returns no text.
 - **`mcp_server_wait`** asks on the same ping what is true of one of the
   calling session's MCP servers. Request `{"mcp_server": "<name>"}` (trimmed, cut
   to 128 characters; an empty or non-string value is ignored). The reply adds
