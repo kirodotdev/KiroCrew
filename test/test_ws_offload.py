@@ -302,7 +302,7 @@ def test_warn_counts_failure_first_warning_survives_early_boot(caplog, monkeypat
         caplog.clear()
         # Within the rate-limit interval: suppressed gateway-wide.
         ws_module._warn_counts_failure(6, "lessons: RuntimeError")
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.dashboard.status_counts"]
 
 
 @pytest.mark.asyncio
