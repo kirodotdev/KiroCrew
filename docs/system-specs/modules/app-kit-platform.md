@@ -12051,7 +12051,9 @@ reopens through the same create. On a host without `createChat` the panel only
 continues a follow-up that already exists. The tree ships `.kiro/` at its root, because a
 reviewed record keeps the review worker's `.kiro/settings/` there, so the swap replaces
 it as an update does. A fix to the app lands in that repository first; a change to the
-wheel copy needs its `App repo:` line.
+wheel copy needs its `App repo:` line. The pin names release 0.9.6, which keeps a
+GitHub Enterprise host on a pinned repository (#38781) and declares the same
+`permissions` and `minAppSdkLevel` as 0.9.5.
 
 Writers: `apps/chat_launch.py`, `apps/manifest_sections.py`,
 `apps/builtin_adoption_checks.py`, `apps/permissions.py`, `apps/official_catalog.py`,
