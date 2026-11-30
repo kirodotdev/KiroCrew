@@ -1444,6 +1444,12 @@ sets Chromium's default font size in every open dashboard window at once
 Only text whose CSS gives it no size, or a size in rem, moves; text pinned in px,
 spacing, the built-in terminal and the embedded browser panel stay as they are.
 A stored value that is not on the ladder is left in place and read as 16 px.
+The system-wide summon hotkey (`global-hotkey.js`) is set, changed or cleared
+in Settings → Shortcuts: the row records the next chord and the shell binds it
+at once over IPC (`setGlobalHotkey`), with no restart. It is stored as
+`globalHotkey` in the desktop store; a fresh install starts with it off (`""`),
+and a chord that cannot be bound falls back to the platform default
+(Cmd+Shift+K on macOS, Alt+Shift+K elsewhere).
 When a remote crew is connected, the instance switcher shares the same bounded
 left region as the menu: it is a single trigger naming the crew on screen (see
 InstanceTabBar's SwitcherMenu), not a row of per-crew tabs, so it costs constant

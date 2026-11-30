@@ -59,6 +59,8 @@ task_run(spec="__inline__: Step 1: do X\nStep 2: do Y")
 ```
 
 `spec` is required; `name` is optional and is otherwise derived from the spec.
+`include_memory` (boolean) is optional too: left unset, `agent.subagent_memory`
+decides whether the run's steps get your memory.
 
 ## Spec File Format
 

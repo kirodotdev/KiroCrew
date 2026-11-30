@@ -3911,7 +3911,9 @@ answers `tools/list` from):
   Behind `mcp_gateway.resource_subscriptions.enabled`, refusing as `disabled`
   when it is off. Contract:
   [rfc-mcp-resource-subscriptions](../request-for-change/rfc-mcp-resource-subscriptions.md) §4.9.3)
-- **AWS access:** `aws_access` (strict session identity only, and the gateway
+- **AWS access:** `aws_access` (optional `profile`, a profile name the owner gave,
+  the default setup when left out; optional `task`, one line the person reads.
+  Strict session identity only, and the gateway
   requires the transport to attest the declared key. The first call for an
   account and role waits for a person: no approval mode answers it. After that
   yes a call for the same account and role, from any chat, is an ordinary call
@@ -4078,10 +4080,14 @@ change card, and the server is written to the template's additions record
 (`template_mcp_additions`), never into the spec file. A Bot keeps
 `request_capabilities`, which edits its own file.
 
-- **The agent names a server, never a launch line.** The tool sends
-  `{server?, source, registry_id?, reason?}` and nothing else; the route answers
-  `400 invalid_body` to any other field (a `command`, `url`, `entry`, `template`
-  or session). The gateway builds the entry
+- **The agent names a server, never a launch line.** A template addition is a
+  body of `{server?, source, registry_id?, reason?}`; the route answers
+  `400 invalid_body` to any field outside `_BODY_KEYS` (a `command`, `url`,
+  `template` or session), and to `entry`, `uses_chat_folder` or `target` unless
+  the body asks about a server on the MCP page (`action` `change` or `remove`, or
+  `source: "custom"`, which `request_server_page.is_page_request` routes to the
+  `mcp.server` card; `target` is `crew`, `kiro-cli` or `project` there, see the
+  security spec). The gateway builds the entry
   (`member_capability_catalog.resolve_server`, shared with
   `request_capabilities`): `source: "gateway"` copies a server this gateway runs
   and has switched on, `source: "registry"` takes the official registry's

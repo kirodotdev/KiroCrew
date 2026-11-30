@@ -771,7 +771,36 @@ paths:
         '401':
           $ref: ./components.yaml#/components/responses/OwnerUnauthorized
         '403':
-          $ref: ./components.yaml#/components/responses/OwnerForbidden
+          description: '403: owner_only, approval_requires_dashboard. owner_only: a caller that is not the host
+            owner. approval_requires_dashboard: allow on a security-rule override card; deny works here'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                owner_only:
+                  summary: This endpoint is only for the owner's own clients.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: This endpoint is only for the owner's own clients.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                approval_requires_dashboard:
+                  summary: A security-rule override is allowed from the dashboard only.
+                  value:
+                    error:
+                      type: permission_error
+                      code: approval_requires_dashboard
+                      message: a security-rule override is allowed from the dashboard only; deny works here
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
         '404':
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
@@ -1238,7 +1267,7 @@ components:
             (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner
             gives a shorter list. The decision checks expiry, pending status and the requested
             subset before reading the roster. The grants list returns the owner's recorded
-            selection; no route enforces it yet.
+            selection, and GET /v1/crew/bots lists the app only Bots from it.
         grant_id:
           type:
           - string
@@ -1556,7 +1585,8 @@ components:
       type: object
       required:
       - mode
-      description: The owner's recorded Bot selection, returned by the grants list; no route enforces it yet.
+      description: The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bots lists the
+        app only Bots from it.
       properties:
         mode:
           enum:
