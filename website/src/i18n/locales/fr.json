@@ -8072,7 +8072,11 @@
       "unknown_error": "erreur inconnue",
       "targets_load_failed": "Impossible de charger les canaux auxquels cette session peut se connecter.",
       "discord_add_user_id": "Ajoute ton ID d’utilisateur Discord",
-      "discord_add_user_id_why": "D’ici là, les messages que tu envoies dans Discord, en message privé ou dans un fil, sont ignorés."
+      "discord_add_user_id_why": "D’ici là, les messages que tu envoies dans Discord, en message privé ou dans un fil, sont ignorés.",
+      "feishu_add_open_id": "Ajoute ton open_id Feishu",
+      "feishu_add_open_id_why": "D’ici là, les messages que tu envoies dans Feishu, en messages privés ou dans des groupes, sont ignorés.",
+      "webex_add_email": "Ajoute ton adresse e-mail Webex",
+      "webex_add_email_why": "D’ici là, les messages que tu envoies dans Webex, en messages privés ou dans des espaces, sont ignorés."
     },
     "logEntry": {
       "cancelled": "Annulé",

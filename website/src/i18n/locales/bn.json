@@ -7869,7 +7869,11 @@
       "unknown_error": "অজানা ত্রুটি",
       "targets_load_failed": "এই সেশন যে চ্যানেলগুলিতে যুক্ত হতে পারে তা লোড করা যায়নি।",
       "discord_add_user_id": "তোমার Discord ইউজার ID যোগ করো",
-      "discord_add_user_id_why": "ততক্ষণ Discord-এ DM বা থ্রেডে তোমার পাঠানো মেসেজ উপেক্ষা করা হয়।"
+      "discord_add_user_id_why": "ততক্ষণ Discord-এ DM বা থ্রেডে তোমার পাঠানো মেসেজ উপেক্ষা করা হয়।",
+      "feishu_add_open_id": "তোমার Feishu open_id যোগ করো",
+      "feishu_add_open_id_why": "ততক্ষণ পর্যন্ত Feishu-তে DM বা গ্রুপে তুমি যে বার্তা পাঠাও, সেগুলো উপেক্ষা করা হবে।",
+      "webex_add_email": "তোমার Webex ইমেল যোগ করো",
+      "webex_add_email_why": "ততক্ষণ পর্যন্ত Webex-এ DM বা স্পেসে তুমি যে বার্তা পাঠাও, সেগুলো উপেক্ষা করা হবে।"
     },
     "logEntry": {
       "cancelled": "বাতিল করা হয়েছে",

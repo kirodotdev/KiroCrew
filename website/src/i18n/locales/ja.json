@@ -7666,7 +7666,11 @@
       "unknown_error": "不明なエラー",
       "targets_load_failed": "このセッションが接続できるチャンネルを読み込めませんでした。",
       "discord_add_user_id": "Discord のユーザー ID を追加",
-      "discord_add_user_id_why": "追加するまで、Discord の DM やスレッドで送ったメッセージは無視されます。"
+      "discord_add_user_id_why": "追加するまで、Discord の DM やスレッドで送ったメッセージは無視されます。",
+      "feishu_add_open_id": "Feishu の open_id を追加",
+      "feishu_add_open_id_why": "追加するまで、Feishu の DM やグループで送信したメッセージは無視されます。",
+      "webex_add_email": "Webex のメールアドレスを追加",
+      "webex_add_email_why": "追加するまで、Webex の DM やスペースで送信したメッセージは無視されます。"
     },
     "logEntry": {
       "cancelled": "キャンセル済み",

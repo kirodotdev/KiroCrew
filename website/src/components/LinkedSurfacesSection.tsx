@@ -151,6 +151,31 @@ export function splitOfferLabel(target: ConfiguredChannelTarget): { head: string
   return { head, detail }
 }
 
+/**
+ * Channels that ignore every message, group chats included, until a person is
+ * on their allow list, and that list a DM target only for an allowed person.
+ * Each maps to the Settings field that allows one and to its menu row's copy,
+ * in flat key maps indexed at the `i18nT()` call: the shape
+ * `check-i18n-keys.mjs` resolves.
+ */
+const ALLOW_LIST_CHANNELS = ['discord', 'feishu', 'webex'] as const
+type AllowListChannel = (typeof ALLOW_LIST_CHANNELS)[number]
+const ALLOW_LIST_FIELD = {
+  discord: 'channels.allowed-user-ids-discord',
+  feishu: 'channels.allowed-user-ids-feishu',
+  webex: 'channels.allowed-emails-webex',
+} as const satisfies Record<AllowListChannel, string>
+const ADD_ALLOWED_USER_KEY = {
+  discord: 'components.linkedSurfacesSection.discord_add_user_id',
+  feishu: 'components.linkedSurfacesSection.feishu_add_open_id',
+  webex: 'components.linkedSurfacesSection.webex_add_email',
+} as const satisfies Record<AllowListChannel, string>
+const ADD_ALLOWED_USER_WHY_KEY = {
+  discord: 'components.linkedSurfacesSection.discord_add_user_id_why',
+  feishu: 'components.linkedSurfacesSection.feishu_add_open_id_why',
+  webex: 'components.linkedSurfacesSection.webex_add_email_why',
+} as const satisfies Record<AllowListChannel, string>
+
 export default function LinkedSurfacesSection({ slotKey, variant, channel, withoutSessionMenu = false }: {
   slotKey: string
   variant: 'dropdown' | 'context'
@@ -553,14 +578,14 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
     })
   }
 
-  // Discord ignores every message until it has an allowed user ID, and with
-  // thread IDs alone it lists threads and no DM, so nothing said why nothing
-  // came back. Read off the list as the server sends it, whatever this session
-  // is bound to: the list gains no placeholder, because it also decides who
-  // the channel's owner is.
-  const discordTargets = (channel === undefined ? targets ?? [] : []).filter(t => t.channel_type === 'discord')
-  const discordNeedsUserId = discordTargets.length > 0
-    && !discordTargets.some(t => t.target_id.startsWith('user:'))
+  // An allow-list channel with nobody allowed still lists its threads, groups
+  // or spaces and no DM, so nothing said why nothing came back. Read off the
+  // list as the server sends it, whatever this session is bound to: the list
+  // gains no placeholder, because it also decides who the channel's owner is.
+  const needsAllowedUser = channel !== undefined ? [] : ALLOW_LIST_CHANNELS.filter(type => {
+    const own = (targets ?? []).filter(t => t.channel_type === type)
+    return own.length > 0 && !own.some(t => t.target_id.startsWith('user:'))
+  })
 
   return (
     <>
@@ -838,24 +863,25 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
         )}
         </Fragment>
       ))}
-      {discordNeedsUserId && (
+      {needsAllowedUser.map(type => (
         <Item
+          key={type}
           onSelect={() => {
-            navigate(settingsPath({ tab: 'channels', sub: 'discord', highlight: 'channels.allowed-user-ids-discord' }))
+            navigate(settingsPath({ tab: 'channels', sub: type, highlight: ALLOW_LIST_FIELD[type] }))
           }}
         >
-          <ChannelBrandIcon channel="discord" size={13} />
+          <ChannelBrandIcon channel={type} size={13} />
           <span className="flex min-w-0 flex-col">
             <span className="truncate">
-              {i18nT('components.linkedSurfacesSection.discord_add_user_id')}
+              {i18nT(ADD_ALLOWED_USER_KEY[type])}
             </span>
             {/* Wraps rather than widening the menu: it is a sentence, not a tail. */}
             <span className="max-w-[240px] whitespace-normal text-[11px] text-muted">
-              {i18nT('components.linkedSurfacesSection.discord_add_user_id_why')}
+              {i18nT(ADD_ALLOWED_USER_WHY_KEY[type])}
             </span>
           </span>
         </Item>
-      )}
+      ))}
     </>
   )
 }

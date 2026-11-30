@@ -5646,15 +5646,20 @@ only when a `mirror` `ChannelLink` exists on the dashboard-side key:
   X` and `Unlink from X` rows, with "Pause or unlink X." as its `title`; no
   other channel's rows and no offers (a chip that reads "Driven from Discord DM"
   must not open a menu offering Slack or Telegram). The whole-session menu also ends
-  with an **"Add your Discord user ID"** row when Discord's targets are threads
-  alone (no Discord `user:` target): Discord ignores every message until it has
-  an allowed user ID and lists a DM only for one. Its sub-line reads **"Until
-  then, messages you send in Discord, in DMs or threads, are ignored."**, and
-  it opens Settings → Messaging Channels → Discord with the allowed user IDs
-  field highlighted, through the page's leave guard, whatever the session is
-  bound to. It is read off the same `channel-targets` list, which gains no
-  placeholder because that list also decides who the channel's owner is
-  (`sole_direct_target`). The paused chip is the one
+  with an add-a-person row for each of Discord, Feishu and Webex whose targets
+  hold no `user:` target (Discord threads, Feishu `group:` or Webex `room:`
+  targets alone): each ignores every message, group chats included, until a
+  person is on its allow list, and lists a DM only for an allowed person. The
+  rows read **"Add your Discord user ID"**, **"Add your Feishu open_id"** and
+  **"Add your Webex email"**, each over a sub-line such as **"Until then,
+  messages you send in Discord, in DMs or threads, are ignored."** (groups for
+  Feishu, spaces for Webex), and each opens Settings → Messaging Channels →
+  that channel with its allow-list field highlighted
+  (`channels.allowed-user-ids-discord`, `channels.allowed-user-ids-feishu`,
+  `channels.allowed-emails-webex`), through the page's leave guard, whatever
+  the session is bound to. They are read off the same `channel-targets` list,
+  which gains no placeholder because that list also decides who the channel's
+  owner is (`sole_direct_target`). The paused chip is the one
   that invites repair — a chip that
   names a problem and answers a click with nothing is a dead click at the moment
   of need; a hover-only hint did not cure that (delayed, absent on touch,

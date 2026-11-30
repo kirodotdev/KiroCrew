@@ -7869,7 +7869,11 @@
       "unknown_error": "अज्ञात त्रुटि",
       "targets_load_failed": "वे चैनल लोड नहीं किए जा सके जिनसे यह सत्र जुड़ सकता है।",
       "discord_add_user_id": "अपनी Discord उपयोगकर्ता ID जोड़ो",
-      "discord_add_user_id_why": "तब तक Discord में DM या थ्रेड में भेजे गए तुम्हारे मैसेज अनदेखे किए जाते हैं।"
+      "discord_add_user_id_why": "तब तक Discord में DM या थ्रेड में भेजे गए तुम्हारे मैसेज अनदेखे किए जाते हैं।",
+      "feishu_add_open_id": "अपना Feishu open_id जोड़ो",
+      "feishu_add_open_id_why": "तब तक, Feishu में DM या समूहों में भेजे गए तुम्हारे संदेश अनदेखे किए जाएंगे।",
+      "webex_add_email": "अपना Webex ईमेल जोड़ो",
+      "webex_add_email_why": "तब तक, Webex में DM या स्पेस में भेजे गए तुम्हारे संदेश अनदेखे किए जाएंगे।"
     },
     "logEntry": {
       "cancelled": "रद्द किया गया",

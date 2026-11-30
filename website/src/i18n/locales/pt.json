@@ -8072,7 +8072,11 @@
       "unknown_error": "erro desconhecido",
       "targets_load_failed": "Não foi possível carregar os canais aos quais esta sessão pode se conectar.",
       "discord_add_user_id": "Adicione seu ID de usuário do Discord",
-      "discord_add_user_id_why": "Até lá, as mensagens que você enviar no Discord, em DMs ou threads, são ignoradas."
+      "discord_add_user_id_why": "Até lá, as mensagens que você enviar no Discord, em DMs ou threads, são ignoradas.",
+      "feishu_add_open_id": "Adicione seu open_id do Feishu",
+      "feishu_add_open_id_why": "Até lá, as mensagens que você enviar no Feishu, em mensagens diretas ou grupos, serão ignoradas.",
+      "webex_add_email": "Adicione seu e-mail do Webex",
+      "webex_add_email_why": "Até lá, as mensagens que você enviar no Webex, em mensagens diretas ou espaços, serão ignoradas."
     },
     "logEntry": {
       "cancelled": "Cancelado",

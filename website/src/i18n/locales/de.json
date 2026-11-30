@@ -7869,7 +7869,11 @@
       "unknown_error": "unbekannter Fehler",
       "targets_load_failed": "Die Kanäle, mit denen sich diese Sitzung verbinden kann, konnten nicht geladen werden.",
       "discord_add_user_id": "Füge deine Discord-Benutzer-ID hinzu",
-      "discord_add_user_id_why": "Bis dahin werden Nachrichten, die du in Discord sendest, ignoriert, ob in Direktnachrichten oder in Threads."
+      "discord_add_user_id_why": "Bis dahin werden Nachrichten, die du in Discord sendest, ignoriert, ob in Direktnachrichten oder in Threads.",
+      "feishu_add_open_id": "Füge deine Feishu-open_id hinzu",
+      "feishu_add_open_id_why": "Bis dahin werden Nachrichten, die du in Feishu sendest, ignoriert, ob in Direktnachrichten oder in Gruppen.",
+      "webex_add_email": "Füge deine Webex-E-Mail-Adresse hinzu",
+      "webex_add_email_why": "Bis dahin werden Nachrichten, die du in Webex sendest, ignoriert, ob in Direktnachrichten oder in Spaces."
     },
     "logEntry": {
       "cancelled": "Abgebrochen",

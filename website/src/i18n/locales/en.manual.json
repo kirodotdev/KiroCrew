@@ -3195,7 +3195,11 @@
       "unknown_error": "unknown error",
       "targets_load_failed": "Couldn’t load the channels this session can connect to.",
       "discord_add_user_id": "Add your Discord user ID",
-      "discord_add_user_id_why": "Until then, messages you send in Discord, in DMs or threads, are ignored."
+      "discord_add_user_id_why": "Until then, messages you send in Discord, in DMs or threads, are ignored.",
+      "feishu_add_open_id": "Add your Feishu open_id",
+      "feishu_add_open_id_why": "Until then, messages you send in Feishu, in DMs or groups, are ignored.",
+      "webex_add_email": "Add your Webex email",
+      "webex_add_email_why": "Until then, messages you send in Webex, in DMs or spaces, are ignored."
     },
     "linkPreview": {
       "copied": "Copied",

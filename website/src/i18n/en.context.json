@@ -1639,6 +1639,9 @@
     "pages.settings.computerUsePanel.privacy_footer": "One grey line at the foot of Settings > Computer Use stating what the agent can see. A statement of fact, not an instruction.",
     "pages.settings.computerUseSetup.yes": "Value in the Settings > Computer Use diagnostics list saying a driver capability is available. An adjective-like answer, not a button.",
     "pages.settings.computerUseSetup.no": "Value in the Settings > Computer Use diagnostics list saying a driver capability is not available. An adjective-like answer, not a button.",
-    "pages.settings.computerUseSetup.readiness_off": "Status badge on the Settings > Computer Use setup card when the feature is switched off. The state 'turned off', not the verb."
+    "pages.settings.computerUseSetup.readiness_off": "Status badge on the Settings > Computer Use setup card when the feature is switched off. The state 'turned off', not the verb.",
+    "components.linkedSurfacesSection.feishu_add_open_id": "Row at the end of a session's connect menu while Feishu allows nobody; it opens the Feishu settings. open_id is Feishu's own name for a person's ID and stays as written, as in those settings.",
+    "components.linkedSurfacesSection.webex_add_email": "Row at the end of a session's connect menu while Webex allows nobody; it opens the Webex settings. The email is the address of the person's own Webex account.",
+    "components.linkedSurfacesSection.webex_add_email_why": "Line under that row. Spaces are Webex spaces, Webex's name for its group conversations, not blank space."
   }
 }

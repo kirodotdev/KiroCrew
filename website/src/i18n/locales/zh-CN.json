@@ -7666,7 +7666,11 @@
       "unknown_error": "未知错误",
       "targets_load_failed": "无法加载此会话可连接的频道。",
       "discord_add_user_id": "添加你的 Discord 用户 ID",
-      "discord_add_user_id_why": "添加之前，你在 Discord 私聊或话题中发送的消息都会被忽略。"
+      "discord_add_user_id_why": "添加之前，你在 Discord 私聊或话题中发送的消息都会被忽略。",
+      "feishu_add_open_id": "添加你的飞书 open_id",
+      "feishu_add_open_id_why": "在此之前，你在飞书私信或群组中发送的消息都会被忽略。",
+      "webex_add_email": "添加你的 Webex 邮箱",
+      "webex_add_email_why": "在此之前，你在 Webex 私信或空间中发送的消息都会被忽略。"
     },
     "logEntry": {
       "cancelled": "已取消",

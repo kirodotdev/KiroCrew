@@ -7666,7 +7666,11 @@
       "unknown_error": "알 수 없는 오류",
       "targets_load_failed": "이 세션이 연결할 수 있는 채널을 불러올 수 없습니다.",
       "discord_add_user_id": "Discord 사용자 ID 추가",
-      "discord_add_user_id_why": "추가하기 전까지 Discord의 DM이나 스레드에서 보낸 메시지는 무시됩니다."
+      "discord_add_user_id_why": "추가하기 전까지 Discord의 DM이나 스레드에서 보낸 메시지는 무시됩니다.",
+      "feishu_add_open_id": "내 Feishu open_id 추가",
+      "feishu_add_open_id_why": "추가하기 전까지 Feishu의 DM이나 그룹에서 보낸 메시지는 무시됩니다.",
+      "webex_add_email": "내 Webex 이메일 추가",
+      "webex_add_email_why": "추가하기 전까지 Webex의 DM이나 스페이스에서 보낸 메시지는 무시됩니다."
     },
     "logEntry": {
       "cancelled": "취소됨",
