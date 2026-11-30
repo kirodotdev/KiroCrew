@@ -78,6 +78,7 @@ if TYPE_CHECKING:
         git_hook_disable_args,
         git_hook_disable_args_async,
     )
+    from kiro_crew.apps.backend_sdk.git_packs import reap_stale_tmp_packs  # noqa: F401
     from kiro_crew.apps.backend_sdk.git_scope import (  # noqa: F401
         worktree_probe_failure_is_empty_scope,
     )
@@ -108,6 +109,7 @@ if TYPE_CHECKING:
         IS_POSIX,
         IS_WINDOWS,
         address_covers_loopback,
+        awake_now,
         file_lock,
         first_linked_ancestor,
         is_link_or_junction,
@@ -133,6 +135,9 @@ if TYPE_CHECKING:
     )
     from kiro_crew.apps.backend_sdk.tools import (  # noqa: F401
         agent_template_host_values,
+        find_node_tool,
+        isolated_python_argv,
+        node_bin_dirs,
         nvm_version_bin_dirs,
         trusted_git_bin,
         trusted_system_bin,
@@ -174,6 +179,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "GitHookScanError": "git_hooks",
     "git_hook_disable_args": "git_hooks",
     "git_hook_disable_args_async": "git_hooks",
+    "reap_stale_tmp_packs": "git_packs",
     "worktree_probe_failure_is_empty_scope": "git_scope",
     "iter_fence_spans": "markdown",
     "RASTER_SNIFF_BYTES": "media",
@@ -196,6 +202,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "IS_POSIX": "process",
     "IS_WINDOWS": "process",
     "address_covers_loopback": "process",
+    "awake_now": "process",
     "file_lock": "process",
     "first_linked_ancestor": "process",
     "is_link_or_junction": "process",
@@ -215,6 +222,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "sandboxed_argv": "spawn",
     "sandboxed_argv_async": "spawn",
     "agent_template_host_values": "tools",
+    "find_node_tool": "tools",
+    "isolated_python_argv": "tools",
+    "node_bin_dirs": "tools",
     "nvm_version_bin_dirs": "tools",
     "trusted_git_bin": "tools",
     "trusted_system_bin": "tools",
@@ -276,6 +286,11 @@ _EXPORT_LEVELS: dict[str, int] = {
     "open_create_or_existing": 22,
     "open_lock_file": 22,
     "stat_owned_by_current_user": 22,
+    "reap_stale_tmp_packs": 22,
+    "awake_now": 22,
+    "find_node_tool": 22,
+    "isolated_python_argv": 22,
+    "node_bin_dirs": 22,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

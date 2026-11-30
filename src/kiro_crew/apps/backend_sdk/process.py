@@ -43,6 +43,18 @@ def address_covers_loopback(address: str) -> bool:
     return bool(platform_compat.address_covers_loopback(address))
 
 
+def awake_now() -> float:
+    """Now, in seconds, on a clock that stands still while the host is suspended (level 22).
+
+    ``kiro_crew.platform_compat.awake_now``, looked up at call time. ``time.monotonic``
+    is that clock on Linux and macOS; on Windows it counts a sleep, so there this reads
+    the unbiased interrupt time instead. Measure a silence or a heartbeat gap on it, so
+    a laptop that slept for an hour does not read as an hour without a heartbeat. Only
+    differences between two readings mean anything.
+    """
+    return float(platform_compat.awake_now())
+
+
 def is_link_or_junction(path: str | os.PathLike[str]) -> bool:
     """Whether *path* itself is a symlink, or a junction on Windows."""
     return bool(platform_compat.is_link_or_junction(path))
@@ -141,6 +153,7 @@ __all__ = [
     "IS_POSIX",
     "IS_WINDOWS",
     "address_covers_loopback",
+    "awake_now",
     "file_lock",
     "first_linked_ancestor",
     "is_link_or_junction",
