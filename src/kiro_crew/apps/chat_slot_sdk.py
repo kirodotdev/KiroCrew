@@ -16,7 +16,9 @@ must not choose:
   name and key prefix and raises :class:`ChatSlotRefused` otherwise, so an app
   cannot drive, stop or archive a person's chat, a core session, or another app's
   slot that happens to share a key. An unscoped slot under the app's key (a chat a
-  person opened with that name) is someone else's and is refused too.
+  person opened with that name) is someone else's and is refused too. A former
+  built-in whose pin row froze a legacy prefix may spell a key under it too, and
+  that key reaches only a slot already stamped with its name.
 * **Admission.** A turn runs through the gateway's own chat runner, bounded by the
   session's turn ceiling, so it passes the same admission, approval and stop paths
   a typed dashboard message does. A message sent while a turn runs is queued with
@@ -188,14 +190,43 @@ class ChatSlotSDK:
         At most :func:`_max_key_chars` long: a key the registry folds names a
         different slot and transcript than the one spelled, so every lookup by the
         spelled key would miss, and a longer key's transcript file name would not fit.
+        A key under one of the app's pin row's legacy prefixes (:meth:`is_legacy_key`)
+        is spelled as one of its keys too. Spelling proves nothing about ownership.
         """
-        prefix = f"{self._app}-"
-        return (
-            isinstance(key, str)
-            and key.startswith(prefix)
-            and len(key) <= _max_key_chars()
-            and _KEY_ID_RE.fullmatch(key[len(prefix) :]) is not None
+        if not isinstance(key, str) or len(key) > _max_key_chars():
+            return False
+        return any(
+            key.startswith(prefix) and _KEY_ID_RE.fullmatch(key[len(prefix) :]) is not None
+            for prefix in (f"{self._app}-", *self._legacy_prefixes())
         )
+
+    def is_legacy_key(self, key: object) -> bool:
+        """Whether *key* is spelled under a legacy prefix the app's pin row froze (seam level 23).
+
+        A former built-in opened its worker slots under a prefix of its own (a crew's
+        ``crew-<id>``) before this seam existed. Its pin row carries those prefixes
+        (``builtin_adoption_pins.LEGACY_SLOT_KEY_PREFIXES_KEY``), so the app keeps
+        reaching the slots it already holds under them; no other app has any. Such a
+        key reaches only a slot already stamped with this app's name: :meth:`open`
+        never creates one under it. A key spelled ``<app>-<id>`` is never legacy, even
+        when a legacy prefix also starts it.
+        """
+        if not isinstance(key, str) or len(key) > _max_key_chars():
+            return False
+        own = f"{self._app}-"
+        if key.startswith(own) and _KEY_ID_RE.fullmatch(key[len(own) :]) is not None:
+            return False
+        return any(
+            key.startswith(prefix) and _KEY_ID_RE.fullmatch(key[len(prefix) :]) is not None
+            for prefix in self._legacy_prefixes()
+        )
+
+    def _legacy_prefixes(self) -> tuple[str, ...]:
+        reader = _optional_host("kiro_crew.apps.builtin_adoption_pins", "legacy_slot_key_prefixes")
+        if reader is None:
+            return ()
+        prefixes = reader(self._app)
+        return tuple(p for p in prefixes if isinstance(p, str) and p and p != f"{self._app}-")
 
     def check_key(self, key: object) -> str:
         """*key* when it is one of this app's slot keys; else :class:`ValueError`."""
@@ -333,7 +364,10 @@ class ChatSlotSDK:
         between. Read the key back from ``slot.key``:
         the gateway folds it to the charset of a session file name. A slot restored
         as a sidebar row has its rows read in, off the event loop, before it is
-        returned; :meth:`send` refuses one that has not.
+        returned; :meth:`send` refuses one that has not. A legacy key
+        (:meth:`is_legacy_key`, seam level 23) opens only a slot this app already
+        holds, live or saved under its name; with neither it raises
+        :class:`ChatSlotRefused` and creates nothing.
 
         *hidden* creates the slot under this app's own mode, which keeps it out of
         the session lists (``apps/hidden_sessions.py``), the mode
@@ -376,6 +410,12 @@ class ChatSlotSDK:
             meta = await asyncio.to_thread(self._saved_meta, state, key)
             if meta and str(meta.get("app") or "") != self._app:
                 raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
+            if self.is_legacy_key(key) and str(meta.get("app") or "") != self._app:
+                # A legacy prefix is not namespaced to this app: it reaches a slot the
+                # app already holds (live, or saved under its name) and mints none.
+                raise ChatSlotRefused(
+                    f"{key!r} is a legacy key: it opens only a slot this app already holds"
+                )
             if hidden:
                 may_hide = _host("kiro_crew.apps.hidden_sessions", "may_hide_sessions")
                 if not await asyncio.to_thread(may_hide, self._app):

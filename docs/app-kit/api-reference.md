@@ -2593,7 +2593,10 @@ slots.send(state, slot, "Start with the README.")
 A key is `<app>-<id>`, where *id* is 1 to 400 of `A-Z a-z 0-9 . _ -`, as for
 `ctx.turns`, and the whole key is at most 193 characters, the length the Gateway folds a
 long slot key to, so it is kept as spelled and its transcript file names fit; any other
-key raises `ValueError`. A slot is yours when it carries your
+key raises `ValueError`. A former built-in whose pin row carries a legacy key prefix
+(level 23) may also spell a key under
+that prefix, to reach the slots it opened there before this seam; `open` never creates a
+new slot under it (it raises `ChatSlotRefused`), so new slots take `<app>-<id>`. A slot is yours when it carries your
 app's name (the key prefix alone proves nothing: another app's name can extend
 yours), and every call that acts on a slot raises
 `ChatSlotRefused` (a `PermissionError`) for any other slot: a person's chat, a core

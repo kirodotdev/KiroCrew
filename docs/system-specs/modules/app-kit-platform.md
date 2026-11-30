@@ -8956,7 +8956,12 @@ below) and `legacyNav {route, icon}`, and, exactly when the app's wheel copy is 
 each limit input the copy declared out of `mcpServers`, `agentNames`, `agentTools`,
 `credentialMasks` and `agentReadOnlyDirs` ("The row freezes the deleted copy for E9"
 and "The row freezes the limit inputs too" below; only its shape is checked at load, and
-a malformed one drops the row).
+a malformed one drops the row). A row may also carry `legacySlotKeyPrefixes`, written by
+hand: the slot-key prefixes the built-in's worker slots were opened under before
+`ctx.chat_slots` existed (§41, "Legacy keys"), one to four `<word>-` prefixes of at most 32
+characters, none of them the app's own `<name>-` (`legacy_slot_key_prefixes_error`; a
+malformed list drops the row). `adoption_pin.py compute` and `verify` carry it from the
+name's current row, since nothing in the tree measures it.
 The codeload archive URL is derived from `repository` and `commit`, never
 authored. `builtin_adoption_pins.load_adoption_pins` reads it once per process; a
 bad row is dropped, a duplicated name drops every row with it, more than 64 rows
@@ -11584,6 +11589,24 @@ title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredac
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.
 
+**Legacy keys** (level 23). A former built-in opened its worker slots under a prefix of
+its own before this seam existed (Research Lab's workers under `research-<cid>`, Issue
+Radar's crews under `crew-<id>`), and its pin row may carry those prefixes
+(`legacySlotKeyPrefixes`, §33). No shipped row carries one yet: a PR that changes a row
+names that row's `Wheel-copy base:` (PR Hygiene), and both wheel copies have moved since
+their pinned commits, so each prefix lands with that app's re-pin. `is_own_key` then also accepts `<prefix><id>`, with the
+same id grammar and length bound, for that app alone (`is_legacy_key`, read from
+`builtin_adoption_pins.legacy_slot_key_prefixes` at each call, `()` on any failure), so
+`get`, `restore`, `transcript`, `slots`, `status` and the AutoNudge views keep reaching
+the slots it already holds there. Ownership is unchanged: a slot under such a key is the
+app's only when `slot._app` is `ctx.name`, or, for a saved transcript, when its metadata
+records it. A legacy prefix is not namespaced to the app (another app's keys or a core
+key may share it), so `open` never creates a slot under one: with no live slot it opens
+the key only when the saved transcript under it records the app, and otherwise raises
+`ChatSlotRefused` and creates nothing, before any project or agent is judged. New slots
+take `<app>-<id>`. An installed app's manifest cannot name a prefix: only the wheel's pin
+table can.
+
 **Turns.** `send` first passes a `sendId` in `meta` through
 `chat_delivery.normalize_send_id` (level 21), the sink rule every dashboard send applies:
 an id outside the id alphabet or `SEND_ID_MAX_LEN`, or one `redact_credentials` would
@@ -11675,15 +11698,15 @@ pinned one (D12). The repository's `app.json` declares the same `permissions`,
 the app lands in that repository first; a change to the wheel copy needs its
 `App repo:` line.
 
-Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`,
-`dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
+Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/builtin_adoption_pins.py`,
+`apps/adoption-pins.json`, `dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
 `apps/builtin_adoption_checks.py`, `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`, `scripts/adoption_pin.py`,
 `apps/builtins/spec_builder/app.json`, `website/src/components/appstore/trustGrants.ts`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_slot_sdk.py`,
 `test/test_app_chat_slot_sdk_open_agent.py`, `test/test_app_chat_slot_sdk_own_slots.py`,
-`test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_legacy_keys.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)
