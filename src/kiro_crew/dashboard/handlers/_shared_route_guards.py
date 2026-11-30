@@ -224,8 +224,25 @@ async def cron_creator_admission(
         slot = state._slots.get(key)
         if slot is None and not refused:
             return None, persisted, persisted_meta
-    if slot is not None and not _created_by_other(slot, cron_creator):
-        return None, persisted, persisted_meta
+    if slot is not None:
+        if not _created_by_other(slot, cron_creator):
+            return None, persisted, persisted_meta
+        # A tab the owner ADOPTED while it was live: the restore left it
+        # ``unverified:creator`` (held), and the owner has since written the
+        # gateway witness for this cron. Honour that at once, with no restart, by
+        # repairing the live attribution the owner just confirmed. Only a witness
+        # this gateway wrote (never the transcript's raw stamp) lifts the fence
+        # (``cron_tab_adoption`` / ``cron_slot_witness``, R6-2).
+        from kiro_crew import cron_slot_witness
+        from kiro_crew.dashboard.session_control_parts.session_revive import UNVERIFIED_CREATOR
+
+        if (
+            getattr(slot, "_created_by", "") == UNVERIFIED_CREATOR
+            and cron_slot_witness.witnessed_cron_creator(key) == cron_creator
+        ):
+            slot._created_by = cron_creator
+            slot._unconfirmed_creator = ""
+            return None, persisted, persisted_meta
     await _audit_cron_chat_denial(request, "not_creator", f"{request.path} slot={key}")
     return (
         web.json_response(

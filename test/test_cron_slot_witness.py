@@ -144,6 +144,39 @@ class TestClosedTabAdmission:
         assert refusal is None
         assert persisted is True
 
+    @pytest.mark.asyncio
+    async def test_adopting_a_live_held_tab_is_honored_without_a_restart(
+        self, tmp_path, monkeypatch
+    ):
+        # A held tab that was LIVE when the owner adopted it: restore left it
+        # UNVERIFIED_CREATOR. Once the witness names the cron, admission repairs the
+        # live attribution at once, so the job acts without waiting for a restart.
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from kiro_crew.dashboard.handlers import _shared_route_guards as guards
+
+        state = self._persist(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
+        live = SimpleNamespace(
+            _created_by=sc.UNVERIFIED_CREATOR, _unconfirmed_creator="cron:nightly"
+        )
+        state._slots["nightly-dispatch"] = live
+        monkeypatch.setattr(guards, "_audit_cron_chat_denial", AsyncMock())
+
+        # Before adoption: the live held slot is refused.
+        refusal, _p, _m = await guards.cron_creator_admission(
+            MagicMock(), state, "nightly-dispatch", "cron:nightly"
+        )
+        assert refusal is not None and refusal.status == 403
+
+        # Owner adopts (writes the witness); admission now repairs and admits.
+        cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:nightly")
+        refusal2, _p2, _m2 = await guards.cron_creator_admission(
+            MagicMock(), state, "nightly-dispatch", "cron:nightly"
+        )
+        assert refusal2 is None
+        assert live._created_by == "cron:nightly"
+
 
 class TestHeldPreUpgradeTabs:
     """A pre-upgrade cron tab is held until the owner adopts it; then it is restored."""
@@ -192,43 +225,48 @@ class TestHeldPreUpgradeTabs:
 
 
 class TestAdoptTabsCliIsHostOnly:
-    """`kirocrew cron adopt-tabs` refuses an in-sandbox (non-owner) caller."""
+    """`kirocrew cron adopt-tabs` refuses an in-sandbox (non-owner) caller.
 
-    def test_an_in_sandbox_caller_is_refused(self, tmp_path, monkeypatch):
+    The CLI reads the DEFAULT sessions directory (``ConversationLog()``), as it does
+    in production; the transcript is written there, not into an ad-hoc base dir.
+    """
+
+    @staticmethod
+    def _args(slots, adopt_all):
         import argparse
 
+        args = argparse.Namespace(cron_action="adopt-tabs", slots=slots, all=adopt_all)
+        setattr(args, "list", False)
+        return args
+
+    def test_an_in_sandbox_caller_is_refused(self, monkeypatch):
         from kiro_crew import cli_commands_cron
 
-        monkeypatch.setattr("kiro_crew.cli_commands_cron.config_dir", lambda: tmp_path)
         monkeypatch.setattr(
             "kiro_crew.sandbox_unavailable.agent_confinement_evidence",
             lambda *a, **k: "cgroup:/kirocrew.sandbox",
         )
-        _write_transcript(tmp_path, "nightly-dispatch", "cron:nightly")
-        args = argparse.Namespace(cron_action="adopt-tabs", slots=["nightly-dispatch"], all=False)
-        setattr(args, "list", False)
+        sessions = ConversationLog()._dir
+        sessions.mkdir(parents=True, exist_ok=True)
+        _write_transcript(sessions, "nightly-dispatch", "cron:nightly")
 
         with pytest.raises(SystemExit) as exc:
-            cli_commands_cron._cron_adopt_tabs(args)
+            cli_commands_cron._cron_adopt_tabs(self._args(["nightly-dispatch"], False))
 
         assert exc.value.code == 1
-        # Nothing was adopted: the witness store is untouched.
         assert cron_slot_witness.witnessed_cron_creator("nightly-dispatch") == ""
 
-    def test_the_host_caller_adopts(self, tmp_path, monkeypatch, capsys):
-        import argparse
-
+    def test_the_host_caller_adopts(self, monkeypatch, capsys):
         from kiro_crew import cli_commands_cron
 
-        monkeypatch.setattr("kiro_crew.cli_commands_cron.config_dir", lambda: tmp_path)
         monkeypatch.setattr(
             "kiro_crew.sandbox_unavailable.agent_confinement_evidence", lambda *a, **k: None
         )
-        _write_transcript(tmp_path, "nightly-dispatch", "cron:nightly")
-        args = argparse.Namespace(cron_action="adopt-tabs", slots=[], all=True)
-        setattr(args, "list", False)
+        sessions = ConversationLog()._dir
+        sessions.mkdir(parents=True, exist_ok=True)
+        _write_transcript(sessions, "nightly-dispatch", "cron:nightly")
 
-        cli_commands_cron._cron_adopt_tabs(args)
+        cli_commands_cron._cron_adopt_tabs(self._args([], True))
 
         assert cron_slot_witness.witnessed_cron_creator("nightly-dispatch") == "cron:nightly"
         assert "Adopted 1" in capsys.readouterr().out

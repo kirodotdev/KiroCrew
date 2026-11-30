@@ -710,7 +710,10 @@ def _cron_adopt_tabs(args: argparse.Namespace) -> None:
     from kiro_crew import cron_tab_adoption
     from kiro_crew.history import ConversationLog
 
-    log = ConversationLog(base_dir=config_dir())
+    # Default sessions directory (``config_dir()/sessions``), as every other CLI
+    # caller uses it; passing ``base_dir=config_dir()`` would list the data-home
+    # root and never find a transcript.
+    log = ConversationLog()
     held = cron_tab_adoption.held_cron_tabs(log)
 
     want_list = bool(getattr(args, "list", False))
@@ -723,8 +726,15 @@ def _cron_adopt_tabs(args: argparse.Namespace) -> None:
             return
         print(f"{len(held)} held scheduled-job tab(s):")
         for tab in held:
-            created = f"  (created {tab.created_at})" if tab.created_at else ""
-            print(f"  {tab.slot_key}  [{tab.cron_key}]  {safe_terminal_line(tab.title)}{created}")
+            # Every field but ``slot_key`` came from a sandbox-writable metadata
+            # line; sanitise them all so a planted escape sequence cannot rewrite
+            # the list the owner reads before choosing to adopt (R6-2).
+            key = safe_terminal_line(tab.slot_key)
+            cron = safe_terminal_line(tab.cron_key)
+            title = safe_terminal_line(tab.title)
+            created_raw = safe_terminal_line(tab.created_at)
+            created = f"  (created {created_raw})" if created_raw else ""
+            print(f"  {key}  [{cron}]  {title}{created}")
         print("\nAdopt with: kirocrew cron adopt-tabs --all   (or name slot keys)")
         return
 
@@ -732,7 +742,12 @@ def _cron_adopt_tabs(args: argparse.Namespace) -> None:
     if not adopted:
         print("No held scheduled-job tabs matched; nothing adopted.")
         return
-    print(f"Adopted {len(adopted)} scheduled-job tab(s): {', '.join(adopted)}")
+    names = ", ".join(safe_terminal_line(key) for key in adopted)
+    print(f"Adopted {len(adopted)} scheduled-job tab(s): {names}")
+    print(
+        "If a tab was open when you adopted it, its scheduled job can act on it "
+        "again at once; a closed one is picked up on its next run."
+    )
 
 
 def _cron_dispatch(args: argparse.Namespace) -> None:

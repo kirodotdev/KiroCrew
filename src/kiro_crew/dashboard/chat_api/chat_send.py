@@ -667,12 +667,6 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         from kiro_crew import cron_slot_witness
 
         await asyncio.to_thread(cron_slot_witness.record_cron_slot_creator, slot.key, cron_creator)
-    elif created_in_send:
-        # A NEW non-cron conversation auto-created on send under a key a cron once
-        # used must not inherit a stale witness (see slot_create's mint path, R6-2).
-        from kiro_crew import cron_slot_witness
-
-        await asyncio.to_thread(cron_slot_witness.forget_cron_slot_creator, slot.key)
 
     # App ownership check (App Kit §5.2): deny-by-default for app tokens.
     # Apps keep access to their own slots. The sessionApproval grant lets an

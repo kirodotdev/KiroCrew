@@ -884,6 +884,14 @@ class ConversationLog:
             from kiro_crew._durable_vouch import forget_durable_vouch
 
             forget_durable_vouch(key)
+            # And any cron-creator witness, so a witness never outlives its tab's
+            # transcript into a later reuse of the same key -- the single chokepoint
+            # every delete path runs through, keyed by the slot-name spellings of the
+            # transcript key (``cron_slot_witness``, R6-2).
+            from kiro_crew import cron_slot_witness
+
+            for spelling in {key, key.removeprefix("dashboard:").removeprefix("dashboard_")}:
+                cron_slot_witness.forget_cron_slot_creator(spelling)
             # And its persisted page index, so the sidecars track live transcripts.
             self._read_projection.forget_page_index(transcript)
         return deleted

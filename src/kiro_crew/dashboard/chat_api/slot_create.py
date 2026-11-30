@@ -912,14 +912,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # A send (``chat_send``) records the witness once a transcript exists;
             # a reopened persisted cron tab already carries its witness.
             slot._created_by = cron_creator
-        elif is_new_slot:
-            # A NEW non-cron conversation acquiring a key a cron once used must not
-            # inherit a stale witness: it would let a forged ``cron:`` stamp on this
-            # fresh transcript validate on restart. Drop any witness for the key at
-            # mint (``cron_slot_witness``, R6-2).
-            from kiro_crew import cron_slot_witness
-
-            await asyncio.to_thread(cron_slot_witness.forget_cron_slot_creator, slot.key)
         if is_new_slot:
             # Shared Crew creator: the actor the auth middleware published,
             # write-once. Function-local: this module runs on the facade globals.
