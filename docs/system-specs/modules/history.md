@@ -825,11 +825,16 @@ unknown title, so the fork-of tag and the embedded tab keep its key. Resuming a
 closed session still sends its raw title, or its key when untitled, never the label.
 A click on a closed-session chip checks the session again (`lib/openClosedSession.ts`)
 before it resumes it. A pick the person makes while that check runs owns the pane:
-a switch or open of theirs (the active session's too), a resume, a fork, a foreground create, a request made since that
+a switch or open of theirs (the active session's too), a resume, a fork, a foreground create of theirs, a request made since that
 opened, or a later chip click (`noLaterPick`, `pages/chat/page/sessionsDrawer.ts`).
 The click then ends `superseded`: it resumes nothing and the chip shows no notice. A
-background create or the page's own automatic switch is not a pick, so the click
-still opens.
+background create is not a pick, and neither is a move the chat page makes on its
+own: dropping a session its list lacks, its automatic switch or create, or a re-read
+of the session on screen. The click then still opens. A `/chat?sid=<full key>` link
+to a closed session (`shell/nav/openInAppPath.ts`) switches first and, on the
+server's 404, checks and resumes the session the same way: `noLaterPick` counts from
+its own switch, and a session the person asks for by a link or from another window
+(`pick`) supersedes a check, the chip's included.
 The collapsed sidebar's session flyout (`pages/chat/SessionFlyout.tsx`), a row's
 scroll stub (`chat-sidebar/rows.ts`) and the two cleanup lists
 (`chat-sidebar/sessionCleanup.tsx`, `chat-sidebar/FolderCleanupPanel.tsx`) read
