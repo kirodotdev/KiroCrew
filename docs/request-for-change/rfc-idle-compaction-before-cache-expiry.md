@@ -234,8 +234,8 @@ Cloud's Agent Platform or usage credits it requests five minutes
 A Bot thread or conductor chat waiting on CI, a worker or a person routinely
 idles past five minutes, and then writes its whole history to the cache again.
 
-Decision: a claude launch that serves a dashboard chat (a `dashboard:` key, a
-warm-pool child, or the chat-only shared runtime) sets
+Decision: a claude launch that serves a dashboard chat (a `dashboard:` key, or
+the chat-only shared runtime) sets
 `CLAUDE_CODE_PROMPT_CACHE_TTL` from a new setting,
 `session.claude_prompt_cache_ttl`: `1h` (default), `5m`, or `auto` (set
 nothing). Claude Code ranks the variable below only `FORCE_PROMPT_CACHING_5M`

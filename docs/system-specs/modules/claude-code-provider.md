@@ -1188,9 +1188,11 @@ subscription within plan usage, else five minutes, and takes `5m` or `1h` from
 left idle past five minutes would otherwise write its whole history again on the
 next turn. So `_apply_claude_env_defaults` sets the variable to
 `session.claude_prompt_cache_ttl` (default `1h`; `auto` sets nothing) on a launch
-that serves a chat: a `dashboard:` key, a warm-pool child (no key yet), or the
-shared runtime, which serves only chats. Scheduled jobs, sub-agents and other keys
-keep Claude Code's choice. The default is withheld when the environment already
+that serves a chat: a `dashboard:` key, or the shared runtime, which serves only
+chats. Scheduled jobs, sub-agents, keyless launches (background workers, one-shot
+app calls) and other keys keep Claude Code's choice. A warm-pool child is keyless
+when it spawns, so a chat that claims one keeps Claude Code's tier until its next
+spawn. The default is withheld when the environment already
 names `CLAUDE_CODE_PROMPT_CACHE_TTL`, `FORCE_PROMPT_CACHING_5M` or
 `ENABLE_PROMPT_CACHING_1H`, or a settings file sets `promptCacheTtl` or names one of
 them in its `env` (`claude_settings_sources.a_source_decides_prompt_cache_ttl`, the

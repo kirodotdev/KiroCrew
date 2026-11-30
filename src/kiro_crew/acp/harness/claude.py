@@ -401,8 +401,8 @@ class ClaudeLaunch(ProcessAdapter):
     #: :meth:`resolve_spawn`, whose project settings :meth:`apply_spawn_env` reads.
     _work_dir: Path | None = None
     #: Whether this launch serves a chat (:func:`_serves_a_chat`), set by
-    #: :meth:`resolve_spawn`. A launch that never resolved one is a warm-pool child.
-    _serves_chat: bool = True
+    #: :meth:`resolve_spawn`. A launch that never resolved one serves none.
+    _serves_chat: bool = False
     #: The prompt-cache lifetime the launch's environment names, in seconds, or
     #: ``None`` when it names none Crew knows; set by :meth:`apply_spawn_env` and read
     #: by idle compaction (``session_idle_compaction.provider_prompt_cache_lifetime``).
@@ -581,12 +581,12 @@ def _is_command_list(msg: Any) -> bool:
 def _serves_a_chat(session_key: str | None) -> bool:
     """Whether a launch for *session_key* serves a long-lived chat.
 
-    A dashboard key does. So does no key (``None`` or the pool's ``""``): a warm-pool
-    child is spawned before any session claims it, and the pool serves chats.
-    shortcut: a scheduled job that claims a pooled child keeps the chat default; key
-    the pool by tier if that cost shows up.
+    Only a dashboard key does. A launch with no key serves no chat yet: background
+    workers and one-shot app calls launch keyless. shortcut: a warm-pool child is
+    keyless too, so a chat that claims one keeps Claude Code's own tier until its
+    next spawn; mark pool spawns explicitly if the pool serves claude chats often.
     """
-    return not session_key or session_key.startswith(_CHAT_SESSION_KEY_PREFIX)
+    return bool(session_key) and str(session_key).startswith(_CHAT_SESSION_KEY_PREFIX)
 
 
 def _chat_prompt_cache_ttl() -> str | None:
