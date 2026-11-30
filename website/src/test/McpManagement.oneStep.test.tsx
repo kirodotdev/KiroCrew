@@ -99,6 +99,8 @@ beforeEach(() => {
   // The hero's memory read: answered with no figures unless a test says otherwise.
   vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue({ using_now_bytes: null, with_sharing_bytes: null, open_chats: 0, stale_chats: [] } as never)
   answerBatchPreviewsPerName()
+  // The one apply after a gesture's deferred writes.
+  vi.spyOn(api, 'mcpGatewayApplyStubs').mockResolvedValue({ ok: true, applied: true, restart_required: false } as never)
 })
 afterEach(cleanup)
 
@@ -849,10 +851,11 @@ describe('enable all shareable', () => {
     expect(confirm.tagName).toBe('BUTTON')
     fireEvent.click(confirm)
 
-    // Chain: one stub POST per listed server, sent in turn.
-    await waitFor(() => expect(setStub).toHaveBeenCalledTimes(2), { timeout: 5000 })
-    expect(setStub).toHaveBeenCalledWith('alpha-mcp', true, 'alpha-mcp-identity', true)
-    expect(setStub).toHaveBeenCalledWith('beta-mcp', true, 'beta-mcp-identity', true)
+    // Chain: one deferred stub POST per listed server, sent in turn, then one apply.
+    await waitFor(() => expect(api.mcpGatewayApplyStubs).toHaveBeenCalledTimes(1), { timeout: 5000 })
+    expect(setStub).toHaveBeenCalledTimes(2)
+    expect(setStub).toHaveBeenCalledWith('alpha-mcp', true, 'alpha-mcp-identity', true, undefined, false, true)
+    expect(setStub).toHaveBeenCalledWith('beta-mcp', true, 'beta-mcp-identity', true, undefined, false, true)
   })
 
   it('reports shared and asks nothing when the writes say sharing is already on', async () => {

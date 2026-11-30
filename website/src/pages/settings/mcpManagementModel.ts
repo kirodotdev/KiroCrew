@@ -4,7 +4,8 @@
  * the evidence verdict that flags a server shared against its assessment, plus the
  * wait the Share all action runs on the measurement pass. Tables and pure functions,
  * except `waitForMeasurePass`, which polls the pass and writes each reading into the
- * query cache; the page and its views import from here.
+ * query cache, and `shareMany`, which writes several shares and applies them once;
+ * the page and its views import from here.
  */
 import { type QueryClient } from '@tanstack/react-query'
 import {
@@ -566,8 +567,8 @@ export function envKeyNames(envs?: readonly (readonly string[])[]): string[] {
 /**
  * Split the names the stub writes skipped by whether they ended up stubbed anyway.
  * Kiro Crew's own servers follow `kirocrew-core`'s stub decision, so one whose own
- * write was skipped is stubbed once `kirocrew-core` is. `inEffect` is the latest
- * write's `stub_servers` (the set in effect after it); without one, every skip stands.
+ * write was skipped is stubbed once `kirocrew-core` is. `inEffect` is the apply's
+ * `stub_servers` (the set in effect after it); without one, every skip stands.
  */
 export function settleSkipped(
   skipped: readonly string[],
@@ -575,6 +576,49 @@ export function settleSkipped(
 ): { stubbed: string[]; skipped: string[] } {
   const set = new Set(inEffect ?? [])
   return { stubbed: skipped.filter(n => set.has(n)), skipped: skipped.filter(n => !set.has(n)) }
+}
+
+/** What one gesture that shares several servers did (`shareMany`). */
+export type ShareManyOutcome = {
+  shared: number
+  skipped: string[]
+  failed: string[]
+  restart: boolean
+  /** The apply's `stub_servers`, for `settleSkipped`; absent when nothing was applied. */
+  inEffect?: string[]
+  /** The last write's `sharing_on`, when one reported it. */
+  sharingOn?: boolean
+}
+
+/**
+ * Share each planned server, pinned to the launch read for it, then apply them
+ * all at once. Each write is recorded with `defer_apply`, so the broker restarts
+ * and open chats reset once for the whole gesture, not once per server. A failed
+ * apply counts every server it would have applied as failed, as a failed write does.
+ */
+export async function shareMany(plan: ReadonlyArray<{ name: string; expected: string }>): Promise<ShareManyOutcome> {
+  const written: string[] = []
+  const skipped: string[] = []
+  const failed: string[] = []
+  let sharingOn: boolean | undefined
+  for (const { name, expected } of plan) {
+    try {
+      const w = await api.mcpGatewaySetStub(name, true, expected, true, undefined, false, true)
+      if (w.stubbed?.includes(name)) written.push(name)
+      else skipped.push(name)
+      if (typeof w.sharing_on === 'boolean') sharingOn = w.sharing_on
+    } catch {
+      failed.push(name)
+    }
+  }
+  if (written.length === 0) return { shared: 0, skipped, failed, restart: false, sharingOn }
+  try {
+    const a = await api.mcpGatewayApplyStubs()
+    const inEffect = Array.isArray(a.stub_servers) ? a.stub_servers : undefined
+    return { shared: written.length, skipped, failed, restart: a.restart_required === true, inEffect, sharingOn }
+  } catch {
+    return { shared: 0, skipped, failed: [...failed, ...written], restart: false, sharingOn }
+  }
 }
 
 /** Evidence tiers that argue AGAINST sharing, as opposed to merely not endorsing it. */
