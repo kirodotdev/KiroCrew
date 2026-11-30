@@ -39,11 +39,6 @@ NOT_WRAPPED: dict[tuple[str, str], str] = {
         "daily, and every run re-derives the complete contributor set, so the"
         " next run re-covers a failed one; its sweeps already retry"
     ),
-    ("fix-loop-analysis.yml", "analyze"): (
-        "its model step holds Write over the runner's disk, so neither a wrapper"
-        " installed before it nor an action read from the checkout after it can"
-        " be trusted by the steps that hold the token"
-    ),
     ("fork-pr-label.yml", "label"): "hourly sweep; the next tick labels what this one missed",
     ("memory-benchmark.yml", "accept"): (
         "daily; the next run measures again and opens the same baseline PR"
