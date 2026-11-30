@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from kiro_crew.config.section_builders import _build_instances_config
 from kiro_crew.managed_env import PROVISIONER_ID, core_signin
 from kiro_crew.managed_env import settings as s
 from kiro_crew.managed_env.provider import (
@@ -102,6 +103,22 @@ def test_the_sign_in_profile_needs_the_preview_the_start_url_and_the_profile(con
     ):
         config["cfg"] = cfg
         assert ManagedEnvDashboardContributor().idc_sign_in_profiles() == {}
+
+
+def test_the_sign_in_asks_for_the_configured_scopes_or_crews_own(config):
+    from kiro_crew.auth.login.endpoints import OIDC_SCOPES
+
+    def scopes():
+        profiles = ManagedEnvDashboardContributor().idc_sign_in_profiles()
+        return profiles[START.rstrip("/")]["scopes"] if profiles else None
+
+    assert scopes() == list(OIDC_SCOPES)
+    config["cfg"] = _cfg(True, managed_env_scopes=["example_stage:read", "example_stage:write"])
+    assert scopes() == ["example_stage:read", "example_stage:write"]
+    for bad in (["example_stage:read", "no-colon"], ["a:b c"], ["Upper:case"], [":x"], [""], [3]):
+        raw = _build_instances_config(None, {"managed_env_scopes": bad}, None).managed_env_scopes
+        config["cfg"] = _cfg(True, managed_env_scopes=raw)
+        assert scopes() is None, bad
 
 
 def _token(identity="identity_center", url=START, access="tok"):

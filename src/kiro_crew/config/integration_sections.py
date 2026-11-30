@@ -1193,6 +1193,17 @@ class InstancesConfig:
             tags=["remote-crew", "managed-environment"],
         ),
     )
+    managed_env_scopes: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Managed Environment Sign-in Scopes",
+            "OAuth scopes (each prefix:name) the sign-in above asks for, when its Identity "
+            "Center instance needs other scopes than Crew's own. Empty (the default): Crew's "
+            "own sign-in scopes. A malformed entry leaves the start URL on the public "
+            "sign-in.",
+            tags=["remote-crew", "managed-environment"],
+        ),
+    )
     managed_env_ssh_region: str = field(
         default="",
         metadata=_meta(

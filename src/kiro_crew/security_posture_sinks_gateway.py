@@ -1135,6 +1135,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "cut to 200 characters.",
     ),
     (
+        "Managed-environment failed step output",
+        "managed_env/engine.py",
+        "What a managed environment printed in a launch step that failed, kept before "
+        "the environment is deleted: its last 20 lines go to the gateway log, and the "
+        "first and last line that names a cause, each cut to 120 characters, to the "
+        "launch error the dashboard shows. Both pass the exfiltration-URL and "
+        "credential redactors first.",
+    ),
+    (
         "Browser page text handed to an app",
         "apps/browser_page_port.py",
         "Every string `ctx.browser.page(slot)` returns to an app's backend: the page "

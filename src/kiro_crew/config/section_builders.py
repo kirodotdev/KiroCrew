@@ -563,6 +563,14 @@ def _name_list(value: Any) -> list[str]:
     return [s.strip() for s in value if isinstance(s, str) and s.strip()]
 
 
+def _entry_list(value: Any) -> list[str]:
+    """Every entry of *value* when it is a list, stripped, a non-string as ``""``; else
+    ``[]``. Nothing is dropped, so the reader's own check sees a bad entry."""
+    if not isinstance(value, list):
+        return []
+    return [s.strip() if isinstance(s, str) else "" for s in value]
+
+
 def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
     section = SectionReader(McpGatewayConfig, mcp_gateway_data)
     # An unreadable resource_subscriptions value takes every default; the cap never drops below 0.
@@ -679,6 +687,7 @@ def _build_instances_config(
         managed_env_endpoint=section.read("managed_env_endpoint", _safe_str),
         managed_env_start_url=section.read("managed_env_start_url", _safe_str),
         managed_env_profile_arn=section.read("managed_env_profile_arn", _safe_str),
+        managed_env_scopes=_entry_list(section.get("managed_env_scopes")),
         managed_env_ssh_region=section.read("managed_env_ssh_region", _safe_str),
         managed_env_kas_endpoint=section.read("managed_env_kas_endpoint", _safe_str),
         managed_env_kas_control_plane_endpoint=section.read(
