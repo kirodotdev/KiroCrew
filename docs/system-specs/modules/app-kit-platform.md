@@ -8469,9 +8469,12 @@ helpers, the Node search, the Python child argv, the suspend-aware clock, the gi
 reaper, the checkout filter refusal, the sandbox tier reads, the host policy answers, the
 pre-publish verdict, the JSON sanitizer and the context errors, with `ctx.skills_dir`,
 `ctx.is_restricted_session` and `ctx.refresh_agents` (§40); level 23 adds the one-segment
-`*` in a `permissions.api` entry (§ Scoped frontend HTTP transport). Several seams
+`*` in a `permissions.api` entry (§ Scoped frontend HTTP transport); level 24 extends
+`ctx.chat_slots` for an app's own worker slots: `open`'s `agent` and `workspace`, `slots`
+and `status`, a pin row's `legacySlotKeyPrefixes`, `set_model`, `revoke_trust`,
+`set_close_hooks` with `clear_close_hooks`, and `nudge_stop_reasons` (§41). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21 and 22, so an app that needs one
+batches share levels 14, 17, 18, 21, 22 and 24, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -11509,7 +11512,13 @@ approval and stop paths a typed dashboard message takes.
 
 **One level for the batch.** Level 7 is the level of every seam in the open batch
 (#26967, comment 6844003956), as `strictSession` joined level 2
-(§30.1). An app tests for `ctx.chat_slots` itself, never the level alone.
+(§30.1). An app tests for `ctx.chat_slots` itself, never the level alone. Level 21 added
+keywords to `open`, `archive` and `send`, and level 23 the methods `slots`, `status`,
+`set_model`, `revoke_trust`, `set_close_hooks`, `clear_close_hooks` and
+`nudge_stop_reasons` and the `agent` and `workspace` keywords of `open`; an app tests for a method with `getattr` and
+an older host raises `TypeError` for a keyword it lacks. The pin tool counts
+`ctx.chat_slots` at level 7 and does not count these, so a row whose tree calls one
+names the level itself (`--min-sdk-level`).
 
 **Declaration.** `permissions.chatSlots`, the literal `true` (`Permissions.chatSlots`,
 `manifest_sections.py`). `build_app_context` then sets `ctx.chat_slots` to a
