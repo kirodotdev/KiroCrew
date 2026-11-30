@@ -562,6 +562,22 @@ first time such a Crew connects, the log and the bell say once that people the r
 lets open it can now reach it. Without the key, a Shared Crew does not connect, and
 the tunnel status names `tunnel.relay_lease_credential`. A host with a workload
 identity never falls back to the sign-in.
+
+The lease key does not run the Crew's chats. For the Crew's model turns to use
+the same key, put it in the data home's `.env` as `KIRO_API_KEY`, turn on
+`agent.kas_api_key_sign_in`, and restart:
+
+```bash
+kirocrew config set agent.kas_api_key_sign_in true
+kirocrew restart
+```
+
+Without the setting, Kiro Crew's own engine ignores the key and a chat asks for a
+Kiro sign-in; only kiro-cli's route reads the key unasked. A stored Kiro Crew
+sign-in, even an expired one, still wins over the key (`kirocrew kas logout`
+removes it). On this route the agent's own commands can read the key, so anyone
+who can chat on the Crew can read it.
+
 A Shared Crew pod under the Restricted Pod Security Standard has no inner sandbox;
 set `agent.sandbox_allow_unsandboxed_exec=true` and the container is the only
 boundary; `agent.sandbox_allow_no_isolation=true` quiets the per-process warning
