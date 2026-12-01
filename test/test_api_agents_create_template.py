@@ -587,20 +587,21 @@ class TestFirstGreetingOwed:
         device too, and a create whose Bot file cannot be written is refused
         before anything is published, so there it owes no welcome at all."""
         from kiro_crew.mate_config import crewmate_file_on_record
-        from kiro_crew.members import WELCOME_OWED_FILENAME, members_root
+        from kiro_crew.members import WELCOME_OWED_FILENAME, mark_welcome_owed, members_root
 
         cfg = _fake_config()
-        status, data = await _post(
-            {"name": "Nul", "kiro_agent": "kirocrew", "first_greeting": True},
-            cfg,
-            installed=("kirocrew",),
-        )
+        with patch("kiro_crew.members.mark_welcome_owed", wraps=mark_welcome_owed) as owed:
+            status, data = await _post(
+                {"name": "Nul", "kiro_agent": "kirocrew", "first_greeting": True},
+                cfg,
+                installed=("kirocrew",),
+            )
 
         if sys.platform == "win32":
             assert (status, data["code"]) == (409, "bot_config_unwritable")
             assert cfg.saved == []
             assert not crewmate_file_on_record("Nul")
-            assert list(members_root().glob("*/" + WELCOME_OWED_FILENAME)) == []
+            owed.assert_not_called()
             return
         assert status == 200
         assert re.fullmatch(r"nul-[0-9a-f]{12}", data["member_id"])
