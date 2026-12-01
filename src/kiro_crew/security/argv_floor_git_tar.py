@@ -413,14 +413,30 @@ def _env_for_reentry(env: "dict[str, list[str]]", *referencing: str) -> "dict[st
 def _child_config_parameters(
     overrides: "Iterable[tuple[str, str]]", env: "dict[str, list[str]]"
 ) -> "tuple[str, ...]":
-    """The sq-quoted ``GIT_CONFIG_PARAMETERS`` entries git hands a child, one per value."""
-    entries = [_config_entries(option, config, env) for option, config in overrides]
-    return tuple(
+    """The sq-quoted ``GIT_CONFIG_PARAMETERS`` entries git hands a child, one per value.
+
+    The values under each ``--config-env`` name are de-quoted once per call
+    (*values*), and within a read (``_READ_MEMO``) the entries are kept per
+    override list and those values, so the many git commands one exported
+    numbered config reaches build its keys-by-values product once, not once each.
+    """
+    overrides = tuple(overrides)
+    values: "dict[tuple[object, ...], Any]" = {}
+    entries = [_config_entries(option, config, env, values) for option, config in overrides]
+    memo = _READ_MEMO.get()
+    key = ("child-parameters", overrides, tuple((k, tuple(v)) for k, v in values.items()))
+    if memo is not None and key in memo:
+        kept: "tuple[str, ...]" = memo[key]
+        return kept
+    carried = tuple(
         shlex.quote(entry[0] + "=" + value)
         for entry in entries
         if entry is not None
         for value in entry[1]
     )
+    if memo is not None:
+        memo[key] = carried
+    return carried
 
 
 def _command_value_dials_self(
