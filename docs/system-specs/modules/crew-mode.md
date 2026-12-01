@@ -4532,11 +4532,16 @@ author line — no avatar, no name, no time row — and no avatar gutter: the ch
 is a 1:1 thread with one speaker besides the user, and the DM header's identity
 chip already names that speaker, so a per-run author line would be redundant; for assistive tech each message row is a `group`
 labelled with the Bot's name, which draws nothing. Every message is its
-own FILLED gray bubble (`.crewmate-bubble`, no border, `max-w-full`) in the full
-text column, left-aligned; in the transcript the bubble spans that column, which
-the transcript row clamps to `--mc-content-width`, so Settings → Chat → Content
-Width sets its maximum width as it sets the user's bubble's (#30200), and a
-Bot's change card or guide offer takes the same width (the reply-thread panel
+own FILLED gray bubble (`.crewmate-bubble`, no border, `w-fit max-w-full`) in
+the full text column, left-aligned; like the user's bubble it fits its content,
+so a short reply hugs its text and a long paragraph, a wide table or a long code
+block grows to that column and stops there. The transcript row clamps the column
+to `--mc-content-width`, so Settings → Chat → Content Width sets the bubble's
+maximum width as it sets the user's bubble's (#30200). A bubble holding a block
+marked `data-fills-bubble` (a widget frame or its placeholder, a mermaid or
+excalidraw diagram or its streaming placeholder, a `[GRILL:]` card) spans the
+column, and a Bot's change card or guide offer takes the same width (the
+reply-thread panel
 has no Content Width clamp, so its Bot column holds a 72ch reading measure at
 the bubble's 13px, and a long thread reply stops there); the user's bubble
 opposite is filled with the theme
