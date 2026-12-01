@@ -629,6 +629,24 @@ def test_a_step_whose_run_or_owner_is_unknown_is_refused_at_the_gate() -> None:
     assert caller_record_is_missing("wf:wf_000030:0", workflow_runs=SimpleNamespace(get=_down))
 
 
+def test_a_step_keys_owner_is_the_gateways_record_never_the_key() -> None:
+    """The run id in a step key only looks a run up; what the key spells grants nothing."""
+    from kiro_crew.dashboard.token_auth_callers import caller_record_is_missing, derive_caller_app
+
+    service = _Service()
+    service.own("wf_000036", APP)
+    service.own("wf_000037", OTHER)
+    runs = service.registry
+    # A key that names an app, or a run id the gateway never started, is attributed to
+    # no app and refused as a caller whose record is missing.
+    for forged in (f"wf:{APP}:0", f"wf-pool:app:{APP}:0", "wf-worker:wf_000038:ab"):
+        assert derive_caller_app(None, forged, workflow_runs=runs) == ""
+        assert caller_record_is_missing(forged, workflow_runs=runs)
+    # Another app's run is that app's, as the gateway recorded it: never this app's.
+    assert derive_caller_app(None, "wf-pool:wf_000037:0", workflow_runs=runs) == OTHER
+    assert derive_caller_app(None, "wf-pool:wf_000036:0", workflow_runs=runs) == APP
+
+
 def test_the_middleware_asks_the_gateways_run_registry() -> None:
     from kiro_crew.dashboard import token_auth_callers as callers
 
