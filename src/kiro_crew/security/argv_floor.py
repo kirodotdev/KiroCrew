@@ -79,6 +79,8 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_ssh_gate`` -- the gate that decides whether a line can run an ssh verb
 #   ``argv_floor_ssh_operand`` -- the operand-position self-target reader and its brace
 #   and run-time hostname-substitution helpers
+#   ``argv_floor_ssh_assign`` -- the same-line variable-assignment reader the ssh and git/tar
+#   floors resolve a variable reference with
 #   ``argv_floor_ssh`` -- the ssh self-target floor
 #   ``argv_floor_ssh_bodies`` -- the ssh floor's reading of substitution bodies
 #   ``argv_floor_tar`` -- the tar grammar the git/tar floor reads a tar argv with
@@ -91,6 +93,7 @@ _OWNERS = (
     "kiro_crew.security.argv_floor_hosts",
     "kiro_crew.security.argv_floor_ssh_gate",
     "kiro_crew.security.argv_floor_ssh_operand",
+    "kiro_crew.security.argv_floor_ssh_assign",
     "kiro_crew.security.argv_floor_ssh",
     "kiro_crew.security.argv_floor_ssh_bodies",
     "kiro_crew.security.argv_floor_tar",
@@ -169,6 +172,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.argv_floor_git_tar import (  # noqa: F401
         _CARRIED_READ_CHAR_BUDGET,
         _ESCAPED_TICK_END_RE,
+        _EXACT_VARS,
         _FRAME_ESCAPE_RE,
         _FRAME_EXPANSION_RE,
         _FRAME_VERB_WORD_RE,
@@ -189,6 +193,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _git_command_targets_self,
         _git_rewritten_remotes_dial_self,
         _git_tar_read,
+        _git_tar_read_passes,
         _git_tar_readings,
         _git_tar_verbs,
         _git_tokens_target_self,
@@ -354,7 +359,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FUNCTION_BIND_CAP,
         _FUNCTION_DEF_RE,
         _HEREDOC_RESET,
-        _LINE_ASSIGNMENT_RE,
         _MAIN_READING,
         _MAX_SSH_READING_DEPTH,
         _RSYNC_RSH_ASSIGN_RE,
@@ -362,7 +366,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SSH_FORWARD_OPT_LETTERS,
         _SSH_ROUTING_OPTION_KEYS,
         _SSH_VALUELESS_SHORT_FLAGS,
-        _VAR_REFERENCE_RE,
         _VERB_FOLD_AMBIGUOUS_OPT_LETTERS,
         _VERB_VALUE_TAKING_OPT_LETTERS,
         _WHOLE_ECHO,
@@ -394,7 +397,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _plain_case_word,
         _proxyjump_value_targets_self,
         _remote_forward_value_targets_self,
-        _resolve_line_assignments,
         _routing_option_key_value_targets_self,
         _routing_option_value_targets_self,
         _rsync_rsh_assignment,
@@ -404,8 +406,26 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ssh_floor_source_text,
         _ssh_floor_unmasked_text,
         _ssh_reading_depth,
+        _ssh_to_self_union,
         _ssh_verb_basename,
         _unmask_separators,
+    )
+    from kiro_crew.security.argv_floor_ssh_assign import (  # noqa: F401
+        _FLAT_ARG_RE,
+        _FLAT_ASSIGN_RE,
+        _FLAT_SPECIAL_NAMES,
+        _FLAT_WORD_RE,
+        _LINE_ASSIGNMENT_RE,
+        _SHELL_NAME_CLASS,
+        _SHELL_VALUE_CHARS,
+        _SHELL_VALUE_CLASS,
+        _VAR_REFERENCE_RE,
+        _exact_read_may_add_refusal,
+        _flat_name_is_special,
+        _flat_segment_is_assignments,
+        _flat_segment_is_command,
+        _is_flat_simple_sequence,
+        _resolve_line_assignments,
     )
     from kiro_crew.security.argv_floor_ssh_bodies import (  # noqa: F401
         _COMMAND_SEPARATORS,

@@ -722,6 +722,28 @@ def test_a_marked_manifest_declaring_default_enabled_is_still_refused(tmp_path):
     assert pinned_tree_refusal(pin, manifest, tree) == "pinned_feature_unsupported"
 
 
+@pytest.mark.parametrize(
+    ("cron", "refusal"),
+    [
+        ({"message": "go"}, "pinned_feature_unsupported"),
+        ({"message": "go", "agent": "host-agent"}, "pinned_feature_unsupported"),
+        ({"message": "go", "agent": "fixture-own"}, None),
+        ({"command": "true"}, None),
+    ],
+)
+def test_a_model_turn_cron_must_run_on_one_of_the_trees_own_agents(tmp_path, cron, refusal):
+    from kiro_crew.apps.builtin_adoption_checks import pinned_tree_refusal
+    from kiro_crew.apps.manifest import AppManifest
+
+    pin, _, tree = _pin_and_manifest(
+        tmp_path, agents=["agents/own.json"], crons=[{"name": "tick", "every": 300, **cron}]
+    )
+    (tree / "agents").mkdir()
+    (tree / "agents" / "own.json").write_text('{"name": "fixture-own"}', encoding="utf-8")
+    manifest = AppManifest.from_json_file(tree / "app.json")
+    assert pinned_tree_refusal(pin, manifest, tree) == refusal
+
+
 def test_a_name_a_core_table_keys_on_is_refused(tmp_path, monkeypatch):
     from kiro_crew import webhook_sources
     from kiro_crew.apps.builtin_adoption_checks import core_named_apps, pinned_tree_refusal

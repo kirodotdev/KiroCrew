@@ -498,7 +498,13 @@ Task Scheduler, and `kiro_crew.pod.windows` states the five consequences:
   identity in `<prefix>.<name>.winpid`, and waits. That restores the invariant
   `port_owner` rests on: the recorded pid IS the process that bound the port.
   It stays an independent fact from the gateway's own PID sidecar (different
-  file, different directory, different writer).
+  file, different directory, different writer). A record that cannot be read
+  (another program holds it without read sharing), is empty (a rewrite in
+  progress) or names no live gateway reads as no process, but it may still be a
+  running pod's, so `pod up` refuses while any record is present, before it
+  chooses a port; `start` would refuse that pod anyway. The refusal names the
+  record and the port: retry while the pod still answers there, retire it when
+  nothing does.
 - **Restart adoption and reclamation use different evidence.** The supervisor
   keeps the gateway PID sidecar and handoff marker for restart visibility. Stop
   does not use their absence, expiry or polling history as proof of writer death.

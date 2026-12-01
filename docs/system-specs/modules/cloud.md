@@ -498,8 +498,8 @@ when the platform will take the VM. Because teardown acts on the stored
 process choose which VM the next delete destroys, so the file is a write-protected
 target in `security/paths_lists.py`.
 
-**What the lane borrows from an app.** Two things the lane needs ship with the
-aws-control app, and `cloud/` reaches both through seams in `kiro_crew.apps.seams`
+**What the lane borrows from an app.** One thing the lane needs ships with the
+aws-control app, and `cloud/` reaches it through a seam in `kiro_crew.apps.seams`
 (see `app-kit-platform.md`, "A core feature that needs an app's code asks a seam"),
 never by importing the app. The crew runtime (`crew_runtime` seam) is the Docker build context the recipe zips, and the bundle
 digest is computed by the bundle builder that ships beside it. `recipe.runtime_path(name)`
@@ -508,11 +508,12 @@ answers `RUNTIME_DIR`, `BASE_DOCKERFILE`, `CREW_DOCKERFILE`, `MICROVM_DOCKERFILE
 attribute, so `recipe` holds no module `__getattr__` and mirrors no surface. With no
 provider, `runtime_path` and `bundle_digest_of` raise
 `RecipeRefused`, and `check_layout` still answers because it reads only the bundle.
-The sandbox-masked staging root that `api.staging_dir` cuts a secret's file under
-(`transfer_staging` seam) is the other one. With no provider it raises
-`RuntimeError` rather than falling back to the shared temp directory, which a
-same-UID agent could read. `test_cloud_microvm_recipe.py::TestTheRuntimeComesFromTheCrewRuntimeSeam`
-and `test_app_seams.py::TestCoreCallersWithNoProvider` pin both.
+The sandbox-masked staging root that `api.staging_dir` cuts a secret's file under is
+core's own (`deploy/transfer_staging.py`, the `aws-control-staging` leaf), so it needs
+no app; a root it cannot cut raises rather than falling back to the shared temp
+directory, which a same-UID agent could read.
+`test_cloud_microvm_recipe.py::TestTheRuntimeComesFromTheCrewRuntimeSeam` pins the
+first, and `test_deploy_transfer_staging.py` the second.
 
 ## Where launch state lives
 
@@ -1062,7 +1063,12 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   get SIGTERM (unless the teardown already sent one), then SIGKILL, each followed
   by a bounded wait for the group to empty (`platform_compat.pgroup_exists`). Only
   that one group is signalled, so another forward's plugin is never touched; a
-  Popen-like object without the record keeps the pid-resolved group signal. Every
+  Popen-like object without the record keeps the pid-resolved group signal. On
+  **Windows** `open_port_forward` records the wrapper's creation time and the
+  port, and every teardown ends by draining the tree the exited wrapper anchors
+  through `kill_process_tree_pinned`, after a successful `taskkill /T` too (the
+  wrapper can exit before `taskkill` walks it). One WARNING names the port when
+  that drain cannot pin the wrapper or does not complete. Every
   no-URL exit reaps its tunnel too: `connect()` folds a mint failure — whether
   `mint_token` returns `""` **or raises** — into a `ready=False` Connection after
   `_terminate`; and the **social-login** paths close their callback tunnel on the

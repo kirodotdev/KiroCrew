@@ -12,6 +12,7 @@ import { confirmAction } from '../src/test/confirmAction'
 import { renderWithProviders, createTestStore } from './helpers'
 import { sseConnected } from '../src/store/dashboardSlice'
 import { server } from './mocks/server'
+import { pressMouse } from '../src/test/mousePress'
 
 const mockConfirm = vi.fn(() => true)
 Object.defineProperty(window, 'confirm', { writable: true, value: mockConfirm })
@@ -287,7 +288,7 @@ describe('ChatSidebar tag/column UI', () => {
       expect(document.querySelector('[data-column-popover="c1"]')).toBeInTheDocument()
     })
     // Clicking outside dismisses
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => {
       expect(document.querySelector('[data-column-popover="c1"]')).not.toBeInTheDocument()
     })

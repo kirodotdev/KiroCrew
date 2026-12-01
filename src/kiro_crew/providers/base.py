@@ -401,6 +401,18 @@ class LLMProvider(ABC):
         """
         return None
 
+    @property
+    def undelivered_host_refusals(self) -> tuple[tuple[str, str, str], ...]:
+        """This turn's ``(title, reason, cause)`` host refusals that never reached the model.
+
+        The transport refuses some calls itself, before any consumer sees them
+        (``AcpSessionHandle._reject_with_host_notice``). On a backend with no
+        refusal steer the model reads only a user denial, so the consumer that owns
+        the turn reads these at its end and delivers the reasons. Empty by default:
+        a provider that refuses nothing itself has nothing to hand over.
+        """
+        return ()
+
     def context_window_tokens(self) -> int:
         """Return the real served context window in tokens (0 if unknown).
 

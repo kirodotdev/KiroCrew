@@ -960,6 +960,12 @@ async def _run_inner_impl(
                         # through the stop-recovery path.
                         self.lane_wait_for_status(info, _ev)
                     if _ev.kind == EVENT_COMPLETE:
+                        # The transport's own refusals that no steer delivered
+                        # are owed the same bounded resume as this run's.
+                        _host_refused = getattr(client, "undelivered_host_refusals", ())
+                        if isinstance(_host_refused, tuple) and _host_refused:
+                            _refused_call.extend(_host_refused)
+                            _refusal_answered[0] = False
                         _stop_c = classify_stop_reason(getattr(_ev, "stop_reason", ""))
                         if self._manager._stop_recovery_wanted(info, _stop_c):
                             _withheld = _ev

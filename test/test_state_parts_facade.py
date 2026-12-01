@@ -632,6 +632,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_refusal_fallback_primary": ("value", "''"),
     "_refusal_fallback_session_key": ("value", "''"),
     "_refusal_pick_gen": ("value", "0"),
+    "_refusal_recovery_depth": ("value", "0"),
     "_regenerate_target": ("value", "None"),
     "_rejection_reasons": ("value", "{}"),
     "_responsive": ("value", "None"),

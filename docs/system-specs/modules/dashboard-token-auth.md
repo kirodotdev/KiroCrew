@@ -532,7 +532,10 @@ Request flow:
    `token-issued app=<name> basis=spawned-app` for an app backend; the response
    body is unchanged. `<leg>` names the host-process leg that admitted the caller:
    `linux-namespace-match`, `darwin-unsandboxed` or `win32-unverified` (Windows
-   has no positive host-process check). The basis is recorded, never minted into
+   has no positive host-process check). The Linux leg compares the caller's user
+   and mount namespaces with the gateway's; on a kernel with no user namespaces
+   (no `/proc/self/ns/user`) it compares the mount namespace alone, under the
+   same basis name. The basis is recorded, never minted into
    the token. The name is the registry key, which `apps.manifest.app_name_error`
    holds to kebab-case, so it can carry neither a space nor `=` and cannot forge a
    second field in the row. It is NOT a token claim: an `app`-scoped token is
@@ -718,7 +721,7 @@ is re-pinned only to a verified peer and otherwise stays unbound, so it keeps
 roaming after a gateway restart empties the in-memory bindings
 (`test_local_session_cookie_first_use_stays_unbound`).
 
-A Public route served through the owner gate (`/v1/models`, `/v1/responses`, `/v1/responses/{response_id}`, `/v1/responses/{response_id}/input_items`, `/v1/responses/{response_id}/cancel`, `/v1/conversations`, `/v1/conversations/{conversation_id}`, `/v1/conversations/{conversation_id}/items`, `/v1/crew/events`, `/v1/crew/capabilities`, `/v1/crew/info`) registers through
+A Public route served through the owner gate (`/v1/models`, `/v1/responses`, `/v1/responses/{response_id}`, `/v1/responses/{response_id}/input_items`, `/v1/responses/{response_id}/cancel`, `/v1/conversations`, `/v1/conversations/{conversation_id}`, `/v1/conversations/{conversation_id}/items`, `/v1/crew/events`, `/v1/crew/approvals`, `/v1/crew/approvals/{approval_id}`, `/v1/crew/capabilities`, `/v1/crew/info`) registers through
 `crew_api_owner.owner_route`, the gate the Owner tier uses. `crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES`
 maps each such path to its audit operation; the route passes that
 operation to `owner_route`, and the app-scope refusal reads the same map. The map names a
@@ -1411,7 +1414,7 @@ The `--slack-only` gateway starts `start_api_server()` instead of
 `start_dashboard()`. It serves the **same** MCP tool route surface
 (`_register_mcp_routes`), so it mounts an auth chain at parity
 (`_install_api_middlewares`):
-`route_latency → relay_ingress (strip only: this server builds no relay ingress) →
+`make_route_latency_middleware → relay_ingress (strip only: this server builds no relay ingress) →
 relay_header_strip → deny_audit_middleware → host_validation_middleware →
 reject_compressed_body_middleware → csrf_middleware → token_auth_middleware(
 internal_paths=_STRICT_INTERNAL_API_PATHS,
@@ -1838,7 +1841,7 @@ the owner gates' question, not the transport's):
 |---|---|---|
 | Local-only | `relay_local_only` | the strict internal API paths, and any request presenting `X-Internal-Secret`, `X-Local-Secret` or `X-App-Secret` |
 | Instances | `instances_disabled` | `/api/instances` and everything under it, for everyone remote. The code the instances gate already answers when the feature is off, which the dashboard reads as "no instances here" |
-| Local token and secret routes | `relay_local_credential` | `/api/token/local`, `/api/auth/mobile-link`, `/api/tailnet/mobile/qr`, `/api/auth/refresh`, `/api/apps/<name>/token`, `/api/apps/register`, each path a shipped built-in app declares as a `relay_credential_paths` host grant (`apps.builtin_host_grants`; today Dev Fleet's `/api/apps/dev-fleet/pod-token` and `/apps/dev-fleet/api/pod/token`, a pod's dashboard token), `/api/webhooks/tokens` and under it (a webhook bearer and signing secret that invoke an agent on their own), `/api/logout`, `/api/logout/link`, `/api/update/revalidate`, `/api/secrets` and under it, `/api/relay-viewer` and under it (the relay viewer calls the control plane with this machine's Kiro sign-in and mints relay access tokens) |
+| Local token and secret routes | `relay_local_credential` | `/api/token/local`, `/api/auth/mobile-link`, `/api/tailnet/mobile/qr`, `/api/auth/refresh`, `/api/apps/<name>/token`, `/api/apps/register`, each path a shipped built-in app declares as a `relay_credential_paths` host grant, or a former built-in's pin row froze from its deleted copy (`apps.builtin_host_grants.is_relay_credential_path`, read on each request, never at import; today Dev Fleet's `/api/apps/dev-fleet/pod-token` and `/apps/dev-fleet/api/pod/token`, a pod's dashboard token), and while the frozen read raises, every path a frozen row could name: below the root of `/api/apps/<app>/` or `/apps/<app>/` for an `<app>` a pin row may carry (`manifest_names.app_name_error`, so never a shared `/api/apps/<segment>` route) that this build ships no copy of ([App Kit §34](app-kit-platform.md#34-what-a-built-in-asks-of-the-host-is-the-built-ins-own-data)), `/api/webhooks/tokens` and under it (a webhook bearer and signing secret that invoke an agent on their own), `/api/logout`, `/api/logout/link`, `/api/update/revalidate`, `/api/secrets` and under it, `/api/relay-viewer` and under it (the relay viewer calls the control plane with this machine's Kiro sign-in and mints relay access tokens) |
 | Shutdown | `relay_shutdown_refused` | `/api/shutdown` |
 | Non-canonical path | `relay_path_noncanonical` | a path with a `%` left after decoding, an empty segment or a dot segment, checked before any route: a later hop could read it as another path (the app proxy re-encodes what it captured, so `%2574` reaches an app's backend as `t`) |
 
@@ -1851,7 +1854,7 @@ teammate's own `relay:` subject, never the owner's.
 as the error). Token auth's rows and the request audit name the person,
 `relay:<Kiro user ID>`, with the `_via_proxy` suffix and `forwarded=true`.
 
-Tests: `test/test_kiro_relay_caller_identity.py`, `test/test_shared_crew_teammate_owner_access.py`.
+Tests: `test/test_kiro_relay_caller_identity.py`, `test/test_shared_crew_teammate_owner_access.py`, `test/test_relay_frozen_host_grants_closed.py`.
 
 ## Configuration
 
@@ -1965,4 +1968,4 @@ already names where to sign in.
 9. Bounded concurrent nonces (`TokenStateManager`) — prevents unbounded memory growth while allowing active link nonces to refresh their eviction position
 10. Explicit revocation via `kirocrew logout` — clears all nonces, IP bindings, and consumed tokens, and bumps the persisted revocation generation, ending every outstanding access cookie and refresh chain
 11. App-token scope confinement (CWE-269) — an `app`-claim token is confined deny-by-default to its own namespace (`/apps/<name>`, `/api/apps/<name>`) + its manifest `permissions.api` allowlist, enforced at every grant point; no-op for dashboard-user tokens
-12. Headless (`--slack-only`) auth parity — `start_api_server()` serves the same MCP route surface as the dashboard and mounts the same `route_latency → relay_ingress → deny_audit → host_validation → csrf → token_auth → sel_audit → slot_ownership` chain (then `_workflow_ready`) against the shared `_STRICT_INTERNAL_API_PATHS`/`_MIXED_INTERNAL_API_PATHS` sets. Internal MCP routes require loopback **plus** `X-Internal-Secret` (loopback alone is not sufficient for these paths — port forwarders can spoof `127.0.0.1`); `sel_audit_middleware` alone only logs and is never a substitute for the token-auth chain
+12. Headless (`--slack-only`) auth parity — `start_api_server()` serves the same MCP route surface as the dashboard and mounts the same `make_route_latency_middleware → relay_ingress → deny_audit → host_validation → csrf → token_auth → sel_audit → slot_ownership` chain (then `_workflow_ready`) against the shared `_STRICT_INTERNAL_API_PATHS`/`_MIXED_INTERNAL_API_PATHS` sets. Internal MCP routes require loopback **plus** `X-Internal-Secret` (loopback alone is not sufficient for these paths — port forwarders can spoof `127.0.0.1`); `sel_audit_middleware` alone only logs and is never a substitute for the token-auth chain

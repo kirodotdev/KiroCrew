@@ -110,6 +110,30 @@ def _raw_manifest(tree_root: Path) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _cron_lacks_own_agent(manifest: Any, tree_root: Path) -> bool:
+    """Whether a cron of the tree starts a model turn on an agent the tree does not declare.
+
+    This host refuses an app's model-turn cron that names no agent
+    (``cron_service.identity.app_schedule_lacks_agent``), so such a tree would fail
+    every fire once adopted. A named agent must be one of the tree's own ``agents``:
+    any other name resolves to a host agent of that name.
+    """
+    from kiro_crew.apps.manifest_containment import _declared_agent_names
+    from kiro_crew.cron_service.identity import app_schedule_lacks_agent
+
+    own: set[str] | None = None
+    for cron in getattr(manifest, "crons", None) or []:
+        if cron.command or cron.script:
+            continue
+        if app_schedule_lacks_agent(cron.agent, "", agent_sequence=cron.agent_sequence):
+            return True
+        if own is None:
+            own = _declared_agent_names(list(manifest.agents), tree_root)
+        if any(name and name not in own for name in [cron.agent, *cron.agent_sequence]):
+            return True
+    return False
+
+
 def pinned_tree_refusal(
     pin: AdoptionPin,
     manifest: Any,
@@ -144,6 +168,8 @@ def pinned_tree_refusal(
     )
     if refusal is not None:
         return refusal
+    if _cron_lacks_own_agent(manifest, tree_root):
+        return "pinned_feature_unsupported"
     try:
         if pin.name in core_named_apps():
             return "pinned_feature_unsupported"

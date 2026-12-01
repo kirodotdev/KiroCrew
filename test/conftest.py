@@ -438,6 +438,9 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
 from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stub_agent_bindings,
 )
+from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_frozen_host_grants_warning,
+)
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
 )

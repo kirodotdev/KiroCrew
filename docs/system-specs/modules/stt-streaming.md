@@ -602,6 +602,20 @@ request is a grant an automated caller can take.
 Moving that check later, adding a CLI verb that records a grant, or reporting the
 refusal over some other channel each break one of those three properties.
 
+### The forward proxy (`transcribe` only)
+
+The SDK's awscrt connection reads no proxy variable, so both Transcribe paths,
+the live socket and `transcribe._transcribe_aws`, call
+`transcribe._use_configured_proxy` right after building the client. It asks
+`http_proxy.resolve_proxy` (off the loop) for the streaming endpoint of the
+configured region, and opens that client's connections as a CONNECT tunnel through
+the answer: a bare `host:port` reads as `http://`, userinfo becomes Basic proxy
+auth, and an `https://` proxy also gets TLS, verified with the client's own trust.
+A host in `NO_PROXY`, a SOCKS proxy value and no proxy at all leave the client
+dialing directly, as before. `.netrc` is never read, and the credential lookups the
+SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
+pins each value and both paths.
+
 ### Custom vocabulary (`transcribe` only)
 
 `stt.transcribe_vocabulary` names a custom vocabulary the operator already created

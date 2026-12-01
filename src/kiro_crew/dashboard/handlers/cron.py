@@ -17,6 +17,7 @@ from kiro_crew import _facade_mirror
 #   ``cron_caller_session`` -- recognizing the session a member-scoped call comes from
 #   ``cron_lesson_supersede`` -- retiring the lessons a new rule contradicts
 #   ``cron_lessons`` -- the lesson routes: create, delete and list
+#   ``cron_app_agent`` -- the app a caller's session runs for, and whether its job names an agent
 #   ``cron_jobs`` -- creating, updating, enabling and deleting jobs, and the cron tools route
 #   ``cron_script_source`` -- reading and rendering a script job's source
 #   ``cron_secret_grants`` -- approving, denying and revoking a job's secret grant
@@ -28,6 +29,7 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.cron_caller_session",
     "kiro_crew.dashboard.handlers.cron_lesson_supersede",
     "kiro_crew.dashboard.handlers.cron_lessons",
+    "kiro_crew.dashboard.handlers.cron_app_agent",
     "kiro_crew.dashboard.handlers.cron_jobs",
     "kiro_crew.dashboard.handlers.cron_script_source",
     "kiro_crew.dashboard.handlers.cron_secret_grants",
@@ -43,6 +45,10 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.dashboard.handlers.cron_app_agent import (  # noqa: F401
+        _app_tool_schedule_lacks_agent,
+        _session_app,
+    )
     from kiro_crew.dashboard.handlers.cron_board import (  # noqa: F401
         _FOLDER_ID_SHAPE,
         _LIST_TEXT_PREVIEW,

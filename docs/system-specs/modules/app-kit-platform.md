@@ -7786,7 +7786,7 @@ this repository without core changing.
 |---|---|---|---|
 | `crew_runtime` | `CrewRuntime`: `runtime_dir`, `bundle_digest(dir)` | `cloud/microvm/recipe.py` | `RecipeRefused` (see `cloud.md`, "What the lane borrows from an app") |
 | `aws_account_policy` | `AwsAccountPolicy`: `resolve_consent_target()`, `configured_region(p)`, `is_sso_profile(p)` | `dashboard/handlers/aws_consent.py` (`s3` / `ce` cards), `dashboard/handlers/aws_project_profile.py` (the project pill) | the consent card names the CLI default chain; the pill probes in the default region and reports a failed probe as `unavailable` |
-| `transfer_staging` | `TransferStaging`: `pinned_staging(prefix)` | `cloud/microvm/api.py` `staging_dir` | `RuntimeError`, never the shared temp directory |
+| `transfer_staging` | none since level 33: the constant stays so a provider module that registers it is not refused | none: `cloud/microvm/api.py` `staging_dir` cuts its directory under core's own root (`deploy/transfer_staging.py`, §50) | not asked |
 | `stopped_loop_tombstone` | `StoppedLoopTombstone`: `keeps_stopped_loop(slot_key, app_id)` | `dashboard/session_directive_apply_monitor.py` `_keeps_stopped_loop` (the stop of a legacy autonudge loop) | the loop row is removed, as for every other legacy loop (see `knowledge.md`, "Repository boundary") |
 | worker slot modes | `register_worker_slot_mode(app_id)`, one per app | `dashboard/chat_handlers.py` `_CREATABLE_MODES` (section 23a) | the chat create paths accept `""` alone, plus an installed app's own id when it declares `permissions.hiddenSessions` (section 23a) |
 
@@ -7827,6 +7827,35 @@ looks a seam up. The registry is process state and holds no per-caller data.
 `test_app_seams.py` pins the registry, the shipped providers, an installed copy's
 provider answering when it registers before the first lookup, the hand-back on its
 unload before or after that lookup, and each core caller's answer with no provider.
+
+**An adopted tree whose wheel copy is gone (seam level 33).** A release that deletes a
+built-in's wheel copy deletes its `seams.py`, and the adopted record's `on_startup`
+registers the same providers only in a gateway where the app is enabled, so the core
+features above would answer as with no provider in a CLI process and whenever the app
+is off (§33, row 5). So the one-time load, after the wheel copies, asks
+`apps/adopted_seams.py` for each pin row whose package is no longer under `builtins/`
+(`seams._load_adopted_seams`). It loads only `seams.ADOPTED_SEAMS_HOOK`
+(`backend.seams:register`) from that record's own tree (`manager.app_dir`), a regular
+file contained in the tree once resolved, and only when the record is adopted under pin
+trust (`builtin_adoption_gate.adopted_under_pin_trust`) and the central execution
+decision admits it (`execution.app_execution_denied`, action `seams_load`, with its own
+admission row), and neither ceiling boot and enable apply refuses its activation: the
+governance `apps` scope, evaluated fail-closed (`manager_activation._app_activation_denied`),
+and the admission policy for a boot, whose kill-switch wins in every mode
+(`admission.app_admission_denied`, no built-in carve-out, since the record is not a wheel
+copy). A decision that cannot be read refuses, and a refusal writes an `app_seams_load`
+denial row (`adopted_seams._activation_refusal`). It imports the hook under a namespace of its own
+(`adopted_seams.namespace_root`), apart from the one the gateway loads the app's hooks
+under, so `module_loader.unload_app_modules` never removes what these providers import
+at call time, and calls it with `OwnIdRegistry`, which serves the registry's `SEAM_*`
+names and refuses a registration under any id but the record's own. The providers are
+kept in `_builtin_providers`, so `release_app` hands a seam back to them after a
+disable, as it hands one back to a wheel copy's. A third-party record, a record
+installed from another source under the pinned name, a record whose execution grant
+lapsed and a tree without the hook register nothing, and a hook that raises is logged
+and skipped. The hook runs once per process and its providers answer for the life of
+the process, whether or not the app is enabled, as a wheel copy's do. Pinned by
+`test_app_seams.py::TestAnAdoptedTreeWhoseWheelCopyIsGone`.
 `test_core_aws_control_decoupling.py` is the gate: no module
 under `src/kiro_crew` outside `apps/builtins/`, and no `scripts/` file, imports
 `kiro_crew.apps.builtins.aws_control` in any form. The string constants there that still
@@ -8598,7 +8627,10 @@ level 31 adds `ctx.is_local_internal_caller`, the token middleware's own verdict
 in-process route's request is a local Kiro Crew process, and one JSON document from each of
 the pod CLI's read verbs (§40);
 level 32 adds `permissions.githubCli` with `ctx.github_cli`, the gateway running an app's
-own `gh` commands from a frozen catalog with the person's `gh` login (§50).
+own `gh` commands from a frozen catalog with the person's `gh` login (§50);
+level 33 adds `ctx.aws_cli`, the AWS CLI through the gateway's chokepoint with paid calls
+under the operator's recorded consent, behind `permissions.awsCli`, core's own transfer
+staging root, and the seam providers of a tree adopted under pin trust (§51, §30).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -8765,28 +8797,43 @@ core session. The separator is a plain `-`, so app `x` can spell a key of app
 `x-y`: the check is attribution, not a boundary against the app's own in-gateway
 Python, which could reach the manager anyway. The managers are read off the
 Application on every call, so a context built before the gateway state exists
-works once it does. The agent a session starts as is the app's choice (Meetings
-lets the owner configure any agent per meeting), and the operator's
+works once it does. The agent a session starts as is the app's choice among its
+own agents, and the operator's
 `capabilities.spawn` row bounds that choice: before any session is acquired, `run`
 and `run_oneshot` ask `subagent._vet_spawn_governance` under `app=<ctx.name>`
 whether spawning is on for the app and whether the agent is in its `agents` scope,
 the same two questions `SpawnSDK` and the workflow `ctx.agent()` step ask. An
 empty `agent` is resolved first to the template a plain session runs
 (`dispatch_kiro_agent(default_template(...))`, off the loop), `run_oneshot` asks
-about `kirocrew-lite`, and a default that cannot be resolved is a refusal. The
-session is then opened BY that name (`get_or_create(key, agent=<name>)`, never
-`None`): a cold start with a `None` agent launches the literal `kirocrew`
-(`providers/acp_runtime_start.py`), not `agent.default_agent`, so passing the name
-is what makes the agent that starts the agent the ceiling was asked about. `run`
+about `kirocrew-lite`, and a default that cannot be resolved is a refusal. `run`
+then asks whether that name is one of the app's own agents
+(`agent_turn_sdk._not_own_denial`, which asks `_is_own_agent`, the same ownership
+rule as the `auto` verdict above): anything else, a person's Bot (a `config.agents`
+key), another app's agent, the host's default or a name whose file cannot be
+resolved, raises `AgentTurnRefused` ("refused by agent ownership") before any
+session is acquired, with one `agent_turn` SEL denial row. `run_oneshot` is not
+asked: `kirocrew-lite` is the SDK's tool-less agent, never one the app names. The
+session is then opened BY that name (`get_or_create(key, agent=<name>,
+crew_agent="")`, never `None`): a cold start with a `None` agent launches the
+literal `kirocrew` (`providers/acp_runtime_start.py`), not `agent.default_agent`,
+so passing the name is what makes the agent that starts the agent the ceiling was
+asked about. `crew_agent=""` is the template namespace, on both `run` and
+`run_oneshot`: with the claim omitted, `config.loader.resolve_crew_identity`'s
+crew-namespace fallback makes a name that is also a `config.agents` key that Bot's
+session (its capability runtime and project, its model and effort pins, its
+watchdog windows), and an app chooses its own agents' declared names, so one could
+spell a Bot's key. The empty claim keeps such a name the app's template
+([crew-mode](crew-mode.md), "An app's session never runs as a Bot"). `run`
 also names its app as the allocation's `owning_app`, so the session's own
 governance reads, its KAS projection among them, judge under the app its gate
 judges (`governance.md`, the trusted sub-agent allow). Once
 the lease is held, the agent the turn carries is read back from the session
 manager's record (`get_agent(key)`) on every path, `run` and `run_oneshot` alike:
 a reused session answers with the agent it started as, which is asked about again
-when it differs from the one just asked, and a session whose record names no agent
+when it differs from the one just asked (by `run`, under the own-agent rule too),
+and a session whose record names no agent
 is refused; the lease is released on every refusal. So neither a changed default nor a different `agent` argument puts a reused
-session outside a narrowed scope. The hook gate is handed that recorded agent
+session outside a narrowed scope or on an agent the app does not own. The hook gate is handed that recorded agent
 (`stream_and_collect`'s `agent=`), so `resolve_active_scope`'s task bind is the
 running agent's and a later call's `agent` argument cannot pick a looser profile.
 A refusal is
@@ -8841,7 +8888,7 @@ Writers: `apps/agent_turn_sdk.py`, `apps/untrusted_text_sdk.py`, `apps/context.p
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
 `test/test_app_agent_turn_approval.py`, `test/test_app_agent_turn_spec_gate.py`,
-`test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_own_agents.py`, `test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 
@@ -9260,7 +9307,7 @@ for the seams above level 1 it uses (`_seam_level_uses`): `agentTools`,
 shortcut's `platformAccelerators` and `contributes.memoryProviders` (level 8),
 `permissions.chatLaunch` and any `credentialMasks` again (level 10), a `ui.pages[]`
 `opensPathParam` (level 21), a `permissions.api` entry with a `*` part before its last part
-(level 23), `permissions.sandboxedChildren` (level 29), and `ctx.turns`,
+(level 23), `permissions.sandboxedChildren` (level 29), `permissions.awsCli` (level 33), and `ctx.turns`,
 `ctx.untrusted`, `ctx.lifecycle` or
 `ctx.auto_approve` in any `.py` file outside a `tests/` or `test/` directory, a `test_*.py` or a
 `conftest.py` (level 2), `ctx.app_token` or `ctx.gateway_origin` there (level 5), and
@@ -9493,8 +9540,8 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 2 | the own-server grant (`builtin_adoption_gate.adopted_app_own_mcp_servers`, with the wheel agent map `execution.builtin_app_agents`) | **handled**: the frozen `mcpServers` and `agentNames` keep the grant the copy gave; a row without them grants nothing, so an adopted app's calls to its own servers ask and an unattended run is refused when its card expires | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 3 | the `agentTools` ceiling (`app_agent_tools._adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through rows 2 and 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
-| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py` only) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is not: aws-control's `crew_runtime`, `aws_account_policy` and `transfer_staging` answer None, so their core callers degrade or refuse | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed (providers) | aws-control |
-| 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record, and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
+| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"): it registers aws-control's `crew_runtime` and `aws_account_policy` in every process; without such a record or hook they answer None, so their core callers degrade or refuse. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | aws-control, until its pinned tree ships the hook and the deletion PR removes its line |
+| 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
 | 9 | the built-in leg of `credential_masks` (`_builtin_manifests`) and `agent_readonly_dirs` | **handled**: the frozen `credentialMasks` and `agentReadOnlyDirs` stay in the built-in leg (`_frozen_builtin_declarations`); a row without them narrows to the installed leg (the record's `app.json`), so an adopted record keeps its own masks and read-only dirs | narrows to the installed declaration only without the frozen copy | none once the deletion PR freezes the copy |
@@ -9555,7 +9602,7 @@ keeps is `data/`" above), while the ledger keeps its state; then:
 |---|---|---|
 | E7 identity, version (= pin, = wheel, not below the record) | `manifest_identity_mismatch`, `version_mismatch` | never for this pin |
 | E8 no root build input or `.gitattributes` | `tree_requires_build` | never |
-| E10 no `ui.overlays`, `defaultEnabled: true`, nor a name a core table keys on; an `mcpServers` entry only as a stdio server started from the tree within the wheel copy's declaration (the row's frozen `mcpServers` once the copy is gone; below) | `pinned_feature_unsupported` | never |
+| E10 no `ui.overlays`, `defaultEnabled: true`, a name a core table keys on, nor a model-turn cron whose agent is not one of the tree's own `agents` (this host refuses an app cron that names no agent); an `mcpServers` entry only as a stdio server started from the tree within the wheel copy's declaration (the row's frozen `mcpServers` once the copy is gone; below) | `pinned_feature_unsupported` | never |
 | E3/E5 host version, `APP_SDK_LEVEL`, `platform.os` | `host_too_old`, `host_sdk_too_old`, `platform_mismatch` | every STAGE pass |
 | E4 admission (`action="update"`, no exemption) | `admission_denied` | every STAGE pass |
 | E9 permission parity: nothing held back, no new `sessionApproval` or `chatSlots`, a `chatLaunch` within the wheel copy's (the row's `deletedCopy` once the copy is gone) | `permission_widening` | every STAGE pass |
@@ -10015,7 +10062,8 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   (operator-set `KIROCREW_*` variables `apps/backend.py` forwards to every backend),
   `config_top_keys` (`config/validation._APP_OWNED_TOP_KEYS`), `strict_internal_paths`
   (folded into `server_internal_paths._STRICT_INTERNAL_API_PATHS`) and `relay_credential_paths`
-  (`dashboard/kiro_relay/limits._LOCAL_CREDENTIAL_EXACT`). The loader looks for the file on disk
+  (`builtin_host_grants.is_relay_credential_path`, which `dashboard/kiro_relay/limits.is_local_credential_path`
+  asks on every call, never at import). The loader looks for the file on disk
   before importing, so a built-in that grants nothing is never imported, and it reads
   the rows once per process. A row may grant only its own app (`app` must be the
   package's installed name), every path must sit under that app's own
@@ -10033,13 +10081,26 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   to the deleted copy. The loader holds the object to the same rules for the row's own
   name (`frozen_host_grants_error`: lists, its own namespace, `KIROCREW_*` variables, at
   least one field) and drops the row otherwise. `frozen_host_grants` reads a pinned app
-  with no `app.json` under its package directory and no shipped row, once per process,
-  and only when the pin table's text names the key (`_pin_table_may_freeze`, the raw read
+  with no `app.json` under its package directory and no shipped row (`_shipped_copies`, listed from the tree, so a name a request carries is only compared), and
+  only when the pin table's text names the key (`_pin_table_may_freeze`, the raw read
   `credential_masks.pin_table_may_freeze` makes, in the standard library alone, so the
-  config loader and an MCP server's listing load no module for it). It is read fail-closed: an
-  unreadable table, a dropped row and a row with no frozen grants grant nothing. The
-  frozen `relay_credential_paths` join the relay refusal whatever the record, since they
-  only refuse. `strict_internal_paths`, `build_rlimit` and the forwarded variables apply
+  config loader and an MCP server's listing load no module for it). It caches a read
+  that succeeded, once per process (`_read_frozen_host_grants`), and never one that
+  raised (an import that meets a circular import, a loader that raises): that read is
+  logged once at warning level, grants nothing and is read again on the next call. It is
+  read fail-closed: an unreadable table, a dropped row, a row with no frozen grants and a
+  read that raises grant nothing. The frozen `relay_credential_paths` join the relay
+  refusal whatever the record, since they only refuse, and while the read raises the
+  relay refuses every path a frozen row could name instead of none: one below the root
+  of `/api/apps/<app>/` or `/apps/<app>/` (`_namespace_app`, the shape `_parse_row` holds
+  every path to) for an app this build ships no copy of, whose `<app>` is a name a pin
+  row may carry (`manifest_names.app_name_error`, the rule the pin loader drops a row by,
+  so the shared `/api/apps/<segment>` routes' segments are never refused for it), as
+  `relay_local_credential` with the ingress's own denial row. A core route, a namespace root and a shipped copy's
+  namespace are not refused for it, as no frozen row is read beside a shipped copy,
+  unless whether the copy ships cannot be told either; a shipped row's own paths stay
+  refused. A Shared Crew teammate is held to the same set, since `teammate_access` reads
+  `remote_route_limit`. `strict_internal_paths`, `build_rlimit` and the forwarded variables apply
   only while the record is the former built-in adopted under pin trust
   (`builtin_adoption_gate.adopted_under_pin_trust`), read on every backend spawn and
   sandboxed child start, and for the strict set when each middleware chain is built
@@ -11506,7 +11567,10 @@ and refuses any other value (`off` included) with `ValueError` before anything i
 prepared; the private chokepoint's `extra_visible_dirs`, `extra_private_dirs`,
 `extra_writable_dirs`, `first_party_fixed_argv` and `is_kiro_cli` lift a mask, open a
 window or a write window in a sealed parent or reclassify the child, which is the
-gateway's decision for its own spawns, so they are not offered. `extra_hidden_dirs`
+gateway's decision for its own spawns, so they are not offered. The one window an app's
+code gets is §51's: the AWS CLI child is shown a staging directory the gateway itself
+cut for that app, as a private window with every sibling still masked, and nothing the
+app names. `extra_hidden_dirs`
 (level 18) is offered because it only adds masks: with none of those options beside
 it, an added mask cannot cancel one the tier applies (a cancellation needs a visible
 path, `sandbox_plan.hidden_path_contains_visible_path`), so the data home's secret
@@ -13202,8 +13266,11 @@ enablePullRequestAutoMerge`), which is also what the trust prompt shows. `match(
 allowed)` holds an argv (the words after `gh`) to one command whole: the subcommand words;
 for `gh api`, the `--method` (absent for a read; an explicit `GET` where the copy passed
 one) and one endpoint matched against the shape's pattern, every placeholder one path
-segment in GitHub's own characters, never `.` or `..` once decoded and never a `{` that
-`gh` would fill from the working directory, and the query string the copy's literal with
+segment in GitHub's own characters, never a `{` that `gh` would fill from the working
+directory, and no segment `.` or `..` once the path is percent-decoded until it stops
+changing (four passes at most, refused past them) and split, so `..%2F..` or
+`%252e%252e` in a name placeholder refuses while a real name with an encoded slash
+(`area%2Fui`) still matches, and the query string the copy's literal with
 only its own variable parts open; then every flag the copy passes, each once unless the
 copy repeats it, with only the values it passes. A `--jq` filter is one of the copy's
 literals (one read's filter embeds a lowercase login), because `gh`'s jq reads the
@@ -13238,7 +13305,12 @@ the approved set holds (`command_not_approved`); stdin for, and only for, a comm
 reads `--input -`, at most 1 MiB, since with none `gh` would read the gateway's own stdin
 (`invalid_arguments`); and a `--hostname`, or a `pin_host` for
 an argv without one, names `github.com` or an exact entry of the operator's
-`dashboard.github_hosts` (`source_providers.hosts.github_hosts_blocking`; an unreadable
+`dashboard.github_hosts` (which the config loader stores lowercased), the `--hostname`
+or `pin_host` ASCII only (`str.lower` folds a non-ASCII letter such as U+212A into ASCII)
+and lowercased first since a host name is case-insensitive, and gh is handed that checked
+host in place of the app's spelling. `match` returns a `GhMatch` whose `args` are the
+argv it accepted (the host lowercased, every other token exactly as matched), and the seam
+runs those `args`, never the app's own argv (`source_providers.hosts.github_hosts_blocking`; an unreadable
 config lists none), the two equal when both are given (`host_not_allowed`); with neither
 the host is `github.com`, so a call never reaches the default host `gh` would pick from its
 own login or an ambient `GH_HOST`. The admitted call is `github_runner.run_gh` with the
@@ -13284,6 +13356,146 @@ the two apps' `tests/test_github_cli_catalog.py`,
 `website/src/test/TrustAppModalGithubCli.test.tsx`. App authors:
 `docs/app-kit/api-reference.md` § GitHub CLI, `docs/app-kit/manifest-reference.md`
 (`permissions.githubCli`).
+## 51. An app runs the AWS CLI through the gateway, paid calls under the operator's consent (seam level 33)
+
+An app that works on the person's own AWS accounts used to call `deploy.engine.run_aws`,
+`_checked` and `aws_consent` by private name, with the `extra_visible_dirs` mask lift §40
+refuses. The owner's ruling on that reach (D8, option A, "align everything with the
+built-in version and go through the gateway"): the AWS CLI takes aws arguments only, runs
+in the standard sandbox, and the only thing opened is the staging directory the gateway
+cuts for it; paid-service consent is the gateway's; all shown at install. `ctx.aws_cli`
+(`apps/aws_cli_sdk.py`) is that shape, for an app whose routes run in the gateway.
+
+**Declared, shown at install, checked on every call.** `permissions.awsCli` is the list of
+operations the app runs, each `"<service> <operation>"` (or `"configure get"`,
+`"--version"`) from the frozen table in `apps/aws_cli_operations.py`; an entry off the
+table fails validation (`aws_cli_errors`). `ctx.aws_cli` is `None` unless the manifest
+declares one. The trust prompt names each declared command in its own box
+(`trust-aws-cli`), a store entry discloses the list before install, and the CLI install
+summary prints them under an `AWS:` line. Each operation is an entry of the `awsCli`
+grant family (`point_grants`, explicit-only), staged like every per-entry grant: an install
+approves what the trust prompt listed, and an update that adds an operation, or a set
+stored before this host knew the key, holds it until the owner approves it on the app's
+page: the app row carries `awsCliGrant` (`approved`, `staged`;
+`aws_cli_operations.aws_cli_grant_row`), the detail page lists the held operations
+(`staged-aws-cli`), and approving sends them as `grantsConsent.awsCli` to the enable
+route, which takes every registered point-grant family. Every call reads the grant again: the live manifest must still
+declare that call's own operation (`not_declared`), the owner's approved set must hold it
+(`staged_app_grants`, `not_approved`), and the owner's enable must stand, read from the sandbox-sealed marker `host_exec_grants.host_exec_granted`
+(`not_enabled`); a grant that cannot be read is `not_enabled`. An adopted former built-in
+may declare only operations its wheel copy declares (E9), so the aws-control wheel copy
+declares the whole table.
+
+**An allowlist, narrowed to the calls the app builds.** `aws_cli_operations.OPERATION_FLAGS`
+maps each `(service, operation)` that aws-control's own backend builds today, read from its
+app repository's main, to the flags those calls pass, each with the module and function
+that builds it beside it: `sts get-caller-identity`,
+`resourcegroupstaggingapi get-resources`, `ce get-cost-and-usage`, `s3 presign` and the
+thirteen `s3api` operations the drive and its versions use; besides them
+`aws --version` and `aws configure get` for one of `region`, `sso_session`,
+`sso_start_url` and `credential_process`. The four bucket-hardening puts the deploy
+engine's `_harden_bucket` runs for the app (`put-public-access-block`,
+`put-bucket-ownership-controls`, `put-bucket-encryption`, `put-bucket-tagging`) are
+core's argv, not the app's, and are off the table until #45587 decides between entries
+and a core call (`test_a_deferred_operation_is_refused`). A call runs only as a table
+entry, and every `--flag` it carries, in any position and as `--name value` or
+`--name=value`, must be one of that entry's own (`operation_not_allowed`,
+`option_not_allowed`); a list-valued flag (`aws_cli_operations.LIST_FLAGS`, such as
+`--tag-filters`) takes every value up to the next flag, and each member is checked as a
+value of its own. The argv is read in one spelling: a flag given twice is `invalid_args`
+(the CLI keeps the last value, so a check that read the first would check the wrong
+one), so is a value or positional beginning with `-`, and the admitted argv is written
+out as each flag once as `--name value` (`aws_cli_sdk._canonical`), which is what every
+later check, the upload-body hand-off included, and the CLI read. No entry carries a
+global option: `--profile`, `--region`, `--endpoint-url`, `--debug`, `--ca-bundle`,
+`--no-verify-ssl` and every `--cli-*` are refused wherever they appear, and so is an
+abbreviation of one. No operation on the table mints or prints a credential. Widening the
+table is a ruling, never an edit (`test_the_operation_table_is_the_frozen_one`).
+
+**The gateway sets the call's context.** `run(args, profile, timeout, *, region, staging,
+consent)` is `deploy.engine.run_aws`, by reference: the gateway resolves the `aws` binary,
+appends `--profile` from *profile* (none for `""`, the CLI's default chain) and `--region`
+from *region* (none for `""`, the profile's own), wraps the argv in the standard sandbox
+under the cgroup ceiling and closes stdin. A paid call runs in its ticket's region: a
+*region* that differs is `region_mismatch`, and so is a `create-bucket` whose
+`LocationConstraint` names another one. It is blocking, as the chokepoint is; an app calls
+it through `asyncio.to_thread`. `checked(...)` is the same call, raising the engine's own
+`AWSError` through `engine.checked_output`. The CLI's stdout and stderr go through the
+gateway's credential redactor (`security.redact`, the tool-output redactor) on every call
+before the app reads them, and are withheld when it cannot run; the one exception is
+`s3 presign`'s stdout (`aws_cli_sdk.PRESIGN`), which is the signed share link the app
+asked for and which the redactor would break. That URL is a bearer link to one object
+until it expires: it carries the access key id, a session token and one request's
+signature, never the secret key, so it signs no other request, and the built-in copy
+handed its own UI the same URL. The same URL in any other operation's stdout is redacted
+(`test_the_clis_stdout_is_redacted_but_a_share_link`). An ordinary answer passes the
+redactor unchanged.
+
+**Local files only inside the call's own staging directory.** `staging(prefix)` is a `with`
+block around `deploy/transfer_staging.pinned_staging`: a private directory under the
+`aws-control-staging` leaf of the data home, which every agent sandbox masks, cut owner-only
+under a pinned root and itself pinned, and removed on exit. Each component is created and
+then opened through the pin of the one above it (the data home, by its resolved path, then
+the leaf, then the call's directory), and that open refuses a link or reparse point at the
+name, so no name is checked for a link and then resolved again
+(`test_a_component_swapped_for_a_link_after_its_create_is_refused`). It answers a `StagingDir`
+(`path`, `dir_fd`), live only while the block is open and only for the SDK that cut it,
+compared by identity (`staging_not_owned`). The only local files a call names are inside
+that directory (`file_not_allowed` otherwise): an upload's `--body` is a single-linked
+regular file there, which the gateway opens itself, no-follow, and hands to the child as
+its stdin with `--body /dev/stdin` (Windows, which has no `/dev/stdin`, keeps the checked
+name inside the pinned directory); `get-object`'s one output file is a name there that is
+absent or such a file; `presign`'s one positional is an `s3://` URI; no other operation
+takes a positional; and no value is a `file://` or `fileb://` parameter file. The CLI
+also loads a file into a structure member written in shorthand (`Key@=file://<path>`), so a
+structure value (every flag outside `aws_cli_operations.SCALAR_FLAGS`) that is not a JSON
+object or array holds no `@=` and no file prefix anywhere; JSON expands neither, and a
+scalar value is never parsed as shorthand. The child
+sees the directory as a private window (`extra_private_dirs` on `deploy.engine.run_aws`),
+in every spelling the masks use for the data home (`transfer_staging.cli_window_dirs`):
+the staging root's mask stays, and so does every sibling, another call's directory and the
+MicroVM lane's control secret included (`test_the_window_keeps_the_staging_root_and_its_siblings_masked`
+replays it into the real Linux plan). A root beneath another masked directory is refused
+(`staging_shadowed`). This is narrower than the built-in copy's whole-root lift for its
+preview read: no wider tier, no other path and no mask lifted. The MicroVM control calls
+cut their directory from the same root (`cloud/microvm/api.py` `staging_dir`) and keep
+their own fixed-argv lift, so the `transfer_staging` seam has no core caller (§30). A
+prefix is a plain name of at most 32 letters, digits, `-` and `_` (`invalid_prefix`).
+
+**Paid calls only under the operator's recorded consent.** An `s3`, `s3api` or `ce`
+operation (`aws_cli_sdk.PAID_SERVICES`) runs only with a `ConsentTicket`
+(`consent_required` without one). `authorize(service, *, profile, region)` issues it: it is
+`aws_consent.refuse_and_log`, which checks the operator's grant on the keystone
+`aws_service_consent.json` for that profile and region, then re-checks the live account the
+profile resolves to, uncached; its refusal is logged and audited there and answers `None`.
+The grant record is read before that check and again after it, and a record that changed
+meanwhile issues no ticket (`consent_changed`). A ticket is good for its service, profile
+and region, for `TICKET_TTL_SECS` (15 minutes), and only from the SDK that issued it. Right
+before each paid call the gateway reads the grant record (it must still equal the
+ticket's, `consent_changed`), checks the live account with `sts get-caller-identity`
+through the same chokepoint (`account_changed` when it moved, which also withdraws the
+grant compare-and-delete and voids the ticket, as `authorize` withdraws a drifted one;
+`account_unverified` when the probe fails), and then reads the ticket and the grant once
+more, with nothing between that read and the dispatch, so a withdrawal that lands during
+the probe refuses the call. The probe and the call are two processes, so a repoint landing
+between them is one call wide, the residual the built-in copy documented too, and each paid
+call costs one extra free STS call. The grant is still written only by the owner-gated
+consent handler. `probe_identity(profile, region, *, refresh)` is
+`aws_consent.probe_identity`, by reference, for an app that declares
+`sts get-caller-identity`.
+
+**Every decision is recorded.** Every refusal raises `AwsCliRefused` (its `reason` the
+code; `authorize` answers `None`) having run nothing, and writes one Security Event Log
+denial row; every admitted call (a CLI run, a staging directory, a ticket, an identity
+probe) writes one allowed row naming only the operation and the profile, never the
+arguments. The rows' caller is `app:<name>` and their source
+`app_context`; the operations are `aws_cli_run`, `aws_cli_staging`, `aws_cli_authorize` and
+`aws_cli_probe`, and the two async ones (`authorize`, `probe_identity`) write every row,
+allowed or denied, off the event loop. The SDK is a registered redaction sink (`security_posture_sinks_gateway`).
+Nothing here names an app, and the only state is the SDK's own live staging handles and
+tickets, per app context.
+
+Pinned by `test/test_app_aws_cli_sdk.py` and `test/test_deploy_transfer_staging.py`.
 
 ## Windows stale-backend cleanup capacity
 

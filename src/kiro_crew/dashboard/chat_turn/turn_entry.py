@@ -1054,6 +1054,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # FALLBACK continuation carries when that could not be delivered.
     _refusal_reasons: list[tuple[str, str]] = []
     turn._refusal_reasons = _refusal_reasons
+    turn._refusal_causes = {}
+    turn._unowed_refusals = []
     # In-band policy notices steered into THIS turn (see _steer_policy_notice).
     # The list holds only those still unconfirmed: the `steering_consumed` echo
     # settles entries out of it and counts them here instead, so the total ever

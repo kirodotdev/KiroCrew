@@ -1637,8 +1637,21 @@ async def switch_slot_agent(
         await adopt_crew_mode_board_on_switch(slot, agent_name, state)
     # The reset destroyed any eagerly created session; picking an agent is
     # itself a strong first-message intent signal (it also resets the
-    # project), so re-arm the speculative spawn for the new bindings.
-    schedule_eager_spawn(state, slot, start_priority=person_priority(caller.owner))
+    # project), so re-arm the speculative spawn for the new bindings. The reset
+    # keeps the resume sid of a chat with history, so that spawn opts into the
+    # resume prefetch; it would otherwise be refused and the next message would
+    # wait on the session/load. Only for a sid the map still resumes (the same
+    # on-loop lookup get_or_create makes): an unused prewarm's sid is dropped by
+    # the reset, and a new chat has none, so both keep the fresh spawn a resume
+    # prefetch would refuse. Not after an incomplete teardown, whose old process
+    # may still hold the conversation.
+    retained = not teardown_incomplete and bool(state.sessions.resumable_sid(session_key))
+    schedule_eager_spawn(
+        state,
+        slot,
+        allow_resume=retained,
+        start_priority=person_priority(caller.owner),
+    )
     # On a chat with no row the welcome page shows the new agent's greeting, and
     # the pick writes none there (the boundary notice above is withheld).
     from kiro_crew.dashboard.agent_welcome import refresh_welcome_preview

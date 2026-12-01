@@ -269,6 +269,12 @@ class _ChatTurn:
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
     _refusal_reasons: "list[tuple[str, str]]"
+    # The deny cause of a ``_refusal_reasons`` entry that is not a policy verdict,
+    # keyed by that entry (``tool_approval._fold_host_refusals`` is the writer).
+    _refusal_causes: "dict[tuple[str, str], str]"
+    # The ``_refusal_reasons`` entries the transport made past the recovery cap:
+    # they mark the turn as refused, and no recovery is owed for them.
+    _unowed_refusals: "list[tuple[str, str]]"
     # The open segment a refusal hop dropped (``session_events._on_model_fallback``):
     # its text and the slot's raw copy, until a model writes text after the hop.
     _refused_segment: "tuple[str, str | None, Any, dict[str, str]] | None"

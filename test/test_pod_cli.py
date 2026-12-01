@@ -492,6 +492,57 @@ class TestUpVerb:
             c, "demo"
         ), "a running pod's port must be left exactly as its readers already resolve it"
 
+    @pytest.mark.parametrize(
+        ("record", "port"),
+        [("empty", "7830"), ("unreadable", "7830"), ("junk", "7830"), ("missing", "7831")],
+    )
+    def test_up_keeps_a_windows_pods_port_while_a_pid_record_is_present(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, record: str, port: str
+    ) -> None:
+        """A record that reads as no process is not a stopped pod; no record is.
+
+        Read as stopped, `up` moved a running pod's automatic pin to the next port,
+        then failed to start it, leaving the env file naming a port nobody serves.
+        """
+        c = self._prep(tmp_path, monkeypatch)
+        c.pods_dir.mkdir(parents=True, exist_ok=True)
+        c.env_file("demo").write_text(f"PORT='7830'\n{rt.AUTO_PORT_KEY}='7830'\n")
+        monkeypatch.setattr(rt, "IS_WINDOWS", True)
+        # The pod's own gateway holds :7830.
+        monkeypatch.setattr(rt, "_port_is_free", lambda p: p != 7830)
+        monkeypatch.setattr(pod_cli, "_audit", lambda *a, **k: None)
+        monkeypatch.setattr(
+            rt, "start_pod", lambda cfg, n: _cp(returncode=1, stderr="prior state must be retired")
+        )
+        path = rt.win_backend.pid_record_path(c, "demo")
+        if record == "empty":
+            path.write_text("")
+        elif record == "unreadable":
+            # Reading a directory raises OSError, as a sharing violation does.
+            path.mkdir()
+        elif record == "junk":
+            path.write_text("not-a-pid\n")
+
+        with pytest.raises(SystemExit):
+            pod_cli._up(
+                c,
+                argparse.Namespace(
+                    # flake-ok: ttl is the token lifetime `up` records, not a wait or deadline
+                    name="demo",
+                    json=True,
+                    seed="",
+                    ttl="2h",
+                    provision=False,
+                ),
+            )
+
+        env = rt.read_env_file(c, "demo")
+        assert (env.get("PORT"), env.get(rt.AUTO_PORT_KEY)) == (port, port)
+        if record != "missing":
+            err = capsys.readouterr().err
+            assert str(path) in err, "the refusal must name the record"
+            assert rt.win_backend.MANUAL_RETIREMENT_POINTER in err, "`pod down` can refuse too"
+
     def test_up_clears_a_stale_auto_marker_when_the_operator_takes_over(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

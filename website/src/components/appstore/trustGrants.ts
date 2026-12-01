@@ -23,11 +23,12 @@ export interface DisclosedPermissions {
   mcpInventory?: boolean
   sandboxedChildren?: boolean
   githubCli?: string[]
+  awsCli?: string[]
 }
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli'
 >
 
 /**
@@ -57,5 +58,6 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     sandboxedChildren: permissions?.sandboxedChildren === true,
     ...(tools.length ? { agentTools: tools } : {}),
     githubCli: permissions?.githubCli,
+    awsCli: permissions?.awsCli,
   }
 }

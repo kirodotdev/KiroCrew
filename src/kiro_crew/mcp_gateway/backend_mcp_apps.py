@@ -458,6 +458,10 @@ async def _read_ui_resource(self: Backend, resource_uri: str) -> list[Any]:
         # Resolved path already popped it in _route_backend_line; this
         # covers the timeout/write-failure path so no stale entry lingers.
         self._pending_requests.pop(fid, None)
+        if fut.done() and not fut.cancelled():
+            # The backend-gone broadcast can fail the read while its frame is still
+            # being written; read that failure, or asyncio logs it as never retrieved.
+            fut.exception()
     if "error" in response:
         raise RuntimeError(f"resources/read error: {response['error']}")
     result = response.get("result")

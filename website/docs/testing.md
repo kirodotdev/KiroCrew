@@ -451,6 +451,14 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   menu just runs there. After a close, wait for the restored focus with `waitFor`, or
   `await waitForMenuFocusRestore()` from `src/test/focusRestore.ts` when focus goes
   back to the page body.
+- **Every mouse press ends.** A `mousedown` with no `mouseup` after it leaves React
+  DOM's onSelect plugin believing the mouse is still down, so every later `onSelect`
+  in the file is dropped. `integration/setup.ts` fails a test that ends with a press
+  open and names the line that fired it. Use `pressMouse(el)` from
+  `src/test/mousePress.ts` for a press-and-release, or fire `mouseUp` yourself after
+  the gesture, for example at the end of a drag. A release on the window or the
+  document, or on an element the press removed, counts: a browser sends it to the
+  pressed element.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
   the host. Assert the work (calls, items, frames) instead.

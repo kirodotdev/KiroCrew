@@ -105,6 +105,7 @@ _CONTEXT_SEAMS = {
     "start_sandboxed_child": 29,
     "is_local_internal_caller": 31,
     "github_cli": 32,
+    "aws_cli": 33,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -211,8 +212,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     ``permissions.chatLaunch`` and any ``credentialMasks`` again, where the agent tool
     gate fences an installed app's masks as it fences the built-ins', a page's
     ``opensPathParam`` at level 21, ``permissions.mcpInventory`` at level 25,
-    ``permissions.sandboxedChildren`` at level 29 and ``permissions.githubCli`` at level
-    32), the context
+    ``permissions.sandboxedChildren`` at level 29, ``permissions.githubCli`` at level
+    32 and ``permissions.awsCli`` at level 33), the context
     seams any non-test ``.py`` file reaches, the backend SDK package (level 7) any of
     them names, and, once one of them names the package, each backend SDK name or
     keyword published above level 7 that any of them mentions, at that name's level,
@@ -283,6 +284,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.sandboxedChildren"] = 29
     if isinstance(permissions.get("githubCli"), list) and permissions["githubCli"]:
         uses["app.json permissions.githubCli"] = 32
+    if isinstance(permissions.get("awsCli"), list) and permissions.get("awsCli"):
+        uses["app.json permissions.awsCli"] = 33
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)

@@ -108,7 +108,8 @@ entry is created for you; you do not need to know the route.
 Enabling an app can add to your **agent picker** and your skill list, because an app
 may ship its own. Registration happens on enable and is undone on disable.
 
-- **Agents.** Auto-Improvement ships four. They are
+- **Agents.** Auto-Improvement ships four and Ops Mission Control two (the agents
+  its scheduled jobs run on). They are
   registered under the app's own namespace, so two apps can ship an agent with the
   same name without colliding.
 - **Skills.** Code Review Sage, Auto-Improvement and Dev Fleet each add one or

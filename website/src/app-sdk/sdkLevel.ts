@@ -109,5 +109,10 @@
  * gateway runs the app's declared `gh` commands with the person's login and hands back
  * redacted output. The dashboard lists the commands at the trust prompt and holds an
  * added one on the app's page; a page gains nothing at that level.
+ *
+ * Level 33 adds the backend's AWS CLI through the gateway's chokepoint (`ctx.aws_cli`,
+ * granted by `permissions.awsCli`), with paid calls only under the person's recorded
+ * consent. The dashboard shows the grant at the trust prompt; a page gains nothing at
+ * that level.
  */
-export const APP_SDK_LEVEL = 32
+export const APP_SDK_LEVEL = 33

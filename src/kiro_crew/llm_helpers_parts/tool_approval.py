@@ -168,7 +168,7 @@ def note_approval_expired() -> None:
 
 async def _steer_host_deny(
     provider: Any, event: Any, reason: str, *, cause: str, title: str = ""
-) -> None:
+) -> str:
     """Tell the model, in-band, that the HOST denied this call -- not the person.
 
     A rejected permission reaches the model as kiro-cli's fixed "User denied tool
@@ -209,7 +209,8 @@ async def _steer_host_deny(
     bare colon. Best-effort by
     construction: ``steer_refusal_notice`` probes ``supports_refusal_steer`` and swallows
     every failure, so a backend without a steer channel behaves exactly as before
-    and the caller's reject always runs.
+    and the caller's reject always runs. Returns the notice that reached the turn,
+    or ``""`` when none did, so a caller can tell whether the model was told.
 
     Cancellation mid-steer (a timed background turn, a stalled pipe hitting the
     turn deadline) must still answer the wire: a stranded
@@ -236,7 +237,7 @@ async def _steer_host_deny(
     safe_reason, _ = redact_credentials(safe_reason)
     title = title or str(getattr(event, "title", "") or "") or "unnamed tool call"
     try:
-        await steer_refusal_notice(provider, title, safe_reason, cause=cause)
+        return await steer_refusal_notice(provider, title, safe_reason, cause=cause)
     except asyncio.CancelledError:
         reject = asyncio.ensure_future(provider.reject_tool(event.request_id))
         _orphan_rejects.add(reject)

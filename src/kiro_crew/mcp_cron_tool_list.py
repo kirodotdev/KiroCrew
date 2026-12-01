@@ -311,7 +311,7 @@ def _list_tools() -> list[dict[str, Any]]:
                         "description": "Shell command, no LLM; exclusive with 'script'. "
                         "'message' is neither sent to an LLM nor passed to the command. "
                         "Clean stdout: bell + launch channel_type/target_id, not a chat; "
-                        "Slack --channel: bell only; silent: none.",
+                        "else Slack --channel too, if its cron profile allows; silent: none.",
                     },
                     "timeout": {
                         "type": "integer",

@@ -213,6 +213,17 @@ UNREADABLE_IDENTITY_REASONS: dict[str, str] = {
 }
 
 
+def cause_guidance(cause: str) -> str:
+    """What the model should do next after a refusal of *cause*, as a sentence.
+
+    The same guidance the in-band notice gives (:data:`_DENY_CAUSE_TEXT`), for the
+    recovery continuation that delivers a reason when no notice could. An unknown
+    cause gets the policy guidance, as the notice does.
+    """
+    _clause, guidance = _DENY_CAUSE_TEXT.get(cause, _DENY_CAUSE_TEXT[DENY_CAUSE_POLICY])
+    return guidance[:1].upper() + guidance[1:]
+
+
 def unreadable_identity_clause(reason: str) -> str:
     """The clause naming the check in ``UNREADABLE_IDENTITY_REASONS`` that fired.
 

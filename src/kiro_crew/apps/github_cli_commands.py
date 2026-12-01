@@ -13,8 +13,8 @@ A command fixes, for one ``gh`` invocation:
 * the subcommand words (``api``, or ``search prs``);
 * for ``gh api``, the HTTP method (``--method``, absent for a read) and the endpoint,
   matched whole against the shape's pattern: every placeholder is one path segment of
-  GitHub's own characters (a login, a repository, a number), never ``.`` or ``..`` and
-  never a ``{`` that ``gh`` would fill from the working directory's repository, and the
+  GitHub's own characters (a login, a repository, a number), never ``.`` or ``..`` once
+  the path is fully decoded and split, and never a ``{`` that ``gh`` would fill from the working directory's repository, and the
   query string is the literal the copy built, with only its own variable parts open;
 * every flag the copy passes, each at most once unless the copy repeats it, and the
   exact values each may carry. A ``--jq`` filter is one of the copy's own literals,
@@ -22,8 +22,8 @@ A command fixes, for one ``gh`` invocation:
   (stdin, never a file), a GraphQL document is one of the copy's own, and a ``-F``
   value never starts with ``@`` (``gh`` reads a file into such a value).
 
-``--hostname`` is accepted where the copy passed it; the host it names is checked by
-the caller against the operator's list (``github_cli_sdk``), not here. Any other token,
+``--hostname`` is accepted where the copy passed it, matched and returned lowercased;
+the host it names is checked by the caller against the operator's list (``github_cli_sdk``), not here. Any other token,
 a flag spelled ``--flag=value``, a second endpoint or a ``--`` matches nothing.
 """
 
@@ -32,7 +32,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 #: The manifest key under ``permissions``, and the grant family that stores it.
@@ -112,24 +112,58 @@ def _value_ok(rule: Collection[str] | re.Pattern[str], value: str) -> bool:
     return value in rule
 
 
-#: One segment of an API endpoint's URL path (a URL, never a filesystem path).
-_URL_PATH_SEGMENT = re.compile(r"[^/?]+")
+#: One segment of an API endpoint's decoded URL path (a URL, never a filesystem path).
+_URL_PATH_SEGMENT = re.compile(r"[^/]+")
+#: Most percent-decoding passes an endpoint's path gets; one still changing after them
+#: is refused, so no depth of encoding hides a segment.
+_MAX_DECODE_PASSES = 4
+
+
+def _fully_decoded(path: str) -> str | None:
+    """*path* percent-decoded until it stops changing, or ``None`` past the bound."""
+    for _ in range(_MAX_DECODE_PASSES):
+        decoded = unquote(path)
+        if decoded == path:
+            return path
+        path = decoded
+    return None
 
 
 def _segments_ok(endpoint: str) -> bool:
-    """No URL path segment of *endpoint* reads as ``.`` or ``..`` once decoded."""
-    path = endpoint.partition("?")[0]
-    return all(unquote(seg) not in (".", "..") for seg in _URL_PATH_SEGMENT.findall(path))
+    """No segment of *endpoint*'s URL path, split after it is fully decoded, is ``.`` or ``..``.
+
+    Splitting after decoding is what catches ``..%2F..`` and ``%252e%252e`` in a
+    ``{name}`` placeholder. An encoded slash inside a real name (a label ``area%2Fui``)
+    only splits into ordinary segments, so the copies' own label paths still match.
+    """
+    path = _fully_decoded(endpoint.partition("?")[0])
+    if path is None:
+        return False
+    return all(seg not in (".", "..") for seg in _URL_PATH_SEGMENT.findall(path))
 
 
-def _match_one(command: GhCommand, args: Sequence[str]) -> tuple[bool, str]:
-    """``(matched, hostname)`` of *args* against *command*."""
+class GhMatch(NamedTuple):
+    """What :func:`match` found for an argv.
+
+    ``hostname`` is the lowercased ``--hostname`` (``""`` without one), and ``args`` the
+    argv the check accepted, which is the one gh runs: the ``--hostname`` lowercased, every
+    other token (the endpoint included) exactly as it was matched, in the caller's order.
+    """
+
+    command: GhCommand
+    hostname: str
+    args: tuple[str, ...]
+
+
+def _match_one(command: GhCommand, args: Sequence[str]) -> GhMatch | None:
+    """The :class:`GhMatch` of *args* against *command*, or ``None``."""
     words = command.words
     if tuple(args[: len(words)]) != words:
-        return False, ""
+        return None
     seen: dict[str, int] = {}
     endpoint = ""
     hostname = ""
+    canonical: list[str] = list(words)
     rest = list(args[len(words) :])
     i = 0
     while i < len(rest):
@@ -137,48 +171,58 @@ def _match_one(command: GhCommand, args: Sequence[str]) -> tuple[bool, str]:
         if token in command.flags:
             seen[token] = seen.get(token, 0) + 1
             if seen[token] > 1 and token not in command.repeatable:
-                return False, ""
+                return None
             rule = command.flags[token]
             if rule is None:
+                canonical.append(token)
                 i += 1
                 continue
             if i + 1 >= len(rest):
-                return False, ""
+                return None
             value = rest[i + 1]
-            if not _value_ok(rule, value):
-                return False, ""
             if token == "--hostname":
+                # A host name is case-insensitive; it is matched and run lowercased.
+                # ASCII only: ``str.lower`` folds some non-ASCII letters (U+212A KELVIN SIGN)
+                # into ASCII, so the name checked would not be the name gh is handed.
+                if not value.isascii():
+                    return None
+                value = value.lower()
                 hostname = value
+            if not _value_ok(rule, value):
+                return None
+            canonical += [token, value]
             i += 2
             continue
         if token.startswith("-") or endpoint or command.endpoint is None:
-            return False, ""
+            return None
         endpoint = token
+        canonical.append(token)
         i += 1
     if command.endpoint is not None:
         if not endpoint or command.endpoint.fullmatch(endpoint) is None:
-            return False, ""
+            return None
         if not _segments_ok(endpoint):
-            return False, ""
+            return None
     if command.method and seen.get("--method") != 1:
-        return False, ""
+        return None
     if any(not seen.get(flag) for flag in command.required):
-        return False, ""
-    return True, hostname
+        return None
+    return GhMatch(command, hostname, tuple(canonical))
 
 
-def match(args: Sequence[str], allowed: Iterable[str]) -> tuple[GhCommand, str] | None:
-    """The first command of *allowed* (ids) that *args* matches, with its ``--hostname``.
+def match(args: Sequence[str], allowed: Iterable[str]) -> GhMatch | None:
+    """The :class:`GhMatch` of the first command of *allowed* (ids) that *args* matches.
 
-    *args* is the argv after ``gh``. ``None`` when it matches none of them.
+    *args* is the argv after ``gh``. ``None`` when it matches none of them. A caller runs
+    the match's ``args``, never *args* itself.
     """
     for command_id in allowed:
         command = COMMANDS.get(command_id)
         if command is None:
             continue
-        matched, hostname = _match_one(command, args)
-        if matched:
-            return command, hostname
+        found = _match_one(command, args)
+        if found is not None:
+            return found
     return None
 
 
@@ -743,6 +787,7 @@ __all__ = [
     "MAX_ARGS",
     "MAX_ARG_CHARS",
     "GhCommand",
+    "GhMatch",
     "declared_commands",
     "github_cli_grant_entries",
     "github_cli_grant_row",
