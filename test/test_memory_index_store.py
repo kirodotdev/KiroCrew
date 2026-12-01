@@ -591,6 +591,30 @@ def test_an_index_that_cannot_open_keeps_no_change_log(store, monkeypatch):  # n
 
 
 @pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_an_index_that_could_not_open_opens_after_an_install(store, monkeypatch):  # noqa: F811
+    from kiro_crew.memory_index import local
+    from kiro_crew.memory_index.contract import MemoryIndexError
+
+    def missing_usearch():
+        raise MemoryIndexError("The local memory index needs the memory-index extra.")
+
+    _seed(store)
+    monkeypatch.setattr(store_index, "_backend_installs", 0)
+    index = _with_index(store, "on")
+    monkeypatch.setattr(index, "_schedule_build", lambda: None)
+    with monkeypatch.context() as m:
+        m.setattr(local, "_usearch", missing_usearch)
+        assert index._usable() is None and index._open_failed
+    assert index._usable() is None and index._open_failed  # no install yet: no retry
+
+    store_index.note_backend_installed()
+    index._usable()
+
+    assert not index._open_failed and index._failed == ""
+    assert index._backend is not None and changelog.is_present(store.db)
+
+
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
 def test_switching_the_index_off_while_running_drops_the_change_log(store):  # noqa: F811
     _seed(store)
     _built(store)

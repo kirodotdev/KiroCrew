@@ -187,6 +187,8 @@ class StoreIndex:
         self._building = False
         self._failed = ""
         self._open_failed = False
+        #: :data:`_backend_installs` when the open failed: a later install retries it.
+        self._open_failed_at = 0
         self._owner_fd: int | None = None
         self._log_reinstalled = False
         self._closed = False
@@ -312,6 +314,7 @@ class StoreIndex:
         except Exception as exc:
             self._failed = f"{type(exc).__name__}: {exc}"
             self._open_failed = True
+            self._open_failed_at = _backend_installs
             logger.warning(
                 "memory index: backend %r did not open", self.settings.backend, exc_info=True
             )
@@ -481,6 +484,10 @@ class StoreIndex:
                 self._ready = False
             if self._building:
                 return None
+            if self._open_failed and self._open_failed_at != _backend_installs:
+                # A dependency was installed since the open failed: try it once more.
+                self._open_failed = False
+                self._failed = ""
             if self._open_failed:
                 return None  # no log either: an index that cannot open must not grow one
             try:
@@ -641,6 +648,17 @@ def _vector_candidates(
         if k >= VECTOR_K_MAX:
             return None
         k *= 4
+
+
+#: How many times this process installed a backend dependency. A store whose
+#: index failed to open before the latest install opens it again.
+_backend_installs = 0
+
+
+def note_backend_installed() -> None:
+    """A backend dependency was just installed (``memory_index_install``)."""
+    global _backend_installs
+    _backend_installs += 1
 
 
 def index_log_unwanted(store: VectorMemoryStore) -> bool:
