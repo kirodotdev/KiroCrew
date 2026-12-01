@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import spawn_test_helpers
 
 from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew import platform_compat_proctable as proctable
@@ -154,13 +155,14 @@ def _stub(*, busy: bool):
 _FOUND = SessionLeftovers("s4242", [Leftover(5000, "s5000", 1800, "python3")])
 
 
-async def _tick(manager, end=None, *, linux: bool = True) -> MagicMock:
+async def _tick(manager, end=None, *, linux: bool = True, pidfd: bool = True) -> MagicMock:
     end = end or MagicMock(return_value=1)
     with (
         patch("kiro_crew.session._build_child_map", return_value={}),
         patch("kiro_crew.session._rss_mb_from_tree", return_value=2048),
         patch.object(session_pid.platform_compat, "IS_WINDOWS", False),
         patch.object(session_pid.platform_compat, "IS_LINUX", linux),
+        patch.object(_process_group_supervisor, "can_reap", return_value=pidfd),
         patch("kiro_crew.session_pid.find_session_leftovers", return_value=_FOUND),
         patch("kiro_crew.session_pid.end_session_leftovers", end),
     ):
@@ -240,6 +242,20 @@ class TestRssTickLeftovers:
         notices: list[str] = []
         manager.on_leftover_memory = lambda key, text: notices.append(text)
         end = await _tick(manager, linux=False)
+        end.assert_not_called()
+        assert "cannot end them safely on this host" in notices[0]
+        assert "watchdog_end_leftovers_mid_turn" not in notices[0]
+
+    @pytest.mark.asyncio
+    async def test_a_linux_host_refusing_pidfd_open_promises_nothing(self) -> None:
+        """A kernel before 5.3 or a seccomp filter leaves the pinned terminator nothing
+        to signal with, so the notice must not promise a recycle or the opt-in ends them."""
+        manager = _manager(end_mid_turn=True)
+        manager._sessions["dashboard:x"] = _stub(busy=True)
+        manager.reset = AsyncMock(return_value=True)
+        notices: list[str] = []
+        manager.on_leftover_memory = lambda key, text: notices.append(text)
+        end = await _tick(manager, linux=True, pidfd=False)
         end.assert_not_called()
         assert "cannot end them safely on this host" in notices[0]
         assert "watchdog_end_leftovers_mid_turn" not in notices[0]
@@ -426,3 +442,33 @@ def test_the_setting_ships_off() -> None:
     from kiro_crew.config.sections import SessionConfig
 
     assert SessionConfig().watchdog_end_leftovers_mid_turn is False
+
+
+def _refuse_pidfd_open(pid: int) -> int:
+    raise OSError(38, "pidfd_open refused")  # ENOSYS, as a pre-5.3 kernel answers
+
+
+# One plain `sleep` child serves both cases; where `sleep` is a script the helper falls
+# back to an interpreter, and the group keeps those starts on one worker.
+@pytest.mark.xdist_group(name="session_leftovers_real_children")
+def test_the_leftover_gate_says_yes_only_where_the_pinned_terminator_ends_a_process(
+    tmp_path,
+) -> None:
+    """``can_end_leftovers`` decides what the notice promises, and
+    ``terminate_pids_pinned`` is what keeps the promise: on every host, a real process
+    handed to the terminator ends exactly when the gate says leftovers can be ended,
+    with ``pidfd_open`` refused first (the child must survive) and then as the host has it."""
+    proc = subprocess.Popen(spawn_test_helpers.plain_sleeper_argv(60), cwd=tmp_path)
+    try:
+        start = platform_compat.get_process_start_id(proc.pid)
+        assert start
+        with pytest.MonkeyPatch.context() as refused:
+            refused.setattr(_process_group_supervisor, "_pidfd_open", _refuse_pidfd_open)
+            ended = platform_compat.terminate_pids_pinned([(proc.pid, start)], grace_secs=0.0)
+            assert leftovers_mod.can_end_leftovers() is (ended == 1)
+        ended = platform_compat.terminate_pids_pinned([(proc.pid, start)], grace_secs=0.0)
+        assert leftovers_mod.can_end_leftovers() is (ended == 1)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
