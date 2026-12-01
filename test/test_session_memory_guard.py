@@ -679,6 +679,18 @@ class TestPass:
             assert "cannot read tool process trees" in lines[0]
             assert manager.told == []
 
+    def test_can_stop_trees_needs_linux_and_a_pidfd(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A Linux host that refuses ``pidfd_open`` cannot stop a tree: the pinned
+        terminator signals only through a pidfd."""
+        monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+        monkeypatch.setattr(_process_group_supervisor, "can_reap", lambda: True)
+        assert session_memory_guard.can_stop_trees() is True
+        monkeypatch.setattr(_process_group_supervisor, "can_reap", lambda: False)
+        assert session_memory_guard.can_stop_trees() is False
+        monkeypatch.setattr(_process_group_supervisor, "can_reap", lambda: True)
+        monkeypatch.setattr(platform_compat, "IS_LINUX", False)
+        assert session_memory_guard.can_stop_trees() is False
+
     def test_request_is_single_flight(self, two_sessions: Any, monkeypatch: Any) -> None:
         manager, _ = two_sessions
         started: list[int] = []

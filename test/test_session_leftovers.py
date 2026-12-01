@@ -154,13 +154,14 @@ def _stub(*, busy: bool):
 _FOUND = SessionLeftovers("s4242", [Leftover(5000, "s5000", 1800, "python3")])
 
 
-async def _tick(manager, end=None, *, linux: bool = True) -> MagicMock:
+async def _tick(manager, end=None, *, linux: bool = True, pidfd: bool = True) -> MagicMock:
     end = end or MagicMock(return_value=1)
     with (
         patch("kiro_crew.session._build_child_map", return_value={}),
         patch("kiro_crew.session._rss_mb_from_tree", return_value=2048),
         patch.object(session_pid.platform_compat, "IS_WINDOWS", False),
         patch.object(session_pid.platform_compat, "IS_LINUX", linux),
+        patch.object(_process_group_supervisor, "can_reap", return_value=linux and pidfd),
         patch("kiro_crew.session_pid.find_session_leftovers", return_value=_FOUND),
         patch("kiro_crew.session_pid.end_session_leftovers", end),
     ):
@@ -243,6 +244,32 @@ class TestRssTickLeftovers:
         end.assert_not_called()
         assert "cannot end them safely on this host" in notices[0]
         assert "watchdog_end_leftovers_mid_turn" not in notices[0]
+
+    @pytest.mark.asyncio
+    async def test_a_linux_host_that_refuses_pidfd_open_promises_nothing(self) -> None:
+        """The pinned terminator signals only through a pidfd: without one, no recycle
+        or opt-in can end a leftover, so the notice names neither."""
+        manager = _manager()
+        manager._sessions["dashboard:x"] = _stub(busy=True)
+        manager.reset = AsyncMock(return_value=True)
+        notices: list[str] = []
+        manager.on_leftover_memory = lambda key, text: notices.append(text)
+        end = await _tick(manager, pidfd=False)
+        end.assert_not_called()
+        assert "cannot end them safely on this host" in notices[0]
+        assert "recycles it" not in notices[0]
+        assert "watchdog_end_leftovers_mid_turn" not in notices[0]
+
+    def test_can_end_leftovers_needs_linux_and_a_pidfd(self, monkeypatch) -> None:
+        pc = session_pid.platform_compat
+        monkeypatch.setattr(pc, "IS_LINUX", True)
+        monkeypatch.setattr(_process_group_supervisor, "can_reap", lambda: True)
+        assert leftovers_mod.can_end_leftovers() is True
+        monkeypatch.setattr(_process_group_supervisor, "can_reap", lambda: False)
+        assert leftovers_mod.can_end_leftovers() is False
+        monkeypatch.setattr(_process_group_supervisor, "can_reap", lambda: True)
+        monkeypatch.setattr(pc, "IS_LINUX", False)
+        assert leftovers_mod.can_end_leftovers() is False
 
     def test_only_a_real_true_turns_the_opt_in_on(self) -> None:
         on = SimpleNamespace(session=SimpleNamespace(watchdog_end_leftovers_mid_turn=True))
