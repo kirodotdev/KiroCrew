@@ -4467,7 +4467,11 @@ before `spec.loader.exec_module(mod)`. Without the registration a module like
 `AttributeError` inside `dataclasses`; never register the copy under the real name.
 `load_private_copy(module_name, copy_name, monkeypatch)` from
 `kiro_crew.testing.module_table` does all three steps and names the copy inside the
-module's own package (`kiro_crew.<copy_name>`). That placement is load-bearing:
+module's own package (`kiro_crew.<copy_name>`; a package's `__init__` goes inside that
+package, so its relative imports still resolve). A loader that copies only a slice of a
+module with `exec` names its namespace inside the package the same way. A test that
+runs a copy only while it loads, and keeps no registration, passes
+`pytest.MonkeyPatch.context()`. Naming the copy inside the package is load-bearing:
 `--cov=kiro_crew` is a package source, so coverage.py judges a module by its `__name__`,
 and a copy named outside the package goes unmeasured on any xdist worker that had not
 traced the file already. The branch only the copy runs (a missing `fcntl`, a missing
