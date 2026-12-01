@@ -1,7 +1,8 @@
 """``memory_recall`` ``open``: the turns around where a member memory was recorded.
 
-Only a member (V2) store answers it. A member store is filled from the sessions
-bound to that member (its own chat and its workers), so showing the caller the
+Only a member (V2) store shows turns; a global (V1) memory gets its text, quote
+and :data:`NOTICE_MEMBER_ONLY` (:func:`open_global`). A member store is filled
+from the sessions bound to that member (its own chat and its workers), so showing the caller the
 turns of a source session crosses no person or workspace boundary as long as the
 source is checked again at read time. :func:`open_memory` shows turns only when
 every check passes for the SOURCE session:
@@ -172,6 +173,19 @@ def _source_visible(log: Any, source_key: str, caller_key: str, store_name: str)
         return store_of_session(log, source_key) == store_name
     except Exception:  # noqa: BLE001 -- an unreadable binding is not the caller's store
         return False
+
+
+def open_global(store: Any, record_id: str) -> dict:
+    """Answer ``open`` for *record_id* in a global (V1) store: its text and quote, never turns.
+
+    A V1 store is filled from every workspace's unowned sessions, so its source
+    turns are not shown. Blocking database IO: run it off the event loop.
+    """
+    record = find_record(store, record_id)
+    if record is None:
+        return {"error": "No live memory has that id.", "code": "memory_not_found"}
+    record.pop("position")
+    return {"memory": record, "notice": NOTICE_MEMBER_ONLY}
 
 
 def open_memory(log: Any, store: Any, store_name: str, record_id: str, caller_key: str) -> dict:

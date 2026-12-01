@@ -16,7 +16,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.memory_recall_open import NOTICE_MEMBER_ONLY, open_memory
+from kiro_crew.memory_recall_open import NOTICE_MEMBER_ONLY, open_global, open_memory
 
 from ._shared import _redact_memory_field
 
@@ -46,11 +46,14 @@ async def open_response(
             {"error": "The member's memory is unavailable.", "code": "store_unavailable"},
             status=503,
         )
-    if tier is None or getattr(tier, "algorithm_version", "") != "v2":
+    if tier is None:
         return web.json_response({"notice": NOTICE_MEMBER_ONLY})
-    session = request.headers.get("X-Session-Key", "")
-    payload = await asyncio.to_thread(
-        open_memory, getattr(state, "conversation_log", None), tier, name, record_id, session
-    )
+    if getattr(tier, "algorithm_version", "") != "v2":
+        payload = await asyncio.to_thread(open_global, tier, record_id)
+    else:
+        session = request.headers.get("X-Session-Key", "")
+        payload = await asyncio.to_thread(
+            open_memory, getattr(state, "conversation_log", None), tier, name, record_id, session
+        )
     status = _STATUS.get(str(payload.get("code", "")), 200)
     return web.json_response(_redact_memory_field(payload), status=status)

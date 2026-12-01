@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from member_memory_helpers import declare_v2_store
+from member_memory_helpers import env as _member_env
+from member_memory_helpers import request
 
 from kiro_crew import context, memory_record_position
+from kiro_crew.dashboard.handlers import memory_member
 from kiro_crew.history_derivation import TranscriptWithheld
 from kiro_crew.memory_recall_open import (
+    NOTICE_MEMBER_ONLY,
     NOTICE_NO_POSITION,
     NOTICE_UNAVAILABLE,
     open_memory,
 )
 from kiro_crew.memory_recall_open_render import EXCERPT_OPEN, render_open
 from kiro_crew.vector_memory import open_member_database
+
+env = _member_env
 
 STORE = "member-alice"
 
@@ -150,3 +158,33 @@ def test_a_long_span_keeps_its_ends_and_counts_the_gap(store) -> None:
     span = [t["text"] for t in answer["turns"] if t["in_span"]]
     assert span[0] == "turn 5" and span[-1] == "turn 69"
     assert f"… {65 - 16} turns omitted …" in render_open(answer)
+
+
+@pytest.mark.asyncio
+async def test_a_global_memory_shows_its_text_and_quote_but_no_turns(
+    env, _floor_monkeypatch
+) -> None:
+    tier = env.tiers[""]
+    tier._faiss_index = None
+    tier.set_semantic(
+        "pref.weekend",
+        "plan on Thursdays",
+        0.9,
+        "manual",
+        metadata={"source_ref": "USER: 'Thursday evenings'"},
+    )
+
+    async def opened(record_id: str):
+        query = {"mode": "open", "id": record_id, "store": "default"}
+        return await memory_member.api_memory_recall(request(env, query=query, owner=True))
+
+    response = await opened("key:pref.weekend")
+    assert response.status == 200
+    answer = json.loads(response.text)
+    assert "turns" not in answer and answer["notice"] == NOTICE_MEMBER_ONLY
+    assert render_open(answer).splitlines() == [
+        '[memory:key:pref.weekend] pref.weekend: "plan on Thursdays"',
+        "Quote: USER: 'Thursday evenings'",
+        NOTICE_MEMBER_ONLY,
+    ]
+    assert (await opened("key:missing")).status == 404

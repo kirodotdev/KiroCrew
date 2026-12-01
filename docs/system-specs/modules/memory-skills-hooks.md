@@ -617,8 +617,9 @@ answer is the record and quote with "The original conversation is no longer
 available": a deleted or trashed session (archive segments left by a delete are
 never read for it), a rewritten span (regenerate, rewind and fork drops are not
 in the corpus), a temporary or incognito source, another Bot's or another
-workspace's session. A V1 store answers only that turns are shown for a Bot's
-own memory.
+workspace's session. A V1 (global) memory answers with its record and quote and
+the line that nearby turns are shown only for a Bot's own memory, never turns: a
+V1 store is filled from every workspace's unowned sessions.
 Storage failure rolls back the whole pass, but a fact whose model-authored
 metadata fails validation affects only that fact
 (`memory_record_metadata.normalize_extracted_metadata`).
