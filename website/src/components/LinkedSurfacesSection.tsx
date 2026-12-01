@@ -67,6 +67,8 @@ import { slotRowByKey } from '../store/slotIndex'
 type ChannelRow = {
   key: string
   channel: string
+  /** Where this row's failure notice is kept: the channel for a bound row, the destination for an offer. */
+  errorKey: string
   label: string
   /**
    * An OFFER's destination discriminator, rendered as the row's muted sub-line
@@ -225,6 +227,11 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
   const rowErrorId = (channel: string) => (
     `${rowErrorIdPrefix}-${encodeURIComponent(channel)}`
   )
+  // An offer is one destination, and a channel can offer several (every Slack
+  // channel the bot lists), so its failure and its spinner belong to that
+  // destination, not to every offer on the channel. A bound row keeps the
+  // channel as its key: a session holds one binding per channel.
+  const offerKey = (target: ConfiguredChannelTarget) => `${target.channel_type}:${target.target_id}`
 
   const notify = (kind: 'success' | 'error', title: string) => {
     dispatch(addNotification({ ts: String(Date.now()), title, body: '', kind }))
@@ -341,7 +348,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       }))
       dispatch(patchSlotLink({ key: slotKey, channel: 'slack', patch: { paused: false } }))
     },
-    onError: (e, target) => failRow('slack', i18nT('components.linkedSurfacesSection.connect_failed', {
+    onError: (e, target) => failRow(offerKey(target), i18nT('components.linkedSurfacesSection.connect_failed', {
       label: target.label || labelFor('slack', 'Slack'), reason: failure(e),
     })),
   })
@@ -364,7 +371,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       const occupied = e instanceof ApiError
         && e.status === 409
         && parseErrorCode(e.body) === 'conversation_occupied'
-      failRow(target.channel_type, occupied
+      failRow(offerKey(target), occupied
         ? i18nT('components.linkedSurfacesSection.held_elsewhere', { label: target.label })
         : i18nT('components.linkedSurfacesSection.connect_failed', {
           label: target.label, reason: failure(e),
@@ -434,6 +441,12 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       : connectMirror.isPending
         ? connectMirror.variables?.channel_type ?? null
         : null
+  // The offer a connect is in flight for: the spinner lands on that destination only.
+  const pendingOffer = connectSlack.isPending && connectSlack.variables
+    ? offerKey(connectSlack.variables)
+    : connectMirror.isPending && connectMirror.variables
+      ? offerKey(connectMirror.variables)
+      : null
   // The Unlink item spins on its own: it is a separate control on the same
   // channel, and sharing the row's spinner would freeze the toggle for a click
   // it did not receive.
@@ -496,6 +509,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
     rows.push({
       key: `${channel}:${primary.target}`,
       channel,
+      errorKey: channel,
       label: labelFor(channel, primary.label),
       connected,
       pending: pendingChannel === channel,
@@ -550,6 +564,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
     rows.push({
       key: `${target.channel_type}:${target.target_id}`,
       channel: target.channel_type,
+      errorKey: offerKey(target),
       // The DESTINATION's own label here, not the brand label. Several
       // destinations on one channel can be offered at once, and the brand label
       // collapses them into identical "Connect to Slack" rows — so a click would
@@ -565,13 +580,13 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       stillLinked: false,
       driven: false,
       bornIn: false,
-      pending: pendingChannel === target.channel_type,
+      pending: pendingOffer === offerKey(target),
       disabledReason: target.available
         ? ''
         : target.unavailable_reason || i18nT('components.linkedSurfacesSection.unavailable'),
       toggle: () => {
         if (pendingChannel === target.channel_type) return
-        clearRow(target.channel_type)
+        clearRow(offerKey(target))
         if (target.channel_type === 'slack') connectSlack.mutate(target)
         else connectMirror.mutate(target)
       },
@@ -756,16 +771,16 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
             ArrowDown still reaches the hand-off first — the channel's two actions
             share this one error slot, since a failure of either is a failure of
             that channel's row. */}
-        {rowErrors[row.channel] && (
+        {rowErrors[row.errorKey] && (
           <>
             <div className="px-2 pb-1.5 max-w-[280px]">
               <ErrorNotice
-                id={rowErrorId(row.channel)}
+                id={rowErrorId(row.errorKey)}
                 variant="inline"
                 className="whitespace-normal text-[11px]"
-                message={rowErrors[row.channel]}
-                onDismiss={() => clearRow(row.channel)}
-                testId={`linked-surfaces-error-${row.channel}`}
+                message={rowErrors[row.errorKey]}
+                onDismiss={() => clearRow(row.errorKey)}
+                testId={`linked-surfaces-error-${row.errorKey}`}
               />
             </div>
             {/* The keyboard-reachable hand-off to the agent, in the SAME branch
@@ -787,8 +802,8 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
               * item, as the hand-off reads everywhere else in the dashboard. */}
             <ErrorNoticeMenuItem
               Item={Item}
-              message={rowErrors[row.channel]}
-              describedBy={rowErrorId(row.channel)}
+              message={rowErrors[row.errorKey]}
+              describedBy={rowErrorId(row.errorKey)}
               outcome={staleRows[row.channel]
                 ? i18nT('components.linkedSurfacesSection.ask_agent_stale_outcome')
                 : undefined}
