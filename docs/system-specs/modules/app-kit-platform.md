@@ -12763,8 +12763,9 @@ its agent must be one the declaration names, and its transcript must still be on
 (`session_map.session_files_resumable`, read off the loop before any lock). The seed is
 then one step under the session map's own lock: `SessionManager.seed_conversation_if_unmapped`
 (through `SessionAllocationService` to `SessionMap.seed_if_unmapped`, a `_guarded` method of
-`session_map_store`) reads the in-memory mapping of `dashboard:<key>` and, only when it maps
-nothing, sets the record's id, provider and directory, so no binding (another prepare, or the
+`session_map_store`) reads the in-memory entry of `dashboard:<key>`, its live `sid` only and
+never `mapped_sid`'s `discarded_sid` fallback, and, only when it maps no live conversation,
+sets the record's id, provider and directory, so no binding (another prepare, or the
 person's first turn through an ordinary `set`) lands between the check and the seed, and a
 conversation the chat already maps is never replaced. On the loop that `set` defers its
 write, so no disk write is made under the lock; the prepare then awaits `sessions.aflush()`
@@ -12780,7 +12781,9 @@ writes one `_audit_app_allow` row and each refusal one `_audit_app_denial` row u
 declared `folder` is found or created in one `state.mutate_folders` transaction: a hidden
 folder of that name is shown again, one in a Bot's home (`mate_folders.home_owner_of`)
 is never taken, and a write failure answers no folder id. The answer is
-`PreparedLaunch(key, folder_id, agent)`. The create that follows is the page's
+`PreparedLaunch(key, folder_id, agent, resume_armed)`, `resume_armed` true only when the
+chat's first turn will load the recorded transcript (this seed was saved, or the chat already
+maps it), so a chat that keeps its own conversation is never reported armed. The create that follows is the page's
 `createChat`, held to the declaration as above and unchanged by this.
 
 **Adopted onto its own repository.** The wheel pins Code Review Sage

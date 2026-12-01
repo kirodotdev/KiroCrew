@@ -409,9 +409,9 @@ def _keep_transcript(provider: Any) -> None:
 async def _keep_resumable(app: str, sessions: Any, key: str, provider: Any) -> str:
     """Keep *key*'s transcript and record it as *app*'s own turn; its record id, or ``""``.
 
-    Read from the session manager's own map (the session id and the provider label it
-    recorded for *key*), its record of the agent and the session's own directory, never
-    from anything the app or the agent wrote. ``keep_transcript`` is set
+    Read from the gateway's own objects: the session's live id and directory from its
+    provider, the provider label from the session manager's map and the agent from its
+    record, never from anything the app or the agent wrote. ``keep_transcript`` is set
     (:func:`_keep_transcript`) before the record is written, so a failed write only
     leaves an unrecorded transcript, never a record of a deleted one. A session outside the persistent memory mode keeps no
     transcript, a session the map labels with another harness than Kiro CLI's leaves
@@ -421,7 +421,10 @@ async def _keep_resumable(app: str, sessions: Any, key: str, provider: Any) -> s
     from kiro_crew.apps import app_turn_transcripts
 
     try:
-        sid = str(sessions.mapped_sid(key) or "")
+        # The live id of the session that just ran, as its provider reports it: never
+        # ``mapped_sid``, whose ``discarded_sid`` fallback names a conversation the map
+        # emptied on purpose.
+        sid = str(getattr(provider, "session_id", "") or "")
         label = str(sessions.conversation_provider(key) or "") or PROVIDER_LABEL_DEFAULT
         agent = str(sessions.get_agent(key) or "")
         cwd = str(getattr(provider, "cwd", "") or "")

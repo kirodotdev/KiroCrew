@@ -423,17 +423,23 @@ def seed_if_unmapped(
 ) -> tuple[str, bool]:
     """Map *key* to *sid* only while it maps no conversation, in one step under the lock.
 
-    ``(the id *key* maps after, whether this call mapped it)``. The check is the
-    in-memory :meth:`SessionMap.mapped_sid`, so no other writer, an ordinary allocation's
-    :meth:`SessionMap.set` included, lands between it and the write. Nothing here
+    ``(the id *key* maps after, whether this call mapped it)``. The check reads the
+    entry's live ``sid`` in memory, never :meth:`SessionMap.mapped_sid`, whose
+    ``discarded_sid`` fallback is history and not a resumable conversation, so no other
+    writer, an ordinary allocation's :meth:`SessionMap.set` included, lands between it
+    and the write. Nothing here
     touches the disk on the event loop: :func:`_save` defers the write there, and a
     caller that needs it durable awaits :func:`aflush` after this returns, outside the
     lock.
     """
-    current = self.mapped_sid(key)
-    if current:
-        return current, False
-    self.set(key, sid, provider=provider, cwd=cwd)
+    matched, entry = self._resolve_alias(key)
+    live = entry.get("sid") if entry else ""
+    if isinstance(live, str) and live:
+        return live, False
+    # An entry whose sid was emptied in place (a provider switch, a poisoned
+    # conversation, a stale transcript) keeps only ``discarded_sid``, which is history
+    # and never a conversation to keep: it is seeded, on the key it resolves to.
+    self.set(matched if entry else key, sid, provider=provider, cwd=cwd)
     return sid, True
 
 

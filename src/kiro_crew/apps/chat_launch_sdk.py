@@ -78,11 +78,18 @@ class ChatLaunchRefused(PermissionError):
 
 @dataclass(frozen=True)
 class PreparedLaunch:
-    """What the page's create carries: the key, the folder id, the resumed agent."""
+    """What the page's create carries: the key, the folder id, the resumed agent.
+
+    ``resume_armed`` is True only when the chat's first turn will load the recorded
+    transcript: this prepare's seed was saved, or the chat already maps that very
+    transcript. It is False for a chat that keeps a conversation of its own, which a
+    resume never replaces, and when no resume was asked.
+    """
 
     key: str
     folder_id: str = ""
     agent: str = ""
+    resume_armed: bool = False
 
 
 def _audit(app: str, resource: str, reason: str = "") -> None:
@@ -193,8 +200,9 @@ class ChatLaunchSDK:
         if taken:
             raise self._refuse(KEY_TAKEN, resource, taken)
         agent = ""
+        armed = False
         if resume:
-            agent = await self._arm_resume(state, key, resume, launch, resource)
+            agent, armed = await self._arm_resume(state, key, resume, launch, resource)
         folder_id = ""
         mutate = getattr(state, "mutate_folders", None)
         if launch.folder and callable(mutate):
@@ -202,12 +210,12 @@ class ChatLaunchSDK:
                 folder_id = str(await mutate(_folder_mutation(launch.folder)))
             except Exception:  # noqa: BLE001 - filing is a nicety, the chat is not
                 logger.warning("app %s: the declared chat folder was not written", app)
-        return PreparedLaunch(key=key, folder_id=folder_id, agent=agent)
+        return PreparedLaunch(key=key, folder_id=folder_id, agent=agent, resume_armed=armed)
 
     async def _arm_resume(
         self, state: Any, key: str, resume: str, launch: Any, resource: str
-    ) -> str:
-        """Seed the chat *key* from the record *resume*; the record's agent."""
+    ) -> tuple[str, bool]:
+        """Seed the chat *key* from the record *resume*; the record's agent, and whether armed."""
         from kiro_crew.apps import app_turn_transcripts
 
         try:
@@ -252,7 +260,9 @@ class ChatLaunchSDK:
         if not seeded:
             if not armed:
                 raise self._refuse(KEY_TAKEN, resource, "the chat's mapping could not be read")
-            return recorded.agent
+            # The chat holds a live conversation and keeps it: armed only when that is the
+            # recorded transcript already, never reported armed for another one.
+            return recorded.agent, armed == recorded.sid
         # Published to the other prepares of this chat in the same loop step as the seed,
         # so none reads the unsaved mapping as armed; settled on every path below.
         outcome: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -275,7 +285,7 @@ class ChatLaunchSDK:
         if code:
             raise self._refuse(code, resource, "the chat's resume could not be saved")
         _audit(self._app, f"{resource} resume={resume}")
-        return recorded.agent
+        return recorded.agent, True
 
 
 __all__ = [

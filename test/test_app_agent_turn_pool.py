@@ -56,6 +56,7 @@ class _Provider:
         self.cwd = cwd
         self.memory_mode = memory_mode
         self.client = _SessionClient()
+        self.session_id = ""
 
     @property
     def kept(self) -> list[bool]:
@@ -80,6 +81,8 @@ class _Manager:
         self.opened.append({"key": key, "agent": agent, **kwargs})
         self.agents[key] = agent or ""
         self.sids[key] = f"sid-{len(self.sids) + 1}"
+        # The live id the provider reports for the session it runs.
+        self.provider.session_id = self.sids[key]
         return self.provider, True, False
 
     def get_agent(self, key: str) -> str:
@@ -456,6 +459,24 @@ def test_a_session_outside_the_persistent_mode_records_nothing(
     manager = _Manager(_Provider(memory_mode="temporary"))
     answer = _run(_sdk(manager, tmp_path).pool().run("x", agent="a1", keep_transcript=True))
     assert answer.resume == "" and recorded == [] and manager.provider.kept == []
+
+
+def test_a_discarded_id_the_map_still_answers_is_never_recorded(
+    tmp_path, monkeypatch, streamed, admitted, recorded
+):
+    manager = _Manager()
+    real_open = manager.get_or_create
+
+    async def _open(key: str, agent: str | None = None, **kwargs: Any) -> Any:
+        opened = await real_open(key, agent=agent, **kwargs)
+        manager.provider.session_id = ""  # the session holds no live conversation
+        return opened
+
+    monkeypatch.setattr(manager, "get_or_create", _open)
+    # ``mapped_sid`` keeps answering the emptied conversation from ``discarded_sid``.
+    monkeypatch.setattr(manager, "mapped_sid", lambda key: "sid-discarded")
+    answer = _run(_sdk(manager, tmp_path).pool().run("x", agent="a1", keep_transcript=True))
+    assert answer.resume == "" and recorded == []
 
 
 def test_a_session_on_another_harness_records_nothing(tmp_path, streamed, admitted, recorded):

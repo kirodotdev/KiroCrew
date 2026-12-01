@@ -292,6 +292,7 @@ def test_control_a_recorded_turn_arms_the_chat_and_files_it(home, rows, declared
     prepared = _prepare(state, resume=rid)
 
     assert prepared.agent == "resume-probe--reviewer" and prepared.folder_id
+    assert prepared.resume_armed is True
     assert state.sessions.seeded == [("dashboard:resume-probe-followup-x", "sid-1", "acp", "/work")]
     assert state.sessions.flushes == 1
     assert [r[0] for r in rows] == ["allowed"]
@@ -303,7 +304,10 @@ def test_control_a_recorded_turn_arms_the_chat_and_files_it(home, rows, declared
 def test_a_chat_that_already_carries_a_conversation_is_never_reseeded(home, rows, declared):
     rid = _record()
     state = _State(_Sessions(mapped="sid-person"))
-    assert _prepare(state, resume=rid).agent == "resume-probe--reviewer"
+    prepared = _prepare(state, resume=rid)
+    assert prepared.agent == "resume-probe--reviewer"
+    # The caller can tell its resume was not armed: the chat keeps its own conversation.
+    assert prepared.resume_armed is False
     assert state.sessions.seeded == [] and rows == []
 
 
@@ -462,7 +466,7 @@ def test_the_persons_binding_that_lands_first_wins(home, rows, declared, tmp_pat
     smap.set("dashboard:resume-probe-followup-x", "sid-person")
     state = _State(_MapSessions(smap))  # type: ignore[arg-type]
     prepared = _prepare(state, resume=_record(sid="sid-app"))
-    assert prepared.agent == "resume-probe--reviewer"
+    assert prepared.agent == "resume-probe--reviewer" and prepared.resume_armed is False
     assert smap.mapped_sid("dashboard:resume-probe-followup-x") == "sid-person"
     assert rows == []
 
@@ -496,6 +500,33 @@ def test_the_map_lock_is_released_before_the_seed_is_written(
     _prepare(state, resume=_record(sid="sid-app"))
     assert free_at_write and all(free_at_write)
     assert smap.mapped_sid("dashboard:resume-probe-followup-x") == "sid-app"
+    assert [r[0] for r in rows] == ["allowed"]
+
+
+def test_a_chat_with_only_a_discarded_id_is_seeded_and_resumes_the_record(
+    home, rows, declared, tmp_path, monkeypatch
+):
+    from kiro_crew import session_map
+
+    sessions_dir = tmp_path / "kiro-sessions"
+    sessions_dir.mkdir()
+    monkeypatch.setattr(session_map, "_kiro_sessions_dir", lambda: sessions_dir)
+    for sid in ("sid-old", "sid-app"):
+        (sessions_dir / f"{sid}.json").write_text("{}", encoding="utf-8")
+        (sessions_dir / f"{sid}.jsonl").write_text(
+            "x" * (session_map._RESUMABLE_JSONL_MIN_BYTES + 8), encoding="utf-8"
+        )
+    smap = _real_map(tmp_path)
+    key = "dashboard:resume-probe-followup-x"
+    smap.set(key, "sid-old")
+    smap.clear_sid(key)
+    # The emptied conversation still answers ``mapped_sid`` from ``discarded_sid``.
+    assert smap.mapped_sid(key) == "sid-old" and smap.get(key) is None
+    state = _State(_MapSessions(smap))  # type: ignore[arg-type]
+    prepared = _prepare(state, resume=_record(sid="sid-app"))
+    assert prepared.resume_armed is True
+    # The chat's first turn resumes from ``get``: the recorded transcript.
+    assert smap.get(key) == "sid-app"
     assert [r[0] for r in rows] == ["allowed"]
 
 
