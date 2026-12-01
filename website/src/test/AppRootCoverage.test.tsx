@@ -15,6 +15,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import { setUpdateProgress, sseConnected, sseDisconnected } from '../store/dashboardSlice'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
@@ -661,6 +662,6 @@ describe('App — Developer page route', () => {
 
   it('still serves the old /developer route', async () => {
     renderWithProviders(<App />, { route: '/developer' })
-    expect(await screen.findByTestId('developer-page')).toBeInTheDocument()
+    expect(await screen.findByTestId('developer-page', undefined, LAZY_ROUTE_CHUNK)).toBeInTheDocument()
   })
 })
