@@ -22,6 +22,7 @@ import {
   CheckCircle2,
   AlertCircle,
   Save,
+  GitCommitHorizontal,
 } from 'lucide-react'
 import { SidePanelGlyph } from '../../components/SidePanelGlyph'
 import { api } from '../../api/client'
@@ -30,6 +31,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn, Input } from '../../components/ui'
 import { useRunSnapshot } from '../../components/workflows/useRunSnapshot'
 import WorkflowSourceCode from '../../components/workflows/WorkflowSourceCode'
+import { lazyRetry } from '../../components/lazyRetry'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { openActivityToTab, switchSlot } from '../../store/chatSlice'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
@@ -37,6 +39,15 @@ import type { ChatMessage } from '../../types'
 
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+
+/** Loaded on Update existing… only, so the chat's first-load chunk stays in
+ *  budget. A chunk that fails to load shows one line in the card's footer. */
+const UpdateFromRunModal = lazyRetry(() => import('../../components/workflows/UpdateFromRunModal'), {
+  layout: 'inline',
+  title: () => i18nT('pages.chat.workflowRunCard.update_load_failed'),
+  scope: 'workflow-update-from-run',
+})
+
 /** The `workflow_run` tool result reads "Started workflow run `wf_NNNNNN`…"
  *  (see the workflow_run handler in mcp_core.py). Matching that phrase both
  *  identifies the call as a launch and captures its run id — and works for
@@ -127,6 +138,12 @@ const WorkflowRunCard = memo(function WorkflowRunCard({
   const [saveSlug, setSaveSlug] = useState('')
   const [saveDescription, setSaveDescription] = useState('')
   const [savedSlug, setSavedSlug] = useState('')
+  const [updateOpen, setUpdateOpen] = useState(false)
+  const [updated, setUpdated] = useState<{ command: string; revision: number } | null>(null)
+  // A run of a saved workflow is already in the library: the server refuses
+  // both a save and an update of it (`already_saved`). Only a loaded snapshot
+  // says which kind of run this is.
+  const reusable = !!snapshot && !snapshot.workflow_id
 
   const name = sanitizeLlmOutput(
     (snapshot?.name || run?.name || parseLaunchLabel(message) || runId).slice(
@@ -236,10 +253,41 @@ const WorkflowRunCard = memo(function WorkflowRunCard({
         {(status === 'failed' || status === 'cancelled') && errMsg && (
           <ErrorNotice variant="inline" message={errMsg} askAgent className="mt-1" testId="workflow-run-card-error" />
         )}
+        {/* Save and Update wait on the snapshot, so a failed load says why
+            they are missing here rather than only inside the Save dialog. */}
+        {status === 'finished' && !snapshot && sourceError && (
+          <ErrorNotice
+            variant="inline"
+            message={i18nT('pages.chat.workflowRunCard.source_unavailable')}
+            askAgent
+            className="mt-1"
+            testId="workflow-run-card-source-error"
+          />
+        )}
         {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
-        {status === 'finished' && (
-          <div className="mt-2 pt-2 border-t border-accent/15 flex justify-end">
-            {savedSlug ? (
+        {status === 'finished' && reusable && (
+          <div className="mt-2 pt-2 border-t border-accent/15 flex flex-wrap justify-end gap-2">
+            {updated ? (
+              <Btn
+                onClick={() => navigate('/capabilities?tab=workflows')}
+                className="font-mono border-border-strong bg-bg-elevated"
+              >
+                {i18nT('pages.chat.workflowRunCard.update_done', {
+                  command: updated.command,
+                  revision: updated.revision,
+                })}
+              </Btn>
+            ) : savedSlug ? null : (
+              <Btn
+                className="border-border-strong bg-bg-elevated"
+                onClick={() => setUpdateOpen(true)}
+                disabled={sourceLoading}
+              >
+                <GitCommitHorizontal className="lucide-inline" />
+                {i18nT('pages.chat.workflowRunCard.update_existing')}
+              </Btn>
+            )}
+            {updated ? null : savedSlug ? (
               <Btn
                 onClick={() => navigate('/capabilities?tab=workflows')}
                 className="font-mono border-border-strong bg-bg-elevated"
@@ -261,6 +309,16 @@ const WorkflowRunCard = memo(function WorkflowRunCard({
           </div>
         )}
       </div>
+      {updateOpen ? (
+        <UpdateFromRunModal
+          runId={runId}
+          onClose={() => setUpdateOpen(false)}
+          onUpdated={(next) => {
+            setUpdated(next)
+            setUpdateOpen(false)
+          }}
+        />
+      ) : null}
       <Modal
         open={saveOpen}
         onClose={() => setSaveOpen(false)}

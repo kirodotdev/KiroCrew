@@ -76,6 +76,28 @@ async def test_update_run_definition_refuses_without_writing(tmp_path) -> None:
     assert library.get(plan["id"])["revision"] == 1
 
 
+async def test_update_run_definition_refuses_a_ref_that_reaches_another_workflow(
+    tmp_path,
+) -> None:
+    library = WorkflowDefinitionLibrary(tmp_path)
+    previewed = library.create(source=GOOD_SCRIPT, name="Demo")
+    other = library.create(source=GOOD_SCRIPT, name="Other")
+    svc = WorkflowService(sessions=FakeSessions([]), persist=False, definition_library=library)
+    run_id = await _finished_run(svc, EDITED_SCRIPT)
+
+    refused = await svc.update_run_definition(
+        run_id,
+        other["slug"],
+        expected_revision=1,
+        expected_source_sha256=EDITED_SHA,
+        expected_id=previewed["id"],
+    )
+
+    assert refused["conflict"] is True
+    assert library.get(other["id"])["revision"] == 1
+    assert library.get(previewed["id"])["revision"] == 1
+
+
 async def test_update_run_definition_refuses_a_saved_invocation(tmp_path) -> None:
     library = WorkflowDefinitionLibrary(tmp_path)
     saved = library.create(source=GOOD_SCRIPT, name="Demo")
@@ -120,6 +142,17 @@ async def test_preview_suggests_the_workflow_named_by_the_script(tmp_path) -> No
     assert by_lineage["target"]["id"] == parent["id"]
     assert explicit["target"]["id"] == parent["id"]
     assert none["ok"] is True and none["target"] is None
+
+
+async def test_preview_never_suggests_a_read_only_builtin(tmp_path) -> None:
+    library = WorkflowDefinitionLibrary(tmp_path)
+    assert library.get("ci-red-triage")["builtin"] is True
+    svc = WorkflowService(sessions=FakeSessions([]), persist=False, definition_library=library)
+    run = await _finished_run(svc, EDITED_SCRIPT, name="CI Red Triage")
+
+    preview = await svc.preview_run_definition_update(run)
+
+    assert preview["ok"] is True and preview["target"] is None
 
 
 async def test_preview_skips_a_lineage_whose_revision_is_not_an_ascii_number(tmp_path) -> None:

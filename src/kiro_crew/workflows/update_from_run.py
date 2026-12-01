@@ -48,12 +48,14 @@ async def update(
     *,
     expected_revision: int,
     expected_source_sha256: str,
+    expected_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Append the run's source as the saved workflow's next revision, or refuse.
 
     ``not_found`` names the run and ``definition_not_found`` the saved workflow.
     The source is read once, before any await, so the bytes written are the bytes
-    whose digest was checked.
+    whose digest was checked. With ``expected_id`` (the workflow the caller
+    previewed), a ref that now reaches another workflow is a ``conflict``.
     """
     handle = await service._reusable_run(run_id)
     if isinstance(handle, dict):
@@ -87,7 +89,7 @@ async def update(
         workflow_ref,
         source=source,
         expected_revision=expected_revision,
-        expected_id=str(current["id"]),
+        expected_id=expected_id or str(current["id"]),
     )
     # Deleted between the read above and the write: the run itself still exists.
     return _definition_not_found() if out.get("not_found") else out
@@ -126,7 +128,8 @@ def _suggest_target(service: Any, handle: RunHandle, source: str) -> Optional[di
 
     In order: the definition an edited rerun came from, a Python script's
     ``META["adapted_from"]``, then the slug of the script's ``META`` name and of
-    the run's name. Only a definition of the run's format is suggested.
+    the run's name. Only a definition of the run's format is suggested, and
+    never a read-only built-in, which refuses every update.
     """
     refs: list[str] = []
     if handle.derived_from_workflow_id:
@@ -143,6 +146,10 @@ def _suggest_target(service: Any, handle: RunHandle, source: str) -> Optional[di
     with service._definition_lock:
         for ref in dict.fromkeys(refs):
             definition = service._definition_library.get(ref)
-            if definition is not None and _format(definition) == handle.source_format:
+            if (
+                definition is not None
+                and not definition.get("builtin")
+                and _format(definition) == handle.source_format
+            ):
                 return definition
     return None
