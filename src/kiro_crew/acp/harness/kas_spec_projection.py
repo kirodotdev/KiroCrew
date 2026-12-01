@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import agent as agent_mod
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp.default_crew_servers import with_default_crew_servers
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
@@ -264,7 +265,7 @@ def resolve_projected_spec(
         # is shipped over the wire.
         try:
             base = paths_mod.project_agents_dir(work_dir or ".").resolve()
-            target = (base / ref).resolve()
+            target = platform_compat.resolve_refusing_loops(base / ref)
         except (OSError, RuntimeError) as exc:  # a symlink loop in the checkout
             raise KasAgentTranslationError(
                 f"agent {agent!r} is declared by a project checkout whose prompt path "
