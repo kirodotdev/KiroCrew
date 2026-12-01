@@ -197,6 +197,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/responses/{response_id}/input_items"): RouteAccess(
         "crew_api.responses.input_items.resolve", PREVIEW
     ),
+    # The same two checks (crew_api_response_cancel): a turn is stopped by its owner.
+    # Contract test: test_crew_api_response_cancel.py.
+    ("POST", "/v1/responses/{response_id}/cancel"): RouteAccess(
+        "crew_api.responses.cancel", PREVIEW
+    ),
     # The same two checks (crew_api_conversations): a conversation is its owner's.
     # Contract test: test_crew_api_conversations.py.
     ("POST", "/v1/conversations"): RouteAccess("crew_api.conversations.create", PREVIEW),

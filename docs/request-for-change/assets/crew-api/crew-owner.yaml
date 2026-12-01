@@ -1389,10 +1389,12 @@ components:
           enum:
           - timeout
           - gateway_restart
+          - turn_cancelled
           - null
           description: 'Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped
             waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request
-            was still waiting or had ended without its ending being written.'
+            was still waiting or had ended without its ending being written. turn_cancelled: POST
+            /v1/responses/{response_id}/cancel cancelled the turn that was waiting on it.'
         decided_by:
           type:
           - object

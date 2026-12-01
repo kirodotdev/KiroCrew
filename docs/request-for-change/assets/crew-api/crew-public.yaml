@@ -476,10 +476,35 @@ paths:
       x-crew-tier: public
       x-crew-scope: responses:write
       x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        request-headers:
+        - Idempotency-Key
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/chat_api/turn_stop.py:822 (api_chat_slot_stop)
       x-crew-coverage: done
-      description: An already finished turn returns its current state without error. A cancelled turn has status=cancelled.
+      x-crew-stability: preview
+      description: 'An already finished turn returns its current state without error. A cancelled turn has status=cancelled.
+        A tool approval the turn was waiting on reads expired with reason turn_cancelled and can no longer be answered.
+        Proposed amendments, 2026-12-01, waiting for a maintainer''s sign-off: (1) The answer waits until the turn
+        has ended and is kept. The wait lasts at most the engine''s stop limit (`agent.soft_stop_budget_secs`, 10
+        seconds unless set) after the stop was sent. A turn that has not ended by then answers 200 with status
+        in_progress; the stop was sent, and the caller reads the turn again. (2) A turn that ended by itself while
+        the stop was on its way answers the state it reached, completed or failed. An approval the cancel had already
+        refused still reads expired with reason turn_cancelled; its tool did not run. The approval is refused before
+        the stop is sent, and its record is written to disk after that, no later than when the stop returns. A
+        gateway process that ends before that write reads the approval expired with reason gateway_restart after
+        the restart. A turn that runs in a conversation writes approval.decided for it, with state expired and
+        expired_reason turn_cancelled, ahead of its turn.completed. (3) A turn that is not kept
+        (see GET /v1/responses/{response_id}) cannot be named, running or not; cancelling it is 404 not_found.
+        (4) A turn answered as JSON gives its id only when it ends; the id of a running turn comes from the first
+        event of a streamed answer, or from turn.started on its conversation''s event stream. (5) Idempotency-Key
+        is accepted and not read; a repeated call answers as the first did. (6) The request body is not read.'
   /v1/responses/{response_id}/input_items:
     get:
       operationId: get_v1_responses_response_id_input_items
