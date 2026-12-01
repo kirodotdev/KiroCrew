@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -580,15 +581,27 @@ class TestFirstGreetingOwed:
     @pytest.mark.asyncio
     async def test_a_crewmate_named_after_a_windows_device_owes_its_welcome_elsewhere(self):
         """``members/nul`` is the NUL device on Windows, so the welcome record a
-        crewmate named ``Nul`` owes must land in a directory of another name."""
+        crewmate named ``Nul`` owes must land in a directory of another name.
+
+        On Windows the Bot's own file ``mates/agents/Nul.json`` names that
+        device too, and a create whose Bot file cannot be written is refused
+        before anything is published, so there it owes no welcome at all."""
+        from kiro_crew.mate_config import crewmate_file_on_record
         from kiro_crew.members import WELCOME_OWED_FILENAME, members_root
 
+        cfg = _fake_config()
         status, data = await _post(
             {"name": "Nul", "kiro_agent": "kirocrew", "first_greeting": True},
-            _fake_config(),
+            cfg,
             installed=("kirocrew",),
         )
 
+        if sys.platform == "win32":
+            assert (status, data["code"]) == (409, "bot_config_unwritable")
+            assert cfg.saved == []
+            assert not crewmate_file_on_record("Nul")
+            assert list(members_root().glob("*/" + WELCOME_OWED_FILENAME)) == []
+            return
         assert status == 200
         assert re.fullmatch(r"nul-[0-9a-f]{12}", data["member_id"])
         assert (members_root() / data["member_id"] / WELCOME_OWED_FILENAME).is_file()
