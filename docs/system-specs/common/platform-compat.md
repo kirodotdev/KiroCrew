@@ -1047,7 +1047,11 @@ label never is) and the static side of
 this table. A shard passing is still not
 evidence that a gateway starts: files listed in
 `test/windows-collect-ignore.txt` are excluded on Windows, with further node ids in
-`test/windows-expected-failures.txt` and `test/macos-expected-failures.txt`.
+`test/windows-expected-failures.txt` and `test/macos-expected-failures.txt`. The
+Windows full-suite shard run also deselects the `static_scan` mark, which
+`test/static-scan-tests.txt` applies to tests that read the checkout as text and
+assert nothing about the host; Linux and macOS run them, and
+`test/test_static_scan_marks.py` holds each entry to that definition.
 What runs a real gateway on macOS and Windows is `ci.yml`'s `e2e-boot-matrix`
 job (`test/e2e/test_gateway_boot_matrix.py`), which boots one per test against
 the packaged fake ACP backend and asserts a completed prompt turn. Point a
