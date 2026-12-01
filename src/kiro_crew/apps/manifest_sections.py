@@ -842,9 +842,9 @@ class Permissions:
 
     def list_errors(self) -> list[str]:
         """Validation errors of the list-valued grants ``browserSites``, ``kiroOperations``
-        and ``browserRecipes`` (``manifest_permission_errors``)."""
+        and ``browserRecipes`` (``permission_list_errors``)."""
         # Deferred: the validators stay off an MCP server's pre-list import budget.
-        from kiro_crew.apps.manifest_permission_errors import list_grant_errors  # noqa: PLC0415
+        from kiro_crew.apps.permission_list_errors import list_grant_errors  # noqa: PLC0415
 
         return list_grant_errors(self)
 
