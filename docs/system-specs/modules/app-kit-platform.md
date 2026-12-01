@@ -7839,7 +7839,12 @@ is off (§33, row 5). So the one-time load, after the wheel copies, asks
 file contained in the tree once resolved, and only when the record is adopted under pin
 trust (`builtin_adoption_gate.adopted_under_pin_trust`) and the central execution
 decision admits it (`execution.app_execution_denied`, action `seams_load`, with its own
-admission row). It imports the hook under a namespace of its own
+admission row), and neither ceiling boot and enable apply refuses its activation: the
+governance `apps` scope, evaluated fail-closed (`manager_activation._app_activation_denied`),
+and the admission policy for a boot, whose kill-switch wins in every mode
+(`admission.app_admission_denied`, no built-in carve-out, since the record is not a wheel
+copy). A decision that cannot be read refuses, and a refusal writes an `app_seams_load`
+denial row (`adopted_seams._activation_refusal`). It imports the hook under a namespace of its own
 (`adopted_seams.namespace_root`), apart from the one the gateway loads the app's hooks
 under, so `module_loader.unload_app_modules` never removes what these providers import
 at call time, and calls it with `OwnIdRegistry`, which serves the registry's `SEAM_*`

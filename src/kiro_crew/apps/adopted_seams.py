@@ -121,12 +121,50 @@ def _load_hook(name: str, tree: Path, hook: str) -> Callable[..., Any]:
     return found
 
 
+def _activation_refusal(name: str) -> str:
+    """Why governance or admission keeps *name*'s code from running, or ``""``.
+
+    The same two ceilings boot and enable apply: the governance ``apps`` scope,
+    evaluated fail-closed, and the admission policy for a boot, whose kill-switch
+    wins in every mode. An adopted record is not a wheel copy, so no built-in
+    carve-out applies. A decision that cannot be read refuses. Blocking: it reads the
+    policy files.
+    """
+    from kiro_crew.apps.admission import app_admission_denied
+    from kiro_crew.apps.manager import get_app_manifest
+    from kiro_crew.apps.manager_activation import _app_activation_denied
+
+    try:
+        denied = _app_activation_denied(name, fail_closed=True)
+        if not denied:
+            denied = app_admission_denied(name, manifest=get_app_manifest(name), action="boot")
+    except Exception as exc:  # noqa: BLE001 - an unreadable ceiling is a refusal
+        return f"the activation decision could not be read: {type(exc).__name__}"
+    return denied or ""
+
+
+def _audit_refusal(name: str, reason: str) -> None:
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_api_access(
+            caller="gateway",
+            operation="app_seams_load",
+            outcome="denied",
+            resources=name,
+            error=reason,
+        )
+    except Exception:  # noqa: BLE001 - the refusal stands without its row
+        logger.debug("app %s: the seams-load denial row was not written", name, exc_info=True)
+
+
 def register_adopted_seams(name: str, registry: ModuleType) -> list[str]:
     """Register *name*'s adopted providers on *registry*; what the tree reported back.
 
     Answers ``[]`` without loading anything when the record is not adopted under pin
-    trust, when the central execution decision refuses it, or when its tree has no
-    hook. The hook's own return value, when it is a list of strings, is what it could
+    trust, when the central execution decision refuses it, when governance or the
+    admission policy refuses its activation (:func:`_activation_refusal`, with a
+    denial row), or when its tree has no hook. The hook's own return value, when it is a list of strings, is what it could
     not register, and each is logged. Raises what the import raises, for the caller
     to log.
     """
@@ -140,6 +178,11 @@ def register_adopted_seams(name: str, registry: ModuleType) -> list[str]:
     denied = app_execution_denied(name, action="seams_load", app_root=tree, caller="gateway")
     if denied:
         logger.warning("app %s: its seam providers were not loaded: %s", name, denied)
+        return []
+    refused = _activation_refusal(name)
+    if refused:
+        logger.warning("app %s: its seam providers were not loaded: %s", name, refused)
+        _audit_refusal(name, refused)
         return []
     try:
         register = _load_hook(name, tree, registry.ADOPTED_SEAMS_HOOK)

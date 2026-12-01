@@ -350,7 +350,14 @@ def adopted_tree(unloaded_registry, monkeypatch, tmp_path):
     (tree / "backend").mkdir(parents=True)
     (tree / "backend" / "seams.py").write_text(_ADOPTED_SEAMS, encoding="utf-8")
     (tree / "backend" / "helper.py").write_text(_ADOPTED_HELPER, encoding="utf-8")
-    state = {"trusted": True, "denied": None, "asked": []}
+    state: dict = {
+        "trusted": True,
+        "denied": None,
+        "governance": None,
+        "admission": None,
+        "asked": [],
+        "rows": [],
+    }
     monkeypatch.setattr(seams, "SEAM_FIXTURE", "fixture_seam", raising=False)
     monkeypatch.setattr(
         "kiro_crew.apps.builtin_adoption_pins.load_adoption_pins", lambda: {"fixture-app": None}
@@ -364,6 +371,26 @@ def adopted_tree(unloaded_registry, monkeypatch, tmp_path):
     monkeypatch.setattr(
         "kiro_crew.apps.execution.app_execution_denied", lambda name, **_kw: state["denied"]
     )
+
+    def _answer(key):
+        def _decide(name, **_kw):
+            if isinstance(state[key], Exception):
+                raise state[key]
+            return state[key]
+
+        return _decide
+
+    monkeypatch.setattr(
+        "kiro_crew.apps.manager_activation._app_activation_denied", _answer("governance")
+    )
+    monkeypatch.setattr("kiro_crew.apps.admission.app_admission_denied", _answer("admission"))
+    monkeypatch.setattr("kiro_crew.apps.manager.get_app_manifest", lambda name: None)
+
+    class _Rows:
+        def log_api_access(self, **row):
+            state["rows"].append(row)
+
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: _Rows())
     monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda name: tmp_path / name)
     root = adopted_seams.namespace_root("fixture-app")
     yield state
@@ -406,6 +433,26 @@ class TestAnAdoptedTreeWhoseWheelCopyIsGone:
         assert seams.provider("fixture_seam") is None
         root = adopted_seams.namespace_root("fixture-app")
         assert not [k for k in sys.modules if k.startswith(root)]
+
+    @pytest.mark.parametrize(
+        "key, value",
+        [
+            ("governance", "app 'fixture-app' is not allowed by the apps scope"),
+            ("admission", "app 'fixture-app' is banned (kill-switch)"),
+            ("governance", RuntimeError("policy unreadable")),
+            ("admission", OSError("policy unreadable")),
+        ],
+    )
+    def test_a_banned_or_disallowed_record_is_never_loaded(self, adopted_tree, key, value):
+        """The ceilings boot and enable apply hold here too, and an unreadable one refuses."""
+        from kiro_crew.apps import adopted_seams
+
+        adopted_tree[key] = value
+        assert seams.provider("fixture_seam") is None
+        root = adopted_seams.namespace_root("fixture-app")
+        assert not [k for k in sys.modules if k.startswith(root)], "its code ran"
+        assert [r["outcome"] for r in adopted_tree["rows"]] == ["denied"]
+        assert adopted_tree["rows"][0]["operation"] == "app_seams_load"
 
     def test_a_tree_without_the_hook_registers_nothing(self, adopted_tree, tmp_path):
         (tmp_path / "fixture-app" / "backend" / "seams.py").unlink()
