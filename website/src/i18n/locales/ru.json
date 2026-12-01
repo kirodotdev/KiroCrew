@@ -9976,7 +9976,11 @@
       "conductor_mode_row_lead_working": "Лид работает",
       "conductor_mode_pause_confirm_lead": "Останавливает текущий шаг лида. Пока пауза, новые исполнители не запускаются.",
       "reply_status_label": "Исполнители: {{status}}. Открыть панель исполнителей",
-      "reply_status_open": "Открыть панель исполнителей"
+      "reply_status_open": "Открыть панель исполнителей",
+      "bot_paused_notice_one": "Ты поставил этого Bot на паузу. Остановлен {{count}} исполнитель. Возобновить можно в его профиле.",
+      "bot_paused_notice_few": "Ты поставил этого Bot на паузу. Остановлено {{count}} исполнителя. Возобновить можно в его профиле.",
+      "bot_paused_notice_many": "Ты поставил этого Bot на паузу. Остановлено {{count}} исполнителей. Возобновить можно в его профиле.",
+      "bot_paused_notice_other": "Ты поставил этого Bot на паузу. Остановлено {{count}} исполнителя. Возобновить можно в его профиле."
     },
     "guideLayer": {
       "region_label": "Руководство",
@@ -23587,7 +23591,22 @@
       "profile_harness_source_settings": "Задано в Настройки → Agent Harness.",
       "profile_harness_source_legacy": "Задано agent.member_acp_backend в config.json.",
       "profile_harness_source_fallback": "В Настройки → Agent Harness выбрано {{settings}}, где Bots работать не могут, поэтому здесь {{harness}}.",
-      "profile_harness_source_worker_spec": "Воркеры этого Bot используют настройки, которые {{settings}} не поддерживает, поэтому здесь {{harness}}. Что изменить, указано в уведомлениях."
+      "profile_harness_source_worker_spec": "Воркеры этого Bot используют настройки, которые {{settings}} не поддерживает, поэтому здесь {{harness}}. Что изменить, указано в уведомлениях.",
+      "bot_pause": "Пауза",
+      "bot_resume": "Возобновить",
+      "bot_paused": "На паузе",
+      "bot_paused_row_label": "Этот Bot на паузе",
+      "bot_pause_confirm_title": "Поставить этого Bot на паузу?",
+      "bot_pause_confirm_now_one": "Сейчас останавливаются его текущий шаг и {{count}} работающий исполнитель.",
+      "bot_pause_confirm_now_few": "Сейчас останавливаются его текущий шаг и {{count}} работающих исполнителя.",
+      "bot_pause_confirm_now_many": "Сейчас останавливаются его текущий шаг и {{count}} работающих исполнителей.",
+      "bot_pause_confirm_now_other": "Сейчас останавливаются его текущий шаг и {{count}} работающего исполнителя.",
+      "bot_pause_confirm_hold": "Пока ты его не возобновишь, его пульс, проверки и собственные расписания пропускаются, а сообщения ждут.",
+      "bot_pause_confirm_not_held": "Не останавливаются: уже идущий запуск по расписанию, расписание, которое по очереди запускает несколько агентов, и чаты, где этот Bot запущен в другом месте.",
+      "bot_pause_failed": "Не удалось поставить этого Bot на паузу.",
+      "bot_resume_failed": "Не удалось возобновить этого Bot.",
+      "bot_pause_state_failed": "Не удалось проверить, стоит ли этот Bot на паузе.",
+      "bot_paused_schedules_line": "На паузе: пока ты его не возобновишь, его пульс, проверки и собственные расписания пропускаются."
     },
     "tasksCapacityCard": {
       "title": "Задачи и ёмкость",

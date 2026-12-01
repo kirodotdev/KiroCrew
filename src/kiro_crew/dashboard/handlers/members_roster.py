@@ -373,6 +373,10 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
     Takes the gateway state, never the request: the build is shared and outlives the
     caller that started it.
     """
+    from kiro_crew import crew_pause as _crew_pause
+
+    # The pause file is read before the rows: a row's ``paused`` reads it in memory.
+    await _crew_pause.ensure_loaded()
     # Loaded WITH the digest of the bytes it was parsed from. Every config-derived row
     # field below comes from this one load, and the per-row reconcile that writes them
     # into the member log runs several awaited reads later, so a save landing in
@@ -540,6 +544,9 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
         # from the live slot only so the roster never opens a transcript for it.
         row["participants"] = ordered_participants(slot) if slot is not None else []
         row["participants_dropped"] = participants_dropped(slot) if slot is not None else 0
+        # A Bot paused from its profile: its thread is a paused root. Omitted otherwise.
+        if slot_key and _crew_pause.root_paused(slot_key):
+            row["paused"] = True
         # Read BEFORE the roster observation and the transcript read below: a
         # slot with unflushed rows has speech on the member log the disk does
         # not hold yet, so its speech-only read must not become a correction.

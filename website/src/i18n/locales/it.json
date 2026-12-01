@@ -9750,7 +9750,10 @@
       "conductor_mode_row_lead_working": "Il lead è al lavoro",
       "conductor_mode_pause_confirm_lead": "Ferma il passo in corso del lead. Nessun nuovo worker parte durante la pausa.",
       "reply_status_label": "Esecutori: {{status}}. Apri il pannello Esecutori",
-      "reply_status_open": "Apri il pannello Esecutori"
+      "reply_status_open": "Apri il pannello Esecutori",
+      "bot_paused_notice_one": "Hai messo in pausa questo Bot. {{count}} worker fermato. Riprendilo dal suo profilo.",
+      "bot_paused_notice_many": "Hai messo in pausa questo Bot. {{count}} worker fermati. Riprendilo dal suo profilo.",
+      "bot_paused_notice_other": "Hai messo in pausa questo Bot. {{count}} worker fermati. Riprendilo dal suo profilo."
     },
     "guideLayer": {
       "region_label": "Guida",
@@ -23014,7 +23017,21 @@
       "profile_harness_source_settings": "Impostato in Impostazioni → Agent Harness.",
       "profile_harness_source_legacy": "Impostato da agent.member_acp_backend in config.json.",
       "profile_harness_source_fallback": "Impostazioni → Agent Harness è {{settings}}, su cui i Bot non possono girare, quindi qui è {{harness}}.",
-      "profile_harness_source_worker_spec": "I worker di questo Bot usano impostazioni che {{settings}} non sa gestire, quindi qui è {{harness}}. Le tue notifiche indicano cosa cambiare."
+      "profile_harness_source_worker_spec": "I worker di questo Bot usano impostazioni che {{settings}} non sa gestire, quindi qui è {{harness}}. Le tue notifiche indicano cosa cambiare.",
+      "bot_pause": "Metti in pausa",
+      "bot_resume": "Riprendi",
+      "bot_paused": "In pausa",
+      "bot_paused_row_label": "Questo Bot è in pausa",
+      "bot_pause_confirm_title": "Mettere in pausa questo Bot?",
+      "bot_pause_confirm_now_one": "Ferma ora il suo turno attuale e {{count}} worker in esecuzione.",
+      "bot_pause_confirm_now_many": "Ferma ora il suo turno attuale e {{count}} worker in esecuzione.",
+      "bot_pause_confirm_now_other": "Ferma ora il suo turno attuale e {{count}} worker in esecuzione.",
+      "bot_pause_confirm_hold": "Il suo battito, i suoi controlli e le sue pianificazioni vengono saltati, e i messaggi aspettano, finché non lo riprendi.",
+      "bot_pause_confirm_not_held": "Non si fermano: un’esecuzione pianificata già in corso, una pianificazione che esegue più agenti a turno e le chat che eseguono questo Bot altrove.",
+      "bot_pause_failed": "Impossibile mettere in pausa questo Bot.",
+      "bot_resume_failed": "Impossibile riprendere questo Bot.",
+      "bot_pause_state_failed": "Impossibile verificare se questo Bot è in pausa.",
+      "bot_paused_schedules_line": "In pausa: il suo battito, i suoi controlli e le sue pianificazioni vengono saltati finché non lo riprendi."
     },
     "tasksCapacityCard": {
       "title": "Attività e capacità",

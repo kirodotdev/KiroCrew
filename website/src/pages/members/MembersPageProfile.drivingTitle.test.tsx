@@ -31,6 +31,7 @@ vi.mock('./CrewNotesTab', () => ({ default: () => null }))
 vi.mock('./CrewGoals', () => ({ default: () => null, useMemberGoals: () => ({}) }))
 vi.mock('./CrewProfileSettings', () => ({ default: () => null }))
 vi.mock('../../components/CrewWakeSection', () => ({ default: () => null }))
+vi.mock('./CrewBotPauseControl', () => ({ default: () => null, CrewBotPausedLine: () => null, useBotPaused: () => false }))
 
 import { MembersPageProfileCard } from './MembersPageProfile'
 

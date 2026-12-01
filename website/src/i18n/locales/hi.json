@@ -9524,7 +9524,9 @@
       "conductor_mode_row_lead_working": "लीड काम कर रहा है",
       "conductor_mode_pause_confirm_lead": "लीड का मौजूदा चरण रुक जाएगा। रुके रहने तक कोई नया वर्कर शुरू नहीं होगा।",
       "reply_status_label": "कार्यकर्ता: {{status}}। कार्यकर्ता पैनल खोलो",
-      "reply_status_open": "कार्यकर्ता पैनल खोलो"
+      "reply_status_open": "कार्यकर्ता पैनल खोलो",
+      "bot_paused_notice_one": "तुमने इस Bot को रोका। {{count}} वर्कर रोका गया। इसकी प्रोफ़ाइल से फिर शुरू करो।",
+      "bot_paused_notice_other": "तुमने इस Bot को रोका। {{count}} वर्कर रोके गए। इसकी प्रोफ़ाइल से फिर शुरू करो।"
     },
     "guideLayer": {
       "region_label": "गाइड",
@@ -22441,7 +22443,20 @@
       "profile_harness_source_settings": "सेटिंग्स → Agent Harness में तय।",
       "profile_harness_source_legacy": "config.json में agent.member_acp_backend से तय।",
       "profile_harness_source_fallback": "सेटिंग्स → Agent Harness {{settings}} है, जिस पर Bots नहीं चल सकते, इसलिए यह {{harness}} है।",
-      "profile_harness_source_worker_spec": "इस Bot के वर्कर ऐसी सेटिंग्स इस्तेमाल करते हैं जो {{settings}} नहीं संभाल सकता, इसलिए यह {{harness}} है। तुम्हारी सूचनाओं में लिखा है कि क्या बदलना है।"
+      "profile_harness_source_worker_spec": "इस Bot के वर्कर ऐसी सेटिंग्स इस्तेमाल करते हैं जो {{settings}} नहीं संभाल सकता, इसलिए यह {{harness}} है। तुम्हारी सूचनाओं में लिखा है कि क्या बदलना है।",
+      "bot_pause": "रोको",
+      "bot_resume": "फिर शुरू करो",
+      "bot_paused": "रुका हुआ",
+      "bot_paused_row_label": "यह Bot रुका हुआ है",
+      "bot_pause_confirm_title": "इस Bot को रोकें?",
+      "bot_pause_confirm_now_one": "यह इसका मौजूदा टर्न और चल रहा {{count}} वर्कर अभी रोक देता है।",
+      "bot_pause_confirm_now_other": "यह इसका मौजूदा टर्न और चल रहे {{count}} वर्कर अभी रोक देता है।",
+      "bot_pause_confirm_hold": "जब तक तुम इसे फिर शुरू नहीं करते, इसकी हार्टबीट, लक्ष्य जाँचें और इसके अपने शेड्यूल छोड़ दिए जाते हैं, और मैसेज इंतज़ार करते हैं।",
+      "bot_pause_confirm_not_held": "ये नहीं रुकते: पहले से चल रहा शेड्यूल रन, कई एजेंट बारी-बारी से चलाने वाला शेड्यूल, और वे चैट जो इस Bot को कहीं और चलाती हैं।",
+      "bot_pause_failed": "इस Bot को रोका नहीं जा सका।",
+      "bot_resume_failed": "इस Bot को फिर शुरू नहीं किया जा सका।",
+      "bot_pause_state_failed": "पता नहीं चल सका कि यह Bot रुका हुआ है या नहीं।",
+      "bot_paused_schedules_line": "रुका हुआ: जब तक तुम इसे फिर शुरू नहीं करते, इसकी हार्टबीट, लक्ष्य जाँचें और इसके अपने शेड्यूल छोड़ दिए जाते हैं।"
     },
     "tasksCapacityCard": {
       "title": "कार्य और क्षमता",

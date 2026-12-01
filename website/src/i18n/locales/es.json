@@ -9750,7 +9750,10 @@
       "conductor_mode_row_lead_working": "El líder trabaja",
       "conductor_mode_pause_confirm_lead": "Detiene el paso actual del líder. No se inician workers nuevos mientras está en pausa.",
       "reply_status_label": "Trabajadores: {{status}}. Abrir el panel Trabajadores",
-      "reply_status_open": "Abrir el panel Trabajadores"
+      "reply_status_open": "Abrir el panel Trabajadores",
+      "bot_paused_notice_one": "Pausaste este Bot. {{count}} worker detenido. Reanúdalo desde su perfil.",
+      "bot_paused_notice_many": "Pausaste este Bot. {{count}} workers detenidos. Reanúdalo desde su perfil.",
+      "bot_paused_notice_other": "Pausaste este Bot. {{count}} workers detenidos. Reanúdalo desde su perfil."
     },
     "guideLayer": {
       "region_label": "Guía",
@@ -23014,7 +23017,21 @@
       "profile_harness_source_settings": "Definido en Configuración → Agent Harness.",
       "profile_harness_source_legacy": "Definido por agent.member_acp_backend en config.json.",
       "profile_harness_source_fallback": "Configuración → Agent Harness es {{settings}}, donde los Bots no pueden ejecutarse, así que aquí es {{harness}}.",
-      "profile_harness_source_worker_spec": "Los workers de este Bot usan ajustes que {{settings}} no puede llevar, así que aquí es {{harness}}. Tus notificaciones indican qué cambiar."
+      "profile_harness_source_worker_spec": "Los workers de este Bot usan ajustes que {{settings}} no puede llevar, así que aquí es {{harness}}. Tus notificaciones indican qué cambiar.",
+      "bot_pause": "Pausar",
+      "bot_resume": "Reanudar",
+      "bot_paused": "En pausa",
+      "bot_paused_row_label": "Este Bot está en pausa",
+      "bot_pause_confirm_title": "¿Pausar este Bot?",
+      "bot_pause_confirm_now_one": "Detiene ahora su turno actual y {{count}} worker en marcha.",
+      "bot_pause_confirm_now_many": "Detiene ahora su turno actual y {{count}} workers en marcha.",
+      "bot_pause_confirm_now_other": "Detiene ahora su turno actual y {{count}} workers en marcha.",
+      "bot_pause_confirm_hold": "Su latido, sus seguimientos y sus propias programaciones se omiten, y los mensajes esperan, hasta que lo reanudes.",
+      "bot_pause_confirm_not_held": "No se detienen: una ejecución programada que ya está en marcha, una programación que ejecuta varios agentes por turnos y los chats que ejecutan este Bot en otro lugar.",
+      "bot_pause_failed": "No se pudo pausar este Bot.",
+      "bot_resume_failed": "No se pudo reanudar este Bot.",
+      "bot_pause_state_failed": "No se pudo comprobar si este Bot está en pausa.",
+      "bot_paused_schedules_line": "En pausa: su latido, sus seguimientos y sus propias programaciones se omiten hasta que lo reanudes."
     },
     "tasksCapacityCard": {
       "title": "Tareas y capacidad",

@@ -141,6 +141,25 @@ removes the Bot with its picture and goal check-ins, and keeps its memory and
 past chats. The default Bot has no Delete bot button, because it cannot be
 deleted.
 
+### Pause a Bot
+
+**Pause** in the Bot's profile card head (beside **Fresh start**) stops what it is
+doing now: its current turn and every worker it started. A turn waiting on you (an
+approval or a question card) is left as it is. Until you press **Resume** nothing
+it owns starts on its own: its Heartbeat and goal check-ins skip, every schedule
+that runs as this Bot alone skips (a schedule due only once is set aside, and
+you can run it again from **Schedule**), and messages you send and
+worker reports wait. The card head shows **Paused**, the Bots page row shows a
+**Paused** chip, and its **Schedules** tab says what skips and shows each schedule
+that skips as **Paused**. The pause survives a reload and a restart (a restart
+drops the worker reports that were waiting) and deletes nothing. **Resume**
+continues exactly what Pause stopped and sends what waited; skipped runs are not
+made up.
+
+A pause does not hold a scheduled run already going, a schedule that runs several
+agents in turn, or chats that run the Bot elsewhere (the agent picker, a folder
+default, a channel thread run as the Bot). The confirm says so before you pause.
+
 ## Creating and editing
 
 **New Bot** — the hero button on an empty roster, or the **+** menu in the

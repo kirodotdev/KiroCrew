@@ -582,5 +582,7 @@
   "memoryPage.strength_rate_outrank",
   "hooks.useSessionActions.close_confirm.jobs_more",
   "hooks.useSessionActions.close_confirm.reason_jobs",
-  "pages.chatSidebar.delete_history_session_jobs"
+  "pages.chatSidebar.delete_history_session_jobs",
+  "components.crewMode.bot_paused_notice",
+  "pages.membersPage.bot_pause_confirm_now"
 ]

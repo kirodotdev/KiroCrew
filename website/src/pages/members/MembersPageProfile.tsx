@@ -38,6 +38,7 @@ import { i18nT } from '../../i18n/t'
 import CrewOnItsOwn, { patrolLoopOf } from './CrewOnItsOwn'
 import ErrorNotice from '../../components/ErrorNotice'
 import CrewProfilePanel, { type ProfileTab } from './CrewProfilePanel'
+import CrewBotPauseControl, { CrewBotPausedLine, useBotPaused } from './CrewBotPauseControl'
 import CrewGoalsPane, { useMemberGoals } from './CrewGoals'
 import CrewHeartbeatRow from './CrewHeartbeat'
 import { sendTurn } from '../../chat-core/transport/sendTurn'
@@ -556,19 +557,21 @@ interface MembersPageProfileCardProps {
   onExportDraftChange?: (dirty: boolean) => void
   /** Make a copy is offered: true exactly where both Import from file doors are. */
   copyOpen?: boolean
+  /** Pause / Resume and its paused read are offered: the owner's only, as Make a copy is. */
+  pauseOpen?: boolean
 }
 
 /** The Profile card, as a docked column or a floating card over the thread column. */
 export function MembersPageProfileCard({
   crewEditing, profileCard, rosterView, thread, sidePanel, schedules, profileFlight, navigate, leave,
   setEditingCrew, profile, threadColumnRef, slotsLoaded, active, activeSlug, activeMemberName,
-  onGoalsDraftChange, onExportDraftChange, copyOpen,
+  onGoalsDraftChange, onExportDraftChange, copyOpen, pauseOpen,
 }: MembersPageProfileCardProps) {
   const { t } = useTranslation()
   const { profileRegistryQuery } = crewEditing
   const { cardFaceRef, schedGuardRef, schedAtStakeRef, requestCloseProfile } = profileCard
   const { isRunning, activeView } = rosterView
-  const { activeSlot, freshStart, askFreshStart, confirmedSlot } = thread
+  const { activeSlot, freshStart, askFreshStart, confirmedSlot, activeCollision } = thread
   const {
     profileCardW, openCrewView, activeMemberKey, drivingSessions, openSessionInPanel,
   } = sidePanel
@@ -577,6 +580,8 @@ export function MembersPageProfileCard({
     setSchedSaving, requestCancelSchedDraft,
   } = schedules
   const { nowTs, reduceMotion, profileDocked, faceFlight, profileAutomation, profileReadFailed } = profileFlight
+  // Read only while the card is open, as its Pause pill and paused line read it.
+  const botPaused = useBotPaused(pauseOpen && activeView && profile && !activeCollision ? activeMemberKey : '')
   const patrolSlot = activeSlot || active?.slot_key || ''
   const patrolLoop = patrolLoopOf(profileAutomation)
   // A failed slot read shows no row (fail closed) but says so: silence here would
@@ -795,6 +800,17 @@ export function MembersPageProfileCard({
       onEdit={() => setEditingCrew(active.name)}
       onOpenFiles={() => openCrewView('files')}
       onFreshStart={activeSlot && !freshStart.isPending ? askFreshStart : undefined}
+      // A Bot whose slug's thread belongs to another crew is not this gateway's to pause.
+      pauseControl={pauseOpen && activeSlug && !activeCollision ? (
+        <CrewBotPauseControl
+          key={active.name}
+          slug={activeSlug}
+          threadKey={activeMemberKey}
+          threadOpen={!!confirmedSlot}
+        />
+      ) : null}
+      schedulesNotice={pauseOpen && !activeCollision ? <CrewBotPausedLine threadKey={activeMemberKey} /> : null}
+      botPaused={botPaused}
     />
   ) : null
   // The card is a hover card either way — rounded on every corner, a third

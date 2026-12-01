@@ -9750,7 +9750,10 @@
       "conductor_mode_row_lead_working": "Líder trabalhando",
       "conductor_mode_pause_confirm_lead": "Para a etapa atual do líder. Nenhum worker novo começa enquanto estiver pausado.",
       "reply_status_label": "Trabalhadores: {{status}}. Abrir o painel Trabalhadores",
-      "reply_status_open": "Abrir o painel Trabalhadores"
+      "reply_status_open": "Abrir o painel Trabalhadores",
+      "bot_paused_notice_one": "Você pausou este Bot. {{count}} worker parado. Retome pelo perfil dele.",
+      "bot_paused_notice_many": "Você pausou este Bot. {{count}} workers parados. Retome pelo perfil dele.",
+      "bot_paused_notice_other": "Você pausou este Bot. {{count}} workers parados. Retome pelo perfil dele."
     },
     "guideLayer": {
       "region_label": "Guia",
@@ -23014,7 +23017,21 @@
       "profile_harness_source_settings": "Definido em Configurações → Agent Harness.",
       "profile_harness_source_legacy": "Definido por agent.member_acp_backend em config.json.",
       "profile_harness_source_fallback": "Configurações → Agent Harness é {{settings}}, em que os Bots não podem rodar, então aqui é {{harness}}.",
-      "profile_harness_source_worker_spec": "Os workers deste Bot usam configurações que {{settings}} não consegue levar, então aqui é {{harness}}. Suas notificações mostram o que mudar."
+      "profile_harness_source_worker_spec": "Os workers deste Bot usam configurações que {{settings}} não consegue levar, então aqui é {{harness}}. Suas notificações mostram o que mudar.",
+      "bot_pause": "Pausar",
+      "bot_resume": "Retomar",
+      "bot_paused": "Pausado",
+      "bot_paused_row_label": "Este Bot está pausado",
+      "bot_pause_confirm_title": "Pausar este Bot?",
+      "bot_pause_confirm_now_one": "Isso para agora o turno atual dele e {{count}} worker em execução.",
+      "bot_pause_confirm_now_many": "Isso para agora o turno atual dele e {{count}} workers em execução.",
+      "bot_pause_confirm_now_other": "Isso para agora o turno atual dele e {{count}} workers em execução.",
+      "bot_pause_confirm_hold": "A pulsação, os acompanhamentos e os próprios agendamentos dele são pulados, e as mensagens esperam, até você retomá-lo.",
+      "bot_pause_confirm_not_held": "Não ficam parados: uma execução agendada que já está em andamento, um agendamento que executa vários agentes em sequência e os chats que executam este Bot em outro lugar.",
+      "bot_pause_failed": "Não foi possível pausar este Bot.",
+      "bot_resume_failed": "Não foi possível retomar este Bot.",
+      "bot_pause_state_failed": "Não foi possível verificar se este Bot está pausado.",
+      "bot_paused_schedules_line": "Pausado: a pulsação, os acompanhamentos e os próprios agendamentos dele são pulados até você retomá-lo."
     },
     "tasksCapacityCard": {
       "title": "Tarefas e capacidade",

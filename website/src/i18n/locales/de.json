@@ -9524,7 +9524,9 @@
       "conductor_mode_row_lead_working": "Lead arbeitet",
       "conductor_mode_pause_confirm_lead": "Stoppt den aktuellen Schritt des Leads. Solange pausiert ist, starten keine neuen Worker.",
       "reply_status_label": "Worker: {{status}}. Worker-Bereich öffnen",
-      "reply_status_open": "Worker-Bereich öffnen"
+      "reply_status_open": "Worker-Bereich öffnen",
+      "bot_paused_notice_one": "Du hast diesen Bot pausiert. {{count}} Worker gestoppt. Fortsetzen über sein Profil.",
+      "bot_paused_notice_other": "Du hast diesen Bot pausiert. {{count}} Worker gestoppt. Fortsetzen über sein Profil."
     },
     "guideLayer": {
       "region_label": "Anleitung",
@@ -22441,7 +22443,20 @@
       "profile_harness_source_settings": "Festgelegt unter Einstellungen → Agent Harness.",
       "profile_harness_source_legacy": "Festgelegt durch agent.member_acp_backend in config.json.",
       "profile_harness_source_fallback": "Einstellungen → Agent Harness ist {{settings}}, worauf Bots nicht laufen können, daher ist es hier {{harness}}.",
-      "profile_harness_source_worker_spec": "Die Worker von diesem Bot nutzen Einstellungen, die {{settings}} nicht übernehmen kann, daher ist es hier {{harness}}. Deine Benachrichtigungen nennen, was du ändern musst."
+      "profile_harness_source_worker_spec": "Die Worker von diesem Bot nutzen Einstellungen, die {{settings}} nicht übernehmen kann, daher ist es hier {{harness}}. Deine Benachrichtigungen nennen, was du ändern musst.",
+      "bot_pause": "Pausieren",
+      "bot_resume": "Fortsetzen",
+      "bot_paused": "Pausiert",
+      "bot_paused_row_label": "Dieser Bot ist pausiert",
+      "bot_pause_confirm_title": "Diesen Bot pausieren?",
+      "bot_pause_confirm_now_one": "Stoppt jetzt seinen aktuellen Schritt und {{count}} laufenden Worker.",
+      "bot_pause_confirm_now_other": "Stoppt jetzt seinen aktuellen Schritt und {{count}} laufende Worker.",
+      "bot_pause_confirm_hold": "Sein Herzschlag, seine Check-ins und seine eigenen Zeitpläne werden übersprungen, und Nachrichten warten, bis du ihn fortsetzt.",
+      "bot_pause_confirm_not_held": "Nicht angehalten: ein geplanter Lauf, der schon läuft, ein Zeitplan, der mehrere Agenten nacheinander ausführt, und Chats, die diesen Bot anderswo ausführen.",
+      "bot_pause_failed": "Dieser Bot konnte nicht pausiert werden.",
+      "bot_resume_failed": "Dieser Bot konnte nicht fortgesetzt werden.",
+      "bot_pause_state_failed": "Ob dieser Bot pausiert ist, konnte nicht geprüft werden.",
+      "bot_paused_schedules_line": "Pausiert: Sein Herzschlag, seine Check-ins und seine eigenen Zeitpläne werden übersprungen, bis du ihn fortsetzt."
     },
     "tasksCapacityCard": {
       "title": "Aufgaben & Kapazität",

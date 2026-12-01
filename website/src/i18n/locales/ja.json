@@ -9298,7 +9298,8 @@
       "conductor_mode_row_lead_working": "リードが作業中",
       "conductor_mode_pause_confirm_lead": "リードの現在のステップを止めます。一時停止中は新しいメンバーは始まりません。",
       "reply_status_label": "ワーカー: {{status}}。ワーカーパネルを開く",
-      "reply_status_open": "ワーカーパネルを開く"
+      "reply_status_open": "ワーカーパネルを開く",
+      "bot_paused_notice_other": "この Bot を一時停止しました。{{count}} 件のメンバーを停止。プロフィールから再開できます。"
     },
     "guideLayer": {
       "region_label": "ガイド",
@@ -21868,7 +21869,19 @@
       "profile_harness_source_settings": "設定 → Agent Harness で指定。",
       "profile_harness_source_legacy": "config.json の agent.member_acp_backend で指定。",
       "profile_harness_source_fallback": "設定 → Agent Harness は {{settings}} ですが、Bot はそこで動けないため、ここは {{harness}} です。",
-      "profile_harness_source_worker_spec": "この Bot のワーカーは {{settings}} では扱えない設定を使うため、ここは {{harness}} です。変更すべき項目は通知に表示されます。"
+      "profile_harness_source_worker_spec": "この Bot のワーカーは {{settings}} では扱えない設定を使うため、ここは {{harness}} です。変更すべき項目は通知に表示されます。",
+      "bot_pause": "一時停止",
+      "bot_resume": "再開",
+      "bot_paused": "一時停止中",
+      "bot_paused_row_label": "この Bot は一時停止中です",
+      "bot_pause_confirm_title": "この Bot を一時停止しますか？",
+      "bot_pause_confirm_now_other": "現在のターンと実行中の {{count}} 件のメンバーを今すぐ止めます。",
+      "bot_pause_confirm_hold": "再開するまで、ハートビート、チェックイン、この Bot 自身のスケジュールはスキップされ、メッセージは待機します。",
+      "bot_pause_confirm_not_held": "止まらないもの：すでに実行中のスケジュール、複数のエージェントを順に実行するスケジュール、ほかの場所でこの Bot を実行しているチャット。",
+      "bot_pause_failed": "この Bot を一時停止できませんでした。",
+      "bot_resume_failed": "この Bot を再開できませんでした。",
+      "bot_pause_state_failed": "この Bot が一時停止中かどうかを確認できませんでした。",
+      "bot_paused_schedules_line": "一時停止中：再開するまで、ハートビート、チェックイン、この Bot 自身のスケジュールはスキップされます。"
     },
     "tasksCapacityCard": {
       "title": "タスクと処理能力",

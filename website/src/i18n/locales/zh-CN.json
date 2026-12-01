@@ -9298,7 +9298,8 @@
       "conductor_mode_row_lead_working": "负责人工作中",
       "conductor_mode_pause_confirm_lead": "停止负责人当前的步骤。暂停期间不会启动新成员。",
       "reply_status_label": "执行者：{{status}}。打开执行者面板",
-      "reply_status_open": "打开执行者面板"
+      "reply_status_open": "打开执行者面板",
+      "bot_paused_notice_other": "你暂停了这个 Bot。已停止 {{count}} 个 worker。可在它的资料卡中继续。"
     },
     "guideLayer": {
       "region_label": "引导",
@@ -21868,7 +21869,19 @@
       "profile_harness_source_settings": "在“设置 → Agent Harness”中设定。",
       "profile_harness_source_legacy": "由 config.json 中的 agent.member_acp_backend 设定。",
       "profile_harness_source_fallback": "“设置 → Agent Harness”为 {{settings}}，Bot 无法在其上运行，因此这里是 {{harness}}。",
-      "profile_harness_source_worker_spec": "该 Bot 的工作者使用了 {{settings}} 无法承载的设置，因此这里是 {{harness}}。通知里列出了要改的项。"
+      "profile_harness_source_worker_spec": "该 Bot 的工作者使用了 {{settings}} 无法承载的设置，因此这里是 {{harness}}。通知里列出了要改的项。",
+      "bot_pause": "暂停",
+      "bot_resume": "继续",
+      "bot_paused": "已暂停",
+      "bot_paused_row_label": "这个 Bot 已暂停",
+      "bot_pause_confirm_title": "暂停这个 Bot 吗？",
+      "bot_pause_confirm_now_other": "它会立即停止当前这一轮和 {{count}} 个正在运行的 worker。",
+      "bot_pause_confirm_hold": "在你继续之前，它的心跳、目标检查和它自己的日程都会跳过，消息会排队等待。",
+      "bot_pause_confirm_not_held": "正在运行的定时任务不会暂停。依次运行多个代理的日程，以及在别处运行这个 Bot 的聊天，也不会暂停。",
+      "bot_pause_failed": "无法暂停这个 Bot。",
+      "bot_resume_failed": "无法继续这个 Bot。",
+      "bot_pause_state_failed": "无法确认这个 Bot 是否已暂停。",
+      "bot_paused_schedules_line": "已暂停：在你继续之前，它的心跳、目标检查和它自己的日程都会跳过。"
     },
     "tasksCapacityCard": {
       "title": "任务与容量",

@@ -4404,7 +4404,9 @@
       "conductor_mode_row_lead_working": "Lead working",
       "conductor_mode_pause_confirm_lead": "Stops the lead's current step. No new workers start while paused.",
       "reply_status_label": "Workers: {{status}}. Open the Workers panel",
-      "reply_status_open": "Open the Workers panel"
+      "reply_status_open": "Open the Workers panel",
+      "bot_paused_notice_one": "You paused this bot. {{count}} worker stopped. Resume from its profile.",
+      "bot_paused_notice_other": "You paused this bot. {{count}} workers stopped. Resume from its profile."
     },
     "guideLayer": {
       "region_label": "Guide",
@@ -11500,7 +11502,20 @@
       "profile_harness_saved": "Saved. {{name}}'s next message starts on this harness.",
       "profile_harness_unavailable": "{{name}} is set to run on {{harness}}, which can't start here, so its chats and workers don't start either. Choose another agent harness, or Inherited.",
       "profile_harness_not_supported": "{{name}} is set to {{harness}}, which bots can't run on here. Choose another agent harness, or Inherited.",
-      "profile_harness_choose": "Choose an agent harness"
+      "profile_harness_choose": "Choose an agent harness",
+      "bot_pause": "Pause",
+      "bot_resume": "Resume",
+      "bot_paused": "Paused",
+      "bot_paused_row_label": "This bot is paused",
+      "bot_pause_confirm_title": "Pause this bot?",
+      "bot_pause_confirm_now_one": "It stops its current turn and {{count}} running worker now.",
+      "bot_pause_confirm_now_other": "It stops its current turn and {{count}} running workers now.",
+      "bot_pause_confirm_hold": "Its Heartbeat, check-ins and own schedules skip, and messages wait, until you resume it.",
+      "bot_pause_confirm_not_held": "Not held: a scheduled run already going, a schedule that runs several agents in turn, and chats that run this bot elsewhere.",
+      "bot_pause_failed": "Could not pause this bot.",
+      "bot_resume_failed": "Could not resume this bot.",
+      "bot_pause_state_failed": "Could not check whether this bot is paused.",
+      "bot_paused_schedules_line": "Paused: its Heartbeat, check-ins and own schedules skip until you resume it."
     },
     "telemetryPanel": {
       "window_footer_shards_one": "OTEL sections · period: {{period}} · {{n}} shard · source: <dir/>",

@@ -9524,7 +9524,9 @@
       "conductor_mode_row_lead_working": "লিড কাজ করছে",
       "conductor_mode_pause_confirm_lead": "লিডের চলতি ধাপ থামবে। থামানো অবস্থায় কোনো নতুন ওয়ার্কার শুরু হবে না।",
       "reply_status_label": "কর্মী: {{status}}। কর্মী প্যানেল খোলো",
-      "reply_status_open": "কর্মী প্যানেল খোলো"
+      "reply_status_open": "কর্মী প্যানেল খোলো",
+      "bot_paused_notice_one": "তুমি এই Bot থামিয়েছ। {{count}}টি ওয়ার্কার থেমেছে। এর প্রোফাইল থেকে আবার চালু করো।",
+      "bot_paused_notice_other": "তুমি এই Bot থামিয়েছ। {{count}}টি ওয়ার্কার থেমেছে। এর প্রোফাইল থেকে আবার চালু করো।"
     },
     "guideLayer": {
       "region_label": "গাইড",
@@ -22441,7 +22443,20 @@
       "profile_harness_source_settings": "সেটিংস → Agent Harness-এ ঠিক করা।",
       "profile_harness_source_legacy": "config.json-এর agent.member_acp_backend দিয়ে ঠিক করা।",
       "profile_harness_source_fallback": "সেটিংস → Agent Harness হলো {{settings}}, যেখানে Bots চলতে পারে না, তাই এটি {{harness}}।",
-      "profile_harness_source_worker_spec": "এই Bot-এর কর্মীরা এমন সেটিংস ব্যবহার করে যা {{settings}} বহন করতে পারে না, তাই এটি {{harness}}। তোমার নোটিফিকেশনে কী বদলাতে হবে তা লেখা আছে।"
+      "profile_harness_source_worker_spec": "এই Bot-এর কর্মীরা এমন সেটিংস ব্যবহার করে যা {{settings}} বহন করতে পারে না, তাই এটি {{harness}}। তোমার নোটিফিকেশনে কী বদলাতে হবে তা লেখা আছে।",
+      "bot_pause": "থামাও",
+      "bot_resume": "আবার চালু করো",
+      "bot_paused": "থেমে আছে",
+      "bot_paused_row_label": "এই Bot থেমে আছে",
+      "bot_pause_confirm_title": "এই Bot থামাবে?",
+      "bot_pause_confirm_now_one": "এটি এখনই এর চলতি টার্ন আর চলমান {{count}}টি ওয়ার্কার থামায়।",
+      "bot_pause_confirm_now_other": "এটি এখনই এর চলতি টার্ন আর চলমান {{count}}টি ওয়ার্কার থামায়।",
+      "bot_pause_confirm_hold": "তুমি আবার চালু না করা পর্যন্ত এর হার্টবিট, চেক-ইন আর নিজের সময়সূচি বাদ যায়, আর বার্তাগুলো অপেক্ষা করে।",
+      "bot_pause_confirm_not_held": "যা থামে না: আগে থেকে চলা কোনো সময়সূচির রান, পালা করে কয়েকটি এজেন্ট চালানো সময়সূচি, আর যে চ্যাটগুলো এই Bot-কে অন্য কোথাও চালায়।",
+      "bot_pause_failed": "এই Bot থামানো গেল না।",
+      "bot_resume_failed": "এই Bot আবার চালু করা গেল না।",
+      "bot_pause_state_failed": "এই Bot থেমে আছে কি না, দেখা গেল না।",
+      "bot_paused_schedules_line": "থেমে আছে: তুমি আবার চালু না করা পর্যন্ত এর হার্টবিট, চেক-ইন আর নিজের সময়সূচি বাদ যায়।"
     },
     "tasksCapacityCard": {
       "title": "কাজ ও সামর্থ্য",

@@ -9750,7 +9750,10 @@
       "conductor_mode_row_lead_working": "Le lead travaille",
       "conductor_mode_pause_confirm_lead": "Arrête l’étape en cours du lead. Aucun nouveau worker ne démarre pendant la pause.",
       "reply_status_label": "Exécutants : {{status}}. Ouvrir le panneau Exécutants",
-      "reply_status_open": "Ouvrir le panneau Exécutants"
+      "reply_status_open": "Ouvrir le panneau Exécutants",
+      "bot_paused_notice_one": "Tu as mis ce Bot en pause. {{count}} worker arrêté. Reprends-le depuis son profil.",
+      "bot_paused_notice_many": "Tu as mis ce Bot en pause. {{count}} workers arrêtés. Reprends-le depuis son profil.",
+      "bot_paused_notice_other": "Tu as mis ce Bot en pause. {{count}} workers arrêtés. Reprends-le depuis son profil."
     },
     "guideLayer": {
       "region_label": "Guide",
@@ -23014,7 +23017,21 @@
       "profile_harness_source_settings": "Défini dans Réglages → Agent Harness.",
       "profile_harness_source_legacy": "Défini par agent.member_acp_backend dans config.json.",
       "profile_harness_source_fallback": "Réglages → Agent Harness est {{settings}}, sur lequel les Bots ne peuvent pas tourner, donc c’est {{harness}}.",
-      "profile_harness_source_worker_spec": "Les workers de ce Bot utilisent des réglages que {{settings}} ne sait pas porter, donc c’est {{harness}}. Tes notifications indiquent quoi modifier."
+      "profile_harness_source_worker_spec": "Les workers de ce Bot utilisent des réglages que {{settings}} ne sait pas porter, donc c’est {{harness}}. Tes notifications indiquent quoi modifier.",
+      "bot_pause": "Mettre en pause",
+      "bot_resume": "Reprendre",
+      "bot_paused": "En pause",
+      "bot_paused_row_label": "Ce Bot est en pause",
+      "bot_pause_confirm_title": "Mettre ce Bot en pause ?",
+      "bot_pause_confirm_now_one": "Cela arrête maintenant son tour en cours et {{count}} worker en cours d’exécution.",
+      "bot_pause_confirm_now_many": "Cela arrête maintenant son tour en cours et {{count}} workers en cours d’exécution.",
+      "bot_pause_confirm_now_other": "Cela arrête maintenant son tour en cours et {{count}} workers en cours d’exécution.",
+      "bot_pause_confirm_hold": "Son battement, ses points d’étape et ses propres planifications sont sautés, et les messages attendent, jusqu’à ce que tu le reprennes.",
+      "bot_pause_confirm_not_held": "Non suspendus : une exécution planifiée déjà en cours, une planification qui exécute plusieurs agents à tour de rôle, et les discussions qui exécutent ce Bot ailleurs.",
+      "bot_pause_failed": "Impossible de mettre ce Bot en pause.",
+      "bot_resume_failed": "Impossible de reprendre ce Bot.",
+      "bot_pause_state_failed": "Impossible de vérifier si ce Bot est en pause.",
+      "bot_paused_schedules_line": "En pause : son battement, ses points d’étape et ses propres planifications sont sautés jusqu’à ce que tu le reprennes."
     },
     "tasksCapacityCard": {
       "title": "Tâches et capacité",
