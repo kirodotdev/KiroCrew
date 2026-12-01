@@ -6,9 +6,15 @@ and tests keep using ``kiro_crew.session_cleanup._last_activity``.
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+import contextlib
+import contextvars
+from typing import Any, Iterator, Protocol
 
 from kiro_crew.metrics.usage_attrs import TRIGGER_USER, current_trigger
+
+_RELEASE_ENDS_NO_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "kirocrew_release_ends_no_turn", default=False
+)
 
 
 class _IdleClockEntry(Protocol):
@@ -37,6 +43,34 @@ def turn_was_automated() -> bool:
     """
     trigger = current_trigger()
     return trigger is not None and trigger != TRIGGER_USER
+
+
+@contextlib.contextmanager
+def releasing_without_a_turn() -> Iterator[None]:
+    """Mark the next release made inside this block as ending no turn.
+
+    Such a release (the eager start's release of a session it found already
+    created) leaves ``last_turn_automated`` as the last turn set it, whatever
+    trigger its context inherited.
+    """
+    token = _RELEASE_ENDS_NO_TURN.set(True)
+    try:
+        yield
+    finally:
+        _RELEASE_ENDS_NO_TURN.reset(token)
+
+
+def release_ends_a_turn() -> bool:
+    """False for the first release inside :func:`releasing_without_a_turn`.
+
+    The read clears the flag, so the opt-out covers that one release only: the
+    observers and queue drains it schedules copy the context after this, and the
+    turns they run stamp the mark as usual.
+    """
+    if not _RELEASE_ENDS_NO_TURN.get():
+        return True
+    _RELEASE_ENDS_NO_TURN.set(False)
+    return False
 
 
 def idle_limit(session: object, timeout_secs: int, automated_timeout_secs: int) -> int:
