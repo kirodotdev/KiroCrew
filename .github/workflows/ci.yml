@@ -2187,7 +2187,7 @@ jobs:
     # All eight shards share the actor-gated large label; absent output is hosted.
     runs-on: ${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || needs.changes.outputs.windows_runner || 'windows-latest' }}
     # Retain the existing Windows budget and coverage-free run.
-    timeout-minutes: 110
+    timeout-minutes: 60
     strategy:
       # 4 protects the pool this run is NOT on CodeBuild for; the CodeBuild label has
       # its own account quota. startsWith(..., 'codebuild-') is true only on
@@ -2236,13 +2236,20 @@ jobs:
         if: ${{ matrix.group == 4 }}
         shell: bash
         continue-on-error: true
-        timeout-minutes: 50
+        timeout-minutes: 25
         env:
           DIAG_ITERATIONS: "40"
           DIAG_OUT: ${{ runner.temp }}/diag-ipv6
         run: |
           python -m pytest -o addopts="" -n 4 -p no:cacheprovider -v --durations=0 test/diag_ipv6_children.py || echo "diag pytest rc=$?"
-          python test/diag_ipv6_children.py report "$DIAG_OUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: DIAG report (not for merge)
+        if: ${{ always() && matrix.group == 4 }}
+        shell: bash
+        continue-on-error: true
+        env:
+          DIAG_OUT: ${{ runner.temp }}/diag-ipv6
+        run: python test/diag_ipv6_children.py report "$DIAG_OUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Verify Windows test prerequisites
         if: runner.environment == 'self-hosted'

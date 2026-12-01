@@ -25,8 +25,9 @@ def _fd_info(fd):
         info["fstat_err"] = repr(exc)
     if sys.platform == "win32":
         try:
-            import _winapi
             import msvcrt
+
+            import _winapi
 
             handle = msvcrt.get_osfhandle(fd)
             info["handle"] = handle
@@ -59,9 +60,7 @@ def _std_handles():
 
 
 def _streams():
-    return {
-        name: type(getattr(sys, name, None)).__name__ for name in ("stdin", "stdout", "stderr")
-    }
+    return {name: type(getattr(sys, name, None)).__name__ for name in ("stdin", "stdout", "stderr")}
 
 
 def _capture(config):

@@ -40,8 +40,9 @@ def _fd_info(fd):
 
 
 def _jobs():
-    from scripts.ci_file_shards import file_shard
     from test_ci_ipv6_routing import TARGETS
+
+    from scripts.ci_file_shards import file_shard
 
     owners = sorted({file_shard(ROOT / target, ROOT, 8) for target in TARGETS})
     return [
@@ -77,7 +78,7 @@ def _spawn(variant: str, root: Path, index: int, args: tuple) -> dict:
     argv[4:4] = ["-p", "scripts.diag_child_probe"]  # after "-n0"
     probe = root / f"probe-{index}.jsonl"
     env = dict(_env(root), DIAG_CHILD_OUT=str(probe))
-    common = dict(cwd=ROOT, env=env, timeout=120)
+    common = dict(cwd=ROOT, env=env, timeout=120)  # flake-ok: diagnostic lost-run bound
     result: dict = {"args": list(args)}
     try:
         if variant == "D":
@@ -157,8 +158,10 @@ def test_diag_nested_collection(variant, tmp_path):
             if result["failed"]:
                 summary["failures"].append(dict(result, iteration=iteration))
         shutil.rmtree(root, ignore_errors=True)
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / f"{variant}.json").write_text(json.dumps(summary, indent=1, default=repr))
+        # Written after every iteration, so a step timeout still leaves the data.
+        summary["iterations"] = iteration + 1
+        OUT.mkdir(parents=True, exist_ok=True)
+        (OUT / f"{variant}.json").write_text(json.dumps(summary, indent=1, default=repr))
 
 
 def _report(directory: Path) -> str:
