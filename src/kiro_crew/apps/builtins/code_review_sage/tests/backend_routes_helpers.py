@@ -2,8 +2,9 @@
 
 ``_load_routes_module`` loads a private copy of ``backend/routes.py`` for one test. The kept
 ``test_backend_routes.py`` and its planted_links, consolidation, run_lifecycle and followup
-parts import it from here, and ``test_review_queue.py`` and ``test_user_repos.py`` reach it
-through the kept file. A helper only one part uses stays in that part.
+parts import it from here, as do the endpoint tests that call the route handlers, and
+``test_review_queue.py`` and ``test_user_repos.py`` reach it through the kept file. A helper
+only one part uses stays in that part.
 """
 
 import pytest
