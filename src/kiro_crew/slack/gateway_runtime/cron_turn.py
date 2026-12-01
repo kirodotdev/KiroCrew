@@ -1500,6 +1500,7 @@ async def _cron_run_single(
             _job_owns_failure,
             _hand_over_streak,
             _auth_expiry=_auth_expiry,
+            _retried=_acp_retry_attempted,
         )
         raise
     finally:

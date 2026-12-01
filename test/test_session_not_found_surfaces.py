@@ -760,3 +760,26 @@ def test_cron_alert_names_the_skipped_rerun_after_a_tool(gw_and_cb):  # noqa: F8
     alert = str(gw.dashboard_state.notify.call_args)
     assert SESSION_NOT_FOUND_NOT_REPLAYED_TEXT in alert
     assert SESSION_NOT_FOUND_GIVE_UP_TEXT not in alert
+
+
+def test_cron_alert_after_a_rerun_process_exit_never_claims_no_rerun(gw_and_cb):  # noqa: F811
+    """A process exit quoting a lost session after a tool IS re-run, so the alert says so."""
+    from kiro_crew.llm_helpers import SESSION_NOT_FOUND_NOT_REPLAYED_TEXT, TOOL_ACTIVITY_ATTR
+
+    gw, get_cb, capture_cron = gw_and_cb
+    gw.dashboard_state = MagicMock()
+    calls = 0
+
+    async def stream(*_a, **_k):
+        nonlocal calls
+        calls += 1
+        exc = AcpError("ACP process exited (code=1)\nError: Session not found: s-1")
+        setattr(exc, TOOL_ACTIVITY_ATTR, True)
+        raise exc
+
+    with pytest.raises(AcpError):
+        _run_cron(gw, get_cb, capture_cron, _job(), stream=stream)
+    assert calls == 2
+    alert = str(gw.dashboard_state.notify.call_args)
+    assert SESSION_NOT_FOUND_GIVE_UP_TEXT in alert
+    assert SESSION_NOT_FOUND_NOT_REPLAYED_TEXT not in alert

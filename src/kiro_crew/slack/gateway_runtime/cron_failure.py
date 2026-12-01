@@ -598,6 +598,7 @@ async def _cron_single_failure(
     _hand_over_streak: bool,
     *,
     _auth_expiry: bool = False,
+    _retried: bool = False,
 ) -> None:
     """Alert a failed single-agent cron run, or suppress a duplicate, and charge it.
 
@@ -606,6 +607,8 @@ async def _cron_single_failure(
     ``_auth_expiry`` (see ``_cron_auth_expiry``) is passed on to the charge, so
     the failure counts like any other but never auto-pauses the job, and to the
     alert threshold, which then reads ``alert_after_failures`` alone.
+    ``_retried`` says the handler re-ran the turn on a fresh process, so a lost
+    session reads as the give-up, never as a turn that was not re-run.
     """
     # ── Failure dedup: suppress repeated identical crash notifications ──
     # A chain-exhaustion failure carries the fallback story on the
@@ -627,7 +630,7 @@ async def _cron_single_failure(
         # was skipped after a tool ran, or it ran and failed too.
         _exc_text = (
             f"{SESSION_NOT_FOUND_NOT_REPLAYED_TEXT} {_exc_text}"
-            if acp_error_after_tool_activity(exc)
+            if acp_error_after_tool_activity(exc) and not _retried
             else f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {_exc_text}"
         )
     _exc_text, _ = redact_exfiltration_urls(_exc_text)

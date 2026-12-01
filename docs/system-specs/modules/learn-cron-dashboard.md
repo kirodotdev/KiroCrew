@@ -1015,7 +1015,10 @@ channel-first ladder above and keep Slack as the fallback:
 - `_alert_cron_failure` — the script/command arms, which signal failure by mutating
   the job and returning normally, plus fire-time policy denials;
 - the `message` arm's failure path, `_cron_single_failure` (`slack/gateway_runtime/cron_failure.py`), which
-  the single-agent turn's `except` branch calls before it re-raises;
+  the single-agent turn's `except` branch calls before it re-raises. A lost
+  session opens its alert with the "not re-run" sentence only when a tool ran
+  and the turn was not re-run; once the turn's one re-run on a fresh process
+  has run (`_retried`), it opens with the give-up sentence, tool activity or not;
 - a run its deadline ended, of any kind. `_execute_with_timeout`'s `wait_for` and
   the reaper's force-reap never return to the callback above, so the service
   calls `_alert_timeout`, which starts the alert `_init_cron` set with
