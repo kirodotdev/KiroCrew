@@ -3863,6 +3863,13 @@ before. A timeout after an extension names `agent.session_start_timeout_secs`.
 The allowance is bounded so the subagent startup watchdog still outlives a
 start that spends its whole `session/new` budget and this wait, at the default
 and the 900 s maximum budget.
+The barrier's deadlines, the extension and the governed checkpoints are all on
+`platform_compat.awake_now()`, so time the host spent asleep is not budget the
+servers had: on Windows the event loop's timer counts a sleep and fires at wake,
+and the barrier then waits out the awake time still left instead of failing.
+The watchdog measures a start on `time.monotonic()`, which counts a Windows
+sleep, so the ordering above holds for a host that stayed awake: a subagent start
+that slept can be ended by the watchdog before this wait ends.
 With registry mode off, a `_kiro/mcp/governance_disabled` for this session
 with `reason: "api_failure"` arms a checkpoint `GOVERNED_SETTLE_SECS` (6s)
 later. The host sends it when its governance read failed and it fail-closed

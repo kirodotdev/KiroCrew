@@ -9,7 +9,9 @@ other path keeps failing exactly where it failed before: no movement, a pending
 server that is not ``connecting``, a runtime with no progress tracker.
 
 The clock is scripted: the handle's queue replays frames at set times and raises
-the wait's timeout at a set time, so no test sleeps or races a real deadline.
+the wait's timeout at a set time, so no test sleeps or races a real deadline. It
+is two clocks, as on Windows, where a host sleep moves ``time.monotonic()`` and
+leaves ``platform_compat.awake_now()`` where it was.
 """
 
 from __future__ import annotations
@@ -20,11 +22,16 @@ from types import SimpleNamespace
 import pytest
 from session_handle_helpers import bare_session_handle
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import session_handle
 from kiro_crew.acp.mcp_connect_progress import McpConnectProgress
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.session_handle import AcpSessionHandle
-from kiro_crew.acp.session_handle_mcp import QUEUE_EXTENSION_SECS
+from kiro_crew.acp.session_handle_mcp import (
+    GOVERNED_SETTLE_SECS,
+    QUEUE_EXTENSION_SECS,
+    KasGovernanceOffError,
+)
 from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout
 from kiro_crew.acp.types import METHOD_KAS_MCP_STATUS, JsonRpcMessage
 
@@ -62,11 +69,20 @@ def _agent_servers(settled: int, total: int = 8) -> list[dict]:
 
 
 class _Clock:
+    """``awake_now`` counts awake time only; ``monotonic`` counts a host sleep too.
+
+    The two start apart, so a time read from the wrong one is never a plausible one.
+    """
+
     def __init__(self) -> None:
-        self.now = 1000.0
+        self.awake = 1000.0
+        self.slept = 4000.0
+
+    def awake_now(self) -> float:
+        return self.awake
 
     def monotonic(self) -> float:
-        return self.now
+        return self.awake + self.slept
 
 
 class _ScriptedQueue:
@@ -74,8 +90,9 @@ class _ScriptedQueue:
 
     A frame step moves the clock to *at* and returns the frame, after feeding it to
     the runtime's progress tracker the way the reader loop does. A ``None`` frame
-    moves the clock to *at* and raises the wait's timeout. Running out of steps is
-    a test bug, reported instead of hanging.
+    moves the clock to *at* and raises the wait's timeout; a third value is how
+    long the host slept before it, which only ``monotonic`` counts. Running out of
+    steps is a test bug, reported instead of hanging.
     """
 
     def __init__(self, clock: _Clock, progress: McpConnectProgress | None, steps) -> None:
@@ -87,8 +104,9 @@ class _ScriptedQueue:
         while True:
             if not self._steps:
                 raise AssertionError("the barrier read past the scripted frames")
-            at, frame = self._steps.pop(0)
-            self._clock.now = 1000.0 + at
+            at, frame, *slept = self._steps.pop(0)
+            self._clock.awake = 1000.0 + at
+            self._clock.slept += sum(slept)
             if frame is None:
                 raise asyncio.TimeoutError
             if self._progress is not None:
@@ -100,12 +118,21 @@ class _ScriptedQueue:
     def put_nowait(self, _item) -> None:  # pragma: no cover - runtime death path only
         raise AssertionError("unexpected runtime death")
 
+    def empty(self) -> bool:
+        # A scripted frame arrives when it is read, so none is ever waiting.
+        return True
+
+    @property
+    def unread(self) -> int:
+        return len(self._steps)
+
 
 def _handle(monkeypatch, steps, *, tracked: bool = True) -> AcpSessionHandle:
     clock = _Clock()
     # Through the facade: its mirror forwards the patch to every owner that binds
     # ``time``, and its undo restores them all.
     monkeypatch.setattr(session_handle, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(platform_compat, "awake_now", clock.awake_now)
     progress = McpConnectProgress() if tracked else None
     handle = bare_session_handle(runtime=None)
     handle._session_id = _SID
@@ -215,6 +242,52 @@ async def test_with_no_movement_the_start_fails_at_the_budget_as_before(monkeypa
     assert str(caught.value) == (
         "KAS managed MCP readiness timed out after 90s: kirocrew-core: connecting"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_host_sleep_does_not_spend_the_budget(monkeypatch):
+    handle = _handle(
+        monkeypatch,
+        [
+            (1, _status(_crew("connecting"), *_agent_servers(0))),
+            # The host slept 150s. The loop's timer counted it and fired at wake,
+            # 20s of awake time in.
+            (20, None, 150),
+            (30, _status(_crew("connected"), *_agent_servers(0))),
+        ],
+    )
+    await _wait(handle)
+
+
+@pytest.mark.asyncio
+async def test_after_a_host_sleep_the_start_still_fails_at_the_awake_budget(monkeypatch):
+    handle = _handle(
+        monkeypatch,
+        [
+            (1, _status(_crew("connecting"), *_agent_servers(0))),
+            (20, None, 150),
+            (_BUDGET, None),
+        ],
+    )
+    with pytest.raises(AcpRequestTimeout) as caught:
+        await _wait(handle)
+    assert str(caught.value) == (
+        "KAS managed MCP readiness timed out after 90s: kirocrew-core: connecting"
+    )
+    # It failed at the awake budget, not at the wake.
+    assert handle._queue.unread == 0  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_the_governance_checkpoint_is_on_the_awake_clock(monkeypatch):
+    governance_off = JsonRpcMessage(
+        method="_kiro/mcp/governance_disabled",
+        params={"sessionId": _SID, "reason": "api_failure"},
+    )
+    handle = _handle(monkeypatch, [(1, governance_off), (1 + GOVERNED_SETTLE_SECS, None)])
+    with pytest.raises(KasGovernanceOffError):
+        await _wait(handle)
+    assert handle._queue.unread == 0  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio

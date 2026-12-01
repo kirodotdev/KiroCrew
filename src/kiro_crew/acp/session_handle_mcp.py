@@ -30,6 +30,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp._dispatch import classify_notification, classify_tool_call
 from kiro_crew.acp.client import _is_safe_oauth_url
 from kiro_crew.acp.kas_mcp_lazy_sign_in import REPLACES_LINK
@@ -438,6 +439,11 @@ async def wait_mcp_ready(
     can act on. Any status entry or tag for a required server before then (the host re-read
     and mounted them) keeps the ordinary wait, so a start that would have
     succeeded still does. Governed, the registry checkpoint decides as before.
+
+    Every deadline here is on :func:`platform_compat.awake_now`, so a host that
+    slept mid-start does not read the sleep as time the servers had: the loop's
+    own timer counts a sleep on Windows and wakes it early, and the wait then
+    goes on for the awake time still left.
     """
     readiness = KasMcpReadiness(
         self._session_id, required, tool_policy, injected, policy_hidden=policy_hidden
@@ -446,7 +452,7 @@ async def wait_mcp_ready(
     # Servers re-attempted after a start timeout, each mapped to whether a status
     # snapshot since the reset has shown it in a state other than failed.
     reattempted: dict[str, bool] = {}
-    start = time.monotonic()
+    start = platform_compat.awake_now()
     wait = _QueueWait.begin(self, start, timeout)
     # The governed checkpoint: the first moment the never-named check may start
     # the session. Past it (or without a reason) only the deadline remains.
@@ -463,7 +469,7 @@ async def wait_mcp_ready(
     # soon as the queue holds no unread frame and no required server was named.
     governance_due = False
     while readiness.pending:
-        now = time.monotonic()
+        now = platform_compat.awake_now()
         if checkpoint is not None and now >= checkpoint:
             checkpoint = None
             if _record_dropped(self._mcp_report, readiness, governed, unread):
@@ -486,6 +492,10 @@ async def wait_mcp_ready(
         try:
             msg = await asyncio.wait_for(self._queue.get(), max(0.0, remaining))
         except asyncio.TimeoutError as exc:
+            now = platform_compat.awake_now()
+            if now < (checkpoint if checkpoint is not None else wait.deadline):
+                # The loop's timer counted a sleep: wait out the awake time left.
+                continue
             # The wait itself ends the stage it was bounded by, so the loop never
             # re-waits on a clock that has not moved.
             stage_was_checkpoint = checkpoint is not None
@@ -495,7 +505,7 @@ async def wait_mcp_ready(
             if stage_was_checkpoint:
                 governance_due = governance_off
                 continue
-            if wait.extend(readiness, time.monotonic(), self._session_id):
+            if wait.extend(readiness, now, self._session_id):
                 continue
             raise _readiness_timeout(readiness, wait.waited, extended=wait.extended) from exc
         if msg is None:
@@ -521,7 +531,7 @@ async def wait_mcp_ready(
                 unread = True
             else:
                 governance_off = True
-                checkpoint = min(time.monotonic() + GOVERNED_SETTLE_SECS, wait.deadline)
+                checkpoint = min(platform_compat.awake_now() + GOVERNED_SETTLE_SECS, wait.deadline)
         if stale:
             stale -= 1
             continue
