@@ -1624,6 +1624,8 @@ Notes wait until the startup restore has built its slots
 (`host_hooks.mark_sessions_restored`). A session no slot holds is opened from disk,
 so a session the crash left without an open-tab record can be opened; when it never
 saved the accepted prompt, the prompt is put back as its user row ahead of the note.
+That row keeps every mark the live row had, because the payload also carries the
+row's meta (`CHAT_ROW_META_PAYLOAD_KEY`).
 The prompt is only shown, never run again.
 
 ### Containment

@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
-from typing import Any, Callable, Coroutine
+from typing import Any, Callable, Coroutine, Mapping
 
 from kiro_crew.shared_crew import admission_gate as _gate
 from kiro_crew.shared_crew.admission import (
@@ -154,10 +155,52 @@ CHAT_SEND_ID_PAYLOAD_KEY = "sendId"
 #: Work payload flag marking a Dashboard card's reply, so a crash-recovery that
 #: rebuilds the user row stamps it back as a card turn rather than a trusted one.
 CHAT_CARD_ORIGIN_PAYLOAD_KEY = "cardOrigin"
+#: Work payload key holding the meta the accepted user row is written with (its
+#: marks, attachments, quote and banner), so a crash-recovery that rebuilds the
+#: row writes it back whole. Server-written.
+CHAT_ROW_META_PAYLOAD_KEY = "rowMeta"
+#: The most encoded bytes of row meta a payload keeps. The work store holds the
+#: payload until the work ends, outside the request-size cap and the storage
+#: charge, so past this the server's own marks are kept and the other entries
+#: fill what is left, smallest first.
+_ROW_META_PAYLOAD_MAX_BYTES = 64 * 1024
+
+
+def _bounded_row_meta(row_meta: Mapping[str, Any]) -> dict[str, Any]:
+    """Every entry of *row_meta* while they fit the cap.
+
+    Past the cap, every mark the server writes, then the smallest other entries
+    that still fit. A caller cannot write those marks and each is small, so a meta
+    of many tiny caller entries cannot push them out.
+    """
+    sizes = {key: len(json.dumps([key, value], default=str)) for key, value in row_meta.items()}
+    if sum(sizes.values()) <= _ROW_META_PAYLOAD_MAX_BYTES:
+        return dict(row_meta)
+    # Lazy import: chat_handlers pulls the dashboard in.
+    from kiro_crew.dashboard.chat_handlers import RESERVED_ROW_META_KEYS
+
+    kept = {key: value for key, value in row_meta.items() if key in RESERVED_ROW_META_KEYS}
+    used = sum(sizes[key] for key in kept)
+    for key in sorted((name for name in sizes if name not in kept), key=lambda name: sizes[name]):
+        if used + sizes[key] > _ROW_META_PAYLOAD_MAX_BYTES:
+            break
+        kept[key] = row_meta[key]
+        used += sizes[key]
+    logger.info(
+        "shared crew: row meta over %d bytes; %d of %d entries kept for a crash rebuild",
+        _ROW_META_PAYLOAD_MAX_BYTES,
+        len(kept),
+        len(sizes),
+    )
+    return kept
 
 
 def _chat_payload(
-    request: Any, message: str, send_id: str = "", card_origin: bool = False
+    request: Any,
+    message: str,
+    send_id: str = "",
+    card_origin: bool = False,
+    row_meta: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     from kiro_crew.shared_crew.attribution import author_meta
 
@@ -169,6 +212,8 @@ def _chat_payload(
         payload[CHAT_AUTHOR_PAYLOAD_KEY] = author_meta(actor)
     if card_origin:
         payload[CHAT_CARD_ORIGIN_PAYLOAD_KEY] = True
+    if row_meta:
+        payload[CHAT_ROW_META_PAYLOAD_KEY] = _bounded_row_meta(row_meta)
     return payload
 
 
@@ -180,6 +225,7 @@ async def admit_chat_turn(
     message: str,
     send_id: str = "",
     card_origin: bool = False,
+    row_meta: Mapping[str, Any] | None = None,
 ) -> _gate.Admission:
     """Admit one chat turn charged to the request's initiator.
 
@@ -188,7 +234,8 @@ async def admit_chat_turn(
     the accepted text for reconciliation to put back in the session. No chat
     relauncher exists, so the payload is never replayed. ``card_origin`` rides the
     payload too, so a recovered card row keeps its card marker and a later Continue
-    stays untrusted.
+    stays untrusted. ``row_meta`` is the meta the live user row is written with;
+    it rides the payload so the recovered row keeps every mark the live one had.
     """
     service = await _gate.current_service()
     return await service.admit(
@@ -198,7 +245,7 @@ async def admit_chat_turn(
         idempotency_key=_gate.idempotency_key_of(request),
         digest=chat_digest(slot_key, message),
         request_bytes=len(message.encode("utf-8", "replace")),
-        payload=_chat_payload(request, message, send_id, card_origin),
+        payload=_chat_payload(request, message, send_id, card_origin, row_meta),
     )
 
 
@@ -781,6 +828,7 @@ __all__ = [
     "CHAT_AUTHOR_PAYLOAD_KEY",
     "CHAT_CARD_ORIGIN_PAYLOAD_KEY",
     "CHAT_PROMPT_PAYLOAD_KEY",
+    "CHAT_ROW_META_PAYLOAD_KEY",
     "CHAT_SEND_ID_PAYLOAD_KEY",
     "QUEUED_WORK_META_KEY",
     "admission_enforced",
