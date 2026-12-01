@@ -4404,7 +4404,10 @@ refuse a denied mode before any mutation: `api_chat_mode` and `apply_approval_mo
 approval card's Trust and Trust-reads actions (`api_chat_slot_approve`), the crewmate
 record writes (`PUT /api/agents/{name}`, create), a cron job's `approval_mode: "auto"`
 (`cron_service.fields`), a spawn's `approval_mode: "auto"` and the config fallback in
-the subagent admission gate and `resolve_parent_policy`, and the Trust buttons of the
+the subagent admission gate and `resolve_parent_policy`, a Claude Code session's
+requested `auto` (`KIROCREW_CC_PERMISSION_MODE`, whose classifier approves a call
+without asking: `_apply_claude_requested_mode` sends no `session/set_mode` `auto`),
+and the Trust buttons of the
 messaging transports (`messaging.session_trust.add_trusted_session`, the Slack and
 Telegram press handlers, the typed Trust reply's grant in `deliver_verdict`, a channel's `trust`
 decision): a press there approves the one tool. A crewmate's unset or stored Profile
@@ -4417,11 +4420,67 @@ deny is never what the chat starts on. Read sites mask
 a grant made before the deny: `_ChatSlot._trust` / `._trust_reads` read back only what
 the policy permits, `SessionManager.get_approval_policy` returns `""` for a stored
 `"auto"` unless a session-wide YOLO grant is live, `is_session_trusted`, a channel's
-`trusted`, the messaging driver's `trust` / `trust_reads` ladder, and a cron job's
-`auto` at fire time. At the install that resolves a deny, `register_deny_hook` callbacks
-drop what the mask hides (the dashboard's slot flags and their stored `"auto"`, the
-messaging Trust set), so a later policy that allows the mode again brings back no grant
-nobody re-made. A channel's persisted `trusted` flag is masked, not dropped.
+`trusted`, the messaging driver's `trust` / `trust_reads` ladder, a cron job's
+`auto` at fire time, and a requested-`auto` Claude Code session's approving mode at
+the end of each start and before each prompt (`_restore_claude_asking_mode_if_due`
+moves it to `default`). At the install that resolves a deny, `register_deny_hook`
+callbacks drop what the mask hides. The dashboard callback drops slot flags and their
+stored `"auto"`; the messaging callback drops the Trust set. The Claude callback walks
+a weak registry of requested-`auto` clients whose sessions have callable tools,
+captures each live process in an approving
+mode and schedules that exact process to stop on its own event loop. Side Chat and
+zero-tool sessions are neither followed nor registered, because their reported mode
+cannot approve a callable tool. Before the stop,
+it settles every current unasked call that has no row yet and builds its
+`interrupted_by_policy` SEL row without awaiting; it writes those rows only once the
+process is stopped. Every interrupted row is `claude_unattributed` with reason
+`claude_unasked_call`, while `permission_mode` keeps the confirmed mode, because a
+following permission request may still be unread when the stop lands. Nothing awaits
+between a captured-process identity check and the
+stop, so a delayed callback cannot stop a replacement session. The callback sends no
+`session/set_mode` and reads no stdout, so it can land while startup or a pre-prompt
+restore owns the stream. The restore re-reads the denial mark and the current
+process's stop task after every wait; a hook that lands during the verdict wait owns
+the stop, with no restore audit or mode request. A prompt whose restore is in flight
+fails once with the process-exit error, and the next prompt starts a fresh session
+whose start reads the denying ceiling and keeps `default`. The stop runs the client's
+own teardown (`_claude_stop_session`, `_kill_process_ending_leftovers`, `_kill_process`)
+with the process, start identity and child snapshot captured before any await, so the
+session read, the tree kill and the bounded wait reach only that process, and the
+client's kill-origin and Windows-cleanup marks are written only while it is still the
+client's process. On Windows that teardown drains the captured process's tree by its
+handle, also once the root has exited. A stop whose teardown raises does not count the
+denial as handled. On POSIX the next prompt's restore then moves the session to
+`default`, or stops it if that move fails. On Windows the failed drain leaves the cleanup
+mark set, so the next prompt's readiness check kills and resets the session before any
+restore runs. The denial is recorded once per process, by whichever of the hook and the
+restore reaches it first. A deny that finds a client's event loop closed, or open but not
+running, cannot run that teardown, so it is recorded with one warning and the captured
+process is killed from the installing thread; this path writes no interrupted rows (a
+queued stop that runs later writes its own). On POSIX the
+root's process group goes first, when `process_identity.isolated_group_of` vouches for it
+with the captured start identity: on the default Linux spawn that group holds Crew's sandbox
+launcher, the adapter and every tool process that stayed in it. The root is then killed
+through its process object. A process that left the group, a group that cannot be vouched
+for, and on Windows everything below the root are left to the runtime reapers. An open
+loop also gets the normal stop queued, so its teardown finishes if the loop runs again; a
+loop that stops after that check and before it runs the queued stop does not run it until the
+loop runs again, and never if the loop is closed first; until then nothing kills that
+process.
+Separately, a mode report read after a requested-`auto` start has settled that puts the
+session in a mode it may not hold (`acceptEdits` or `bypassPermissions`, which it never
+requested, or an `auto` Crew withdrew, the ceiling does not permit as `trust`, or that a
+session on the foreign-`settings.local.json` exclusion path reached) schedules the same
+captured-process stop from the existing reader and waits for it before that reader can
+dispatch an agent-started turn. Any other settled `auto`, such as the end of a `plan`
+cycle approved with the adapter's "use auto mode" option, schedules nothing; a report read
+before the start settles
+(the start drain, or a fresh conversation until it returns) still uses the restore. The callback writes the
+`mode_change:claude_auto` / `approval_mode_denied_by_policy` SEL row directly on its
+installing thread. Requested-mode audit sites reached from the ACP loop use
+`asyncio.to_thread`, so first-use SEL initialization never blocks that loop. A later
+policy that allows the mode again therefore brings back no grant nobody re-made. A
+channel's persisted `trusted` flag is masked, not dropped.
 
 **Enforced at every `yolo` surface**, because a mode is only actually off if every
 path that can arm it — and every path that HONOURS an existing grant — refuses:
