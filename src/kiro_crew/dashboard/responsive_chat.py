@@ -27,6 +27,7 @@ from kiro_crew.dashboard.chat_delivery import (
 )
 from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
 from kiro_crew.dashboard.state import durable_row_count
@@ -295,8 +296,9 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
     they reach the model together and earn one reply instead of one each. The run
     stops at anything that has to run alone: an entry that is not the person's own
     waiting send, one carrying attachments, a steer that may already have reached
-    the model, or a send whose row was never written where it was sent (merging
-    that one would leave it without a bubble).
+    the model, text with a different injected-context mark, or a send whose row was
+    never written where it was sent (merging that one would leave it without a
+    bubble).
     """
     from kiro_crew.dashboard.chat_utils import (
         STEER_POSSIBLY_DELIVERED_META,
@@ -310,6 +312,10 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
             or carries_attachments(item)
             or (item.get("meta") or {}).get(STEER_POSSIBLY_DELIVERED_META)
             or _present_row(slot, item) is None
+        ):
+            break
+        if run and ((item.get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True) != (
+            (run[0].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
         ):
             break
         run.append(item)
@@ -512,11 +518,15 @@ async def accept(
     meta: dict | None,
     *,
     steer_first: bool = True,
+    text_injected: bool = False,
 ) -> web.Response:
     """Steer a live turn first; otherwise retain the send for one exact-owner cancel.
 
     A steer receipt returns at once. Its grace timer runs in the background and
     cancels only when the steer is still unconsumed and the owner is unchanged.
+
+    *text_injected*: the person did not type the text, so the turn it runs as sends
+    it as injected context (``queue_for_next_turn``, ``steer_into_running_turn``).
     """
     state = request.app["state"]
     turn = turn_state(slot)
@@ -524,7 +534,9 @@ async def accept(
     # read before the idle branch below can start one for it.
     waits = bool(slot.turn_running or slot._turn_admission_reserved)
     if steer_first and _steer_ready(state, slot, turn):
-        steered = await _steer_first(request, state, slot, turn, message, meta)
+        steered = await _steer_first(
+            request, state, slot, turn, message, meta, text_injected=text_injected
+        )
         if steered is not None:
             return web.json_response(steered)
     # Shared Crew: a queued responsive send is admitted and charged to its
@@ -558,6 +570,7 @@ async def accept(
         queued_work=queued_admission,
         knowledge=knowledge_meta(meta),
         pastes=paste_meta(meta, message),
+        text_injected=text_injected,
     )
     entry = next(item for item in slot._queue if item["id"] == qid)
     entry[RESPONSIVE_KEY] = True
@@ -733,6 +746,8 @@ async def _steer_first(
     turn: ResponsiveTurn,
     message: str,
     meta: dict | None,
+    *,
+    text_injected: bool = False,
 ) -> dict[str, Any] | None:
     from kiro_crew.dashboard.chat_delivery import (
         STEER_REQUEUED,
@@ -761,6 +776,7 @@ async def _steer_first(
         # The sender, as on the queued arm below: the steer row, its frame and a
         # requeued entry name them, or every open window draws it as its own.
         author=author_meta(actor_of(request)),
+        text_injected=text_injected,
     )
     if outcome not in (STEER_STEERED, STEER_REQUEUED):
         return None

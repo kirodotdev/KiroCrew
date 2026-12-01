@@ -548,6 +548,8 @@ _OWNER_TYPED = {"_directive_user_origin": True, "_directive_owner_origin": True}
         # A channel's text, a card's, a regenerate of a stored row, a recovery turn.
         {**_OWNER_TYPED, "_directive_channel_origin": True},
         {**_OWNER_TYPED, "_card_origin": True},
+        # A launch the owner sent unseen: software wrote its words.
+        {**_OWNER_TYPED, "_text_injected": True},
         {**_OWNER_TYPED, "_message_is_typed": False},
         {**_OWNER_TYPED, "_synthetic_recovery_turn": True},
         # Another dashboard user's words.

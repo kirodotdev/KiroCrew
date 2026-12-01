@@ -35,6 +35,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     AUTOMATION_STEER_WIRE_KEY,
+    TEXT_INJECTED_META_KEY,
 )
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
@@ -459,6 +460,7 @@ async def steer_into_running_turn(
     held_peer: bool = False,
     held_key: str = "",
     held_entry: object = None,
+    text_injected: bool = False,
 ) -> str:
     """Inject *message* into the slot's RUNNING turn; return a ``STEER_*`` outcome.
 
@@ -581,6 +583,13 @@ async def steer_into_running_turn(
     requeued entry: an app native-card answer is the app user's own text (it may
     be "/clear"), so a requeued app steer drains as plain text, never a run
     command -- the same treatment a channel steer's requeue gets.
+
+    ``text_injected`` says the person did not type the text. A steer reaches the
+    running turn as text alone, so nothing changes there; the row this call
+    persists, and the queue entry a requeue or a take-back to the queue writes,
+    carry :data:`TEXT_INJECTED_META_KEY`, so the turn it may run as, and a
+    regenerate, send it as injected context and a picture it names stays a path.
+    Nor does such a steer reject the approval card open under it.
     """
     if nudge_meta is not None:
         user_origin = False
@@ -786,6 +795,7 @@ async def steer_into_running_turn(
         or banner
         or relay_meta
         or author
+        or text_injected
     ):
         # Retained for the REQUEUE with the attachment lists: a steer the turn
         # ended before consuming is drained as a queued row, and that row is
@@ -819,6 +829,7 @@ async def steer_into_running_turn(
             # must not have its answer run as a dashboard command on drain. Keyed
             # on app_actor so a composer steer's requeue meta is unchanged.
             **({COMMANDS_OFF_META_KEY: True} if app_actor else {}),
+            **({TEXT_INJECTED_META_KEY: True} if text_injected else {}),
         }
     if user_origin and not channel_origin:
         # The composer's own human asked this to act now. Held for the requeue
@@ -1172,6 +1183,7 @@ async def steer_into_running_turn(
         # teammate's steer is their message like any other send, so its row and
         # its live push name them.
         **({MESSAGE_AUTHOR_META_KEY: dict(author)} if author else {}),
+        **({TEXT_INJECTED_META_KEY: True} if text_injected else {}),
     }
     if user_origin:
         # A PERSON typed this into the session's own surface, same as an ordinary
@@ -1293,9 +1305,10 @@ async def steer_into_running_turn(
     if author:
         push_payload.setdefault("meta", {})[MESSAGE_AUTHOR_META_KEY] = dict(author)
     state.broadcast_ws("steer_push", push_payload)
-    if _state == STEER_STATE_WRITTEN and _shown_as_typed and owner_origin:
+    if _state == STEER_STATE_WRITTEN and _shown_as_typed and owner_origin and not text_injected:
         # Still held, so a card open now is the one it was typed over. Without
-        # this the steer waits behind the card until someone clicks it.
+        # this the steer waits behind the card until someone clicks it. Text the
+        # owner did not type answers no card: it waits for the owner's own click.
         reject_approvals_superseded_by_steer(state, slot)
     return STEER_STEERED
 
@@ -1375,6 +1388,7 @@ def queue_for_next_turn(
     knowledge: dict[str, Any] | None = None,
     pastes: list[dict[str, Any]] | None = None,
     source_channels: tuple[str, ...] = (),
+    text_injected: bool = False,
 ) -> str:
     """Append *message* to the slot's queue and announce it; return the queue id.
 
@@ -1460,6 +1474,10 @@ def queue_for_next_turn(
     *pastes* is the send's :func:`~kiro_crew.dashboard.chat_paste_meta.paste_meta`:
     the drained row keeps them, so it draws the paste chips a dispatched send's
     row draws.
+
+    *text_injected* stamps :data:`TEXT_INJECTED_META_KEY`: the person did not type
+    the text, so the drained turn sends it as injected context and a picture it
+    names stays a path.
     """
     # circular import: session_control imports this module at module level.
     from kiro_crew.dashboard.session_control import CHANNEL_RECIPIENT_META_KEY, containment_meta
@@ -1492,6 +1510,8 @@ def queue_for_next_turn(
         meta["decisions_strip"] = decision_strip
     if commands_off:
         meta[COMMANDS_OFF_META_KEY] = True
+    if text_injected:
+        meta[TEXT_INJECTED_META_KEY] = True
     if composer_send:
         meta[COMPOSER_SEND_META] = True
     if author:
