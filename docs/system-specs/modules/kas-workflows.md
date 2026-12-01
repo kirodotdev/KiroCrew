@@ -44,6 +44,7 @@ nobody claimed.
 | `src/kiro_crew/kas_workflows/mirror.py` | `RunMirror`, the pure reducer that folds list rows, `load`/`inspect` answers and notifications into bounded run rows. |
 | `src/kiro_crew/kas_workflows/engine.py` | The gate above. |
 | `src/kiro_crew/kas_workflows/chat.py` | Which sessions get KAS's model-facing surface, the workflow tool allowlist, the rewind guard. |
+| `src/kiro_crew/kas_workflows/launch_setting.py` | A dashboard chat's "Use workflows" option (`workflowLaunch`): reading it, the person's remembered pick, and setting it on a new session ("Use workflows, per chat", below). |
 | `src/kiro_crew/kas_workflows/router.py` | `KasWorkflowRouter`, the one gateway-wide router, its sinks, step admission, held approvals and questions, launch and observe turns, `reattach`, the redaction sites. |
 | `src/kiro_crew/kas_workflows/router_base.py` | The router's types, limits and pure helpers (`PendingLaunch`, `PendingApproval`, `DashboardHooks`, `session_binding`). |
 | `src/kiro_crew/kas_workflows/router_gate.py` | The judgement on a step's request: one identity event, the chat turn's checks, the mode-change sweep `recheck_pending`. |
@@ -144,6 +145,54 @@ nobody watches.
   carries no key and KAS uses the value it saved when it created the session.
 - On every other harness the session request is the one it would be without
   workflows (harness-parity H13, [harness-parity.md](harness-parity.md)).
+
+## Use workflows, per chat
+
+KAS offers a session started with the surface on a `workflowLaunch` select, which
+says how readily the model hands work to a run: `when-asked` (a new session's
+value), `large-tasks` or `delegate-all`. A session in a mode the workflows gate
+leaves out, a step session and one saved before the option existed are offered
+none. KAS applies a change from the session's next prompt and saves it with the
+session, so a `session/load` restores it. `launch_setting.py` owns the option for
+dashboard chats; Kiro Crew sends nothing for it in `session/new` or `session/load`.
+
+- The chat's value is the option as its live session reports it in the
+  `configOptions` the session keeps (`offered_option`, matched by id or by a
+  `category` of that name): the `session/new` and `session/load` answers, the
+  `session/set_config_option` answer and the agent's `config_option_update`
+  notifications, each for that session only. `GET .../selection-capabilities`
+  carries it as `workflow_launch` `{value, options: [{value, name}]}` only while
+  the chat offers it (`capability`, positive on `ACP_BACKENDS_NATIVE_WORKFLOWS`).
+  A dashboard chat with no session yet offers it while `chat_workflows_enabled()`
+  holds, at the value its first session will be set to, over the three known
+  values without names, since only a live session knows the agent's.
+- `POST /api/chat/slots/{slot}/workflow-launch` `{value}`
+  (`dashboard/handlers/chat_workflow_launch.py`) is the dashboard owner's alone
+  (an app token, or an agent's internal credential, gets 403). It takes the
+  session switches' locks (`slot_effort._write_session_switch`) and refuses, with
+  nothing changed, a value the chat does not offer (400 `invalid_value`), a chat
+  that offers no option (409 `workflow_launch_not_offered`) and a turn in flight
+  or another holder of the session's turn lease (409 `turn_in_flight`). A live
+  session is written with `session/set_config_option {sessionId, configId, value}`
+  through the session's generic `set_config_option`, and the answer is the agent's
+  read-back; a refusal answers 502 `workflow_launch_refused` and the chat keeps its
+  value. A chat with no session yet keeps the pick for its first session (500
+  `workflow_launch_not_saved` when the file write fails).
+- Only the person's pick is remembered (`record_pick`, called by that route alone):
+  for the chat, in memory, and as the value new chats start on, as
+  `workflow_launch_pick.json` in the data home's `pinned-order` directory, which
+  only the gateway reads and writes and the sandbox masks (`sandbox_leaves`), so an
+  agent cannot rewrite it. A live pick is remembered only when the agent's
+  read-back is the picked value. A value the agent reports or restores is never
+  written.
+- Every new session of a dashboard chat started with the surface on
+  (`runtime_session_create._finish_create_session`, while the session is still
+  unclaimed) runs `apply_pick`: when the session offers the option and the chat's
+  own pick, else the remembered one, is an offered value other than the session's,
+  it is sent, so the first prompt waits for it. A refusal is logged and the session
+  keeps the agent's value, which the dashboard then reads. A `session/load` applies
+  nothing, and neither does a late start adopted by the start collector, which is
+  not recorded as a workflows session either.
 
 ## The router
 
@@ -641,6 +690,17 @@ so the step composer's chip names what the step runs on. The transcript's
 `modelOptions` and `effortOptions` are what the composer's picker offers, since the
 model route takes only a value the step session lists.
 
+`useKasWorkflowLaunch` is a chat's "Use workflows" choice ("Use workflows, per
+chat", above): `setting` is the `workflow_launch` field of the chat's
+`selection-capabilities` read (the `['slot-selection-capabilities', slot]` query the
+composer's pickers share), `null` while the chat offers none, and `choose` posts
+`api.chatSlotWorkflowLaunch`. A landed write puts the agent's read-back in that
+query's cache, dropping the field when the reply no longer carries the option; a
+refused one leaves the cache as it was and gives `errorMessage`
+(`agentSwitchFailureMessage`). `shownValue` is the pick on its way, else the chat's
+value. The labels and subtitles a surface draws for each value id are that
+surface's; the hook carries only the agent's value ids and names.
+
 ## Plan handoffs on every approval path
 
 A plan handoff (`chat.needs_a_person`: `_meta.kiro.toolId` `update_workflow`) waits
@@ -692,6 +752,7 @@ bell note, security log row or card sees it.
 | Step grants | 64 per step, 512 step sessions | `MAX_GRANTS_PER_STEP`, `MAX_GRANT_SESSIONS` |
 | Step sessions with identity caches | 256 | `MAX_STEP_SESSIONS` |
 | Chats' sessions named on turns | 1,024 | `MAX_PARENT_SESSIONS` |
+| Chats' own Use workflows picks, in memory | 1,024, the oldest dropped first; a value id is at most 64 characters, an option read with at most 32 values and 200-character names | `launch_setting.MAX_CHAT_PICKS`, `MAX_VALUE_CHARS`, `MAX_OPTIONS`, `MAX_NAME_CHARS` |
 | Runs remembered as read with `inspect` | 500 | `MAX_INSPECTED_RUNS` |
 | A chat's sessions its run list asks about | 9 | `MAX_CHAT_SESSIONS_LISTED` |
 | Reconnects | one per chat per 120 s, 3 tries | `RECONNECT_INTERVAL_SECS`, `RECONNECT_MAX_TRIES` |

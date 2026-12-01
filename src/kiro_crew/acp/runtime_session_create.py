@@ -78,8 +78,10 @@ from kiro_crew.config import live
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
 from kiro_crew.kas_workflows.chat import note_workflow_session as note_kas_workflow_session
 from kiro_crew.kas_workflows.chat import wants_workflows as kas_chat_wants_workflows
+from kiro_crew.kas_workflows.chat import was_workflow_session as kas_was_workflow_session
 from kiro_crew.kas_workflows.chat import with_workflow_tools as kas_with_workflow_tools
 from kiro_crew.kas_workflows.chat import workflow_settings as kas_workflow_settings
+from kiro_crew.kas_workflows.launch_setting import apply_pick as kas_apply_launch_pick
 from kiro_crew.mcp_gateway.session_servers import attach_stub_start_priority
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import START_QUEUE_SESSION_NEW, StartPriority, notify_start_queue
@@ -1346,6 +1348,13 @@ async def _finish_create_session(
     self._saw_delegate_launch_failure = False
     self._saw_kas_engine_refusal = False
     self._record_tree_in_background()
+
+    # A dashboard chat's new session started with workflows on takes the person's
+    # "Use workflows" pick here, while still unclaimed, so its first prompt waits
+    # for it (kas_workflows.launch_setting). create_session records only such a
+    # session with note_kas_workflow_session.
+    if self.acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS and kas_was_workflow_session(session_id):
+        await kas_apply_launch_pick(handle, session_key)
 
     self._unclaimed_new_sessions.discard(session_id)
     logger.info("Created session %s on runtime PID %d", session_id, self._pid or 0)

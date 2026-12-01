@@ -52,6 +52,16 @@ export interface ChatSteering {
   files: ChatSteeringFile[]
 }
 
+/** A chat's "Use workflows" option (Kiro Agent's `workflowLaunch`), as
+ *  `selection-capabilities` and the `workflow-launch` write carry it. `value` is
+ *  the chat's live session's value, or, before the chat has a session, the value
+ *  its first session will be set to. Each option is a value id with the agent's
+ *  own name for it, which only a live session knows. */
+export interface SlotWorkflowLaunch {
+  value: string
+  options: { value: string; name?: string }[]
+}
+
 /** What `GET /api/chat/slots/follow-default` answers. */
 export interface FollowDefaultCount {
   count: number
@@ -89,6 +99,9 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
         /** Why that switch cannot be turned on, in the harness's own words (`""` when
          *  it gives none); present only while it reads off and something blocks it. */
         fast_unavailable?: string
+        /** The chat's "Use workflows" option; present only while the chat offers one,
+         *  a chat with no session yet included. */
+        workflow_launch?: SlotWorkflowLaunch
       }>,
     /** The steering files this chat receives, read-only (`handlers/chat_steering.py`). */
     chatSlotSteering: (slot: string) =>
@@ -160,6 +173,11 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
     /** Turn the live session's Fast mode switch on or off; answers the value it reads back. */
     chatSlotFastMode: (slot: string, enabled: boolean) =>
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/fast', { enabled }).then(j) as Promise<{ ok: boolean; fast: boolean }>,
+    /** Set this chat's "Use workflows" value (a value id the chat offers). Answers the
+     *  option as it now reads, the agent's read-back for a live session; no
+     *  `workflow_launch` when the agent's reply dropped the option. */
+    chatSlotWorkflowLaunch: (slot: string, value: string) =>
+      post('/api/chat/slots/' + encodeURIComponent(slot) + '/workflow-launch', { value }).then(j) as Promise<{ ok: boolean; workflow_launch?: SlotWorkflowLaunch }>,
     /** Which Session Environment this slot's session runs on (`profile: null` =
      *  this machine) plus the configured profiles to choose from. Owner-only. */
     chatSlotEnvironment: (slot: string) =>

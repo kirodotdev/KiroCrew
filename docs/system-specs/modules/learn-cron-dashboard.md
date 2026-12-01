@@ -2471,7 +2471,8 @@ specified compatibility change.
   - `slot_model` — the per-slot and bulk model routes, the per-slot route's
     request-free core `switch_slot_model` (also run by the in-turn `/model <id>`
     on KAS), and the live model switch;
-  - `slot_effort` — the selection capabilities, the reasoning-effort route and the
+  - `slot_effort` — the selection capabilities (with a chat's `workflow_launch`
+    field, [kas-workflows.md](kas-workflows.md)), the reasoning-effort route and the
     ultracode and Fast mode switches, which share one writer;
   - `slot_settings` — the auto-compact threshold, the turn timeout and the tab
     colour;
