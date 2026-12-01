@@ -385,6 +385,51 @@ class TranscriptReadProjection:
         rows = self.read_messages_chained(key) if chained else self._log._read_messages(key)
         return consume(reversed(rows))
 
+    def read_oldest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over :meth:`read_messages` (*chained*: :meth:`read_messages_chained`), oldest row first.
+
+        The same rows in the same order. A transcript the message cache cannot
+        hold is streamed one line at a time with the full reader's own line
+        rule (:func:`~kiro_crew.transcript_count.message_row`), so a caller that
+        keeps a few hundred rows of a 100 MB transcript holds only those. A
+        warm cache entry or a cacheable file is served by the full read.
+        *consume* may run twice (a read error mid-stream hands the read to the
+        full reader, which retries or raises), so it must not have side effects.
+        """
+        if self._too_big_to_cache(key, chained=chained):
+            keys = self._chain_keys(key) if chained else [key]
+            try:
+                return consume(self._stream_rows(key, keys))
+            except (OSError, UnicodeDecodeError, ValueError):
+                pass
+        rows = self.read_messages_chained(key) if chained else self._log._read_messages(key)
+        return consume(iter(rows))
+
+    def _stream_rows(self, key: str, keys: list[str]) -> Iterator[dict]:
+        """The rows of *keys*' files in order, as ``read_messages_chained`` concatenates them."""
+        found = False
+        for k in keys:
+            for row in self._stream_file_rows(k):
+                found = True
+                yield row
+        if not found and keys != [key]:
+            # read_messages_chained's terminal fallback to *key*'s own file.
+            yield from self._stream_file_rows(key)
+
+    def _stream_file_rows(self, key: str) -> Iterator[dict]:
+        """``_read_messages_locked``'s rows for one file, yielded as they are read."""
+        try:
+            handle = open(self._log._path(key), encoding="utf-8")
+        except FileNotFoundError:
+            return
+        with handle:
+            for line in _iter_splitlines(handle):
+                data = message_row(line)
+                if data is not None:
+                    yield data
+
     def _too_big_to_cache(self, key: str, *, chained: bool) -> bool:
         """Whether a full read of *key* would parse a file the message cache cannot hold."""
         from kiro_crew.history_cache import _PARSED_BYTES_PER_FILE_BYTE, _TRANSCRIPT_CACHE_MAX_BYTES

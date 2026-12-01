@@ -87,3 +87,18 @@ def test_a_file_the_index_cannot_frame_goes_to_the_full_read(
     full = list(reversed(log._read_messages(KEY)))
     log._msg_cache.clear()
     assert log.read_newest_first(KEY, list) == full
+
+
+@pytest.mark.parametrize("tail", [b"", b'{"role": "user", "content": "a"}\r{"role": "user"}\n'])
+def test_the_streamed_oldest_first_read_gives_the_full_read(
+    tmp_path: Path, paged: list[int], tail: bytes
+) -> None:
+    log = _log(tmp_path, 1500)
+    path = log._path(KEY)
+    path.write_bytes(path.read_bytes() + tail)
+    log._msg_cache.clear()
+    full = list(log._read_messages(KEY))
+    log._msg_cache.clear()
+    assert log.read_oldest_first(KEY, list) == full
+    assert log.read_oldest_first(KEY, list, chained=True) == full
+    assert paged == [], "the stream decodes no index page"
