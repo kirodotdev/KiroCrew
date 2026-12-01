@@ -8211,6 +8211,9 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "이 채팅의 고정 메모리를 불러올 수 없습니다."
+    },
+    "frontmatterCard": {
+      "heading_other": "Frontmatter · 필드 {{count}}개"
     }
   },
   "hooks": {

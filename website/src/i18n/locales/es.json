@@ -8533,6 +8533,11 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "No se pudo cargar la memoria fijada de este chat."
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} campo",
+      "heading_many": "Frontmatter · {{count}} campos",
+      "heading_other": "Frontmatter · {{count}} campos"
     }
   },
   "hooks": {
