@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 262 | 42 | 159 | 13 | 25 | 23 |
+| **All features** | 261 | 42 | 159 | 12 | 25 | 23 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -42,7 +42,7 @@ under `scenarios/` says how the lane checks it.
 | Artifacts (`artifacts`) | 10 | 1 | 5 | 0 | 3 | 1 |
 | File viewer & project files (`files`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
-| Apps & App Store (`apps`) | 17 | 3 | 6 | 2 | 5 | 1 |
+| Apps & App Store (`apps`) | 16 | 3 | 6 | 1 | 5 | 1 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Dev Fleet (`dev-fleet`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Schedule (cron jobs) (`schedule`) | 6 | 2 | 4 | 0 | 0 | 0 |
@@ -62,7 +62,7 @@ under `scenarios/` says how the lane checks it.
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
 | Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 154 · P3 61. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 154 · P3 60. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -438,7 +438,6 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 |---|---|---|---|---|
 | native-only | `chat-browser-panel` | browser-panel | Live browser card in the chat | The frames come from a real browser the gateway drives; on the fake-ACP, no-network target the card never leaves its empty state, so only the Settings > Browser surface is web-renderable here. |
 | native-only | `app-crew-companion-reminders` | apps | Crew Companion: set break interval and add a reminder | Requires the Electron desktop app and its companion process; the target has no Electron. Degradable to web-only only for the offline landing state and cached Memories. |
-| native-only | `app-mochi-dashboard` | apps | Mochi: enable the desktop pet and view activity, watchlist, and plan | Pet window, click-through transparency, and panel windows need Electron, which the target lacks; the dashboard data page alone is degradable to web-only. |
 | native-only | `settings-channels-imessage-configure` | channels | Configure iMessage channel (enable, allowed handles, service, DB path) | Requires the macOS Messages database; form rendering is degradable to web-only but the channel cannot start on Linux. |
 | native-only | `standalone-crash-report-notice` | notifications | Crash report notice | Driven by Electron IPC (crash-reports:get/reveal) and the OS file manager; the target has no Electron shell, so the banner never appears and there is no web-only degradation. |
 | native-only | `computer-use-live-view-pip` | computer-use | Live view PiP mirrors screenshots the agent already read | Depends on a macOS/Windows accessibility capture and a model that invokes computer_get_state; neither exists on the Linux fake-ACP target. |

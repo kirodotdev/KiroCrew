@@ -673,14 +673,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "output-boundary reason as the sibling subagent-task text.",
     ),
     (
-        "Mochi notify + pin egress",
-        "apps/builtins/mochi/hooks.py",
-        "Agent-authored notify text (perform_pet_action summary/chatMessage) crosses to "
-        "the browser via the `mochi:notify` broadcast and the chat push; `redact_tree` "
-        "scrubs credentials, inside URLs too, before publish, the same "
-        "output-boundary reason as the app plan/activity-log sinks.",
-    ),
-    (
         "Session transfer bundle",
         "dashboard/session_transfer.py",
         "Transcript content copied to another Kiro Crew instance over an Instances "

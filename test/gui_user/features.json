@@ -4,16 +4,16 @@
   "counts": {
     "smoke": 42,
     "nightly": 159,
-    "native-only": 13,
+    "native-only": 12,
     "needs-secret": 25,
     "excluded": 23,
-    "total": 262
+    "total": 261
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
     "P2": 154,
-    "P3": 61
+    "P3": 60
   },
   "per_feature": {
     "chat": {
@@ -124,7 +124,7 @@
     "apps": {
       "smoke": 3,
       "nightly": 6,
-      "native-only": 2,
+      "native-only": 1,
       "needs-secret": 5,
       "excluded": 1
     },
@@ -3681,33 +3681,6 @@
         "app-issue-radar-connect-triage"
       ],
       "component": "website/src/apps/issue-radar/IssueRadarPage.tsx"
-    },
-    {
-      "id": "app-mochi-dashboard",
-      "feature": "apps",
-      "title": "Mochi: enable the desktop pet and view activity, watchlist, and plan",
-      "user_story": "As a desktop user, I want a pet that floats on my screen and watches pages for me, so that I am tapped only when something changed.",
-      "start_url": "/mochi",
-      "entry_path": "Kiro Crew Desktop > enable Mochi > Rail > Mochi > status row > Activity / Watchlist / Plan tabs",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "platform.requiresDesktopApp=true; pet/panel/settings windows are Electron HTML windows. Dashboard page shows an offline landing with Enable CTA when disabled."
-      },
-      "runnable": "native-only",
-      "estimated_steps": 5,
-      "rationale": "Pet window, click-through transparency, and panel windows need Electron, which the target lacks; the dashboard data page alone is degradable to web-only.",
-      "source": [
-        "src/kiro_crew/apps/builtins/mochi/app.json",
-        "website/src/apps/mochi/MochiPage.tsx",
-        "website/src/apps/mochi/README.md"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-mochi-dashboard"
-      ],
-      "component": "website/src/apps/mochi/MochiPage.tsx"
     },
     {
       "id": "app-ops-mission-control-board",

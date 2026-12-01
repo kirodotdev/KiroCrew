@@ -206,11 +206,11 @@ def test_the_page_names_the_apps_that_need_the_desktop_app(doc_text: str) -> Non
     desktop = sorted(
         str(m["displayName"]) for m in _manifests().values() if _requires_desktop_app(m)
     )
-    assert desktop == ["Crew Companion", "Mochi"], (
+    assert desktop == ["Crew Companion"], (
         f"the set of desktop-app-only shipped apps changed to {desktop}; update the "
         "desktop-app sentence in apps.md and this expectation"
     )
-    sentence = [ln for ln in doc_text.splitlines() if "need the Kiro Crew **desktop app**" in ln]
+    sentence = [ln for ln in doc_text.splitlines() if "the Kiro Crew **desktop app**" in ln]
     assert sentence, "apps.md no longer states which shipped apps need the desktop app"
     for name in desktop:
         assert (
@@ -246,7 +246,8 @@ def test_the_agents_bullet_names_every_app_and_its_count(doc_text: str) -> None:
     ("label", "field", "end"),
     [
         ("Skills", "skills", " each add"),
-        ("MCP tools", "mcpServers", " each run"),
+        # "<A> and <B> each run their own", or "<A> runs its own" for one app.
+        ("MCP tools", "mcpServers", r" (?:each run|runs) "),
         ("Scheduled jobs", "crons", " declares crons"),
     ],
     ids=["skills", "mcp", "crons"],
@@ -255,7 +256,7 @@ def test_resource_bullet_names_exactly_the_contributing_apps(
     doc_text: str, label: str, field: str, end: str
 ) -> None:
     """Adding or removing an app's resource must reach the bullet that names its owners."""
-    names = _resource_claim(doc_text, label).split(end, 1)[0]
+    names = re.split(end, _resource_claim(doc_text, label), maxsplit=1)[0]
     stated = set(re.split(r", | and ", names))
     expected = {str(m["displayName"]) for m in _manifests().values() if m.get(field)}
     assert stated == expected, (

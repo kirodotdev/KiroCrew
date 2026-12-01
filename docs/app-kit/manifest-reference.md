@@ -2208,7 +2208,8 @@ instead of from an app's import graph.
 Spawns run through the HOST's subagent manager, which means they inherit the
 host's spawn accounting and approval mode rather than getting a private path.
 Cost is the app's to bound: an app that spawns on a timer needs its own budget
-(see the activity-budget pattern in `builtins/mochi/activity_budget.py`), because
+(see the activity-budget pattern in Mochi's `activity_budget.py`, in
+[its repository](https://github.com/KiroCrewCaptain/kirocrew-app-mochi)), because
 the platform does not rate-limit spawns per app. The one exception is Fair Admission
 (`shared_crew.admission_enabled`, off by default and behind the Shared Crew preview):
 with it on, each spawn is admitted as a child charged to the app's own system
