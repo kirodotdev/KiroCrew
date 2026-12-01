@@ -5240,6 +5240,8 @@
         "host_api_one_segment": "Ein * in der Mitte eines Pfads steht für genau einen beliebigen Teil davon, etwa die ID eines Jobs.",
         "webhook_source_heading": "Diese App nimmt außerdem Anfragen von externen Diensten an",
         "webhook_source_desc": "Andere Dienste können ihr Anfragen senden, und eine Anfrage kann Arbeit starten. Wenn du eine Sicherheitsrichtlinie einrichtest, regelt sie diese App unter dem Namen {{source}}.",
+        "mcp_inventory_heading": "Diese App sieht außerdem deine MCP-Server",
+        "mcp_inventory_desc": "Sie sieht die Namen deiner MCP-Server und ihrer Tools, nie deren Befehle, Einstellungen oder Zugangsdaten. Sie kann einen Server starten, den du eingeschaltet hast, um seine Tools aufzulisten, aber nie einen, den du ausgeschaltet hast.",
         "session_approval_desc": "Nachrichten senden oder Antwortoptionen in deinen Chats auswählen, Tool-Anfragen genehmigen oder ablehnen und den Genehmigungsmodus eines Chats wechseln.",
         "session_approval_member_threads": "Das schließt auch die eigenen Chats deiner Bots ein. Die App kann deinen Bots in deinem Namen Nachrichten senden.",
         "session_approval_modes": "Chat-Genehmigungsmodi, die sie setzen kann",

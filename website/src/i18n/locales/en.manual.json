@@ -1942,6 +1942,8 @@
         "host_api_one_segment": "A * in the middle of a path stands for any one part of it, such as one job's ID.",
         "webhook_source_heading": "This app also accepts requests from outside services",
         "webhook_source_desc": "Other services can send it requests, and a request can start work. If you set up a security policy, it controls this app under the name {{source}}.",
+        "mcp_inventory_heading": "This app can also see your MCP servers",
+        "mcp_inventory_desc": "It sees the names of your MCP servers and of their tools, never their commands, settings or credentials. It may start a server you turned on to list its tools, and never one you turned off.",
         "session_approval_desc": "Sending messages or choosing response options in your chats, approving or denying tool prompts, and switching a chat's approval mode.",
         "session_approval_member_threads": "This includes your own chats with your Bots. The app can send your Bots messages in your name.",
         "session_approval_modes": "Chat approval modes it can set",

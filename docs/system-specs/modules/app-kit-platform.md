@@ -8411,7 +8411,9 @@ pre-publish verdict, the JSON sanitizer and the context errors, with `ctx.skills
 `*` in a `permissions.api` entry (§ Scoped frontend HTTP transport); level 24 extends
 `ctx.chat_slots` for an app's own worker slots: `open`'s `agent` and `workspace`, `slots`
 and `status`, a pin row's `legacySlotKeyPrefixes`, `set_model`, `revoke_trust`,
-`set_close_hooks` with `clear_close_hooks`, and `nudge_stop_reasons` (§41). Several seams
+`set_close_hooks` with `clear_close_hooks`, and `nudge_stop_reasons` (§41); level 25 adds
+`permissions.mcpInventory` with `ctx.mcp_inventory`, the operator's MCP server and tool
+names and a probe of a server the operator turned on (§49). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22 and 24, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
@@ -12474,6 +12476,92 @@ Writers: `apps/appearance_packs_sdk.py`, `apps/context.py`, `scripts/adoption_pi
 (`_CONTEXT_SEAMS`). Tests: `test/test_app_appearance_packs_sdk.py`,
 `test/test_builtin_adoption_pins.py`. App authors: `docs/app-kit/api-reference.md`
 § Appearance packs.
+
+## 49. An app reads the operator's MCP names and probes a server the operator turned on (seam level 25)
+
+An app that lets a person choose which of their MCP servers its own agents may use has
+to show those servers and their tools, and to list a server's tools on demand. Before
+this seam it read `mcp_discovery.list_servers`, `probe_server` and every MCP scope file
+by private name, which hands it each server's command, arguments, environment, URL and
+headers. The owner's ruling on that reach (D7, option A, "declare, then grant by scope")
+is: read only the server names and tool names, never the commands or environment
+variables; a probe needs the operator's consent; both shown at install.
+`ctx.mcp_inventory` (`apps/mcp_inventory_sdk.py`) is that shape and nothing more.
+
+**Declared, and checked on every call.** The capability is `permissions.mcpInventory` as
+the literal `true` (`Permissions.mcpInventory`); `ctx.mcp_inventory` is `None` without it.
+Every call reads the grant again (`grant_refusal`): the live manifest must still declare
+it (`not_declared`), and the owner's enable must stand, read from the sandbox-sealed
+marker `host_exec_grants.host_exec_granted`, never from `installed.json`, which in-sandbox
+code can forge (`not_enabled`). A grant that cannot be read is `not_enabled`.
+
+**Shown at install.** The trust prompt names it in its own box
+(`TrustAppModal`, `trust-mcp-inventory`, read through `trustGrants`), and a store entry
+discloses it before install (`official_catalog._DISCLOSED_PERMISSIONS`); the CLI's
+install summary prints an `MCP:` line (`permissions.format_permissions_summary`). An
+adopted former built-in may declare it only where the wheel copy it replaces does (E9,
+`builtin_adoption_checks.widening_refusal`), so the wheel copy that needs it declares it
+before the freeze, and the frozen `deletedCopy` carries it with the copy's `permissions`.
+
+**The read: names only.** `servers()` answers an `McpInventory` of `McpServerNames`, each
+built field by field from a `list_servers` row: its name, and the string tool names the
+gateway's probe cache holds for it (a server never probed answers none). The row's
+command, arguments, environment, URL, headers and error text are never read into the
+answer, so nothing a launch carries can reach the app; a test plants credential-shaped
+values in each and finds none in the answer or its audit row. Every server of the
+inventory is listed, a switched-off one included, because the person chooses among
+them. An inventory that cannot be read answers `inventory_unreadable` with no servers.
+
+**The probe: only under the operator's consent.** `probe(name)` starts the server *name*
+to list its tools, through the gateway's own `probe_server`, and only when every check
+passes, so a refused probe starts nothing:
+
+- the grant holds, and *name* is a non-empty string of at most 256 characters
+  (`invalid_name`);
+- *name* is a row of the inventory (`server_not_found`);
+- the row is not switched off (`disabled`, which `list_servers` sets from any scope), and
+  no MCP scope file switches the server off under its raw key or the alias the row is
+  reported under, read with the launch predicate `mcp_cleanup.mcp_entry_is_muted`, which
+  fails closed (`server_disabled`);
+- every scope file is read strictly: the files discovery scans (`_mcp_json_paths` and the
+  edition's scopes), each through the sensitive-path gate as discovery reads it. Where
+  discovery skips a file it cannot read, here a file that is there and cannot be read,
+  does not parse as an object, or holds an `mcpServers` or an entry for the server that is
+  not an object leaves the consent unknown and refuses (`consent_unknown`): that file may
+  hold the switch;
+- no probe of the same name runs through the seam (`probe_in_progress`). The set of names
+  being probed is the module's one piece of state, keyed by server and the same for every
+  caller, as core's whole-inventory probe guard is.
+
+An allowed probe runs under `same_process_lock`, so it never starts a process another
+probe of the same launch is running. The wait for that lock lasts as long as the other
+probe, so once it holds the lock it makes every check again (`_probe_plan`) and probes the
+row it reads then: a grant or a consent withdrawn while it waited refuses with its code,
+and a launch (command or arguments) that changed meanwhile refuses as `server_changed`.
+`probe_server` itself still refuses a disabled
+server, a registry pointer and a `secret://` reference. It answers an `McpProbe` with the
+string tool names and the probe's `status`, never the server's error text (the server's
+own output, which can carry a credential), and refreshes the cache `servers()` reads. A
+probe that raises answers `status` `error`.
+
+**Every call is recorded.** One Security Event Log row per call, caller `app:<name>`, source
+`app_context`, operation `mcp_inventory_read` or `mcp_inventory_probe`: `allowed` with the
+server count or the server and status, `denied` with the refusal code, and `failed` for a
+probe that raised. Each row is best effort, as the host's admission audit is: the decision
+stands whether or not it was written.
+
+No backend SDK spelling ships: the one app that needs the inventory runs its routes
+in-process. The pin tool counts `permissions.mcpInventory` and `ctx.mcp_inventory` at
+level 25 (`_seam_level_uses`, `_CONTEXT_SEAMS`), so a host below it keeps the wheel copy.
+
+Writers: `apps/mcp_inventory_sdk.py`, `apps/context.py`, `apps/manifest_sections.py`
+(`Permissions.mcpInventory`), `apps/permissions.py` (`format_permissions_summary`),
+`apps/official_catalog.py` (`_DISCLOSED_PERMISSIONS`), `apps/builtin_adoption_checks.py`
+(`widening_refusal`), `scripts/adoption_pin.py`, `website/src/components/appstore/TrustAppModal.tsx`,
+`website/src/components/appstore/trustGrants.ts`. Tests: `test/test_app_mcp_inventory_sdk.py`,
+`website/src/test/TrustAppModalMcpInventory.test.tsx`. App authors:
+`docs/app-kit/api-reference.md` § MCP inventory, `docs/app-kit/manifest-reference.md`
+(`permissions.mcpInventory`).
 
 ## Windows stale-backend cleanup capacity
 

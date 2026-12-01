@@ -8,12 +8,15 @@ browser-visible status/watch/plan surface.
 
 `defaultEnabled: false` and `platform.requiresDesktopApp: true` — it appears in
 the App Store, is opt-in, and its window surfaces need the Electron shell.
-`permissions`: `api`, `storage`, `events`, `cron`, `spawn`, and `desktopCapabilities`
+`permissions`: `api`, `storage`, `events`, `cron`, `spawn`, `mcpInventory` and `desktopCapabilities`
 (`screenCapture`, `localFiles`, `gatewayChoice`): the shell features its windows use
 today (the snip surface, reveal-file and open-image, the instance switcher), declared so
 they are disclosed and approved like any app's (app-kit-platform §35). Its own
 main-process windows do not read that grant; they are the §9 exception until Mochi moves
-onto the window host. The reveal-file and open-image handlers run the shell's shared
+onto the window host. It also declares `mcpInventory` (app-kit-platform §49), the MCP
+server and tool names and the consent-checked probe its Settings > MCP panel needs, so the
+app repository's copy may declare it at adoption; this wheel copy still reads
+`mcp_discovery` directly until it is deleted. The reveal-file and open-image handlers run the shell's shared
 `website/electron/app-local-files.js`.
 
 Its global shortcuts (toggle the panel, hide all, screen capture; defaults

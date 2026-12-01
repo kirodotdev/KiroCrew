@@ -115,6 +115,11 @@ holds and creates none; ``set_model`` switches the model between turns through t
 deferred session reset; ``revoke_trust`` only removes the slot's trust;
 ``set_close_hooks`` and ``clear_close_hooks`` register the slot-close pair under the
 app's own name; and ``nudge_stop_reasons`` names the gateway's AutoNudge stop reasons.
+
+Level 25 adds ``permissions.mcpInventory`` and ``ctx.mcp_inventory``: the operator's MCP
+server and tool names, never a server's command, environment or headers, and a probe of a
+server no MCP scope switches off, both checked against the live declaration and the
+owner's enable on every call and shown at install.
 """
 
-APP_SDK_LEVEL = 24
+APP_SDK_LEVEL = 25
