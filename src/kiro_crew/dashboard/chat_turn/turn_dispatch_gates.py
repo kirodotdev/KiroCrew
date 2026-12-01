@@ -32,6 +32,7 @@ from kiro_crew.hooks import HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMI
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.metrics.feature_usage import record_context_composition
 from kiro_crew.milestones import record_user_turn
+from kiro_crew.prompt_segments import SOURCE_USER, segments_of
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -110,6 +111,12 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
         )
         turn._request_prefix_context = _request_prefix_context
 
+    # What the person asked. A message its producer marked as partly context (an API
+    # request's earlier messages ahead of its last user message) is theirs only in its
+    # user segment, so nothing else in it expands a `$skill` or triggers a skill.
+    _own = [text for source, text in segments_of(message) if source == SOURCE_USER]
+    _asked = _own[0] if len(_own) == 1 else message
+
     # ── $skill expansion: resolve $name tokens anywhere → load skill body ──
     # Operates ONLY on the user's typed message, never on @prompt-substituted
     # content: `prompt_expanded` is True when an @prompt body replaced `message`
@@ -120,7 +127,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     # path. Token is left literal; resolved bodies are appended. Skipped for a
     # chat option tap too (`_expansions_off`): the model wrote that label.
     if (
-        "$" in message
+        "$" in _asked
         and not is_slash
         and not prompt_expanded
         and _prompt_depth < 1
@@ -134,10 +141,9 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
         # rather than introducing it, so the fix is to move the whole call
         # off the loop instead of narrowing what it may discover.
         expanded_message, _n_skills = await asyncio.to_thread(
-            _expand_dollar_skills, message, state, slot, session_key, _turn_project
+            _expand_dollar_skills, _asked, state, slot, session_key, _turn_project
         )
-        message, skill_context = _detach_appended_context(message, expanded_message)
-        turn.message = message
+        _asked, skill_context = _detach_appended_context(_asked, expanded_message)
         _request_prefix_context += skill_context
         turn._request_prefix_context = _request_prefix_context
         if _n_skills:
@@ -211,11 +217,12 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     _user_msg_for_mirror = message
     turn._user_msg_for_mirror = _user_msg_for_mirror
 
-    # What the PERSON asked, after `@prompt`/`$skill` expansion and before any
-    # prepend this runner authors -- no cancelled-turn preamble, no sub-agent
-    # failure text, no app context -- so the consented history budget is the only
-    # prior transcript `model.route` can ever see.
-    _jev_route_text = message
+    # What the PERSON asked: the user segment of a segmented message (the words
+    # typed beside a package `@prompt`, an API request's last user message), and
+    # before any prepend this runner authors -- no cancelled-turn preamble, no
+    # sub-agent failure text, no app context -- so the consented history budget is
+    # the only prior transcript `model.route` can ever see.
+    _jev_route_text = _asked
     turn._jev_route_text = _jev_route_text
 
     # Per-turn injection breakdown, recorded on the usage row at turn end.

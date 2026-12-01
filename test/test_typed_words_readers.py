@@ -172,9 +172,12 @@ READERS: dict[str, Reader] = {
         "model route, which sizes how hard the ask is; none grants anything",
     ),
     "src/kiro_crew/dashboard/chat_turn/turn_dispatch_gates.py::_turn_dispatch_prep": Reader(
-        {"_jev_route_text": 1},
+        {"SOURCE_USER": 1, "_jev_route_text": 1},
         0,
-        "records the ask before the runner's prepends; its readers are listed here",
+        "records the ask before the runner's prepends, and reads a segmented "
+        "message's one user segment as that ask and as the only text a `$skill` "
+        "token expands from; that narrows what it reads, so it grants nothing; "
+        "the ask's readers are listed here",
     ),
     "src/kiro_crew/dashboard/chat_turn/recovery.py::_requeue_auth_retry": Reader(
         {"_message_is_typed": 1}, 0, _PUT_BACK
