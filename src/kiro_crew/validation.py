@@ -353,6 +353,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ALLOWED_LESSON_SCOPES,
         ALLOWED_SCHEDULE_KINDS,
         ARTIFACT_SLUG_RE,
+        BEDROCK_MODEL_ARN_PATTERN,
         BROADCAST_RESPONSE_MARGIN_SECS,
         BROADCAST_TARGET_ALLOWANCE_SECS,
         CHANNEL_ID_RE,

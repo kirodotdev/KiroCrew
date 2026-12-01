@@ -24,18 +24,31 @@ characters. It also accepts a provider-qualified id, the spelling a backend that
 resolves its model from its advertised list uses (OpenCode, Pi): two or more
 such segments joined by `/` (`provider/model`, `provider/org/model`), with an
 optional `:tag` on the last segment (`ollama/qwen3:8b`), at most 256
-characters, the bound `model_registry` keeps on an advertised id. Every
+characters, the bound `model_registry` keeps on an advertised id. It also
+accepts the Bedrock model ARN Claude Code on Bedrock advertises
+(`arn:aws:bedrock:<region>:<account>:inference-profile/<id>[1m]`), under the
+same 256-character bound, as `BEDROCK_MODEL_ARN_PATTERN` spells it: anchored
+piece by piece, never `arn:.*`. The `aws` partition (`aws-cn`, `aws-us-gov`,
+`aws-eusc` and the like), the `bedrock` service, a lowercase region, a
+12-digit ASCII account (empty only for a `foundation-model`, which has none),
+one of `inference-profile`, `application-inference-profile` and
+`foundation-model`, and one resource id in the model-segment charset with up to
+two `:version` parts (`-v2:0`, `-v2:1:200k`) and the `[1m]` window suffix. Every
 segment starts with an alphanumeric, so an id is never an option flag, an
-absolute path or a `.`/`..` hop. Empty segments, a colon anywhere but a
-trailing tag, whitespace, control characters (a trailing newline included) and
+absolute path or a `.`/`..` hop. Empty segments (the foundation model's empty
+account aside), a colon anywhere but a trailing tag or an ARN's own fields,
+whitespace, control characters (a trailing newline included) and
 shell metacharacters are rejected, and so are empty, unbalanced, nested,
-repeated or non-trailing bracket qualifiers. The existing field length limit
+repeated or non-trailing bracket qualifiers, another service or resource type,
+an uppercase region and a Unicode digit. The existing field length limit
 still applies. This format check does not establish entitlement or alter the
 separate `MODEL_ID_RE` grammar (the check `AcpRuntime` applies to a `model=`
 argument) or ACP
 runtime validation. The Settings model pins (`_MODEL_PIN_PATTERN`) build their
-qualified branch from the same `QUALIFIED_MODEL_PATTERN`, so a picker cannot
-offer an id one boundary refuses and a sibling accepts.
+qualified and ARN branches from the same `QUALIFIED_MODEL_PATTERN` and
+`BEDROCK_MODEL_ARN_PATTERN`, so a picker cannot offer an id one boundary
+refuses and a sibling accepts, and a saved `agent.role_models.subagent_light`
+pin passes the re-check a light spawn runs on it.
 
 `POST /api/spawn` also checks a qualified id against the backend the request
 names (each `spawn_run` batch entry is its own request). A backend that does not
@@ -749,9 +762,19 @@ its own once the cache refreshes with a list that carries it.
   grammar, `_MODEL_PIN_PATTERN` in `dashboard/handlers/core_config_schema.py`: a bare id, or the
   provider-qualified `provider/model` form OpenCode advertises, built from the
   same `QUALIFIED_MODEL_PATTERN` the spawn and cron model-name check uses (so
-  `ollama/qwen3:8b` saves too). It refuses empty
-  segments and shell metacharacters; `_validate_role_model` then judges
-  entitlement as above. The chat default `agent.model` uses the same grammar
+  `ollama/qwen3:8b` saves too), or the Bedrock model ARN Claude Code on Bedrock
+  advertises, built from the same `BEDROCK_MODEL_ARN_PATTERN` (its shape is
+  above, with the model-name validator). The bare and qualified branches keep
+  their 64-character bound inside the pattern; only an ARN may use the pin's
+  256-character field (`_MODEL_PIN_MAX_LEN`, `model_registry.ADVERTISED_MODEL_ID_MAX_CHARS`, the model-name validator's bound),
+  so nothing else the pins refused before is admitted: no leading `-`, no
+  whitespace, no shell metacharacter, no second `/` in the resource id, no
+  other service or resource type. A saved ARN reaches the claude backend
+  unchanged: `apply_configured_model` finds it in the session's advertised list
+  and sends it as the `model` option verbatim, and `_validate_role_model` judges
+  it against that list like any other id (an ARN the session does not advertise
+  is refused). Every branch refuses shell metacharacters; `_validate_role_model`
+  then judges entitlement as above. The chat default `agent.model` uses the same grammar
   (its picker lists the same names) without the entitlement check, and so does
   `knowledge.extraction_model`: its picker lists the default harness's models,
   while the knowledge pool's zero-tool workers may run on another backend
