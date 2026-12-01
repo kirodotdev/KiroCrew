@@ -487,8 +487,8 @@ missing attribute kill the gesture dashboard-wide with nothing to see.
 **Which is why the claim must track what is actually BOUND, not the page.** A claim
 that outlives its ownership defeats that default from the one place that declares.
 The chat page binds nothing when `embedded` — and an embedded chat renders *inside*
-the shell at full width on mobile (the artifact companion, the Papyrus co-author
-panel, an app SDK panel), so an unconditional claim there suppressed the nav swipe
+the shell at full width on mobile (the artifact companion, an app SDK panel), so
+an unconditional claim there suppressed the nav swipe
 while serving nothing: a dead gesture across the whole screen, on the chat-shaped
 surface where a user is most likely to try it. Gate the attribute on the same
 condition as the bindings:

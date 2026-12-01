@@ -113,7 +113,6 @@ export const SURFACES = [
   { id: 'file-explorer', url: '/file-explorer' },
   { id: 'workflows', url: '/workflows' },
   { id: 'code-review-sage', url: '/code-review-sage' },
-  { id: 'papyrus', url: '/papyrus' },
   { id: 'crew-companion', url: '/crew-companion' },
 
   // THE REST OF THE QUERY-PARAM TABS. `settings`, `capabilities` and `developer`

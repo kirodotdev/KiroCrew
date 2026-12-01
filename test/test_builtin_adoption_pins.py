@@ -178,12 +178,23 @@ _SHIPPED_PINS = [
     {
         "name": "papyrus",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-papyrus",
-        "commit": "36e0bc725796e37240fc854eaf905948ab1c4c7a",
-        "version": "0.2.2",
-        "treeSha256": "86a7e60af8e5b6947fe9d4cc062d35a61908feac17a0cebbbc9cea48d79917ba",
-        "archiveSha256": "022184b4062cf639f0380aa339322fdd7be90a4dfc7228bb6701c5958dd533a6",
-        "minAppSdkLevel": 1,
+        "commit": "ffc0d1c247452018009353b796a78ae0d95b757a",
+        "version": "0.2.3",
+        "treeSha256": "d206cd24769a3a259b8ae45795df11eda9468dd4aacd69897f451a4135a4c8f2",
+        "archiveSha256": "60764a84feec50d500a3365e53f9a05096a1a707ba1e5ffb971ab857e05ba7fd",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/papyrus", "icon": "ScrollText"},
+        # ``adoption_pin.py freeze papyrus``: the copy at the parent of the commit that
+        # deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/papyrus", "/api/apps/papyrus/*"],
+                "storage": True,
+                "network": True,
+                "cron": False,
+            },
+            "grants": {"api": ["/api/apps/papyrus", "/api/apps/papyrus/*"]},
+        },
     },
     {
         "name": "file-explorer",

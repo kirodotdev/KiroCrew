@@ -235,7 +235,6 @@ export default [
     // dialog is gone, never add one. Keep it sorted.
     files: [
       'src/apps/auto-improvement/AutoImprovementPage.tsx',
-      'src/apps/papyrus/ProjectList.tsx',
       'src/components/themeEditor.tsx',
       'src/hooks/useSessionActions.ts',
       'src/pages/members/MembersPage.tsx',

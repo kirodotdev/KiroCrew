@@ -26,7 +26,7 @@ const overlayApp = (enabled: boolean): LibraryEntry => ({
 } as LibraryEntry)
 
 const plainBuiltin = (enabled: boolean): LibraryEntry => ({
-  name: 'papyrus',
+  name: 'mochi',
   enabled,
   origin: 'builtin',
 } as LibraryEntry)

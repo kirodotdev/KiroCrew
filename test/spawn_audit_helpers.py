@@ -1096,9 +1096,7 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # after the ``origin/`` prefix so it cannot become an option. Nothing
         # agent-supplied, nothing written; same trust profile as the update
         # surfaces it serves (``_check_git_checkout`` / ``api_update_apply`` /
-        # ``_update`` above). The papyrus status caller does NOT spawn through
-        # these: it reuses only the argv/parse primitives and keeps its own
-        # sandbox-routed runner.
+        # ``_update`` above).
         "git_divergence.py::count_divergence",
         "git_divergence.py::count_divergence_sync",
         # The shared isolated update fetch: a `git fetch <url> <branch>` into a
