@@ -51,6 +51,7 @@ from kiro_crew.apps.backend import (
 )
 from kiro_crew.apps.bridges import deregister_app
 from kiro_crew.apps.hooks_integration import (
+    is_cron_cleanup_removed_note,
     loaded_hook_manifest,
     on_app_disable,
     stop_app_startup_hooks,
@@ -498,6 +499,10 @@ async def teardown_app_runtime(
                 if key in _RESIDUAL_EXECUTION and isinstance(value, str):
                     if value.startswith("failed:"):
                         _fail(f"{_RESIDUAL_EXECUTION[key]} incomplete: {value}")
+                    elif key == "cron_cleanup" and is_cron_cleanup_removed_note(value):
+                        # A finished step, not a warning. Any other value of no known
+                        # shape still warns below, so a new note is seen, not hidden.
+                        logger.info("teardown of %r: cron cleanup %s", name, value)
                     else:
                         _warn(value)
                 elif key == "hooks_shutdown" and value == "failed":
