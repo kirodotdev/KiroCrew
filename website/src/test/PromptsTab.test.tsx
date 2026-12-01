@@ -57,11 +57,23 @@ function renderTab() {
   )
 }
 
-/** Select a prompt in the list pane so the detail pane renders it. The list
- *  row shows the bare stem; the detail header shows the full invocation name. */
+/** Wait until the detail pane renders the answer to its latest read. That the
+ *  read was CALLED says nothing about what the pane shows: the pane holds its
+ *  loading placeholder until the response's own render commits, and on a
+ *  loaded host that render can land after a call-wait has returned. With the
+ *  editor closed, a read in flight after a click always has the placeholder on
+ *  screen, since fireEvent commits the click's render before it returns, so
+ *  the placeholder's absence is the settled read. */
+const detailSettled = () =>
+  waitFor(() => expect(screen.queryByText('Loading prompt…')).not.toBeInTheDocument())
+
+/** Select a prompt in the list pane and wait until the detail pane renders it.
+ *  The list row shows the bare stem; the detail header shows the full
+ *  invocation name. */
 async function select(name: string) {
   fireEvent.click(await screen.findByRole('option', { name: new RegExp(name) }))
   await waitFor(() => expect(mockApi.promptDetail).toHaveBeenCalled())
+  await detailSettled()
 }
 
 beforeEach(() => {
@@ -526,7 +538,11 @@ describe('PromptsTab authoring', () => {
     await waitFor(() => expect(mockApi.promptDetail).toHaveBeenCalledTimes(2))
 
     // The fresh read disarms the retry: the pane now shows the file as it is,
-    // so a further same-row click is the ordinary no-op again.
+    // so a further same-row click is the ordinary no-op again. Only once that
+    // read has landed: a click while it is in flight reloads, and the query
+    // cache folds that reload into the pending request, so the count below
+    // would hold even if the read never disarmed anything.
+    await detailSettled()
     fireEvent.click(screen.getByRole('option', { name: /my-prompt/ }))
     expect(mockApi.promptDetail).toHaveBeenCalledTimes(2)
   })
