@@ -332,11 +332,11 @@ class SignInGuard:
     _requested: dict[str, set[str]] = field(default_factory=dict)
     #: Tabs an agent ``navigate`` runs on: that op opens the page again, not the guard.
     _navigating: set[str] = field(default_factory=set)
-    #: Tab -> the URL its running ``navigate`` asked for, as sent (:func:`_as_sent`): an
-    #: answer to it is that navigation's own, the first one or the op's re-open.
+    #: Tab -> the URL its running ``navigate`` asked for, as sent (:func:`_as_sent`):
+    #: where its redirect chain starts, and starts again for the op's re-open.
     _navigate_url: dict[str, str] = field(default_factory=dict)
-    #: Tab -> the URL the last redirect of that navigation's chain led to, as sent: the
-    #: next answer of the chain is the one to it (``_follow_chain``).
+    #: Tab -> the one URL, as sent, whose answer is the next of that navigation's
+    #: redirect chain (``_follow_chain``); none once the chain has ended.
     _chain_next: dict[str, str] = field(default_factory=dict)
     #: The host a ``tabs new`` asked for, and its caller; the next adopted tab gets them.
     _expect_new: str = ""
@@ -473,28 +473,29 @@ class SignInGuard:
         both hosts are ``https`` and each passes :meth:`_allowed_now`: both domain
         lists, never a sign-in host, the ceiling.
 
-        The chain is bound by URL. Its answers are the one to the URL the op asked for
-        (the first request, or the op's re-open of it) and then, hop by hop, the one to
-        the exact URL the last redirect named. An answer to any other URL is another
-        navigation's, such as a script the earlier page runs before the agent's own
-        request goes out, and adds nothing. So only a listed host, answering a request
-        of this navigation, picks which listed host is signed. The first answer of the
-        chain that does not extend it ends it for the rest of the op: a page that loads
-        (and may then move itself by script), or a redirect from or to a host off the
-        lists. The bounce to a sign-in host leaves it as it is, since that answer is
-        failed and the navigation goes nowhere. A frame adds nothing. An added host is
-        signed only for itself, through every check a sign makes."""
+        The chain is one request at a time: its first answer is the one to the URL the
+        op asked for, and each next one is the answer to the exact URL the last
+        redirect named, a ``GET`` compared as the browser sent it. Any other answer
+        (another URL, a ``POST``, an earlier page's own navigation) is not this
+        navigation's and adds nothing. The first answer of the chain that does not
+        extend it ends it for the rest of the op: a page that loads (and may then move
+        itself, even to the same URL), or a redirect from or to a host off the lists.
+        Only the op's own re-open of its URL (:meth:`restart_chain`) starts it again.
+        The bounce to a sign-in host leaves it as it is, since that answer is failed and
+        the navigation goes nowhere. A frame adds nothing. An added host is signed only
+        for itself, through every check a sign makes."""
         requested = self._requested.get(target_id)
-        asked = self._navigate_url.get(target_id)
-        if requested is None or not asked:
+        expected = self._chain_next.get(target_id)
+        if requested is None or not expected:
             return
         if event.get("frameId") != target_id or event.get("resourceType") != "Document":
             return
         status = event.get("responseStatusCode")
         if status is None or classify(event, self.hosts)[0] == "sign":
             return  # a request, or the bounce to sign-in: neither moves the navigation
-        url = str((event.get("request") or {}).get("url") or "")
-        if not url or url not in (asked, self._chain_next.get(target_id)):
+        request = event.get("request") or {}
+        url = str(request.get("url") or "")
+        if url != expected or str(request.get("method") or "GET").upper() != "GET":
             return  # another navigation's answer, compared as the browser sent it
         location = _header(event, "location")
         to = _join(url, location) if location else ""
@@ -506,8 +507,9 @@ class SignInGuard:
             and await self._allowed_now(target_id, host_of(url))
             and await self._allowed_now(target_id, host_of(to))
         )
-        if self._requested.get(target_id) is not requested:
-            return  # the op that saw this answer has ended
+        current = self._requested.get(target_id) is requested
+        if not current or self._chain_next.get(target_id) != expected:
+            return  # the op, or the chain, that saw this answer has moved on
         if linked:
             requested.add(host_of(to))
             self._chain_next[target_id] = _as_sent(to)
@@ -522,7 +524,15 @@ class SignInGuard:
         self._navigating.add(target_id)
         self._navigate_url[target_id] = _as_sent(requested_url)
         self._chain_next.pop(target_id, None)
+        self.restart_chain(target_id)
         self._pass_gate(target_id, requested_url)
+
+    def restart_chain(self, target_id: str) -> None:
+        """The running ``navigate`` on *target_id* requests its URL (again, for the op's
+        re-open): that request's answer is the first of its redirect chain."""
+        asked = self._navigate_url.get(target_id)
+        if asked and target_id in self._navigating:
+            self._chain_next[target_id] = asked
 
     def _pass_gate(self, target_id: str, url: str) -> None:
         if self._gate_allows(target_id, url):

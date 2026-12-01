@@ -80,6 +80,7 @@ async def run_op(
         )
         if target and url and signed and isinstance(result, dict):
             host = sign_in_guard.host_of(url)
+            guard.restart_chain(target)
             try:
                 result = await asyncio.wait_for(
                     harness_ops.navigate_to(ctx, url, label=f"Open {host} signed in"),

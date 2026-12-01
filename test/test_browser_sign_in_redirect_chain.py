@@ -234,6 +234,35 @@ async def test_a_url_the_browser_sends_another_way_is_another_request() -> None:
     assert guard._requested[TAB] == {"example.com", "app.example.com"}
 
 
+def _posted(url: str, to: str) -> dict[str, Any]:
+    """A main-frame 302 that *url* answers to a ``POST`` (a form a page sent), to *to*."""
+    event = _hop(url, to)
+    event["params"]["request"]["method"] = "POST"
+    return event
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_loaded_cannot_start_the_chain_again() -> None:
+    # A form an earlier page posts to the URL the agent asked for is not the agent's
+    # GET. Once example.com's own answer loads a page, neither a form that page posts
+    # to the same URL nor a script that loads it again starts the chain over.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, "https://example.com/")
+    await guard.on_event(TAB, SID, _posted("https://example.com/", PAGE))
+    assert guard._requested[TAB] == {"example.com"}
+    await guard.on_event(TAB, SID, _loaded("https://example.com/"))
+    await guard.on_event(TAB, SID, _posted("https://example.com/", PAGE))
+    await guard.on_event(TAB, SID, _hop("https://example.com/", PAGE))
+    await guard.on_event(TAB, SID, _redirect())
+    assert guard._requested[TAB] == {"example.com"} and provider.asked == []
+    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    # The op's own re-open of its URL is the one thing that starts it again.
+    guard.restart_chain(TAB)
+    await guard.on_event(TAB, SID, _hop("https://example.com/", PAGE))
+    assert guard._requested[TAB] == {"example.com", "app.example.com"}
+
+
 @pytest.mark.asyncio
 async def test_the_ops_reopen_of_the_url_it_asked_for_follows_the_chain_again() -> None:
     # example.com bounces to sign-in first. Signed, the op opens the same URL again, and
