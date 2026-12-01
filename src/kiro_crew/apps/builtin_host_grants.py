@@ -141,7 +141,13 @@ def _parse_row(raw: object, owner: str, where: str, *, sequences: tuple[type, ..
         values[name] = raw[name]
     for name in _TUPLE_FIELDS & set(raw):
         items = raw[name]
-        if not isinstance(items, sequences) or not all(isinstance(i, str) and i for i in items):
+        # *sequences* says which container this row may use; the literal pair after it
+        # is what a type checker narrows on.
+        if (
+            not isinstance(items, sequences)
+            or not isinstance(items, (tuple, list))
+            or not all(isinstance(i, str) and i for i in items)
+        ):
             raise ValueError(f"{where}[{name!r}] must be a sequence of non-empty strings")
         values[name] = tuple(items)
     grants = HostGrants(**values)  # type: ignore[arg-type]

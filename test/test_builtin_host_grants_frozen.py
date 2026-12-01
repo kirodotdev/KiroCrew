@@ -40,13 +40,11 @@ FROZEN = {
 
 @pytest.fixture(autouse=True)
 def _fresh_reads():
-    """Each test reads its own pin table; every per-process read starts and ends empty."""
+    """Each test reads its own pin table. The shared floor (``conftest_floor_restores``'
+    ``_clear_adoption_pin_caches``) re-fills the frozen grants from the shipped table
+    after the test, so nothing here is cleared on the way out."""
     seam.builtin_host_grants.cache_clear()
     seam.frozen_host_grants.cache_clear()
-    yield
-    seam.builtin_host_grants.cache_clear()
-    seam.frozen_host_grants.cache_clear()
-    pins_mod.load_adoption_pins.cache_clear()
 
 
 def _pin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, frozen: object | None) -> None:
@@ -239,8 +237,8 @@ def test_an_unreadable_pin_table_grants_nothing(monkeypatch, tmp_path: Path):
 
 
 def test_a_frozen_read_that_raises_grants_nothing(monkeypatch, tmp_path: Path):
-    """Held by ``patch.object`` for these calls only: this module's teardown clears the
-    real loader's cache before the shared ``monkeypatch`` is undone."""
+    """Held by ``patch.object`` for these calls only, so the shared floor re-fills the
+    real loader's cache, not this stand-in, after the test."""
     _pin(monkeypatch, tmp_path, FROZEN)
 
     def unreadable() -> dict:
