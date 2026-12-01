@@ -124,6 +124,17 @@ it, and its value is bounded by `TIMELINE_LIMIT` whatever the session's length.
 are moved by every entry. That is also why EVERY committed entry wakes the eager worker
 (section 5.1).
 
+`KNOWN_TYPES` is the declared session vocabulary plus every well-formed app guest type,
+`app:<name>/<action>` (`schema.GuestAwareTypes`, whose membership test answers both while
+its members, its length and its set algebra stay the declared types). A guest's entry
+lands in a session log only through the chat-slot crew-log seam (app-kit-platform.md
+§41, "Crew log"), is a fact of the app that wrote it, and is never one a fold here
+interprets, so nothing after it depends on it being read. Known, it reaches every fold
+whose `affects` is the whole vocabulary: `status` counts it and `class` sees its seq.
+Unknown, it would be skipped as ignorable, and the skip is a seq gap the `class` fold
+reads as damage, so `recorded_class` would refuse a session an app wrote into. The
+seam still writes it `ignorable`, for an older build whose vocabulary has no guests.
+
 `fold(name, entries)` is those pieces run over every entry. The INCREMENTAL form
 is the primitive and the whole-file form is one line on top of it, so a resumed
 answer and a from-scratch answer come out of one implementation. Two

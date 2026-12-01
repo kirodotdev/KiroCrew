@@ -33,6 +33,10 @@ must not choose:
   a loop that merely shares the key prefix: an app name can extend another's;
   :meth:`ChatSlotSDK.arm_nudge` arms through the shared authorization chokepoint
   ``POST /api/autonudge`` uses, with ``source="app:<this app>"``.
+* **Crew log.** :meth:`ChatSlotSDK.append_log_entry` appends an entry under this
+  app's own type namespace to the crew log of its own live slot, bounded in size and
+  in a per-app byte budget, and :meth:`ChatSlotSDK.read_log` reads back only those
+  entries (``chat_slot_crew_log``).
 
 Present on ``ctx.chat_slots`` only when the manifest declares
 ``permissions.chatSlots`` as the literal ``true`` (App Kit seam level 7). Every
@@ -52,10 +56,13 @@ import asyncio
 import importlib
 import logging
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew.apps.agent_turn_sdk import _KEY_ID_RE
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.chat_slot_crew_log import SlotLogAppend, SlotLogCursor, SlotLogRead
 
 logger = logging.getLogger(__name__)
 
@@ -950,6 +957,46 @@ class ChatSlotSDK:
             return list(log.read_messages(history_key) or [])
 
         return await asyncio.to_thread(_read)
+
+    # ── crew log ────────────────────────────────────────────────────────────
+
+    async def append_log_entry(
+        self, state: Any, key: str, action: str, data: dict[str, Any]
+    ) -> SlotLogAppend:
+        """Append one of this app's own entries to the crew log of its live slot *key*.
+
+        Seam level 30. The entry is ``app:<this app>/<action>``, signed ``app:<this app>``,
+        in the session log of the live slot under *key*, which must be this app's
+        (:meth:`owns`) and run on its own session: any other slot raises
+        :class:`ChatSlotRefused` and is audited. *action* is a plain name of at most 64
+        characters and *data* a JSON object, else ``ValueError``. An entry that does not
+        fit one crew log line, an exhausted per-app byte budget, a slot with no crew log
+        yet and an append the writer refused raise ``ChatSlotLogError`` with its ``code``.
+        Answers whether the entry was read back from the log, with the entry as the log
+        holds it (``chat_slot_crew_log.append_entry``).
+        """
+        append = _host("kiro_crew.apps.chat_slot_crew_log", "append_entry")
+        return await append(self, state, key, action, data)
+
+    async def read_log(
+        self, state: Any, key: str, *, since: SlotLogCursor | None = None, limit: int = 0
+    ) -> SlotLogRead:
+        """This app's own entries in the crew log of its slot *key*, oldest first (seam level 30).
+
+        Only the entries signed with this app's name under its own type namespace, across
+        every unit the slot ran under: never a turn's entry, never another app's. The
+        slot is this app's when the live slot under *key* is (:meth:`owns`) or, with none
+        live, when its saved conversation records this app; any other key raises
+        :class:`ChatSlotRefused` and is audited. *since* is the cursor an earlier read
+        returned, and the read continues after it unless it cannot do so in order
+        (``restarted``). *limit* caps the entries returned (``0`` is the most a read
+        returns), and a read it stops answers ``complete=False``
+        (``chat_slot_crew_log.read_entries``).
+        """
+        read = _host("kiro_crew.apps.chat_slot_crew_log", "read_entries")
+        most = int(_host("kiro_crew.apps.chat_slot_crew_log", "READ_LIMIT"))
+        chosen = most if limit == 0 and not isinstance(limit, bool) else limit
+        return await read(self, state, key, since=since, limit=chosen)
 
     # ── AutoNudge ───────────────────────────────────────────────────────────
 

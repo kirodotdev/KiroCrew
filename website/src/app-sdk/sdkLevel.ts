@@ -96,5 +96,9 @@
  * and `start_sandboxed_child`, granted by `permissions.sandboxedChildren`): bounded,
  * redacted output and a stop that ends only that child's tree. The dashboard shows the
  * grant at the trust prompt; a page gains nothing at that level.
+ *
+ * Level 30 adds the crew log of an app's own chat slots to the backend's chat slot
+ * SDK (an entry appended under the app's own type namespace, and read back alone);
+ * the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 29
+export const APP_SDK_LEVEL = 30
