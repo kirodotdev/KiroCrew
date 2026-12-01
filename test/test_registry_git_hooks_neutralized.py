@@ -24,9 +24,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from git_maintenance_helpers import GIT_MAINTENANCE_OFF_CONFIG, git_maintenance_off_entries
 
+from kiro_crew import platform_compat
 from kiro_crew.apps import routes
-from kiro_crew.apps.registry_pipeline import checkout, indexes, manifests
+from kiro_crew.apps.registry_pipeline import checkout, indexes, manifests, subprocess_env
 
 _HOOKS_VALUE = f"core.hooksPath={os.devnull}"
 
@@ -366,3 +368,43 @@ async def test_pinned_install_local_git_steps_keep_the_operator_git_config(monke
     for argv, env in local:
         assert env == {"HOME": str(tmp_path / "gateway-home")}, (argv, env)
     _assert_neutralized([argv for argv, _env in seen])
+
+
+@pytest.mark.asyncio
+async def test_prewarm_local_git_steps_carry_longpaths_on_windows(monkeypatch, tmp_path):
+    """Masking system and global config drops a user's ``core.longpaths=true``, so on
+    Windows the prewarm's local steps carry it at command scope instead: a checkout of
+    a path past 260 characters would otherwise fail with "Filename too long"."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    seen = await _capture_fetch_branch_envs(monkeypatch, tmp_path, mask_local_git_config=True)
+    local = [env for _argv, env in seen if not env.get("NETWORK")]
+    assert local, seen
+    for env in local:
+        assert _command_config(env) == [("core.longpaths", "true")], env
+        assert env.get("GIT_CONFIG_NOSYSTEM") == "1", env
+
+
+@pytest.mark.asyncio
+async def test_prewarm_local_git_steps_carry_no_longpaths_off_windows(monkeypatch, tmp_path):
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    seen = await _capture_fetch_branch_envs(monkeypatch, tmp_path, mask_local_git_config=True)
+    for _argv, env in seen:
+        assert "GIT_CONFIG_COUNT" not in env, env
+
+
+def _command_config(env: dict[str, str]) -> list[tuple[str, str]]:
+    count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    return [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)]
+
+
+def test_anonymous_git_env_appends_longpaths_on_windows(monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    env = subprocess_env.anonymous_git_env(**git_maintenance_off_entries({}))
+    assert _command_config(env) == [*GIT_MAINTENANCE_OFF_CONFIG, ("core.longpaths", "true")]
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+
+
+def test_anonymous_git_env_carries_no_longpaths_off_windows(monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    assert _command_config(subprocess_env.anonymous_git_env()) == []
