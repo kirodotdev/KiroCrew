@@ -33,7 +33,7 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
-from urllib.parse import quote, unquote
+from urllib.parse import unquote
 
 #: The manifest key under ``permissions``, and the grant family that stores it.
 GRANT_FAMILY = "githubCli"
@@ -142,26 +142,12 @@ def _segments_ok(endpoint: str) -> bool:
     return all(seg not in (".", "..") for seg in _URL_PATH_SEGMENT.findall(path))
 
 
-def _canonical_endpoint(endpoint: str) -> str:
-    """*endpoint* with each URL path segment decoded once and re-encoded.
-
-    One decode, not the full one ``_segments_ok`` checks: a name keeps its own encoding,
-    so the label ``kind%2Fbug`` still names that label, and an escape's spelling
-    (``%2f``, a raw ``@``) becomes the one ``quote`` writes. The query string is the
-    copy's literal, which the pattern already pinned, and is kept as written.
-    """
-    path, sep, query = endpoint.partition("?")
-    path = _URL_PATH_SEGMENT.sub(lambda m: quote(unquote(m.group(0)), safe=""), path)
-    return path + sep + query
-
-
 class GhMatch(NamedTuple):
     """What :func:`match` found for an argv.
 
     ``hostname`` is the lowercased ``--hostname`` (``""`` without one), and ``args`` the
-    canonical argv: the one the check accepted, which is the one gh runs. Its endpoint is
-    re-encoded (:func:`_canonical_endpoint`) and its ``--hostname`` lowercased; every other
-    token is the exact catalog spelling it matched, in the caller's order.
+    argv the check accepted, which is the one gh runs: the ``--hostname`` lowercased, every
+    other token (the endpoint included) exactly as it was matched, in the caller's order.
     """
 
     command: GhCommand
@@ -210,14 +196,12 @@ def _match_one(command: GhCommand, args: Sequence[str]) -> GhMatch | None:
         if token.startswith("-") or endpoint or command.endpoint is None:
             return None
         endpoint = token
-        canonical.append(_canonical_endpoint(token))
+        canonical.append(token)
         i += 1
     if command.endpoint is not None:
         if not endpoint or command.endpoint.fullmatch(endpoint) is None:
             return None
         if not _segments_ok(endpoint):
-            return None
-        if command.endpoint.fullmatch(_canonical_endpoint(endpoint)) is None:
             return None
     if command.method and seen.get("--method") != 1:
         return None

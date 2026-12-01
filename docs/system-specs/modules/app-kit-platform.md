@@ -13244,10 +13244,9 @@ an argv without one, names `github.com` or an exact entry of the operator's
 `dashboard.github_hosts` (which the config loader stores lowercased), the `--hostname`
 or `pin_host` ASCII only (`str.lower` folds a non-ASCII letter such as U+212A into ASCII)
 and lowercased first since a host name is case-insensitive, and gh is handed that checked
-host in place of the app's spelling. More generally, `match` returns a `GhMatch` whose
-`args` are the canonical argv it accepted (each endpoint path segment decoded once and
-re-encoded, the host lowercased, every other token the catalog's exact spelling), and the
-seam runs those `args`, never the app's own argv (`source_providers.hosts.github_hosts_blocking`; an unreadable
+host in place of the app's spelling. `match` returns a `GhMatch` whose `args` are the
+argv it accepted (the host lowercased, every other token exactly as matched), and the seam
+runs those `args`, never the app's own argv (`source_providers.hosts.github_hosts_blocking`; an unreadable
 config lists none), the two equal when both are given (`host_not_allowed`); with neither
 the host is `github.com`, so a call never reaches the default host `gh` would pick from its
 own login or an ambient `GH_HOST`. The admitted call is `github_runner.run_gh` with the

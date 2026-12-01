@@ -531,7 +531,7 @@ def _pulls_by_state(selection: str) -> str:
     )
 
 
-#: One endpoint per REST shape, with a non-canonical spelling where the shape allows one.
+#: One endpoint per REST shape; name placeholders carry an encoded slash and a raw ``@``.
 _ENDPOINTS = {
     "GET user": "user",
     "GET user/repos": (
@@ -696,21 +696,13 @@ def test_gh_runs_the_argv_the_check_accepted(granted, rows, spawned, command_id)
     assert {r["resources"] for r in rows} == {f"{command_id} host={host or 'github.com'}"}
 
 
-def test_the_canonical_argv_differs_where_the_app_spelled_it_otherwise() -> None:
-    cases = {
-        "GET repos/{owner}/{repo}/labels/{name}": "repos/o/r/labels/kind%2Fbug",
-        "DELETE repos/{owner}/{repo}/issues/{number}/labels/{name}": (
-            "repos/o/r/issues/5/labels/area%2Fui%20x"
-        ),
-        "GET repos/{owner}/{repo}/pulls/{number}/merge-async/{name}": (
-            "repos/o/r/pulls/7/merge-async/abc%40123"
-        ),
-    }
-    for command_id, endpoint in cases.items():
-        args = _sample(command_id)
-        matched = catalog.match(args, [command_id])
-        assert matched is not None
-        assert endpoint in matched.args and endpoint not in args
-    pull = catalog.match(_sample("GET repos/{owner}/{repo}/pulls/{number}"), catalog.COMMAND_IDS)
+def test_only_the_host_is_respelled_in_the_argv_gh_runs() -> None:
+    args = _sample("GET repos/{owner}/{repo}/pulls/{number}")
+    pull = catalog.match(args, catalog.COMMAND_IDS)
     assert pull is not None and "ghe.example.test" in pull.args
     assert "GHE.Example.Test" not in pull.args
+    assert [a for a in pull.args if a != "ghe.example.test"] == [
+        a for a in args if a != "GHE.Example.Test"
+    ]
+    label = _sample("DELETE repos/{owner}/{repo}/issues/{number}/labels/{name}")
+    assert catalog.match(label, catalog.COMMAND_IDS).args == tuple(label)
