@@ -636,7 +636,9 @@ def _map_sessions(state, tmp_path, *, live: tuple[str, ...] = ()) -> Any:
 
 
 def _resume_body(rid: str, **over: Any) -> dict[str, Any]:
-    return _launch_body(agent=RESUMED_AGENT, embed_app=APP, resume=rid, **over)
+    fields: dict[str, Any] = {"agent": RESUMED_AGENT, "embed_app": APP, "resume": rid}
+    fields.update(over)
+    return _launch_body(**fields)
 
 
 @pytest.mark.usefixtures("declared")
