@@ -798,11 +798,11 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             # inside the ``\x0a`` escape a newline becomes.
             message = _cron_list_clip(_cron_list_cell(j.message), 60)
             name = _cron_list_cell(j.name)
-            job_id = _cron_list_cell(j.id)
+            cell_id = _cron_list_cell(j.id)
             started = running.get(j.id)
             run_note = f"  {running_note(started)}" if started else ""
             print(
-                f"  {status} {job_id}  {name}  ({sched})  [folder: {folder}]{run_note}  {message}"
+                f"  {status} {cell_id}  {name}  ({sched})  [folder: {folder}]{run_note}  {message}"
             )
             # Ownership is printed because it decides which surfaces can manage
             # the job at all: a job with no owning session is outside every chat
