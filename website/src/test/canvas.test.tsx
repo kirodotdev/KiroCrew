@@ -1378,11 +1378,16 @@ describe('the canvas', () => {
     moveTo(500, 404)
     release(500, 404)
     expect(latest().connectors).toEqual([{ id: 'c1', from: 'a', to: 'c', toSide: 'top' }])
-    // An end dropped on empty board leaves the connector as it was.
+    // A press on the handle that barely moves is a slip, and changes nothing.
     act(() => { fireEvent.pointerDown(screen.getByTestId('conn-end-to'), at(500, 400)) })
-    moveTo(1200, 1200)
-    release(1200, 1200)
+    moveTo(503, 402)
+    release(503, 402)
     expect(latest().connectors).toEqual([{ id: 'c1', from: 'a', to: 'c', toSide: 'top' }])
+    // Dropped on empty board, the end comes off its shape and stays there.
+    act(() => { fireEvent.pointerDown(screen.getByTestId('conn-end-to'), at(500, 400)) })
+    moveTo(900, 700)
+    release(900, 700)
+    expect(latest().connectors).toEqual([{ id: 'c1', from: 'a', toPt: { x: 900, y: 696 } }])
   })
 
   it.each(['Colour', 'Border'])('the %s picker wraps its mode row on a phone without shrinking the labels', label => {
@@ -1710,12 +1715,16 @@ describe('the canvas', () => {
     act(() => { fireEvent.pointerDown(screen.getAllByTestId('connect-dot')[3], at(586, 200)) })
     moveTo(200, 250)
     release(200, 250)
-    expect(latest().connectors).toEqual([])
-    // The connector tool does not start a line from a section's label either.
+    // Over the section's body the end stays free, where it was let go.
+    expect(latest().connectors).toEqual([{ id: expect.any(String), from: 'a', fromSide: 'left', toPt: { x: 204, y: 252 } }])
+    // The connector tool does not start a line from a section's label either: it starts there, free.
     fireEvent.click(screen.getByTestId('tool-connector'))
     press(100, 80)
     moveTo(700, 200)
     release(700, 200)
+    expect(latest().connectors[1]).toEqual({ id: expect.any(String), fromPt: { x: 96, y: 84 }, to: 'a' })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
     expect(latest().connectors).toEqual([])
     // Zoomed out to just under half, the dots are gone from a shape that has them at 100%.
     fireEvent.click(screen.getByTestId('tool-select'))
