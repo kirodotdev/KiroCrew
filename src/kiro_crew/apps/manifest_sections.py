@@ -836,30 +836,11 @@ class Permissions:
 
     def list_errors(self) -> list[str]:
         """Validation errors of the list-valued grants ``browserSites``, ``kiroOperations``
-        and ``browserRecipes``."""
+        and ``browserRecipes`` (``manifest_permission_errors``)."""
         # Deferred: the validators stay off an MCP server's pre-list import budget.
-        from kiro_crew.apps.browser_recipes import recipe_errors  # noqa: PLC0415
-        from kiro_crew.apps.browser_sites import browser_site_errors  # noqa: PLC0415
-        from kiro_crew.apps.kiro_operations import kiro_operation_errors  # noqa: PLC0415
+        from kiro_crew.apps.manifest_permission_errors import list_grant_errors  # noqa: PLC0415
 
-        bad = "permissions.{} must be an array of strings"
-        return [
-            *(
-                [bad.format("browserSites")]
-                if self.bad_browser_sites
-                else browser_site_errors(self.browserSites)
-            ),
-            *(
-                [bad.format("kiroOperations")]
-                if self.bad_kiro_operations
-                else kiro_operation_errors(self.kiroOperations)
-            ),
-            *(
-                ["permissions.browserRecipes must be an array of recipes"]
-                if self.bad_browser_recipes
-                else recipe_errors(self.browserRecipes)
-            ),
-        ]
+        return list_grant_errors(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Permissions:
