@@ -26,9 +26,11 @@ vi.mock('react-virtuoso', () => ({
     seen.endReached = endReached
     seen.count = data.length
     const { List, Item } = components
-    return <List context={context}>{data.map((item, i) => <Item key={i} data-index={i} data-item-index={i} data-known-size={0} item={item} context={context}>{itemContent(i, item)}</Item>)}</List>
+    return <List context={context}>{data.map((item, i) => <Item key={i} data-index={i} data-item-index={i} data-known-size={0} style={ITEM_STYLE} item={item} context={context}>{itemContent(i, item)}</Item>)}</List>
   }),
 }))
+// The style react-virtuoso gives every item.
+const ITEM_STYLE = { overflowAnchor: 'none' }
 const { default: MemoryList } = await import('../pages/overview/memoryPage/MemoryList')
 
 const row = (i: number, importance?: number) => ({ kind: 'fact', id: `fact.${i}`, key: `fact.${i}`, value_json: JSON.stringify(`Value ${i}`), text: '', importance, source: 'user_explicit', updated_at: '2026-11-20T10:00:00Z', created_at: '2026-11-01T10:00:00Z', revision: 'a'.repeat(64) })
@@ -64,6 +66,16 @@ describe('the windowed memory list', () => {
     expect(items[2]).toHaveAttribute('data-index', '2')
     expect(items[2].textContent).toMatch(/No confidence/i)
     expect(within(items[3] as HTMLElement).getByText('Value 3')).toBeInTheDocument()
+  })
+
+  it('keeps the style the windowed list gives each row beside the row\'s own columns', async () => {
+    api.memoryRecords.mockResolvedValue({ entries: [row(1)], total: 1, has_more: false, facets: {} })
+    renderWithProviders(<div data-scroller="1"><MemoryList store="member-x" storeName="x" privateMemory selecting={false} onSelectingChange={() => {}} /></div>)
+    const list = await screen.findByRole('list', { name: 'Memories' })
+    const item = (await within(list).findByText('Value 1')).closest('li') as HTMLElement
+    // Without it the browser anchors scrolling on a row the list re-measures, and the list jumps.
+    expect(item.style.getPropertyValue('overflow-anchor')).toBe('none')
+    expect(item.style.gridTemplateColumns).not.toBe('')
   })
 
   it('puts the Strength divider before the first row that does not fade', async () => {
