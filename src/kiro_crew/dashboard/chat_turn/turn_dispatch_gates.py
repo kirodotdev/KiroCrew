@@ -998,6 +998,12 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             # The thread is active again, a saved prompt's depth-1 turn included,
             # so a Stop's hold ends: this turn's end delivers what was held.
             mate_thread_wakes.release_stop_hold(turn.state, slot.key)
+            from kiro_crew.dashboard import stop_report_hold
+
+            # The sub-agent reports a Stop held follow this turn, as above. A /clear
+            # is not handed them: its confirmed clear drops them (``_run_chat``).
+            if not turn._this_turn_is_clear:
+                stop_report_hold.release(turn.state, slot)
         if _persons_message:
             # A person's message starts a new run, timed from this turn's own
             # start, so work an earlier run waited on that then ended with no turn

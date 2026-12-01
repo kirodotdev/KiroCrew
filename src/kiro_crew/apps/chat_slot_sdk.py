@@ -831,7 +831,8 @@ class ChatSlotSDK:
         before they stop anything; call it yourself only to clear without stopping.
         """
         self._require_own(slot)
-        for attr in ("_queue", "_pending_steers"):
+        # ``_held_reports``: the sub-agent reports a person's Stop set aside.
+        for attr in ("_queue", "_pending_steers", "_held_reports"):
             seq = getattr(slot, attr, None)
             if seq is None:
                 continue

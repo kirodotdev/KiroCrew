@@ -604,6 +604,13 @@ async def _start_next_queued_turn(
     if _gateway_shutdown_requested(state):
         return False
 
+    # After a person's Stop no sub-agent report starts a turn: each waits aside for
+    # the tab's next turn (``stop_report_hold``).
+    from kiro_crew.dashboard import stop_report_hold
+
+    if stop_report_hold.set_aside(state, slot):
+        state.push_slots_update()
+
     # A conductor mode "Pause all" holds the root and every member it stopped: the
     # queue stays as it is until Resume all (or the member's own Continue) lets it go.
     # Imported here: this module's functions run on the composing module's globals.
