@@ -47,6 +47,10 @@ The list makes a key eligible to trigger and loads nothing by itself: a listed s
 loads on a turn whose wording matches its triggers. When the first turn needs the
 skill, word the seed to match its triggers or name it with `$<key>`.
 
+**A seed is written as your prompt's seed-writing rule says.** Give what is known or ruled out by path or link, as your prompt's send-files rule says, not retold; ask for the report's length and shape ("five lines", "a table of each file and its verdict"); and in place of "fix what the review found", name the finding, the file and the line.
+
+**A round goes out as your prompt's dispatch-together rule says.** Its `work_dispatch` calls share one block; when capacity holds some back, the one a later round waits on goes first.
+
 ## Which agent: depth, sessions, specialist crews
 
 `depth` is computed when a child first opens its ledger (its first `goal` or

@@ -35,6 +35,9 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    the item. Any other answer is recorded with `action=verdict` (with `fails` when you are
    counting retries).
 
+   A `fail` goes back to its worker as your prompt's fail-evidence rule says: the
+   evaluator's `evidence` word for word, never the worker's `reported` claim.
+
    Verdicts: `pass` / `fail` are final for this cycle. `pending` means keep
    waiting, within the budget below. `refused` means the spec asked for
    something the evaluator will not do — most often naming a command, which it
