@@ -319,6 +319,12 @@ class CronJob:
     header: str | None = None
     session_key: str = ""  # session that created this job (for scoped removal)
     person_owner_key: str = ""  # session_key MCP cron_add saw as a live person's tab
+    # The app whose job made this one, kept when the maker is released (its job
+    # removed, or its run's history deleted) and ``session_key`` is cleared. Written
+    # only at that release, and only when the maker chain is an app's; cleared by the
+    # owner's ``cron adopt``. Read by the app caller limit, the fire-time no-agent
+    # rule and session control. No create or update path takes it. "" = none.
+    released_app_origin: str = ""
     # The Bot that made this job through ``cron_add`` and the Profile approval mode
     # it held then (``cron_service.owner_grant``). Read at each fire together with
     # the Bot's live Profile, so the job never runs above either. "" = no grant.

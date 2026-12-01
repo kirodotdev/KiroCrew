@@ -596,14 +596,16 @@ def _app_owned_cron_refusal(state: "DashboardState", caller_key: str) -> tuple[s
     NOT app-scoped -- precisely the confinement escape the ``_app`` refusal exists
     to prevent, reached through the app's scheduled job instead of its session.
 
-    App ownership therefore has to be read from the JOB, and it has TWO spellings
-    there because two writers record it differently: the app cron SDK tags
-    ``created_by = "app:{app_name}"``, while ``mcp_cron``'s own ``cron_add``
-    records the calling session in ``session_key`` and never writes ``created_by``
-    at all -- so an app-scoped session's job carries its authority only in the
-    second. Both are checked, and the second delegates to ``_app`` on the owning
-    slot rather than re-deriving app-ness, so there is one definition of "is this
-    an app" and not a third. **A new field on the job that can name a principal is
+    App ownership therefore has to be read from the JOB, and it has THREE spellings
+    there because three writers record it differently: the app cron SDK tags
+    ``created_by = "app:{app_name}"``; ``mcp_cron``'s own ``cron_add`` records the
+    calling session in ``session_key`` and never writes ``created_by`` at all, so
+    an app-scoped session's job carries its authority only there; and the release
+    of a job's maker clears ``session_key`` and, when the maker chain was an app's,
+    records that app in ``released_app_origin``. All three are checked, and the
+    second delegates to ``_app`` on the owning slot rather than re-deriving
+    app-ness, so there is one definition of "is this an app" and not another.
+    **A new field on the job that can name a principal is
     a hole here until it is added to this function.**
 
     Fail-CLOSED when ``session_key`` names a closed session: its
@@ -656,6 +658,9 @@ def _app_owned_cron_refusal(state: "DashboardState", caller_key: str) -> tuple[s
         "app_owned_cron_caller",
     )
     if str(getattr(found, "created_by", "") or "").startswith(APP_CRON_OWNER_PREFIX):
+        return refusal
+    released_origin = getattr(found, "released_app_origin", "")
+    if released_origin and isinstance(released_origin, str):
         return refusal
     owning_key = str(getattr(found, "session_key", "") or "")
     if owning_key:
