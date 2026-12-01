@@ -1290,6 +1290,184 @@ def test_pr_mode_takes_the_changed_files_from_the_host(mod, monkeypatch, pair, c
     )
 
 
+def _fake_pr(mod, monkeypatch, files: str) -> None:
+    """Answer the `gh api` file list of `--pr 42` as GitHub would."""
+    monkeypatch.delenv("GH_REPO", raising=False)
+    real_run = mod.run
+
+    def fake_run(args):
+        if args[:2] == ["gh", "api"]:
+            return 0, files, ""
+        return real_run(args)
+
+    monkeypatch.setattr(mod, "run", fake_run)
+
+
+def test_pr_mode_from_the_base_tip_measures_the_prs_own_head(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """A checkout at main's tip is not the PR: its own head, on an older base, is
+    what the green was measured on, so main moving beside it reads stale."""
+    pair.branch_changes({"src/kiro_crew/ledger/store.py": "VALUE = 2\n"})
+    _git(pair.work, "push", "-q", "origin", "HEAD:refs/pull/42/head")
+    _git(pair.work, "switch", "-q", "main")
+    _git(pair.work, "branch", "-q", "-D", "feature")
+    pair.base_gains({"src/kiro_crew/ledger/kinds.py": "KINDS = ('a',)\n"})
+    _git(pair.work, "pull", "-q", "--ff-only")
+    _fake_pr(mod, monkeypatch, "src/kiro_crew/ledger/store.py\n")
+
+    code = _run_main(mod, monkeypatch, pair, "--pr", "42")
+    payload = mod.summarize(pr="42")
+
+    assert code == mod.EXIT_STALE
+    assert payload["commits"] == 1
+    assert [o["class"] for o in payload["overlap"]] == ["same-dir"]
+
+
+def test_pr_mode_on_an_unrelated_branch_of_the_same_name_measures_the_prs_head(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """Another fork's PR can share this branch's name; only a branch pushed as the
+    PR's head stands for it, so a same-named branch at main's tip reads stale."""
+    pair.branch_changes({"src/kiro_crew/ledger/store.py": "VALUE = 2\n"})
+    _git(pair.work, "push", "-q", "origin", "HEAD:refs/pull/42/head")
+    _git(pair.work, "switch", "-q", "main")
+    _git(pair.work, "branch", "-q", "-D", "feature")
+    pair.base_gains({"src/kiro_crew/ledger/kinds.py": "KINDS = ('a',)\n"})
+    _git(pair.work, "pull", "-q", "--ff-only")
+    _git(pair.work, "switch", "-q", "-c", "feature")
+    _write(pair.work, "docs/readme.md", "mine\n")
+    _commit(pair.work, "an unrelated branch named feature")
+    _git(pair.work, "push", "-q", "-u", "origin", "feature")
+    _fake_pr(mod, monkeypatch, "src/kiro_crew/ledger/store.py\n")
+
+    assert _run_main(mod, monkeypatch, pair, "--pr", "42") == mod.EXIT_STALE
+    assert mod.summarize(pr="42")["commits"] == 1
+
+
+def test_pr_mode_on_the_prs_rebased_branch_measures_the_local_head(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """A clean re-check keeps its rebase local, so the PR's branch reads fresh."""
+    pair.branch_changes({"src/kiro_crew/ledger/store.py": "VALUE = 2\n"})
+    _git(pair.work, "push", "-q", "origin", "feature", "HEAD:refs/pull/42/head")
+    pair.base_gains({"src/kiro_crew/ledger/kinds.py": "KINDS = ('a',)\n"})
+    _git(pair.work, "fetch", "-q", "origin")
+    _git(pair.work, "rebase", "-q", "origin/main")
+    _fake_pr(mod, monkeypatch, "src/kiro_crew/ledger/store.py\n")
+
+    code = _run_main(mod, monkeypatch, pair, "--pr", "42")
+
+    assert code == mod.EXIT_FRESH
+    assert mod.summarize(pr="42")["commits"] == 0
+
+
+def test_pr_mode_on_the_prs_branch_reset_off_its_commits_measures_the_prs_head(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """A tracking ref still on the PR's head proves nothing once the branch was
+    reset to main: its commits lack the PR's, so the PR reads stale."""
+    pair.branch_changes({"src/kiro_crew/ledger/store.py": "VALUE = 2\n"})
+    _git(pair.work, "push", "-q", "origin", "feature", "HEAD:refs/pull/42/head")
+    pair.base_gains({"src/kiro_crew/ledger/kinds.py": "KINDS = ('a',)\n"})
+    _git(pair.work, "fetch", "-q", "origin")
+    _git(pair.work, "reset", "-q", "--hard", "origin/main")
+    _fake_pr(mod, monkeypatch, "src/kiro_crew/ledger/store.py\n")
+
+    assert _run_main(mod, monkeypatch, pair, "--pr", "42") == mod.EXIT_STALE
+    assert mod.summarize(pr="42")["commits"] == 1
+
+
+def test_pr_mode_fetches_a_pr_head_this_clone_never_held(mod, monkeypatch, pair, capsys) -> None:
+    """Another author's PR: its head is only on origin, so it is fetched and measured."""
+    _git(pair.upstream, "switch", "-q", "-c", "theirs")
+    _write(pair.upstream, "src/kiro_crew/ledger/store.py", "VALUE = 2\n")
+    pr_head = _commit(pair.upstream, "their branch work")
+    _git(pair.upstream, "update-ref", "refs/pull/42/head", pr_head)
+    _git(pair.upstream, "switch", "-q", "main")
+    pair.base_gains({"src/kiro_crew/ledger/kinds.py": "KINDS = ('a',)\n"})
+    _git(pair.work, "pull", "-q", "--ff-only")
+    _fake_pr(mod, monkeypatch, "src/kiro_crew/ledger/store.py\n")
+
+    assert _run_main(mod, monkeypatch, pair, "--pr", "42") == mod.EXIT_STALE
+    assert mod.summarize(pr="42")["commits"] == 1
+
+
+def test_pr_mode_without_a_published_pr_ref_never_reads_fresh(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """A remote with no `refs/pull/<N>/head` cannot show HEAD is the PR's, so a
+    checkout at main's tip is undeterminable, never fresh."""
+    pair.base_gains({"src/kiro_crew/ledger/kinds.py": "KINDS = ('a',)\n"})
+    _git(pair.work, "pull", "-q", "--ff-only")
+    _fake_pr(mod, monkeypatch, "src/kiro_crew/ledger/store.py\n")
+
+    assert _run_main(mod, monkeypatch, pair, "--pr", "42") == mod.EXIT_ENV
+    assert "publishes refs/pull/42/head" in mod.summarize(pr="42")["reason"]
+
+
+def test_pr_mode_with_gh_repo_set_never_reads_fresh(mod, monkeypatch, pair, capsys) -> None:
+    """GH_REPO points the file list at another repository, so origin's PR head,
+    even one current with main, is not shown to be that PR's and never reads fresh."""
+    pair.branch_changes({"src/kiro_crew/ledger/store.py": "VALUE = 2\n"})
+    _git(pair.work, "push", "-q", "origin", "HEAD:refs/pull/42/head")
+    _fake_pr(mod, monkeypatch, "src/kiro_crew/ledger/store.py\n")
+    assert _run_main(mod, monkeypatch, pair, "--pr", "42") == mod.EXIT_FRESH
+
+    monkeypatch.setenv("GH_REPO", "someone/elsewhere")
+    assert _run_main(mod, monkeypatch, pair, "--pr", "42") == mod.EXIT_ENV
+    assert "GH_REPO" in mod.summarize(pr="42")["reason"]
+
+
+def test_pr_mode_reads_the_pr_ref_from_the_remote_gh_resolves(mod) -> None:
+    def runner_for(config: str, remotes: str):
+        def runner(args):
+            if args[:2] == ["git", "config"]:
+                return (0, config, "") if config else (1, "", "")
+            return 0, remotes, ""
+
+        return runner
+
+    assert mod._pr_remote(runner_for("", "origin\n")) == "origin"
+    assert mod._pr_remote(runner_for("", "origin\nupstream\n")) == "upstream"
+    set_default = "remote.fork.gh-resolved base\n"
+    assert mod._pr_remote(runner_for(set_default, "fork\nupstream\n")) == "fork"
+
+
+def test_pr_mode_with_a_failed_ls_remote_is_an_environment_error(mod, monkeypatch) -> None:
+    monkeypatch.delenv("GH_REPO", raising=False)
+
+    def runner(args):
+        return (1, "", "") if args[:2] == ["git", "ls-remote"] else (0, "", "")
+
+    with pytest.raises(mod.EnvError, match="ls-remote origin refs/pull/42/head failed"):
+        mod._pr_head("42", "main", runner)
+    with pytest.raises(mod.EnvError, match="PR number"):
+        mod._pr_head("42; rm -rf /", "main", runner)
+
+
+def test_pr_mode_with_an_unreadable_or_unfetchable_pr_head_is_an_environment_error(
+    mod, monkeypatch
+) -> None:
+    monkeypatch.delenv("GH_REPO", raising=False)
+
+    def runner_for(listed: str):
+        def runner(args):
+            if args[:2] == ["git", "ls-remote"]:
+                return 0, listed, ""
+            if args[:2] == ["git", "rev-parse"]:
+                return 0, "a" * 40, ""
+            failing = (["git", "cat-file"], ["git", "symbolic-ref"])
+            return (1, "", "") if args[:2] in failing else (0, "", "")
+
+        return runner
+
+    with pytest.raises(mod.EnvError, match="printed no commit"):
+        mod._pr_head("42", "main", runner_for("not-a-sha\trefs/pull/42/head\n"))
+    with pytest.raises(mod.EnvError, match="cannot fetch the head ffffffffffff of PR 42"):
+        mod._pr_head("42", "main", runner_for("f" * 40 + "\trefs/pull/42/head\n"))
+
+
 def test_pr_mode_reads_the_old_path_of_a_file_this_pr_renamed(mod, monkeypatch, pair) -> None:
     """GitHub's REST list names a rename's old path, which main's new caller still
     names; `gh pr view --json files` would list the new path only."""

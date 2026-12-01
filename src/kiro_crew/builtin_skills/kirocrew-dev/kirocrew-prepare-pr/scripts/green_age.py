@@ -21,8 +21,8 @@ the verdict: **did the base move in files this PR also touches?**
   (``gh api --paginate repos/{owner}/{repo}/pulls/<N>/files``) with ``--pr``,
   otherwise ``git diff --name-only --no-renames origin/<base>...HEAD``. Either way
   what a file of the PR says, and whether it still exists, are read from the head
-  commit in this checkout (``HEAD`` for the CLI), which with ``--pr`` must be the
-  PR's head.
+  commit measured: ``HEAD`` for the CLI, and with ``--pr`` the PR's own head unless
+  the checkout is on that commit or on a branch pushed as it (a clean local re-check).
 
 Both lists name a renamed file under its old and its new path (``--no-renames``,
 and the REST list's ``previous_filename``): a file that still names the old path,
@@ -849,11 +849,93 @@ def _pr_files(pr, runner=None):
     return list(dict.fromkeys(_lines(out)))
 
 
-def summarize(base="main", pr="", head="HEAD", runner=None):
+def _same_patches(local, pr_sha, base, runner):
+    """True when ``local``'s own commits and ``pr_sha``'s carry the same patches.
+
+    ``git cherry`` matches commits by patch id, which a clean rebase keeps, and
+    marks a commit with no equivalent on the other side ``+``. Checked both ways,
+    each limited to the side's merge base with ``origin/<base>``: a branch reset
+    or moved off the PR's commits, or carrying more, is not its re-check.
+    """
+    base_ref = "refs/remotes/origin/{}".format(base)
+    for upstream, head in ((local, pr_sha), (pr_sha, local)):
+        rc, limit, _ = runner(["git", "merge-base", head, base_ref])
+        if rc != 0 or not limit:
+            return False
+        rc, out, _ = runner(["git", "cherry", upstream, head, limit.split()[0]])
+        if rc != 0 or any(not line.startswith("-") for line in _lines(out)):
+            return False
+    return True
+
+
+def _pr_remote(runner):
+    """The remote ``gh`` resolves ``{owner}/{repo}`` from, so the PR's head and its
+    files come from one repository: the one ``gh repo set-default`` marked, else
+    the first of ``upstream``, ``github`` and ``origin``, in gh's own order."""
+    rc, out, _ = runner(["git", "config", "--get-regexp", r"^remote\..*\.gh-resolved$"])
+    for line in _lines(out) if rc == 0 else ():
+        key, _, value = line.partition(" ")
+        if value.strip() == "base":
+            return key[len("remote.") : -len(".gh-resolved")]
+    rc, out, _ = runner(["git", "remote"])
+    names = set(_lines(out)) if rc == 0 else set()
+    return next((n for n in ("upstream", "github") if n in names), "origin")
+
+
+def _pr_head(pr, base, runner=None):
+    """The head to measure for ``--pr``: the local one only when it is this PR's.
+
+    The checkout's ``HEAD`` stands for the PR when it IS the PR's head commit, or
+    when the checked-out branch was pushed as exactly that commit: its upstream or
+    ``refs/remotes/origin/<branch>`` resolves to the PR's head (a clean re-check
+    rebases it locally and keeps it unpushed), and :func:`_same_patches` finds the
+    local commits a clean rebase of the PR's. A branch name alone proves nothing,
+    as two forks can share one. Any other checkout, such as one at the base's tip,
+    measures the PR's published head, read from ``refs/pull/<N>/head`` on the
+    remote :func:`_pr_remote` names and fetched when this clone does not hold it
+    yet. A remote that publishes no such ref (a host other than GitHub) returns
+    None: ``HEAD`` is measured, unproven, so :func:`summarize` never calls it fresh.
+    So does ``GH_REPO``, which points gh's file list at a repository no git remote
+    of this clone is known to be.
+    """
+    _run = runner or run
+    if not re.match(r"^[0-9]+$", str(pr)):
+        raise EnvError("--pr takes a PR number, got: {!r}".format(pr))
+    if os.environ.get("GH_REPO"):
+        return None
+    pr_ref = "refs/pull/{}/head".format(pr)
+    remote = _pr_remote(_run)
+    rc, out, _ = _run(["git", "ls-remote", remote, pr_ref])
+    if rc != 0:
+        raise EnvError("git ls-remote {} {} failed".format(remote, pr_ref))
+    fields = out.split()
+    if not fields:
+        return None
+    if not re.match(r"^[0-9a-f]{40,64}$", fields[0]):
+        raise EnvError("git ls-remote {} {} printed no commit".format(remote, pr_ref))
+    pr_sha = fields[0]
+    local = _rev_parse("HEAD", _run)
+    if local == pr_sha:
+        return local
+    rc, branch, _ = _run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"])
+    if rc == 0 and branch and branch != base:
+        for pushed in ("{}@{{upstream}}".format(branch), "refs/remotes/origin/" + branch):
+            rc, out, _ = _run(["git", "rev-parse", "--verify", "--quiet", pushed])
+            if rc == 0 and out.split()[:1] == [pr_sha] and _same_patches(local, pr_sha, base, _run):
+                return local
+    if _run(["git", "cat-file", "-e", pr_sha + "^{commit}"])[0] != 0:
+        _run(["git", "fetch", "--quiet", remote, pr_ref])
+        if _run(["git", "cat-file", "-e", pr_sha + "^{commit}"])[0] != 0:
+            raise EnvError("cannot fetch the head {} of PR {}".format(pr_sha[:12], pr))
+    return pr_sha
+
+
+def summarize(base="main", pr="", head=None, runner=None):
     """Measure this head's green against today's ``origin/<base>``.
 
-    Returns a dict that is always safe to read: ``ok`` False with a ``reason``
-    when freshness could not be determined, never a bare "fresh".
+    ``head`` defaults to ``HEAD``, or with ``pr`` to the head :func:`_pr_head`
+    picks. Returns a dict that is always safe to read: ``ok`` False with a
+    ``reason`` when freshness could not be determined, never a bare "fresh".
     """
     _run = runner or run
     result = {
@@ -876,6 +958,11 @@ def summarize(base="main", pr="", head="HEAD", runner=None):
         # local branch, tag or other ref of that name first.
         base_ref = "refs/remotes/origin/{}".format(base)
         base_head = _rev_parse(base_ref, _run)
+        unproven = False
+        if head is None:
+            head = _pr_head(pr, base, _run) if pr else "HEAD"
+            unproven = head is None
+            head = head or "HEAD"
         head_sha = _rev_parse(head, _run)
         # The base this head was tested on top of. kirocrew-prepare-pr rebases before
         # every push and keeps a clean re-check local, so the merge base IS the base
@@ -934,6 +1021,12 @@ def summarize(base="main", pr="", head="HEAD", runner=None):
             return text if rc == 0 else ""
 
         overlap = classify_overlap(moved, mine, read_moved, read_mine, facts, gone)
+        if unproven and not overlap:
+            raise EnvError(
+                "no remote of gh's repository publishes refs/pull/{}/head (or GH_REPO "
+                "is set), so HEAD may not be PR {}'s head and cannot be called "
+                "fresh".format(pr, pr)
+            )
         result.update(
             {
                 "ok": True,
@@ -991,7 +1084,9 @@ def main(argv=None):
     parser.add_argument(
         "--pr",
         default="",
-        help="Take the changed files from this PR instead of the local branch.",
+        help="Take the changed files from this PR instead of the local branch, and "
+        "measure the PR's own head unless the checkout is on it or on a branch "
+        "pushed as it.",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
     # Loaded here, not at import: the readiness sweep imports this module through
