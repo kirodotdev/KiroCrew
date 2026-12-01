@@ -879,7 +879,11 @@ Turning selection off on them is safe.
   36 hours (`held_from`), and with none that recent it is judged on the rows
   as they stand. `test/test_ci_test_selection_ledger_causes.py` pins both.
 - **A run GitHub will not let a pass read does not hold every pass open.** The
-  pass prints what `gh` said of each run it could not read. When the newest
+  pass prints what `gh` said of each run it could not read. A job listing GitHub
+  answers HTTP 502 is first read once more at 50 jobs a page
+  (`scripts/ci_test_map_shadow.py`, `attempt_jobs`): on a re-run's newest attempt a
+  100-job page can outlast GitHub's gateway every time while a 50-job page returns,
+  and only that listing pays the second call. When the newest
   attempt of a run that ended in success answers a server error to its job
   listing, the pass reads the attempts below it and the summary says which:
   success means every job run again ended green, so a shard that failed below
