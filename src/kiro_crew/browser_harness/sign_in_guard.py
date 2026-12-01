@@ -105,10 +105,6 @@ RENEW_WINDOW_S = 30.0
 #: The statuses a browser follows as a redirect: with a ``Location`` header, CDP's
 #: ``Fetch.requestPaused`` marks a redirect response by one of these.
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-#: What :func:`_request_key` leaves as it is in a path or query. Every other character
-#: is percent-encoded on both sides of a comparison, a superset of what a browser
-#: encodes, so a URL as typed and as the browser sends it give the same key.
-_KEY_SAFE = "!$&()*+,/:;=?@%~"
 #: Outcomes kept per tab until an op reads them.
 _OUTCOME_CAP = 8
 _MESSAGE_CAP = 200
@@ -199,23 +195,35 @@ def _join(url: str, location: str) -> str:
 
 
 def _request_key(url: str) -> str:
-    """*url* as a request for it reads, to tell whether two name the same request:
-    scheme and host lowercase, one trailing host dot and a default port dropped, an
-    empty path as ``/``, path and query percent-encoded past :data:`_KEY_SAFE` (a
-    space or a non-ASCII letter as the browser sends it), no fragment (a browser
-    never sends one); ``""`` when it does not parse."""
+    """*url* as the browser sends a request for it, to tell whether two name the same
+    request; ``""`` when it does not parse or carries a user name.
+
+    A URL the browser sent keys to itself, so two different requests never share a
+    key. A URL as typed (the navigate's, or a ``Location``) keys to the request the
+    browser makes for it as far as every browser spells that the same way: scheme
+    and host lowercase, a default port, an empty path and the fragment dropped, and a
+    control character, a space or a non-ASCII character in the path or query
+    percent-encoded as UTF-8. Nothing else is rewritten, so a spelling the browser
+    would change in another way (a dot segment, a bracket it encodes) keys to no
+    request at all, and the chain fails closed."""
     try:
         parts = urlsplit(url.strip())
         port = parts.port
-    except ValueError:
+        path, query = (_encode_unsafe(part) for part in (parts.path or "/", parts.query))
+    except (ValueError, UnicodeError):
         return ""
-    scheme, host = parts.scheme.lower(), _bare((parts.hostname or "").lower())
-    if not scheme or not host:
+    scheme, host = parts.scheme.lower(), (parts.hostname or "").lower()
+    if not scheme or not host or "@" in parts.netloc:
         return ""
     if port is not None and port != {"https": 443, "http": 80}.get(scheme):
         host = f"{host}:{port}"
-    path, query = (quote(part, safe=_KEY_SAFE) for part in (parts.path or "/", parts.query))
     return urlunsplit((scheme, host, path, query, ""))
+
+
+def _encode_unsafe(part: str) -> str:
+    """*part* with each character no browser sends as it is (a control character, a
+    space, DEL, anything past ASCII) percent-encoded as UTF-8, and the rest kept."""
+    return "".join(ch if " " < ch < "\x7f" else quote(ch, safe="") for ch in part)
 
 
 def _header(event: Mapping[str, Any], name: str) -> str:

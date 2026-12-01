@@ -215,6 +215,21 @@ async def test_a_url_as_typed_and_as_the_browser_sends_it_are_one_chain() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_url_the_browser_sends_another_way_is_another_request() -> None:
+    # The agent asked for /a[b]. An earlier page's navigation to /a%5Bb%5D, or to the
+    # same path on example.com. (a trailing dot), is a different request, so neither's
+    # redirect adds app.example.com; the agent's own request does.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, "https://example.com/a[b]")
+    await guard.on_event(TAB, SID, _hop("https://example.com/a%5Bb%5D", PAGE))
+    await guard.on_event(TAB, SID, _hop("https://example.com./a[b]", PAGE))
+    assert guard._requested[TAB] == {"example.com"}
+    await guard.on_event(TAB, SID, _hop("https://example.com/a[b]", PAGE))
+    assert guard._requested[TAB] == {"example.com", "app.example.com"}
+
+
+@pytest.mark.asyncio
 async def test_the_ops_reopen_of_the_url_it_asked_for_follows_the_chain_again() -> None:
     # example.com bounces to sign-in first. Signed, the op opens the same URL again, and
     # example.com now redirects to app.example.com, which bounces in turn.
