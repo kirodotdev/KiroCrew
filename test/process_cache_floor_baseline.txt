@@ -337,7 +337,6 @@ github_runner.py::_RESOLVE_CACHE
 guide_catalog.py::_location_ids_cache
 history_cache.py::_idle_sweeper
 history_files.py::_cleanup_thread
-history_listing_memo.py::_memo
 history_search_memo.py::_shared_memos
 history_search_query.py::_cjk_words_memo
 history_search_query.py::_search_ref_resolver
