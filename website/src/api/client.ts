@@ -488,12 +488,16 @@ export function __resetAuthRecoveryStateForTests(): void {
  * still denied; resolving an owner denial needs both. A gateway that predates
  * either field leaves it false, which keeps the prompt up rather than dismissing
  * one it cannot vouch for.
+ *
+ * `code` is the refusal body's machine-readable code on a non-2xx, `''` when the
+ * body is not JSON or carries none.
  */
 type PasteExchange = {
   reached: boolean
   ok: boolean
   tokenAccepted: boolean
   ownerOk: boolean
+  code?: string
 }
 
 const EXCHANGE_UNREACHABLE: PasteExchange = {
@@ -508,7 +512,11 @@ async function exchangePastedToken(token: string): Promise<PasteExchange> {
     const r = await fetch('/api/auth/me?token=' + encodeURIComponent(token), {
       credentials: 'include',
     })
-    if (!r.ok) return { reached: true, ok: false, tokenAccepted: false, ownerOk: false }
+    if (!r.ok) {
+      const body = (await r.json().catch(() => null)) as { code?: unknown } | null
+      const code = typeof body?.code === 'string' ? body.code : ''
+      return { reached: true, ok: false, tokenAccepted: false, ownerOk: false, code }
+    }
     try {
       const body = (await r.json()) as
         | { token_accepted?: unknown; owner_ok?: unknown }
@@ -614,7 +622,7 @@ function showSessionExpiredBanner(lead?: string): void {
     // Drop the previous attempt's refusal now, so the next one is visibly a
     // new answer rather than text that was already on screen.
     failure.textContent = ''
-    exchange = exchangePastedToken(t).then(({ reached, ok, tokenAccepted, ownerOk }) => {
+    exchange = exchangePastedToken(t).then(({ reached, ok, tokenAccepted, ownerOk, code }) => {
       input.disabled = false
       if (!reached) {
         // The request never got an answer, so nothing judged the token. Saying
@@ -625,7 +633,13 @@ function showSessionExpiredBanner(lead?: string): void {
         return
       }
       if (!ok) {
-        failure.textContent = signInSentence(i18nT('api.client.token_not_accepted'))
+        // A link this gateway cannot verify may belong to another Kiro Crew this
+        // address reaches, which minting another link here cannot fix.
+        failure.textContent = signInSentence(
+          code === 'invalid_signature'
+            ? i18nT('api.client.sign_in_url_not_verified_here')
+            : i18nT('api.client.token_not_accepted'),
+        )
         input.focus()
         return
       }
