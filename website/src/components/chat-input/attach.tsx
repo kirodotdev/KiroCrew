@@ -7,7 +7,7 @@ import { isScreenSnipSupported } from '../../hooks/useScreenSnip'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { GuideRevealScope } from '../../guide/GuideRevealScope'
-import type { ComposerControl } from '../composerControl'
+import type { ComposerControl, PlaceCaret } from '../composerControl'
 import type { useComposerPickers } from '../../chat-core/composer/pickers'
 import type { ChatInputProps } from './props'
 import { IS_MAC, shortcutPlatform } from '../../hooks/useKeyboardShortcuts'
@@ -81,11 +81,12 @@ function useUploadFocusReturn({ fileInputRef, plusBtnRef, composerControl, isTou
   }, [fileInputRef, plusBtnRef])
 }
 
-export function usePlusMenu({ pickers, value, onChange, composerControl, fileInputRef, isTouchInput }: {
+export function usePlusMenu({ pickers, value, onChange, composerControl, placeCaret, fileInputRef, isTouchInput }: {
   pickers: ReturnType<typeof useComposerPickers>
   value: string
   onChange: (v: string) => void
   composerControl: () => ComposerControl | null
+  placeCaret: PlaceCaret
   fileInputRef: RefObject<HTMLInputElement | null>
   /** Read when the picker closes, so it may close over state declared later in render. */
   isTouchInput: () => boolean
@@ -145,7 +146,7 @@ export function usePlusMenu({ pickers, value, onChange, composerControl, fileInp
     // Engine-neutral twin of the base `el.setSelectionRange(n, n)`: place the
     // caret at the end of the new value in whichever composer is live.
     const nextCaret = nextValue.length
-    requestAnimationFrame(() => composerControl()?.setSelection(nextCaret, nextCaret, { focus: true }))
+    placeCaret(nextCaret, nextCaret, { focus: true })
   }
 
   return { plusOpen, setPlusOpen, sketchOpen, setSketchOpen, plusWrapRef, plusBtnRef, plusMenuRef, plusRect, togglePlus, openTrigger }
