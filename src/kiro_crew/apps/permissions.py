@@ -73,10 +73,33 @@ def check_tool_permission(app_name: str, tool_name: str, manifest: AppManifest) 
 
     Returns True if the tool is in the app's declared mcpTools list,
     or if the app declares no tool restrictions (empty list = unrestricted).
+    A host tool declared in ref form (``@kirocrew-core/memory_recall``) counts
+    as its bare name; see :func:`_declared_tool_names`.
     """
     if not manifest.permissions.mcpTools:
         return True  # no restrictions declared
-    return tool_name in manifest.permissions.mcpTools
+    return tool_name in _declared_tool_names(manifest)
+
+
+def _declared_tool_names(manifest: AppManifest) -> set[str]:
+    """``permissions.mcpTools`` with each managed-server ref cut to its bare tool name.
+
+    Agent ``tools`` lists name a host tool as ``@<server>/<tool>``, so an author may
+    write that form here too. Managed tools are judged by bare name, so a ref whose
+    ``<server>`` is a host-managed server counts as ``<tool>``. Any other entry, an
+    app's own ``@<app>/...`` or ``@<app>:...`` tool included, is kept as written.
+    """
+    from kiro_crew.mcp_discovery import _MANAGED_SERVER_TOOL_MODULES
+
+    names: set[str] = set()
+    for entry in manifest.permissions.mcpTools:
+        if entry.startswith("@"):
+            server, sep, tool = entry[1:].partition("/")
+            if sep and tool and server in _MANAGED_SERVER_TOOL_MODULES:
+                names.add(tool)
+                continue
+        names.add(entry)
+    return names
 
 
 #: Managed tools the framework wires into every app agent's own view, so a
@@ -284,6 +307,36 @@ def session_approval_denial_cause(app_name: str, *, manifest: AppManifest | None
         return SESSION_APPROVAL_UNAVAILABLE
 
 
+#: The ``chatSlots`` grant is not in the app's live manifest.
+CHAT_SLOTS_NOT_DECLARED = "chat_slots_not_declared"
+
+
+def chat_slots_denial_cause(app_name: str) -> str:
+    """Why *app_name* may not run goal loops on its own chat slots, ``""`` when it may.
+
+    Read live on every call, manifest first and then the installed record, in the
+    order :func:`session_approval_denial_cause` uses, so a disable or a manifest
+    edit takes effect on the next request.
+    """
+    if not app_name:
+        return SESSION_APPROVAL_UNAVAILABLE
+    try:
+        manifest = get_app_manifest(app_name)
+        if manifest is None:
+            return SESSION_APPROVAL_UNAVAILABLE
+        if not manifest.permissions.chatSlots:
+            return CHAT_SLOTS_NOT_DECLARED
+        meta = _read_installed(app_name, manifest=manifest)
+        if meta is None:
+            return SESSION_APPROVAL_UNAVAILABLE
+        if not meta.enabled:
+            return SESSION_APPROVAL_DISABLED
+        return "" if is_app_enabled(app_name) else SESSION_APPROVAL_UNAVAILABLE
+    except Exception:
+        logger.warning("Could not resolve the chatSlots grant for app %s", app_name, exc_info=True)
+        return SESSION_APPROVAL_UNAVAILABLE
+
+
 def app_can_manage_session_approvals(app_name: str, *, manifest: AppManifest | None = None) -> bool:
     """Return whether an enabled app holds the user-session control grant.
 
@@ -374,6 +427,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  Chat:      runs its own chat sessions, listed under the app")
     if perms.hiddenSessions:
         lines.append("  Chat list: keeps its own chats out of your session list")
+    if perms.sandboxedChildren:
+        lines.append(
+            "  Programs:  runs long-lived programs of its own, sandboxed and resource-limited"
+        )
     if perms.chatLaunch is not None:
         launch = perms.chatLaunch
         where = f" in the {launch.folder!r} folder" if launch.folder else ""
@@ -396,6 +453,19 @@ def format_permissions_summary(manifest: AppManifest) -> str:
             f"  Webhooks:  accepts requests from outside services, which can start work"
             f" (security-policy name {manifest.name!r})"
         )
+    if perms.mcpInventory:
+        lines.append("  MCP:       sees the names of your MCP servers and their tools, never their")
+        lines.append("             commands or settings, and may start one you turned on to")
+        lines.append("             list its tools")
+    if perms.githubCli:
+        lines.append("  GitHub:    the gateway runs these gh commands for it with your gh login;")
+        lines.append("             the app gets their redacted output, never your token:")
+        lines.extend(f"             {command}" for command in perms.githubCli)
+    if perms.awsCli:
+        lines.append("  AWS:       runs these AWS commands with your AWS profiles; a command")
+        lines.append("             that costs money runs only after you confirm that service")
+        lines.append("             for the AWS account:")
+        lines.extend(f"               aws {entry}" for entry in perms.awsCli)
 
     if not lines:
         return "  No special permissions required"

@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from aiohttp import web  # noqa: F401 - read by the composed chat_title_explicit
 
+from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ui_language_tag
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
@@ -40,6 +41,7 @@ from kiro_crew.label_guard import (
 from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.memory_stores import UnknownMemoryStore
+from kiro_crew.messaging.outbound_files import angle_destination_close
 from kiro_crew.mrkdwn_title import is_slack_slot, is_slack_text_row, slack_title_text
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -356,7 +358,9 @@ def _strip_markdown_images(content: str, *, drop_trailing_partial: bool = False)
     Dashboard image references use the fixed ``![image](path)`` form on their
     own lines. Requiring that shape preserves escaped and code-quoted Markdown
     written by the user while balanced-parenthesis tracking handles filenames
-    such as ``screenshot(1).jpg`` without regex backtracking.
+    such as ``screenshot(1).jpg`` without regex backtracking. A ``<...>``
+    destination, where the composer puts a path whose parentheses may not
+    balance, is one token: no parenthesis inside it moves the depth.
     """
     prefix = "![image]("
     chunks: list[str] = []
@@ -373,6 +377,10 @@ def _strip_markdown_images(content: str, *, drop_trailing_partial: bool = False)
             continue
 
         index = image_start + len(prefix)
+        if content.startswith("<", index):
+            angle_close = angle_destination_close(content, index)
+            if angle_close != -1:
+                index = angle_close + 1
         depth = 1
         while index < len(content) and depth and content[index] not in "\r\n":
             char = content[index]
@@ -715,10 +723,9 @@ def _clean_title(s: str) -> str:
     The first-line reduction mirrors the rule ``messaging/auto_title
     .clean_title`` states as "Keeps the first line only": it collapses
     ``SKIP\\n\\n<reason>`` back to the bare control word, and keeps a title the
-    model followed with an unasked-for explanation. One deliberate ordering
-    difference from the sibling: leading whitespace is stripped BEFORE the
-    split, so a reply opening with a blank line keeps its title rather than
-    reducing to the blank line.
+    model followed with an unasked-for explanation. Both strip leading
+    whitespace BEFORE the split, so a reply opening with a blank line keeps its
+    title rather than reducing to the blank line.
     """
     return s.strip().split("\n", 1)[0].strip().strip(_TITLE_WRAP_CHARS).strip()
 
@@ -856,6 +863,7 @@ async def _generate_title_via_kiro(
         crew_log_kind="title",
         crew_log_session_key=session_key,
         memory_gate=memory_gate,
+        sel_source="chat_title",
     )
     title = _validate_title_reply(text)
     if not title:
@@ -891,6 +899,7 @@ async def _generate_refreshed_title(
         timeout=_TITLE_TIMEOUT_SECS,
         crew_log_kind="title",
         crew_log_session_key=session_key,
+        sel_source="chat_title",
     )
     title = _validate_title_reply(text)
     if not title:
@@ -1023,6 +1032,8 @@ async def _persist_title(
             )
             if not persisted:
                 logger.debug("Failed to persist title for slot %s", slot.key)
+                # The title is live but not on disk: the next periodic flush owes it.
+                slot._dirty = True
                 await restore_replacement_if_handover_did_not_land(
                     state, slot.key, tightening, history_key
                 )
@@ -1031,6 +1042,7 @@ async def _persist_title(
             logger.debug("Persisted title %r for slot %s", slot.title, slot.key)
         except Exception:
             logger.debug("Failed to persist title for slot %s", slot.key)
+            slot._dirty = True
             await restore_replacement_if_handover_did_not_land(
                 state, slot.key, tightening, history_key
             )
@@ -1329,9 +1341,15 @@ async def _maybe_auto_title(state: DashboardState, slot: _ChatSlot) -> None:
         key = await _ticket_key_if_enabled(_ticket_key_from_messages(messages))
         failed = False
         try:
-            title = await _generate_title_via_kiro(
-                state, messages, session_key=effective_session_key(slot)
-            )
+            if user_rate_limit_pauses_background(state.sessions):
+                # Kiro's per-user limit is in force: this call would be throttled
+                # too, so take the failed-call path (unlocked) without sending it.
+                logger.info("Auto-title: paused under the rate limit for slot %s", slot.key)
+                title, failed = "", True
+            else:
+                title = await _generate_title_via_kiro(
+                    state, messages, session_key=effective_session_key(slot)
+                )
         except Exception:
             logger.warning("Auto-title: generation failed for slot %s", slot.key, exc_info=True)
             title, failed = "", True
@@ -1544,6 +1562,10 @@ async def maybe_refresh_title(state: DashboardState, slot: _ChatSlot) -> None:
     # becomes refresh-eligible at turn >= 24 — e.g. rehydrated mid-life — gets
     # ONE refresh, not a catch-up burst. The budget is a ceiling, not a quota.
     if not _title_refresh_due(slot._title_refresh_mark, user_count, every, milestones):
+        return
+    if user_rate_limit_pauses_background(state.sessions):
+        # Unspent: the milestone stays due for the next chat_done after the pause.
+        logger.info("Title refresh: paused under the rate limit for slot %s", slot.key)
         return
     slot._title_in_flight = True
     # Consume the milestone up-front: a failed/KEEP attempt must not be retried

@@ -46,6 +46,7 @@ from kiro_crew.hook_runtime.tool_identity import ToolCall
 from kiro_crew.hooks import TOOL_DENY, HookManager
 from kiro_crew.providers.mirrors.base import SessionProjection
 from kiro_crew.providers.mirrors.mimocode import mimocode_tool_id
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # ── acp mimocode shell deferral
@@ -678,7 +679,7 @@ def _client(tmp_path: Path, backend: str = ACP_BACKEND_MIMOCODE, *, armed: bool 
         client._unasked_shell_tripwire = True
     client._kill_process = AsyncMock(return_value=None)
     client._read_new_tool_results = AsyncMock(return_value=[])
-    client._process = SimpleNamespace(stdin=object(), returncode=None)
+    client._process = SimpleNamespace(stdin=object(), returncode=None, pid=UNALLOCATABLE_PID)
     written: list[dict] = []
 
     async def _write(data, request_id, *, before_write=None):

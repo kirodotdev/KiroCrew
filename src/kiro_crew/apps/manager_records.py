@@ -69,7 +69,17 @@ def apps_dir() -> Path:
 
 
 def app_dir(name: str) -> Path:
-    """Return the directory for a specific installed app."""
+    """Return the directory for a specific installed app.
+
+    Raises ``ValueError`` for a name that is not one plain segment
+    (``manifest_names.is_app_dir_name``): joined onto the apps folder it would name
+    another app's tree or a path outside it.
+    """
+    # Function-local: a module-level name here is served by the manager facade.
+    from kiro_crew.apps.manifest_names import is_app_dir_name
+
+    if not is_app_dir_name(name):
+        raise ValueError(f"not an app name: {name!r}")
     return apps_dir() / name
 
 
@@ -77,7 +87,7 @@ def _is_sidecar_entry(entry_name: str) -> bool:
     """Whether an ``apps_dir()`` entry is a gateway sidecar rather than an app.
 
     No admissible app name starts with a dot, and every working path the gateway
-    puts beside an app directory does (``.<name>-update-old-<pid>-<hex>``,
+    puts beside an app directory does (``.<name>-update-{new,out,old}-<pid>-<hex>``,
     ``.<name>-update-inflight``, ``.<name>-data-tmp``). A retired tree still holds
     the app's previous ``installed.json``, so a walk that reads every entry's
     record lists the app twice. Every walk of ``apps_dir()`` skips these.
@@ -447,7 +457,7 @@ class InstalledApp:
 # update undoes its consent-pending mark). The lock is a SIDECAR outside the app
 # directories, never installed.json: the record is replaced via os.replace, so a
 # lock on it would sit on an inode the next writer never opens; and update_app
-# moves the whole app directory aside, so a lock inside it would too.
+# moves the app's own entries out of its directory, so a lock there would move too.
 _record_lock_state = threading.local()
 
 
@@ -785,7 +795,7 @@ def _write_installed(
             )
         # The credential masks the manifest declares must outlive it beside the data
         # (apps.credential_masks). Best-effort here: the update and the uninstall
-        # refresh the record again, strictly, before they move the data.
+        # refresh the record again, strictly, before they move the manifest or the data.
         try:
             credential_masks.remember_declaration(name)
         except OSError:
@@ -1146,7 +1156,37 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: update's new entries. ``bots``: the owner decides which Bots an app reaches.
 #: ``browserSites``: the pages the app's own agent drives the browser on unasked.
 #: ``browser``: the verbs ``ctx.browser`` and ``BrowserView`` use on its own slots' tabs.
-_OWNER_APPROVED_FAMILIES = (BOT_GRANT_FAMILY, "browserSites", "browser", "kiroOperations")
+#: ``browserRecipes``: the fixed clicks Crew runs on the app's own agent's tab.
+#: ``browserRecipeWatch``: the separate yes for a watch recipe to run by itself.
+#: ``agentTools``: a third-party app's agent tools. An install approves only the
+#: entries its trust card listed (``install_app(agent_tools_consent=...)``).
+_OWNER_APPROVED_FAMILIES = (
+    BOT_GRANT_FAMILY,
+    "browserSites",
+    "browser",
+    "kiroOperations",
+    "browserRecipes",
+    "browserRecipeWatch",
+    "agentTools",
+)
+
+
+def _card_approved_agent_tools(name: str, declared: Any, consent: Any) -> list[str]:
+    """The declared ``agentTools`` entries an install card's *consent* approves.
+
+    Only entries the card listed and the manifest declares, and never a tool the
+    owner turned off on the app's page (``read_revoked_agent_tools``): that tool
+    waits for the owner's turn-on. A revoked list that cannot be read approves none.
+    """
+    shown = {e for e in consent if isinstance(e, str)}
+    revoked = protected_app_state.revoked_agent_tools_or_none(name)
+    if revoked is None:
+        return []
+    return [
+        e
+        for e in (declared or {}).get("agentTools", ())
+        if e in shown and e.partition("@")[0] not in revoked
+    ]
 
 
 def _consented_grant_entries(permissions: Any) -> dict[str, list[str]]:
@@ -1189,8 +1229,9 @@ def _approved_grants_after_manifest_change(
     else:
         baseline = old_declared
     declared = _declared_grant_entries(new_permissions)
+    baseline_sets = {family: set(baseline.get(family, ())) for family in STAGED_GRANT_FAMILIES}
     return {
-        family: [e for e in declared[family] if e in set(baseline.get(family, ()))]
+        family: [e for e in declared[family] if e in baseline_sets[family]]
         for family in STAGED_GRANT_FAMILIES
     }
 
@@ -1202,23 +1243,66 @@ def _held_back_entries(
     declared = _declared_grant_entries(permissions)
     if approved is None:
         return {family: [] for family in STAGED_GRANT_FAMILIES}
-    return {
-        family: (
-            [e for e in declared[family] if e not in set(approved[family])]
-            if family in approved
-            else []
+    held: dict[str, list[str]] = {}
+    for family in STAGED_GRANT_FAMILIES:
+        # One set per family: a link-preview provider may list any number of hosts.
+        granted = set(approved[family]) if family in approved else None
+        held[family] = [] if granted is None else [e for e in declared[family] if e not in granted]
+    return held
+
+
+def _widening_entries(
+    name: str,
+    approved: dict[str, list[str]] | None,
+    permissions: Any,
+    *,
+    third_party: bool | None = None,
+) -> dict[str, list[str]]:
+    """The held-back entries that make an update or re-registration widen *name*'s grants.
+
+    ``agentTools`` counts only for a third-party app, and only the tools its page
+    offers to approve: a first-party or adopted app's tools need no grant, and a
+    tool the owner turned off is an off switch there, not a new permission. An
+    unreadable revoked list offers none (``agent_tools_grant_row``). On-loop callers
+    pass provenance computed off-loop; ``None`` computes it here when tools are held.
+    """
+    held = _held_back_entries(approved, permissions)
+    if not held.get("agentTools"):
+        return held
+    if third_party is None:
+        # Deferred: ``app_agent_tools`` reads the manager facade, which imports this module.
+        from kiro_crew.apps import app_agent_tools  # noqa: PLC0415
+
+        third_party = app_agent_tools.is_third_party(name)
+    if not third_party:
+        held.pop("agentTools", None)
+    else:
+        revoked = protected_app_state.revoked_agent_tools_or_none(name)
+        held["agentTools"] = (
+            []
+            if revoked is None
+            else [e for e in held["agentTools"] if e.partition("@")[0] not in revoked]
         )
-        for family in STAGED_GRANT_FAMILIES
-    }
+    return held
+
+
+#: The phases of ``update_app``'s sibling trees: the new tree it builds, the old
+#: root entries while it moves them out, and those entries once all are out.
+UPDATE_TREE_PHASES = ("new", "out", "old")
+
+
+def _update_tree_prefix(name: str, phase: str) -> str:
+    """Name prefix of *name*'s ``update_app`` sibling tree in *phase*."""
+    return f".{name}-update-{phase}-"
 
 
 def _update_retired_tree_prefix(name: str) -> str:
-    """Name prefix of the tree ``update_app`` moves *name*'s live tree to."""
-    return f".{name}-update-old-"
+    """Name prefix of the tree holding *name*'s old root entries once all are out."""
+    return _update_tree_prefix(name, "old")
 
 
 # Tree-swap fencing for this process. ``update_app`` holds a swap open from
-# before it moves an app's tree aside until the moved-aside tree is gone. Each
+# before it moves an app's old entries out until their retired tree is gone. Each
 # swap start and end takes the next value of a process-wide sequence; an app's
 # last value is kept in a bounded LRU, and its in-flight count only while one
 # is open. A grant read that sees a swap in flight, or a change across its
@@ -1415,7 +1499,9 @@ def held_back_app_grants(name: str, family: str, declared: Sequence[str]) -> lis
 
 def _approved_grants_row(name: str) -> dict[str, Any]:
     """The ``approvedGrants`` key for an app row, absent when no set is stored."""
-    grants = _effective_approved_grants(name, _read_installed(name))
+    # The protected store alone decides what an app holds, so the row reads the store
+    # and not the install record its caller has already read.
+    grants = _read_approved_grants(name)
     if grants is None:
         return {}
     # An empty link-preview family says nothing an app row needs: the row's
@@ -1434,6 +1520,8 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     For the hook-context builders, which start from a ``get_app``/``list_apps``
     row; the live manifest and record are re-read through ``staged_app_grants``.
     """
+    from kiro_crew.apps import browser_recipes  # noqa: PLC0415
+
     name = str(app_info.get("name", ""))
     manifest = app_info.get("manifest") or {}
     permissions = dict(manifest.get("permissions") or {})
@@ -1442,6 +1530,22 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
             # ``permissions.workerAutoApprove`` is a flag, not an entry list: it stays
             # as declared, because every grant re-reads the owner's approval itself
             # (``worker_auto_approve.app_holds_worker_auto_approve``).
+            continue
+
+        if family == browser_recipes.GRANT_FAMILY:
+            live = get_app_manifest(name)
+            raw = getattr(live.permissions, family) if live is not None else []
+            declared = browser_recipes.parse_recipes(raw)
+            approved = browser_recipes._approved(name, declared)
+            permissions[family] = (
+                [
+                    definition
+                    for definition, recipe in zip(raw, declared, strict=True)
+                    if recipe in approved
+                ]
+                if declared
+                else []
+            )
             continue
 
         def _read(family: str = family) -> list[str] | None:

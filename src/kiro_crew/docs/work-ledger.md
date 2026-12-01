@@ -62,7 +62,10 @@ and its pick with `work_ask_record`, a deferred tool it loads first; the
 person's welcome shows that record, and `decide` or `close` clears it. A patrol
 cycle reads it with `compact=true`
 (status columns and derived flags only); `item_id`, `state`, `since` and
-`events` narrow a full read. A reply over the tool-result limit comes back as
+`events` narrow a full read. A compact or `item_id` read carries only the goal's
+first line, at most 200 characters and ending in `…` when cut; a read without
+either carries the whole goal, and `goal_id` / `goal_version` say whether it
+changed. A reply over the tool-result limit comes back as
 valid JSON marked `truncated`: event tails go first, then oversized acceptances
 are elided, then rows are dropped (closed first, then open oldest-created), and
 the newest open item is always kept. A worker writes its half with
@@ -159,7 +162,11 @@ from the conductor beyond it.
 A dispatched worker calls `work_brief` first. It takes no arguments: which item
 you are bound to is resolved from your own session, never supplied. It returns
 the item's `title` and `acceptance` — together, the definition of done — plus
-the round, the conductor's latest `decision`, and your own last reported status.
+the round, the conductor's latest `decision`, your own last reported status, and
+your own `session_key`: the key your item is bound to, which session tools such
+as `session_rename` take as a target on an agent that mounts them. It is never
+another session's key. A dashboard conductor reads its own key as
+`conductor.slot_key` in `work_ledger_read`.
 
 **`decision` is the only field to read as an instruction.** Everything else it
 returns is state. It does not return the conductor's goal or any sibling item: a
@@ -445,8 +452,9 @@ conductor session — it answers from the record.
 
 ### When a run is done
 
-A conductor ends its run by sending you one final report and then stopping its
-patrol loop. The board reads that: once it has items and no loop is active on the
+A conductor ends its run by sending you one final report in the turn that
+closes its last item. Once that turn is over and no item is open, the gateway
+stops the conductor's patrol loop itself. The board reads that: once it has items and no loop is active on the
 conductor's session, the run is **done** when every item is closed and **stopped**
 when some are still open. A rejected or abandoned item counts as closed but not
 done. Nothing is stored for this, so a new goal, a re-armed patrol or a new item

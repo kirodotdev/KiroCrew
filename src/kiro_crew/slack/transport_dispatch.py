@@ -23,7 +23,7 @@ import re
 import time
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import redaction_seams, runtime_death
+from kiro_crew import redaction_seams, running_bot_turns, runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCELLED, is_user_worded_failure
 from kiro_crew.context import session_store_for_turn
 from kiro_crew.dashboard.chat_utils import (
@@ -63,6 +63,7 @@ from kiro_crew.platform import current_context
 from kiro_crew.security import redact, redact_local_paths
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation import SessionClosingError
+from kiro_crew.slack import thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
 from kiro_crew.slack.channel_crew import context_template, resolve_channel_crew
 from kiro_crew.slack.channel_policy import channel_refusal
@@ -505,7 +506,7 @@ async def handle_message_transport(
 
     # ── Linked thread intercept: route to a linked dashboard slot if any ──
     # Shared with native handle_message so a thread linked via
-    # /kirocrew link-to-dashboard routes into its dashboard slot (with the same
+    # !link-to-dashboard routes into its dashboard slot (with the same
     # auth recheck + bang fall-through) instead of spawning a fresh session.
     # A shared user (slack.shared_access) sends no harness `/` command and no
     # privacy modifier; refused before the linked-thread hand-off, as on native.
@@ -634,6 +635,25 @@ async def handle_message_transport(
     ):
         return
 
+    # ── "Always use conductor mode": a new thread opens as a Conductor thread ──
+    # The same step the native path takes here, below every command above, so only
+    # a message about to start a normal chat is asked.
+    from kiro_crew.slack import conductor_thread
+
+    if await conductor_thread.start_by_default(
+        slack,
+        sessions,
+        conversation_log,
+        channel,
+        reply_ts,
+        msg_ts,
+        user_id,
+        _cmd_text,
+        session_key,
+        had_voice_input=had_voice_input,
+    ):
+        return
+
     # A new turn supersedes whatever question the previous one ended on, so any
     # OPTIONS control still live in this thread stops being answerable.
     #
@@ -683,6 +703,7 @@ async def handle_message_transport(
     _live: DashboardLiveRenderer | None = None
     # This turn's thread-replies read; its watermark moves in the finally.
     _thread_replies: ThreadReplies | None = None
+    bot_turn = object()
 
     try:
         # ── Fire the ack reaction + working status IMMEDIATELY, before the
@@ -837,6 +858,9 @@ async def handle_message_transport(
             # replaced it with a successor another turn owns: nothing ran.
             await renderer.dispatch(OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED))
             return
+        await running_bot_turns.begin_channel(
+            bot_turn, sessions, session_key, _alloc.get("agent"), _alloc.get("crew_agent")
+        )
         # Authorize the outbound-image root, which only exists once the provider
         # does. Unauthorized, `_upload_root` stays empty and `_uploads_enabled()`
         # is permanently False, so the whole extract-and-upload path is dead while
@@ -896,6 +920,11 @@ async def handle_message_transport(
         # Publish this turn's session identity so managed MCP tools resolve
         # X-Session-Key; one shared writer lives in messaging.identity.
         await publish_turn_identity(sessions, session_key)
+        # A shared user's message marks this session so its Crew tools stay off the
+        # owner's data; the owner's own clears it (slack.turn_requester).
+        from kiro_crew.slack.turn_requester import note_slack_turn
+
+        note_slack_turn(session_key, user_id)
 
         # ── Thread parent, for a Slack-born session opened inside a thread ──
         # A reply in a thread this conversation did not start -- the owner
@@ -1002,6 +1031,12 @@ async def handle_message_transport(
                 )
             if _logged_user_turn:
                 await _refresh_dashboard_tab(session_key)
+        if _logged_user_turn or not conversation_log or _is_slack_restricted(session_key):
+            # The question is on disk, or this turn keeps no transcript: a message
+            # steered in from here on is written after it (``slack/midturn.py``).
+            from kiro_crew.slack import midturn
+
+            midturn.open_transcript(session_key if _logged_user_turn else "")
 
         # ── Build message with context ──
         if context_builder:
@@ -1102,8 +1137,17 @@ async def handle_message_transport(
             # Per-session Trust (set via the Trust button) auto-approves all
             # subsequent tools for THIS session, mirroring native. Checked per
             # permission request so a mid-turn Trust click takes effect for the
-            # remaining tools in the same turn.
-            auto_approve_session=lambda: is_slack_session_trusted(session_key),
+            # remaining tools in the same turn. The grant is the owner's: a shared
+            # user's turn in a trusted thread still asks.
+            auto_approve_session=lambda: (
+                not is_shared_listed(user_id) and is_slack_session_trusted(session_key)
+            ),
+            # A shared user's own grant on this session: it takes the event,
+            # since it never answers a helper agent's call.
+            auto_approve_sender=lambda event: (
+                is_shared_listed(user_id)
+                and thread_trust.sender_trusted(sessions, session_key, user_id, event)
+            ),
             # PreToolUse deny/auto gate (runs before the ladder in TurnDriver;
             # a DENY is un-overridable by auto/trust/YOLO).
             tool_gate=_tool_gate,
@@ -1617,6 +1661,7 @@ async def handle_message_transport(
             # Clearing the thread status is cosmetic.
             pass
     finally:
+        running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
         if _live is not None:
             # Nothing the live view still holds may land after this turn.
             _live.abandon()

@@ -9,6 +9,7 @@ import Tablist, { type TablistTab } from '../../components/Tablist'
 import type { AutomationRecord } from '../../monitoring/automation'
 import type { CronJob } from '../../types'
 import CrewScheduleList from './CrewScheduleList'
+import CrewHeldLimits from './CrewHeldLimits'
 // Loaded on first open, so the export view stays out of the profile card's chunk.
 const CrewExportView = lazy(() => import('./CrewExportView'))
 import { cn } from '../../lib/utils'
@@ -546,6 +547,8 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                   ) : null}
                 </section>
 
+                <CrewHeldLimits member={p.member} schedules={p.schedules} schedulesLoading={p.schedulesLoading} schedulesError={p.schedulesError} />
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <Tile icon={<Brain size={18} />} tone="accent" label={t('pages.membersPage.profile_memory')} value={p.memoryLabel} onClick={p.onOpenMemory} testId="crew-profile-memory" />
                   <Tile icon={<FolderOpen size={18} />} tone="info" label={t('pages.membersPage.profile_workspace')} value={wsLabel || t('pages.membersPage.profile_workspace_none')} title={p.member.workspace} onClick={p.onOpenFiles} testId="crew-profile-workspace" />
@@ -613,7 +616,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                 </Suspense>
               ) : pushed === 'copy' ? (
                 <Suspense fallback={<div className="px-4 py-4 text-[13px] text-muted" data-testid="crew-export-loading">{t('pages.membersPage.copy_loading')}</div>}>
-                  <CrewExportView mode="copy" slug={p.member.slug} member={p.member.name} name={p.member.display_name?.trim() || p.member.name} />
+                  <CrewExportView mode="copy" slug={p.member.slug} member={p.member.name} name={name} />
                 </Suspense>
               ) : (
                 p.newScheduleBody

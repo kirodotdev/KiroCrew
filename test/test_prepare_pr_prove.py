@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
+from python_script_child import PythonScriptChild
 from skill_script_helpers import no_bytecode
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -39,6 +40,13 @@ PROVE = str(
     / "scripts"
     / "prove.py"
 )
+
+# A cold interpreter start per case, fanned out to several workers at once, stalls a
+# whole shard (D8). So every prove.py run here goes through one child, and the group
+# keeps the module, with the pytest runs prove.py starts, on one worker.
+pytestmark = pytest.mark.xdist_group(name="prepare_pr_prove_child")
+
+_PROVE_CHILD = PythonScriptChild(PROVE)
 
 
 def _load_prove():
@@ -148,14 +156,15 @@ def _build_repo(parent: Path) -> Path:
     return repo
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _prove_child():
+    """Stop the module's one prove.py child after its last case."""
+    yield
+    _PROVE_CHILD.close()
+
+
 def _run(repo: Path, *extra: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, "-X", "utf8", PROVE, "--base", "main", *extra],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
+    return _PROVE_CHILD.run(["--base", "main", *extra], cwd=str(repo))
 
 
 def test_a_test_that_catches_the_reintroduced_bug_is_proven(tmp_path: Path) -> None:
@@ -459,6 +468,60 @@ def test_an_option_like_base_cannot_suppress_the_diff(tmp_path: Path) -> None:
     assert r.returncode != EXIT_NOTHING_TO_PROVE, r.stdout + r.stderr
 
 
+def test_a_branch_name_base_reads_its_origin_copy(tmp_path: Path) -> None:
+    """``--base main`` diffs against ``origin/main``, as the other prepare-pr scripts read it.
+
+    The clone's local ``main`` sits one commit behind its remote, and that commit
+    adds a test file. The change under proof edits only a doc. Diffing against the
+    local branch would count the remote's test file as part of the change; diffing
+    against ``origin/main`` finds no test file at all. ``prove()`` runs in this
+    process and returns before it would start a pytest child.
+    """
+    upstream = _repo(tmp_path)
+    _git(upstream, "checkout", "-q", "main")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", str(upstream), str(clone))
+    _git(clone, "config", "user.email", "prove@test")
+    _git(clone, "config", "user.name", "prove")
+    (upstream / "test_other.py").write_text("def test_other():\n    assert True\n")
+    _git(upstream, "add", "-A")
+    _git(upstream, "commit", "-qm", "main moves on")
+    _git(clone, "fetch", "-q", "origin")
+    _git(clone, "checkout", "-q", "-b", "feature", "origin/main")
+    (clone / "NOTES.md").write_text("notes\n")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-qm", "docs only")
+
+    result = _load_prove().prove(clone, "main", per_hunk=False)
+
+    assert result["reason"] == "the change adds or edits no test file", result
+
+
+@pytest.mark.parametrize("spelling", ["HEAD", "HEAD~1", "main~1", "refs/heads/main", "commit-id"])
+def test_only_an_exact_branch_name_is_read_from_origin(tmp_path: Path, spelling: str) -> None:
+    """Every other ``--base`` spelling reaches ``merge-base`` as given.
+
+    A clone has ``refs/remotes/origin/HEAD``, so a probe that evaluated ``~``
+    under the remote prefix would read ``HEAD~1`` as ``origin/HEAD~1``: the
+    parent of the remote's default branch, not of this branch's tip. The remote
+    branch gets a second commit so that such a parent exists.
+    """
+    upstream = _repo(tmp_path)
+    _git(upstream, "checkout", "-q", "main")
+    _git(upstream, "commit", "-q", "--allow-empty", "-m", "main moves on")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", str(upstream), str(clone))
+    _git(clone, "config", "user.email", "prove@test")
+    _git(clone, "config", "user.name", "prove")
+    _git(clone, "commit", "-q", "--allow-empty", "-m", "local work")
+    prove = _load_prove()
+    if spelling == "commit-id":
+        spelling = prove._git_ok(["rev-parse", "HEAD~1"], clone).strip()
+
+    assert prove.resolve_base(clone, "main") == "refs/remotes/origin/main"
+    assert prove.resolve_base(clone, spelling) == spelling
+
+
 def test_importing_prove_leaves_no_bytecode_in_the_checkout(monkeypatch, tmp_path: Path) -> None:
     """``_load_prove`` must not write ``__pycache__`` into the skill tree.
 
@@ -570,7 +633,7 @@ def test_an_unmet_pytest_raises_still_counts_as_proof(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("doc", ["README.md", "café.md"])
 def test_a_doc_hunk_does_not_drive_not_proven(tmp_path: Path, doc: str) -> None:
-    """Prose is unfalsifiable, so --per-hunk must not call it uncaught.
+    """A doc hunk no test reads is no gap in the tests, so --per-hunk must not call it uncaught.
 
     This repo mandates same-commit spec updates, so treating a doc hunk as an
     uncaught production hunk would make attribution mode red on every compliant
@@ -661,3 +724,247 @@ def test_a_crlf_production_file_round_trips_through_the_revert(tmp_path: Path) -
 
     r = _run(repo)
     assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr
+
+
+def test_the_default_base_is_the_remote_branch_even_beside_a_local_namesake(
+    tmp_path: Path,
+) -> None:
+    """A local branch named ``origin/main`` does not stand in for the remote base.
+
+    git resolves a short ``origin/main`` to ``refs/heads/origin/main`` before
+    ``refs/remotes/origin/main``. Here that local branch sits one commit behind the
+    remote, whose newer commit adds a test file, and the change under proof edits
+    only a doc. Diffing against the local namesake would count the remote's test
+    file as part of the change. ``prove()`` runs in this process and returns
+    before it would start a pytest child.
+    """
+    upstream = _repo(tmp_path)
+    _git(upstream, "checkout", "-q", "main")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", str(upstream), str(clone))
+    _git(clone, "config", "user.email", "prove@test")
+    _git(clone, "config", "user.name", "prove")
+    (upstream / "test_other.py").write_text("def test_other():\n    assert True\n")
+    _git(upstream, "add", "-A")
+    _git(upstream, "commit", "-qm", "main moves on")
+    _git(clone, "fetch", "-q", "origin")
+    _git(clone, "branch", "origin/main", "main")
+    _git(clone, "checkout", "-q", "-b", "feature", "refs/remotes/origin/main")
+    (clone / "NOTES.md").write_text("notes\n")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-qm", "docs only")
+    prove = _load_prove()
+
+    result = prove.prove(clone, prove.DEFAULT_BASE, per_hunk=False)
+
+    assert result["reason"] == "the change adds or edits no test file", result
+
+
+# Each kind of changed path prove() classifies, beside a Python test the change adds or
+# edits. Every kind but a file on a test path is reverted. A revert of prose or a frontend
+# test that no test opens is unprovable, so a change whose other hunks are only those is a
+# test-only change; an uncaught config or code revert still reads NOT_PROVEN. A test that
+# opens the prose or the frontend test either catches its revert, which proves the change,
+# or misses it, which reads NOT_PROVEN like any weak test.
+_ADDED_TEST = (
+    "from mod import last_char\n\n\ndef test_smoke():\n    assert last_char('abc') == 'b'\n\n\n"
+    "def test_more():\n    assert last_char('xy') == 'x'\n"
+)
+_FIXED_TEST = (
+    "from mod import last_char\n\n\ndef test_last():\n    assert last_char('abc') == 'c'\n"
+)
+_FIXED_MOD = "def last_char(s):\n    return s[len(s) - 1]\n"
+_TEST_ONLY_LINE = "Proof: not provable -- test-only change"
+_READER_PROVEN_LINE = "Proof: PROVEN test_mod.py::test_reads_the_file (head "
+_FRONTEND_TEST = {"website/src/thing.test.ts": "export {};\n"}
+
+
+def _a_test_that_reads(relative: str, word: str) -> str:
+    """A test module whose one test passes only while *relative* holds *word*."""
+    return (
+        "from pathlib import Path\n\n\n"
+        "def test_reads_the_file():\n"
+        f"    path = Path(__file__).parent / {relative!r}\n"
+        f"    assert path.exists() and {word!r} in path.read_text(encoding='utf-8')\n"
+    )
+
+
+def _a_test_that_only_opens(relative: str) -> str:
+    """A test module whose one test opens *relative* when it exists and checks nothing in it."""
+    return (
+        "from pathlib import Path\n\n\n"
+        "def test_opens_the_file():\n"
+        f"    path = Path(__file__).parent / {relative!r}\n"
+        "    text = path.read_text(encoding='utf-8') if path.exists() else ''\n"
+        "    assert isinstance(text, str)\n"
+    )
+
+
+def _commit_files(repo: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "a test change and one other kind of hunk")
+
+
+@pytest.mark.parametrize("mode", [(), ("--per-hunk",)], ids=["whole-diff", "per-hunk"])
+@pytest.mark.parametrize(
+    ("files", "expected_exit", "expected_line"),
+    [
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, "README.md": "notes\n"},
+            EXIT_NOTHING_TO_PROVE,
+            _TEST_ONLY_LINE,
+            id="prose",
+        ),
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, "docs/guide.rst": "guide\n"},
+            EXIT_NOTHING_TO_PROVE,
+            _TEST_ONLY_LINE,
+            id="prose-under-docs",
+        ),
+        pytest.param(
+            {
+                "test_mod.py": _a_test_that_reads("NOTES.md", "increments"),
+                "NOTES.md": "bump increments\n",
+            },
+            EXIT_PROVEN,
+            _READER_PROVEN_LINE,
+            id="prose-a-test-reads",
+        ),
+        pytest.param(
+            {"test_mod.py": _a_test_that_only_opens("NOTES.md"), "NOTES.md": "bump increments\n"},
+            EXIT_NOT_PROVEN,
+            None,
+            id="prose-a-weak-test-reads",
+        ),
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, **_FRONTEND_TEST},
+            EXIT_NOTHING_TO_PROVE,
+            _TEST_ONLY_LINE,
+            id="frontend-test",
+        ),
+        pytest.param(
+            {
+                "test_mod.py": _a_test_that_reads("website/src/thing.test.ts", "export"),
+                **_FRONTEND_TEST,
+            },
+            EXIT_PROVEN,
+            _READER_PROVEN_LINE,
+            id="frontend-test-a-test-reads",
+        ),
+        pytest.param(
+            {"test_mod.py": _a_test_that_only_opens("website/src/thing.test.ts"), **_FRONTEND_TEST},
+            EXIT_NOT_PROVEN,
+            None,
+            id="frontend-test-a-weak-test-reads",
+        ),
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, "README.md": "notes\n", **_FRONTEND_TEST},
+            EXIT_NOTHING_TO_PROVE,
+            _TEST_ONLY_LINE,
+            id="prose-and-frontend-test",
+        ),
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, "test/fixtures/data.json": "{}\n"},
+            EXIT_NOTHING_TO_PROVE,
+            _TEST_ONLY_LINE,
+            id="file-on-a-test-path",
+        ),
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, "limits.json": '{"max": 9}\n'},
+            EXIT_NOT_PROVEN,
+            None,
+            id="config-no-test-reads",
+        ),
+        pytest.param(
+            {"test_mod.py": _FIXED_TEST, "mod.py": _FIXED_MOD},
+            EXIT_PROVEN,
+            "Proof: PROVEN test_mod.py::test_last (head ",
+            id="code",
+        ),
+    ],
+)
+def test_each_kind_of_hunk_beside_a_test_change(
+    tmp_path: Path, files: dict[str, str], expected_exit: int, expected_line, mode
+) -> None:
+    repo = _repo(tmp_path)
+    _commit_files(repo, files)
+
+    r = _run(repo, *mode)
+
+    assert r.returncode == expected_exit, r.stdout + r.stderr
+    lines = r.stdout.rstrip().splitlines()
+    if expected_line is None:
+        assert not any(line.startswith("Proof:") for line in lines), r.stdout
+    else:
+        assert lines[-1].startswith(expected_line), r.stdout
+
+
+def test_per_hunk_calls_prose_and_a_frontend_test_no_test_reads_unprovable(
+    tmp_path: Path,
+) -> None:
+    """Beside a caught code hunk, neither is called uncaught; each is reported on its own."""
+    repo = _repo(tmp_path)
+    _commit_files(
+        repo,
+        {
+            "test_mod.py": _FIXED_TEST,
+            "mod.py": _FIXED_MOD,
+            "README.md": "last_char returns the last character\n",
+            **_FRONTEND_TEST,
+        },
+    )
+
+    r = _run(repo, "--per-hunk")
+
+    assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr
+    assert "unprovable: README.md:1" in r.stdout, r.stdout
+    assert "unprovable: website/src/thing.test.ts:1" in r.stdout, r.stdout
+    assert "uncaught" not in r.stdout, r.stdout
+
+
+def test_the_read_watch_never_raises_and_names_only_a_watched_path(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The reporter's audit hook sees every open in the test run, and one that raised would
+    fail that open, so whatever it is handed it returns quietly. Loaded with nothing to
+    watch, the plugin installs no hook here; the function is called directly."""
+    monkeypatch.delenv("PROVE_WATCHED", raising=False)
+    reporter = _load_reporter_plugin(tmp_path)
+    notes = tmp_path / "NOTES.md"
+    notes.write_text("notes\n", encoding="utf-8")
+    key = os.path.normcase(os.path.realpath(notes))
+    monkeypatch.setattr(reporter, "_WATCHED", {key: "NOTES.md"})
+    monkeypatch.setattr(reporter, "_WATCHED_NAMES", frozenset({os.path.basename(key)}))
+    note = reporter._note_an_open_of_a_watched_file
+
+    for args in ((), (7, "r", 0), (None,), (b"\xff/NOTES.md", "rb", 0)):
+        note("open", args)
+    note("open", (str(tmp_path / "OTHER.md"), "r", 0))
+    note("os.listdir", (str(notes),))
+    assert reporter._counts["opened"] == []
+
+    note("open", (os.fsencode(notes), "rb", 0))
+    note("open", (str(notes), "r", 0))
+    assert reporter._counts["opened"] == ["NOTES.md"]
+
+
+def test_a_report_that_cannot_name_what_was_opened_is_an_environment_error(
+    tmp_path: Path,
+) -> None:
+    """Read as "nothing opened", it would call a weak reader's missed revert unprovable."""
+    prove = _load_prove()
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{", encoding="utf-8")
+    no_list = tmp_path / "no-list.json"
+    no_list.write_text('{"failures": 0, "errors": 0, "tests_run": 1}', encoding="utf-8")
+    readable = tmp_path / "readable.json"
+    readable.write_text('{"opened": ["NOTES.md", 3]}', encoding="utf-8")
+
+    for report in (tmp_path / "missing.json", corrupt, no_list):
+        with pytest.raises(EnvironmentError):
+            prove.read_opened(report)
+    assert prove.read_opened(readable) == ["NOTES.md"]

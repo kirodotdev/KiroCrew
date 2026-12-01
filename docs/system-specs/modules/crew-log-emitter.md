@@ -32,7 +32,7 @@ the child-origin loss counters or `_child_liveness` belongs in `emit_runtime`, b
 | `crew_log/emit_session.py` | `on_session_opened`, `on_session_adopted`, `on_session_released`, `on_session_spawned`, `on_class_observed` and `on_open_tab_unrestored` |
 | `crew_log/emit_turn.py` | a turn's start and end; messages, request configuration, the composed context, steps, tool calls, approvals, the plan, model selection and compaction; `close_open_tool_calls`; `background/completed` |
 | `crew_log/emit_children.py` | `subagent/*` entries on the dispatching session's log, and `dismiss_child` |
-| `crew_log/emit_surfaces.py` | ledger, radar, object, work, panel and dashboard entries, change cards and guides, and their `*_entry_fits` checks |
+| `crew_log/emit_surfaces.py` | ledger, radar, object, work, panel and dashboard entries, change cards and guides, an app's own guest entries (`on_app_recorded`, `app_entry_fits`), and their `*_entry_fits` checks |
 | `crew_log/emit_crew.py` | the crew kind: `on_crew_dispatch` and `on_crew_report` |
 
 Both collaborators are built on first use and never at import, for the boot-path rule
@@ -244,7 +244,7 @@ unset here -- see "Reconnect is not resume" below for what it is for.
 | `approval/decided` | the same prompt's `finally`, where every exit converges | turn, request id, decision, `by: host` and the host's `cause` for an auto-decline |
 | `approval/bridged` | `notifications/bridge_action_audit.audit_action`, for each action a chat app takes on a bridged approval (from `slack/interactions_approvals.py` and `notifications/bridge_reply.py`) | turn when known, request id, transport, the outcome in the RFC's words (`approved`, `denied`, `expired`, `refused`) with the `ActionOutcome` value as `reason` when not admitted, source channel, the acting identity and the bound owner when known |
 | `approval/requested` / `approval/decided` (subagent spawn gate) | `_spawn_with_approval_impl` in `subagent_manager/admission/pump.py`, when a spawn needs approval, through the writer in `subagent_manager/admission/gate_reporting.py`; decided in a `finally`, including a host-attributed cancel | in the PARENT's log under the turn that asked (`dispatch_origin`): approval id `spawn:<agent_id>`, tool `spawn_run`; `by: host` (and its `cause`) when the callback answered with nobody asked, by returning a `HostSpawnDecision` |
-| `approval/requested` / `approval/decided` (a running child's tool prompt) | `subagent_manager/run.py`, when a child asks for a tool | in the PARENT's log under the turn that asked (`child_origin`): approval id `<child_id>:<request_id>` |
+| `approval/requested` / `approval/decided` (a running child's tool prompt) | `subagent_manager/run.py`, when a child asks for a tool | in the PARENT's log under the turn that asked (`child_origin`): approval id `<child_id>:<request_id>`; `by: host` (and its `cause`) when the gateway callback answered with nobody asked, by returning a `HostSpawnDecision` |
 | `plan/updated` | `EVENT_TODO_UPDATE`, inside `slot.set_todo`'s own change gate | turn, the whole task list as `{id, text, state}` |
 | `background/completed` | `run_bg_oneliner` and `background_turn`, at the point they record usage, against the slot's newest unit: the owner is pinned BEFORE the call, and when the slot moved to another unit during the call the entry goes to that newest unit (held in `pending-open` until its crew log exists) | kind, served model, provider, the billed token dimensions, credits, ms -- no turn |
 | `subagent/spawned` | `_log_spawned`, the one site every started run passes and no rejection does | the turn that ASKED and its attempt when observed, read from the pin taken at acceptance; child id, agent, model, the task text redacted and clipped, the three context-scope flags |
@@ -1275,13 +1275,9 @@ the finding: an unnamed site records `user`.
 | `chat_turn/agent_started._on_agent_turn` | a turn the backend agent started on its own | `agent` |
 | `chat_turn/slash_commands` prompt expansion | the expanded `@prompt` re-entry | the carrying turn's actor |
 
-One shared helper passes no actor on purpose: the `spec_builder` app's `runtime._dispatch_turn`
-takes both the message and its origin as parameters, so its actor is its CALLER's fact and
-hardcoding one here would record a guess; it inherits `user` until the caller supplies one,
-which is the same default every unaudited path has. `api_chat` serves an app backend as
-well as a person and can tell them apart without asking its caller, because the auth
-middleware has already stamped the token's app on the request -- so it names the actor
-itself. A site that holds the fact and stays silent does not record a missing detail; the
+`api_chat` serves an app backend as well as a person and can tell them apart without
+asking its caller, because the auth middleware has already stamped the token's app on the
+request -- so it names the actor itself. A site that holds the fact and stays silent does not record a missing detail; the
 fallback fills it in, and the log states a person typed a message no person touched.
 
 `approval/requested` and `approval/decided` ARE emitted, and no plumbing was needed for

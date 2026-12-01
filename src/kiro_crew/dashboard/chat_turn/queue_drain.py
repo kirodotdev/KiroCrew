@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY, batch_prompt_on_channel
 from kiro_crew.dashboard.chat_delivery import (
     BACKGROUND_START_TASKS,
+    EXPANSIONS_OFF_META_KEY,
     MIRROR_REPLY_ONLY_META_KEY,
     START_BACKGROUND_META_KEY,
 )
@@ -44,6 +45,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     GATEWAY_PROMPT_INJECT_KINDS,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
+    TEXT_INJECTED_META_KEY,
     resource_inject_row,
 )
 from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
@@ -1212,9 +1214,7 @@ async def _start_next_queued_turn(
         row_cls = json.dumps({"cronLabel": cron_label})
     elif is_app_message:
         # The ONE row shape both delivery paths share (`app_inject_row`):
-        # plain CSS cls, identity in meta — a JSON cls would make
-        # `_prepare_messages` replace the stored meta on HTTP rebuild,
-        # dropping `injectKind` and the row's collapse/fold exemptions.
+        # plain CSS cls, identity in meta.
         row_cls = app_inject_row(app_label or "app")[1]
     elif is_resource_wake:
         row_cls = resource_inject_row("", "")[1]
@@ -1368,6 +1368,18 @@ async def _start_next_queued_turn(
     _commands_off = bool(_drained_meta.pop(COMMANDS_OFF_META_KEY, False)) or any(
         (item.get("meta") or {}).get(COMMANDS_OFF_META_KEY) is True for item in consumed
     )
+    # A chat option tap's label, read the same way: a merge never mixes stamped
+    # and unstamped entries, so typed mentions are never kept as text.
+    _expansions_off = bool(_drained_meta.pop(EXPANSIONS_OFF_META_KEY, False)) or any(
+        (item.get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True for item in consumed
+    )
+    # Text the person did not write, read the same way: its turn is injected context.
+    _text_injected = bool(_drained_meta.pop(TEXT_INJECTED_META_KEY, False)) or any(
+        (item.get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True for item in consumed
+    )
+    if _text_injected:
+        # Its row keeps the mark: after a restart it is a user row, and Regenerate reads it.
+        _drained_meta[TEXT_INJECTED_META_KEY] = True
     # Start and mirror plumbing too, read per entry below; neither says anything about the row.
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
@@ -1551,6 +1563,10 @@ async def _start_next_queued_turn(
         )
     if _commands_off:
         _run_kwargs["_commands_off"] = True
+    if _expansions_off:
+        _run_kwargs["_expansions_off"] = True
+    if _text_injected:
+        _run_kwargs["_text_injected"] = True
     # A verbatim replay of a dashboard prompt that died before its mirror echo:
     # set only when every consumed entry carries the stamp, so it is echoed once.
     if _batch_recovery_echo_owed(consumed):

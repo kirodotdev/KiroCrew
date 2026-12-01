@@ -4,7 +4,7 @@
  * connected peer's federated session search, capabilities and live slots.
  */
 
-import type { InstanceVersions, RemoteCrewApprovalState, RemoteCrewCapabilities, RemoteUpdateJob } from '../../types'
+import type { InstanceBots, InstanceVersions, RemoteCrewApprovalState, RemoteCrewCapabilities, RemoteUpdateJob } from '../../types'
 import { toApiError } from '../apiError'
 import type { ClientTransport } from './transport'
 
@@ -175,7 +175,7 @@ export interface RelayViewerAccount {
   startUrl?: string
 }
 
-export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, sessionKeyHeader: _sk }: ClientTransport) {
+export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, sessionKeyHeader: _sk }: ClientTransport) {
   const registryAndTransfer = {
     // Instances (multi-instance management) — owner-only, gated by instances.enabled.
     // listInstances throws ApiError(403) when the feature is disabled; callers
@@ -358,6 +358,11 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
      *  that has not turned remote crews on, so it is not journaled. */
     instancesVersions: () =>
       get('/api/instances/versions').then(jInstancesDisabled) as Promise<InstanceVersions>,
+    /** Every CONNECTED crew's bots in one read, for the Bots page's section of
+     *  bots on other crews. Read on the gateway through the same closed roster
+     *  read the crew window's header uses, never through the proxy. */
+    instancesBots: () =>
+      get('/api/instances/bots').then(jInstancesDisabled) as Promise<InstanceBots>,
 
     // A CONNECTED remote instance's LIVE sessions, read through an owner-only,
     // GET-only hub route. NOT the generic instance proxy, which this first used: the
@@ -381,6 +386,13 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // `api/stream`, and redacts every reply before it reaches the browser.
     crewPeerGet: (instanceId: string, path: string) =>
       get(crewPeerUrl(instanceId, path)).then(j),
+    // The sidebar's folder poll: a connected crew's folder tree, over the same
+    // wire as `crewPeerGet`. A crew that answers `proxy_peer_not_connected` is
+    // shown offline in its own group, not journaled as a dashboard-wide error
+    // (`jCrewPeerFolders`); every other refusal journals as `crewPeerGet`'s do.
+    // `unknown` on purpose: the hook validates the tree it renders.
+    crewPeerFolders: (instanceId: string): Promise<unknown> =>
+      get(crewPeerUrl(instanceId, 'api/chat/folders')).then(jCrewPeerFolders),
     crewPeerPost: (instanceId: string, path: string, body: object = {}) =>
       post(crewPeerUrl(instanceId, path), body).then(j),
   }

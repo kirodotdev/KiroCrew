@@ -408,6 +408,11 @@ def _probe_identity(server: McpServerInfo) -> str:
     dimension covers that case for execution. Fold ``binary_fingerprint`` in
     here only off the ``GET /api/mcp`` read path — it content-hashes the
     binary, and this function runs once per server per request.
+
+    The MCP Apps gate and gateway routing also shape a stdio probe's answer
+    (``probe_server``) but are left out on purpose: after a flip an entry can name a
+    tool the session lacks or miss one it has, the same error any stale list here
+    carries and every reader of the list already takes.
     """
     if server.is_remote:
         headers = server.headers if isinstance(server.headers, dict) else {}
@@ -551,6 +556,11 @@ def _cache_probe(server: McpServerInfo) -> None:
         protocol_version = server.protocol_version
         server_info = dict(server.server_info)
         probed_at_wall = server.probed_at
+    if not probe_failed and tools:
+        # The durable copy the exact-grant writer reads after a restart.
+        from kiro_crew.mcp_tool_names_store import record_tool_names_soon
+
+        record_tool_names_soon(server.name, list(tools))
     _probe_cache[server.name] = _ProbeResult(
         status=server.status,
         tools=tools,

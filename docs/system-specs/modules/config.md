@@ -51,7 +51,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/fields.py` | `_meta` field metadata, the `_safe_*` value coercers every section shares, and `field_default`, the one reader of a DTO field's declared default (`SectionReader` reads through it). An integer coercer keeps a legacy numeric string or integral float already in a config file (`"5"` -> 5, `5.0` -> 5) and rejects booleans and non-integral, malformed or non-finite values in favour of the default. A leaf: it imports nothing from `kiro_crew`. |
 | `config/sections.py` | The facade other specs and tests name for the section DTOs below and for the three domain owners after them: it re-exports every name they define as the same object, and defines nothing of its own. |
 | `config/sections_defaults.py` | `SectionReader`, which resolves a builder's omitted key and coercer fallback to the DTO field's declared default, and the named defaults a DTO field and a load fallback share (`DEFAULT_MODEL`, `DEFAULT_POOL_SIZE`, ...). |
-| `config/sections_agent_env.py` | The environment an agent process receives: the `agent.env` name policy and its refusals, `agent.child_env_defaults` and `agent.deepseek_env`. |
+| `config/sections_agent_env.py` | The environment an agent process receives: the `agent.env` name policy and its refusals, `agent.child_env_defaults` and `agent.deepseek_env`, and the keyed dashboard writes of `agent.strands_env` and `agent.deepseek_env` (`DASHBOARD_KEYED_ENV_MAPS`: one validator per map over a shared body, one merge). |
 | `config/sections_agent_fields.py` | Field coercion for `agent` and the crew records: model pins, role maps, effort, the context-token map, approval modes, the avatar record and bot-name filter, the jail, ACP-backend, YOLO-duration and completion-keep readers, and the KAS bundle url. |
 | `config/sections_agent.py` | `AgentConfig`, and the readers that resolve against its declared defaults. |
 | `config/sections_session.py` | `session`, the crew record `KiroCrewAgentConfig`, `workspaces`, `session_environments` (its DTOs; validation lives in `config/session_environments.py`) and a session's `ResolvedBindings`. |
@@ -109,7 +109,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 | Owner | Owns |
 |---|---|
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
-| `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
+| `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
 | `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock, the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
 | `config/write_provenance.py` | The record of the latest `config.json` / `config.local.json` inode this gateway process published (read from the staged descriptor, held open), vouched for from each file of the bounded run of its own saves that led to it, with its per-process nonce, read by the Linux launcher's pin (security.md). Written by `write_config_atomically`; logs under `kiro_crew.config.loader`. |
 | `config/loader_builders.py` | The load-time field readers, the security clamp and its SEL event, the agent, session, telemetry and dashboard `_build_*` helpers, the harness-choice mapping (`_read_backend_choice`, `_stored_agent_dict`, `_restore_stored_harness_fields`), and the loop-stall and managed-launch readers. |
@@ -313,6 +313,24 @@ Dynamic capabilities is not a `dashboard.*` key: it is a per-crewmate field,
 Profile card and read per request. A config that still holds an old
 `dashboard.crewmate_dynamic_capabilities` key loads unchanged; the key is not
 read. Owned by [crew-mode](crew-mode.md#dynamic-capabilities).
+
+`agents.<name>.worker_conducts` (default false) is the same shape: a per-Bot
+bool the owner sets on the Bot's Profile card (**Workers can conduct**) or
+through `PUT /api/agents/{name}` (a non-bool is refused
+with `invalid_worker_conducts`; a non-bool in the file reads as false), shipped
+on `GET /api/members`, and read from the Bot's record at each worker's session
+start, never cached on the worker; a save that changes it reloads the Bot's
+workers so each reads it again soon (an idle one at once, a busy one at its turn
+end). On, each worker the Bot's own thread opens may conduct: it gets the
+thread's session-control mount, the conductor's ledger grants and rules, and its
+own `session_create` opens the Bot's worker. While it
+is on, the Bot's `agents.<name>.max_workers` always applies: 0 (no limit) reads
+as `BOT_MAX_WORKERS_CONDUCTING` (4, `config/sections_session.py`), read at each
+create, revive and fork; a limit the owner set is used as is, and with the
+switch off 0 still sets no limit. Owned by
+[crew-mode](crew-mode.md#conductor-and-worker) ("A Bot's worker conducts only
+when its owner says so") and
+[rfc-bot-workers-conduct](../../request-for-change/rfc-bot-workers-conduct.md).
 
 ## Orchestration prompt contract
 
@@ -547,6 +565,34 @@ Resolution order:
 
 Values from (1) and (2) lose one surrounding quote pair and have `~` expanded; a non-absolute result is logged and replaced by (3).
 
+A saved root (2) that cannot be created or resolved (a component is a file, a
+permission refusal, a volume that is not mounted yet) is replaced by (3), with a
+warning that names the saved root, its error and the root used instead. When (3)
+cannot be created either, there is no workspace to run in: `workspace_root()`
+raises an `OSError` of the default's own type whose message names both roots and
+both errors, and the gateway stops at boot. A `workspace_dir` file that exists but
+cannot be read counts as no saved path, as one that is not UTF-8 does, with a
+warning that names the file and the error. Each call resolves again: a call made
+after the saved root's volume mounts returns the saved root. `workspace_root()`
+itself never waits, and neither does any caller but one: the gateway's boot waits up
+to 15 s (`workspace_boot_wait.SAVED_WORKSPACE_WAIT_SECS`) for a saved root that is not
+there yet, because it fixes the task runner's folder from the root before the
+dashboard binds. `wait_for_saved_workspace` is started at the top of
+`GatewayOrchestrator.run()` and awaited just before `_init_task_runner`; it checks
+`pending_saved_workspace_root()` off the event loop about once a second, one check at
+a time, and logs one warning when it starts (the saved root, the bound, and the fix:
+re-run `kirocrew setup` or set `KIROCREW_WORKSPACE`). "Not there yet" means: no
+`KIROCREW_WORKSPACE`, an absolute saved root that does not exist and cannot be
+created, and nothing on its path is a plain file or a link to an existing
+non-directory, so what blocks it is a dangling link (a volume not mounted yet) or an
+ancestor that cannot be written (a root-owned mount parent). A file in the way, a
+relative saved root, no saved root or an override is not waited for. After the wait,
+whether the root appeared or the bound passed, `workspace_root()` resolves exactly as
+above. A healthy boot pays one read of `workspace_dir` and one existence check; a
+check that hangs on an unresponsive mount is not cut short, as the resolve after it
+would hang the same way. `workspace_root(create=False)` only resolves the configured path,
+so it returns the saved root even where creating it would fail.
+
 Each session/task gets an isolated subdirectory under this root via `_session_work_dir(key)`:
 - Chat sessions: `kirocrew-workspace/cli_chat`, `kirocrew-workspace/{thread_ts}`
 - Background: `kirocrew-workspace/_bg`
@@ -613,11 +659,17 @@ none" is the single on-disk representation and a PATCH with `[]` clears it.
   gateway reads these files unsandboxed on the folder's behalf, and an app that
   could point its own folder at an arbitrary readable Markdown tree would have
   that read laundered into its own model session with no tool grant and no
-  signal. Clearing to `[]` stays allowed for every principal (it only removes
-  reads). The person may still declare steering on a folder an app or member
+  signal. Clearing to `[]` stays allowed for an app or member principal (it
+  only removes reads). The person may still declare steering on a folder an app or member
   owns; delivery then routes it to that principal's chats as described below.
   A call on the internal credential every MCP tool call carries
   (`request["internal_auth"]`) is refused the same way, at both write sites.
+- **Owner gate** (`require_owner_for_dashboard_caller`) runs next: "the
+  person" is the owner or an admitted teammate. A dashboard session that is
+  neither (a channel allowlist link) carries the person's empty principal, so
+  the principal gate admits it; the owner gate refuses it `403` `owner_only`
+  on a create with a non-empty list and on any update that sends
+  `steering_dirs`, clearing included, since the folder is the owner's.
 - **Agent surface** is a `folder.steering` change card
   (`change_card_catalog.py`): `propose_change(kind="folder.steering",
   params={folder, steering_dirs})` resolves each directory the way the route
@@ -921,6 +973,7 @@ names that test; every other report-only row gives its plain reason:
 | `agent.spawn_min_memory_gb` | 4.0 -> 2.0, #15890 | adopts | -- (the 4.0 inputs in the admission tests set a floor, they do not pin a stored 4.0 as supported; the opt-out is `0`, not the old default) |
 | `agent.kas_persist_mcp_sign_in` | false -> true, #28630 | adopts | -- (false was the default until this change, so the only value an owner had reason to write was true; a false set back after the one-shot adoption is kept as the opt-out) |
 | `agent.sandbox_allow_unsandboxed_exec` | false -> true on Windows, #9758 | adopts | -- (Windows outside pods only, owner decision 2026-11-03: with KAS the default a stored false leaves no agent session able to start, whether written unasked by a pre-0.6.0 save or on purpose, and kiro-cli confines no KAS process on Windows; elsewhere false is still the default and the row does not apply. `kirocrew setup`, `config set` and Settings saves ack a false they write, and a false set after the one-shot is kept. A Windows load (outside pods) that finds the key absent or `true` has nothing stale to drop, so `windows_exec_adoption.close_when_nothing_stale` acks `false` once; a false written after that, a hand edit included, is never adopted. The drop first writes the setup grant's critical SEL event (`config/windows_exec_adoption.py`) and keeps the false when that write fails; the row's `note` is appended to the adoption log line and doctor's adopted line) |
+| `mcp_gateway.enabled` | false -> true, 0.15.0 | reports | a stored false in a `config.json` a pre-0.15 build last wrote (by its `meta.lastTouchedVersion` stamp) may be the old default a full rewrite wrote out or the owner's own off from the Settings switch; the bytes are the same, so the owner's off is never turned back on. A file a 0.15+ build wrote is not reported |
 | `session.autocompact_pct` | 90.0 -> 70.0, #4388 | reports | `test_a_persisted_ceiling_value_is_left_alone` |
 | `dashboard.loop_stall_exit_after_secs` | 25 -> unset, #6651 | reports | `test_explicit_desktop_default_is_preserved_for_managed_service` |
 | `stt.streaming` | false -> true, 0.5.0 | reports | `test_put_persists_streaming` |
@@ -1660,6 +1713,11 @@ Contract:
   and enable full auto-approval — and the reason is that this file sits in the
   agent-writable data home, so a restorable ack is an ack an agent can forge for
   the user's next fresh origin. Convenience does not outrank a human gate.
+  The machine owner's ack is also kept on the gateway in the owner-only
+  `yolo_ack.json` keystone (written only by `PUT /api/chat/yolo-ack`), which the
+  picker reads beside the browser copy; `PUT /api/chat/yolo-ack
+  {"acknowledged": false}` re-arms the confirmation in any browser that does not
+  hold its own `mc-yolo-ack` copy.
 
 ## Settings import (dashboard Merge)
 
@@ -1735,7 +1793,9 @@ MCP Servers page, which this export does not carry. A restore installs that file
 owner-only and names it when a merge keeps this install's copy.
 
 Every archive settings document is vetted before either mode applies one
-(`portability._vet_archive_settings`): a document that is not its reader's shape
+(`portability._vet_archive_settings`; `config.json`, `config.local.json` and
+`notification_settings.json` are read past one leading byte-order mark, as their
+live readers read them): a document that is not its reader's shape
 (a config that is not a JSON object, a `ui-prefs.json` that is not
 `{"prefs": {...}}`, a `channel_settings` that is not an object) is refused,
 removed from the extraction so neither mode can install it, reported
@@ -1989,11 +2049,15 @@ prevent. `test_default_emitted_section_keys_are_all_recognized` guards
 Loads config from disk. Merges `config.local.json` overlay if present.
 Returns defaults if file is missing or invalid.
 
-The installed package declares `jsonschema` as a core runtime dependency so
-schema validation runs outside development environments too. The import guard
-still lets an incomplete or manually damaged install load, but that fallback
-must not be treated as the normal packaged behavior. Generated package metadata
-is tested to ensure the validator is required without the `dev` extra.
+Schema validation runs on `config.schema_check`, an in-house Draft-07 checker
+for the keywords `JSON_SCHEMA` uses (`type`, `properties`,
+`additionalProperties`, `items`, `enum`, `maxLength`, `pattern`), so no process
+imports `jsonschema` to load its config. It yields `jsonschema.Draft7Validator`'s
+errors (keyword, path, message and order), which matters because
+`validate_config_data` deletes a field per error while it walks them; it refuses
+any keyword it does not implement when the validator is built.
+`test_config_schema_check_parity.py` compares the two on random documents, so the
+package still declares `jsonschema` as a dependency, as that reference.
 
 **Hot-path cache.** `load()` is called per message / per request on several hot
 paths. The expensive work — reading `config.json` (+ `config.local.json`),
@@ -2030,8 +2094,12 @@ defaults under an unchanged fingerprint, so that answer must not outlive the fau
 config files belong there. Users: the turn ceiling and the cancel-ack budget in
 `dashboard.turn_dispatch` (read on the event loop at every turn dispatch), the
 transport's prompt-timeout inputs in `acp.client_timeouts.resolve_prompt_timeout`
-(the turn's own limit stays live), and `skills.project_skills_enabled` in
-`skill_trust`. Pinned by `test_turn_path_memos.py`.
+(the turn's own limit stays live), `skills.project_skills_enabled` in
+`skill_trust`, and two reads gateway boot repeats: the effective half of the
+builtin-app adoption markers (`apps.builtin_adoption_state.read_adoption_markers`,
+asked once per builtin app) and the operator's `registries` rows in
+`apps.registry_pipeline.sources._effective_registries` (asked once per clone-host
+check). Both hand each caller its own copies. Pinned by `test_turn_path_memos.py`.
 
 **Content provenance on the cache entry.** Beside the `data` dict and its sidecar, each
 cache entry carries a third fact: the digest of the bytes that data was parsed from.
@@ -2153,7 +2221,9 @@ a present value the reader cannot use takes the reader's value:
   `dashboard.tailscale.bind_refresh_chains`, `false` for a non-boolean
   `slack.show_in_session_list` (a malformed value reads as the default, which
   keeps Slack conversations out of the list), `node` for an unrecognised
-  `dashboard.tailscale.pin_scope`, `auto` for an unknown `agent.jail`, `false` for
+  `dashboard.tailscale.pin_scope`, `443` for a `dashboard.tailscale.https_port`
+  that is not an integer from 1 to 65535 (with one logged warning, never clamped),
+  `auto` for an unknown `agent.jail`, `false` for
   a present non-boolean `agent.dangerously_skip_permissions` (never a grant),
   `per-channel-peer` for an unknown `messaging.dm_scope` (never one session for
   two people's DMs).
@@ -2221,7 +2291,7 @@ reader:
     rather than automatic, and `instances.connect_timeout_secs` /
     `mint_timeout_secs` as the transport constants. Validation removes a value of
     the wrong type at these keys and at `mcp.honour_auto_approve`, so through
-    `load()` they read their field default (when jsonschema is installed).
+    `load()` they read their field default.
   - The read stage reads a present non-boolean `auto_update` as off
     (`fields._coerce_bool`) and a present non-boolean `agent.session_control`,
     `agent.member_dispatch`, `agent.crew_panel`, `agent.kas_persist_mcp_sign_in`,
@@ -3137,7 +3207,13 @@ callers) read an undecodable file of either kind the same way: the same
 warning, nothing loaded from it, and a non-definitive answer to a caller that
 asks. So such a file stops neither the gateway at boot, a session start, nor
 `kirocrew doctor`, while the in-place rewriters still refuse it, so they
-never overwrite a file they could not parse.
+never overwrite a file they could not parse. A file it can read, the per-key
+reader answers by the same `os.environ` entry boot seeded: keyed by
+`_env_name_key` (the name upper-cased on Windows, itself on POSIX), first
+non-empty spelling in file order (`_effective_entry_values`). So on Windows a
+`jira_api_token=` line answers `read_env_file_credential("JIRA_API_TOKEN")`, and
+the Jira source's stale-`.env` check sees it instead of mistaking the seeded
+value for an operator override.
 
 The apply itself is the other way the cycle can fail, and it is treated the
 same way. `apply_env_credential_changes` is best-effort — a bad apply must not
@@ -3284,8 +3360,11 @@ channels whose descriptor names that key in its `credentials` tuple OR its
 `restart_credentials` tuple (`registry.changed_credential_keys`, the credential
 twin of `changed_boot_keys`) and restarts each one through `restart_channel`,
 which re-reads `cfg.load_credentials()` on the way back up — so a rotated
-Telegram/Discord/WeCom/… token reconnects that channel with the new value,
-exactly as a changed `config.json` connection parameter does. The two tuples are
+Telegram/WeCom/… token reconnects that channel with the new value,
+exactly as a changed `config.json` connection parameter does. A channel whose
+descriptor declares `reconnect` (Discord) is offered a credential-only change in
+place first, and is restarted only when that reconnect declines or raises (see
+[messaging](messaging.md) § Connection fields restart ONE channel). The two tuples are
 disjoint by intent: `credentials` names what the channel needs ALL of to connect
 (so `channel_readiness` reports a missing one), while `restart_credentials` names
 a key that is restart-relevant but not required — Teams' `MICROSOFT_APP_TENANT_ID`
@@ -3500,12 +3579,23 @@ dispatcher; `WorkflowService` binds `agent.workflow_run_timeout_secs` to its
 `agent.max_channel_agents` to its cap setters, both with `live.bind`). Only the
 ones whose holder is `DashboardState`, that must rebuild agent artifacts, or that set
 process-wide registry state
-live in `dashboard/server_runtime/config_watch.py::_register_config_watch` — `agent.provider`,
+live in `dashboard/server_runtime/config_watch.py::_register_config_watch` —
+`agents` (→ `dashboard/bot_chat_follow.py::follow_config_change`: a Bot's changed `model` or
+`reasoning_effort` clears its own chat's pick, after the session manager's applier),
+`agents`, `agent.acp_backend`, `agent.member_acp_backend` and `agent.default_agent` (→ an
+`agents` refresh frame: the agent catalog lists the crewmates and reads those keys, no writer of
+them announces itself, and a `turn_end` refresh does not re-read the catalog; `agent.kas_bundle`
+takes a restart, and a dashboard re-reads the catalog when its socket reconnects),
+`agent.provider`,
 `agent.model`, `agent.role_models.background`, `agent.log_level`
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
-`dashboard.command_bar_enabled` and `dashboard.channels_enabled` (→ a `config` refresh frame,
-since the shell reads each from the shared config query, which never goes stale on its own),
+`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `auto_update` and the
+sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
+`dashboard.show_unread_dot`, `dashboard.recent_tint_count`, `dashboard.expand_linked_items`,
+`dashboard.unfiled_sessions_above_folders`) (→ a `config` refresh frame, since the shell,
+Settings → About and the sidebar read each from the shared config query, which never goes
+stale on its own),
 `voice_reply` (→ `slack/handler_runtime/voice.py::apply_voice_reply_change`, which reads
 config.json once, strictly, off the loop and applies it with config.local.json merged over it
 through `_adopt_voice_reply`, the step `load_voice_reply_config` also ends in;
@@ -3551,6 +3641,14 @@ dashboard notification (`_apply_background_model`).
 A failed heartbeat spec install is held like a conductor spec, so the hourly maintenance
 wake (`retry_held_conductor_specs`) re-runs the rebuild until the heartbeat spec carries
 the new model.
+The guard writes an `agent_home_write` denied row on every rebuild it refuses, and a
+refusal can last the whole process (a linked worktree, a data home beside another
+install's specs). So both appliers rebuild through `_rebuild_specs`: a retry of a value
+whose rebuild was refused first asks `_decline_shared_agent_home(audit=False)` and skips
+the rebuild while the guard still declines, which is one denied row per saved value
+rather than one per watcher tick. The retry itself still runs every tick, so a refusal
+that clears (an unreadable spec that reads again, foreign specs removed) is applied on
+the next one, and a newly saved value is rebuilt and audited at once.
 The `wrote=False` refusal is one case of a general ownership guard: every write through
 the shared-spec primitive (`agent_parts/spec_files.py` `_atomic_json_write`) is refused with
 `SharedAgentHomeRefused` when the data home does not own the shared agents directory. The
@@ -3561,8 +3659,8 @@ handlers answer HTTP 409 `agent_home_not_owned` (listed in learn-cron-dashboard.
 instead of recording a change the file never took. Every admitted or refused shared-home
 write is audited as the SEL `agent_home_write` operation, allowed or denied.
 The provider applier only schedules the switch: `reload_provider_factory` clears
-the session registry and then shuts the retired providers down one at a time,
-which can outlast the applier bound, and a timed-out applier is retried on the
+the session registry and then shuts the retired providers down concurrently,
+each shutdown waiting out its runtime's exit, which can outlast the applier bound, and a timed-out applier is retried on the
 next tick — a retried switch would clear the sessions created with the new
 provider in between. So the switch runs off the cycle as a task tracked in
 `state._background_tasks` (the same shape as a channel reconnect), the applier
@@ -3631,7 +3729,8 @@ Consequences, and they are the point:
 
 The schema is the source of truth: a key needs a restart exactly when
 `requires_restart()` over `SCHEMA_REGISTRY` says so. Regenerated from that call:
-`agent.approval_mode`, `agent.kas_bundle`, `agent.kas_persist_mcp_sign_in`,
+`agent.approval_mode`, `agent.kas_bundle`, `agent.kas_api_key_sign_in`,
+`agent.kas_persist_mcp_sign_in`,
 `agent.native_skill_projection`, `agent.jail`, `agent.dangerously_skip_permissions`,
 `agent.task_dispatch_window`, `agent.task_store_journal_mode`,
 `agent.admit_wait_secs`, `agent.start_collect_timeout_secs`,
@@ -3678,18 +3777,27 @@ no extra wait — what the stub asked for caps it before the margin comes off, a
 that constant is what has to rise instead. Because the key's help text is the
 only statement of this an operator reads, `test_config_baseline.py` pins the
 sentence against that arithmetic rather than leaving it to review;
+`max_backends` (64) caps the pool, but the broker raises the cap it hands the daemon
+to the number of `stub_servers` when that is higher
+(`admission.derive_resident_ceiling`) and logs the raise, so a lower value never
+leaves a stubbed server without a backend; the key's help text says so and
+`test_mcp_gateway_resident_ceiling.py` pins that sentence;
 `initialize_timeout_secs` (10) bounds a fresh backend's first
 `initialize` and is threaded onto each `Backend` as a constructor field (on every
-platform the effective deadline is floored to 30 s by
+platform the effective deadline is floored to 90 s by
 `_INITIALIZE_TIMEOUT_COLD_START_FLOOR_SECS` through `_effective_initialize_timeout_secs`:
-right after a daemon restart several backends cold-start at once and take 13-15 s, and a
-Windows cold start can overrun 10 s alone, so a 10 s deadline reaps backends that were
-about to answer; a configured value already above the floor is unchanged, and the spawn
-gate's initialize watcher and its slow-init fraction read the same effective value;
+right after a daemon restart several backends cold-start at once and take 13-15 s, a
+Windows cold start can overrun 10 s alone, and a first `npx` / `uvx` run resolves and
+downloads the server before it answers (a 45 s start was reaped at the old 30 s floor
+on every attempt), so the floor is the 90 s a chat itself waits for a starting server
+(`agent_sdk.mcp_problems.MCP_SERVER_WAIT_SECS`); a configured value already above the
+floor is unchanged; the spawn gate's initialize watcher waits the smaller of that
+deadline and `admission.SPAWN_PERMIT_INIT_WINDOW_SECS` (30 s) and its slow-init
+fraction is judged against that window;
 a pool key whose spawns were reaped at that deadline gets a longer one on its next
 spawn, because a reaped backend is killed and its respawn starts cold again:
 `Admission.initialize_timeout_for` doubles the effective deadline for each reap in a
-row, up to `INIT_DEADLINE_STRETCH_CAP_SECS` (120 s), never lowers a configured value
+row, up to `INIT_DEADLINE_STRETCH_CAP_SECS` (240 s), never lowers a configured value
 above that cap, and clears the count once a handshake for that key completes; the
 count is kept per SHA-256 digest of the key for at most `INIT_DEADLINE_REAP_KEYS_MAX`
 (256) keys, the key reaped longest ago forgotten first);
@@ -3861,17 +3969,19 @@ class MemoryConfig:
     lesson_extraction_enabled: bool = True  # off = consolidation (default and member stores) and the task runner save no extracted lessons; other writes and learn_add continue
     kind_routing: str = "enforce"    # off | enforce (default enforce since 2026-11-20): whether consolidation tags each project.* write with a kind (fact/event/state) in one separate label call and what it does with it; the consolidation prompt is the same under every mode; off makes no label call and writes every item, enforce labels them before the writes and skips state items; unknown values, including the removed shadow, read as enforce (memory_kind_routing.py)
     extraction_instructions: str = ""  # free text the consolidation prompt carries as one fenced block after the fixed rules (what to keep, what never to store); empty keeps today's prompt byte for byte; non-text reads as empty, control characters are dropped, text past 2000 characters is cut (memory_sections.extraction_instructions_from, history_consolidation_span._extraction_guidance_block)
-    lesson_origin_gate: str = "off"  # off | shadow | enforce: whether a lesson from a consolidation span with no person-sent turn, or a learn_add an agent or automatic turn triggered, may be a standing rule; off keeps today's prompt and writes, shadow writes as before and keeps a bounded log, enforce stores it on_topic; unknown values read as off (memory_origin_gate.py)
+    lesson_origin_gate: str = "off"  # off | shadow | enforce: whether a lesson from a consolidation span with no person-sent turn, or a learn_add an agent or automatic turn triggered, may be a standing rule; off keeps today's prompt and writes, shadow writes as before and keeps a bounded log, enforce stores it on_topic; a span with a person-sent turn keeps its tiers (the per-lesson check is lesson_tier_policy); unknown values read as off (memory_origin_gate.py)
     fact_origin_gate: str = "off"  # off | shadow | enforce: whether a pref.* / user.* semantic item (write or delete) or a preferences_update from a consolidation span with no person-sent turn is applied; enforce drops them, project.* and episodic items are never gated; off keeps today's prompt and writes, shadow writes as before and keeps capped counts and keys (memory_fact_origin_log:); unknown values read as off
-    lesson_tier_policy: str = "off"  # off | shadow | enforce: which tier a new consolidation lesson gets; enforce stores an untagged lesson, and an always lesson whose user_quote is not found in a person's unrelayed turn, as on_topic, and only enforce asks the prompt for user_quote; off keeps today's prompt and writes, shadow writes as before and keeps a bounded log plus a learn_add re-teach count; unknown values read as off (memory_tier_policy.py)
+    defer_unattended_consolidation: bool = False  # on: an automatic consolidation pass (threshold, idle, session end) over a span no person sent a row of (memory_origin_gate.has_human_turn) returns _CONSOLIDATION_DEFERRED with no model call, unless the span holds 120 rows (DEFER_MAX_ROWS) or its oldest row is 24 h old or has no readable ts (DEFER_MAX_AGE_SECS); consolidate_now, the dashboard trigger, the eval runner and messaging-channel sessions never defer, nor does any pass while fact_origin_gate or lesson_origin_gate is enforce; read live per pass, strict `is True`; off reads nothing new (consolidation_defer.py)
+    lesson_tier_policy: str = "off"  # off | shadow | enforce: which tier a new consolidation lesson gets; enforce stores an untagged lesson, and an always lesson whose user_quote is not found in a person's unrelayed turn or does not state the rule (embedding cosine below 0.6), as on_topic, and only its enforce asks the prompt for user_quote; off keeps today's prompt and writes, shadow writes as before, measures quotes with one bounded call after the writes and keeps a bounded log plus a learn_add re-teach count; unknown values read as off (memory_tier_policy.py)
     lesson_fold: str = "enforce"  # off | enforce (default enforce since 2026-11-20): whether the session-start rule block leaves out near-duplicate rules (memory_item_identity.same_item, visited user-taught first then newest first, each row compared only with kept leaders); off keeps every copy, enforce leaves folded rows out, prints a fold line and records the (leader, folded) id pairs in the injection receipt; a folded row is not a budget omission; user_explicit rows are never folded; a row with a NOT-clause its leader lacks stays; unknown values, including the removed shadow, read as enforce (memory_lesson_fold.py)
+    lesson_topic_index: str = "off"  # off | shadow | enforce: an index of the rules the session-start rule block left out, after its omission line; one line per topic (top 3 distinctive words, rule count), a "more" line and a memory_recall hint, at most 1,500 chars; topics group omitted rules by stored vector (cosine >= 0.6 to the topic leader, rule-block order) or stored category, no model call and no message embedding; shadow: prompt byte-identical to off, records the would-render index (topic ids, counts, hashed members, chars) in the injection receipt; rule block unchanged; unknown values read as off (memory_lesson_topic_index.py)
     rule_authority_order: str = "enforce"  # off | enforce (default enforce since 2026-11-20): how the session-start rule block orders its rules; off keeps the relevance order, enforce lists user_explicit rules first then the rest, the authored-before-untagged order and request relevance holding inside each group; an agent-triggered learn_add is user_explicit unless lesson_origin_gate is enforce; cap and omission line unchanged; unknown values, including the removed shadow, read as enforce (memory_rule_authority.py)
     member_lesson_dedup: str = "off"  # off | shadow | enforce: whether a private store folds a consolidation lesson into a live copy of the same rule (memory_item_identity.same_item); off keeps today's writes, shadow writes as before and keeps a bounded log, enforce skips a textual copy and retires a new near-copy with a revision before a dashboard turn receipt names it, and off restores those rows on the next backfill sweep; user_explicit rows are never folded; unknown values read as off (memory_lesson_dedup.py)
-    relevance_rule: str = "off"  # off | shadow | enforce: which word matches admit session-start findings, task facts and activity sections; off keeps today's blocks, shadow keeps them and records in the injection receipt the ids the shared rule would add or drop, enforce counts only 3+ character words and CJK pairs and gives task facts on both stores the private store's relevance_evidence gate; rule block unchanged; unknown values read as off (memory_relevance_rule.py)
+    relevance_rule: str = "enforce"  # off | enforce: which word matches admit session-start findings, task facts and activity sections; enforce counts only 3+ character words and CJK pairs and gives task facts on both stores the private store's relevance_evidence gate, off keeps the old per-block tests; rule block unchanged; unknown values, a stored shadow included, read as enforce (memory_relevance_rule.py)
     dream: str = "off"               # off | propose: Dreaming, an offline pass over stored lesson and project.* rows while no chat turn runs; off schedules and reads nothing, propose writes an approval list and run receipts to memory_meta and applies nothing; L1 (user_explicit) and L2 (user_quote) rows are never proposed for change; unknown values read as off (memory_dream.py)
     inject_memory: bool = True       # inject the stored memory block (preferences, activity index, recent-session snippets) into new-session context
     inject_lessons: bool = True      # inject the [Learned corrections] + [USER PROFILE] blocks into new-session context
-    inject_lessons_per_turn: bool = False  # on follow-up messages, add up to 3 matching lessons the session was not shown; requires inject_lessons
+    inject_lessons_per_turn: str = "off"  # off | shadow | enforce; enforce: on follow-up messages, add up to 3 matching lessons the session was not shown; shadow: add none, record them in the injection receipt; a stored true/false reads as enforce/off; requires inject_lessons
     inject_activity: bool = True     # inject the budgeted [Memory activity] block (projects, daily history (14 full days, then decayed summaries and counts to day 180), task facts, relevant episodes); requires inject_memory
     startup_recall_timeout_secs: float = 1.0  # how long a session-start build waits for a first-message embedding already running (the dashboard starts it early); past it, task facts, episodes and lessons rank by keyword. Any other build keeps context._PROMPT_BUILD_EMBED_TIMEOUT_SECS (5.0); 0 turns the early embedding off, and the early session-start memory reads with it; clamped to [0, 10]
 
@@ -3962,8 +4072,9 @@ class DashboardConfig:
     url: str = ""                  # public URL for the dashboard (used in Slack links); restart=True
     # ... restore_sessions / bot_name / avatar / widget_density / auto_open_browser / etc.
     default_memory_mode: str = "persistent"  # persistent | incognito | temporary; default for user-created dashboard chats only
+    default_approval_mode: str = "normal"  # normal | trust_reads (DEFAULT_APPROVAL_MODES); the approval mode the machine owner's plain New chat opens on. Any other value, a wrong type or an absent key builds "normal". Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum, `invalid_default_approval_mode`). `POST /api/chat/slots` seeds it once, before the new slot's first frame, through `slot_approval_seed.seed_slot_approval` under the SEL caller `chat_default_mode` (`dashboard/chat_default_mode.py`): clamped to the `approval_modes` policy (a refused Reads answers `default_mode_refused: "policy"` and the chat stays on Normal), never ending a YOLO grant. Only a create that asks for it (`start_mode_default: true`, which the browser sends from the person's own New chat entry points: those that pass `crewModeDefault`, plus New Incognito / Temporary, the first message on an empty chat page, a template's Chat button, a milestone's chat, and split view's and a scene's New session, through `createSlot`'s `startModeDefault` or `api.createChatSlot`'s last argument; `website/src/store/chat/newChatStartModeCallsites.test.ts` pins every create site to one kind or the other), unnamed, by the machine owner's own browser session and not a crewmate's chat (`crewmate_approval.crewmate_name_for`), an app's, a cron's, an ephemeral helper's, a work item's or an app page's gets it; a Shared Crew teammate, session_create / session_fork, channels and subagents keep how they start (rfc-default-approval-mode section 3.2). `trust` is not a value: rfc section 6
     verbosity: str = "answer_only" # "default" | "concise" | "answer_only" (retired "ultra" is read as "answer_only"); anything but "default" injects a [RESPONSE PREFERENCES] block into SESSION CONTEXT for every agent (see "Response verbosity reaches every agent" below). Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). A fresh install starts at "answer_only"; an existing config keeps the level it already stores, since every full save writes the key. An unrecognized value injects nothing.
-    preferred_language: str = ""  # "" (auto: reply in the user's language) | one of PREFERRED_LANGUAGES' codes, the dashboard's UI languages ("en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "ja", "ko", "it"). A set code adds a "## Reply language" section to the same [RESPONSE PREFERENCES] block, at every verbosity level including "default". The language name in that section comes from the fixed PREFERRED_LANGUAGES table, never from the stored value, so an unrecognized value injects nothing. Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). Independent of `language`, which sets only the dashboard UI.
+    preferred_language: str = ""  # "" (auto: reply in the user's language) | one of PREFERRED_LANGUAGES' codes, the dashboard's UI languages ("en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "ja", "ko", "it"). A set code adds a "## Reply language" section to the same [RESPONSE PREFERENCES] block, at every verbosity level including "default". The language name in that section comes from the fixed PREFERRED_LANGUAGES table, never from the stored value, so an unrecognized value injects nothing. A set code also picks the language of the gateway-written return brief (session.md, "The four parts"), English where the brief has no row for it. Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). Independent of `language`, which sets only the dashboard UI.
     theme_mode: str = ""           # "dark" | "light" | "system" | "schedule"; empty = unset (frontend falls back to localStorage or "system")
     theme_schedule_light: str = "" # 24-hour "HH:MM" the "schedule" mode turns light, device time zone; empty = never set (07:00)
     theme_schedule_dark: str = ""  # 24-hour "HH:MM" the "schedule" mode turns dark, device time zone; empty = never set (19:00)
@@ -3972,6 +4083,7 @@ class DashboardConfig:
     translucent_panels: str = ""   # the Translucent panels (Liquid Glass) switch: "on" | "off"; empty = never chosen on this workspace (the browser's own stored choice holds). See "Dashboard theme persistence" below.
     language: str = ""             # dashboard UI language, BCP-47 (e.g. "en", "zh-CN"); empty = auto-detect from the browser. See "Dashboard UI language" below.
     show_unread_dot: bool = True   # the per-row unread dot on sidebar session cards (Settings → Display → Sidebar); only a literal false hides it. Folder and aggregate unread counts are unaffected. PATCH-able via /api/config/kirocrew
+    expand_linked_items: bool = False  # session cards start with their linked pull requests and issues open (Settings → Display, Session Cards section); only a literal true opens it, and pressing a card's count still folds that card. PATCH-able via /api/config/kirocrew
     command_bar_enabled: bool = True  # what the quick-search shortcut opens (Settings → Display → View): the Command Bar launcher, or with a literal false the search palette. Replaced the former `command-bar` app's enabled state; the boot cleanup carries a record's opt-out here (apps/builtin_fold.py). PATCH-able via /api/config/kirocrew
     channels_enabled: bool = False  # whether Channels (/channels) has a sidebar row and a Search Everywhere result; only a literal true shows them. Replaced the former hidden `channels` app's enabled state; the boot cleanup carries a record's opt-in here (apps/builtin_fold.py), and `kirocrew app enable/disable channels` writes it. The page and /api/channels are served either way. PATCH-able via /api/config/kirocrew
     folder_sort: str = "custom"    # sidebar folder order: "custom" (stored positions) | "name" (natural, 01. < 02. < 10.) | "created" (newest first). A view preference; never rewrites a folder's stored order. See "Sidebar folder order" below.
@@ -4577,6 +4689,10 @@ mode switches at (themes.md, *Mode preference*), surfaced as `schedule_light` /
 24-hour `HH:MM` and refuses anything else (400); the frontend saves both together
 and adopts them at boot only when the workspace has saved one, so a browser's own
 copy holds on a workspace that never did.
+The sunrise and sunset method and its latitude and longitude are browser-local by
+design (`mc-theme-schedule` only, never in the config or either payload),
+because the boot read needs no sign-in and must not serve a location; unlike
+`translucent_panels` below, they are per origin on purpose.
 
 `translucent_panels` is the "Translucent panels" switch (Settings -> Display ->
 View; the Liquid Glass primitive). It is a string like `theme_mode`, not a bool,
@@ -5268,12 +5384,11 @@ Returns the effective config for a channel:
 
 `dashboard.entry_port` (default `0`, off; restart) is a second port for a reverse
 proxy on this machine, bound on both loopback addresses (127.0.0.1 and ::1); the
-bind address is not configurable. It is for Linux and macOS only for now: on
-Windows a non-zero value stops the start of the regular or the headless
-`kirocrew gateway`. An integer that is neither `0` nor 1024 to 65535, or that
+bind address is not configurable. On Windows each entry listener has a listener
+guard. An integer that is neither `0` nor 1024 to 65535, or that
 equals the gateway's own port, or that equals `dashboard.shared_crew.ssm_port`
-while the SSM listener is configured to run, stops that start too
-(`EntryPortError`). The API-only server (`--slack-only`) neither checks the value
+while the SSM listener is configured to run, stops the start of the regular or
+the headless `kirocrew gateway` (`EntryPortError`). The API-only server (`--slack-only`) neither checks the value
 nor opens the port: it logs a warning and starts.
 The shared config validation replaces a wrong-typed value (for example `8443.5`,
 `"abc"`, `true`, or `null`) with the default `0`, so the entry port stays off. It
@@ -5377,8 +5492,9 @@ writer, and the `SkillsLoader` watcher applies it live (no restart): the loader'
 screening (expansion, resolution, sensitive-path exclusion, existence) stays the only judge of
 a path. Settings → Skills trims each line and drops blank ones before it sends the list; the
 same list is what `kirocrew config set skills.extra_paths --value-base64=…` stores.
-`dashboard.change_cards.check_setting_value` calls the same `_str_list_problem`, so a card is held
-to the same bounds and item pattern and fails up front rather than falling through (no card can carry the list; see crew-mode).
+`dashboard.change_cards.check_setting_value` calls the same `_str_list_problem`, for a card that
+could carry the list; none can today: `resolve_setting` refuses a `str_list` key `no_write_path`
+before any value is read (see crew-mode).
 
 ### Default context discovery
 

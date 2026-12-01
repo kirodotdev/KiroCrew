@@ -56,6 +56,7 @@ _STATE_LABELS = (
     ("needs_sign_in", "waiting for a person to sign in"),
     ("failed", "failed to start"),
     ("disabled", "switched off"),
+    ("secret_withheld", "on, but held back for a secret:// reference in its env"),
     ("registry_dropped", "left out by the organization's MCP registry"),
 )
 
@@ -66,10 +67,14 @@ _ROW_NAME_CAP = 12
 #: session past the bound is told its settled states once more, nothing else.
 _TOLD_SESSIONS = 512
 
+#: kiro-cli's Tool Search can defer Kiro Crew's own servers (``agent_sdk.tool_search``),
+#: so the wait tool may need a load first; the rule names that load as allowed.
 _CONNECTING_RULE = (
     "If this request needs a server that is still starting: tell the user so in "
     "one short natural sentence, in their language; call "
-    f"{MCP_SERVER_WAIT_TOOL} with its name, once; then load its tool, use it and "
+    f"{MCP_SERVER_WAIT_TOOL} with its name, once, before any other tool, and do "
+    "not use a different tool in its place (if your tool list lacks it, load it "
+    "with tool_search first); then load its tool, use it and "
     "finish the task in this turn. If the wait says it is still not ready, say "
     "so, do what you can without it, and say they can ask again shortly. "
 )
@@ -85,6 +90,14 @@ _FAILED_RULE = (
     "dashboard's MCP Servers page lists it, Test on its row there shows its error, "
     "and that in a dashboard chat the chat menu's MCP servers list shows this "
     "session's error. "
+)
+#: Its switches read on, so switching it on is the one fix that does nothing.
+_SECRET_WITHHELD_RULE = (
+    "For one held back for a secret:// reference, never say it is switched off or "
+    "tell the user to switch it on: say its env holds a secret:// reference, which "
+    "only the MCP gateway resolves, and that to use it they turn on Share for it in "
+    "MCP Servers, Sharing tab, check that the secret it names is stored in the Crew "
+    "vault, then start a new chat. "
 )
 #: The key the reader's answer carries the session's CONNECTED servers under,
 #: beside the not-ready states (``agent_sdk.mcp_problems.session_mcp_states``).
@@ -212,6 +225,7 @@ def render(
         + (_CONNECTING_RULE if states.get("connecting") else "")
         + (_SETTLED_RULE if settled else "")
         + (_FAILED_RULE if states.get("failed") else "")
+        + (_SECRET_WITHHELD_RULE if states.get("secret_withheld") else "")
         + (_NOT_TRACKED_RULE if not_tracked > 0 else "")
         + "Never say such a server or its tools do not exist.\n\n"
     )

@@ -99,7 +99,9 @@ def _private_reading(channel: str, *, private: bool = True) -> None:
     )
 
 
-def _thread(state, tmp_path, *, channel: str = PRIVATE_CHANNEL, room: str = ROOM_PRIVATE):
+def _thread(
+    state, tmp_path, *, channel: str = PRIVATE_CHANNEL, room: str = ROOM_PRIVATE, opener: str = ""
+):
     """A Conductor thread as the start builds it: a dashboard slot filed in its own
     folder, linked to the thread's parent ts, bound in ``thread_bindings``."""
     state._folders = [{"id": FOLDER, "name": "Conductor threads", "parent_id": ""}]
@@ -116,6 +118,7 @@ def _thread(state, tmp_path, *, channel: str = PRIVATE_CHANNEL, room: str = ROOM
             anchor_ts=ANCHOR,
             thread=True,
             room=room,
+            opener=opener,
         )
     )
     set_store(store)

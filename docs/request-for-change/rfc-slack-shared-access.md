@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Shared Slack access
 
-Status: partial. The 2026-11-05 decision is implemented in [#30760](https://github.com/kirodotdev/KiroCrew/pull/30760) (`slack.shared_access`, built in `config/section_builders.py`). The 2026-11-20 amendment, "A shared user's own code channel" below, is built in [#40181](https://github.com/kirodotdev/KiroCrew/pull/40181) (merged 2026-11-23, `2a4799ee2d`): `_route_message` in `slack/events.py` admits a shared user in a code channel they opened and refuses them, with a private notice, in any other (`slack/code_channels/shared_refusal.py`, `opener_admitted`, `shared_message_dropped`).
+Status: partial. The 2026-11-05 decision is implemented in [#30760](https://github.com/kirodotdev/KiroCrew/pull/30760) (`slack.shared_access`, built in `config/section_builders.py`). The 2026-11-20 amendment, "A shared user's own code channel" below, is built in [#40181](https://github.com/kirodotdev/KiroCrew/pull/40181) (merged 2026-11-23, `2a4799ee2d`): `_route_message` in `slack/events.py` admits a shared user in a code channel they opened and refuses them, with a private notice, in any other (`slack/code_channels/shared_refusal.py`, `opener_admitted`, `shared_message_dropped`). The gateway refuses the owner-data Crew tools to a session a shared user drives ([#30678](https://github.com/kirodotdev/KiroCrew/issues/30678), "The owner-only line" below); what still reaches the owner's data is listed there.
 
 ## Decision
 
@@ -28,8 +28,9 @@ dependency:
   and connected tools, the owner's other conversations and saved memory, and what
   Kiro remembers. The settings page says so before the switch can be turned on,
   keeps saying it while it is on, and turning it on needs an explicit confirm.
-- `slack.allowed_users`, `!allowlist` and `/kirocrew @user` stay inert. Turning the
-  switch on never admits a stale allowlist entry.
+- `slack.allowed_users` stays inert. Turning the switch on never admits a stale
+  allowlist entry. (`!allowlist` and `/kirocrew @user`, which only refused, were
+  removed later: issue #44121.)
 
 ## Why not Shared Crew
 
@@ -58,8 +59,9 @@ before, and the switch is off by default. When per-person execution is built,
 this exception can end: a listed person would run as their own linked account,
 or, while unlinked, as the guest account or not at all (R10).
 
-Until then, refusing the owner-data tools in a shared user's turn is the
-follow-up [#30678](https://github.com/kirodotdev/KiroCrew/issues/30678).
+Until then, the gateway refuses the owner-data Crew tools to a session a shared
+user drives ([#30678](https://github.com/kirodotdev/KiroCrew/issues/30678), "The
+owner-only line" below).
 
 ## Who counts
 
@@ -85,26 +87,88 @@ owner's:
 | Control | Why |
 |---|---|
 | The switch and the list (dashboard, loopback, never an app token or internal caller) | Only the owner grants access |
-| Trust, YOLO, approval-mode changes; answering another person's prompt, except Approve / Reject in a code channel the shared user opened (below) | Each widens what runs without the owner |
+| YOLO, approval-mode changes; answering (Trust included) another person's prompt, except Approve / Reject in a code channel the shared user opened (below) | Each widens what runs without the owner. Trust on a prompt their own turn posted is the shared user's (amended 2026-11-25, at the owner's request; narrowed 2026-11-26): on a native or transport card it trusts the presser's own turns in that thread and nothing else, the grant their `!trust` makes. The owner's turns, another shared user's turns and helper agents still ask, and no approval policy is written. In a thread that runs another session (a dashboard chat's or a cron's), where `!trust` is refused, the press approves the one tool. On a linked dashboard slot's card it is still that chat's per-session Trust, the grant the owner's click makes: the chat's session has no per-sender check |
 | `!dashboard` and other dashboard links | A link is full dashboard access |
-| Every other `!` command (`!channel`, `!agent`, `!ta`, ...), `/kirocrew` | Channel activation, agent overrides and settings |
+| `!trust` for anyone's turns but the sender's own | The owner's `!trust` puts the whole thread's session on Trust. A shared user's `!trust` (amended 2026-11-26, at the owner's request) covers only the turns that person sends in that thread, on the session that is running when they type it: not the owner's turns, not another shared user's, not sub-agents, and no approval-policy write. The owner's `!trust off` ends it |
+| Every other `!` command (`!channel`, `!agent`, `!ta`, ...; not `!trust`, above), `/kirocrew`, except `!channel agent <Bot>\|off` on a channel whose agent is unset or was set by a shared user | Channel activation, agent overrides and settings. A shared user may put a channel on a Crew Bot or take it off (amended 2026-11-26, at the owner's request): only a Bot the owner made, never over an agent the owner set, not in a DM with the bot or a code channel, and no new Bot while a dashboard chat is linked to a thread there. New threads in that channel then run as that Bot for everyone, with its template's tools, workspace and memory; approvals do not change |
 | A message starting with `/`; `!temporary` / `!incognito` | The agent harness's own commands (`/agent`, `/model`, `/tools trust-all`) and keeping a turn out of the owner's record |
 | The Home tab, the `sessions` list, and the `spawn list` and `status` keywords | They list every session or subagent, or count the host's |
 | `run` and natural-language cron keywords | Scheduling and task runs |
 | Code channels the owner opened, including answering a card in one; in a code channel a shared user opened, Trust this channel, the approval-mode and agent pickers, the helper-agent Turn-on, the channel's slash commands and Archive | A code channel is a persistent session in the owner's repositories, and these controls change what it runs without the owner (amended 2026-11-20, below) |
 | Every other button | Settings, sessions, resume, links and the allowlist |
 
-The agent itself is not narrowed: a tool it runs in a shared user's turn is
+The agent itself runs as the owner: a tool it runs in a shared user's turn is
 governed by the same approvals the owner's turns are, and the shared user answers
-their own turn's prompts. So the Crew tools the default agent runs without asking
-reach the owner's data for them too:
+their own turn's prompts. The Crew tools the default agent runs without asking
+would reach the owner's data for them, so the gateway refuses them to a session a
+shared user drives
+([#30678](https://github.com/kirodotdev/KiroCrew/issues/30678)):
 
-| Reachable through the agent | Effect |
+| Refused while a shared user drives the session | What it would reach |
 |---|---|
-| `list_sessions`, `search_chat_history`, `get_chat_session` (`all_workspaces`) | Read the owner's other conversations |
-| `memory_recall`, `learn_add` / `learn_remove`, memory writes | Read saved memory; a lesson they add reaches the owner's later sessions |
-| `artifact_*`, `workflow_run`, `spawn_run`, `task_run`, cron tools | Read and change artifacts, run work, manage schedules; a schedule set up in their turn can keep running as the owner after they are removed |
-| Shell and file tools, with the sandbox off | Edit `config.json`, this list included (the sandbox seals it read-only) |
+| `list_sessions`, `search_chat_history`, `get_chat_session` (the whole tools) | The owner's other conversations |
+| `memory_recall`, `learn_add`, `learn_remove`, `learn_update`, `learn_list` | Saved memory and lessons; a lesson added there reaches the owner's later sessions |
+| Every `artifact_*` tool and `deploy_artifact`, every `workflow_*` and `spawn_*` tool, `task_run`, every cron tool | Artifacts, runs and schedules; a schedule set up there could keep running as the owner after the person is removed |
+
+A refused call gets one plain sentence the agent can relay, and the refusal is
+written to the security event log. A session counts as driven by a shared user
+from the moment their Slack text enters a turn there: it opens the turn, or, in a
+thread linked to a dashboard chat, waits in that chat's queue, from where it can
+be merged into the next turn. So in a linked thread a shared user's message queued
+behind the owner's running turn marks the session at once, and the rest of that
+running turn is refused these tools too (fail closed). A reply under a cron job's
+post runs in that job's session, so a shared user's reply there marks it: when the
+job's session is the same on every run, its later scheduled runs are refused these
+tools until the owner's own message opens a turn there. It stops counting when the
+owner's own words open a turn there: in a Slack thread or DM that runs its own
+session, the owner's message opening its turn clears it (messages queued in Slack
+never merge, each runs as its own turn and marks again if it is a shared user's);
+in a linked thread, only an owner's message that opens the turn; in either, the
+owner's press of an option or button the agent posted clears nothing, because its
+text is the agent's label, not the owner's words (a shared user's press still
+marks); in the dashboard, only the owner's own typed message opening a turn (a
+regenerate, a recovery or card turn clears nothing). None of these clears while
+any dashboard chat on the session has a message waiting in its queue, or a turn
+of its own under way other than the one the owner's message opens, and in a
+linked thread or the dashboard nothing clears while any other turn runs on the
+session either, such as a scheduled run or a Slack turn on a dashboard
+conversation whose chat is closed. A turn with nobody's text, such as the wake
+turn of a monitor, nudge or wait the shared turn armed, keeps that state. So does
+a restart: the marked sessions are kept in `routing/slack-shared-sessions.json`
+under the data home, because a monitor, a nudge loop, a resumed turn or a saved
+queue entry the shared turn left comes back on its own. If that file cannot be
+read, every session counts as driven by a shared user until it can, and a session
+marked meanwhile is added to it once it can be read again. Deleting the file resets the
+marks only while it cannot be read, or with the gateway stopped: while it is
+readable the gateway keeps the marks in memory, so they survive the deletion and
+its next change writes them back. A write that fails (a full disk, a read-only
+data home) keeps the mark in memory and is retried at the next check or change.
+The gateway judges only the agent's own requests, by the session they name and the
+session their verified session token names: the owner's dashboard is never
+refused. The three conversation tools read the transcripts themselves, so they ask
+the gateway first and read only when it confirms, or when no gateway answered at
+all (the connection was refused) and the caller is the attended CLI's own session;
+a refusal, a timeout, an error, any other answer, or a refused connection for any
+other session stops the read. Everything else a shared user's turn uses is
+unchanged: the session-control verbs and the work ledger of a code channel they
+opened, question cards, tool prompts, `file_send`, and the shell and file tools.
+In that code channel the conductor keeps its workers and loses only the tools
+above, such as `list_sessions`, which the amendment never granted.
+
+What still reaches the owner's data in a shared user's turn:
+
+| Still reachable | Why |
+|---|---|
+| Shell and file tools, in any sandbox mode | They can still read what the sandbox leaves visible, such as the data home's transcripts and saved memory, and this refusal does not judge them. With the sandbox off they can also edit `config.json`, this list included (every sandbox mode keeps it read-only). Containing the shell is the sandbox's job, not this refusal's |
+| The Knowledge Library: `local_knowledge_search`, `knowledge_list_sources`, `knowledge_dedup`, `knowledge_add_document` | The first two read the owner's knowledge store in the tool process, and `knowledge_dedup` can collapse duplicate documents in it there. With `knowledge.auto_add_documents` on, `knowledge_add_document` adds a document that the owner's later sessions retrieve. None of them is in the refused list |
+| The context built for a session (`context.py`) | With `memory.inject_memory` and `memory.inject_lessons` on (the default), the session's opening context carries the owner's stored memory block (preferences, the memory activity index, recent-session snippets) and the learned-corrections and user-profile blocks; with `memory.inject_lessons_per_turn` set to `enforce`, each follow-up message adds matching lessons too. The gateway writes these into the prompt, so no tool call is refused |
+| History consolidation of a thread a shared user wrote in | It can still add to saved memory |
+| Helper agents the conductor creates in a code channel a shared user opened (only while the owner's `slack.code_channel_dispatch` is on) or in a Conductor thread a shared user writes in (only while the owner's `slack.thread_conductor` is on) | They run in sessions of their own, which only the conductor's text enters |
+| `register_hook` | Its webhook later runs in a `hook:<id>` session of its own, which no shared user's text entered, so that run is not refused; only a webhook token the owner created can fire it |
+| `read_slack_history` | It returns the owner's messages, with their text, in any channel the gateway tracks, not only the one the shared user wrote in; it is not in the refused list |
+| `chat_folder_tree`, the other `chat_folder_*` tools and the `chat_tag_*` tools | `chat_folder_tree` lists the key and title of each of the owner's live sessions (incognito and temporary ones left out), and the others can reshape the owner's sidebar folders, file sessions in them and tag them; none is in the refused list |
+| A Bot's `memory_list`, in that Bot's own chat joined to a Slack thread a shared user writes in | It lists that Bot's own facts, experiences and lessons; it is not in the refused list |
+| The owner's own MCP servers, connections and app tools | They run as the owner in any turn; this refusal judges only the Crew tools in the table above |
 
 `is_allowed_user` stays the owner check it is on main. A shared user is admitted
 only where a site asks `is_shared_user` on purpose: message routing, their own tool
@@ -115,11 +179,13 @@ default, including the Hooks page scripts (the operator's own commands, run for 
 operator's DMs only), the agent's `send_message` to a Slack user, the Slack profile
 read and the inert `!allowlist` prompt.
 
-The warning says this in plain words (decided 2026-11-05, option A). Refusing
-these tools when a turn's requester is a shared user is the follow-up
-[#30678](https://github.com/kirodotdev/KiroCrew/issues/30678): it needs the
-requester carried into the tool gate. The owner can widen or narrow the table
-above later.
+The warning says this in plain words (decided 2026-11-05, option A), and it stays
+as it is: the shell and file tools above still reach the owner's files, so it is
+still a true upper bound. The refusal
+([#30678](https://github.com/kirodotdev/KiroCrew/issues/30678)) is made by the
+gateway, not the approval ladder, because a tool the agent runs without asking
+never reaches the ladder (`dashboard/shared_turn.py`; the mark lives in
+`slack/turn_requester.py`). The owner can widen or narrow the refused table later.
 
 ## A shared user's own code channel (amended 2026-11-20)
 
@@ -244,6 +310,6 @@ the existing denial rows otherwise). Switch and list writes are
 
 ## Not a goal
 
-- Removing the inert `slack.allowed_users`, `!allowlist` and `/kirocrew @user`
-  surface, so that only one list of Slack users remains. That is a separate
-  take-away change, with its own reader sweep.
+- Removing the inert `slack.allowed_users` surface, so that only one list of Slack
+  users remains. That is a separate take-away change, with its own reader sweep.
+  (Issue #44121 removed `!allowlist` and `/kirocrew @user`, which only refused.)

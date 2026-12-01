@@ -36,6 +36,7 @@ from kiro_crew.dashboard.handlers.knowledge_sync import (
     _add_source_unique,
     _finalize_sync_status,
     _hand_off_under_gate,
+    _remove_staged_file,
     _set_sync_status,
     _source_row,
 )
@@ -119,7 +120,11 @@ async def ingest_text(request: web.Request) -> web.Response:
             tmp.write(text.encode())
             tmp.close()
             job_id = await pipeline.ingest_file(
-                tmp.name, original_name=name, namespace=namespace, source_id=source_id
+                tmp.name,
+                original_name=name,
+                namespace=namespace,
+                source_id=source_id,
+                keep_edited_group=True,
             )
             # Update source status. INVARIANT: the 'synced' write and the
             # source.ingest_text audit ride in ONE worker take (_audited_write),
@@ -156,7 +161,7 @@ async def ingest_text(request: web.Request) -> web.Response:
                 logger.exception("Agent ingest_text failed for source %s", source_id)
             return web.json_response({"error": "internal server error"}, status=500)
         finally:
-            Path(tmp.name).unlink(missing_ok=True)
+            _remove_staged_file(tmp.name)
 
 
 # ---------- Ingestion ----------
@@ -283,7 +288,7 @@ async def ingest_file(request: web.Request) -> web.Response:
         if ext in _ZIP_CONTAINER_EXTS:
             reason = await asyncio.to_thread(_inspect_zip_archive, str(staged))
             if reason is not None:
-                staged.unlink(missing_ok=True)
+                _remove_staged_file(staged)
                 _sel_log("ingest", filename=filename, outcome="rejected", reason=reason)
                 return web.json_response(
                     {"error": f"{ext} archive rejected ({reason})"}, status=400
@@ -299,7 +304,7 @@ async def ingest_file(request: web.Request) -> web.Response:
         try:
             budget_token = await pipeline.reserve_import_budget()
         except ImportChunkBudgetError as exc:
-            staged.unlink(missing_ok=True)
+            _remove_staged_file(staged)
             _sel_log("ingest", filename=filename, outcome="deferred")
             return web.json_response(
                 {"error": str(exc), "code": "import_budget_exceeded"}, status=429
@@ -374,6 +379,7 @@ async def ingest_file(request: web.Request) -> web.Response:
                         # because the budget is disabled, which is the default.
                         count_toward_import_budget=False,
                         import_budget_token=budget_token,
+                        keep_edited_group=True,
                     )
             except BaseException as exc:
                 # No dedicated ImportChunkBudgetError branch here, and none is
@@ -416,7 +422,7 @@ async def ingest_file(request: web.Request) -> web.Response:
                 # holding a stale prior status over a deleted upload.
                 await asyncio.to_thread(_set_sync_status, store, src_id, "error")
             finally:
-                Path(tmp_path).unlink(missing_ok=True)
+                _remove_staged_file(tmp_path)
 
         # The gate is held from the lookup, through the re-used row's 'syncing'
         # stamp, until the task holds its own gate: an itemless row in a
@@ -469,7 +475,7 @@ async def ingest_file(request: web.Request) -> web.Response:
         # window for its duration and refuse imports that should pass. Once the
         # background task exists, ingest_file's finally owns the token.
         pipeline.release_import_budget(budget_token)
-        staged.unlink(missing_ok=True)
+        _remove_staged_file(staged)
         return web.json_response({"error": "internal server error"}, status=500)
 
 

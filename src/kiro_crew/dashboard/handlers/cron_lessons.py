@@ -75,6 +75,7 @@ from ._shared import (
     _redact_memory_field,
     guard_owner_surface_routes,
     read_bounded_json,
+    require_owner_for_dashboard_caller,
     resolve_lesson_memory_store,
 )
 
@@ -285,6 +286,9 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     from kiro_crew.learn import Lesson, lesson_contains_injection  # noqa: F811
     from kiro_crew.vector_memory_runtime.write_outcomes import SemanticRejectCode
 
+    denied = await require_owner_for_dashboard_caller(request, "lessons.create")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     # Default cap: lesson fields are short strings (MAX_SHORT_STRING-bounded).
     body, body_err = await read_bounded_json(request)
@@ -394,10 +398,10 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             {"error": "an edit keeps its row's repo_scope", "code": "replaces_scope_mismatch"},
             status=400,
         )
-    # Who this write is attributed to, derived by the server (never the body):
-    # a person's own dashboard request, else the author of the session's latest
-    # user turn. Stored on the row as ``written_by`` and named in the
-    # memory-change notice and audit record when this write replaces lessons.
+    # Who this write is attributed to, derived by the server (never the body): a
+    # person's own dashboard request, else whoever started the session's running
+    # turn (``decisions.running_turn_initiator``). Stored on the row as ``written_by``
+    # and named in the memory-change notice and audit record when it replaces lessons.
     from kiro_crew.shared_crew import memory_changes
 
     writer = memory_changes.writer_principal(request, state, sk)
@@ -820,11 +824,22 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     if winner:
         response["winner"] = winner
         response["winner_repo_scope"] = winner_repo_scope
+    # ``swept`` names what an EARLIER save's background sweep deleted after that save
+    # had answered: no other response can carry it. Stored text, redacted like
+    # ``superseded``.
+    from kiro_crew.dashboard.handlers.cron_lesson_supersede import _take_contradiction_notices
+
+    swept = _take_contradiction_notices(request, sk)
+    if swept:
+        response.update(_redact_memory_field(swept))
     return web.json_response(response)
 
 
 async def api_lessons_delete(request: web.Request) -> web.Response:
     """DELETE /api/lessons — remove lessons by substring."""
+    denied = await require_owner_for_dashboard_caller(request, "lessons.delete")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     # Require the SAME session recognition as ``api_lessons_create``, via the
     # shared ``_recognize_session`` gate. Before this gate, deleting a lesson
@@ -1064,6 +1079,9 @@ async def api_lessons_update(request: web.Request) -> web.Response:
     JSONL fallback the route answers ``unsupported`` and a re-tier stays a delete
     plus an add.
     """
+    denied = await require_owner_for_dashboard_caller(request, "lessons.update")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
     refusal = await _recognize_session(
@@ -1282,8 +1300,9 @@ async def api_lessons(request: web.Request) -> web.Response:
     ``LESSON_LIST_LIMIT_MAX``) and ``offset`` (rows skipped from the NEWEST
     end, default 0). Body: ``lessons`` (the window), ``total`` (every live
     lesson in the store this caller is bound to), ``truncated`` (``True`` when
-    the body does not carry every one of them), and the effective ``limit`` /
-    ``offset``. The counts exist because this is the only lesson surface that
+    the body does not carry every one of them), the effective ``limit`` /
+    ``offset``, and ``swept`` / ``swept_dropped`` for the internal caller while a
+    contradiction-sweep notice is pending. The counts exist because this is the only lesson surface that
     ever omits rows without a reader that could notice: injection reports its
     omissions inline, the memory graph reads the population, the CLI is
     unbounded -- and ``learn_list`` renders this body verbatim, so a store past
@@ -1296,6 +1315,12 @@ async def api_lessons(request: web.Request) -> web.Response:
     window, so a workspace union is not strictly the newest rows across both
     stores.
     """
+    # Lessons steer the owner's agent turns: another dashboard session (one that
+    # is neither the owner nor a teammate) holds the same empty app claim and
+    # would otherwise pass as "the operator's browser" below.
+    denied = await require_owner_for_dashboard_caller(request, "lessons.list")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     # Parsed before any store is resolved: a 400 should not have paid for a
     # silo's first ``init()``.
@@ -1304,7 +1329,7 @@ async def api_lessons(request: web.Request) -> web.Response:
         return page
     limit, offset = page
 
-    def _page_body(data: list[dict], total: int, **extra: str) -> web.Response:
+    def _page_body(data: list[dict], total: int, **extra: Any) -> web.Response:
         return web.json_response(
             {
                 "lessons": data,
@@ -1580,7 +1605,10 @@ async def api_lessons(request: web.Request) -> web.Response:
             )
             for le, tier in tiered[max(0, end - limit) : end]
         ]
-    return _page_body(data, total)
+    from kiro_crew.dashboard.handlers.cron_lesson_supersede import _take_contradiction_notices
+
+    swept = _take_contradiction_notices(request, list_key)
+    return _page_body(data, total, **(_redact_memory_field(swept) if swept else {}))
 
 
 # Every other api_* handler in this module is an owner surface, so a private

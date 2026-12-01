@@ -1,11 +1,13 @@
-"""Per-turn and per-broadcast work answered from a memo, without changing an answer.
+"""Per-turn, per-broadcast and per-boot work answered from a memo, without changing an answer.
 
 Each memo below sits on a path that runs several times a turn or on every slots
 broadcast with the GIL held (on the event loop, for the preview): the skills off
 switch rebuilt the whole config per catalog read, the disabled-app filter resolved
 real paths for every skill per read, and every slot's last-message preview hashed
-the whole message. Each test pins both halves: the repeated call skips the work,
-and a change to any input the answer depends on is still seen.
+the whole message. Gateway boot rebuilt it once per builtin app for the adoption
+markers and once per clone-host check for the registry list. Each test pins both
+halves: the repeated call skips the work, and a change to any input the answer
+depends on is still seen.
 """
 
 from __future__ import annotations
@@ -181,6 +183,61 @@ class TestTurnTimeouts:
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(broken))
         assert turn_dispatch.chat_turn_timeout_secs() == CHAT_TURN_TIMEOUT
         assert turn_dispatch.chat_turn_timeout_secs() == CHAT_TURN_TIMEOUT
+
+
+def _write_file(path: Path, data: dict) -> None:
+    staged = path.with_name(path.name + ".tmp")
+    staged.write_text(json.dumps(data))
+    staged.replace(path)
+
+
+def _marker(state: str) -> dict:
+    return {
+        "state": state,
+        "repository": "https://github.com/example/app-one.git",
+        "commit": "a" * 40,
+        "addedName": False,
+        "setRepository": False,
+        "removedLocal": False,
+    }
+
+
+class TestBootPathReads:
+    """Gateway boot asks these once per builtin app and once per clone-host check."""
+
+    def test_adoption_markers_are_built_once_per_config_change(self, data_home, monkeypatch):
+        from kiro_crew.apps.builtin_adoption_state import read_adoption_markers
+
+        # Overlay only, so the marker comes from the effective config, not the base file.
+        overlay = data_home / "config.local.json"
+        _write_file(overlay, {"agent": {"apps_builtin_adoption": {"app-one": _marker("granting")}}})
+        for _ in range(2):
+            assert read_adoption_markers()["app-one"]["state"] == "granting"
+        rebuilds = _count_rebuilds(monkeypatch)
+        for _ in range(5):
+            markers = read_adoption_markers()
+            assert markers["app-one"]["state"] == "granting"
+            markers["app-one"]["state"] = "adopted"  # a caller's edit stays its own
+        assert rebuilds == []
+        _write_file(overlay, {"agent": {"apps_builtin_adoption": {"app-one": _marker("adopted")}}})
+        assert read_adoption_markers()["app-one"]["state"] == "adopted"
+
+    def test_registries_are_built_once_per_config_change(self, data_home, monkeypatch):
+        from kiro_crew.apps.registry_pipeline.sources import _effective_registries
+
+        repo = "https://git.example.com/team/apps.git"
+        _write_file(data_home / "config.json", {"registries": [{"name": "team", "repo": repo}]})
+        for _ in range(2):
+            assert [reg.repo for reg in _effective_registries()] == [repo]
+        rebuilds = _count_rebuilds(monkeypatch)
+        for _ in range(5):
+            rows = _effective_registries()
+            assert [reg.repo for reg in rows] == [repo]
+            rows[0].repo = "https://git.example.com/other/apps.git"  # stays this caller's
+        assert rebuilds == []
+        moved = "https://git.example.com/moved/apps.git"
+        _write_file(data_home / "config.json", {"registries": [{"name": "team", "repo": moved}]})
+        assert [reg.repo for reg in _effective_registries()] == [moved]
 
 
 def _skill(root: Path, key: str) -> None:

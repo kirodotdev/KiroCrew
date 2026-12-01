@@ -33,6 +33,8 @@ import pytest
 import yaml
 from flake_pattern_js_detectors import JS_DETECTORS
 from flake_pattern_k8 import K8_CASES, k8_duration_bound
+from flake_pattern_log_capture import K25_CASES, K25_TRIGGERS, k25_unscoped_log_capture
+from flake_pattern_module_eviction import K5_CASES, k5_sys_modules_eviction
 from flake_pattern_read_after_exists import K23_CASES, K23_TRIGGERS, k23_read_after_exists_wait
 from flake_pattern_registry_pin import J7_CASES, K22_CASES, K22_TRIGGERS, k22_registry_pin
 from flake_pattern_shared_total import (
@@ -41,6 +43,7 @@ from flake_pattern_shared_total import (
     K21_TRIGGERS,
     k21_shared_total_pin,
 )
+from flake_pattern_silent_park import K24_CASES, K24_TRIGGERS, k24_silent_park_expiry
 from source_corpus import repo_files, repo_root
 from test_ratchet_scope import (
     _GIT_COMMAND_LINE_CONFIG,
@@ -315,38 +318,6 @@ def _k3_stdlib_clock_patch(module: _Module, source: str) -> Iterable[ast.AST]:
             yield node
 
 
-def _restores_sys_modules(fn: ast.AST) -> bool:
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Subscript) and _dotted(target.value) == "sys.modules":
-                    return True
-        if isinstance(node, ast.Call):
-            name = _dotted(node.func)
-            if name.endswith(("setitem", "patch.dict", "delitem")) and node.args:
-                if _dotted(node.args[0]) == "sys.modules":
-                    return True
-    return False
-
-
-def _k5_sys_modules_eviction(module: _Module) -> Iterable[ast.AST]:
-    """``del sys.modules[...]`` / ``sys.modules.pop(...)`` with no restore in the same
-    function. ``importlib.reload`` is ``kirocrew.test-in-process-reload``'s, not this."""
-    for node in [*module.calls, *module.writes]:
-        evicted = False
-        if isinstance(node, ast.Delete):
-            evicted = any(
-                isinstance(t, ast.Subscript) and _dotted(t.value) == "sys.modules"
-                for t in node.targets
-            )
-        elif isinstance(node, ast.Call) and _dotted(node.func) == "sys.modules.pop":
-            evicted = True
-        if evicted:
-            fn = module.enclosing_function(node)
-            if fn is None or not _restores_sys_modules(fn):
-                yield node
-
-
 def _k6_raw_environ_write(module: _Module) -> Iterable[ast.AST]:
     for node in module.writes:
         targets: list[ast.AST] = []
@@ -584,21 +555,44 @@ _SESSION_WRITES = frozenset({"update_metadata", "update_metadata_if"})
 
 
 def _k20_on_loop_session_write(module: _Module) -> Iterable[ast.AST]:
-    """``<log>.update_metadata(...)`` or ``update_metadata_if`` in a coroutine's own frame.
+    """``<log>.update_metadata(...)`` or ``update_metadata_if`` in a coroutine's own frame,
+    or a call there (``seed(...)``, ``self.seed(...)``) to a sync function of this file
+    that makes one, directly or through another such function.
     On the loop thread ``replace_with_retry`` makes one rename attempt, so a Windows
     sharing violation on the transcript fails the test;
-    ``await asyncio.to_thread(log.update_metadata, ...)`` gets the retry. A call in a
-    nested ``def`` or ``lambda`` runs wherever that is sent, so it is not counted. Known
-    miss: a sync helper that writes, called from a coroutine."""
+    ``await asyncio.to_thread(log.update_metadata, ...)`` (or ``(seed, ...)``) gets the
+    retry. A call in a nested ``def`` or ``lambda`` runs wherever that is sent, so it is
+    not counted. Known miss: a helper imported from another file."""
     frames = (*FUNC_TYPES, ast.Lambda)
-    for node in module.calls:
-        if not (isinstance(node.func, ast.Attribute) and node.func.attr in _SESSION_WRITES):
-            continue
+
+    def frame_of(node: ast.AST) -> ast.AST | None:
         frame = module.parents.get(node)
         while frame is not None and not isinstance(frame, frames):
             frame = module.parents.get(frame)
-        if isinstance(frame, ast.AsyncFunctionDef):
-            yield node
+        return frame
+
+    def helper_name(func: ast.expr) -> str | None:
+        if isinstance(func, ast.Name):
+            return func.id
+        if isinstance(func, ast.Attribute) and _dotted(func.value) in ("self", "cls"):
+            return func.attr
+        return None
+
+    writes = {
+        node
+        for node in module.calls
+        if isinstance(node.func, ast.Attribute) and node.func.attr in _SESSION_WRITES
+    }
+    helpers: set[str] = set()
+    found = list(writes)
+    while found:
+        new = {f.name for f in map(frame_of, found) if isinstance(f, ast.FunctionDef)} - helpers
+        helpers |= new
+        found = [node for node in module.calls if helper_name(node.func) in new]
+    for node in module.calls:
+        if node in writes or helper_name(node.func) in helpers:
+            if isinstance(frame_of(node), ast.AsyncFunctionDef):
+                yield node
 
 
 def _kiro_crew_module_names(module: _Module) -> frozenset[str]:
@@ -913,6 +907,8 @@ PY_TRIGGERS: dict[str, tuple[str, ...]] = {
     "K19-short-literal-duration-arg": ("(",),
     "K20-on-loop-session-write": ("update_metadata",),
     "K23-read-after-exists-wait": K23_TRIGGERS,
+    "K24-silent-park-expiry": K24_TRIGGERS,
+    "K25-unscoped-log-capture": K25_TRIGGERS,
     "K21-shared-total-pin": K21_TRIGGERS,
     "K22-registry-pin": K22_TRIGGERS,
 }
@@ -925,7 +921,7 @@ _READS_SOURCE = frozenset(
 #: class -> detector.
 PY_DETECTORS: dict[str, Callable[..., Iterable[ast.AST]]] = {
     "K3-stdlib-clock-patch": _k3_stdlib_clock_patch,
-    "K5-sys-modules-eviction": _k5_sys_modules_eviction,
+    "K5-sys-modules-eviction": k5_sys_modules_eviction,
     "K6-raw-environ-write": _k6_raw_environ_write,
     "K8-duration-upper-bound": k8_duration_bound,
     "K9-short-literal-wait": _k9_short_literal_wait,
@@ -938,6 +934,8 @@ PY_DETECTORS: dict[str, Callable[..., Iterable[ast.AST]]] = {
     "K19-short-literal-duration-arg": _k19_short_literal_duration_arg,
     "K20-on-loop-session-write": _k20_on_loop_session_write,
     "K23-read-after-exists-wait": k23_read_after_exists_wait,
+    "K24-silent-park-expiry": k24_silent_park_expiry,
+    "K25-unscoped-log-capture": k25_unscoped_log_capture,
     "K21-shared-total-pin": k21_shared_total_pin,
     "K22-registry-pin": k22_registry_pin,
 }
@@ -1225,15 +1223,7 @@ PY_CASES: dict[str, tuple[tuple[str, ...], str]] = {
         "    with mock.patch('kiro_crew.cron.time.time'), patch.object(subject.time, 'sleep'):\n"
         "        pass\n",
     ),
-    "K5-sys-modules-eviction": (
-        (
-            "import sys\ndef test_x():\n    del sys.modules['m']\n",
-            "import sys\ndef test_x():\n    sys.modules.pop('m', None)\n",
-        ),
-        # A restore in the same function, and the reload the reload rule refuses.
-        "import importlib\nimport sys\ndef test_x(monkeypatch):\n    del sys.modules['m']\n"
-        "    sys.modules['m'] = saved\ndef test_y():\n    importlib.reload(mod)\n",
-    ),
+    "K5-sys-modules-eviction": K5_CASES,
     "K6-raw-environ-write": (
         ("import os\ndef test_x():\n    os.environ['A'] = '1'\n",),
         "import os\ndef test_x(monkeypatch):\n    monkeypatch.setenv('A', '1')\n    x = os.environ['A']\n",
@@ -1392,14 +1382,23 @@ PY_CASES: dict[str, tuple[tuple[str, ...], str]] = {
             "async def test_x(log):\n    log.update_metadata(k, {})\n",
             "class T:\n    async def seed(self):\n        with lock:\n"
             "            self.log.update_metadata_if(k, {}, ok)\n",
+            "def seed(log):\n    log.update_metadata(k, {})\nasync def test_x(log):\n    seed(log)\n",
+            "class T:\n    def _write(self):\n        self.log.update_metadata(k, {})\n"
+            "    def _seed(self):\n        self._write()\n"
+            "    async def test_x(self):\n        self._seed()\n",
         ),
-        # Off the loop: a sync test, the method handed to a worker, a nested def or lambda.
+        # Off the loop: a sync test, the method or helper handed to a worker, a nested def
+        # or lambda; and another object's method of the same name.
         "def test_x(log):\n    log.update_metadata(k, {})\n"
         "async def test_y(log):\n    await asyncio.to_thread(log.update_metadata, k, {})\n"
         "    await asyncio.to_thread(lambda: log.update_metadata(k, {}))\n"
-        "    def seed():\n        log.update_metadata(k, {})\n",
+        "    def seed():\n        log.update_metadata(k, {})\n"
+        "    await asyncio.to_thread(seed)\n    await asyncio.to_thread(lambda: seed())\n"
+        "    other.seed()\n",
     ),
     "K23-read-after-exists-wait": K23_CASES,
+    "K24-silent-park-expiry": K24_CASES,
+    "K25-unscoped-log-capture": K25_CASES,
     "K21-shared-total-pin": K21_CASES,
     "K22-registry-pin": K22_CASES,
 }

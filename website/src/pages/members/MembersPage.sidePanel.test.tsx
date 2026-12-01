@@ -35,6 +35,8 @@ vi.mock('../../api/client', () => ({
     crewBoard: vi.fn(() => Promise.reject(Object.assign(new Error('no_ledger'), { status: 404 }))),
     // The side panel opens Files only for a slot confirmed to run locally.
     chatSlotEnvironment: vi.fn(() => Promise.resolve({ profile: null, profiles: [] })),
+    // Nothing to connect to and no link: the header shows no channel chip.
+    channelTargets: vi.fn(() => Promise.resolve([])),
     memberThread: vi.fn(),
     // Mate's first greeting: the server decides, so the page only asks.
     memberGreet: vi.fn(() => Promise.resolve({ outcome: 'started' })),
@@ -86,6 +88,7 @@ vi.mock('../../api/client', () => ({
     workflowRuns: vi.fn(() => Promise.resolve({ runs: [] })),
     sessionWorkProjection: vi.fn(() => Promise.resolve({ value: { items: [] } })),
     artifacts: vi.fn(() => Promise.resolve({ artifacts: [] })),
+    fileDiff: vi.fn(() => Promise.resolve({ diff: '', original: '', status: 'clean' })),
     // `dashboard.crewmate_threads` (reply threads) is read from the shared config
     // query; an empty config is the default -- the flag is OFF.
     kirocrewConfig: vi.fn(() => Promise.resolve({})),
@@ -180,7 +183,7 @@ vi.mock('../chat/FolderPanel', () => ({ default: () => null }))
 // (CrewDynamicDashboard.test.tsx); here the stub reports the identity the tab
 // passes it, which is all a page case can claim.
 vi.mock('./CrewDynamicDashboard', () => ({
-  default: ({ target, displayName, preview, onPreviewGone, onAct, onSend, onOpenProfileTab }: {
+  default: ({ target, displayName, preview, onPreviewGone, onAct, onSend, onOpenProfileTab, onOpenLink }: {
     target: { slug?: string; member?: string }
     displayName: string
     preview?: boolean
@@ -188,6 +191,7 @@ vi.mock('./CrewDynamicDashboard', () => ({
     onAct?: (text: string) => void
     onSend?: (text: string) => Promise<unknown>
     onOpenProfileTab?: () => void
+    onOpenLink?: (url: string) => boolean
   }) => (
     <div
       data-testid="crew-dashboard-stub"
@@ -206,6 +210,14 @@ vi.mock('./CrewDynamicDashboard', () => ({
         data-testid="crew-dashboard-stub-send"
         onClick={() => { if (onSend) void onSend('Approve the plan'); else onAct?.('Approve the plan') }}
       >send</button>
+      {/* A page link the frame's link bridge accepted, handed to the host. */}
+      {onOpenLink && (
+        <button
+          type="button"
+          data-testid="crew-dashboard-stub-link"
+          onClick={() => { onOpenLink(window.location.origin + '/home/me/repos/oncall-desk/shot.png') }}
+        >link</button>
+      )}
       {/* The one-click-send badge's "change on Profile" press. */}
       {onOpenProfileTab && (
         <button type="button" data-testid="crew-dashboard-stub-profile" onClick={onOpenProfileTab}>profile</button>
@@ -226,8 +238,10 @@ vi.mock('../../components/WebPreviewPanel', () => ({
   ),
 }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -249,11 +263,19 @@ const CrewComposerRef = vi.hoisted(() => ({ current: null as unknown }))
  * contract is only "mount it with the thread's slot key", so a stub that
  * ECHOES the slot key is the strongest cheap assertion available. */
 const chatPaneMounts = vi.hoisted(() => ({ count: 0 }))
+/** The opener the stub pane hands the page, as ChatPane hands its search's. */
+const paneSearchOpen = vi.hoisted(() => ({ fn: (() => {}) as () => void }))
 vi.mock('../../components/ChatPane', async () => {
   const { useEffect } = await import('react')
   function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown } & Record<string, unknown>) {
     // Mount count: the New crewmate card must HIDE the pane, never unmount it.
     useEffect(() => { chatPaneMounts.count += 1 }, [])
+    const register = rest.onHistorySearchOpener as ((fn: (() => void) | null) => void) | undefined
+    useEffect(() => {
+      if (!register) return
+      register(paneSearchOpen.fn)
+      return () => register(null)
+    }, [register])
     return (
       <div data-testid="chat-pane-stub" data-agent-locked={agentLocked ? '1' : '0'} data-follow-content-width={followContentWidth ? '1' : '0'} data-busy-mode={busyMode ?? 'split'} data-top-inset={topInset ?? ''} data-crew-composer={composerInput === CrewComposerRef.current ? '1' : '0'}>
         {slotKey}
@@ -328,6 +350,8 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // A case may hold the channel read pending; every other case wants it answered.
+  vi.mocked(api.channelTargets).mockImplementation(() => Promise.resolve([]))
   resetApiMocks()
   __resetErrorJournalForTests()
   __resetNavSeamForTests()
@@ -421,6 +445,33 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(slot).toHaveClass('absolute', 'top-[calc(0.5rem+42px)]')
     expect(slot).not.toHaveClass('top-full')
     expect(screen.getByTestId('crewmate-switcher').className).toContain('h-[42px]')
+  })
+
+  it("the header's Search button opens the bot chat's search and names the shortcut as a hint", async () => {
+    paneSearchOpen.fn = vi.fn()
+    // While the channel read has not answered there is no chip and no set-up
+    // link, so Search is the header's button of its own. Once it answers
+    // "nothing", the set-up link takes that place instead (BotLinkedChannels).
+    vi.mocked(api.channelTargets).mockImplementation(() => new Promise(() => {}))
+    await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    const button = await screen.findByTestId('member-header-search')
+    expect(button).toHaveAccessibleName('Search')
+    expect(button.getAttribute('aria-keyshortcuts')).toBe('Control+F')
+    fireEvent.mouseEnter(button)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Search (Ctrl+F)')
+    fireEvent.click(button)
+    expect(paneSearchOpen.fn).toHaveBeenCalledTimes(1)
+  })
+
+  it("the side panel's + menu Search opens the bot chat's search", async () => {
+    paneSearchOpen.fn = vi.fn()
+    await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    const add = await screen.findByRole('button', { name: 'Open side panel tab' }, PANE_READY)
+    act(() => { fireEvent.pointerDown(add, { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Search' }))
+    expect(paneSearchOpen.fn).toHaveBeenCalledTimes(1)
   })
 
   it('the panel opener names itself in an instant tip on hover, not a delayed native title (issue #27335)', async () => {
@@ -731,6 +782,33 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     const stub = await screen.findByTestId('crew-dashboard-stub', undefined, PANE_READY)
     expect(stub).toHaveAttribute('data-slug', 'oncall')
     expect(screen.queryByTestId('member-identity-row')).toBeNull()
+  })
+
+  it('a Dashboard link to a workspace file opens it in the panel', async () => {
+    // The page wiring, not only the opener: the link reaches the panel's own
+    // file open, which reads the file the way a chat file link does.
+    const urls: string[] = []
+    const realFetch = globalThis.fetch
+    globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return Promise.resolve(new Response('body', { status: 200 }))
+    }) as unknown as typeof fetch
+    try {
+      const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+      fireEvent.click(await rosterRow('oncall'))
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      act(() => {
+        store.dispatch(sseSlots([{ key: 'member-oncall', mode: 'member', running: false, messages: 0, project: '/home/me/repos/oncall-desk' }] as never))
+      })
+      const stub = await screen.findByTestId('crew-dashboard-stub', undefined, PANE_READY)
+      fireEvent.click(within(stub).getByTestId('crew-dashboard-stub-link'))
+      await waitFor(() => expect(urls).toContain(
+        '/api/file-read?path=%2Fhome%2Fme%2Frepos%2Foncall-desk%2Fshot.png&slot=member-oncall',
+      ))
+      await waitFor(() => expect(api.fileDiff).toHaveBeenCalledWith('/home/me/repos/oncall-desk/shot.png', 'member-oncall'))
+    } finally {
+      globalThis.fetch = realFetch
+    }
   })
 
   describe('a card reply on the Dashboard tab', () => {

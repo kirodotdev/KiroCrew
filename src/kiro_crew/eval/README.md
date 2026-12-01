@@ -73,7 +73,10 @@ kirocrew eval --dir ./evals --baseline eval_results/main.json --junit eval.xml
 ```
 
 A scenario's score is its share of passed assertions (the `assertions` field of the
-JSON summary, `passed/total`), or 1 or 0 when it has no assertions. `--baseline`
+JSON summary, `passed/total`), or 1 or 0 when it has no assertions. A turn that errors
+counts every assertion it would have checked as failed, so its scenario's score falls.
+A scenario that checked nothing because its only assertions are `judge` ones and
+`--judge` is off has no score (see [Assertion types](#assertion-types)). `--baseline`
 takes a file an earlier run wrote; `--max-drop` is the fall in a score, as a fraction
 from 0 to 1, that is still allowed (default `0`: any fall counts).
 
@@ -82,12 +85,15 @@ With a baseline, one line names each scenario whose score fell by more than
 exits 1. The baseline only adds to the exit code: every failed scenario still fails the
 run, as it does without one, so `--max-drop` decides which falls are named regressions,
 never whether a failure counts. A score alone cannot tell a known failure from a new
-one (a turn that errors records no assertion result, so a scenario can fail at an
-unchanged score), which is why the baseline never excuses a failure. A scenario in only
-one of the two runs is printed as `Not compared` and is never a regression.
+one, which is why the baseline never excuses a failure. A scenario this run ran but
+could not score, where the baseline has a score, is named too
+(`Regression: alpha: 1.00 -> not evaluated`). A scenario in only one of the two runs
+is printed as `Not compared` and is never a regression, so a run of a few scenarios
+can be gated on a saved run of all of them.
 
 `--junit PATH` writes one test case per scenario, with a failure for each failed
-scenario; a regression's failure carries its `score fell from ... to ...` line. The file
+scenario and a `<skipped>` for each one that checked nothing; a regression's failure
+carries its `score fell from ... to ...` (or `not evaluated; ...`) line. The file
 is written whether or not the run passes, through the same guard the benchmark reports
 use: a destination the sensitive-path check protects, or a link at the file name, is
 refused rather than written through.
@@ -111,7 +117,7 @@ and writes no report or `--junit` file.
 
 ## Task cases across harnesses
 
-`kirocrew eval run --suite tasks` runs real coding cases from `evals/tasks/`
+`kirocrew eval run --suite tasks` runs coding and report cases from `evals/tasks/`
 unattended on Crew chat, Crew conductor mode and Claude Code, each run in its
 own eval home, and scores them PASSED / FAILED / VOID (`tasks.py`, `arms.py`).
 `--check` proves each case without a model. See
@@ -280,7 +286,7 @@ Scenarios are JSON files in `src/kiro_crew/eval/scenarios/`. Each defines sessio
 | `not_contains` | Response does not contain value |
 | `regex` | Response matches regex pattern |
 | `equals` | Response equals value exactly (trimmed) |
-| `judge` | Runs only with `--judge`; otherwise it is not scored. A separate LLM judge scores the response 1–5 against the assertion's `value`, else the scenario's top-level `judge_criteria`, else its `description`; it passes at a score of 3 or more (`LLMJudge` `pass_threshold` 3.0, no CLI override). An unparseable judge reply scores 0 and fails |
+| `judge` | Runs only with `--judge`; otherwise it is not checked. A turn, session or scenario whose only assertions are `judge` ones, and in which no turn errored, then reads `SKIP` (not evaluated), never `PASS`: the JSON summary records the count as `not_run` and marks the scenario `not_evaluated`, it is left out of the dimension rates, and it does not count as passed, so the run exits 1. A turn that also has other assertions is scored on those. A separate LLM judge scores the response 1–5 against the assertion's `value`, else the scenario's top-level `judge_criteria`, else its `description`; it passes at a score of 3 or more (`LLMJudge` `pass_threshold` 3.0, no CLI override). An unparseable judge reply scores 0 and fails |
 
 String-matching assertions are case-insensitive by default. Add `case_sensitive: true` to override.
 
@@ -329,7 +335,7 @@ is refused by name, as an unknown type is, and nothing runs.
 
 ## Tool Safety
 
-During eval, tool approval uses a name-based allowlist (`_SAFE_TOOL_EXACT` for exact matches, plus `_SAFE_TOOL_PREFIXES_FS` and `_SAFE_TOOL_PREFIXES_API` for prefix matches). Filesystem-prefix tools must expose a path and pass `is_sensitive_path()`; exact and read-only API entries do not take the filesystem path branch. All other tools are rejected. The permission gate (`refusal_for`) runs before the allowlist, and every rejection is preceded by an in-band `[Kiro Crew host notice]` deny steer (`_steer_host_deny`, see [injected messages](../../../docs/system-specs/common/injected-messages.md#turn-recovery-continuations)) so the model knows the host refused the call. The judge session refuses every tool. This keeps eval runs side-effect-free while allowing the agent to use read-only tools.
+During eval, tool approval uses a name-based allowlist (`_SAFE_TOOL_EXACT` for exact matches, plus `_SAFE_TOOL_PREFIXES_FS` and `_SAFE_TOOL_PREFIXES_API` for prefix matches). Filesystem-prefix tools must expose a path and pass `is_sensitive_path()`; exact and read-only API entries do not take the filesystem path branch. All other tools are rejected. The permission gate (`refusal_for`) runs before the allowlist. On a backend where Kiro Crew fires the agent spec's own hooks (KAS, goose, opencode and strands), the spec's PreToolUse hooks run first (`channel_spec_hooks.SessionSpecGate`; on KAS with the user's own `~/.kiro/hooks` PreToolUse files), so a hook that exits 2 refuses the call, and an agent spec that cannot be read refuses every call. Every rejection is preceded by an in-band `[Kiro Crew host notice]` deny steer (`_steer_host_deny`, see [injected messages](../../../docs/system-specs/common/injected-messages.md#turn-recovery-continuations)) so the model knows the host refused the call. The judge session refuses every tool. This keeps eval runs side-effect-free while allowing the agent to use read-only tools.
 
 ## Architecture
 

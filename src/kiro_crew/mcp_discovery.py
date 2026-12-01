@@ -867,6 +867,7 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.mcp_discovery_config import (  # noqa: F401
         _MALFORMED_TRANSPORT_MAX,
+        _alias_renders_raw,
         _display_transport,
         _encoding_reason,
         _mcp_names_from_file,
@@ -1018,6 +1019,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.mcp_entry import (  # noqa: F401
         lists_before_handlers,
+    )
+    from kiro_crew.mcp_gateway.apps import (  # noqa: F401
+        strip_model_hidden_tools,
+    )
+    from kiro_crew.mcp_gateway.backend_mcp_apps import (  # noqa: F401
+        _inject_client_extensions,
     )
     from kiro_crew.mcp_gateway.hashing import (  # noqa: F401
         hash_command,

@@ -671,6 +671,7 @@ def test_the_whole_census_holds_the_known_rebinds_and_an_owner_s_definitions() -
 _DASHBOARD_CHAIN = (
     ("route_latency_middleware", "make_route_latency_middleware.<locals>."),
     ("card_turn_arrival_middleware", "card_turn_arrival_middleware"),
+    ("shared_turn_arrival_middleware", "shared_turn_arrival_middleware"),
     ("_relay_ingress", "relay_ingress_middleware.<locals>."),
     ("relay_header_strip_middleware", "relay_header_strip_middleware"),
     ("entry_gate_middleware", "entry_gate_middleware"),
@@ -686,6 +687,7 @@ _DASHBOARD_CHAIN = (
     ("redaction_audience_middleware", "redaction_audience_middleware"),
     ("sel_audit_middleware", "_install_dashboard_middlewares.<locals>."),
     ("card_turn_delegation_middleware", "card_turn_delegation_middleware"),
+    ("shared_turn_owner_data_middleware", "shared_turn_owner_data_middleware"),
     ("slot_ownership_middleware", "slot_ownership_middleware"),
     ("spa_fallback", "_install_dashboard_middlewares.<locals>."),
     ("_workflow_ready", "_register_workflow_lifecycle.<locals>."),
@@ -695,6 +697,7 @@ _DASHBOARD_CHAIN = (
 )
 _API_CHAIN = (
     ("route_latency_middleware", "make_route_latency_middleware.<locals>."),
+    ("shared_turn_arrival_middleware", "shared_turn_arrival_middleware"),
     ("_relay_ingress", "relay_ingress_middleware.<locals>."),
     ("relay_header_strip_middleware", "relay_header_strip_middleware"),
     ("deny_audit_middleware", "_make_deny_audit_middleware.<locals>."),
@@ -704,6 +707,7 @@ _API_CHAIN = (
     ("middleware", "token_auth_middleware.<locals>."),
     ("redaction_audience_middleware", "redaction_audience_middleware"),
     ("sel_audit_middleware", "_install_api_middlewares.<locals>."),
+    ("shared_turn_owner_data_middleware", "shared_turn_owner_data_middleware"),
     ("slot_ownership_middleware", "slot_ownership_middleware"),
     ("team_config_middleware", "team_config_middleware"),
     ("_workflow_ready", "_register_workflow_lifecycle.<locals>."),
@@ -741,6 +745,7 @@ _DASHBOARD_HOOKS = {
         "_connections_warm_shutdown",
         "_workflow_shutdown",
         "_unlink_unix_socket",
+        "_stop_aws_listener",
     ),
     "on_shutdown": ("_workflow_stop_publication",),
     "on_response_prepare": ("_finalize_asset_cache_control",),
@@ -760,6 +765,7 @@ _API_HOOKS = {
         "_connections_warm_shutdown",
         "_workflow_shutdown",
         "_unlink_unix_socket",
+        "_stop_aws_listener",
     ),
     "on_shutdown": ("_workflow_stop_publication",),
     "on_response_prepare": (),
@@ -772,6 +778,9 @@ _API_HOOKS = {
 #: not reorder a step, drop one or move one across the bind; the boot phases the
 #: entrypoints now delegate to are names the base did not have, so only the calls
 #: they make count. A boot step added on purpose updates these with it.
+#: ``_strict_internal_api_paths`` is the first call each middleware installer makes: the
+#: strict set is built there, after ``_apply_builtin_adoptions`` in the dashboard boot, so
+#: a record that boot adopts already has its frozen strict paths in the chain.
 _DASHBOARD_BOOT = tuple("""
     consume_managed_service_launch_environment set_pending_staged_hook
     set_pending_consumed_hook _register_lesson_change_hook set_lessons_changed_hook
@@ -795,10 +804,10 @@ _DASHBOARD_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred
-    _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
-    _deferred _deferred
-    register_all subprocess_executor subprocess_executor subprocess_executor
+    _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred
+    _deferred register_all subprocess_executor subprocess_executor subprocess_executor
     _register_deploy_routes
     setup_knowledge_routes setup_weixin_routes setup_feedback_routes
     setup_secrets_routes setup_whatsapp_routes setup_link_meta_routes bind_address_for
@@ -810,8 +819,8 @@ _DASHBOARD_BOOT = tuple("""
     build_allowed_origins build_allowed_origins _make_host_validation_middleware
     _make_csrf_middleware
     _make_deny_audit_middleware resolve_dashboard_host build_host_canonical_redirect
-    warm_auth_singletons warm_sel_singleton make_route_latency_middleware
-    relay_ingress_middleware _relay_origin_middleware
+    warm_auth_singletons warm_sel_singleton _strict_internal_api_paths
+    make_route_latency_middleware relay_ingress_middleware _relay_origin_middleware
     _mixed_internal_api_paths safe_context_call current_context token_auth_middleware
     _insert_lts_gate _register_prevent_sleep_shutdown _register_listener_guard_shutdown
     _register_stt_hooks _register_own_host_warm _register_config_watch
@@ -821,10 +830,9 @@ _DASHBOARD_BOOT = tuple("""
     on_gateway_startup
     init_hook_reconciler async_safe_context_call current_context register_pre_exec_stop
     register_pre_exec_stop
-    _arm_listener_guard
+    _arm_listener_guard _arm_entry_listener_guards _listener_closed_before_arming
     _kick_crewmate_prune _kick_pinned_order_load _kick_default_app_installs
     _kick_builtin_adoption_staging _kick_interrupted_update_sweep _kick_app_backend_backstop
-    _resolved_bound_port
     _start_unix_site
     _start_secondary_loopback_site subprocess_executor _note_listener_sidecar
     _reconcile_listener_publication _kick_workflow_initialization
@@ -865,8 +873,8 @@ _API_BOOT = tuple("""
     tailnet_effective_allowed_logins
     tailnet_identity_unknown degraded_config_files build_allowed_origins
     _make_host_validation_middleware _make_csrf_middleware _make_deny_audit_middleware
-    warm_auth_singletons warm_sel_singleton make_route_latency_middleware
-    relay_ingress_middleware
+    warm_auth_singletons warm_sel_singleton _strict_internal_api_paths
+    make_route_latency_middleware relay_ingress_middleware
     _mixed_internal_api_paths safe_context_call current_context token_auth_middleware
     _insert_lts_gate _register_mcp_routes _deferred _deferred setup_spawn_resume_routes
     _deferred _deferred _deferred _deferred _deferred
@@ -884,10 +892,10 @@ _API_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred
-    _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
-    _deferred _deferred
-    _register_deploy_routes _register_stt_hooks _register_own_host_warm
+    _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred
+    _deferred _register_deploy_routes _register_stt_hooks _register_own_host_warm
     _register_config_watch _register_prevent_sleep_shutdown
     _register_listener_guard_shutdown
     _register_browser_harness_lifecycle _register_connections_warm_lifecycle _register_workflow_lifecycle

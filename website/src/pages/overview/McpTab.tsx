@@ -9,10 +9,12 @@ import { api } from '../../api/client'
 import type { AcpBackendProbe } from '../../api/client'
 import { Card, Btn, Badge, SearchInput, ContentSkeleton } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
+import TruncatedText from '../../components/TruncatedText'
 import ErrorNotice from '../../components/ErrorNotice'
 import AgentSpecNotRewrittenNotice from '../../components/AgentSpecNotRewrittenNotice'
 import McpShareRefusedNotice from './McpShareRefusedNotice'
 import McpUnreadableFilesNotice from './McpUnreadableFilesNotice'
+import McpSwitchAllMenu from './McpSwitchAllMenu'
 import { clearStagedChanges, stagedChangesSnapshot, useStagedChangesMemory } from '../../hooks/useMcpStagedChangesMemory'
 import { useProvider } from '../../providers'
 import McpBrowserModal from '../../components/McpBrowserModal'
@@ -102,6 +104,12 @@ function pruneStagedScopes(servers: McpServer[], prev: Record<string, PendingCha
     if (s?.builtin === true && (p.uninstall || p.scopes?.kirocrew === false)) {
       const { kirocrew: _off, ...scopes } = p.scopes ?? {}
       p = { scopes }
+      dropped = true
+    }
+    // An app's server cannot be uninstalled from here either: the rebuild writes
+    // it back from the app's manifest, so a restored draft's uninstall is dropped.
+    if (s?.app && p.uninstall) {
+      p = { scopes: p.scopes ?? {} }
       dropped = true
     }
     if (s && (p.uninstall || hasPendingScopeChange(s, p))) next[name] = p
@@ -872,18 +880,24 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     tools: (a: McpServer, b: McpServer) => (a.tools?.length || 0) - (b.tools?.length || 0),
   }), [])
   const { sorted: sortedServers, sort: mcpSort, toggle: toggleMcpSort } = useSortableTable(filtered, 'mcp-overview', mcpComparators, { key: 'name', dir: 'asc' })
-  // All off stages every listed row's Kiro Crew switch off, exactly as a click
+  // All off / All on stage every listed row's Kiro Crew switch, exactly as a click
   // on each would, for one Apply. Inert switches are skipped (staged uninstall,
-  // disabled in the shared config, a built-in that is on). No All on: switching
-  // a fresh install on here is where the user confirms it.
+  // disabled in the shared config, a built-in that is on). All on takes only a row
+  // that needs no confirming: on before this draft, switched off while it ran, a
+  // built-in or an app's server; switching a fresh install on here confirms it.
   const allOffTargets = sortedServers.filter(s => {
     const p = pending[s.name]
     if (p?.uninstall || disabledInSharedConfig(s)) return false
     if (s.builtin === true && (s.presence || DEFAULT_PRESENCE).kirocrew) return false
     return effectivePresence(s, p).kirocrew
   })
-  const stageAllOff = () => {
-    for (const s of allOffTargets) toggleScope(s.name, 'kirocrew', false, s.presence || DEFAULT_PRESENCE)
+  const allOnTargets = sortedServers.filter(s => {
+    const p = pending[s.name]
+    if (p?.uninstall || disabledInSharedConfig(s) || effectivePresence(s, p).kirocrew) return false
+    return (s.presence || DEFAULT_PRESENCE).kirocrew || s.switchedOffWhileOn === true || s.builtin === true || !!s.app
+  })
+  const stageAll = (targets: McpServer[], on: boolean) => {
+    for (const s of targets) toggleScope(s.name, 'kirocrew', on, s.presence || DEFAULT_PRESENCE)
   }
   // Counted from the UNFILTERED list, like the header total it sits beside: the
   // count exists to say "these are here, not dropped", and a search that hides
@@ -948,7 +962,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
           {mcpFilter && <button className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text transition-colors cursor-pointer" onClick={() => setMcpFilter('')} aria-label={i18nT('pages.overview.mcpTab.clear_search')}>{"\u00d7"}</button>}
         </div>
         <div className="ml-auto flex items-center gap-2">
-          <Btn onClick={stageAllOff} disabled={apply.isPending || allOffTargets.length === 0} title={i18nT('pages.overview.mcpTab.all_off_help')} data-testid="mcp-all-off"><ToggleLeft size={14} /> {i18nT('pages.overview.mcpTab.all_off')}</Btn>
+          <McpSwitchAllMenu disabled={apply.isPending} onAllOn={allOnTargets.length > 0 ? () => stageAll(allOnTargets, true) : undefined} onAllOff={allOffTargets.length > 0 ? () => stageAll(allOffTargets, false) : undefined} />
           {/* `title` as well as `aria-label`: the sign-in guidance names this control
               by that string, and an icon-only button renders none of it — without a
               hover the reader cannot match the instruction to the button it means. */}
@@ -1094,6 +1108,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             // server row and its open list wear one stripe and tint together.
             const zebra = i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'
             const toolsPanelId = `mcp-tools-${encodeURIComponent(s.name)}`
+            const commandOrUrl = s.command || s.url
             // The one test for the `N tools` button and the open list it controls,
             // so the list only ever hangs under that button. The Tools cell's later
             // branches all need an empty tool list, so they never come first here.
@@ -1132,6 +1147,14 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                         <InfoTip text={i18nT('pages.overview.mcpTab.builtin_help')} placement="top" />
                       </span>
                     )}
+                    {s.app && (
+                      <span className="inline-flex items-center gap-1">
+                        <Badge variant="muted" className="text-[10px] px-1.5 py-0.5 font-body" style={{ color: 'var(--text)' }} data-testid="mcp-app-owned-chip">
+                          {i18nT('pages.overview.mcpTab.app_owned', { app: s.app })}
+                        </Badge>
+                        <InfoTip text={i18nT('pages.overview.mcpTab.app_owned_help', { app: s.app })} placement="top" />
+                      </span>
+                    )}
                     {managedProvider && (onManagedProviderClick ? (
                       <button
                         type="button"
@@ -1149,7 +1172,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       </Badge>
                     ))}
                   </div>
-                  <span className="text-muted text-[12px] block truncate max-w-[240px]" title={s.command}>{s.command || s.url || '—'}</span>
+                  {commandOrUrl
+                    ? <TruncatedText full={commandOrUrl} className="text-muted text-[12px] block max-w-[240px]" />
+                    : <span className="text-muted text-[12px] block">—</span>}
                 </td>
                 <td className="px-2.5 py-2 border-b border-border text-sm whitespace-nowrap" style={dimmedCell}>
                   <ScopeBadge
@@ -1521,8 +1546,10 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                           included -- so a greyed-out button would lie about it. The
                           hover text says exactly that; a re-enable stays out (a
                           separate decision), but a removal the user asks for is not
-                          a re-enable. */}
-                      {s.builtin !== true && (
+                          a re-enable. Not on an app's server: the rebuild writes it
+                          back from the app's manifest, so the chip says which app
+                          to remove instead. */}
+                      {s.builtin !== true && !s.app && (
                         <Btn danger onClick={() => stageUninstall(s.name)} title={disabledInConfig ? i18nT('pages.overview.mcpTab.uninstall_disabled_in_config_help') : undefined}>{i18nT('pages.overview.mcpTab.uninstall')}</Btn>
                       )}
                     </div>

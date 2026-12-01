@@ -79,7 +79,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mcp_cleanup  # noqa: F401
-from kiro_crew import _facade_mirror
+from kiro_crew import _facade_mirror, platform_compat
 from kiro_crew.acp import kas_engine_features as engine  # noqa: F401
 from kiro_crew.acp import kas_env_launch, session_label  # noqa: F401
 from kiro_crew.acp.kas_agents_mcp_servers import (  # noqa: F401 - re-exported
@@ -168,6 +168,7 @@ from kiro_crew.acp.kas_permissions import (
     withhold_answered_under_authored_rules,
     withhold_hook_gated_auto_approval,
 )
+from kiro_crew.acp.kas_policy_bundle import bundle_ids
 from kiro_crew.acp.kas_projection_reads import (  # noqa: F401
     _gated_off_managed_servers,
     _registry_governed,
@@ -205,6 +206,8 @@ from kiro_crew.acp.kas_unread_commands import name_unreadable_entries, trusted_o
 from kiro_crew.agent_discovery import (
     AgentsDirMemo,
     AmbiguousAgentSpecError,
+    declared_spec_claim,
+    held_spec_refusal,
     plain_markdown_document,
     read_agent_spec_strict,
     spec_by_declared_name,
@@ -233,6 +236,7 @@ from kiro_crew.platform.governance import (
     may_skip_gate_for_session,
     may_skip_gate_now,
 )
+from kiro_crew.platform.operator_deny_grants import sibling_tool_grants, stand_in_note
 from kiro_crew.platform.tool_names import (
     canonical_kiro_cli_tool_name,
     expand_kiro_cli_allowed_tools,
@@ -363,6 +367,8 @@ def spec_keys_without_carrier(
     )
     if authored is not None and not projection_accepts(authored):
         lost.append("permissions")
+    elif bundle_ids(authored):
+        lost.append("permissions.policies")
     lost.extend(f"permissions.rules[{i}]" for i in projection_dropped_rules(authored))
     gate = may_skip_gate_for_session(session_key, governance_app)
     lost.extend(
@@ -448,6 +454,18 @@ def _allowed_commands_withheld(
 
 class KasAgentTranslationError(ValueError):
     """A spec cannot be projected onto KAS's schema at all."""
+
+
+class AgentSpecFileError(KasAgentTranslationError):
+    """The spec file is there but could not be read (*unreadable*) or is not a spec.
+
+    Its own class so the session start can tell the person what to do about the
+    file (``acp.spec_read_remedy``) instead of only what went wrong.
+    """
+
+    def __init__(self, message: str, *, unreadable: bool) -> None:
+        super().__init__(message)
+        self.unreadable = unreadable
 
 
 class KasAgentSpecAbsent(KasAgentTranslationError):
@@ -676,15 +694,26 @@ def _ceiling_permitted(
             permitted.append(entry)
         else:
             withheld.append(entry)
+    # A server withheld only by an operator deny keeps its other tools' grants.
+    stand_ins = [
+        exact
+        for entry in withheld
+        for exact in sibling_tool_grants(entry, permits)
+        if exact not in permitted
+    ]
+    permitted.extend(stand_ins)
     if withheld:
         names = ", ".join(sorted(withheld))
         logger.info(
             "agent %r: the governance ceiling withholds auto-approval for %s; "
-            "projecting no rule for them, so they keep prompting",
+            "projecting no rule for them, so they keep prompting%s",
             agent_id,
             names,
+            stand_in_note(stand_ins),
         )
-        _audit_permission_decision(names, "withheld", "governance ceiling", agent_id)
+        _audit_permission_decision(
+            names + stand_in_note(stand_ins), "withheld", "governance ceiling", agent_id
+        )
     return permitted
 
 
@@ -791,13 +820,19 @@ def to_client_custom_agent(
     :func:`_project_mcp_servers`. The default is empty, which is correct for a
     caller with no shared gateway: nothing is stubbed, so nothing is subtracted.
 
-    *member_dispatch* widens the projection for a crew member's DM session:
-    ``@kirocrew-dashboard`` joins ``tools`` (the server itself arrives as a
-    session-level entry, but KAS grants only what ``tools`` names), and the
-    member's approval-free dashboard verbs join the ``allowedTools`` input
-    BEFORE the governance ceiling filter — the conductor grant set plus the
-    write verbs the server-side ``created_by`` ownership fence bounds, passed
-    through the same ceiling every other grant crosses.
+    *member_dispatch* widens the projection for a session that mounts session
+    control: ``@kirocrew-dashboard`` joins ``tools`` (the server itself arrives as a
+    session-level entry, but KAS grants only what ``tools`` names). A crew member's
+    DM session on *session_key* (``members.is_member_session_key``) also takes the
+    member's approval-free dashboard verbs, joined to the ``allowedTools`` input
+    BEFORE the governance ceiling filter — the conductor grant set plus the write
+    verbs the server-side ``created_by`` ownership fence bounds, passed through the
+    same ceiling every other grant crosses. Any other mounted session, a caller
+    passing no key included, takes no verb here: a Bot's conducting worker carries
+    its conductor-mode verbs (``agent._CONDUCTOR_DASHBOARD_GRANTS``) on its own spec
+    (``mate_worker_conducts.conducting_worker_kit``), where its Bot's revocations and
+    held limits strip them as they strip every grant, and its seeds and closes go
+    through the own-child exemption.
 
     *crew_panel* widens it the same way for the member's own webview:
     ``@kirocrew-panel`` joins ``tools`` and ``agent._MEMBER_PANEL_GRANTS`` joins
@@ -862,11 +897,17 @@ def to_client_custom_agent(
         # circular import: agent imports the config loader, which sits below
         # this module; resolved at call time like the other heavy seams here.
         from kiro_crew.agent import _MEMBER_DASHBOARD_GRANTS
+        from kiro_crew.members import is_member_session_key
 
-        base_allowed = allowed_tools_input if isinstance(allowed_tools_input, list) else []
-        merged = list(base_allowed)
-        merged.extend(g for g in _MEMBER_DASHBOARD_GRANTS if g not in merged)
-        allowed_tools_input = merged
+        # The member set is the thread's alone, picked by its key and never by the
+        # worker template, so a mounted key this cannot place takes no verb here. A
+        # Bot's conducting worker brings its conductor-mode verbs on its spec, after
+        # its Bot's revocations and held limits have stripped them.
+        if is_member_session_key(session_key):
+            base_allowed = allowed_tools_input if isinstance(allowed_tools_input, list) else []
+            merged = list(base_allowed)
+            merged.extend(g for g in _MEMBER_DASHBOARD_GRANTS if g not in merged)
+            allowed_tools_input = merged
 
     if crew_panel:
         # Same two moves as the block above, and for the same reason: the panel
@@ -973,6 +1014,11 @@ def to_client_custom_agent(
     except Exception:  # noqa: BLE001 - the guard never refuses more
         logger.debug("batch guard projection step failed for %s", agent_id, exc_info=True)
         guard_answered = []
+    # The AWS access tool always comes back as a request, whatever the spec allows:
+    # only a person answers it (``acp.kas_aws_ask``).
+    from kiro_crew.acp import kas_aws_ask
+
+    permissions = kas_aws_ask.with_access_ask(permissions)
     unhooked = permissions
     permissions = withhold_hook_gated_auto_approval(
         permissions,
@@ -1195,6 +1241,39 @@ def _declared_spec(agents_dir: Path, agent_id: str) -> dict[str, Any] | None:
     )
 
 
+def refuse_held_spec(agents_dir: Path, agent_id: str) -> None:
+    """Refuse a KAS session start while a spec file stays held open past the read retry.
+
+    Asked by the start only, before it resolves the spec, so every other reader of
+    :func:`load_agent_spec` keeps its answer. With a readable file declaring *agent_id*,
+    a file held and no pin, the held file may be a second, differing claimant, so the
+    start is refused as an adapter host's is (``agent_discovery.held_spec_refusal``). A
+    contest, a broken pin or an unreadable folder is left to the resolution, which
+    refuses them itself. Only Windows holds a file against a reader, so elsewhere this
+    reads nothing.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return
+    from kiro_crew import agent_spec_pins
+
+    pins = agent_spec_pins.spec_pins()
+    held: list[Path] = []
+    try:
+        claim = declared_spec_claim(
+            agents_dir,
+            agent_id,
+            operation="kas_agent_projection",
+            source="unknown",
+            pins=pins,
+            held=held,
+        )
+    except (AmbiguousAgentSpecError, OSError):
+        return
+    refusal = held_spec_refusal(agent_id, claim, held, pins)
+    if refusal is not None:
+        raise KasAgentTranslationError(str(refusal)) from refusal
+
+
 def agent_spec_absent(agents_dir: Path, agent_id: str) -> bool:
     """Whether *agent_id* has no spec at all in *agents_dir*.
 
@@ -1278,6 +1357,7 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
     except AmbiguousAgentSpecError as exc:
         raise KasAgentTranslationError(str(exc)) from exc
     except OSError as exc:
+        # The directory scan, not this file: no file remedy applies.
         raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
     if declared is not None:
         # An iterative copy, not ``copy.deepcopy``: the reader admits a spec
@@ -1307,10 +1387,12 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
                 "so it is a plain markdown document, not an agent spec"
             ) from None
         if isinstance(exc, OSError):
-            raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
-        raise KasAgentTranslationError(f"agent spec {path} is not a valid spec: {exc}") from exc
+            msg = f"agent spec {path} is unreadable: {exc}"
+            raise AgentSpecFileError(msg, unreadable=True) from exc
+        msg = f"agent spec {path} is not a valid spec: {exc}"
+        raise AgentSpecFileError(msg, unreadable=False) from exc
     if not isinstance(raw, dict):
-        raise KasAgentTranslationError(f"agent spec {path} is not an object")
+        raise AgentSpecFileError(f"agent spec {path} is not an object", unreadable=False)
     return raw
 
 

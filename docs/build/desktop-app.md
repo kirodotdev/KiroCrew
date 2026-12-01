@@ -157,8 +157,8 @@ names the version and `packaging/kiro-cli-sha256` holds the sha256 of each
 artifact the build stages (the universal macOS DMG, the two Linux gnu zips, and
 the Windows x64 MSI) in
 `sha256sum` format keyed by the artifact's release path, `<version>/<file>`.
-Upstream hosts every release under that prefix but publishes a manifest — the
-only document naming sha256s — for `latest` alone, so a pinned build fetches the
+Upstream hosts every release under that prefix but publishes a manifest for
+`latest` alone, so a pinned build fetches the
 pinned version's own artifact URL and verifies it against the committed sha: it
 never reads the mutable manifest, a hotfix rebuild of an older tag keeps working
 after upstream releases, and a version bump without matching sha lines fails
@@ -173,8 +173,8 @@ build that wants the newest release (still sha256-verified). Bumping both files,
 after testing against the new release, is the whole procedure for
 shipping a newer kiro-cli in such a build ([release](release.md), step 1). On macOS the binary is
 extracted from the universal `Kiro CLI.dmg` (one Mach-O serves both arches; the
-DMG download is ~345 MB for kiro-cli 2.27); Linux uses the matching per-arch zip
-(~150 MB); Windows uses the x64 MSI (~250 MB). Downloads are cached per user
+DMG download is ~375 MB for kiro-cli 2.37.1); Linux uses the matching per-arch zip
+(~165 MB); Windows uses the x64 MSI (~385 MB). Downloads are cached per user
 under `~/.cache/kirocrew-build/kiro-cli`,
 so a rebuild against the same pin fetches nothing. A `BUNDLED-VERSION` file
 beside the payload records provenance; a clean-room smoke — empty `HOME`, minimal
@@ -262,9 +262,10 @@ back at build time through the same reader the gateway uses
 error, not a refusal on the user's first prompt.
 
 Every build stages one root, `backend-dist/kas/`, holding
-`<version>/{bundle,node,install.json}` plus a `BUNDLED-VERSION` file beside the
-version directory. A universal macOS build stages the engine once: its tarball
-is already `darwin-universal`, and `kas_bundle.make_universal_node` fetches the
+`<version>/{bundle,node,install.json,THIRD-PARTY-NOTICES.txt}` plus a
+`BUNDLED-VERSION` file beside the version directory. A universal macOS build
+stages the engine once: its tarball is already `darwin-universal`, and
+`kas_bundle.make_universal_node` fetches the
 other architecture's pinned Node build and `lipo -create`s both into one Mach-O
 at the record's `node_bin` path, probing each slice through `arch -arm64` /
 `arch -x86_64`. A slice probe that times out is rerun once: the slice that is
@@ -279,6 +280,16 @@ stages the tree untrimmed, exactly as `kirocrew kas install` lays it down. The
 universal staged tree holds only regular files and directories; the universal
 macOS build fails on any symlink or hardlink in it, because the signing service
 refuses a universal bundle with shared trees.
+After the staging (and a universal build's trim), `packaging/kas_notices.py`
+writes that `THIRD-PARTY-NOTICES.txt`: Node's `LICENSE` and every npm package in
+the engine's `node_modules` with the license and notice files at its package
+root (paths relative to the version directory). A package with no license file
+there (a `NOTICE` alone is not one) takes its license text from
+`packaging/kas-licenses/<package name>-<version>/`, which the notices file
+includes; any other fails the build. The engine's own package is listed with its
+`THIRD-PARTY-NOTICES` and is not held to that rule. The platform wheels'
+staging (`scripts/kas_platform_wheel.py`) runs the same step, and
+`test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
 `BUNDLED-VERSION` and the install record beside it, and exports the root as
 `KIROCREW_BUNDLED_KAS_DIR` for either architecture. It runs nothing at boot: the route is off by default outside
@@ -376,6 +387,13 @@ on. A package format also gets its own feed DIRECTORY
 channel FILE name from platform and arch with no hook to change it, so two
 formats sharing a directory would overwrite each other's metadata.
 
+Each Linux channel file also carries `kirocrewSignedManifest`, a manifest
+(version, arch, format, file name, sha512, size) signed with the CLI manifest's
+KMS key. The app installs a Linux update only when the downloaded bytes match a
+manifest that the pinned key signed (`runtime/update/linux-manifest.js`), and it
+refuses a feed that has none; macOS and Windows keep their own signature checks.
+See [packaging/signing/README.md](../../packaging/signing/README.md).
+
 Two properties are load-bearing and worth knowing before you touch that lane:
 
 - **Linux is built natively per arch, never cross-compiled.** `build-desktop.sh`
@@ -396,7 +414,7 @@ Two properties are load-bearing and worth knowing before you touch that lane:
   than assuming it equals the runner's glibc. The AppImage links against
   it, which is why both Linux legs stay on 22.04 (glibc 2.35) rather than moving
   to 24.04 (2.39) — the newer floor would exclude AL2023, Debian 12 and RHEL 9.
-  A `BUNDLE_KIRO_CLI=1` build adds kiro-cli to that floor: at 2.27.1
+  A `BUNDLE_KIRO_CLI=1` build adds kiro-cli to that floor: at 2.37.1
   `kiro-cli-chat` requires `GLIBC_2.34` on x86_64 and `GLIBC_2.30` on aarch64, so
   it does not narrow the supported distro set. Re-measure both pinned zips when
   updating the CLI pin.
@@ -439,9 +457,11 @@ its keys and `feed/<channel>/latest-mac.yml` are byte-identical to before. A
 single-arch app knows which feed to follow from `desktopDistArch` in its own
 `package.json` (`-c.extraMetadata.desktopDistArch=<arch>`, stamped by the
 script on `TARGET_ARCH` builds only): `auto-update.js` resolves that directory
-as the feed `variant` and offers `KiroCrew-<arch>.dmg` as the reinstall link;
-the universal app carries no stamp and keeps the channel root. On `release.yml`
-the two single-arch callers are required lanes: the stable promotion bundle
+as the feed `variant` and offers `KiroCrew-<arch>.dmg` as the reinstall link.
+The universal app carries no stamp, so it follows its host instead: `arm64` on
+Apple Silicon (also when it runs under Rosetta), `x64` on Intel, and the channel
+root only when the arch cannot be read. On `release.yml` the two single-arch
+callers are required lanes: the stable promotion bundle
 carries all three zip/DMG pairs (the single-arch zip travels as
 `notarized-<arch>.zip` so the flat bundle can hold it beside the universal
 `notarized.zip`), a byte promotion republishes all three, and the GitHub
@@ -512,9 +532,12 @@ than raise the ceiling.
 
 **Trade-off:** the DMG carries two full Python backend trees, so it is
 roughly **2× the size** of a per-arch DMG. That is the price of one artifact
-for both arches. The universal app follows the channel's default feed,
-`feed/<channel>/latest-mac.yml`; the single-arch DMGs above follow their own
-`feed/<channel>/<arch>/latest-mac.yml`.
+for both arches. Once installed, a universal app updates onto the single-arch
+build for its host: it follows `feed/<channel>/<arch>/latest-mac.yml`, like the
+single-arch DMGs above, and the channel's `feed/<channel>/latest-mac.yml` stays
+for installs that predate that and any whose arch cannot be read. An install
+moves on its first update after it starts running a build that routes by host
+arch. An app later copied to a Mac of the other arch needs a reinstall.
 
 Verify a universal build:
 
@@ -546,9 +569,10 @@ include Rosetta 2)
 and uploads a single `unsigned-build-darwin-universal` artifact. Everything
 downstream (codesigning both slices, notarization, stapling, the update
 feed) is arch-indifferent: `feed/<channel>/latest-mac.yml` points at the one
-universal zip, and installed arm64 and Intel apps on the universal build
-auto-update onto it. No Intel runner is needed; the single-arch DMGs come from
-the separate `build-desktop-mac-single-arch` job and their per-arch feeds.
+universal zip, which installs that predate the per-arch routing still read, as
+does any install whose arch cannot be read. Installed universal apps follow the
+per-arch feeds, which come from the separate `build-desktop-mac-single-arch`
+job. No Intel runner is needed.
 
 #### Why no *true* universal2 backend?
 
@@ -730,6 +754,29 @@ same way). Key details:
   the launcher's readiness check probes is missing from the pruned tree, so a
   drifted probe list breaks the build instead of every user's launch (see
   [How the app finds and launches the backend](#how-the-app-finds-and-launches-the-backend)).
+- **Python notices written** — after the prune, both bundle writers run
+  `packaging/python_notices.py` with the bundle's own interpreter. It writes
+  `THIRD-PARTY-NOTICES.txt` at the bundle root, naming the Python runtime and
+  every installed distribution with the license files it ships (paths relative
+  to the bundle root), and fails the build on a distribution with no license
+  text. A wheel that carries no license file (`rjieba` 0.2.1) takes its source
+  distribution's license file from `packaging/python-licenses/<normalized name>-<version>/`,
+  whose text the notices file includes. The runtime also links native libraries
+  into its own extension modules (OpenSSL, SQLite, Tcl/Tk and others, per
+  platform) and ships no license file for them: `_RUNTIME_LIBRARIES` in the
+  generator names each one by the module that links it, and each one whose
+  module ships is listed with its license text from
+  `packaging/python-licenses/runtime/<folder>/`, copied from the license files
+  of the python-build-standalone release, or from the library's own source
+  release when that release ships none for it (Tk, Itcl, Thread). A library whose
+  text the runtime's own `LICENSE.txt` carries (bzip2, Tcl and Tk on Windows) or
+  that the OS provides (zlib, libedit and ncurses on macOS) has no entry. The
+  table is read from `python/PYTHON.json` in the release's full archive; on
+  Windows it also lists the modules that compile CPython's own copies of Expat,
+  mpdecimal and zlib, which `PYTHON.json` gives no license data for.
+  The Windows installer job in `.github/workflows/build.yml` runs the same step
+  on its payload.
+  `test/test_python_notices.py` pins the generator and its wiring.
 - **Self-containment verified** — the build script runs
   `PYTHONNOUSERSITE=1 bin/python3.12 -s -P -m kiro_crew --version` (the
   launcher's exact argv) followed by
@@ -1419,6 +1466,20 @@ rail control is to leave focus mode first, with the toggle chord (Alt+Shift+M
 by default, rebindable on the shortcuts page) or this View menu item. While
 keyboard shortcuts are switched off the chord is dead, so the hidden chrome
 is not made inert and Tab still reveals it.
+The View submenu also holds a **Content Text Size** ladder of three radio items,
+Small, Medium and Large (12, 16 and 20 px; `text-size.js:TEXT_SIZE_TIERS`). A pick
+sets Chromium's default font size in every open dashboard window at once
+(`runtime/window/chrome.js:setFontSize`) and is saved as
+`displayPreferences.fontSize`, which seeds each new window's `defaultFontSize`.
+Only text whose CSS gives it no size, or a size in rem, moves; text pinned in px,
+spacing, the built-in terminal and the embedded browser panel stay as they are.
+A stored value that is not on the ladder is left in place and read as 16 px.
+The system-wide summon hotkey (`global-hotkey.js`) is set, changed or cleared
+in Settings → Shortcuts: the row records the next chord and the shell binds it
+at once over IPC (`setGlobalHotkey`), with no restart. It is stored as
+`globalHotkey` in the desktop store; a fresh install starts with it off (`""`),
+and a chord that cannot be bound falls back to the platform default
+(Cmd+Shift+K on macOS, Alt+Shift+K elsewhere).
 When a remote crew is connected, the instance switcher shares the same bounded
 left region as the menu: it is a single trigger naming the crew on screen (see
 InstanceTabBar's SwitcherMenu), not a row of per-crew tabs, so it costs constant
@@ -1712,6 +1773,14 @@ it), and `user-restart.js` (Settings → About's Restart gateway).
   `kirocrew gateway` command gets SIGTERM, then SIGKILL after a grace window.
   Identity is re-read before each signal, so a recycled pid or a `kirocrew mcp-*`
   child is never signalled.
+- The liveness monitor's wedge kill (`killGatewayProcessTree` in
+  `runtime/gateway/shutdown.js`) runs `taskkill /T /F` on Windows on the
+  gateway child this app spawned without reading its command line first: the
+  child is still alive and the app holds its handle, so its pid cannot have
+  been reused, and a read that times out on a busy machine must not shrink the
+  tree kill to the parent alone. Every other Windows kill (a port holder, an
+  adopted gateway, the graceful stop's bounded tree kill) still goes through
+  `windowsTaskkill`, which refuses unless the command line is trusted.
 - When the other release family's app (Kiro Crew vs Kiro Crew Nightly) holds the
   port, macOS
   offers **Quit <other> & Continue**. When the holder is that family's macOS
@@ -2162,7 +2231,8 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   `app.exit` is the only exit. The feed lane holds quits for its gateway stop
   the same way. Pinned by `website/electron/test/update-second-quit-keeps-apply.test.js`.
 - **An apply the quit left behind is finished at the next app start.** If the
-  quit-time apply was interrupted or failed, the arm stays. The next start runs
+  quit-time apply was interrupted or failed, or a Windows session end left the
+  update unapplied, the arm stays. The next start runs
   it in Electron main (`startup-apply.js`) before the gateway spawns and before
   the main window opens, clears the arm, and relaunches once into the new bundle.
   While the update command runs, the boot splash shows in its own window
@@ -2227,8 +2297,11 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   `test/managed-apply-log.test.js`.
 
 Windows shutdown, restart and sign-out end the app without a quit, so on Windows
-the app shows a "Kiro Crew update ready" notice at session end instead, telling
-the user to quit from the tray to install. It never runs `updateCommand` then:
+the app shows a "Kiro Crew update ready" notice at session end instead. For an
+armed update (Install, or an arm adopted from the dashboard), it says Kiro Crew
+tries to install it when it next starts (the start-time apply above), or that a
+tray quit installs it now; for a found update that was not armed, it tells the
+user to quit from the tray to install. It never runs `updateCommand` then:
 Windows gives the app a few seconds, and an apply cut short can leave a
 half-installed app. The notice appears only while a quit would apply an update,
 and not once an install has started.

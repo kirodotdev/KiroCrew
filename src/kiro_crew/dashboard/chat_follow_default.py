@@ -73,6 +73,7 @@ from kiro_crew.dashboard.handlers._shared import (
     require_owner_dashboard_request,
 )
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE, SlotOrigin
+from kiro_crew.dashboard.transcript_binding import fallback_serves_binding
 from kiro_crew.history_files import transcript_stem
 from kiro_crew.llm_helpers import slot_switch_session_lock
 
@@ -172,17 +173,20 @@ def _line_model(meta: Mapping[str, Any], pinned: frozenset[str] = _NO_PINS) -> s
     return model
 
 
-def _slot_model(slot: _ChatSlot, pinned: frozenset[str] = _NO_PINS) -> str:
+def _slot_model(
+    slot: _ChatSlot, pinned: frozenset[str] = _NO_PINS, state: DashboardState | None = None
+) -> str:
     """The model a person-started live chat keeps, or ``""``; the line rule, on the slot.
 
-    A chat a throttle or refusal fallback is serving keeps ``""`` too: a clear bumps
-    the pick generation, and the fallback's restore then reads it as a pick, drops
-    its record and leaves the session on the fallback.
+    A chat a throttle or refusal fallback is serving keeps ``""`` too, whichever of
+    its live tabs in *state* holds the record: a clear bumps the pick generation they
+    share, and the fallback's restore then reads it as a pick, drops its record and
+    leaves the session on the fallback.
     """
     model = slot.model
     if not isinstance(model, str) or not model:
         return ""
-    if slot._active_fallback_model or slot._refusal_fallback_primary:
+    if fallback_serves_binding(state, slot):
         return ""
     if slot._created_by or slot._app:
         return ""
@@ -288,7 +292,7 @@ async def _kept_models(state: DashboardState) -> dict[str, _Kept]:
     for name, slot in list(state._slots.items()):
         stem = transcript_stem(slot_history_key(slot))
         loaded_stems.add(stem)
-        model = _slot_model(slot, pinned)
+        model = _slot_model(slot, pinned, state)
         if model and not _constructing(state, name):
             kept[name] = _Kept(model, stem, pinned, _slot_title(slot))
     conversation_log = getattr(state, "conversation_log", None)
@@ -357,7 +361,7 @@ async def _clear_loaded(
     async with slot_switch_session_lock(session_key), slot._model_pick_lock:
         if state._slots.get(name) is not slot or effective_session_key(slot) != session_key:
             return SKIPPED
-        if _slot_model(slot, pinned) != model:
+        if _slot_model(slot, pinned, state) != model:
             return SKIPPED
         history_key = slot_history_key(slot)
         old_jev_route = slot.jev_route
@@ -389,8 +393,7 @@ async def _clear_loaded(
             if (
                 effective_session_key(slot) == session_key
                 and slot.model == ""
-                and not slot._active_fallback_model
-                and not slot._refusal_fallback_primary
+                and not fallback_serves_binding(state, slot)
             ):
                 slot.model = model
                 slot.jev_route = old_jev_route

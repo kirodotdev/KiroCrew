@@ -10,7 +10,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster``,
 ``_awaiting_permission``, ``_between_turn_credits``, ``_cancel_ts``, ``_cancel_unacked``,
 ``_cancelled``, ``_compaction_terminal_seen``, ``_goose_active_run_id``,
-``_goose_steers``, ``_held_steers_unanswered``, ``_input_wait_emitted``,
+``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``, ``_input_wait_emitted``,
 ``_kas_compact_turn``, ``_kas_subagent_roster``, ``_last_stop_reason``, ``_legacy_subagent_tool_ids``,
 ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``,
 ``_native_child_finished``, ``_native_child_overflow``, ``_native_child_sids``,
@@ -25,7 +25,7 @@ Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster`
 ``_tool_call_tool_name``, ``_tool_dispatched``, ``_tool_output_seen``,
 ``_tool_tracker``, ``_turn_done``, ``_turn_steering_denied``, ``_working_logged_ts``,
 ``last_compaction_transient``, ``last_infra_error``, ``last_prompt_stats``,
-``prompts_written``.
+``prompts_written``, ``undelivered_host_refusals``.
 
 Instance fields read: ``_abandoned_steering``, ``_awaited_responses``, ``_batch_window``,
 ``_cloud_replayed_permissions``, ``_drained_child_events``, ``_engine_fallback``, ``_mode_model_unjudged``,
@@ -332,6 +332,10 @@ async def prompt(
         # JSON-RPC error, and the prompt does not compact on KAS. Report a
         # failed compaction without sending anything.
         self.last_compaction_transient = False
+        # No turn runs, so the last turn's refusals must not be read again.
+        if self._turn_done.is_set():
+            self.undelivered_host_refusals = []
+            self._host_refusals_dropped = 0
         yield AcpEvent(
             kind=EVENT_COMPACTION_STATUS,
             text="failed",
@@ -482,6 +486,12 @@ async def _run_turn(
     self._mcp_sign_in_ask = ""
     timeout = await _effective_prompt_timeout_async(timeout)
     if agent_started and self._agent_turn_start is None:
+        # The consumer reads the record after every stream, so this one, which
+        # runs no turn, must not hand over the last turn's refusals again. Only
+        # with no turn in flight: a turn that is running owns the record.
+        if self._turn_done.is_set():
+            self.undelivered_host_refusals = []
+            self._host_refusals_dropped = 0
         return
     if not self._turn_done.is_set() and self._agent_turn_reading:
         # A prompt waits for the turn the agent started, as on the per-chat
@@ -539,6 +549,8 @@ async def _run_turn(
     self._stale_probe = False
     # A new turn starts with no infrastructure verdict carried over.
     self.last_infra_error = None
+    self.undelivered_host_refusals = []
+    self._host_refusals_dropped = 0
     self._tool_dispatched = False
     self._report_evicted_attributions()
     self._tool_tracker.clear()

@@ -172,6 +172,10 @@ _MAX_WARNING_FAILURES: int = 2
 _POLICY_DETAIL_MAX_CHARS: int = 600
 
 
+#: How an ``exclude`` entry that is a ``@<server>/<tool>`` id pattern starts; a tool
+#: name never does.
+ID_PATTERN_STARTS = ("@", "*", "?")
+
 #: The ``ToolPolicy.included`` of a policy that narrows no server.
 _NO_INCLUDE: Mapping[str, frozenset[str]] = types.MappingProxyType({})
 
@@ -220,6 +224,20 @@ class ToolPolicy(NamedTuple):
     def include_for(self, server: str) -> frozenset[str] | None:
         """The include list *server* applies, or ``None`` when it is not narrowed."""
         return self.included.get(server)
+
+    def excludes(self, server: str, tool: Any) -> bool:
+        """Whether *server* withholds *tool*: a bare name in ``excluded``, or an entry that
+        starts with ``@``, ``*`` or ``?`` matching ``@<server>/<tool>`` the way KAS matches
+        an ``excludedTools`` entry: ``*`` and ``?`` only, ``[`` and the rest literal."""
+        from fnmatch import fnmatchcase  # one stdlib name, not served by the facade
+
+        if tool in self.excluded:
+            return True
+        ref = f"@{server}/{tool}"
+        return isinstance(tool, str) and any(
+            entry.startswith(ID_PATTERN_STARTS) and fnmatchcase(ref, entry.replace("[", "[[]"))
+            for entry in self.excluded
+        )
 
 
 def _ambient_audit_session() -> str:

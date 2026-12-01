@@ -2,7 +2,7 @@ import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppStore } from '../store'
 import { switchSlot, deleteSlot, openActivityToTab, resumeFromHistory, setAgentSwitchNotice } from '../store/chatSlice'
-import { closeConfirmPrompt } from '../lib/closeConfirmPrompt'
+import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
 import { askAppConfirm } from '../lib/appConfirm'
 import { forgetClosedSessionRef, hasRecentlyClosedSession, isClosedSessionOpenIn, rememberClosedSession, restoreClosedSession, takeRecentlyClosedSession, trackClosedSessionClose, waitForClosedSession } from '../lib/recentlyClosedSessions'
@@ -40,6 +40,7 @@ import {
   type ShortcutPlatform,
 } from '../lib/shortcutRegistry'
 import { i18nT } from '../i18n/t'
+import { safeGetItem } from '../utils/safeStorage'
 import { canGoBack, canGoForward } from '../lib/routeHistoryPosition'
 import { useGuardedHistoryStep, useGuardedLeave } from '../components/NavigationLeaveGuard'
 import { MOBILE_BREAKPOINT } from './useIsMobile'
@@ -81,7 +82,7 @@ export const IS_MAC = isMacPlatform()
 
 /** Whether Mac uses Ctrl+digit (true, default) or Alt+digit (false, legacy). */
 export function getCtrlDigitsEnabled(): boolean {
-  return IS_MAC && localStorage.getItem(MAC_CTRL_DIGITS_KEY) !== '0'
+  return IS_MAC && safeGetItem(MAC_CTRL_DIGITS_KEY) !== '0'
 }
 
 /**
@@ -324,7 +325,6 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'agent-monitor': 'hooks.useKeyboardShortcuts.open_agent_monitor',
   'stop-speaking': 'hooks.useKeyboardShortcuts.stop_speaking',
   // Reused: the composer's Stop button, which this key presses.
-  'stop-turn': 'components.chatInput.stop_generation',
   'notification-prev': 'hooks.useKeyboardShortcuts.previous_notification',
   'notification-next': 'hooks.useKeyboardShortcuts.next_notification',
   'instance-1': 'hooks.useKeyboardShortcuts.switch_to_local',
@@ -786,7 +786,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
   guardedLeaveRef.current = guardedLeave
   const appStore = useAppStore()
   const mruIndexRef = useRef(-1)
-  const [enabled, setEnabled] = useState(() => localStorage.getItem(SHORTCUTS_ENABLED_KEY) !== '0')
+  const [enabled, setEnabled] = useState(() => safeGetItem(SHORTCUTS_ENABLED_KEY) !== '0')
   const [ctrlDigits, setCtrlDigits] = useState(() => getCtrlDigitsEnabled())
   // In state, not read per keystroke, to keep the hot keydown path off localStorage.
   const [panelBindings, setPanelBindings] = useState<PanelToggleOverrides>(() => loadPanelToggleOverrides())
@@ -850,6 +850,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     'terminal-prev': onPrevTerminalTab,
     'terminal-next': onNextTerminalTab,
     'side-terminal': onToggleSideTerminal,
+    // Handled by the focused terminal (TERMINAL_FOCUS_PANEL_TOGGLE_IDS), never here.
+    'terminal-clear': undefined,
   }), [onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onToggleSideTerminal])
 
   const handler = useCallback((e: KeyboardEvent) => {
@@ -1108,15 +1110,13 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         // `closeConfirmPrompt` so every path says why it asked). ⌘W/Ctrl+W is the
         // most habitual chord there is (it closed the WINDOW in the previous
         // desktop release on Windows/Linux). The ⌥⇧W alias keeps its shipped
-        // behaviour: only the user's confirm setting gates it.
+        // behaviour: only the user's confirm setting gates it, except where
+        // `closeConfirmPrompt` always asks (a conductor whose close takes open
+        // workers, a chat another person in a shared Crew started).
         'close-chat': () => {
           if (!activeSlot) return
           const modChord = e.metaKey || e.ctrlKey
-          const ask = closeConfirmPrompt(appStore.getState(), activeSlot, {
-            settingOn: loadChatConfig().confirmCloseSession,
-            checkBusy: modChord,
-            viewerIds: cachedViewerIds(),
-          })
+          const opts = { settingOn: loadChatConfig().confirmCloseSession, checkBusy: modChord, viewerIds: cachedViewerIds() }
           // The slot captured here is the one the chord closed, even if the
           // user switches sessions while the dialog is open.
           const slot = activeSlot
@@ -1130,8 +1130,11 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
             trackClosedSessionClose(ref, close.then(action => deleteSlot.fulfilled.match(action)))
             void close.then(action => { if (deleteSlot.rejected.match(action)) forgetClosedSessionRef(ref) })
           }
-          if (ask === null) { closeSlot(); return }
-          void askAppConfirm(ask).then(ok => { if (ok) closeSlot() })
+          // A conductor with workers asks the server how many its close takes first.
+          decideClosePrompt(appStore.getState, slot, opts, ask => {
+            if (ask === null) { closeSlot(); return }
+            void askAppConfirm(ask).then(ok => { if (ok) closeSlot() })
+          })
         },
         // ⌘⇧T / Ctrl+Shift+T (alias Option/Alt+Shift+T): reopen the session
         // this tab closed most recently (#18969) — the browser's reopen-closed-
@@ -1335,8 +1338,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       if (e.key !== 'Escape') return
       const { voicePlaying, voicePreparing } = appStore.getState().chat
       if (!voicePlaying && !voicePreparing) return
-      // Spent on speech: the composer's Escape-to-stop gate reads this and
-      // leaves the running turn alone (utils/speechStopKey.ts, #22315).
+      // Spent on speech: the composer's Escape gate and the page-wide Escape
+      // layers read this and leave the press alone (utils/speechStopKey.ts).
       noteEscapeStoppedSpeech(e)
       window.dispatchEvent(new Event('voice-stop'))
     }

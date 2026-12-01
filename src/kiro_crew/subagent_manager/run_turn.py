@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         EVENT_COMPLETE,
         EVENT_PERMISSION_REQUEST,
         EVENT_TEXT_CHUNK,
+        EVENT_THINKING_CHUNK,
         EVENT_TOOL_CALL,
         EVENT_TOOL_RESULT,
         FALLBACK_CANDIDATE_ATTEMPTS,
@@ -60,6 +61,7 @@ if TYPE_CHECKING:
         SubagentInfo,
         _context_groups_of,
         _redact,
+        _refused_spawn_pin,
         _resolved_model_of,
         _route_unpinned_start,
         _RunCreditAccounting,
@@ -342,12 +344,12 @@ async def _run_inner_impl(
     #
     # The one sharing decision (``_sharing_plan``), which admission also read
     # to price this start: template execution, not ``keep``, the eligibility
-    # predicate, and no model / reasoning-effort pin.
+    # predicate, no reasoning-effort pin, and a model only where the parent's
+    # runtime takes one per session.
     #
     # An UNPINNED start may take a model from ``model.route``'s derived tiers
     # (``decisions.model_route_derive``, off by default). Decided before the
-    # sharing plan, which reads the routed model as a pin: a routed model
-    # cannot be applied to the parent's already-started runtime.
+    # sharing plan, which reads the routed model as a pin.
     await _route_unpinned_start(info, kind, self._manager._sessions)
     plan = self._manager._sharing_plan(
         info, child_aws_profile=await self._resolve_child_aws_profile(info)
@@ -413,9 +415,10 @@ async def _run_inner_impl(
     # both arms -- a resident subagent session would hold its MCP fleet on a
     # runtime nobody is using -- and what a later ``spawn_continue`` addresses is
     # the record the host kept: kiro-cli's transcript under
-    # ``<kiro home>/sessions/cli``, or the thread ``codex`` persists under
-    # ``CODEX_HOME``. Both are driven end to end with the shared session's runtime
-    # process dead before the continuation runs. The fail-closed resume guard
+    # ``<kiro home>/sessions/cli``, the thread ``codex`` persists under
+    # ``CODEX_HOME``, or the record a KAS engine keeps after ``session/close``.
+    # Each is driven end to end with the shared session's runtime process dead
+    # before the continuation runs. The fail-closed resume guard
     # below still applies, because a record can be pruned or released between the
     # two runs; it is one of two things standing between a shared-arm run and its
     # follow-up rather than the only one.
@@ -438,8 +441,26 @@ async def _run_inner_impl(
         self._manager._sessions.mark_continuable(session_key)
         self._manager._conversations[session_key] = time.monotonic()
     # The parent's shared runtime carries its workspace server, so a remote
-    # child gets its own; a start priced shared takes the top-up below.
-    use_session_sharing = plan.shared and not inherits_remote
+    # child gets its own; a start priced shared takes the top-up below. A KAS
+    # parent's process holds a bounded number of children; the check reserves the
+    # place in the same synchronous step, so racing starts cannot both take it.
+    use_session_sharing = (
+        plan.shared and not inherits_remote and not self._kas_shared_slot_taken(info)
+    )
+    # The run has placed itself: its reservation (or none) now counts toward the
+    # parent's places instead of admission's prediction, and ``_exec_started``
+    # now carries its in-startup count.
+    info._admitted_shared = False
+    info._startup_before_exec = False
+    if use_session_sharing:
+        placement = "shared: on the parent's runtime"
+    elif not plan.shared:
+        placement = f"dedicated: {plan.reason or 'not eligible'}"
+    elif inherits_remote:
+        placement = "dedicated: a remote session environment"
+    else:
+        placement = "dedicated: the KAS parent's process is full"
+    logger.info("Subagent %s session %s", info.id, placement)
     client, is_new, _resumed, is_cc, use_session_sharing = await _session.acquire_session(
         self,
         info,
@@ -471,6 +492,18 @@ async def _run_inner_impl(
             "may be locked by a live process or its files corrupt; "
             "re-spawn with a fresh task carrying a summary."
         )
+    # Fail CLOSED on a spawn whose own model pin the session withheld: the
+    # backend default would answer in its place, and the parent would read
+    # that answer as the named model's.
+    refused_pin = _refused_spawn_pin(info, client)
+    if refused_pin:
+        info.error_code = "model_unavailable"
+        raise RuntimeError(
+            f"model_unavailable: model {_redact(refused_pin)!r} is not served to this "
+            "account on this backend, so the run stopped before its prompt instead of "
+            "running on the backend default. Spawn again with a model from the "
+            "backend's list, or without model."
+        )
     # Intentionally check info.agent (not resolved `agent`) so only
     # explicitly requested agents skip _SYSTEM_PREFIX (defense-in-depth).
     named_agent = bool(info.agent and is_registered_agent_name(info.agent))
@@ -491,6 +524,12 @@ async def _run_inner_impl(
     # run never spends a turn discovering the absence for itself. Empty for a
     # healthy session, which leaves this prompt exactly as it was.
     message = self._spawn_mcp_notice(mcp_problems, info.crew_tools_withheld) + message
+    # One line on what works for AWS, on the child's first message only: its
+    # session gets no ``[AWS ACCESS]`` note from the turn's context.
+    if is_new and not _resumed:
+        from kiro_crew.context_assembly import aws_access
+
+        message = aws_access.subagent_line() + message
     # A spec field the claude session does not apply is named the same way.
     notice = await _session.spec_builtin_tools_notice(
         client, info, session_key, fresh=is_new and not _resumed
@@ -514,6 +553,9 @@ async def _run_inner_impl(
     _project = await _session.prepare_child_context(
         self, info, session_key, execution, own_worker=own_worker
     )
+    from kiro_crew.context_assembly import inclusion
+
+    _span: list[int] = []
     full_message, _ = await run_in_embed_pool(
         self._manager._ctx_builder.build_message,
         message,
@@ -540,6 +582,7 @@ async def _run_inner_impl(
         # its spec is found there too. A cold-started run with no cwd has a
         # per-run provider cwd that holds no templates.
         template_dir=effective_cwd or None,
+        **inclusion.shadow_span_kwargs(message, _span, info.memory_shadow),
     )
     # The one place the resolved scope and its cost are both known — without
     # this, "the sub-agent didn't know X" is undebuggable after the fact.
@@ -549,11 +592,15 @@ async def _run_inner_impl(
         ",".join(sorted(_groups)) or "conduct-only",
         len(full_message),
     )
+    if info.memory_shadow and is_new:
+        inclusion.log_memory_shadow("sub-agent", info.id, full_message, _span)
 
     result_text = ""
     # Text streamed since the run's last tool call: the final segment the
     # leaked-tool-call check reads at the end (see ``leaked_tool_call``).
     _final_segment = ""
+    # Where the prompt in flight began streaming into ``result_text``.
+    _prompt_text_start = 0
     turns = 0
     turn_limit = self._manager._effective_turn_limit(info)
     # Separate volume bound for child-origin permission escalations —
@@ -587,7 +634,7 @@ async def _run_inner_impl(
         is_finished_child_call as _child_call_finished,
     )
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, post_tool_identity
-    from kiro_crew.hook_output import bounded_hook_output
+    from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
     from kiro_crew.hooks import pre_tool_match_names
     from kiro_crew.subagent_manager.card_tool_titles import CardToolTitles
 
@@ -671,11 +718,14 @@ async def _run_inner_impl(
     _person_rejected = [False]
     _refusal_resumes = [0]
     # Whether the model wrote or called anything after the latest refusal.
-    # opencode answers ``reject_once`` by ending a clean turn ``end_turn`` on
-    # the refusal itself, which leaves it unanswered; other harnesses go on
-    # after a reject, so only opencode's clean ending is read as one.
+    # A harness with ``ends_turn_on_permission_reject`` (opencode, on
+    # ``reject_once``) ends a clean turn ``end_turn`` on the refusal itself,
+    # which leaves it unanswered; other harnesses go on after a reject, so only
+    # that clean ending is read as one.
     _refusal_answered = [False]
-    _reject_ends_turn = getattr(client, "is_opencode_backend", False) is True
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
+
+    _reject_ends_turn = capabilities_of(client).ends_turn_on_permission_reject
     # Set when the stream ends on a generate failure after real output.
     _kept_after_generate_failure = False
     # One run owns one immutable manager deadline. Capture a transport
@@ -761,7 +811,7 @@ async def _run_inner_impl(
         Non-transient errors and exhausted budgets propagate unchanged
         (handled by _run's generic exception arm → error tombstone).
         """
-        nonlocal _final_segment
+        nonlocal _final_segment, _prompt_text_start
         attempts = 0
 
         def _report_if_landed(ended: object) -> None:
@@ -815,6 +865,7 @@ async def _run_inner_impl(
         # prompt was built on. A continuation prompt carries no such line.
         from kiro_crew.llm_helpers import ActiveModelLine
         from kiro_crew.messaging.alternation_echo import drop_echo
+        from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
 
         _active_line = ActiveModelLine(full_message, client)
         msg = full_message
@@ -864,7 +915,16 @@ async def _run_inner_impl(
                 _refused_turn: LLMEvent | None = None
                 # The completion that ends this prompt, if the stream sent one.
                 _ended: LLMEvent | None = None
-                _prompt = _active_line.current() if msg is full_message else msg
+                # Any other prompt is one this run wrote (a stall nudge, a refused-turn
+                # resume, a Stop hook's reason, a continue). It quotes model-written
+                # text such as a call's title, so it goes out as injected context and
+                # a picture it names stays a path (``kiro_crew.prompt_segments``).
+                _prompt = (
+                    _active_line.current()
+                    if msg is full_message
+                    else SegmentedPrompt([(SOURCE_INJECTED, msg)])
+                )
+                _prompt_text_start = len(result_text)
                 # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
                 stream = drop_echo(
                     client.stream(_prompt)
@@ -900,6 +960,12 @@ async def _run_inner_impl(
                         # through the stop-recovery path.
                         self.lane_wait_for_status(info, _ev)
                     if _ev.kind == EVENT_COMPLETE:
+                        # The transport's own refusals that no steer delivered
+                        # are owed the same bounded resume as this run's.
+                        _host_refused = getattr(client, "undelivered_host_refusals", ())
+                        if isinstance(_host_refused, tuple) and _host_refused:
+                            _refused_call.extend(_host_refused)
+                            _refusal_answered[0] = False
                         _stop_c = classify_stop_reason(getattr(_ev, "stop_reason", ""))
                         if self._manager._stop_recovery_wanted(info, _stop_c):
                             _withheld = _ev
@@ -1049,11 +1115,11 @@ async def _run_inner_impl(
                 # is not retried here: the run reports it to the per-scope
                 # coordinator -- ONE schedule for every session on that
                 # scope -- and yields its lane slot until the scope wakes
-                # it by capacity. The in-turn ladder below stays for
+                # it by capacity; on a provider throttle a run with no task
+                # row waits there too, held in memory. The in-turn ladder below stays for
                 # transients no adapter classifies, for a manager without a
-                # durable queue, and for a run that has no task row at all
-                # (``None``: nothing records its wait and nothing else owns
-                # its work). A row another owner holds, a row that ended,
+                # durable queue, and for a coordinator that cannot hold the
+                # run (``None``). A row another owner holds, a row that ended,
                 # or a store that cannot say stops the run (``False``).
                 _signal = classify_exception(exc) if _dep_coordinator and not _swapped else None
                 if _signal is not None and not _signal.terminal:
@@ -1160,22 +1226,47 @@ async def _run_inner_impl(
     # waited for this turn.
     _turn_t0 = time.monotonic()
     _row_t0[0] = _turn_t0
-    from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_MODEL_FALLBACK, engine_served_model
+    from kiro_crew.agent_sdk.drivers.acp_vocab import (
+        EVENT_MODEL_FALLBACK,
+        STOP_REASON_REFUSAL,
+        engine_served_model,
+    )
+
+    _refused_text = ""  # what a refusal hop dropped, until a model answers after it
 
     # The harness the run is on: opencode names a Crew tool only in its title.
     _harness = getattr(getattr(client, "client", None), "backend", None)
     _harness = _harness if isinstance(_harness, str) else None
-    from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_PI
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+    _fused_names = _harness is not None and (
+        capabilities_for(_harness).names_crew_tools_by_fused_name
+    )
 
     def _harness_servers() -> tuple[str, ...]:
-        # pi and claude name a Crew tool only by a fused name, read as Crew's only
-        # for a server the session handed the harness; read at each dispatch, since
-        # a respawn hands the servers again.
+        # A harness with ``names_crew_tools_by_fused_name`` (pi, claude) names a
+        # Crew tool only by a fused name, read as Crew's only for a server the
+        # session handed the harness; read at each dispatch, since a respawn hands
+        # the servers again.
         names = getattr(getattr(client, "client", None), "_harness_mcp_server_names", None)
-        if _harness not in (ACP_BACKEND_PI, ACP_BACKEND_CLAUDE) or not callable(names):
+        if not _fused_names or not callable(names):
             return ()
         found = names()
         return tuple(found) if isinstance(found, (tuple, list)) else ()
+
+    from kiro_crew.context_management import cap_streaming_text
+    from kiro_crew.security import StreamRedactor
+
+    # The run's reasoning goes to its card and its status read only: never the
+    # result, its file or the parent's report. Redacted as a stream, so a
+    # credential split across two thinking chunks never reaches the wire.
+    _thinking = StreamRedactor()
+
+    async def _send_thinking(text: str) -> None:
+        if not text:
+            return
+        info.streaming_thinking = cap_streaming_text(info.streaming_thinking + text)
+        await self._manager._fire_event("subagent_thinking", info, {"text": text})
 
     async for event in _stream_with_transient_retry():
         # Refresh the activity clock for every event kind that BELONGS to
@@ -1211,6 +1302,10 @@ async def _run_inner_impl(
         # one.
         if not event.runtime_global:
             await self._manager._touch_activity(info)
+        if event.kind != EVENT_THINKING_CHUNK and not event.runtime_global:
+            # Any sender's frame may sit between two thoughts: release, never flush,
+            # so a credential split around it is still read whole.
+            await _send_thinking(_thinking.release_at_boundary())
         if event.kind == EVENT_TEXT_CHUNK:
             # The CC/raw provider only learns its served model once the
             # backend answers the first turn — by the first text chunk that
@@ -1236,6 +1331,8 @@ async def _run_inner_impl(
                         )
             result_text += event.text
             _final_segment += event.text
+            if event.text.strip():
+                _refused_text = ""  # a model answered after a refusal hop
             if not _attempt_has_text:
                 # The in-memory partial a stop or a cancel delivers. It
                 # keeps growing when the file cannot be written, which is
@@ -1256,6 +1353,9 @@ async def _run_inner_impl(
             else:
                 _result_file_started = await self._manager._start_result_file(info, result_text)
             await self._manager._fire_event("subagent_chunk", info, {"text": redacted})
+        elif event.kind == EVENT_THINKING_CHUNK:
+            # A thought's last plain word ("now.") goes with its chunk, not after the reply.
+            await _send_thinking(_thinking.feed(event.text) + _thinking.release_sentence_end())
         elif event.kind == EVENT_PERMISSION_REQUEST:
             # Both kiro-cli and claude-agent-acp surface tool calls via
             # session/request_permission. Every one is settled by the run's
@@ -1406,8 +1506,7 @@ async def _run_inner_impl(
             if settled.rung == "stopped":
                 # The ladder bailed this request for a stop that landed
                 # while it was being settled: the run ends here, as at the
-                # bail above. A person's no (a stop's cancel the approval
-                # wait turned into a denial) reads on: a stream the stop tore
+                # bail above. A person's no reads on: a stream the stop tore
                 # down raises at the next read, a live one meets the bail.
                 break
         elif event.kind == EVENT_MODEL_FALLBACK:
@@ -1425,6 +1524,24 @@ async def _run_inner_impl(
                     logger.debug(
                         "Failed to persist engine fallback model for %s", info.id, exc_info=True
                     )
+            _notice = event.model_fallback
+            if (
+                _notice is not None
+                and not _notice.promoted
+                and _notice.cause == "refused"
+                and _final_segment
+            ):
+                # The text this prompt streamed since the last tool call is the
+                # refused model's, not the answer: it leaves the result, the live
+                # partial and result.txt. An earlier prompt's preserved partial stays.
+                _cut = min(len(_final_segment), len(result_text) - _prompt_text_start)
+                if _cut > 0:
+                    if result_text[-_cut:].strip():
+                        _refused_text = result_text[-_cut:]
+                    result_text = result_text[:-_cut]
+                    _final_segment = _final_segment[:-_cut]
+                    info.streaming_text = cap_streaming_text(_redact(result_text))
+                    _result_file_started = await self._manager._start_result_file(info, result_text)
         elif event.kind == EVENT_AGENT_SWITCHED:
             # A mid-run mode switch runs a different agent, so ITS spec hooks gate
             # the permission requests that follow, not the previous agent's. An
@@ -1533,10 +1650,18 @@ async def _run_inner_impl(
                     _named = _pending_tool_ids.pop(event.tool_call_id, None)
                     # The child's own ACP session id, for its spec hooks only.
                     _sid = getattr(client, "session_id", "") if _spec.hooks else ""
-                    results = await self._manager.hook_store.fire(
+                    _post_output = _redact(event.tool_output or "")
+                    # The spec's hooks get the longer copy of a result the ACP hold cut.
+                    _spec_output = (
+                        _redact(event.hook_tool_output) if event.hook_tool_output else _post_output
+                    )
+                    await self._manager.hook_store.fire(
                         HOOK_EVENT_POST_TOOL_USE,
                         tool_name=_tool_name,
-                        tool_response=bounded_hook_output(_redact(event.tool_output or "")),
+                        tool_response=bounded_hook_output(_post_output),
+                        extra_hooks_tool_response=spec_hook_output(
+                            _spec_output, event.hook_tool_output_cut
+                        ),
                         # This child's own key, for per-session attribution;
                         # parent_session_key below names who spawned it.
                         session_key=session_key,
@@ -1559,17 +1684,15 @@ async def _run_inner_impl(
                         ),
                         acp_session_id=_sid if isinstance(_sid, str) and _sid else None,
                     )
-                    for r in results or ():
-                        if r.exit_code not in (0, 2):
-                            logger.warning(
-                                "Hook %s (%s) failed: %s", r.hook_name, r.event, r.failure_detail
-                            )
                 except Exception:
                     logger.warning("PostToolUse hook error in subagent", exc_info=True)
         elif event.kind == EVENT_COMPLETE:
             _complete_event = event
             usage.settle(event)
             break
+
+    # The run's end lands whatever the thinking redactor still holds.
+    await _send_thinking(_thinking.flush())
 
     # A provider may finish without an explicit completion event. Its
     # current prompt stats are still the authoritative billing record.
@@ -1582,6 +1705,12 @@ async def _run_inner_impl(
     from kiro_crew.messaging.driver import strip_steering_markers
     from kiro_crew.session_directive import strip_quoted_markers
 
+    if _refused_text and getattr(_complete_event, "stop_reason", "") == STOP_REASON_REFUSAL:
+        result_text += _refused_text  # nothing answered: keep the provider's words
+        if _result_file_started:
+            # The hop cut them from result.txt, which a refused ending never rewrites.
+            # On the loop, like the warning below: no await before the ending.
+            write_result_chunk(info.id, _refused_text)
     result_text = strip_quoted_markers(strip_steering_markers(result_text))
     # Strip [OPTIONS: ...] tags and redact sensitive content
     cleaned, _ = extract_options(result_text) if result_text else (result_text, [])

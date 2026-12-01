@@ -33,7 +33,7 @@ from kiro_crew.config import write_provenance
 from kiro_crew.dashboard.change_cards import CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
 from kiro_crew.dashboard.handlers import mcp as mcp_mod
-from kiro_crew.dashboard.handlers import mcp_custom, request_server_page
+from kiro_crew.dashboard.handlers import mcp_custom, mcp_project_file, request_server_page
 from kiro_crew.dashboard.handlers import template_server_request as tsr
 from kiro_crew.security.paths import sensitive_write_path_refusal
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -76,8 +76,8 @@ class _Null:
         return None
 
 
-@pytest.fixture
-def env(tmp_path, monkeypatch):
+@pytest.fixture(name="env")
+def env_fixture(tmp_path, monkeypatch):
     from kiro_crew import agent as agent_facade
     from kiro_crew.config import paths
     from kiro_crew.dashboard.handlers import _shared
@@ -99,6 +99,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_mod, "_MCP_LOCK_PATH", tmp_path / "kiro.mcp.lock")
     monkeypatch.setattr(routes, "sel", lambda: _Null())
     monkeypatch.setattr(mcp_custom, "sel", lambda: _Null())
+    monkeypatch.setattr(mcp_project_file, "sel", lambda: _Null())
     monkeypatch.setattr(tsr, "_audit", lambda *a, **k: None)
 
     async def rebuilt() -> bool:
@@ -134,6 +135,7 @@ def _app(store: CardStore, seen: dict[str, Any]) -> web.Application:
     app.router.add_put("/api/mcp/custom/{name}", mcp_custom.api_mcp_custom_update)
     app.router.add_post("/api/mcp/remove", mcp_mod.api_mcp_remove)
     app.router.add_post("/api/mcp/apply", mcp_mod.api_mcp_apply)
+    app.router.add_post("/api/mcp/project-file", mcp_project_file.api_mcp_project_file)
     app.router.add_post("/api/sessions/restart", restart)
 
     async def launch(request: web.Request) -> web.Response:
@@ -238,8 +240,11 @@ def test_add_raises_a_card_and_apply_writes_the_entry_it_showed(env, tmp_path):
     assert rows["Command"]["after"] == "npx -y @acme/weather-mcp"
     assert rows["Environment"]["add"] == ["CITY=Paris"]
     assert card["params"]["use_now"] is True
-    assert statuses == [200, 200]
+    assert rows["Sharing"] == {"label": "Sharing", "after": "Off"}
+    assert statuses == [200, 200, 200]
     assert _stored(env)["weather"] == ENTRY
+    # The folder claim keeps it per chat, recorded so auto-share does not share it.
+    assert env["stubs"] == [{"name": "weather", "stub": False, "cwd_use": "uses_cwd"}]
     assert env["restarts"] == 1
 
 
@@ -343,8 +348,12 @@ def test_use_in_open_chats_now_unchecked_drops_the_restart(env, tmp_path):
         return unchecked, await _apply(c, unchecked)
 
     card, statuses = _run(store, env, go)
-    assert [s["path"] for s in card["plan"]["apply"]] == ["/api/mcp/custom"]
-    assert statuses == [200]
+    # Recording the off stops nothing running, so it adds no restart.
+    assert [s["path"] for s in card["plan"]["apply"]] == [
+        "/api/mcp/custom",
+        "/api/mcp-gateway/servers/stub",
+    ]
+    assert statuses == [200, 200]
     assert _stored(env)["weather"] == ENTRY
     assert env["restarts"] == 0
 
@@ -530,10 +539,13 @@ def test_a_safe_server_is_offered_sharing_checked_and_unticking_it_keeps_one_cop
         "/api/sessions/restart",
     ]
     assert _offer(unticked) == {"field": "share_offer", "label": "Sharing", "after": False}
+    # The untick is recorded as an off, so the gateway's auto-share keeps it per chat.
     assert [s["path"].split("?")[0] for s in unticked["plan"]["apply"]] == [
         "/api/mcp/custom",
+        "/api/mcp-gateway/servers/stub",
         "/api/sessions/restart",
     ]
+    assert unticked["plan"]["apply"][1]["body"] == {"name": "weather", "stub": False}
 
 
 def test_sharing_applies_with_the_launch_the_write_produced(env, tmp_path):
@@ -592,7 +604,14 @@ def test_a_server_that_is_not_safe_to_share_has_no_box(env, tmp_path, body):
     status, card = _run(store, env, go)
     assert status == 200, card
     assert _offer(card) is None
-    assert not [s for s in card["plan"]["apply"] if "mcp-gateway" in s["path"]]
+    gateway = [s for s in card["plan"]["apply"] if "mcp-gateway" in s["path"]]
+    if "url" in body["entry"]:
+        assert gateway == []
+    else:
+        # Kept per chat and recorded, so the gateway's auto-share leaves it alone.
+        assert [s["body"] for s in gateway] == [
+            {"name": "weather", "stub": False, "cwd_use": "uses_cwd"}
+        ]
 
 
 @pytest.mark.parametrize("field", ["args", "env"])
@@ -1364,11 +1383,12 @@ def test_card_rows_match_exactly_the_entry_apply_stores(env, tmp_path, action, b
             },
         )
         assert status == 200, card
-        assert await _apply(c, card) == [200, 200]
+        assert set(await _apply(c, card)) == {200}
         return card
 
     card = _run(store, env, go)
-    assert card["changes"] == entry_rows(before, _stored(env)["weather"])
+    entry_changes = [r for r in card["changes"] if r.get("label") != "Sharing"]
+    assert entry_changes == entry_rows(before, _stored(env)["weather"])
 
 
 @pytest.mark.parametrize("disabled", [True, False])
@@ -1469,6 +1489,7 @@ def test_an_add_for_kiro_cli_names_its_file_and_writes_both_stores(env, tmp_path
     "body",
     [
         {"action": "remove", "server": "weather", "target": "kiro-cli"},
+        {"action": "remove", "server": "weather", "target": "project"},
         {**ADD, "target": "elsewhere"},
     ],
 )

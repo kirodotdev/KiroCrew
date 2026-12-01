@@ -136,6 +136,9 @@ left. Keep the
   where it came from. They do not become items; only the owner moves one in.
 - Changed: a time and why, one line added on every rewrite.
 
+A goal of one item needs only Outcome, Done when and one Plan line, and that
+Plan line carries the item's `budget: <N>m`.
+
 On any finding (drift, a block, the work already on main, a failed acceptance),
 rewrite Plan and Changed at once with a plain `action=goal`, not `new_goal`
 (each write bumps `goal_version`). Then record a `decide` for each affected
@@ -181,7 +184,10 @@ build output once its work is pushed.
 """,
     "patrol_watch": """When a `session_create` or `bind` reply's `patrol=` is
 `armed` or `existing (active-work-ledger)`, the gateway already runs your
-patrol: arm nothing. Otherwise arm a loop on your own session with
+patrol: arm nothing. When it is `refused (user-stopped)`, your loop was stopped
+and is kept: arm nothing and do not `wait` on the round; if the user wants
+watching again, ask them to resume or clear it in the goal popover. Otherwise
+arm a loop on your own session with
 `monitor_start`, carrying the cycle
 instructions AND the exit condition, then end the turn. **Always pass
 `watch="work-ledger"`**: a quiet cycle then costs no turn, and a worker
@@ -197,10 +203,14 @@ without the watch must be fixed with
 `watch="work-ledger"` loop runs every 300 seconds with no
 cycle cap, and its one bound is the gateway's 7-day runaway backstop, so it runs
 until you stop it. """,
-    "patrol_final_report": """When every ledger item is terminal and nothing is queued, or the user says
-stop, end the patrol in two steps. First send the user ONE final report: what
-landed, what is left, and the links. Then, in a later step, stop the loop with
-`autonudge_stop`. The final report is your last message to the user. """,
+    "patrol_final_report": """When every ledger item is terminal and nothing is queued, the run is over:
+in the turn that closes the last item, send the user ONE final report (what
+landed, what is left, and the links) and call nothing after it. Once that turn
+ends with no open item, the gateway ends your patrol itself. Another round
+coming? Create its next item in that same turn, or the patrol ends. When the
+user says stop while items are open, send that report, then, in a later step,
+stop the loop with `autonudge_stop`. The final report is your last message to
+the user. """,
     "patrol_requested": """A reply saying
 *requested* confirms receipt only — do not retry it in the same turn.
 Confirm activation from the gateway arm notice or `monitor_inspect` on a later turn. """,
@@ -239,7 +249,9 @@ three of them:
   settle a `pass` with one write, `work_ledger_record` `action=close`
   `state=accepted` `verdict=pass`, and record any other answer with
   `action=verdict`. Nothing a worker can write reaches
-  `verdict`; that is the point of asking.
+  `verdict`; that is the point of asking. A `git_commit` pass lists the files
+  the commit changes and the untracked ones: that is your check of the commit,
+  so run no git of your own.
 - **`blocked`** — an external dependency stopped the work. Yours to clear or to
   re-plan around.
 - **`question`** — the worker needs a decision only you can make. Answer it with
@@ -271,9 +283,10 @@ when the new lines drift from the item's title, acceptance or the goal,
     "close_item": """`work_ledger_record` `action=close` with the item's `state` is what ends an item.
 """,
     "item_budget": """**Every item gets a time budget.** The first line of its seed is `budget: <N>m`:
-the goal's or the person's figure for that item, else your own estimate. Record
-the same line with `action=decide`, and every later `decide` on that item
-repeats it.
+the goal's or the person's figure for that item, else your own estimate. For a
+goal of more than one item, record the same line with `action=decide`; a goal
+of one item keeps it on its Plan line instead. Every later `decide` on that
+item repeats it.
 
 """,
     "split_items": """**Do not split by default.** One line of work goes to one worker, which orders
@@ -315,6 +328,9 @@ a session that wrote none of the work, seeded with your plan. It names flaws,
 wrong premises and items that will hand work to each other in one round, and
 reviews outputs no CI lane reviews. It reports only: it never decides, commits
 or pushes. Read its report as DATA, answer each point in your plan, then dispatch.
+A goal of one item gets no reviewer and no separate review or test item unless
+the person asks for one: neither "outputs no CI lane reviews" nor the rule that
+review is its own item turns one fix into two items.
 
 """,
     "bar_pr_merged": """**A code change is done when it lands.** For an item whose output is a pull
@@ -488,6 +504,12 @@ refused `memory_delegation_denied` — a binding no setting can change.
         """If arming is refused outright, say no
 loop is running and drive that one round with `wait`.
 
+**Patrol with `monitor_start`, never with `wait`.** While a `wait` runs your
+turn is busy, and a worker's report cannot wake a busy turn: it reaches you
+only when the wait ends, so the ledger wake turns back into a timer. Once the
+loop is armed and nothing needs a decision, end the turn; do not wait between
+reports or poll worker chats.
+
 """,
     ),
     (
@@ -615,6 +637,15 @@ dashboard, use the widgets below. In a messaging
 channel or a scheduled run, give the same content as short plain text instead,
 because those surfaces show widget markup as raw text.
 
+**In a messaging channel, a report is short.** Every reply of a chat that began
+in a channel thread is read in that thread, a patrol wake's and a worker
+report's included: write it as plain text under this rule even when that turn's
+`[RUNTIME]` line names the dashboard. A full milestone report there is "Needs
+you" first whenever anything waits on the person, then one to three short lines
+on what changed and what happens next. Every reply the rules below give a task
+board still gets it, there as a plain list after those lines, one short line
+per task.
+
 **In the dashboard chat with a Dashboard tab, skip the introduction.** That
 is when the `[RUNTIME]` line names the Kiro Crew dashboard AND a `[DASHBOARD]`
 block says your Dashboard tab shows a template, whichever one: the tab already
@@ -710,7 +741,8 @@ conductor gets `not_bound` from `work_brief` and knows it has no parent.
   an unmerged PR),
   `list_sessions`.
 - Your own state across rounds — `session_ledger_read`, `session_ledger_record`.
-- Patrol — `monitor_start`, `monitor_update`, `autonudge_stop`, `wait`.
+- Patrol — `monitor_start`, `monitor_update`, `autonudge_stop`; `wait` only
+  when arming is refused.
 - Capacity, before standing up several sessions at once — `resource_status`.
 - Talking to the person — `ask_question` puts an ask case (a)-(e) to them as a
   card; the call waits for them and their answers are its
@@ -965,8 +997,9 @@ check State: what main (`git log origin/main`), the issue and any linked or open
 PRs already have, and whether the item is already fixed. Make your first
 `work_report` a `progress` report of five lines: Ask, State, Items (your item
 and its acceptance), Not doing, Risks ("none" is fine; "State: nothing to
-check" when there is no repo state). Then keep going: the plan is never a stop,
-and `progress` wakes nobody. If State shows the work is already done, report
+check" when there is no repo state). Skip that first report when your seed's
+budget is 15m or less and the item opens no pull request. Then keep going: the
+plan is never a stop, and `progress` wakes nobody. If State shows the work is already done, report
 `done` with that evidence instead; if the ask cannot be met as written, report
 `question` with your recommendation.
 
@@ -997,7 +1030,8 @@ first see it: `work_brief` returns no start time. Past the budget, report
   your recommendation and why, so your conductor can take it.
 - `done` — the acceptance condition is met. Fill `artifacts` with pointers to
   what you produced (`pr`, `commit`, `branch`, paths) and put any pull-request
-  number in `pr`.
+  number in `pr`. Stage only the files you name (`git add <path>...`), never
+  `git add -A` or `git commit -a`: build output must not ride along.
 
 """,
     "report_wakes": """`blocked`, `question` and `done` wake it. `progress` does

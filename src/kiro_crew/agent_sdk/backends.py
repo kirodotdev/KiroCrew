@@ -188,6 +188,8 @@ with no row here.
      - driver-internal (whether the model is a launch argument, so the startup
        apply sends nothing and a mid-session switch relaunches the process and
        reloads the session)
+   * - ``ACP_BACKENDS_MODEL_PER_SESSION``
+     - semantic question (``SessionCapabilities.takes_model_per_session``)
    * - ``ACP_BACKENDS_EFFORT_AT_LAUNCH``
      - driver-internal (whether the reasoning effort is a launch argument, so a
        change relaunches the process and reloads the session)
@@ -228,6 +230,9 @@ with no row here.
        and the dashboard's approve-for-me route)
    * - ``ACP_BACKENDS_ADVERTISED_MODEL_SELECTION``
      - semantic question (``SessionCapabilities.resolves_model_from_advertised_list``)
+   * - ``ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE``
+     - driver-internal (whether a session's advertised list that drops ids replaces
+       the saved cross-session model list at once rather than after a second read)
    * - ``ACP_BACKENDS_SEED_LOCAL_SETTINGS``
      - driver-internal (whether ``settings.local.json`` is re-seeded on switch)
    * - ``ACP_BACKENDS_AGENT_STARTED_TURNS``
@@ -273,7 +278,8 @@ with no row here.
        the dashboard's compaction card folds)
    * - ``ACP_BACKENDS_TOOL_TITLE_REFINEMENT``
      - semantic question (``SessionCapabilities.refines_tool_call_titles``: whether
-       a Crew-spawned subagent's card takes a ``tool_call_update``'s title)
+       a Crew-spawned subagent's card, or a channel turn's task card, takes a
+       ``tool_call_update``'s title)
    * - ``ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS``
      - semantic question (``SessionCapabilities.runs_own_slash_commands``)
    * - ``ACP_BACKENDS_NATIVE_WORKFLOWS``
@@ -358,7 +364,9 @@ with no row here.
    * - ``ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD``
      - context assembly (whether that steering load leaves out the project's
        ``AGENTS.md`` because the harness reads it from its working directory,
-       asked through ``drivers.acp.reads_project_agents_md``)
+       asked through ``drivers.acp.reads_project_agents_md``; claude is out of the
+       set and leaves it out per session instead, through
+       ``context_assembly.agent_spec.harness_reads_agents_md``)
    * - ``ACP_BACKENDS_HOST_AUTH_CALLBACK``
      - driver-internal (whether the reader loop may answer the engine's
        ``_kiro/auth/getAccessToken`` from Crew's own vault)
@@ -373,7 +381,7 @@ with no row here.
      - driver-internal (whether a timed-out session start names the unanswered
        starts and mode switches it was sent behind on the same process)
    * - ``ACP_BACKENDS_HARNESS_OWNED_SESSIONS``
-     - driver-internal (whether ``session/load`` is gated on a Crew-side transcript)
+     - driver-internal (whether a restore is gated on a Crew-side transcript)
    * - ``ACP_BACKENDS_LOAD_WITHOUT_MODES``
      - driver-internal (whether a successful session-restore result carries no
        ``modes`` block)
@@ -515,9 +523,9 @@ ACP_BACKEND_COPILOT = "copilot"
 # Strands interrupt, so Crew loads the project through its own gate module, which
 # raises one for every tool call -- see :data:`Routing.VERIFIED_GATE_EXTENSION`.
 #
-# VERIFIED RANGE: @strands-agents/cli 0.2.4 over strands-harness 0.3.3 /
-# strands-agents 1.63.0. The captures (``test/fixtures/acp_frames/strands/``) were
-# taken on 0.2.3; the published 0.2.4 package differs from it only in its version.
+# VERIFIED RANGE: @strands-agents/cli 0.6.0 over strands-harness 0.6.0 /
+# strands-agents 1.67.0, the release the captures (``test/fixtures/acp_frames/strands/``)
+# were taken on.
 ACP_BACKEND_STRANDS = "strands"
 # MiMo Code: Xiaomi's fork of OpenCode, a single binary that serves ACP itself
 # (``mimo acp``). It keeps OpenCode's permission rule algebra and its
@@ -1432,6 +1440,7 @@ from kiro_crew.agent_sdk.backends_launch import (  # noqa: E402,F401 - re-export
     COPILOT_VERIFIED_VERSION,
     NODE_ADAPTER_ENTRY_SEGMENTS,
     STRANDS_NODE_FLOOR,
+    STRANDS_PYTHON_CRT_REQUIREMENT,
     STRANDS_PYTHON_REQUIREMENT,
     STRANDS_VERIFIED_VERSION,
     SelfServedLaunch,
@@ -1478,6 +1487,7 @@ from kiro_crew.agent_sdk.backends_models import (  # noqa: E402,F401 - re-export
     _MODEL_REFUSAL_PHRASE_BY_BACKEND,
     _MODEL_REGISTRY_NAMESPACE_BY_BACKEND,
     ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
+    ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE,
     ACP_BACKENDS_APPROVE_FOR_ME,
     ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL,
     ACP_BACKENDS_DEFAULT_PSEUDO_MODEL,
@@ -1487,6 +1497,7 @@ from kiro_crew.agent_sdk.backends_models import (  # noqa: E402,F401 - re-export
     ACP_BACKENDS_FAST_MODE_CONFIG_OPTION,
     ACP_BACKENDS_MODEL_AT_LAUNCH,
     ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
+    ACP_BACKENDS_MODEL_PER_SESSION,
     ACP_BACKENDS_MODEL_SELECT_UNCHECKED,
     ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION,
     ACP_BACKENDS_SEED_LOCAL_SETTINGS,

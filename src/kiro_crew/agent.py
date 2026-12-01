@@ -98,6 +98,7 @@ from kiro_crew.agent_parts.shared_home import (
     _PROVENANCE_SPEC_CAP_BYTES,
     _PROVENANCE_TOTAL_BUDGET_BYTES,
     _audit_allowed_shared_write,
+    _damaged_spec_declined_hint,
     _decline_shared_agent_home,
     _declined_home_warned,
     _existing_specs_are_mine,
@@ -176,6 +177,7 @@ from kiro_crew.agent_parts.spec_lookup import (
     _spec_path_is_safe,
     _spec_path_shape_refusal,
     agent_spec_path,
+    is_installed_agents_dir,
     markdown_spec_for_agent,
     session_agent_spec_path,
 )
@@ -221,6 +223,7 @@ from kiro_crew.agent_parts.spec_rebuild import (
     _rebuild_answer_generation,
     _rebuild_incomplete,
     _reproject_holding_the_lock,
+    _set_aside_damaged_main_spec,
     _spec_unresolvable_refusal,
     _stem_claimant_fork,
     _tracks_rebuild_outcome,
@@ -281,6 +284,8 @@ from kiro_crew.config.paths import (
     ambient_agents_dir,
     isolated_agents_dir,
     kiro_agents_dir,
+    kiro_home,
+    project_agents_dir,
     shared_kiro_agents_writable,
 )
 from kiro_crew.env import (
@@ -463,6 +468,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         _SOURCE_OWNED_MCP_KEYS,
         MCP_PATH_HINT,
         _app_owned_mcp_keys,
+        _app_owned_mcp_server_apps,
         _collect_app_mcp_servers,
         _declares_server,
         _extra_mcp_scope_globals,
@@ -609,7 +615,20 @@ class SharedAgentHomeRefused(OSError):
     """
 
 
-_KIRO_MCP_JSON = Path.home() / ".kiro" / "settings" / "mcp.json"
+# kiro-cli's own global MCP file, under ``KIRO_HOME`` when that is set, as
+# kiro-cli and the gateway's rewriter read it. An override hook read through
+# :func:`_kiro_mcp_json`, never a path resolved at import time
+# (``test_lazy_data_home_paths``); tests patch the hook.
+_KIRO_MCP_JSON: Path | None = None
+
+
+def _kiro_mcp_json() -> Path:
+    """kiro-cli's global ``settings/mcp.json``: the override hook, else under ``kiro_home()``."""
+    if _KIRO_MCP_JSON is not None:
+        return _KIRO_MCP_JSON
+    return kiro_home() / "settings" / "mcp.json"
+
+
 # Well-known Claude Code global MCP config. The core does not read this at
 # rebuild/discovery/apply time (OSS is Kiro-only); a companion contributes it as
 # a scope via the extra_mcp_scopes() CPP seam. Retained as the canonical path
@@ -1065,6 +1084,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "_extra_mcp_scope_globals",
         "_collect_app_mcp_servers",
         "_app_owned_mcp_keys",
+        "_app_owned_mcp_server_apps",
         "_declares_server",
         "_SOURCE_OWNED_MCP_KEYS",
         "_merge_source_owned",

@@ -529,7 +529,7 @@ class TestWaitTool:
         out, clock, rec, _ = self._run(
             {"seconds": 120, "reason": "waiting on CI"}, strict_key="", post=post
         )
-        assert out == "Waited 120s. Resuming: waiting on CI"
+        assert out == "Waited 120.0s of the requested 120s. Resuming: waiting on CI"
         # No wait_id is published without an authoritative identity, and no
         # retirement POST is sent because nothing was ever published.
         assert [body for _, body in posts] == [{}, {}]
@@ -552,7 +552,7 @@ class TestWaitTool:
         out, clock, _rec, _ = self._run(
             {"seconds": 60, "reason": "deploy"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out == "Waited 60s. Resuming: deploy"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: deploy"
         first = posts[0][1]
         assert first["seconds"] == 60
         assert first["remaining"] == 60
@@ -576,11 +576,33 @@ class TestWaitTool:
         out, clock, _rec, _ = self._run(
             {"seconds": 300, "reason": "review"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out.startswith("Wait ended early by the user after 5s of 300s.")
+        assert out.startswith("Wait ended early by the user after 5.0s of the requested 300s.")
         assert out.endswith("Resuming: review")
         # One sleep happened between the ignored reply and the matching one.
         assert clock.slept == [5.0]
         assert seen[-1] == {"wait_id": seen[0]["wait_id"], "wait_done": True}
+
+    def _step_at(self, now: float, *, end_wait: bool) -> str | None:
+        """Step a 300s sleep once at ``now`` on the clock its deadline uses."""
+        from kiro_crew.mcp_tools.control import _WaitStep
+
+        clock = _FakeClock()
+        with patch.object(mcp_core, "time", clock):
+            step = _WaitStep(seconds=300, reason_safe="review", identified=True)
+            reply = {"end_wait": step.wait_id} if end_wait else {}
+            with patch.object(mcp_core, "_post", lambda *a, **k: reply):
+                clock.now = now
+                return step.step()
+
+    def test_an_early_end_reports_the_measured_time(self) -> None:
+        assert self._step_at(42.37, end_wait=True) == (
+            "Wait ended early by the user after 42.4s of the requested 300s. Resuming: review"
+        )
+
+    def test_a_late_step_reports_the_time_that_really_passed(self) -> None:
+        assert self._step_at(307.3, end_wait=False) == (
+            "Waited 307.3s of the requested 300s. Resuming: review"
+        )
 
     def test_an_unidentified_sleep_ignores_an_end_wait_reply(self) -> None:
         def post(path, body=None, **_kw):
@@ -588,7 +610,7 @@ class TestWaitTool:
             return {"end_wait": "whatever"}
 
         out, clock, _rec, _ = self._run({"seconds": 60, "reason": "x"}, strict_key="", post=post)
-        assert out == "Waited 60s. Resuming: x"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: x"
         assert clock.slept == [60.0]
 
     def test_a_failing_keepalive_is_best_effort(self) -> None:
@@ -598,7 +620,7 @@ class TestWaitTool:
         out, clock, _rec, _ = self._run(
             {"seconds": 60, "reason": "x"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out == "Waited 60s. Resuming: x"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: x"
         assert clock.slept == [5.0] * 12
 
     def test_a_failing_retirement_post_does_not_break_the_result(self) -> None:
@@ -614,7 +636,7 @@ class TestWaitTool:
         out, _clock, _rec, _ = self._run(
             {"seconds": 60, "reason": "x"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out == "Waited 60s. Resuming: x"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: x"
         assert calls[-1]["wait_done"] is True
 
     def test_cancellation_retires_the_card_and_never_reports_success(self) -> None:
@@ -648,7 +670,7 @@ class TestWaitTool:
             post=lambda *a, **k: {},
         )
         assert _KEY not in out
-        assert out.startswith("Waited 60s. Resuming: ")
+        assert out.startswith("Waited 60.0s of the requested 60s. Resuming: ")
 
 
 # ── spawn_status / learn_* / task_run ───────────────────────────────────

@@ -452,6 +452,8 @@ class ChannelTurns:
     * ``notice(reply_to, session_key, provider)`` -- post-turn threshold handling.
     * ``surface()`` -- runs after the record of a turn that opened its conversation.
     * ``restricted(session_key)`` -- whether a shutdown refusal may NOT be spooled.
+    * ``blocks_reads(session_key)`` -- whether the turn's prompt takes NO memory or
+      lessons (a ``temporary`` conversation). Unset, every turn reads, as before.
     * ``slot_state()`` -- the dashboard state the crew-log opener reads the slot's
       workspace from; defaults to ``dispatcher.dashboard_state``.
     * ``approvals`` -- the grant and the window sweep (:class:`Approvals`).
@@ -470,6 +472,7 @@ class ChannelTurns:
         notice: Callable[[Any, str, Any], Awaitable[None]] | None = None,
         surface: Callable[[], Awaitable[None]] | None = None,
         restricted: Callable[[str], Awaitable[bool]] | None = None,
+        blocks_reads: Callable[[str], Awaitable[bool]] | None = None,
         conv_log: Any = None,
         slot_state: Callable[[], Any] | None = None,
         approvals: Approvals = Approvals(),
@@ -484,6 +487,7 @@ class ChannelTurns:
         self._notice = notice
         self._surface = surface
         self._restricted = restricted
+        self._blocks_reads = blocks_reads
         self._conv_log = conv_log
         self._slot_state = slot_state
         self._approvals = approvals
@@ -499,6 +503,7 @@ class ChannelTurns:
         prepare: Callable[[Any, str], Awaitable[str]] | None = None,
         monitor: MonitorWake | None = None,
         skill_trigger_text: str | None = None,
+        quick_prompts: bool = True,
     ) -> TurnOutcome:
         """Answer *text* from *asker*, rendering into *renderer*.
 
@@ -510,6 +515,8 @@ class ChannelTurns:
         idempotent, and an empty answer ends the turn EMPTY with nothing recorded.
         *skill_trigger_text*, when given, is what skill triggers match instead of
         *text*: a turn Kiro Crew generated names the words its sender wrote.
+        *quick_prompts* off sends a leading quick-prompt token as written: a
+        tapped chat option passes it, because the model wrote that label.
 
         Every classified ending returns a :class:`TurnOutcome`. Once the turn body
         is entered only ``CancelledError`` propagates, after the turn is finalized --
@@ -549,6 +556,7 @@ class ChannelTurns:
             prepare=prepare,
             monitor=monitor,
             skill_trigger_text=skill_trigger_text,
+            quick_prompts=quick_prompts,
         )
 
     def _opens_crew_log(self, asker: Asker) -> bool:
@@ -686,6 +694,8 @@ class ChannelTurns:
         quiet: bool = False,
         monitor: MonitorWake | None = None,
         skill_trigger_text: str | None = None,
+        quick_prompts: bool = True,
+        text_injected: bool = False,
     ) -> TurnOutcome:
         """Run one turn from fully resolved inputs; :meth:`answer` resolves them.
 
@@ -694,7 +704,10 @@ class ChannelTurns:
         the mute read with :func:`drive_turn`'s :func:`conversation_is_muted`.
         *quiet* silences the tool-less and memory refusals without touching the
         record, which is all ``ChannelTurn.unprompted`` ever meant.
-        *skill_trigger_text* is handed to ``build_message`` unchanged.
+        *skill_trigger_text* and *quick_prompts* are handed to ``build_message``
+        unchanged. *text_injected* marks a turn whose text the person did not
+        write: its whole prompt goes out as injected context
+        (:mod:`kiro_crew.prompt_segments`), so a picture the text names stays a path.
         """
         channel = self.channel
         sessions = self._sessions
@@ -710,6 +723,7 @@ class ChannelTurns:
         # session is acquired.
         if Drift.NO_GOVERNANCE_BACKSTOP not in drift and not await inbound_permitted(channel):
             return self._outcome(Verdict.DENIED, monitor)
+        from kiro_crew import running_bot_turns
         from kiro_crew.start_priority import StartPriority  # noqa: F811
         from kiro_crew.stats import Stats  # in-function: keeps them off the facade
 
@@ -849,6 +863,7 @@ class ChannelTurns:
         prompt = text
         accumulated = ""
         verdict = Verdict.FAILED
+        bot_turn = object()
         try:
             # ── Hook auto-reply: answer and stop, without acquiring a session ──
             # A ``HOOK_REPLY`` from the context builder's user-defined hooks
@@ -1079,6 +1094,9 @@ class ChannelTurns:
                         )
                         verdict = Verdict.ABANDONED
                         return self._outcome(verdict, monitor, acquired=True)
+                await running_bot_turns.begin_channel(
+                    bot_turn, sessions, session_key, session_agent, extra.get("crew_agent")
+                )
                 if retry_guard is not None:
                     retry_guard.provider = provider
                 if prepare is not None:
@@ -1176,6 +1194,11 @@ class ChannelTurns:
                 # This conversation's own silo comes from the session's RECORDED
                 # binding (``memory_store`` above), never from ``agent``: that is a
                 # kiro-cli template id, a namespace disjoint from ``cfg.agents``.
+                # Temporary reads NO memory: refusing the transcript write alone
+                # would still put stored memories and lessons into this prompt.
+                blocks_reads = self._blocks_reads is not None and await self._blocks_reads(
+                    session_key
+                )
                 # Off-loop: build_message embeds the episodic query (blocking urllib).
                 full_message, _ = await run_in_embed_pool(
                     ctx_builder.build_message,
@@ -1188,15 +1211,21 @@ class ChannelTurns:
                     resumed=resumed,
                     needs_reinjection=needs_reinjection,
                     minimal_context=minimal_context,
+                    blocks_reads=blocks_reads,
                     runtime_source=channel,
                     context_provider=provider,
                     user_display_name=asker.display_name,
                     skill_trigger_text=skill_trigger_text,
+                    quick_prompts=quick_prompts,
                     tab_notices=bracket.tab_notices,
                     **typed_text_span(cancelled_preamble, prompt),
                     # A wake has nobody waiting on it, and a refused one stops its monitor.
                     _admission_timeout=None if monitor else TURN_BUILD_ADMISSION_TIMEOUT_SECS,
                 )
+                if text_injected:
+                    from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
+
+                    full_message = SegmentedPrompt([(SOURCE_INJECTED, full_message)])
                 # A monitor wake runs with nobody watching: a governance check
                 # that cannot be evaluated refuses the call.
                 tool_gate = build_tool_gate(
@@ -1613,6 +1642,7 @@ class ChannelTurns:
                             exc_info=True,
                         )
         finally:
+            running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
             # An approval window the driver never awaited -- the prompt went out and
             # the turn then ended before the decider -- has no wait of its own to
             # close it, so it would outlive this turn with its nonce still armed.
@@ -1698,6 +1728,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
             turn.conversation_id,
             route=turn.inbound_route,
             start_priority=turn.start_priority,
+            owner=turn.owner,
             audit_caller=turn.audit_caller,
             origin=turn.origin_conversation,
             display_name=turn.user_display_name,
@@ -1716,6 +1747,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
         is_muted=lambda: conversation_is_muted(sessions, turn),
         quiet=turn.unprompted,
         skill_trigger_text=turn.skill_trigger_text,
+        quick_prompts=turn.quick_prompts,
     )
 
 

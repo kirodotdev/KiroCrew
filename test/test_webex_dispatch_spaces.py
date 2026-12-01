@@ -210,7 +210,9 @@ class TestAPartialDrainInASharedSpace:
         sessions._busy = False
         seen: list[tuple[str, str]] = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append((inbound.person_email, inbound.text))
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -245,7 +247,9 @@ class TestAPartialDrainInASharedSpace:
         await d._enqueue_with_receipt(key, "other asked", _space("other asked", email=self.OTHER))
         sessions._busy = False
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             return None
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -279,7 +283,9 @@ class TestAPartialDrainInASharedSpace:
         await d._enqueue_with_receipt(key, "other asked", sibling)
         sessions._busy = False
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             return None
 
         with mock.patch.object(type(d), "handle_message", _replay):

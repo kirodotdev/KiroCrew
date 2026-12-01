@@ -27,7 +27,7 @@ import asyncio
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import session_pid
+from kiro_crew import _process_group_supervisor, session_pid
 from kiro_crew.session_cleanup_spare import note_rss_measured, rss_limit_for
 
 if TYPE_CHECKING:
@@ -54,8 +54,9 @@ def describe(leftovers: SessionLeftovers, limit: int | None = None) -> str:
 
 
 def can_end_leftovers() -> bool:
-    """Whether this host can end a leftover: the pinned terminator signals on Linux only."""
-    return session_pid.platform_compat.IS_LINUX is True
+    """Whether this host can end a leftover: the pinned terminator signals only through a
+    Linux pidfd, which a kernel before 5.3 or a seccomp filter refuses."""
+    return session_pid.platform_compat.IS_LINUX is True and _process_group_supervisor.can_reap()
 
 
 def leftover_notice(

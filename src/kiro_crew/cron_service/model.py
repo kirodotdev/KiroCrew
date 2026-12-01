@@ -168,6 +168,11 @@ class CronJob:
     last_run_ts: float | None = None
     last_status: str | None = None  # "ok" | "error"
     last_error: str | None = None
+    # Which kind of failure ``last_error`` is, never read from its text: from the
+    # error's own transport tags, "throttle" or "capacity" (the model was
+    # unavailable on the backend); "never_started" when the job callback returned
+    # with ``run_never_started`` set; "" for any other failure and for a success.
+    last_error_kind: str = ""
     created_ts: float = 0.0
     delete_after_run: bool = False
     # Runtime-only (never serialized): set by the gateway when THIS run was
@@ -207,6 +212,15 @@ class CronJob:
     # script's Skip(), so its history row is marked idle and the Logs tab can
     # hide it. Reset at the start of every run.
     idle_run: bool = False
+    # Runtime-only (never serialized): the end of what THIS script run printed,
+    # already redacted, so its history row's trace shows it whatever the run's
+    # outcome. Reset at the start of every run.
+    run_output: str = ""
+    # Runtime-only (never serialized): the redacted title of the tool call whose
+    # approval THIS run is waiting on, set by the gateway's cron approver
+    # (``fields.approval_wait_marker``) while the prompt is open, so a deadline
+    # that ends the run during the wait names it. Reset at the start of every run.
+    awaiting_approval: str = ""
     last_result: str | None = None
     # Epoch at which ``last_result`` was produced, written by
     # :meth:`set_run_result` and PERSISTED. Carries the run's identity for
@@ -298,8 +312,19 @@ class CronJob:
     # and make the next manifest change skip the job.
     app_manifest_digest: str = ""
     silent: bool = False  # suppress auto-delivery; agent sends via send_message
+    # The caption a result post in Slack or a chat channel starts with, used as
+    # written in place of the default ``Cron: <name>`` line: ``None`` keeps that
+    # default, ``""`` posts no caption. Failure messages, reminders and the
+    # dashboard notification keep their own titles.
+    header: str | None = None
     session_key: str = ""  # session that created this job (for scoped removal)
     person_owner_key: str = ""  # session_key MCP cron_add saw as a live person's tab
+    # The app whose job made this one, kept when the maker is released (its job
+    # removed, or its run's history deleted) and ``session_key`` is cleared. Written
+    # only at that release, and only when the maker chain is an app's; cleared by the
+    # owner's ``cron adopt``. Read by the app caller limit, the fire-time no-agent
+    # rule and session control. No create or update path takes it. "" = none.
+    released_app_origin: str = ""
     # The Bot that made this job through ``cron_add`` and the Profile approval mode
     # it held then (``cron_service.owner_grant``). Read at each fire together with
     # the Bot's live Profile, so the job never runs above either. "" = no grant.
@@ -332,6 +357,9 @@ class CronJob:
     # one run alone. The store refuses it with ``persistent_session=True``, whose
     # one tab already holds every run. ``hide_in_chat`` still wins.
     new_chat_per_run: bool = False
+    # True → a reminder: each run delivers ``message`` to the user as written and
+    # starts no agent turn, so no tool runs (``cron_reminder``).
+    notify_only: bool = False
     # ``fresh`` → the first run after the person closed the job's tab reopens it
     # empty: the rows stay in ``cron:<id>`` below the tab's display floor
     # (``cron_inject.start_fresh_cron_tab``). ``resume`` shows them again.
@@ -345,8 +373,11 @@ class CronJob:
     model: str = ""  # per-job model override (canonical key or provider id); "" = inherit
     # The CHAT sidebar folder (``folders.json``) the job's ``cron-{id}`` tab is
     # filed into; "" = not filed. Independent of ``folder_id``, which groups the
-    # job's ROW on the Schedule page. PERSISTENT jobs only: the store refuses it
-    # with ``persistent_session=False`` (no job-wide tab). Filing adds to
+    # job's ROW on the Schedule page. A ``new_chat_per_run`` job files each
+    # run's newly minted ``cron-<id>-<run>`` tab here instead (later runs only;
+    # tabs earlier runs opened are never moved). The store refuses it on any
+    # other stateless job (no tab), and clears it when an update leaves a filed
+    # job with no tab without naming the folder. Filing adds to
     # delivery, never replaces it. CONTRACT: an id with no matching folder MUST
     # be treated as "not filed"; the run still delivers and the skip is recorded
     # once (``cron_inject.chat_folder_for_minted_tab``).

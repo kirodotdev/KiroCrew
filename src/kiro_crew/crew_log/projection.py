@@ -856,6 +856,7 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         KIND_SESSION,
         MAX_ENTRY_BYTES,
         Entry,
+        GuestAwareTypes,
     )
     from kiro_crew.crew_log.session_tree import (  # noqa: F401
         OpenedRecord,
@@ -919,5 +920,4 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         coerce_ask,
         coerce_discussion,
         coerce_retired_bindings,
-        waits_on_person,
     )

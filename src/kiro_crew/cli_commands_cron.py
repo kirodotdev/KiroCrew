@@ -45,11 +45,7 @@ from kiro_crew.cron import (
 )
 from kiro_crew.cron_script import resolve_script_path
 from kiro_crew.history import ConversationLog
-from kiro_crew.mcp_cron import (
-    _vet_cron_capability_governance,
-    _vet_script_file,
-    _vet_shell_command,
-)
+from kiro_crew.mcp_cron import _vet_cron_capability_governance, _vet_script_file, _vet_shell_command
 from kiro_crew.platform import redact_log_via_context
 from kiro_crew.port_resolution import resolve_client_port_ex
 from kiro_crew.security import redact
@@ -62,6 +58,13 @@ from kiro_crew.validation import (
     CHANNEL_MAX_LEN,
     CRON_ADD_SCHEMA,
     MAX_SHORT_STRING,
+)
+
+# CHANNEL_ID_RE in plain words, for a refusal a person reads.
+_CHANNEL_ID_HINT = (
+    "a Slack channel ID starts with C, D, G or W followed by capital letters or "
+    "digits, like C0123ABC; in Slack, open the channel's details and copy the "
+    "Channel ID at the bottom"
 )
 
 
@@ -156,9 +159,7 @@ def _cron_model(model: str) -> str:
     if not model:
         return ""
     if len(model) > MAX_SHORT_STRING:
-        raise ValueError(
-            f"invalid model format (expected at most {MAX_SHORT_STRING} characters)"
-        )
+        raise ValueError(f"invalid model format (expected at most {MAX_SHORT_STRING} characters)")
     if not _MODEL_NAME_RE.match(model):
         # Read here, not at module level: the facade mirrors every module-level
         # import of its owners, and its import inventory is frozen.
@@ -332,9 +333,7 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         _cron_add_fail("--agent cannot be combined with --command")
     zero_token = bool(script or command)
     if not message and not zero_token:
-        _cron_add_fail(
-            "message is required for an agent job (only --script/--command may omit it)"
-        )
+        _cron_add_fail("message is required for an agent job (only --script/--command may omit it)")
     if agent and not _AGENT_NAME_RE.match(agent):
         # Read here, not at module level: the facade mirrors every module-level
         # import of its owners, and its import inventory is frozen.
@@ -367,12 +366,8 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
     if timeout_secs is not None:
         lo, hi = _cron_add_bounds("timeout_secs")
         if not lo <= int(timeout_secs) <= hi:
-            _cron_add_fail(
-                f"--timeout-secs must be within {lo}..{hi}, got {timeout_secs}"
-            )
-    effective_timeout_secs = (
-        int(timeout_secs) if timeout_secs is not None else _JOB_TIMEOUT_SECS
-    )
+            _cron_add_fail(f"--timeout-secs must be within {lo}..{hi}, got {timeout_secs}")
+    effective_timeout_secs = int(timeout_secs) if timeout_secs is not None else _JOB_TIMEOUT_SECS
     if (
         zero_token
         and timeout is not None
@@ -393,9 +388,7 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
     if getattr(args, "cron_expr", None) is not None and cron_expr is None:
         _cron_add_fail("--cron must not be empty")
     given = [
-        flag
-        for flag, val in (("--every", every), ("--cron", cron_expr), ("--at", at_raw))
-        if val
+        flag for flag, val in (("--every", every), ("--cron", cron_expr), ("--at", at_raw)) if val
     ]
     if len(given) != 1:
         _cron_add_fail("provide exactly one of --every, --cron or --at")
@@ -433,11 +426,7 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             if at_ts < _time.time():
                 # Render in the zone parse_time_string resolved the value in,
                 # so the refusal echoes a wall clock the operator recognises.
-                shown_tz = (
-                    ZoneInfo(resolve_timezone_name(tz) or "UTC")
-                    if tz
-                    else get_local_tz()[1]
-                )
+                shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
                 local = datetime.fromtimestamp(at_ts, shown_tz)
                 _cron_add_fail(
                     f"resolved time {local.strftime('%Y-%m-%d %I:%M %p %Z')} is in the past"
@@ -446,10 +435,8 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             _cron_add_fail("--at is outside the supported timestamp range")
 
     # ── Fields validated up front so an invalid value never strands a job ──
-    if channel and (len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(channel)):
-        _cron_add_fail(
-            f"invalid channel ID format (expected {CHANNEL_ID_RE.pattern.strip('^$')})"
-        )
+    if channel and (len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(channel)):
+        _cron_add_fail(f"invalid channel ID format: {_CHANNEL_ID_HINT}")
     try:
         model = _cron_model(model)
     except ValueError as e:
@@ -497,16 +484,8 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             )
         try:
             script_file, func = resolve_script_path(script)
-        except (
-            PermissionError,
-            FileNotFoundError,
-            OSError,
-            RuntimeError,
-            ValueError,
-        ) as exc:
-            _cron_add_fail(
-                str(exc) or "could not resolve script path", audit_kind="script"
-            )
+        except (PermissionError, FileNotFoundError, OSError, RuntimeError, ValueError) as exc:
+            _cron_add_fail(str(exc) or "could not resolve script path", audit_kind="script")
         # Reject malformed entry points before reading the script body.
         if not func.isidentifier():
             _cron_add_fail(
@@ -573,6 +552,16 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         project_path = (getattr(args, "project_path", "") or "").strip()
         if project_path:
             fields["project_path"] = project_path
+        # The same for ``--on-tab-close``: only an add that names it carries it.
+        on_tab_close = getattr(args, "on_tab_close", None)
+        if on_tab_close is not None:
+            fields["on_tab_close"] = on_tab_close
+        # The same rule again: ``--no-header`` stores "" (no caption), and an
+        # empty ``--header`` keeps the default caption, as omitting it does.
+        if getattr(args, "no_header", False):
+            fields["header"] = ""
+        elif getattr(args, "header", None):
+            fields["header"] = args.header
         if folder_ref:
             # ── Folder: resolved after every vet and BEFORE add_job, the
             # position cron_add resolves it in. ``build_job`` is the store's
@@ -638,10 +627,7 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
     print(f"Added job: {job.id} ({job.name}) [{sched_desc}]")
     # Read from its home, not bound here: ``cli_commands`` serves this module's
     # names through a frozen import inventory.
-    from kiro_crew.cron_service.schedule import (
-        never_fires_warning,
-        raised_interval_warning,
-    )
+    from kiro_crew.cron_service.schedule import never_fires_warning, raised_interval_warning
 
     if never_fires := never_fires_warning(job.schedule):
         print(f"Warning: {never_fires}", file=sys.stderr)
@@ -689,6 +675,28 @@ def _cron(args: argparse.Namespace) -> None:
             # A policy refusal (``raise PermissionError("...")``), not the OS:
             # keep it as it was rather than mislabel it an OS refusal.
             raise
+        # Deferred: a module-level name here would be served by the ``cli_commands``
+        # facade, whose name set is pinned.
+        from kiro_crew.cron_script import GrantEpochsMasked
+        from kiro_crew.sandbox_unavailable import agent_confinement_evidence
+
+        # macOS Seatbelt refuses the vault outright, so there the only sign of the
+        # sandbox is the confinement evidence; Linux binds a stand-in instead.
+        vault = os.fspath(config_dir() / ".vault")
+        in_sandbox = isinstance(exc, GrantEpochsMasked) or (
+            exc.filename is not None
+            and os.fsdecode(exc.filename).startswith(vault)
+            and agent_confinement_evidence() is not None
+        )
+        if in_sandbox:
+            print(
+                "Error: this command runs inside the agent sandbox, which hides the "
+                "secret vault, so it cannot retire the job's secret grant and nothing "
+                "was changed. Use the kirocrew-cron cron_remove tool, which the "
+                "gateway runs, the dashboard Schedule page, or your own terminal.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         where = exc.filename or "a Kiro Crew data file"
         print(
             f"Error: the OS refused this process access to {where} ({exc.strerror or exc}). "
@@ -776,11 +784,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         if want_folder is not None:
             jobs = [j for j in jobs if (j.folder_id or "") == want_folder]
         if not jobs:
-            print(
-                "No cron jobs."
-                if want_folder is None
-                else "No cron jobs in that folder."
-            )
+            print("No cron jobs." if want_folder is None else "No cron jobs in that folder.")
             return
         from kiro_crew.cron_inflight import running_note
 
@@ -789,19 +793,15 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             status = "✅" if j.enabled else "⏸️"
             sched = _format_schedule(j.schedule, tz_name=job_zone_name(j))
             folder = _cron_folder_label(j.folder_id or "", folder_names)
-            # The 60-character cut lands AFTER cleaning: slicing the stored
-            # value first can stop inside the four-character ``\\x0a`` escape a
-            # newline becomes, printing a bare ``\\x0`` that no longer names
-            # what was elided.
+            # Every field is written by another surface, like the folder name.
+            # The 60-character cut lands AFTER cleaning, so it cannot stop
+            # inside the ``\x0a`` escape a newline becomes.
             message = _cron_list_clip(_cron_list_cell(j.message), 60)
-            cell_id = _cron_list_cell(j.id)
-            cell_name = _cron_list_cell(j.name)
+            name = _cron_list_cell(j.name)
+            job_id = _cron_list_cell(j.id)
             started = running.get(j.id)
             run_note = f"  {running_note(started)}" if started else ""
-            print(
-                f"  {status} {cell_id}  {cell_name}  ({sched})  "
-                f"[folder: {folder}]{run_note}  {message}"
-            )
+            print(f"  {status} {job_id}  {name}  ({sched})  [folder: {folder}]{run_note}  {message}")
             # Ownership is printed because it decides which surfaces can manage
             # the job at all: a job with no owning session is outside every chat
             # session's scope, so `cron_list` from chat does not list it and the
@@ -822,8 +822,10 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                 detail += f"  managed by: {_cron_list_cell(j.managed_by)}"
             if j.project_path:
                 detail += f"  project: {_cron_list_cell(j.project_path)}"
+            if isinstance(j.header, str):
+                detail += f"  caption: {_cron_list_cell(j.header) if j.header else 'none'}"
             if j.member_id:
-                detail += f"  bot: {safe_terminal_line(j.member_id)}"
+                detail += f"  bot: {_cron_list_cell(j.member_id)}"
             print(f"      {detail}")
 
     elif action == "adopt":
@@ -894,9 +896,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                     from kiro_crew.dashboard.chat_utils import slot_transcript_key
                     from kiro_crew.dashboard.state import _normalize_slot_key
 
-                    transcript_key = slot_transcript_key(
-                        _normalize_slot_key(session_key)
-                    )
+                    transcript_key = slot_transcript_key(_normalize_slot_key(session_key))
                     known = ConversationLog().has_log(transcript_key)
                 except Exception:
                     known = True  # cannot tell -> stay quiet rather than cry wolf
@@ -909,9 +909,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                         file=sys.stderr,
                     )
             else:
-                print(
-                    f"Job {job_id} now belongs to {session_key}: that session can manage it."
-                )
+                print(f"Job {job_id} now belongs to {session_key}: that session can manage it.")
                 print(
                     f"Note: results are not injected into a chat for a "
                     f"{session_key.split(':', 1)[0]!r} owner -- only a dashboard session is "
@@ -942,10 +940,12 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             "minimal_context",
             "hide_in_chat",
             "silent",
+            "on_tab_close",
         ):
             val = getattr(args, field, None)
             if val is not None:
                 if field == "channel":
+
                     val = val.strip()
                     if not val:
                         # Blank clears the delivery channel, as cron_update does,
@@ -953,9 +953,9 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                         kwargs[field] = ""
                         kwargs["thread_ts"] = ""
                         continue
-                    if len(val) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(val):
+                    if len(val) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(val):
                         print(
-                            f"Error: invalid channel ID format (expected {CHANNEL_ID_RE.pattern.strip('^$')})",
+                            f"Error: invalid channel ID format: {_CHANNEL_ID_HINT}",
                             file=sys.stderr,
                         )
                         sys.exit(1)
@@ -971,11 +971,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                 sys.exit(1)
             kwargs["agent_id"] = agent_val
         if getattr(args, "approval_mode", None) is not None:
-            kwargs["approval_mode"] = (
-                "" if args.approval_mode == "default" else args.approval_mode
-            )
+            kwargs["approval_mode"] = "" if args.approval_mode == "default" else args.approval_mode
         if getattr(args, "project_path", None) is not None:
             kwargs["project_path"] = args.project_path.strip()
+        # "" is no caption; None (``--header=``) is back to the default caption.
+        if getattr(args, "no_header", False):
+            kwargs["header"] = ""
+        elif getattr(args, "header", None) is not None:
+            kwargs["header"] = args.header or None
         if getattr(args, "model", None) is not None:
             try:
                 kwargs["model"] = _cron_model(args.model.strip())
@@ -1004,10 +1007,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         if "cron_expr" in kwargs and not str(kwargs["cron_expr"]).strip():
             del kwargs["cron_expr"]
             blank_schedule = True
-            print(
-                "Warning: an empty --cron leaves the schedule unchanged",
-                file=sys.stderr,
-            )
+            print("Warning: an empty --cron leaves the schedule unchanged", file=sys.stderr)
         folder_ref = getattr(args, "folder", None)
         if not kwargs and folder_ref is None:
             # A blank schedule was the only field: nothing is written, but a
@@ -1060,6 +1060,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
         if updated:
+
             audit_resources = f"job_id={args.job_id} fields={','.join(sorted(kwargs))}"
             if "agent_id" in kwargs:
                 # Same rationale as cron.add: the agent picks the sandboxed
@@ -1138,10 +1139,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         secret_path = config_dir() / ".local_secret"
         # Local: a module-level name here would be served by the ``cli_commands``
         # facade, whose name set is pinned.
-        from kiro_crew.cron_trigger import (
-            ALREADY_RUNNING_STATUS,
-            trigger_cron_job_status,
-        )
+        from kiro_crew.cron_trigger import ALREADY_RUNNING_STATUS, trigger_cron_job_status
 
         ok, msg, http_status = trigger_cron_job_status(args.job_id, port, secret_path)
         # The success line is the command's output; a failure reason goes to
@@ -1219,10 +1217,7 @@ def _cron_preview(args: argparse.Namespace) -> None:
         # common case while debugging one: report it like the function-error path
         # below, not as a traceback through the CLI, and still audit the run.
         sys.modules.pop(spec.name, None)
-        print(
-            f"Error: cannot load {script_path}: {type(e).__name__}: {e}",
-            file=sys.stderr,
-        )
+        print(f"Error: cannot load {script_path}: {type(e).__name__}: {e}", file=sys.stderr)
         traceback.print_exc()
         sel().log_api_access(
             caller="cli",
@@ -1234,9 +1229,7 @@ def _cron_preview(args: argparse.Namespace) -> None:
         sys.exit(1)
     func = getattr(module, func_name, None)
     if func is None:
-        print(
-            f"Error: function '{func_name}' not found in {script_path}", file=sys.stderr
-        )
+        print(f"Error: function '{func_name}' not found in {script_path}", file=sys.stderr)
         sys.exit(1)
     if inspect.iscoroutinefunction(func):
         print(
@@ -1305,12 +1298,7 @@ def _cron_preview(args: argparse.Namespace) -> None:
             return {"id": f"{self.job.id}-folder", "name": name, "parent_id": parent_id}
 
         def open_session(
-            self,
-            name: str = "",
-            *,
-            folder_id: str = "",
-            agent: str = "",
-            model: str = "",
+            self, name: str = "", *, folder_id: str = "", agent: str = "", model: str = ""
         ) -> str:
             self._suppressed(
                 "open_session", name=name, folder_id=folder_id, agent=agent, model=model
@@ -1325,21 +1313,19 @@ def _cron_preview(args: argparse.Namespace) -> None:
             self._suppressed("set_session_mode", slot=slot, mode=mode)
             return {"ok": True, "mode": mode}
 
-        def crew_log_append(
-            self, type: str, data: dict, *, max_age_s: int | None = None
-        ) -> dict:
-            self._suppressed(
-                "crew_log_append", type=type, data=data, max_age_s=max_age_s
-            )
+        def close_session(self, slot: str) -> dict:
+            self._suppressed("close_session", slot=slot)
+            return {"ok": True}
+
+        def crew_log_append(self, type: str, data: dict, *, max_age_s: int | None = None) -> dict:
+            self._suppressed("crew_log_append", type=type, data=data, max_age_s=max_age_s)
             recorded = {"type": type, "writer": f"cron:{self.job.id}", "member": ""}
             return {"ok": True, "recorded": recorded}
 
         @staticmethod
         def _suppressed(method: str, **fields: object) -> None:
             # Via JSON, as production sends it: a tuple is redacted, a set raises.
-            print(
-                f"[{method} suppressed]: {_redact_deep(json.loads(json.dumps(fields)))}"
-            )
+            print(f"[{method} suppressed]: {_redact_deep(json.loads(json.dumps(fields)))}")
 
         def close(self):
             self._kept_servers.close()

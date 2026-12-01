@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+from user_rate_limit_helpers import _start_rate_limit_minute
+
 from kiro_crew.dashboard.chat_title import (
     _fallback_title_from_messages,
 )
@@ -386,6 +388,73 @@ class TestSkipFallbackBranch:
 
         assert slot.title == "Debug flaky test"
         assert slot._titled is True
+
+
+class TestUserRateLimitPause:
+    """For the minute after Kiro's per-user rate limit, the automatic title sends
+    nothing and takes the failed-call path; a click on "Regenerate title" still asks."""
+
+    def _paused(self, monkeypatch, slot):
+        now = _start_rate_limit_minute(monkeypatch)
+        state = _fake_state(slot)
+        state.sessions._configured_bg_backend_raw = lambda: "kas"
+        return state, now
+
+    def _generator(self, monkeypatch, reply):
+        from kiro_crew.dashboard import chat_title
+
+        calls: list[int] = []
+
+        async def _generate(*_a, **_k):
+            calls.append(1)
+            return reply
+
+        async def _noop(*_a, **_k):
+            return None
+
+        monkeypatch.setattr(chat_title, "_generate_title_via_kiro", _generate)
+        monkeypatch.setattr(chat_title, "_reveal_title", _noop)
+        monkeypatch.setattr(chat_title, "maybe_suggest_folder", _noop)
+        return calls
+
+    def test_a_paused_attempt_sends_nothing_and_leaves_the_fallback_unlocked(self, monkeypatch):
+        import asyncio
+
+        from kiro_crew.dashboard import chat_title
+
+        slot = _ChatSlot("chat-9-7")
+        slot.messages.append({"role": "user", "content": "debug my flaky test"})
+        slot.messages.append({"role": "assistant", "content": "some reply"})
+        state, now = self._paused(monkeypatch, slot)
+        calls = self._generator(monkeypatch, "Debug flaky test")
+
+        asyncio.run(chat_title._maybe_auto_title(state, slot))
+
+        assert calls == []
+        assert slot.title == "debug my flaky test"
+        assert slot._titled is False  # a SKIP after the answer would lock it
+        assert slot._title_in_flight is False
+
+        now[0] += 60.0  # the minute is over
+        asyncio.run(chat_title._maybe_auto_title(state, slot))
+
+        assert calls == [1]
+        assert slot.title == "Debug flaky test"
+        assert slot._titled is True
+
+    def test_a_click_on_regenerate_title_still_asks(self, monkeypatch):
+        import asyncio
+
+        from kiro_crew.dashboard import chat_title
+
+        slot = _ChatSlot("chat-9-8")
+        slot.messages.append({"role": "user", "content": "debug my flaky test"})
+        slot.messages.append({"role": "assistant", "content": "some reply"})
+        state, _ = self._paused(monkeypatch, slot)
+        calls = self._generator(monkeypatch, "Debug flaky test")
+
+        assert asyncio.run(chat_title.generate_manual_title(state, slot)) == "Debug flaky test"
+        assert calls == [1]
 
 
 class TestAutoTitleRunsForEveryMemoryMode:

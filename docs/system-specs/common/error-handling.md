@@ -113,15 +113,14 @@ instead of the row simply disappearing.
 | ACP → CLI | Catch `AcpError`, print user-friendly message, `sys.exit(1)`. A session start that the backend refuses can raise `AcpRuntimeError` instead (a KAS engine install that cannot fetch the engine, for one), which is outside the `AcpError` hierarchy, so `kirocrew chat` (`cli_chat._run_chat`) and `kirocrew eval` (which imports both from `agent_sdk.drivers.acp_vocab`) catch both and print the refusal's own text as one line, with the stack trace only in the debug log |
 | Sandbox refusal → CLI and boot logs | `SandboxCeilingUnsealable` and `SandboxUnavailableError` sit outside the `AcpError` hierarchy, and each one's own text names the host's remedy. `kirocrew chat` (`cli_chat._run_chat`) and `kirocrew eval` (a scenario or `--judge` session) print that text as one line through `safe_terminal_line` and exit 1; the built-in adoption STAGE pass logs a `SandboxUnavailableError` as one warning carrying it. None of them prints a stack trace outside debug logging |
 | JSON-RPC read | Non-JSON lines silently skipped (kiro-cli debug output) |
-| KAS HTTP MCP bridge (`kas_http_bridge.Bridge.send`) | A server it cannot reach, or that stops answering mid-answer, is reported on stderr and in each unanswered request's JSON-RPC error with the plain cause `asset_downloader.network_failure_cause` names (`could not be reached (connection refused)`, `stopped answering (timed out)`); on the older `sse` transport, each request still waiting when the event stream ends gets `stopped answering (its event stream closed)`; any other failure is named by its `reason`, its text or its type |
+| KAS HTTP MCP bridge (`kas_http_bridge.Bridge.send`) | A server it cannot reach, or that stops answering mid-answer, is reported on stderr and in each unanswered request's JSON-RPC error with the plain cause `asset_downloader.network_failure_cause` names (`could not be reached (connection refused)`, `stopped answering (timed out)`); on the older `sse` transport, each request still waiting when the event stream ends gets `stopped answering (its event stream closed)`; a 404 to a request other than the engine's own `initialize` that carries a session id is answered after one fresh `initialize` and one more try (on the Connection bridge, where each `tools/call` consumes one one-shot approval at the proxy, the new session is started but the call is not sent again: that call is reported as `answered HTTP 404 from the provider` and the next approved call runs on the new session), and that try's failure, if any, is reported with its own reason (`answered HTTP 404` when the new session is forgotten too); with no engine `initialize` recorded the first 404 is reported as it is; a fresh `initialize` or its `notifications/initialized` that fails or times out (each read waits at most `_REPEAT_SECS`, and an event stream that has not answered within `_REPEAT_SECS` is given up) is reported on that request with its own reason (`answered HTTP 503`, `could not be reached (...)`, `refused to start a new session`) and leaves the stale session id in place for the next request to renew; any other failure is named by its `reason`, its text or its type |
 | Config load | Invalid JSON → log warning, return defaults |
-| Integer field in a dashboard JSON body | Read through `dashboard/body_numbers.body_int`, which raises `ValueError` for `1e999`/`-1e999` (infinite floats after `json.loads`) where `int()` raises `OverflowError`. The handler's own `except (TypeError, ValueError)` then gives the infinite value the same 400 or fallback any other malformed value gets there, never a 500. A site does not add `OverflowError` to its own except clause instead |
+| Integer field in a dashboard JSON body | Read through `dashboard/body_numbers.body_int`, which raises `ValueError` for `1e999`/`-1e999` (infinite floats after `json.loads`) where `int()` raises `OverflowError`. The handler's own `except (TypeError, ValueError)` then gives the infinite value the same 400 or fallback any other malformed value gets there, never a 500. A site does not add `OverflowError` to its own except clause instead. A float field is different: `float()` raises `OverflowError` for a valid JSON integer of hundreds of digits, so the config PATCH's float branches catch it beside `TypeError` and `ValueError` and answer the same 400 `must be a number` (`dashboard/handlers/core_config_patch.py`) |
 | Skill index (`list_skills`) | One global SKILL.md that is not UTF-8 or cannot be opened → one warning naming the file, that row dropped, every other row listed. Never a failed listing: the index feeds every chat turn and `GET /api/skills`. Rationale: [memory-skills-hooks](../modules/memory-skills-hooks.md) |
 | Process spawn | Backend-specific executable resolver, including trusted-path checks where required; clear error if missing |
 | Sandbox refusal → task run (`kirocrew run`, a dashboard plan) | `task_planner.decompose` lets `SandboxCeilingUnsealable` and `SandboxUnavailableError` through. A run (`run()`, a replan in `run()`, `execute_plan` or `retry_from_task`) reads it as an empty plan through `run_reporting.decompose_recording_refusal`, so `run.error`, its notices and every record built from them carry the text an empty plan always gave; the refusal's own text is stored nowhere. Only two live readers show it: `kirocrew run`'s stderr line (`run_reporting.live_error`, a context value of the task that awaited the run) and the plan route's answer to the machine owner (`PlanSandboxRefused.refusal`, through `host_sandbox_refusal.plan_error_text`); anyone else gets `Could not generate a plan. Try rephrasing.`. The stack trace is logged at DEBUG only |
 | A host that does not answer (`kirocrew kas login`, the KAS engine manifest fetch, `kirocrew update` (its release feed and the manifest and wheel fetch), `kirocrew memory forget`, the policy fetch, a pinned download) | The message names what it was reaching and leads with the cause in plain words. `asset_downloader.network_failure_cause` reads it from the exception types and errno (urllib's `URLError.reason`, aiohttp's `os_error`), never their text: `connection refused`, `the host name could not be resolved`, `timed out`, `the connection was reset`, `the connection was closed`, `the host is unreachable` or `the network is unreachable` (the last four from a socket error's errno, which on Windows is the Winsock number the `errno` names hold there). Any other failure keeps the library's own text, which is then the only clue there is, and so does an aiohttp exception with no `host` (a connect timeout names its host only in its text). A site that already had its own rule keeps it: the policy fetch passes that other text through its sanitizer, `kirocrew update` shows its manifest and wheel failure redacted (`wheel_apply.shown_failure_text`), `kirocrew memory forget` answers a refused or missing dashboard socket at the credential mint with its own sentence pointing at the dashboard Memory page, and a pinned download (`download_to`) reports only the exception's type, because the text can carry a credentialed url |
-| Notes git subprocess (`md_notebook/git_ops.py`) | A non-zero exit reports git's last 3 stderr lines PLUS the first transport-caused line when one sits outside that tail. git ends every fetch/push failure with the same access-rights boilerplate and prints an SSH diagnosis first, so a tail alone reports a permission problem the operator does not have (a host reachable only via `~/.ssh/config` never resolved at all). The extra line widens what the message reports; it does not decide whether the command failed. |
-| Auto-Improvement git step (`auto_improvement/backend/clone_setup.py`) | A failed clone, branch list, checkout or fetch reports git's last 2 stderr lines after dropping blank lines and git's access-rights advisory (`Please make sure you have the correct access rights` / `and the repository exists.`), redacted and then bounded. The advisory follows every transport or auth fatal, so keeping it reports a repository problem in place of the `Permission denied (publickey).` line above it. |
+| Auto-Improvement git step (`auto_improvement/backend/clone_setup.py`) | A failed clone, branch list, checkout or fetch reports git's last 2 stderr lines after dropping blank lines and git's access-rights advisory (`Please make sure you have the correct access rights` / `and the repository exists.`), redacted and then bounded (500 characters for the clone, so a checkout fatal that names a long tracked path fits). When the first `fatal:` line sits outside those last 2 lines, it is reported alone instead: a failed checkout ends on git's recovery hint, not on its cause. The advisory follows every transport or auth fatal, so keeping it reports a repository problem in place of the `Permission denied (publickey).` line above it. |
 | App Store install clone, pinned fetch and pull (`apps/registry_pipeline/checkout.py`) | A credential-free (catalog or `index`-tier registry) fetch of an ssh remote whose output holds ssh's own `ssh: Could not resolve hostname` line returns `git_clone_failed_strict_ssh_route` with a fixed sentence: the fetch ran in the strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the ssh-agent applied, and a host reachable only through an ssh config route is installed from the operator's own clone with `kirocrew app install <dir>`. It carries no proxy hint, because ssh never reads `HTTPS_PROXY`; an owner-credentialed clone and an HTTPS remote keep the network hint. |
 | asyncio loop callback | A Windows Proactor reset repeated by its `connection_lost` close callback is warning-only; task-level connection resets and other exceptions remain ERRORs with crash breadcrumbs |
 
@@ -253,9 +252,13 @@ Notable terminal (non-retryable) classes:
   effect was observed; subagents use one shared-to-dedicated retry.
 - **Malformed request**: a structural rejection (backend "Improperly formed
   request"). Classified TERMINAL: the identical payload cannot succeed on
-  retry, so the message states the request was malformed and points at a repair
-  affordance (`/compact` to shrink and repair the conversation, or starting a new
-  conversation) rather than suggesting a retry. The reset affordance is PROSE,
+  retry, so the message states the request was malformed and points at starting
+  a new conversation rather than suggesting a retry. It also says `/compact`
+  will not help: the engine summarizes by sending the model the same stored
+  history and tool list, and falls back to a text-only summary only on a
+  context-limit error, so the summary request is refused the same way (read in
+  the KAS 0.66.117 engine; Kiro CLI's own compaction likewise retries only a
+  context overflow). The reset affordance is PROSE,
   not a command: this formatter does not know which surface renders the string,
   and the reset command differs per surface (`/new` on Telegram and Discord, a
   new tab on the dashboard), so naming one spelling hands every other surface's
@@ -264,12 +267,22 @@ Notable terminal (non-retryable) classes:
   backend through the prompt transport everywhere, even on Slack, which also
   offers `!compact` as its own alias. The same rule governs the sibling
   prompt-busy branch, which for the same reason names no command at all.
+  The claude adapter's `API Error: 400 The request body is not valid JSON`
+  (matched at the start of the JSON-RPC `message`) is the same class of
+  rejection with the same remedy: `/compact` re-sends the unparsable history to
+  be summarized, so the message names only a fresh session.
 - **Lost backend session**: when `acp_error_is_session_not_found` matches, the
   turn resets the session binding and queues ONE `SYNTHETIC_RECOVERY_KIND` retry
   with a reconnect notice, armed as `ReplayFamily.SESSION_NOT_FOUND`. A Stop that
   already resolved suppresses it; the drain and consume seams veto it on a later
   Stop, a queued follow-up or steer, or a rebind (with a cancel notice), refunding
-  the one-shot. A second loss on the same turn ends with the give-up text. The
+  the one-shot. A second loss on the same turn ends with the give-up text. A
+  lost session reaches the predicate two ways: a backend's "Session not found"
+  text, or the ACP SDK's unknown-session frame (`code -32002`, `Resource not
+  found`, with a `data.sessionId`) that newer claude-agent-acp releases send
+  (verified on 0.107.0). `_raise_acp_error` and the dedicated client's request
+  path read that frame structurally and tag the `AcpError` `session_unknown`;
+  the SDK's generic `resourceNotFound` (`data.uri`) is not tagged. The
   predicate matches a second raw answer with the same fresh-process remedy: a
   frame whose `data` names `errorKind: cloud_credential_error` —
   `_raise_acp_error` reads it structurally, tags the `AcpError`
@@ -309,10 +322,16 @@ Notable terminal (non-retryable) classes:
   lists do not prove the turn shipped no image: a channel turn (and a dashboard
   turn that types a path) carries its image as a bare path inside the message
   text, which `build_prompt_blocks` inlines as a CURRENT-turn image block. So the
-  recovery additionally requires that the raw message match none of
-  `image_refs._PATH_RE` — the builder's own scanner on the builder's own
-  haystack — and otherwise falls through to the terminal guidance rather than
+  recovery additionally requires that the text the turn sent as the person's
+  match none of `image_refs._PATH_RE` — the builder's own scanner on the builder's
+  own haystack — and otherwise falls through to the terminal guidance rather than
   clearing a healthy conversation and re-inlining the same bytes.
+  That text is the `user` segments of the prompt as `_segment_user_span` sent it,
+  each judged alone (`chat_runner._sent_text_names_a_picture`). Injected text (a
+  recovery whose text the runner wrote, which `_turn_build_prompt` marks injected,
+  a cancelled turn's preamble, queued context) attached nothing, so a path it
+  names does not stop the recovery. A command goes out as typed, and a turn that
+  failed before it assembled a prompt sent none, so both are read whole.
   The queued recovery turn is gated at DISPATCH, not only at enqueue: the
   conversation discard and the pending-reset consume are awaited between the two,
   and a soft Stop in that window preserves the queue while `_stopping` snaps back
@@ -353,12 +372,15 @@ Notable terminal (non-retryable) classes:
   covers two vocabularies, because a Claude seat (`claude-agent-acp`) does not go
   through Bedrock and words a spent allowance in Anthropic's terms, not AWS's: the
   window-named limits (`monthly`/`daily`/`weekly`, plus the rolling `session` limit
-  and its `5-hour`/`five-hour` spelling), and the named exceptions
+  and its `5-hour`/`five-hour` spelling), Kiro's `overage limit` (the cap on paid
+  overage; "overage" alone is not a limit), and the named exceptions
   (`MonthlyLimitError`, `FreeTierLimitExceeded`). The window must be one of those
   NAMED spellings, not any word before "limit", so a genuine "hit your rate limit"
   stays a retryable throttle. The formatter quotes the provider's own sentence
   verbatim (`_provider_detail`), so the reset time Anthropic appends ("· resets
-  5:50pm", "It resets Monday at 9am") reaches the user unparaphrased. A bare
+  5:50pm", "It resets Monday at 9am") reaches the user unparaphrased; the
+  sentence's own trailing request id, in any spelling the suffix reader takes
+  (`(request_id: …)`, `(Request ID: …)`), is stripped so the id is shown once. A bare
   `rate_limit_error` / HTTP 429 WITHOUT that limit wording is deliberately NOT a
   usage limit: a short-term rate limit clears on its own, so it stays a retryable
   throttle — it is the named-window wording, not the 429, that marks a spent
@@ -451,7 +473,15 @@ the text keeps "throttling" for the same `_TRANSIENT_MARKERS` reason.
 `_raise_acp_error` also stamps `AcpError.user_rate_limit` on such a throttle, and
 `AcpError.server_error` on a transient provider 5xx (`acp_error_is_server_error` reads
 it, with the same text fallback as `acp_error_is_throttle`); the dashboard model
-fallback reads both (`modules/model-fallback.md`).
+fallback reads both (`modules/model-fallback.md`). On Kiro CLI and KAS a
+per-user frame also starts a minute (`USER_RATE_LIMIT_PAUSE_SECS`, the minute the text
+says to wait, restarted by every later frame) in which the dashboard's automatic
+chat title, title refresh, tips and welcome suggestions send nothing while the
+background runtime is on Kiro CLI or KAS (`agent_sdk/user_rate_limit_pause.py`): the
+automatic title takes its failed-call path, while the title refresh, tips and
+suggestions stand down and keep their milestone or cache; the chat's own retry
+ladders, the user's "Regenerate title" and every other background caller are
+unchanged (`modules/learn-cron-dashboard.md`).
 
 **Model-switch advice is per row.** The throttle, 5xx and two kiro-cli wrapper rows
 tell the user to switch model because the failure each one matches can belong to the

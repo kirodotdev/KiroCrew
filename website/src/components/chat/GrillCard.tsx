@@ -51,6 +51,9 @@ export interface ComposeSendDetail {
   /** Paths of files the card uploaded itself, sent with `text` (or, where
    *  nothing can go out, put in the chat box beside it). */
   files?: string[]
+  /** Never steer: while a turn runs the text queues behind it, whatever the
+   *  composer's busy mode says (the MCP sign-in notice's button). */
+  queue?: boolean
   result: ComposeSendResult | null
   /** `reason`: why a `refused` send was refused, already framed for the
    *  reader, when the host knows (the main chat's isolated send shows it
@@ -222,6 +225,7 @@ export default function GrillCard({ grill, slotKey, stateKey, wireKey, answered 
       role="group"
       aria-label={t('components.grillCard.label')}
       data-testid="grill-card"
+      data-fills-bubble=""
       data-result={shownResult ?? undefined}
       className="mt-2 min-w-0 flex flex-col gap-2 rounded-lg border border-border bg-card text-card-fg px-3 py-2.5"
     >

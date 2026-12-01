@@ -1,7 +1,7 @@
 """The ACP driver's vocabulary: names application code reads by VALUE.
 
-Stop classes and the stop-reason classifier, the tool-call, tool-call-update and
-tool-result event kinds, the stop reasons of a turn the backend did not finish, the
+Stop classes and the stop-reason classifier, the text, reasoning, tool-call,
+tool-call-update, tool-result and turn-complete event kinds, the stop reasons of a turn the backend did not finish, the
 structured-status frame and its wait reasons, the terminal tool-call statuses, the session-start and prompt timeouts, the
 runtime error family a refused session start raises, the
 reasons the handle auto-rejected a sub-agent's permission request, the
@@ -25,10 +25,10 @@ the import this module replaces.
 
 from __future__ import annotations
 
-from kiro_crew.acp.client import AcpError, AcpProcessDied, AcpSandboxInitFailed, AcpTimeoutError
 from kiro_crew.acp.engine_fallback import (
     EngineFallbackWalk,
     ModelFallbackNotice,
+    RefusalHopText,
     engine_served_model,
     follow_engine_promotion,
     is_unpinned_pick,
@@ -55,17 +55,23 @@ from kiro_crew.acp.raw_sdk_tasks import (
 from kiro_crew.acp.raw_sdk_tasks import live_card_ids as live_background_card_ids
 from kiro_crew.acp.raw_sdk_tasks import on_cards_lost as on_background_cards_lost
 from kiro_crew.acp.raw_sdk_workflow_cards import BackgroundCardRow
-from kiro_crew.acp.session_handle import (
+from kiro_crew.acp.session_handle_native_children import (
+    AUTO_REJECT_MISSING_SECURITY_CONTEXT,
+    AUTO_REJECT_STRANDED_BETWEEN_TURNS,
     NATIVE_CHILD_NOT_RESUMABLE,
+)
+from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRequestTimeout,
     AcpRuntimeError,
     AcpScopeAdmissionTimeout,
 )
-from kiro_crew.acp.session_handle_native_children import (
-    AUTO_REJECT_MISSING_SECURITY_CONTEXT,
-    AUTO_REJECT_STRANDED_BETWEEN_TURNS,
-)
 from kiro_crew.acp.timed_out_continuation import continue_timed_out_calls, timed_out_continuation
+from kiro_crew.acp.transport_errors import (
+    AcpError,
+    AcpProcessDied,
+    AcpSandboxInitFailed,
+    AcpTimeoutError,
+)
 from kiro_crew.acp.types import (
     EVENT_HARNESS_NOTICE,
     EVENT_MODEL_FALLBACK,
@@ -83,6 +89,8 @@ from kiro_crew.acp.types import (
     STOP_CLASS_SUCCEEDED,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_CANCELLED,
+    STOP_REASON_MAX_TURN_REQUESTS,
+    STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
     STOP_RECOVERY_MAX_RETRIES,
@@ -91,7 +99,14 @@ from kiro_crew.acp.types import (
     StructuredStatus,
     classify_stop_reason,
 )
-from kiro_crew.providers.base import EVENT_TOOL_CALL, EVENT_TOOL_CALL_UPDATE, EVENT_TOOL_RESULT
+from kiro_crew.providers.base import (
+    EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_UPDATE,
+    EVENT_TOOL_RESULT,
+)
 
 __all__ = [
     "is_runtime_death",
@@ -99,10 +114,13 @@ __all__ = [
     "is_user_worded_failure",
     "AUTO_REJECT_MISSING_SECURITY_CONTEXT",
     "AUTO_REJECT_STRANDED_BETWEEN_TURNS",
+    "EVENT_COMPLETE",
     "EVENT_MODEL_FALLBACK",
     "EVENT_STRUCTURED_STATUS",
     "EVENT_SUBAGENT_ACTIVITY",
     "EVENT_SUBAGENT_LIST",
+    "EVENT_TEXT_CHUNK",
+    "EVENT_THINKING_CHUNK",
     "EVENT_TOOL_CALL",
     "EVENT_TOOL_CALL_UPDATE",
     "EVENT_TOOL_RESULT",
@@ -118,6 +136,8 @@ __all__ = [
     "STOP_CLASS_SUCCEEDED",
     "STOP_REASON_CANCEL_UNACKED",
     "STOP_REASON_CANCELLED",
+    "STOP_REASON_MAX_TURN_REQUESTS",
+    "STOP_REASON_REFUSAL",
     "STOP_REASON_STALE_RECOVER",
     "STOP_REASON_TIMEOUT",
     "STOP_RECOVERY_MAX_RETRIES",
@@ -134,10 +154,12 @@ __all__ = [
     "StructuredStatus",
     "classify_stop_reason",
     # The engine's own in-prompt model fallback (``acp/engine_fallback.py``): the
-    # per-turn walk a surface ends with one line, the verdict it reads, and the
-    # readers a surface that shows the model uses to follow the engine.
+    # per-turn walk a surface ends with one line, the verdict it reads, the
+    # readers a surface that shows the model uses to follow the engine, and the
+    # cut a refusal hop makes in the text a turn loop collects.
     "EngineFallbackWalk",
     "ModelFallbackNotice",
+    "RefusalHopText",
     "engine_served_model",
     "follow_engine_promotion",
     "is_unpinned_pick",

@@ -43,7 +43,7 @@ from kiro_crew.agent_sdk.backends import (
 #: the array is the only channel CREW has onto the session's MCP surface (the harness
 #: mounts what its own user- and project-scope ``mcpServers`` and plugins declare
 #: beside it): an empty one means the harness works while every Crew tool is
-#: silently absent. The round trip is recorded live on claude-agent-acp 0.94.0
+#: silently absent. The round trip is recorded live on claude-agent-acp 0.107.0
 #: (``test/fixtures/acp_frames/claude/mcp-stdio-mount-live.jsonl``): one element
 #: shaped by ``_acp_server_entry`` mounted, and its tool ran as
 #: ``mcp__crew-probe__crew_probe_echo`` after a ``session/request_permission``.
@@ -399,7 +399,7 @@ ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACK
 # empty (``refuse_claude_zero_tool_mounts``), and an adapter below
 # ``CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`` is stopped before its first prompt.
 # Membership also binds ``_deny_zero_tools``, for any request that still arrives.
-# Measured on claude-agent-acp 0.94.0, and the same on 0.93.0 (the installers' pin):
+# Measured on claude-agent-acp 0.107.0, the installers' pin:
 # ``test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl``. With a project
 # allow rule for Bash, Write and WebFetch in force, a prompt asking for all three
 # raised no ``tool_call`` and no permission request and nothing reached the disk;
@@ -680,7 +680,7 @@ ACP_BACKENDS_MCP_WIRE_REINJECT = frozenset({ACP_BACKEND_KAS})
 # process. A SECOND process launched with a changed ``--mcp-config`` and sent
 # ``session/load`` of the same id (empty array) replays the saved conversation,
 # answers ``{}``, and its next turn sees the new set with the earlier turns kept.
-# Captured live on Strands CLI 0.2.3:
+# Captured live on Strands CLI 0.6.0:
 # ``test/fixtures/acp_frames/strands/mcp-relaunch-add-live.jsonl`` (a server
 # added: its tool is offered and completes) and ``mcp-relaunch-remove-live.jsonl``
 # (a server withdrawn: its tool is absent from the offer). Crew performs the relaunch

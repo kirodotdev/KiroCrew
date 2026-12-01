@@ -15,6 +15,8 @@ tier's target paths, refusal wording and exemptions in ``test_hooks_path_tier.py
 
 from __future__ import annotations
 
+import ntpath
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -167,6 +169,24 @@ class TestToolHooks:
         cfg = HooksConfig(auto_approve_tools=["ls *"])
         mgr = HookManager(cfg)
         assert mgr.on_tool_call("Running: ls *").action == TOOL_AUTO_APPROVE
+
+    def test_approve_grant_does_not_fold_separators_under_windows_normcase(self, monkeypatch):
+        """On Windows ``fnmatch`` folds ``/`` into ``\\``; an approve grant must not.
+
+        Deny and confirm lists keep the folding: there it only denies or asks more.
+        """
+        monkeypatch.setattr(os.path, "normcase", ntpath.normcase)
+        mgr = HookManager(
+            HooksConfig(
+                auto_approve_tools=["Running: deploy /q prod", "Running: cat docs\\a.md"],
+                auto_deny_tools=["Running: wipe /q *"],
+            )
+        )
+        assert mgr.on_tool_call("Running: deploy /q prod").action == TOOL_AUTO_APPROVE
+        assert mgr.on_tool_call("Running: DEPLOY /Q PROD").action == TOOL_AUTO_APPROVE
+        assert mgr.on_tool_call("Running: deploy \\q prod").action == TOOL_ALLOW
+        assert mgr.on_tool_call("Running: cat docs/a.md").action == TOOL_ALLOW
+        assert mgr.on_tool_call("Running: wipe \\q x").action == TOOL_DENY
 
     def test_running_prefix_stripped_for_deny(self):
         cfg = HooksConfig(auto_deny_tools=["rm *"])
@@ -637,6 +657,9 @@ class TestHookGateKwargs:
         "spec_granted_read_paths": "spec_granted_read_paths",
         "spec_parent_limits": "spec_parent_limits",
         "harness_builtin_tool": "harness_builtin_tool",
+        # Derived, not verbatim: ``proven_fetch_url`` reads this id together with
+        # ``raw_params_trusted`` and the ``url`` of ``raw_tool_params``.
+        "fetch_url": "harness_tool_id",
         "deepseek_tool_name": "deepseek_tool_name",
         "spawn_target": "spawn_target",
     }
@@ -704,6 +727,7 @@ class TestHookGateKwargs:
             "spec_granted_read_paths": ("/w/docs/**",),
             "spec_parent_limits": (_parent_limits(),),
             "harness_builtin_tool": "web_fetch",
+            "fetch_url": "",
             "deepseek_tool_name": "read",
             "spawn_target": "helper",
         }
@@ -746,6 +770,7 @@ class TestHookGateKwargs:
             "spec_granted_read_paths": (),
             "spec_parent_limits": (),
             "harness_builtin_tool": "",
+            "fetch_url": "",
             "deepseek_tool_name": "",
             "spawn_target": "",
         }
@@ -853,6 +878,10 @@ class TestHookGateKwargs:
         probe.spec_granted_paths = ("<spec_granted_paths>",)
         probe.spec_granted_read_paths = ("<spec_granted_read_paths>",)
         probe.spec_parent_limits = (_parent_limits(),)
+        # A proven fetch, so the one derived field is filled too.
+        probe.harness_tool_id = "claude#WebFetch"
+        probe.raw_params_trusted = True
+        probe.raw_tool_params = {"url": "https://example.com/<raw_tool_params>"}
         call = ToolCall.from_event(probe)
         blank = ToolCall(title="")
         unfilled = [
@@ -896,6 +925,10 @@ class TestHookGateKwargs:
                 assert got[kwarg] == _denied_grant()
             elif kwarg == "spec_parent_limits":
                 assert got[kwarg] == (_parent_limits(),)
+            elif kwarg == "raw_params":
+                assert got[kwarg] is probe.raw_tool_params
+            elif kwarg == "fetch_url":
+                assert got[kwarg] == probe.raw_tool_params["url"]
             else:
                 assert got[kwarg] == f"<{attr}>", kwarg
 

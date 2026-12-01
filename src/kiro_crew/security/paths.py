@@ -345,9 +345,9 @@ def _matches_gate_rows(
 # (`config`, `config.json`): membership here denies these directory names at any
 # depth and covers those two dirs whole. `path_contains_sensitive()` supplies the
 # complementary ancestor/root protection. Owned here so every consumer
-# (design_critique's local-target guard, design_tweak's project-folder guard)
-# screens against the same set — a credential directory added for one app is
-# automatically denied by the others.
+# (design_critique's local-target guard, and an app backend through
+# `backend_sdk.DENIED_ROOT_PARTS`) screens against the same set — a credential
+# directory added for one app is automatically denied by the others.
 DENIED_ROOT_PARTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 
 
@@ -391,9 +391,9 @@ def is_sensitive_resolved_path(resolved: str) -> bool:
     such an input is the same string back, since a canonical path has no link
     left to follow. Handing this an unresolved spelling is a link bypass, and
     calling it from the event loop forfeits the bound the pool exists to give
-    that loop -- so it is for exactly one shape of caller: a bulk WALK on a
-    worker thread that already resolves every entry to detect symlink loops and
-    prove containment, and only then asks whether the entry is fenced.
+    that loop. Its callers are bulk WALKs that pass only paths they resolved, readers that
+    just canonicalised, and two callers that must not resolve (they follow no link and expand
+    no 8.3 name, and a miss cannot admit); every shape: ``docs/system-specs/modules/security.md``.
 
     Why a separate entry point rather than "just call the pool anyway": the pool
     is sized for the event loop (two workers by default --
@@ -529,14 +529,21 @@ def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> 
             matched = under(rule_rows)
         matched = matched or _native_store_write(path_str, base_dir)
         matched = matched or _install_root_write(path_str, base_dir)
-        # Call-time import: keeps the module off the MCP servers' import budget.
+        # Call-time imports: keep the modules off the MCP servers' import budget.
+        from kiro_crew.app_manifest_files import app_manifest_write
         from kiro_crew.project_mcp_files import project_mcp_write
 
-        project_mcp = project_mcp_write(path_str, base_dir)
+        project_mcp = project_mcp_write(path_str, base_dir) or app_manifest_write(
+            path_str, candidates, roots
+        )
         remedy = project_mcp or (
             matched and _path_in_home_dirs(path_str, _MCP_REGISTRY_ROWS, base_dir, strict=True)
         )
         matched = matched or project_mcp
+        if not matched:  # call-time import: kept off the MCP listing path's budget
+            from kiro_crew.sandbox_git_control import git_control_write
+
+            matched = git_control_write(path_str, base_dir)
     except PathResolutionStalled as exc:
         return _stall_refusal(exc, path_str)
     if not matched:
@@ -545,7 +552,67 @@ def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> 
     return f"{refusal}. {MCP_REGISTRY_REMEDY}" if remedy else refusal
 
 
-def _stall_refusal(exc: PathResolutionStalled, path_str: str) -> str:
+class UnverifiablePathRefusal(str):
+    """A stall refusal that keeps which resolver branch refused and the prefix it names.
+
+    A ``str`` because every gate and consumer reads a refusal as text, and the text is
+    what the agent is shown. The transport floor's audit row reads the two fields off it
+    (``permission_floor.audit_refusal``), so the row says why the path went unverified
+    even where the text names no prefix: a stall that charged none names none.
+    ``resolver_branch`` is ``<stage>.<cause>`` (``StallStage`` and ``StallCause``).
+    """
+
+    #: The two fields the row carries. ``resolver_branch`` is ``<stage>.<cause>``, built
+    #: only from :class:`StallStage` and :class:`StallCause` ids, so it is never
+    #: path-derived and cannot carry agent text. ``stalled_prefix`` IS path-derived, so
+    #: it passes through :func:`_loggable_stall_prefix`, the only guard either needs.
+    resolver_branch: str
+    stalled_prefix: str
+
+    # A default, as ``copy`` and ``pickle`` rebuild a ``str`` subclass from its text alone.
+    def __new__(
+        cls, reason: str, stall: PathResolutionStalled | None = None, path_str: str = ""
+    ) -> UnverifiablePathRefusal:
+        self = super().__new__(cls, reason)
+        self.resolver_branch = f"{stall.stage}.{stall.cause}" if stall is not None else ""
+        self.stalled_prefix = _loggable_stall_prefix(stall, path_str) if stall is not None else ""
+        return self
+
+
+#: What :func:`_loggable_stall_prefix` records in place of a candidate stall prefix the
+#: gate built by expanding a ``$VAR``, ``~`` or a relative base. A fixed marker, never a
+#: path, so the row still shows a prefix was computed and withheld rather than leaving the
+#: field blank, and no expansion-derived value can reach the log through it.
+_WITHHELD_STALL_PREFIX = "<expanded-withheld>"
+
+
+def _loggable_stall_prefix(stall: PathResolutionStalled, path_str: str) -> str:
+    """The stall prefix safe to RECORD in the audit row, or a fixed withheld marker.
+
+    ``stall.prefix`` is the cooldown key, and for a CANDIDATE stall the gate took it from
+    the EXPANDED path: ``_candidate_forms`` resolves ``$VARS``, ``~`` and a relative base
+    dir before the prefix is computed. So a path the agent only NAMES as ``$SECRET/x``
+    yields a prefix holding the VALUE of ``$SECRET``, which ``path_str`` itself does not
+    show. Record the prefix only when it is a leading portion of the raw text, i.e.
+    expansion added nothing the raw ``path_str`` does not already show; otherwise record
+    :data:`_WITHHELD_STALL_PREFIX`, a fixed marker that is never a path. The anchor stages (roots, targets, app-rows)
+    resolve ``$HOME`` / ``KIROCREW_HOME``, not agent text, so their prefix is
+    operator-known and is always recorded. The cooldown key itself is unchanged; only
+    what is logged is. The row's other added field, ``resolver_branch``, is built from
+    enum ids alone and needs no guard.
+    """
+    # Aliased: the bare name is a facade-mirror export, served by __getattr__ not bound
+    # as a global, and importing it unaliased redefines that export.
+    from .paths_resolver import StallStage as _StallStage
+
+    if stall.stage != _StallStage.CANDIDATE:
+        return stall.prefix
+    if _fold_windows_alias(path_str).casefold().startswith(stall.prefix.casefold()):
+        return stall.prefix
+    return _WITHHELD_STALL_PREFIX
+
+
+def _stall_refusal(exc: PathResolutionStalled, path_str: str) -> UnverifiablePathRefusal:
     # Caller text follows the fixed prefix. The stalled prefix is named only while its
     # cooldown is open: most raises (wait allowance spent, pool saturated, load, clamped
     # grace) never charge it, so naming it there would blame the wrong cause. A stalled
@@ -563,11 +630,13 @@ def _stall_refusal(exc: PathResolutionStalled, path_str: str) -> str:
     else:
         cause = ""
         wait = "Retry the same call after a short wait"
-    return (
+    return UnverifiablePathRefusal(
         f"{UNVERIFIABLE_PATH_PREFIX} (symlink resolution did not complete in time"
         f"{cause}), so it is refused fail-closed. "
         f"This is NOT a match: the path is not known to be sensitive. {wait}; do not "
-        f"re-spell it. Path: {path_str!r}"
+        f"re-spell it. Path: {path_str!r}",
+        exc,
+        path_str,
     )
 
 
@@ -966,6 +1035,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _UNC_PREFIX_RE,
         _WIN_DEFAULT_STREAM_RE,
         _WIN_LOCAL_NS_RE,
+        StallCause,
+        StallStage,
         _absolutized,
         _child_blocked_in_filesystem,
         _child_budget,
@@ -973,6 +1044,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_fault_streak,
         _child_fault_warned,
         _child_request,
+        _expanded_spellings,
         _extend_cooldown,
         _inline_bounded,
         _is_unc_path,
@@ -994,6 +1066,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _run_resolution_bounded,
         _running_event_loop,
         _stall_prefix,
+        _tool_expandvars,
+        _trim_windows_name_ends,
         bounded_judgment,
     )
     from kiro_crew.security.paths_targets import (  # noqa: F401
@@ -1020,6 +1094,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _AppRowsListing,
         _BuiltTargets,
         _cached_home_dir_targets,
+        _caller_canonical,
         _declarations_generation,
         _env_float,
         _expanded_env_root,
@@ -1040,6 +1115,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _report_expiry_pin,
         _resolved_env_root,
         _resolved_root_key,
+        _spelling_forms,
+        caller_canonicalised,
     )
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.agent_sdk import (  # noqa: F401

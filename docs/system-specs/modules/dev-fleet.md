@@ -539,7 +539,7 @@ internal-secret caller there would expose the app's whole backend surface.
 | POST | `/api/apps/dev-fleet/pod/up` | `{worktree, memory?, cpu?, env?}` | Boot a pod, passing `memory` / `cpu` to the CLI as `--memory` / `--cpu` and each `env` `KEY=VALUE` (only `KIROCREW_KIRO_BIN`, `pod.env_overrides.ALLOWED_KEYS`) as `--env`; answers the CLI's `--json` handle (`base_url`, `token`, `port`, `ttl`, and `checkout`, the pod's own clone path, which the pod-e2e harness compares with its own checkout). The token is minted **in the gateway process** when pod config is available (see *Token mint runs in the gateway*); otherwise the CLI mints it. Provisioning is NOT reachable here: a cold venv + SPA build is minutes of work, and one blocking request for that dies to any timeout with no way to learn the outcome. An unbuilt worktree is refused with the CLI's own remedy; the dashboard's Provision button streams the same work under a run id |
 | POST | `/api/apps/dev-fleet/pod/restart` | `{worktree, memory?, cpu?}` | Restart the pod in place through `kirocrew pod restart`, keeping its isolated HOME, and answer the same handle as `pod/up`. `memory` / `cpu` record new ceilings first |
 | POST | `/api/apps/dev-fleet/pod/down` | `{worktree}` | Stop the pod and reclaim its isolated HOME |
-| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu}`, as `pod status --json` reports it |
+| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu, unit, home}`, as `pod status --json` reports it |
 | GET | `/api/apps/dev-fleet/pod/list` | — | `{pods: [{name, port, health, memory, cpu}]}` for every pod active on the host, unfiltered by repo |
 
 Contract:
@@ -602,7 +602,8 @@ Contract:
   the gateway on Linux because of
   who the pod's `/api/token/local` will certify: that route gates on
   `local_owner_bootstrap_allowed`, which on Linux requires the CALLER to share the
-  pod gateway's user + mount namespaces. The `pod up` child is spawned through
+  pod gateway's user + mount namespaces (or, on a kernel without user namespaces,
+  its mount namespace). The `pod up` child is spawned through
   `sandboxed_spawn_argv`, so on Linux it runs in its OWN user namespace, and the
   pod refuses it with `member_owner_token_refused` — most visibly from a
   crew-member session, whose runtime is itself a dedicated sandbox. The gateway is
@@ -656,6 +657,34 @@ minted token's own `exp`, `session_exp` and `iat` claims and returns them as
 `link_ttl_secs` and `session_ttl_secs`. The gateway does not hold the pod's secret,
 so it reads those claims unverified; they are display-only and the pod enforces the
 limits. `pod_up` on a running pod leaves it running and returns a fresh token.
+
+Three more tools have no `pod/*` route; they are served only through the
+`agent-tools` route, so they add nothing to `strict_internal_paths`:
+
+- **`pod_api`** (`agent_pod_api.pod_api_response` → `worktree_ops._pod_api` →
+  `pod.runtime_client.pod_api`) sends one request to a running pod. The token is minted
+  in the gateway, spent over the pod's own unix socket and scrubbed from the reply,
+  so the agent never holds it. GET and HEAD go through; any other method needs
+  `allow_write: true`, as `kirocrew pod api` needs `--allow-write`. Every call, a
+  refusal included, is written to the Security Event Log as `dev_fleet.agent.pod_api`.
+  The reply body is cut at 50,000 characters. The tool is not a security boundary
+  and refuses no route: `pod_up` already hands the agent a token for the same pod.
+  The boundary is the operator turning Dev Fleet on; the pod runs the worktree's
+  code as the operator outside the agent sandbox, so a write here acts with the
+  operator's rights.
+- **`pod_provision_start` / `pod_provision_status`** run `worktree_ops._pod_provision`
+  (the Provision button's run, sandboxed `strict`) in the gateway and answer at once
+  with its run id; the status reads that run's state and last 40 output lines, and
+  answers only for a run this gateway started for that worktree.
+
+Pod configuration goes through `pod_api` PATCH `/api/config/kirocrew` (a dotted
+`path` and `value`), then `pod_restart`, which keeps the data directory and applies
+restart-marked keys.
+
+A pod's environment names the host's `engines/kas` as `KIROCREW_BUNDLED_KAS_DIR`
+(`pod.runtime._share_host_kas_engines`), so a pod whose KAS pin the host already
+installed runs that engine instead of downloading it. This saves the download and is
+not a boundary: the pod gateway runs outside the agent sandbox and can write there.
 
 ## Authorization
 
@@ -1049,7 +1078,7 @@ step needs before using them, so provisioning a **fresh** worktree (no
   whose entry conditions are that RFC accepted with a non-draft status and
   Phase 1 exercised beyond the author's host) and `_find_uv` locates `uv`
   (`kiro_crew.env.resolve_uv`: `uv.find_uv_bin()` from the declared `uv` wheel
-  first, then `PATH` — the one ladder pptx-maker's `resolve_uv` also consumes),
+  first, then `PATH` — the one ladder the backend SDK's `uv_executable` answers),
   it runs
   `uv venv --seed --allow-existing --link-mode clone --python <py3.12> .venv` then `uv pip install --link-mode clone
   --python .venv/bin/python --project <checkout> --editable <checkout> --group
@@ -2540,6 +2569,21 @@ stale rather than certified against the post-build HEAD.
   `has_venv(path, require_stamp=False)` for the `is_main` row. A stamp check
   there would report a freshly synced main venv as unbuilt, which reads as "the
   cutover failed". Every other worktree keeps the stamp requirement.
+
+**Provision's own dist check is stricter than `has_dist`.** `has_dist` keeps a
+dist it cannot verify (presence-only) so the Fleet view never hides one, but
+`build_dist` decides whether to skip the build with
+`_dist_serves_current_source`, which also rebuilds when the dist cannot carry the
+source a pod would run: `website/` has uncommitted or untracked changes
+(`git status --porcelain --untracked-files=normal -- website`, so a repo's
+`status.showUntrackedFiles` cannot hide a new file, and a checkout that names a
+`filter.<name>.clean` driver reads dirty without running it, per
+`update_governance.repo_exec_driver_reason`; the stamp names `HEAD:website`, not the
+working tree), or the dist's `build-id.json` carries an empty `websiteTree`,
+which `vite.config.ts` writes when it built from a dirty tree. Otherwise a
+dist built mid-edit would be kept by every later provision after the edits are
+committed, and the pod would serve the old bundle. With no resolvable `HEAD:website`
+it keeps the dist, as `has_dist` does.
 
 The venv/`node_modules` manifest lives INSIDE the git directory (`git rev-parse
 --git-path kirocrew-provision.json`, a per-worktree private path), not in the

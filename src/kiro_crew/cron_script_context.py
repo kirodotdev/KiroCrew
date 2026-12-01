@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -165,7 +166,8 @@ class ScriptContext:
     #
     # A dispatcher cron lists the folder it files sessions in, opens a session
     # there, seeds it with its first message and sets the session's approval
-    # mode so unattended work does not wait on a prompt. Each call goes to a
+    # mode so unattended work does not wait on a prompt, and closes the session
+    # once its work is done so its agent process does not idle. Each call goes to a
     # ``/api/chat`` route the internal secret already serves, with the same
     # credential ``notify()`` presents; see the class docstring for why no
     # dashboard token is involved. A cron bound to a crew member is admitted to
@@ -248,9 +250,11 @@ class ScriptContext:
         turn when its current one ends, so read ``slot`` with ``.get()``. The
         message is redacted the way ``notify()`` redacts its text. When
         ``agent.session_control`` is false the gateway refuses with
-        ``session_control_disabled``, and this method raises RuntimeError
-        carrying that code. Raises RuntimeError if the gateway refuses or
-        cannot be reached.
+        ``session_control_disabled``, and a slot another creator made, the chat
+        that armed the job included, with ``not_creator``; this method raises
+        RuntimeError carrying that code. A *slot* name no session or transcript
+        uses yet opens a new session owned by this cron. Raises RuntimeError if
+        the gateway refuses or cannot be reached.
         """
         result = self._post("/api/chat?ws=1", {"slot": slot, "message": redact(message)})
         if not isinstance(result, dict) or "error" in result:
@@ -264,8 +268,9 @@ class ScriptContext:
         ``"trust_reads"`` (auto-approve read-only tools). Both are scoped to the
         one session named and leave the process-global override alone. The
         gateway refuses any other mode, ``yolo`` and ``normal`` included, with
-        ``mode_not_allowed``, a slot this cron did not open with ``not_creator``,
-        and the call itself with ``session_control_disabled`` while
+        ``mode_not_allowed``, a slot another creator made with ``not_creator``,
+        a name no live session uses with ``unknown slot``, and the call itself
+        with ``session_control_disabled`` while
         ``agent.session_control`` is false; it audits each call and each refusal.
         The mode is sent as given, so the gateway, not this method, is the one
         place that rule lives. Returns the gateway's receipt, ``{"ok": True,
@@ -275,6 +280,30 @@ class ScriptContext:
         result = self._post("/api/chat/mode", {"slot": slot, "mode": mode})
         if not isinstance(result, dict) or "error" in result:
             raise RuntimeError(f"set_session_mode() failed: {self._reason(result)}")
+        return result
+
+    def close_session(self, slot: str) -> dict:
+        """Close *slot* the way the tab's ✕ does (``DELETE /api/chat/slots/{slot}``).
+
+        The session is archived to History, where it can be reopened, and its
+        agent session ends instead of idling until ``session.timeout_secs``,
+        which frees the agent process that session held. Nothing is deleted. A turn still running on it is stopped first, so
+        close a session once its work is done. The gateway refuses a slot this
+        job did not open with ``not_creator`` (``owner_only`` inside the script
+        sandbox) and a slot that is not open, one already closed included, with
+        ``slot_not_found`` (``owner_only`` inside the sandbox). Returns the
+        gateway's receipt, ``{"ok": True}``. Raises RuntimeError carrying the
+        gateway's code if it refuses or cannot be reached.
+        """
+        result = self._exchange(
+            urllib.request.Request(
+                f"http://127.0.0.1:{self._port}/api/chat/slots/{urllib.parse.quote(slot, safe='')}",
+                headers=self._headers(),
+                method="DELETE",
+            )
+        )
+        if not isinstance(result, dict) or "error" in result:
+            raise RuntimeError(f"close_session() failed: {self._reason(result)}")
         return result
 
     # ── The crewmate's crew log ──

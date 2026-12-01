@@ -1471,6 +1471,11 @@ _REQ_CARD_BEFORE = "card_step_before"
 _REQ_CARD_STEP_RAN = "card_step_ran"
 
 
+def is_admitted_card_step(request: web.Request) -> bool:
+    """Whether *request* is a card step the owner confirmed and the plan matched."""
+    return request.get(_REQ_CARD_STEP_RAN) is True
+
+
 def _note_card_step(request: web.Request, card_id: str, resp_status: int) -> None:
     """Tell the crewmate thread that raised the card what this step settled. Never raises.
 
@@ -1556,10 +1561,24 @@ async def _run_card_step(
         return _deny(409, "plan_mismatch", f"this request does not match the card ({mismatch})")
     try:
         if index == 0:
-            if op == catalog.OP_APPLY:
+            try:
                 current = await cards.read_state(
-                    rec["kind"], rec["params"], [], state=state, app=request.app
+                    rec["kind"],
+                    rec["params"],
+                    [] if op == catalog.OP_APPLY else rec["evidence"],
+                    state=state,
+                    app=request.app,
                 )
+            except catalog.CardCatalogError as exc:
+                # A reader that refuses the card now (an edit the editor refuses,
+                # another store, a record that is gone) answers its coded refusal
+                # before any write.
+                store.abort_step(rec)
+                unsaved = await _published_or_refusal(request, rec, revert)
+                if unsaved is not None:
+                    return unsaved
+                return _refusal(exc)
+            if op == catalog.OP_APPLY:
                 if cards.canonical(cards.comparable_state(rec["kind"], current)) != cards.canonical(
                     cards.comparable_state(rec["kind"], rec["before"])
                 ):
@@ -1573,9 +1592,6 @@ async def _run_card_step(
                         "this changed since the card was shown; preview it again",
                     )
             else:
-                current = await cards.read_state(
-                    rec["kind"], rec["params"], rec["evidence"], state=state, app=request.app
-                )
                 if cards.undo_snapshot_changed(rec["kind"], current, rec.get("after")):
                     store.abort_step(rec)
                     rec["error"] = {

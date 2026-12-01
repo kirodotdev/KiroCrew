@@ -31,11 +31,13 @@ from kiro_crew import (  # noqa: F401
     context_omissions,
     injection_receipts,
     mcp_apps_render,
+    memory_usage,
     model_registry,
     prompt_segments,
     prompt_trace,
     redaction_seams,
     resource_status,
+    running_bot_turns,
     runtime_death,
     session_directive,
     shutdown_event,
@@ -67,6 +69,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_END_TURN,
+    STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
@@ -96,6 +99,7 @@ from kiro_crew.agent_discovery import (
 )
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name  # noqa: F401
 from kiro_crew.agent_sdk.capabilities import capabilities_of
+from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout
 from kiro_crew.agent_sdk.spec_hooks import (
     invalidate_stale_kas_session,
     refuse_stale_switch,
@@ -147,6 +151,8 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _on_acp_transient_exhausted,
     _on_acp_transient_retry,
     _on_process_died,
+    _on_request_timeout,
+    _pre_token_transient_step,
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
@@ -209,6 +215,7 @@ from kiro_crew.dashboard.chat_turn.queue_cycle import (
     _note_failed_before_the_try,
     _turn_record_outcome,
     _TurnExit,
+    note_message_failed_before_start,
 )
 from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     _RESTORED_DRAIN_IDS,
@@ -246,13 +253,18 @@ from kiro_crew.dashboard.chat_turn.segment_flush import (
     _turn_settle_answer,
 )
 from kiro_crew.dashboard.chat_turn.session_events import (
+    _arm_first_event_notice,
+    _disarm_first_event_notice,
+    _disarming_first_event_notice,
     _finish_harness_notices,
     _keep_cleared_turns,
     _on_agent_switched,
     _on_clear_status,
     _on_compaction_status,
     _on_harness_notice,
+    _on_model_fallback,
     _on_todo_update,
+    _restore_refused_text,
 )
 from kiro_crew.dashboard.chat_turn.session_reset import (
     _arm_pending_reset_retry,
@@ -285,8 +297,10 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
     _auto_approve_reason,
+    _fold_host_refusals,
     _on_permission_request,
     _operator_confirms_call,
+    _persistable_session_policy,
     _slot_is_trusted,
 )
 from kiro_crew.dashboard.chat_turn.tool_results import _on_child_tool_finished, _on_tool_result
@@ -330,6 +344,7 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     _clear_local_turn_marker,
     _gateway_shutdown_requested,
     register_turn_observer,
+    unanswered_turn_opener,
 )
 from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
 from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _turn_stop_hook
@@ -338,6 +353,7 @@ from kiro_crew.dashboard.chat_turn.turn_stats import (  # noqa: F401
     _broadcast_live_context,
     _context_usage_payload,
     _emit_ttft_metric,
+    _FirstVisibleClock,
     _on_complete,
     _turn_context_usage,
     turn_stats_meta,
@@ -522,6 +538,7 @@ from kiro_crew.slack.code_channels.worker_approvals import finish as finish_work
 from kiro_crew.slack.code_channels.worker_approvals import start as start_worker_approval_relay
 from kiro_crew.slack.handler import _reply_by_voice, post_linked_approval
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.steering_plan import entries_matching_a_file
 from kiro_crew.tracing import turns as trace_turns
 from kiro_crew.trust_patterns import (  # noqa: F401 -- compatibility re-export
     _mask_quoted_separators,
@@ -713,12 +730,15 @@ def _segment_user_span(turn: Any, full_message: str) -> str:
     ``build_message`` marked its prompt's provenance (``turn._prompt_segments``)
     and every later step is a pure prepend, so the new prefix is injected and the
     marked segments follow it unchanged. A prompt that no context builder
-    assembled is the user's own message and goes out as it is.
+    assembled is the user's own message and goes out as it is. A turn whose text
+    the person did not write (``turn._text_injected``) is injected throughout.
 
     Never a plain string once segments exist: a plain string reads as all user,
     which would upgrade every injected path. If the sent tail differs from what
     was assembled, the whole prompt is marked injected and nothing is upgraded.
     """
+    if getattr(turn, "_text_injected", False) is True:
+        return prompt_segments.SegmentedPrompt([(prompt_segments.SOURCE_INJECTED, full_message)])
     segments = getattr(turn, "_prompt_segments", ())
     if not segments:
         return full_message
@@ -730,6 +750,28 @@ def _segment_user_span(turn: Any, full_message: str) -> str:
         )
     logger.warning("prompt segments: the assembled prompt is not the sent tail; upgrading nothing")
     return prompt_segments.SegmentedPrompt([(prompt_segments.SOURCE_INJECTED, full_message)])
+
+
+def _sent_text_names_a_picture(turn: Any, message: str, is_slash: bool) -> bool:
+    """Whether the text this turn sent as the person's names a picture to attach.
+
+    ``build_prompt_blocks`` attaches only from the prompt's ``user`` segments, so
+    only those are read, segmented as :func:`_segment_user_span` sent them and each
+    judged alone: injected text (a recovery the runner wrote, a cancelled turn's
+    preamble, queued context) names no picture this turn attached. A command goes
+    out as typed, and a turn that failed before it assembled a prompt sent none,
+    so both are read whole. The prompt is read off the instance because a declared
+    turn field that is not bound yet raises on attribute access.
+    """
+    full_message = vars(turn).get("full_message")
+    if is_slash or full_message is None:
+        return _current_turn_carries_image_ref(message)
+    sent = _segment_user_span(turn, full_message)
+    return any(
+        _current_turn_carries_image_ref(text)
+        for source, text in prompt_segments.segments_of(sent)
+        if source == prompt_segments.SOURCE_USER
+    )
 
 
 def _hands_off_queue_on_exit(
@@ -767,6 +809,11 @@ def _hands_off_queue_on_exit(
         )
         if card_mark is not None:
             card_mark.__enter__()
+        # The owner's own dashboard words end a Slack shared user's hold on the
+        # session's owner-data tools (slack.turn_requester).
+        from kiro_crew.slack.turn_requester import note_dashboard_turn
+
+        note_dashboard_turn(state, slot, kwargs)
         # A Stop pressed while fair admission or the turn's preparation waits
         # finds this runner here and ends it (``_preparing_turn``). An
         # agent-started turn is left out: its cycle already runs natively, and
@@ -878,6 +925,8 @@ async def _run_chat(
     # list. Optional so the many existing callers and test doubles stay valid.
     _attachment_meta: "dict[str, list[str]] | None" = None,
     _synthetic_payload: bool = False,
+    # Text the person did not write: it goes out as injected context (_segment_user_span).
+    _text_injected: bool = False,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -974,6 +1023,9 @@ async def _run_chat(
     # entry this way; without the switch, a channel's queued "/clear" would be the
     # one queued "/clear" in the system that ran instead of being said.
     _commands_off: bool = False,
+    # The message's ``@prompt`` and ``$skill`` mentions stay text: a chat option
+    # tap's label, or a drained entry stamped ``EXPANSIONS_OFF_META_KEY``.
+    _expansions_off: bool = False,
     # A verbatim recovery replay of a dashboard prompt whose first attempt died
     # before the mirror posted its echo. Set only by the drain, from the entry's
     # ``MIRROR_ECHO_OWED_META_KEY`` stamp, so the replay is echoed once.
@@ -1025,6 +1077,7 @@ async def _run_chat(
         _attachments=_attachments,
         _attachment_meta=_attachment_meta,
         _synthetic_payload=_synthetic_payload,
+        _text_injected=_text_injected,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
@@ -1043,6 +1096,7 @@ async def _run_chat(
         _directive_source_channels=_directive_source_channels,
         _directive_owner_origin=_directive_owner_origin,
         _commands_off=_commands_off,
+        _expansions_off=_expansions_off,
         _recovery_echo_owed=_recovery_echo_owed,
         _card_origin=_card_origin,
         _prompt_on_channel=_prompt_on_channel,
@@ -1192,6 +1246,12 @@ async def _run_chat(
             event_stream = client.stream(prompt)
         if _timed:
             turn_timing.mark("stream_open")
+            # The stream's own wait: stream open to its first event of any kind,
+            # stored beside ``ttft_ms``, whose clock starts before admission.
+            turn._first_event = _FirstVisibleClock(time.monotonic())
+            if not is_slash:
+                event_stream = _disarming_first_event_notice(turn, event_stream)
+                _arm_first_event_notice(turn)
         # Admission, the session claim, the prompt build and every gate are
         # behind this turn, so the session's background helpers (title, tags)
         # cannot delay it from here on: this is the mark they wait for.
@@ -1199,6 +1259,8 @@ async def _run_chat(
         async for event in event_stream:
             if _timed:
                 turn_timing.mark("first_event")
+            turn._first_event.mark("event")
+            _disarm_first_event_notice(turn)
             # A usage_update moves the counts without an event of its own, so
             # each event is the chance to show it while the turn runs.
             _broadcast_live_context(turn)
@@ -1352,13 +1414,7 @@ async def _run_chat(
             elif event.kind == EVENT_HARNESS_NOTICE:
                 _on_harness_notice(turn, event)
             elif event.kind == EVENT_MODEL_FALLBACK:
-                # kiro-cli moved this turn onto another model, or could not. The
-                # handle already moved the resolved model; the slot follows a
-                # promotion, and the finally ends the walk with one notice.
-                if event.model_fallback is not None:
-                    _engine_fallback.record_engine_fallback(
-                        state, slot, client, turn._engine_fallback_walk, event.model_fallback
-                    )
+                _on_model_fallback(turn, event)
             elif event.kind == EVENT_SUBAGENT_LIST:
                 await _on_subagent_list(turn, event)
             elif event.kind == EVENT_SUBAGENT_ACTIVITY:
@@ -1372,12 +1428,15 @@ async def _run_chat(
 
         # A stream that ended with no terminal event still ends the segment.
         await _settle_echo_hold(turn)
+        # Before every arm that reads ``_refusal_reasons``.
+        _fold_host_refusals(turn)
         _flow = await _turn_stop_recovery(turn)
         if _flow is _Flow.END:
             return
 
         await _turn_compact_command(turn)
 
+        _restore_refused_text(turn)
         await _turn_settle_answer(turn)
         # After the reply's last segment and before the turn is saved.
         _finish_harness_notices(turn)
@@ -1449,7 +1508,7 @@ async def _run_chat(
         elif (
             getattr(exc, "image_format_unsupported", False)
             and not _attachments
-            and not _current_turn_carries_image_ref(message)
+            and not _sent_text_names_a_picture(turn, message, is_slash)
             and not _escalation.one_shot_spent
             and _prompt_depth == 0
             and (
@@ -1466,27 +1525,8 @@ async def _run_chat(
             )
         ):
             await _on_acp_image_unsupported(turn, exc, _image_replay_owed)
-        elif (
-            not turn._turn_emitted
-            and acp_error_is_transient(exc)
-            and (
-                slot._transient_5xx_retries < TRANSIENT_RETRIES
-                or connection_recovery_open(exc, slot._transient_ladder_started)
-            )
-        ):
-            await _on_acp_transient_retry(turn, exc)
-        elif (
-            not turn._turn_emitted
-            and acp_error_is_transient(exc)
-            and slot._transient_5xx_retries >= TRANSIENT_RETRIES
-            and _prompt_depth == 0
-            # Kiro's per-user rate limit is shared by every model: a swap cannot
-            # clear it, so the turn ends on its own error row instead.
-            and getattr(exc, "user_rate_limit", False) is not True
-            and not _should_suppress_requeue(slot)
-            and (_fb_candidate := await _fallback_swap_for_turn(slot, turn.client)) is not None
-        ):
-            await _on_acp_transient_exhausted(turn, exc, _fb_candidate)
+        elif await _pre_token_transient_step(turn, exc):
+            pass
         elif turn._turn_emitted and acp_error_is_transient(exc) and not slot._posttoken_retry_used:
             await _on_acp_posttoken_transient(turn, exc)
         elif (
@@ -1518,6 +1558,9 @@ async def _run_chat(
             await _on_acp_model_access(turn, exc, _rejected_id, _access_fb_candidate)
         else:
             await _on_acp_error_card(turn, exc)
+    except AcpRequestTimeout as exc:
+        turn._msg = str(exc)
+        await _on_request_timeout(turn, exc, agent_started=_agent_started)
     except _AppAgentNotLoaded as exc:
         await _on_app_agent_not_loaded(turn, exc)
     except SessionClosingError:
@@ -1525,6 +1568,8 @@ async def _run_chat(
     except Exception as exc:
         await _on_error(turn, exc)
     finally:
+        running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
+        _disarm_first_event_notice(turn)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
         if _timed:

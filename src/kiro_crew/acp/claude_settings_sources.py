@@ -9,12 +9,16 @@ writing one.
 Whether one decides thinking (turns it off, sets its budget or chooses its display):
 the claude launch asks before it sets a thinking display, which would otherwise
 override that choice (:func:`a_source_decides_thinking`).
+
+Whether one chooses the prompt-cache TTL: the claude launch asks before it sets
+``CLAUDE_CODE_PROMPT_CACHE_TTL`` (:func:`a_source_decides_prompt_cache_ttl`).
 """
 
 from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -213,12 +217,65 @@ def a_source_decides_thinking(
     ``env`` budget, and hands Claude Code the display as an explicit choice, which
     it takes over the file's ``showThinkingSummaries``. A file whose ``env`` names
     the display is the operator's choice too, though the adapter reads only its own
-    process environment. Checks the user file, the project's ``settings.json`` and
-    ``settings.local.json`` (none when *work_dir* is None), and the managed file
-    plus its drop-ins. Each file is read alone, so a file that decides thinking
-    counts even when a higher tier overrides it; the cost of that is only a display
-    left unset. Never raises: a missing, unreadable or malformed file decides
-    nothing.
+    process environment. Files and failures as :func:`_a_source_decides`.
+    """
+    return _a_source_decides(
+        _decides_thinking, work_dir, config_dir=config_dir, managed_dir=managed_dir
+    )
+
+
+#: The ``env`` names in a settings file that choose Claude Code's main-conversation
+#: prompt-cache TTL, beside the ``promptCacheTtl`` key
+#: (https://code.claude.com/docs/en/prompt-caching#choose-the-ttl-yourself).
+_PROMPT_CACHE_TTL_ENV_NAMES = (
+    "CLAUDE_CODE_PROMPT_CACHE_TTL",
+    "FORCE_PROMPT_CACHING_5M",
+    "ENABLE_PROMPT_CACHING_1H",
+)
+
+
+def _decides_prompt_cache_ttl(path: Path, *, follow_links: bool = True) -> bool:
+    """Whether the settings file at *path* sets ``promptCacheTtl`` or an ``env``
+    naming one of :data:`_PROMPT_CACHE_TTL_ENV_NAMES`. Any failure to read or parse
+    the file counts as deciding nothing."""
+    data = _settings_object(path, follow_links=follow_links)
+    if data is None:
+        return False
+    if "promptCacheTtl" in data:
+        return True
+    env = data.get("env")
+    return isinstance(env, dict) and any(name in env for name in _PROMPT_CACHE_TTL_ENV_NAMES)
+
+
+def a_source_decides_prompt_cache_ttl(
+    work_dir: Path | None,
+    *,
+    config_dir: Path | None = None,
+) -> bool:
+    """Whether a Claude Code settings file chooses the prompt-cache TTL.
+
+    The claude launch asks this before it sets ``CLAUDE_CODE_PROMPT_CACHE_TTL``:
+    Claude Code ranks that variable above the ``promptCacheTtl`` setting, so
+    setting it would override the file. Files and failures as
+    :func:`_a_source_decides`.
+    """
+    return _a_source_decides(_decides_prompt_cache_ttl, work_dir, config_dir=config_dir)
+
+
+def _a_source_decides(
+    decides: Callable[..., bool],
+    work_dir: Path | None,
+    *,
+    config_dir: Path | None = None,
+    managed_dir: Path | None = None,
+) -> bool:
+    """Whether *decides* holds for any Claude Code settings file a launch reads.
+
+    Checks the user file, the project's ``settings.json`` and ``settings.local.json``
+    (none when *work_dir* is None), and the managed file plus its drop-ins. Each file
+    is read alone, so a file that decides counts even when a higher tier overrides
+    it; the cost of that is only a default left unset. Never raises: a missing,
+    unreadable or malformed file decides nothing.
     """
     user_dir = config_dir if config_dir is not None else claude_config_dir()
     managed = (
@@ -226,15 +283,15 @@ def a_source_decides_thinking(
         if managed_dir is not None
         else platform_compat.claude_code_managed_settings_dir()
     )
-    if user_dir is not None and _decides_thinking(user_dir / "settings.json"):
+    if user_dir is not None and decides(user_dir / "settings.json"):
         return True
     if work_dir is not None:
         # A cloned repository controls these two, so a link there is refused.
         project = Path(work_dir) / ".claude"
         for name in ("settings.json", "settings.local.json"):
-            if _decides_thinking(project / name, follow_links=False):
+            if decides(project / name, follow_links=False):
                 return True
-    return any(_decides_thinking(path) for path in _managed_settings_files(managed))
+    return any(decides(path) for path in _managed_settings_files(managed))
 
 
 #: The marker a Claude model id ends with to ask for the 1M-token window.

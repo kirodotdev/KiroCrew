@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict, deque
+from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 
 from kiro_crew.context_assembly import budget as _budgets
@@ -393,7 +394,14 @@ _RECALL_FALLBACK_MAX_ROWS = 20
 
 
 def _quota_tail(messages: list[dict], *, conv_max: int, inject_max: int) -> list[dict]:
+    """:func:`_quota_tail_newest_first` over *messages*, which are oldest first."""
+    return _quota_tail_newest_first(reversed(messages), conv_max=conv_max, inject_max=inject_max)
+
+
+def _quota_tail_newest_first(rows: Iterable[dict], *, conv_max: int, inject_max: int) -> list[dict]:
     """The newest rows under separate conversation and ``inject`` row quotas, oldest first.
+
+    *rows* run newest first, and are read only until both quotas are full.
 
     A steer the person took back (``steerState: retracted``) is left out.
 
@@ -413,7 +421,9 @@ def _quota_tail(messages: list[dict], *, conv_max: int, inject_max: int) -> list
 
     kept: list[dict] = []
     conv = inj = 0
-    for m in reversed(messages):
+    for m in rows:
+        if conv >= conv_max and inj >= inject_max:
+            break  # no older row can be kept
         # `.get`, not `[...]`: the transcript is a file anyone can hand-edit, and
         # one row with no `role` or `content` would otherwise raise out of every
         # context build for the chat. A row with no role is not a turn either way.

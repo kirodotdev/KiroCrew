@@ -608,6 +608,7 @@ const SIGN_IN_SENTENCES = [
   'session_expired_sign_in_again',
   'stale_owner_session_sign_in_again',
   'token_not_accepted',
+  'sign_in_url_not_verified_here',
 ] as const
 
 describe('session-expired banner', () => {
@@ -867,6 +868,35 @@ describe('session-expired banner', () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled())
       expect(banner()!.querySelector('[role="status"]')!.textContent).toBe('')
+    })
+
+    it('says this Kiro Crew could not verify a link whose signature it refused', async () => {
+      // A link another Kiro Crew signed, reached through a forwarded port, is not
+      // fixed by minting another one here, so this refusal names that case.
+      await pasteWithExchange('foreign-token', res(403, { error: 'invalid signature', code: 'invalid_signature' }))
+      await vi.waitFor(() => {
+        const live = banner()!.querySelector('[role="status"]')
+        expect(live?.textContent).toContain('This Kiro Crew could not verify that sign-in URL.')
+      })
+      const live = banner()!.querySelector('[role="status"]')!
+      expect(live.textContent).toContain('run kirocrew token there')
+      expect(live.textContent).not.toContain('sign-in URL was not accepted')
+    })
+
+    it('keeps "not accepted" for a refusal coded forbidden', async () => {
+      await pasteWithExchange('stale-token', res(403, { error: 'token expired', code: 'forbidden' }))
+      await vi.waitFor(() =>
+        expect(banner()!.textContent).toContain('sign-in URL was not accepted'),
+      )
+      expect(banner()!.textContent).not.toContain('could not verify')
+    })
+
+    it('keeps "not accepted" for a refusal whose body is not JSON', async () => {
+      await pasteWithExchange('stale-token', res(403, '<html>refused</html>', { text: '<html>refused</html>' }))
+      await vi.waitFor(() =>
+        expect(banner()!.textContent).toContain('sign-in URL was not accepted'),
+      )
+      expect(banner()!.textContent).not.toContain('could not verify')
     })
 
     it('sets the command as its own <code> element, not as prose', async () => {

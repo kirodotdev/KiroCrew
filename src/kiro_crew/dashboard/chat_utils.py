@@ -499,8 +499,9 @@ def _broadcast_compaction_result(
     per-slot consecutive-failure streak and a short cooldown avoid that:
     the first couple of failures are shown as-is (so the user sees it's
     happening), then subsequent failures within the cooldown window are
-    suppressed from the chat (still logged server-side via
-    AcpClient._handle_compaction_status) until the cooldown elapses, at which
+    suppressed from the chat until the cooldown elapses (a kiro-cli failure
+    is still logged server-side, by AcpClient._handle_compaction_status or,
+    for a failure the session owns, by the pooled AcpSessionHandle), at which
     point a single collapsed notice reports the streak length instead of
     repeating the same line indefinitely.
     """
@@ -646,8 +647,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SYNTHESIS_HELD,
         SYNTHESIS_UNKNOWN,
         _attached_verdict,
+        _loop_fires_before,
         _queued_depth_off_loop,
         _slot_holds_delivery,
+        _wall_clock,
         background_wake_absent,
         background_wake_pending,
         chat_done_payload,
@@ -774,6 +777,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SUBAGENT_COMPLETION_KIND,
         SUBAGENT_DELIVERY_KINDS,
         SYNTHETIC_RECOVERY_KIND,
+        TEXT_INJECTED_META_KEY,
         TRANSIENT_RETRY_KIND,
         USAGE_LIMIT_KIND,
         WORKFLOW_FOLLOWUP_KIND,

@@ -16,6 +16,7 @@ from redaction_structured_cases import github_classic
 
 from kiro_crew.crew_log import projection_objects as objects
 from kiro_crew.dashboard import warm_task_brief
+from kiro_crew.dashboard import warm_task_brief_checking as checking
 from kiro_crew.dashboard import warm_task_brief_inputs as inputs
 from kiro_crew.dashboard import warm_task_brief_welcome as welcome
 from kiro_crew.dashboard.warm_task_brief import work_item_is_terminal
@@ -135,10 +136,23 @@ def test_a_record_with_only_its_what_points_at_its_question_by_time(same_day):
         "last_report_at": "2026-11-14T18:30:00+00:00",
     }
     text = _render([item], awaits={item["item_id"]})
-    assert "- Pick a region (waiting on you, checked 06:01)\n  - See the question at 18:30." in text
+    assert "- Pick a region (waiting on you, checked 06:01)\n  - See the question at 18:35." in text
     assert "not written" not in text
-    untimed = _render([_item(1, status="question", ask=WHAT_ONLY)], awaits={"it_00000001"})
+    untimed = _render(
+        [_item(1, status="question", ask={"what": "Pick a region"})], awaits={"it_00000001"}
+    )
     assert "  - See the question in this chat." in untimed
+
+
+def test_the_question_pointer_uses_the_records_time_not_the_last_report(same_day):
+    """A progress report at 10:00 and a question recorded at 10:20 point at 10:20."""
+    item = _waiting_item(
+        1, last_report_at="2026-11-14T10:00:00+00:00",
+        ask={"what": "Pick a region", "written_at": "2026-11-14T10:20:00+00:00"},
+    )  # fmt: skip
+    text = _render([item], awaits={item["item_id"]})
+    assert "  - See the question at 10:20." in text
+    assert "10:00" not in text
 
 
 def test_an_item_the_main_chat_is_still_checking_never_needs_you():
@@ -270,6 +284,61 @@ def test_every_language_has_every_word_and_none_names_the_conductor(language):
     assert not any(hole in text for hole in ("{n}", "{at}"))
     quoted = _render([_waiting_item(1)], awaits={"it_00000001"}, waiting=[REPLY], language=language)
     assert "{at}" not in quoted and "Merge or hold?" in quoted
+
+
+# ---------------------------------------------------------------- the language
+
+_LANGUAGE_CASES = [
+    pytest.param("Ship the fix today", "en", id="english"),
+    pytest.param("修复这个错误", "zh", id="chinese"),
+    pytest.param("バグを直して", "ja", id="japanese"),
+    pytest.param("버그를 고쳐 주세요", "ko", id="korean"),
+    pytest.param("बग ठीक करो", "hi", id="hindi"),
+    pytest.param("বাগ ঠিক করো", "bn", id="bengali"),
+    pytest.param("Сделай это быстрее, пожалуйста", "ru", id="russian"),
+    pytest.param("ОБЪЯСНИ", "ru", id="russian-upper-hard-sign"),
+    pytest.param("Привет, посмотри PR", "ru", id="russian-only-shared-letters"),
+    pytest.param("Да", "ru", id="russian-two-letters"),
+    pytest.param("Привіт, переглянь PR, будь ласка", "uk", id="ukrainian"),
+    pytest.param("Їжак", "uk", id="ukrainian-yi"),
+    pytest.param("ЄДИНЕ ПИТАННЯ", "uk", id="ukrainian-upper-ye"),
+    pytest.param("Ґанок", "uk", id="ukrainian-ghe"),
+    pytest.param("і", "uk", id="ukrainian-one-letter"),
+    pytest.param("Добры дзень, я не ведаю, што рабіць", "en", id="belarusian-i-and-yery"),
+    pytest.param("Дзякуй, усё добра, праўда", "en", id="belarusian-short-u"),
+    pytest.param("ў", "en", id="belarusian-one-letter"),
+    pytest.param("Здраво, ја сам добро", "en", id="serbian"),
+    pytest.param("Сәлеметсіз бе", "en", id="kazakh"),
+    pytest.param("Привіт, ты тут?", "en", id="ukrainian-i-beside-russian-yery"),
+    pytest.param("Що означає слово «сыр»?", "en", id="ukrainian-quoting-russian"),
+    pytest.param("Привет\u0483", "ru", id="combining-mark-is-not-a-letter"),
+    pytest.param("", "en", id="empty"),
+    pytest.param("123 !!! ... #42 — 🙂", "en", id="punctuation-digits-emoji"),
+    pytest.param("Please merge thе PR", "ru", id="latin-one-cyrillic-letter"),
+    pytest.param("Please merge thе PR, і", "uk", id="latin-one-ukrainian-letter"),
+    pytest.param("你好 Привіт", "uk", id="han-and-more-cyrillic"),
+    pytest.param("你好你好你好你好 Привіт", "zh", id="cyrillic-and-more-han"),
+    pytest.param("バグ 修复修复修复 Привіт", "ja", id="kana-beside-han-and-cyrillic"),
+]
+
+
+@pytest.mark.parametrize(("text", "language"), _LANGUAGE_CASES)
+def test_the_owner_text_picks_the_fixed_line_language(text, language):
+    assert inputs.language_of(text) == language
+
+
+def test_every_fixed_line_table_has_every_language_the_pick_returns():
+    # The quiet line and the reply hint index their tables with no English fallback.
+    languages = set(warm_task_brief._QUIET_TEXT)
+    assert languages == set(welcome.WORDS) == set(checking._TEXT)
+    assert languages == {case.values[1] for case in _LANGUAGE_CASES}
+
+
+@pytest.mark.parametrize("language", sorted(welcome.WORDS))
+def test_each_language_s_fixed_lines_read_back_as_that_language(language):
+    with_parts, goal_only, _joiner, _forms = checking._TEXT[language]
+    lines = [*welcome.WORDS[language].values(), warm_task_brief._QUIET_TEXT[language]]
+    assert inputs.language_of(" ".join([*lines, with_parts, goal_only])) == language
 
 
 # ---------------------------------------------------------------- the pipeline

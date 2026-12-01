@@ -41,6 +41,20 @@ def _call(name: str, **args: Any) -> dict[str, Any]:
     return json.loads(server._call_tool(name, args))
 
 
+def _patch_daemon_probe(monkeypatch, outcome: str, info: Any = None) -> None:
+    """Make the daemon probe answer *outcome* without opening a socket."""
+    from kiro_crew.mcp_gateway import daemon_control as dc
+
+    probe = dc.DaemonProbe(
+        outcome=outcome,
+        elapsed_secs=0.0,
+        transport="unix_socket",
+        pong_decoded=info is not None,
+        info=info,
+    )
+    monkeypatch.setattr(dc, "describe_daemon_detailed", lambda: probe)
+
+
 class TestTheToolSetIsRatcheted(mcp_tool_set_checks.TheDeclaredSetMatchesWhatIsAdvertised):
     """The whole point of the server: five reads, and no way to add a write."""
 
@@ -667,6 +681,39 @@ class TestTheRouteAuthorizationMatrix:
         assert _parse_window("nonsense") is None
         assert isinstance(_parse_window("15m"), float)
 
+    @pytest.mark.parametrize(
+        "since",
+        [chr(0x00B2) + "h", chr(0x2460) + "m", "1" * 400 + chr(0x00B2) + "h"],
+        ids=["superscript", "circled", "long-superscript"],
+    )
+    def test_a_window_float_cannot_read_is_no_window_not_a_crash(self, since: str) -> None:
+        """``str.isdigit`` passes a superscript or a circled digit that ``float`` refuses.
+
+        The unreadable value must read as no window, like ``banana``, not raise out of the
+        route body as a 500.
+        """
+        from kiro_crew.dashboard.handlers.debug import _parse_window
+
+        assert _parse_window(since) is None
+
+    def test_the_readable_windows_keep_their_meaning(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Pins main's reading of the windows that already worked, ASCII or not."""
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.handlers import debug as mod
+
+        monkeypatch.setattr(mod, "time", SimpleNamespace(time=lambda: 1_000_000.0))
+        expected = {
+            "30s": 999_970.0,
+            "30m": 998_200.0,
+            "1.5h": 994_600.0,
+            "2d": 827_200.0,
+            chr(0x0663) + "h": 989_200.0,
+        }
+        for since, timestamp in expected.items():
+            assert mod._parse_window(since) == timestamp
+        assert mod._parse_window("2026-11-23T00:00:00Z") == 1795392000.0
+
     def test_the_daemon_block_reports_a_revision_mismatch(self, monkeypatch) -> None:
         """The reason this tool exists: a daemon that outlived a code change keeps
         serving backends built from the old checkout, and the symptom appears far from
@@ -676,11 +723,7 @@ class TestTheRouteAuthorizationMatrix:
         info = type(
             "Info", (), {"pid": 4242, "fingerprint": "old-sha", "owner_pid": 1, "owner_alive": True}
         )()
-        monkeypatch.setitem(
-            __import__("sys").modules,
-            "kiro_crew.mcp_gateway.daemon_control",
-            type("M", (), {"describe_daemon": staticmethod(lambda: info)}),
-        )
+        _patch_daemon_probe(monkeypatch, "ok", info)
         got = mod._daemon_block()
         assert got["running"] is True
         assert got["pid"] == 4242
@@ -692,11 +735,7 @@ class TestTheRouteAuthorizationMatrix:
         info = type(
             "Info", (), {"pid": 7, "fingerprint": "", "owner_pid": 1, "owner_alive": True}
         )()
-        monkeypatch.setitem(
-            __import__("sys").modules,
-            "kiro_crew.mcp_gateway.daemon_control",
-            type("M", (), {"describe_daemon": staticmethod(lambda: info)}),
-        )
+        _patch_daemon_probe(monkeypatch, "ok", info)
         got = mod._daemon_block()
         assert "pre-fingerprint" in got["fingerprint"]
         assert got["matches_this_install"] is False
@@ -704,12 +743,15 @@ class TestTheRouteAuthorizationMatrix:
     def test_a_stopped_daemon_is_reported_as_stopped(self, monkeypatch) -> None:
         from kiro_crew.dashboard.handlers import debug as mod
 
-        monkeypatch.setitem(
-            __import__("sys").modules,
-            "kiro_crew.mcp_gateway.daemon_control",
-            type("M", (), {"describe_daemon": staticmethod(lambda: None)}),
-        )
+        _patch_daemon_probe(monkeypatch, "absent")
         assert mod._daemon_block()["running"] is False
+
+    def test_a_failed_daemon_probe_is_unmeasured_not_stopped(self, monkeypatch) -> None:
+        """A probe that timed out has not shown the daemon is gone."""
+        from kiro_crew.dashboard.handlers import debug as mod
+
+        _patch_daemon_probe(monkeypatch, "connect_timeout")
+        assert mod._daemon_block() == {"running": None, "matches_this_install": None}
 
     def test_the_recorder_absence_is_a_fact_not_an_error(self, monkeypatch) -> None:
         """A missing diag package is reported by ``debug_gateway``, not raised.

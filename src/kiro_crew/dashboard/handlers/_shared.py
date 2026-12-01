@@ -99,7 +99,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers._shared_request_body import (  # noqa: F401
         _MAX_BODY_BYTES,
         _NOT_MULTIPART_ERROR,
-        _RESPONSE_READ_CHUNK_BYTES,
         _declares_json,
         _json_content_type_error,
         body_not_object_error,
@@ -108,7 +107,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         message_required_error,
         open_multipart,
         read_bounded_json,
-        read_capped_response,
         string_field_error,
     )
     from kiro_crew.dashboard.handlers._shared_route_guards import (  # noqa: F401
@@ -270,10 +268,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.state import VALID_MEMORY_MODES  # noqa: F401
     from kiro_crew.dashboard.state import DashboardState  # noqa: F401
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
+    from kiro_crew.dashboard.token_auth import ANCESTORS_CLAIM  # noqa: F401
     from kiro_crew.dashboard.token_auth import MAX_SESSION_TTL_SECS  # noqa: F401
     from kiro_crew.dashboard.token_auth import MEMBER_CHAT_PRINCIPAL_KEY  # noqa: F401
     from kiro_crew.dashboard.token_auth import _b64url_decode  # noqa: F401
     from kiro_crew.dashboard.token_auth import required_peer_key_unverified  # noqa: F401
+    from kiro_crew.dashboard.token_auth import token_lineage  # noqa: F401
+    from kiro_crew.dashboard.upstream_read import read_capped_response  # noqa: F401
     from kiro_crew.frontmatter import SKILL_LOADER  # noqa: F401
     from kiro_crew.frontmatter import parse_frontmatter  # noqa: F401
     from kiro_crew.history import TRANSCRIPT_HEADER_MAX_BYTES  # noqa: F401

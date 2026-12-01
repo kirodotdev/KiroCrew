@@ -11,8 +11,10 @@ that reference is replaced: :func:`kiro_crew.history_consolidation._fmt_message`
 from __future__ import annotations
 
 import base64
+import os
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.acp.prompt_blocks import build_prompt_blocks
 from kiro_crew.history_consolidation import _fmt_message
@@ -31,14 +33,17 @@ def screenshot(tmp_path):
     return path
 
 
-def test_fmt_message_replaces_bare_image_path_with_marker(screenshot):
+def test_fmt_message_replaces_bare_image_path_with_marker():
+    # The scrub reads no file, and a bare path holding a space is kept as prose, so
+    # this is a fixed path rather than one under the temp folder.
+    screenshot = os.path.abspath(os.path.join(os.sep, "tmp", "shot.png"))
     row = {
         "ts": "2026-09-29T05:12:00",
         "role": "tool",
         "content": f"screenshot saved to {screenshot}",
     }
     rendered = _fmt_message(row)
-    assert str(screenshot) not in rendered
+    assert screenshot not in rendered
     assert STRIPPED_IMAGE_MARKER in rendered
     assert rendered.startswith("[2026-09-29T05:12] TOOL: screenshot saved to ")
 
@@ -47,10 +52,10 @@ def test_fmt_message_replaces_markdown_image_with_marker(screenshot):
     row = {
         "ts": "2026-09-29T05:12:00",
         "role": "assistant",
-        "content": f"here it is ![the login error]({screenshot}) as requested",
+        "content": f"here it is ![the login error]({md_image_dest(screenshot)}) as requested",
     }
     rendered = _fmt_message(row)
-    assert str(screenshot) not in rendered
+    assert md_image_dest(screenshot, angle_wrapped=True) not in rendered
     assert "the login error" not in rendered
     assert STRIPPED_IMAGE_MARKER in rendered
 
@@ -67,9 +72,13 @@ def test_fmt_message_keeps_tools_suffix_and_plain_text():
     )
 
 
-def test_rendered_row_yields_no_image_block_even_when_file_is_readable(screenshot):
+def test_rendered_row_yields_no_image_block_even_when_file_is_readable(tmp_path):
     """The end-to-end property: the prompt builder finds nothing to inline."""
-    row = {"ts": "2026-09-29T05:12:00", "role": "tool", "content": f"see {screenshot}"}
+    # The channel writer's mkstemp name on a line of its own, which the scrub strips
+    # even when the temp folder holds a space.
+    screenshot = tmp_path / "tmpab12cd34.png"
+    screenshot.write_bytes(_PNG_1X1)
+    row = {"ts": "2026-09-29T05:12:00", "role": "tool", "content": f"see\n{screenshot}"}
     blocks = build_prompt_blocks(_fmt_message(row), allow_image=True)
     assert [b["type"] for b in blocks] == ["text"]
     # Control: the unstripped row WOULD carry the picture, which the

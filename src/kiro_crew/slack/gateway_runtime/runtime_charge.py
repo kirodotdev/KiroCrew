@@ -60,7 +60,7 @@ def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
     failed would otherwise reach the auto-pause threshold in three runs rather
     than five — pausing on arithmetic instead of on evidence.
 
-    Four outcomes, not two. A run with every call security-blocked is a
+    Five outcomes, not two. A run with every call security-blocked is a
     failure and is counted. A run with SOME call security-blocked keeps
     ``last_status = "error"`` with the refusal as its reason but is counted in
     neither direction: the approved calls prove the job can work, so it must
@@ -69,9 +69,12 @@ def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
     failure-alert dedup the way a success does. A run with no approved call and
     no security block, but at least one call refused another way, is recorded
     the same way: nothing ran, so it did not succeed, and a policy state or an
-    absent approver is not evidence the job is broken. Only a run with at least
-    one approved call and no security block, or no tool call at all, records a
-    success.
+    absent approver is not evidence the job is broken. A run with an approved
+    call and no security block, but at least one call blocked because a policy
+    refused to run a spec hook, is recorded the same way: that hook never ran,
+    so its calls are lost on every run however the model adapts. Only a run
+    with at least one approved call, no security block and no such call, or no
+    tool call at all, records a success.
     """
     if tally.all_blocked:
         # Nothing the model attempted was permitted, so the run accomplished
@@ -88,9 +91,10 @@ def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
                 job.consecutive_failures,
             )
         return True
-    if tally.partially_blocked or tally.none_approved:
+    if tally.partially_blocked or tally.none_approved or tally.hook_refused_some:
         # The run did work AND lost work, or every call it tried was refused
-        # by policy or left unapproved. "error" is the one non-ok status the
+        # by policy or left unapproved, or a policy refused to run a hook that
+        # guards some of its calls. "error" is the one non-ok status the
         # row, cron_list and the history record understand, and the reason
         # names the refused calls. Neither counter moves: not record_failure(),
         # because approved calls, a policy state or an absent approver are not
@@ -281,9 +285,12 @@ async def _inject_with_retry(
     stream, so a directive only a person's turn may issue (``set_project``, ...)
     is refused and audited (``person_only_directive_refuser``, as on a cron
     turn). Every refusal of the call, a retried attempt's included, leads the
-    reply.
+    reply. For the same reason every attempt sends *msg* as injected context, so a
+    picture its text names stays a path (:mod:`kiro_crew.prompt_segments`).
     """
+    from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
+    from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
     from kiro_crew.session_directive import strip_quoted_markers
 
     refusals: list[str] = []
@@ -301,10 +308,13 @@ async def _inject_with_retry(
         try:
             response = await stream_and_collect(
                 client,
-                msg,
+                SegmentedPrompt([(SOURCE_INJECTED, msg)]),
                 retry_transient=False,
                 on_complete=_note_complete,
                 on_event=_refuse_person_only,
+                # The parent agent's own spec PreToolUse hooks, read from this
+                # attempt's session (a reload hands the next attempt a new one).
+                spec_hooks=SessionSpecGate(client, parent_key),
             )
             # The parent's turn consumed the report: the positive
             # acknowledgement an owed expiry report is cleared on.

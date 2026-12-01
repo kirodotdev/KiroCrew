@@ -468,7 +468,9 @@ _VTABLE: dict[tuple[str, str], tuple[int, Any, list[Any]]] = {
     #   for every call while the panel never moved, so the driver reported "scrolled
     #   2 page(s)" over an unchanged window. Caught only by reading the panel's own
     #   scroll percentage back and seeing it pinned.
-    # * ``LegacyIAccessiblePattern.DoDefaultAction`` at slot 4 is ``Select``.
+    # * ``LegacyIAccessiblePattern.DoDefaultAction`` is slot 4. Slot 3 is ``Select``,
+    #   which needs a ``SELFLAG`` argument a no-argument call never passes, so it
+    #   returns ``E_INVALIDARG`` and presses nothing.
     #
     # So each ACTION slot below is fixed by anchoring the GETTERS around it, never by
     # counting members from the header. The anchor is named on each interface that
@@ -534,13 +536,15 @@ _VTABLE: dict[tuple[str, str], tuple[int, Any, list[Any]]] = {
     # generic write path: this interface also exposes ``SetValue``, which would be
     # an un-gated route around ValuePattern, so that slot is NOT bound here.
     #
-    # This interface's layout is the one that did NOT match a naive reading of the
-    # header, which is why the anchors are named: ``get_CurrentRole`` (slot 10)
-    # returned 43 = ``ROLE_SYSTEM_PUSHBUTTON`` on a real Button, and
-    # ``get_CurrentDefaultAction`` (slot 15) returned ``'Press'`` on the same
-    # element. Two independent anchors agreeing is what fixes ``DoDefaultAction`` at
-    # slot 3; an off-by-one here would have called ``Select``.
-    ("IUIAutomationLegacyIAccessiblePattern", "DoDefaultAction"): (3, ctypes.c_long, []),
+    # The vtable order is ``Select`` (3), ``DoDefaultAction`` (4), ``SetValue`` (5),
+    # then the getters from ``get_CurrentChildId`` (6), so ``get_CurrentRole`` is 10
+    # and ``get_CurrentDefaultAction`` is 15. Those two getters returned
+    # ``ROLE_SYSTEM_PUSHBUTTON`` (43) and ``'Press'`` on a real Button. They sit AFTER
+    # the action slots, so they fix the getters and say nothing about whether
+    # ``DoDefaultAction`` is 3 or 4. Slot 3 is ``Select``, which answers
+    # ``E_INVALIDARG`` when called with no argument on a real push button. Slot 4
+    # presses it (``BN_CLICKED``, ``S_OK``), as measured on Windows 11.
+    ("IUIAutomationLegacyIAccessiblePattern", "DoDefaultAction"): (4, ctypes.c_long, []),
     ("IUIAutomationLegacyIAccessiblePattern", "get_CurrentRole"): (
         10,
         ctypes.c_long,

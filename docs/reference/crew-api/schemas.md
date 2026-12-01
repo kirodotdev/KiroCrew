@@ -22,7 +22,7 @@ This page does not say what the gateway serves. Whether an endpoint is available
 | `decided_at` | integer or null | no |  |
 | `expired_reason` | [ExpiredReason](schemas.md#expiredreason) or null | no | Only when state=expired. |
 | `decided_by` | object or null | no |  |
-| `answerable_by_you` | boolean | no |  |
+| `answerable_by_you` | boolean | no | Proposed amendment, 2026-12-01, waiting for a maintainer's sign-off: whether the caller, as the person or app this credential stands for, can answer this approval now, through any route. For the owner it is true while the approval is pending; the owner answers through POST /v1/crew/owner/approvals/{approval_id}/decision. |
 | `approval_url` | string (uri) | no | Address of the approval page (a proposal). The app hands it to the user, who signs in in a small window under the Kiro Crew host name and answers there. The app itself cannot answer. |
 
 ## ApprovalDecisionRequest
@@ -621,11 +621,11 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 | `monitor` | object | no |  |
 | `kind` | `remote`, `local` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. |
 | `namespace` | string | no | Stored on every record of local authorization; one fixed value, `default`, today. |
-| `expires_at` | integer | no | A local grant only: when the grant ends by itself, in Unix seconds. |
+| `expires_at` | integer | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. |
 
 ## GrantBots
 
-The owner's recorded Bot selection, returned by the grants list; no route enforces it yet.
+The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bots lists the app only Bots from it.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -662,7 +662,7 @@ The owner's recorded Bot selection, returned by the grants list; no route enforc
 | `decided_at` | integer or null | no | When the owner answered (amendment, proposed) |
 | `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, proposed) |
 | `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, proposed) |
-| `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection; no route enforces it yet. |
+| `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection, and GET /v1/crew/bots lists the app only Bots from it. |
 | `grant_id` | string or null | no | The grant this request led to, set once the app redeemed its code (amendment, proposed) |
 
 ## GrantRequestDecision
@@ -872,7 +872,7 @@ Content is a string, or a list of content parts: `input_text` (phase 1), `input_
 |---|---|---|---|
 | `type` | `message` | yes |  |
 | `id` | string | yes |  |
-| `role` | `user`, `assistant` | yes |  |
+| `role` | `user`, `assistant`, `developer`, `system` | yes | Proposed amendment, 2026-11-25, waiting for a maintainer's sign-off: `developer` and `system`, the roles an input item can be sent with, so that GET /v1/responses/{response_id}/input_items can list such an item. |
 | `status` | `in_progress`, `completed`, `incomplete` | yes |  |
 | `content` | array of [OutputText](schemas.md#outputtext) or [InputText](schemas.md#inputtext) | yes |  |
 
@@ -947,19 +947,19 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | apr_ and 128 random bits, held in memory for this gateway process. After a restart an old id is 404. |
+| `id` | string | yes | apr_ and 128 random bits. Kept on disk with its state, its times, why it expired and its session, so after a restart an old id is still readable. |
 | `object` | `approval` | yes |  |
 | `namespace` | `default` | yes | Stored on every record; one fixed value today. |
 | `conversation` | string or null | yes | The session the request was raised in. Null for a request with no session, such as a cron job's. It becomes a conv_ id when the conversation operations exist. |
-| `client_id` | string or null | no | The app that owns that session; null for the owner's own. |
+| `client_id` | string or null | no | The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk). |
 | `tool` | string | no |  |
 | `reason` | string | no | Redacted and cut short. |
 | `arguments` | object | no |  |
 | `state` | [OwnerApprovalState](schemas.md#ownerapprovalstate) | yes |  |
 | `created_at` | integer | yes | When the gateway gave the id. |
 | `decided_at` | integer or null | no |  |
-| `expired_reason` | `timeout`, `null` | no | Only with state expired. Nobody answered, the turn was cancelled, or the request stopped waiting. |
-| `decided_by` | object or null | no | Who answered through this API, never a token. Null while pending and for an ending made elsewhere (the dashboard, a Stop); state still says whether the tool ran. |
+| `expired_reason` | `timeout`, `gateway_restart`, `turn_cancelled`, `null` | no | Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request was still waiting or had ended without its ending being written. turn_cancelled: POST /v1/responses/{response_id}/cancel cancelled the turn that was waiting on it. |
+| `decided_by` | object or null | no | Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart. |
 
 ## OwnerApprovalDecision
 
@@ -1021,7 +1021,7 @@ Reasoning summary (phase 2). Present only when the request carries reasoning.sum
 
 ## Response
 
-Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found.
+Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found. Proposed amendment, 2026-11-25, waiting for a maintainer's sign-off: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.
 
 | Field | Type | Required | Description |
 |---|---|---|---|

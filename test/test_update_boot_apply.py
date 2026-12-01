@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import signal
 import sys
 from unittest.mock import patch
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
-from kiro_crew import update_boot_apply, update_next_start
-from kiro_crew.testing.wait import await_until
+from kiro_crew import platform_compat, update_boot_apply, update_next_start
+from kiro_crew.testing.wait import await_until, default_timeout
 
 
 class _Calls:
@@ -77,6 +79,37 @@ def test_an_armed_update_runs_the_apply_then_reexecs_onto_the_new_install(calls)
     assert calls.execs == [(None, "/usr/bin/python3")]
     assert update_next_start.read().armed is False
     assert update_next_start.read().pending_apply_error == ""
+
+
+def test_a_boot_apply_from_the_followed_channel_settles_the_channel_move(calls) -> None:
+    # A gateway on the stable link arms an approved install for the next start;
+    # the boot apply installs the followed channel's release, so the move is over.
+    from kiro_crew.platform import update_channel_move
+    from kiro_crew.platform.update_layout import set_release_channel
+
+    set_release_channel("stable")
+    update_channel_move.switch_channel("insider", set_release_channel)
+    assert update_channel_move.moved_from() == "stable"
+    update_next_start.arm("2.0.0")
+    calls.installed_after = "2.0.0"
+
+    assert _boot() is True
+
+    assert update_channel_move.moved_from() == ""
+
+
+def test_a_failed_boot_apply_keeps_the_channel_move(calls) -> None:
+    from kiro_crew.platform import update_channel_move
+    from kiro_crew.platform.update_layout import set_release_channel
+
+    set_release_channel("stable")
+    update_channel_move.switch_channel("insider", set_release_channel)
+    update_next_start.arm("2.0.0")
+    calls.child_result = (False, "boom")
+
+    assert _boot() is False
+
+    assert update_channel_move.moved_from() == "stable"
 
 
 def test_an_install_that_already_moved_only_reexecs(calls) -> None:
@@ -553,6 +586,67 @@ def test_without_process_groups_the_apply_child_is_killed_without_an_interrupt()
     asyncio.run(run())
 
     assert events == ["kill"]
+
+
+#: A stand-in apply child: an entry point that inherited ``ignore`` (the
+#: dispositions a gateway started with ``&`` passes on), released what an entry
+#: point releases, says it is ready, then waits to be stopped.
+_APPLY_CHILD = """
+import signal, sys, time
+for name in sys.argv[1].split(","):
+    if name:
+        signal.signal(getattr(signal, name), signal.SIG_IGN)
+from kiro_crew.inherited_signal_ignores import release_inherited_ignores
+release_inherited_ignores()
+print("ready", flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="process groups and signals")
+@pytest.mark.parametrize(
+    ("ignored", "grace", "stopped_by"),
+    [("", 30.0, "interrupt"), ("SIGINT,SIGTERM", 0.5, "kill")],
+    ids=["default-interrupt", "interrupt-ignored-under-background-job"],
+)
+def test_the_apply_child_is_stopped_whatever_it_inherited(
+    ignored: str, grace: float, stopped_by: str
+) -> None:
+    """The one SIGINT product stop still ends a real apply child.
+
+    A child that takes SIGINT ends on it. One started under ``&`` keeps its
+    inherited SIGINT ignore, so the interrupt does nothing and the kill after
+    the grace period ends it.
+    """
+
+    async def run() -> int | None:
+        with unblocked_signals():
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-c",
+                _APPLY_CHILD,
+                ignored,
+                stdout=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+        try:
+            assert proc.stdout is not None
+            ready = await asyncio.wait_for(proc.stdout.readline(), timeout=default_timeout())
+            assert ready.strip() == b"ready"
+            with patch.object(update_boot_apply, "INTERRUPT_GRACE_SECS", grace):
+                await asyncio.wait_for(
+                    update_boot_apply._stop_apply_child(proc), timeout=default_timeout()
+                )
+            return proc.returncode
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+
+    returncode = asyncio.run(run())
+
+    expected = -signal.SIGINT if stopped_by == "interrupt" else -signal.SIGKILL
+    assert returncode == expected
 
 
 def test_an_update_that_asked_a_question_at_boot_tells_the_person_to_run_it(calls) -> None:

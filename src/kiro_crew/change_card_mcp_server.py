@@ -10,7 +10,9 @@ The apply reuses the MCP page's own routes, so the card writes exactly what the
 page would: ``POST /api/mcp/custom`` to add, ``PUT /api/mcp/custom/{name}`` to
 change, ``POST /api/mcp/apply`` with ``uninstall`` to remove (every file, kiro-cli's
 ``~/.kiro/settings/mcp.json`` included). An add with ``target`` ``kiro-cli`` also turns
-the page's kiro-cli toggle on (``kiroGlobal``), and the card names that file. With **Use in open chats now** checked
+the page's kiro-cli toggle on (``kiroGlobal``), and the card names that file. An add with
+``target`` ``project`` writes only the chat folder's own MCP file
+(``POST /api/mcp/project-file``), and the card names that file. With **Use in open chats now** checked
 (``use_now``, the default), ``POST /api/sessions/restart`` follows, so open chats
 load the change now; unchecked, new chats get it and open chats keep what they
 started with unless Apply restarts the broker or removes a served target. Those
@@ -25,6 +27,8 @@ reverse write could bind to.
 from __future__ import annotations
 
 import copy
+import os
+import re
 import shlex
 import urllib.parse
 from typing import Any
@@ -53,9 +57,19 @@ PARAM_USES_CHAT_FOLDER = "uses_chat_folder"
 PARAM_TARGET = "target"
 TARGET_CREW = "crew"
 TARGET_KIRO_CLI = "kiro-cli"
-TARGETS = (TARGET_CREW, TARGET_KIRO_CLI)
+#: The chat's own folder: the project MCP file its harness reads
+#: (``project_mcp_files``), and only that file. Add only.
+TARGET_PROJECT = "project"
+TARGETS = (TARGET_CREW, TARGET_KIRO_CLI, TARGET_PROJECT)
 #: The card row that names the second file an add to kiro-cli writes.
 KIRO_CLI_FILE_ROW = {"label": "Also written to", "after": "~/.kiro/settings/mcp.json"}
+#: Where a ``project`` add writes. The gateway fills both from the asking chat's live
+#: session (``request_server_page.request_page_change``), so the agent never picks
+#: them; the card shows the file, so the person approves the exact path.
+PARAM_PROJECT_FOLDER = "project_folder"
+PARAM_PROJECT_FILE = "project_file"
+#: The route a ``project`` add applies through.
+PROJECT_FILE_ROUTE = "/api/mcp/project-file"
 #: ``mcp_gateway.cwd_use`` answers (``config.integration_sections``).
 CWD_USES = "uses_cwd"
 CWD_NOT_USED = "not_used"
@@ -67,6 +81,9 @@ SHARE_OFFER_FIELD = "share_offer"
 #: The change row that shows an Apply stops sharing a server. Drawn as an ordinary
 #: change line, unlike the offer row, so no unshare step is hidden from the person.
 SHARING_OFF_ROW = {"label": "Sharing", "before": "On", "after": "Off"}
+#: The row for a server that was not shared and stays per chat. Its step records
+#: that off, so the gateway's auto-share (``mcp_gateway.auto_share``) keeps it.
+SHARING_KEPT_OFF_ROW = {"label": "Sharing", "after": "Off"}
 #: Placeholders that stand for the chat's folder in an arg or env value.
 _FOLDER_PLACEHOLDERS = (
     "${workspacefolder}",
@@ -96,14 +113,35 @@ def _names_the_chat_folder(value: str) -> bool:
         return False
     if len(text) > 2 and text[1] == ":":  # a Windows drive path
         return False
+    if _is_time_zone_name(text):
+        # ``America/Chicago`` has a slash and names a zone, not a folder entry.
+        return False
     return "@" not in text and ("/" in text or low.endswith((".js", ".mjs", ".cjs", ".ts", ".py")))
+
+
+#: An IANA time zone name: one of the fixed top-level areas, then a location, as
+#: in ``America/Chicago`` or ``America/Argentina/Buenos_Aires``. Matched in memory,
+#: since this runs on the event loop when a card is built.
+_TIME_ZONE_NAME = re.compile(
+    r"(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)"
+    r"(?:/[A-Za-z][A-Za-z0-9_+\-]*){1,2}"
+)
+
+
+def _is_time_zone_name(text: str) -> bool:
+    """Whether *text* has the shape of an IANA time zone name (``Europe/Paris``)."""
+    return _TIME_ZONE_NAME.fullmatch(text) is not None
 
 
 def detects_chat_folder(name: str, entry: dict[str, Any] | None) -> bool:
     """Kiro Crew's own reading: does this server read or write the chat's folder?
 
     True when an arg or env value is ``.``, a relative path or a folder placeholder
-    (``${workspaceFolder}``, ``${PWD}`` and the like). The server's name and package
+    (``${workspaceFolder}``, ``${PWD}`` and the like), or when the command itself is
+    a path relative to the folder (``./scripts/server``): a shared backend runs in
+    one fixed folder, where it is not found. A bare executable name (``npx``) is
+    looked up on ``PATH`` and says nothing about the folder. An IANA time zone name
+    (``America/Chicago``) has a slash but is not a path. The server's name and package
     are not read: a name says nothing certain about the folder. A remote server
     (``url``) runs no process here, so it has no folder to read. Anything this
     cannot read is treated as using the folder.
@@ -116,8 +154,26 @@ def detects_chat_folder(name: str, entry: dict[str, Any] | None) -> bool:
     env = entry.get("env") or {}
     if not isinstance(args, list) or not isinstance(env, dict):
         return True
+    if _command_is_folder_relative(entry.get("command")):
+        return True
     values = [str(a) for a in args] + [str(v) for v in env.values()]
     return any(_names_the_chat_folder(v) for v in values)
+
+
+def _command_is_folder_relative(command: Any) -> bool:
+    """Whether *command* is a path resolved against the folder it runs in.
+
+    A path with a separator that is neither absolute nor home- or variable-based.
+    A bare name is looked up on ``PATH``, so it is not.
+    """
+    if not isinstance(command, str):
+        return False
+    text = command.strip()
+    if not text or ("/" not in text and "\\" not in text):
+        return False
+    if text.startswith(("/", "\\", "~", "$")) or (len(text) > 2 and text[1] == ":"):
+        return False
+    return "://" not in text
 
 
 #: Why :func:`share_refusal` keeps a server per-chat. Only
@@ -181,6 +237,8 @@ def params_schema() -> dict[str, Any]:
             OPTION_SHARE: {"type": "boolean"},
             PARAM_USES_CHAT_FOLDER: {"type": "boolean"},
             PARAM_TARGET: {"type": "string", "enum": list(TARGETS)},
+            PARAM_PROJECT_FOLDER: {"type": "string"},
+            PARAM_PROJECT_FILE: {"type": "string"},
         },
         "required": ["action", "server"],
         "additionalProperties": False,
@@ -200,7 +258,7 @@ def clean_params(p: dict[str, Any]) -> dict[str, Any]:
     _only(
         p,
         {"action", "server", "entry", OPTION_USE_NOW, OPTION_SHARE, PARAM_USES_CHAT_FOLDER}
-        | {PARAM_TARGET},
+        | {PARAM_TARGET, PARAM_PROJECT_FOLDER, PARAM_PROJECT_FILE},
     )
     action = p.get("action")
     if action not in ACTIONS:
@@ -211,11 +269,15 @@ def clean_params(p: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"action": action, "server": server}
     target = p.get(PARAM_TARGET, TARGET_CREW)
     if target not in TARGETS:
-        raise _fail("invalid_param", "'target' must be crew or kiro-cli")
+        raise _fail("invalid_param", "'target' must be crew, kiro-cli or project")
     if target != TARGET_CREW and action != ACTION_ADD:
         raise _fail("invalid_param", "'target' is only for adding a server")
     if target != TARGET_CREW:
         out[PARAM_TARGET] = target
+    if target == TARGET_PROJECT:
+        out.update(_clean_project_place(p))
+    elif PARAM_PROJECT_FOLDER in p or PARAM_PROJECT_FILE in p:
+        raise _fail("invalid_param", "a project folder is only for target 'project'")
     entry = p.get("entry")
     if action == ACTION_REMOVE:
         if entry is not None:
@@ -259,6 +321,29 @@ def clean_params(p: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _clean_project_place(p: dict[str, Any]) -> dict[str, str]:
+    """The ``project`` add's folder and file, checked. Raises ``CardCatalogError``.
+
+    The folder is an absolute path and the file is one of the project MCP files
+    (:data:`kiro_crew.project_mcp_files.PROJECT_MCP_FILES`). Whether the folder
+    exists is the route's question at Apply, when it writes.
+    """
+    from kiro_crew.change_card_catalog_kinds import _fail
+    from kiro_crew.project_mcp_files import PROJECT_MCP_FILES
+
+    folder, name = p.get(PARAM_PROJECT_FOLDER), p.get(PARAM_PROJECT_FILE)
+    if not isinstance(folder, str) or not os.path.isabs(folder) or "\x00" in folder:
+        raise _fail("invalid_param", "a project add needs the chat's folder")
+    if name not in PROJECT_MCP_FILES:
+        raise _fail("invalid_param", "a project add writes .kiro/settings/mcp.json or .mcp.json")
+    return {PARAM_PROJECT_FOLDER: os.path.normpath(folder), PARAM_PROJECT_FILE: name}
+
+
+def project_file_path(p: dict[str, Any]) -> str:
+    """The file a ``project`` add writes: its folder joined with its file name."""
+    return os.path.join(p[PARAM_PROJECT_FOLDER], p[PARAM_PROJECT_FILE])
+
+
 def _share_steps(
     p: dict[str, Any], entry: dict[str, Any] | None, snapshot: dict[str, Any], at: int
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -278,7 +363,9 @@ def _share_steps(
     answer is never rewritten. Every unshare step comes with the
     :data:`SHARING_OFF_ROW` change line, so the card shows all that Apply does. Any
     unshare step requires a session restart even when ``use_now`` is false, since
-    the old target is gone.
+    the old target is gone. On an add card for a server that was not shared,
+    unchecked or not safe to share, Apply records the off (:func:`_kept_off`, the
+    :data:`SHARING_KEPT_OFF_ROW` line), so the gateway's auto-share keeps it per chat.
     *at* is the plan index of the first step.
     """
     from kiro_crew.change_card_catalog_plans import _step_fill, _with_fills, step
@@ -292,7 +379,7 @@ def _share_steps(
     refusal = share_refusal(p, entry, snapshot)
     if refusal is not None:
         if not shared:
-            return [], []
+            return _kept_off(p, refusal, snapshot)
         # The operator's recorded answer is never rewritten; only a server with no
         # answer yet gets one.
         if refusal == REFUSED_USES_FOLDER and snapshot.get("cwd_use") is None:
@@ -305,7 +392,9 @@ def _share_steps(
         return ([dict(SHARING_OFF_ROW)], unshare) if shared and not share else ([], [])
     row = {"field": SHARE_OFFER_FIELD, "label": "Sharing", "after": share}
     if not share:
-        return ([dict(SHARING_OFF_ROW), row], unshare) if shared else ([row], [])
+        if shared:
+            return [dict(SHARING_OFF_ROW), row], unshare
+        return [row], _kept_off(p, None, snapshot)[1]
     launch = "/api/mcp-gateway/servers/launch?" + urllib.parse.urlencode({"name": name})
     steps = []
     if not snapshot.get("sharing_on"):
@@ -322,6 +411,28 @@ def _share_steps(
         fills,
     )
     return [row], [*steps, step("GET", launch), step("POST", stub_path, body, fill=fills)]
+
+
+def _kept_off(
+    p: dict[str, Any], refusal: str | None, snapshot: dict[str, Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The off an add card records for a new local server it keeps per chat.
+
+    *refusal* is why it is not safe to share, or None when the person unticked
+    the box. Without the record the gateway's auto-share would find the new
+    server undecided and share it. A folder signal also records the folder
+    answer when none is recorded yet. A remote server has no launch to share, a
+    name another declaration also carries is not this card's to decide, and a
+    change card keeps the server's current sharing, so those record nothing.
+    """
+    from kiro_crew.change_card_catalog_plans import step
+
+    if p["action"] != ACTION_ADD or refusal in (REFUSED_NOT_LOCAL, REFUSED_DECLARED_ELSEWHERE):
+        return [], []
+    body: dict[str, Any] = {"name": p["server"], "stub": False}
+    if refusal == REFUSED_USES_FOLDER and snapshot.get("cwd_use") is None:
+        body["cwd_use"] = CWD_USES
+    return [dict(SHARING_KEPT_OFF_ROW)], [step("POST", "/api/mcp-gateway/servers/stub", body)]
 
 
 def _launch(entry: dict[str, Any] | None) -> str | None:
@@ -411,6 +522,9 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
 
     action, name = p["action"], p["server"]
     stored = snapshot.get("entry") if isinstance(snapshot.get("entry"), dict) else None
+    if p.get(PARAM_TARGET) == TARGET_PROJECT:
+        _build_project_preview(p, snapshot, out)
+        return
     if action == ACTION_ADD:
         if snapshot.get("exists"):
             raise _fail("already_exists", f"an MCP server '{name}' already exists")
@@ -464,9 +578,56 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
     apply += share_steps
     rows += share_rows
     # The launch read is a GET whose body is None.
-    unshares = any((s.get("body") or {}).get("stub") is False for s in share_steps)
+    # Only a server that was shared loses a target; a kept-off record changes nothing running.
+    unshares = bool(snapshot.get("shared")) and any(
+        (s.get("body") or {}).get("stub") is False for s in share_steps
+    )
     if p.get(OPTION_USE_NOW, True) or unshares:
         apply.append(step("POST", "/api/sessions/restart", {}))
     out["title"] = _TITLES[action].format(name=name)
+    out["changes"] = rows
+    out["apply"] = apply
+
+
+def _build_project_preview(
+    p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, Any]
+) -> None:
+    """The ``project`` add: one entry in the chat folder's own MCP file, nothing else.
+
+    The server goes only into that file, not onto the MCP page, so it reaches the
+    sessions that start in that folder and nowhere else; nothing is shared. The
+    file the snapshot read (``project``: ``exists``, ``corrupt``, ``has_server``)
+    decides whether the add can apply.
+    """
+    from kiro_crew.change_card_catalog_kinds import RISK_CODE_EXEC, _fail
+    from kiro_crew.change_card_catalog_plans import step
+    from kiro_crew.dashboard.handlers.mcp_custom import _clean_spec
+
+    name = p["server"]
+    read = snapshot.get("project")
+    project: dict[str, Any] = read if isinstance(read, dict) else {}
+    if project.get("corrupt"):
+        raise _fail(
+            "not_editable",
+            f"{project_file_path(p)} is not a JSON object with mcpServers, or is a link; "
+            "ask the user to fix the file, or use target 'crew'",
+        )
+    if project.get("has_server"):
+        raise _fail("already_exists", f"'{name}' is already in {project_file_path(p)}")
+    rows = entry_rows(None, _clean_spec(p["entry"]))
+    # Where the press writes: the chat's folder, and the file inside it.
+    rows.append({"label": "Folder", "after": p[PARAM_PROJECT_FOLDER]})
+    rows.append({"label": "File", "after": p[PARAM_PROJECT_FILE]})
+    body = {
+        "folder": p[PARAM_PROJECT_FOLDER],
+        "file": p[PARAM_PROJECT_FILE],
+        "name": name,
+        "spec": p["entry"],
+    }
+    apply = [step("POST", PROJECT_FILE_ROUTE, body)]
+    if p.get(OPTION_USE_NOW, True):
+        apply.append(step("POST", "/api/sessions/restart", {}))
+    out["risk"] = RISK_CODE_EXEC
+    out["title"] = _TITLES[ACTION_ADD].format(name=name)
     out["changes"] = rows
     out["apply"] = apply

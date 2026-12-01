@@ -13,13 +13,22 @@ class _FlushTask:
         self._events.append("flush.cancel")
 
 
-class _Socket:
+class _Socket(dict):
+    """An open socket: a mapping of flags plus ``closed``, hashed by identity."""
+
+    __hash__ = object.__hash__
+
     def __init__(self, name: str, events: list[str], *, fail: bool = False) -> None:
+        super().__init__()
         self.name = name
+        self.closed = False
         self._events = events
         self._fail = fail
 
-    async def close(self) -> None:
+    def __eq__(self, other: object) -> bool:
+        return self is other
+
+    async def close(self, *, code: int = 1000, message: bytes = b"") -> None:
         self._events.append(f"{self.name}.close")
         if self._fail:
             raise ConnectionResetError(self.name)

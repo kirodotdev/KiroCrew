@@ -11,6 +11,8 @@ as ``kiro_crew.apps.manager.<name>``, and a patch there reaches this module too
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import logging
 import os
 import shutil
@@ -18,7 +20,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Iterator
+from typing import TYPE_CHECKING, Iterator
 
 from kiro_crew.apps import (
     agent_readonly_dirs,
@@ -34,6 +36,7 @@ from kiro_crew.apps.manager_records import (
     InstalledApp,
     _approved_grants_after_manifest_change,
     _approved_grants_snapshot,
+    _card_approved_agent_tools,
     _consented_grant_entries,
     _effective_approved_grants,
     _held_back_entries,
@@ -43,8 +46,8 @@ from kiro_crew.apps.manager_records import (
     _restore_approved_grants,
     _session_control_widening,
     _tree_swap,
-    _update_retired_tree_prefix,
     _UpdateMarker,
+    _widening_entries,
     _write_approved_grants,
     _write_installed,
     app_data_dir,
@@ -58,18 +61,37 @@ from kiro_crew.apps.manager_tree import (
     InstalledTreeRefused,
     _check_path_safety,
     _copy_app_tree,
+    _lstat_pinned,
+    _min_version_refusal_code,
+    _move_in_new_entries,
+    _move_into,
+    _move_out_old_entries,
+    _new_pinned_dir,
     _owned_data_dir,
+    _pin,
+    _pinned_app_dir,
     _remove_any_shape,
+    _remove_in,
+    _remove_tree,
+    _rename_pinned,
     _reserved_name_code,
+    _restore_old_entries,
     _temp_data_name_obstruction,
+    _update_trees,
     _validate_source_path,
+    copy_app_tree_as_installed,
     gateway_data_dir_obstruction,
+    preserved_data_awaits,
 )
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.point_grants import grant_source
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.platform_compat import is_link_or_junction
+from kiro_crew.platform_compat import is_link_or_junction, rmtree_force
 from kiro_crew.sel import sel
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.backend_runtime.provisioning import _PinnedDir
+    from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 
 logger = logging.getLogger("kiro_crew.apps.manager")
 
@@ -77,7 +99,7 @@ logger = logging.getLogger("kiro_crew.apps.manager")
 # Per-app lifecycle locks, shared by every async entry point (registry
 # install, dashboard install/update/uninstall routes).  Once the blocking
 # copy runs off-loop, two concurrent operations on the same app could
-# otherwise race the installed-check against the copy — and update/uninstall
+# otherwise race the installed-check against the copy — and install/uninstall
 # use shared move-aside names (``.{name}-data-tmp``), so an interleaving can
 # destroy preserved user data.  Different apps proceed in parallel.
 _LIFECYCLE_LOCKS: dict[str, LoopBoundLock] = {}
@@ -142,6 +164,7 @@ def install_app(
     source_repository: str = "",
     market_source: str = "",
     source_commit: str = "",
+    agent_tools_consent: list[str] | tuple[str, ...] = (),
 ) -> AppResult:
     """Install an app from a local directory path.
 
@@ -157,6 +180,11 @@ def install_app(
     ``sourceCommit = source_commit``, so no record ever names the staging folder
     as the source of marketplace code; a local-folder grant would admit that.
     The install-time trust check then compares against the listing coordinate.
+
+    ``agent_tools_consent`` is the ``agentTools`` entries the owner's trust card
+    listed. Only those the manifest declares are approved; every other declared
+    tool waits for the owner on the app's page, so an install no card preceded
+    approves none.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -404,11 +432,17 @@ def install_app(
             # keeps: a directory holding only data/, the expected reinstall case.
             # Anything else left in it is an orphaned partial copy from a prior
             # crash (e.g. hard kill mid-install). Either way, remove and re-copy.
+            # rmtree_force clears a read-only entry the earlier copy kept from its
+            # source. It never raises, so a folder that still stays fails the install.
             if any(dest.iterdir()):
                 logger.warning("Removing orphaned partial install at %s", dest)
             else:
                 logger.info("Reinstalling %s into the folder its uninstall kept", name)
-            shutil.rmtree(dest)
+            stuck: list[str] = []
+            if not rmtree_force(dest, failures=stuck):
+                raise OSError(
+                    f"cannot remove the leftover app folder: {(stuck or [str(dest)])[0]} stays"
+                )
         _copy_app_tree(source, dest)
         # The scripts the dashboard will run: copied from the source this install
         # copies, never from the sandbox-writable tree (``protected_app_ui``).
@@ -532,7 +566,10 @@ def install_app(
             error_code="app_install_approvals_unreadable",
         )
     try:
-        _write_approved_grants(name, _consented_grant_entries(grant_source(manifest)))
+        declared = grant_source(manifest)
+        grants = _consented_grant_entries(declared)
+        grants["agentTools"] = _card_approved_agent_tools(name, declared, agent_tools_consent)
+        _write_approved_grants(name, grants)
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)
         _write_installed(name, meta)
@@ -599,10 +636,16 @@ def install_app(
 
 @dataclass(frozen=True)
 class AdoptionProvenance:
-    """The registry coordinate a former built-in record is adopted onto (``manager_adopt``)."""
+    """The registry coordinate a former built-in record is adopted onto (``manager_adopt``).
+
+    ``baseline`` is set once the app's wheel copy is gone: the pin row's frozen copy,
+    which the swap compares with and carries in place of the record's ``app.json``
+    copy and approved set (``builtin_adoption_baseline``).
+    """
 
     repository: str
     commit: str
+    baseline: GrantBaseline | None = None
 
 
 @holds_app_record_locks
@@ -635,13 +678,23 @@ def update_app(
     # its import budget has no room (test_mcp_listing_import_budget).
     from kiro_crew.apps import protected_app_ui
 
-    source = Path(source).expanduser().resolve()
-    if not source.is_dir():
+    try:
+        source = Path(source).expanduser().resolve()
+        if not source.is_dir():
+            return AppResult(ok=False, error=f"source is not a directory: {source}")
+    except (OSError, RuntimeError, ValueError):  # NUL byte, unknown ~user, symlink loop, stat error
         return AppResult(ok=False, error=f"source is not a directory: {source}")
 
     errors = _validate_source_path(source)
     if errors:
-        return AppResult(ok=False, error="; ".join(errors))
+        # The coded refusal lets the dashboard name the app and say what to do;
+        # the joined errors stay as the detail. A new version that only needs a
+        # newer Kiro Crew keeps the min-version code: its maker has nothing to fix.
+        # Any other error wins, since that one still needs the maker.
+        code = "app_update_invalid"
+        if len(errors) == 1:
+            code = _min_version_refusal_code(source) or code
+        return AppResult(ok=False, error="; ".join(errors), error_code=code)
 
     manifest = AppManifest.from_json_file(source / APP_MANIFEST_FILENAME)
     name = manifest.name
@@ -724,20 +777,29 @@ def update_app(
 
     old_version = existing.version
     requested_session_approval = bool(manifest.permissions.sessionApproval)
-    session_control_widening = _session_control_widening(
-        old_manifest.permissions if old_manifest else None, manifest.permissions
+    # An adoption whose wheel copy is gone compares with the pin row's frozen copy:
+    # without a copy, nothing rewrites the record's copy and approved set.
+    baseline = _adoption.baseline if _adoption is not None else None
+    old_permissions = (
+        baseline.permissions
+        if baseline is not None
+        else old_manifest.permissions if old_manifest else None
     )
+    session_control_widening = _session_control_widening(old_permissions, manifest.permissions)
     widened_session_approval = session_control_widening is not None
     # ``permissions.api`` / ``permissions.events`` are read live too. An added
     # entry is held back instead of disabling the app: it keeps running on the
     # set the owner approved until they approve the new one.
-    existing_approved = _effective_approved_grants(name, existing)
     approved_grants = _approved_grants_after_manifest_change(
-        existing_approved=existing_approved,
-        old_permissions=grant_source(old_manifest),
+        existing_approved=(
+            baseline.approved
+            if baseline is not None
+            else _effective_approved_grants(name, existing)
+        ),
+        old_permissions=baseline.grants if baseline is not None else grant_source(old_manifest),
         new_permissions=grant_source(manifest),
     )
-    widened_grants = any(_held_back_entries(approved_grants, grant_source(manifest)).values())
+    widened_grants = any(_widening_entries(name, approved_grants, grant_source(manifest)).values())
     # Same discriminator as ``manager_builtins._builtin_owns_install`` (a later
     # owner, so not importable here): only ``register_builtin_apps`` writes it.
     builtin_owned = existing.source == "builtin" or existing.origin == "builtin"
@@ -749,7 +811,11 @@ def update_app(
                 error=f"app {name!r} is not a built-in record",
                 error_code="not_builtin_owned",
             )
-        if widened_session_approval or widened_grants:
+        # An adopted record's agent tools are held to the wheel copy's
+        # (``app_agent_tools._within_wheel_copy``), never to an approved set.
+        adoption_held = _held_back_entries(approved_grants, grant_source(manifest))
+        adoption_held.pop("agentTools", None)
+        if widened_session_approval or any(adoption_held.values()):
             return AppResult(
                 ok=False,
                 name=name,
@@ -792,28 +858,22 @@ def update_app(
             sourceUrl=_adoption.repository,
             sourceCommit=_adoption.commit,
         )
-    # Preserve data directory and app secret
+    # The data directory and app secret stay where they are; only the app's other
+    # root entries are replaced.
     data_dir = dest / "data"
     secret_file = dest / ".app_secret"
     tmp_data = dest.parent / f".{name}-data-tmp"
     tmp_secret = dest.parent / f".{name}-secret-tmp"
-    retired = dest.parent / (
-        f"{_update_retired_tree_prefix(name)}{os.getpid()}-{os.urandom(4).hex()}"
-    )
-    preserved_data = False
-    preserved_secret = False
+    trees = _update_trees(name, f"{os.getpid()}-{os.urandom(4).hex()}")
+    staging, moving_out, retired = trees
+    moved_in: list[str] = []
 
-    # BEFORE the transaction opens: what stands at `data` must be something the
-    # gateway can move aside and put back whole -- a real directory. A LINK is
-    # not: the move below relocates the link itself to `.{name}-data-tmp` beside
-    # the app directory, where a relative target does not resolve, so nothing
-    # would be put back and the directory it named would be retired -- and
-    # deleted -- with the old tree on this function's own success path. A FILE
-    # is not either: `_owned_data_dir` is false for it, so the move skips it, the
-    # old tree carrying it is retired, the post-copy ask below inspects only the
-    # NEW tree, and the file is deleted with the retired tree while app_data_dir
-    # creates an empty directory in its place -- silently, with ok=True. The
-    # install refuses to create either shape (gateway_data_dir_obstruction); one
+    # BEFORE the transaction opens: what stands at `data` must be a real
+    # directory. A LINK is not: the update keeps the link itself, and an in-tree
+    # directory it names is retired -- and deleted -- with the old entries on
+    # this function's own success path. A FILE is not either: app_data_dir
+    # cannot create the data directory beside it. The install refuses to create
+    # either shape (gateway_data_dir_obstruction); one
     # that predates the refusal, or that the app's own runtime made, is refused
     # here by that same predicate -- the one question every entry point asks
     # before it mutates -- whole, with the old tree and record untouched. The
@@ -844,16 +904,14 @@ def update_app(
         return AppResult(ok=False, name=name, error=tmp_obstruction)
 
     # BEFORE the transaction opens, too: the installed `.app_secret` must be a
-    # regular file or absent. A LINK cannot be preserved: the move below
-    # relocates the link to `.<name>-secret-tmp` beside the app directory,
-    # where a relative in-tree target does not resolve; `tmp_secret.is_file()`
-    # then fails and the secret is lost on the update's success path. Refuse
-    # before anything moves, matching the `data`-link pre-transaction shape.
+    # regular file or absent. A LINK cannot be preserved: the update replaces
+    # the app files an in-tree target names, and the secret is lost on the
+    # update's success path. Refuse before anything moves, matching the
+    # `data`-link pre-transaction shape.
     if is_link_or_junction(secret_file):
         secret_link_refusal = (
-            "`.app_secret` in the app directory is a link; moving it aside for "
-            "the update places it outside its tree where a relative target does not "
-            "resolve and the secret is lost. Replace the link with a regular "
+            "`.app_secret` in the app directory is a link; the update replaces "
+            "the app files it can point into and the secret is lost. Replace the link with a regular "
             "`.app_secret` file holding the same secret, then retry the update."
         )
         sel().log_api_access(
@@ -865,10 +923,11 @@ def update_app(
         )
         return AppResult(ok=False, name=name, error=secret_link_refusal)
 
-    # BEFORE the transaction opens, too: data in two places. An update whose
-    # move-aside or rollback stopped part-way leaves `data/` partial and
-    # `.<name>-data-tmp` holding what it moved, maybe the only complete copy.
-    # Nothing here tells that from an older copy, so neither is deleted.
+    # BEFORE the transaction opens, too: data in two places. An install over kept
+    # data, a keep-data uninstall or an update of the earlier shape stopped part-way
+    # leaves `data/` partial and `.<name>-data-tmp` holding what it moved, maybe the
+    # only complete copy. Nothing here tells that from an older copy, so neither is
+    # deleted.
     if _owned_data_dir(tmp_data) and _owned_data_dir(data_dir):
         two_places = (
             f"{tmp_data} holds a copy of this app's data left by an earlier "
@@ -901,11 +960,33 @@ def update_app(
             error=f"could not read the approved permissions or startup approval of {name!r}: {exc}",
         )
     prior_owner_disabled = protected_app_state.owner_disabled(name)
+
+    # BEFORE the transaction opens, too: the app directory is held for the whole
+    # swap, so every listing and rename below names the directory checked here.
+    # A link at it, or at an ancestor since it was made canonical, refuses the update with
+    # nothing moved.
+    try:
+        dest_pin = _pin(_pinned_app_dir(name))
+    except OSError as exc:
+        pin_refusal = f"the app directory of {name!r} cannot be held for the update: {exc}"
+        sel().log_api_access(
+            caller="app_update",
+            operation="app_dir_pin",
+            outcome="rejected",
+            resources=f"name={name!r}",
+            error=pin_refusal,
+        )
+        return AppResult(ok=False, name=name, error=pin_refusal)
     try:
         update_marker = _UpdateMarker.hold(name)
     except OSError as exc:
+        dest_pin.close()
         return AppResult(ok=False, name=name, error=f"failed to update app files: {exc}")
-    with _tree_swap(name), update_marker:
+    new_pin: _PinnedDir | None = None
+    out_pin: _PinnedDir | None = None
+    pins = contextlib.ExitStack()
+    pins.callback(dest_pin.close)
+    with pins, _tree_swap(name), update_marker:
         previous_ui: Path | None = None
         ui_recorded = False
         try:
@@ -915,33 +996,27 @@ def update_app(
                 # ``_write_installed`` to compare against. The rollback below
                 # puts the prior state back.
                 protected_app_state.set_owner_disabled(name, True)
-            # The old manifest leaves with the old tree below while the data waits aside:
-            # its credential masks and read-only directories must stand in their records
-            # first (apps.credential_masks, apps.agent_readonly_dirs).
+            # The old manifest leaves the app directory below: its credential masks
+            # and read-only directories must stand in their records first
+            # (apps.credential_masks, apps.agent_readonly_dirs).
             credential_masks.remember_declaration(name)
             agent_readonly_dirs.remember_declaration(name)
-            if _owned_data_dir(data_dir):
-                shutil.move(str(data_dir), str(tmp_data))
-                preserved_data = True
-            if secret_file.is_file():
-                shutil.move(str(secret_file), str(tmp_secret))
-                preserved_secret = True
+            # ``data`` and ``.app_secret`` never move, so a running agent's fences on
+            # them hold. The source-owned record never reaches the live tree.
+            copy_app_tree_as_installed(source, staging, data_preserved=preserved_data_awaits(name))
+            new_pin = pins.enter_context(contextlib.closing(_pin(staging)))
+            _remove_in(new_pin, INSTALLED_META_FILENAME)
+            out_pin = pins.enter_context(contextlib.closing(_new_pinned_dir(moving_out)))
+            _move_out_old_entries(dest_pin, out_pin)
+            _rename_pinned(out_pin, retired)
+            _move_in_new_entries(new_pin, dest_pin, moved_in)
 
-            # Keep the complete old tree until the replacement and its metadata are
-            # durable. Source-owned installed.json never reaches the live tree.
-            os.replace(dest, retired)
-            _copy_app_tree(source, dest)
-            # ``.app_secret`` is the gateway's whether or not one is preserved: the
-            # copied entry goes, unfollowed, before the preserved file moves back
-            # (see install_app; the same removal the preview copy applies).
-            _remove_any_shape(dest / ".app_secret")
-
-            if _owned_data_dir(tmp_data):
-                restored = dest / "data"
-                _remove_any_shape(restored)
-                shutil.move(str(tmp_data), str(restored))
-            if tmp_secret.is_file():
-                shutil.move(str(tmp_secret), str(dest / ".app_secret"))
+            # What a crashed sibling operation left at the temp names goes back.
+            if _owned_data_dir(tmp_data) and _lstat_pinned(dest_pin, "data") is None:
+                _move_into(tmp_data, dest_pin, "data")
+            if tmp_secret.is_file() and _lstat_pinned(dest_pin, ".app_secret") is None:
+                _move_into(tmp_secret, dest_pin, ".app_secret")
+            dest_pin.verify()
             # Before the record: a root `data` that is not a directory (nothing
             # preserved was put back over it) would fail app_data_dir() below, after
             # the new metadata was durable -- refused here instead, and the rollback
@@ -960,26 +1035,12 @@ def update_app(
         except (OSError, shutil.Error, ValueError, InstalledTreeRefused) as exc:
             rollback_error = ""
             try:
-                if retired.is_dir():
-                    restored_data = dest / "data"
-                    restored_secret = dest / ".app_secret"
-                    if preserved_data and not _owned_data_dir(tmp_data) and restored_data.is_dir():
-                        shutil.move(str(restored_data), str(tmp_data))
-                    if preserved_secret and not tmp_secret.is_file() and restored_secret.is_file():
-                        shutil.move(str(restored_secret), str(tmp_secret))
-                    _remove_any_shape(dest)
-                    os.replace(retired, dest)
-                if _owned_data_dir(tmp_data):
-                    restored = dest / "data"
-                    _remove_any_shape(restored)
-                    shutil.move(str(tmp_data), str(restored))
-                if tmp_secret.is_file():
-                    restored_secret = dest / ".app_secret"
-                    _remove_any_shape(restored_secret)
-                    shutil.move(str(tmp_secret), str(restored_secret))
+                if not _restore_old_entries(name, trees, moved_in, dest_pin, out_pin, new_pin):
+                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dest))
                 _restore_approved_grants(name, prior_grants_text)
                 protected_app_state.write_startup_text(name, prior_startup_text)
                 protected_app_state.set_owner_disabled(name, prior_owner_disabled)
+                dest_pin.verify()
                 _write_installed(name, existing)
             except (OSError, shutil.Error, ValueError) as rollback_exc:
                 rollback_error = f"; rollback failed: {rollback_exc}"
@@ -998,10 +1059,9 @@ def update_app(
                 error=f"failed to update app files: {exc}{rollback_error}",
             )
 
-        try:
-            _remove_any_shape(retired)
-        except OSError:
-            logger.warning("Could not remove retired app tree for %s", name, exc_info=True)
+        assert out_pin is not None and new_pin is not None  # bound by the swap above
+        _remove_tree(out_pin)
+        _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
 
     # Ensure data directory exists

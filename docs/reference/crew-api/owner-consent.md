@@ -107,7 +107,7 @@ Response body fields (`application/json`), [GrantRequest](schemas.md#grantreques
 | `decided_at` | integer or null | no | When the owner answered (amendment, proposed) |
 | `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, proposed) |
 | `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, proposed) |
-| `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection; no route enforces it yet. |
+| `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection, and GET /v1/crew/bots lists the app only Bots from it. |
 | `grant_id` | string or null | no | The grant this request led to, set once the app redeemed its code (amendment, proposed) |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -183,17 +183,17 @@ Response body fields (`application/json`), [GrantRequest](schemas.md#grantreques
 | `decided_at` | integer or null | no | When the owner answered (amendment, proposed) |
 | `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, proposed) |
 | `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, proposed) |
-| `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection; no route enforces it yet. |
+| `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection, and GET /v1/crew/bots lists the app only Bots from it. |
 | `grant_id` | string or null | no | The grant this request led to, set once the app redeemed its code (amendment, proposed) |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
 
 | Status | Codes | Notes |
 |---|---|---|
-| 400 |  | invalid_request: a malformed body or field, or bots of an approval that are not a subset of the requested Bots or name a Bot this Kiro Crew does not have. invalid_scope: the scopes of an approval are empty, repeat a scope, or name a scope the app did not ask for |
+| 400 | `invalid_request`, `invalid_scope` | invalid_request: a malformed body or field, or bots of an approval that are not a subset of the requested Bots or name a Bot this Kiro Crew does not have. invalid_scope: the scopes of an approval are empty, repeat a scope, or name a scope the app did not ask for |
 | 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
 | 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
-| 409 |  | grant_request_already_resolved: the request was already answered |
+| 409 | `grant_request_already_resolved` | grant_request_already_resolved: the request was already answered |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable` | 503: instance_unavailable. For embed-credential endpoints: no quota headers. |
