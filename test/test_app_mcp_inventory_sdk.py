@@ -331,6 +331,48 @@ def test_a_second_probe_of_the_same_server_is_refused_while_one_runs(
     assert "notes" not in inv._PROBING
 
 
+def _lock_that_runs(monkeypatch, on_enter) -> None:
+    """``same_process_lock`` that runs *on_enter* once taken, as a change landing during the wait."""
+    import contextlib
+
+    @contextlib.asynccontextmanager
+    async def _lock(server: Any):
+        on_enter()
+        yield
+
+    monkeypatch.setattr("kiro_crew.mcp_discovery.same_process_lock", _lock)
+
+
+def test_a_consent_withdrawn_while_the_probe_waits_starts_nothing(
+    granted, scopes, probes, rows, monkeypatch
+) -> None:
+    store = scopes["store"]
+    _lock_that_runs(
+        monkeypatch,
+        lambda: store.write_text('{"mcpServers": {"notes": {"disabled": true}}}', encoding="utf-8"),
+    )
+    _assert_refused(_run(_sdk().probe("notes")), inv.SERVER_DISABLED, probes, rows)
+
+
+def test_a_grant_withdrawn_while_the_probe_waits_starts_nothing(
+    granted, scopes, probes, rows, monkeypatch
+) -> None:
+    _lock_that_runs(monkeypatch, lambda: granted.update(enabled=False))
+    _assert_refused(_run(_sdk().probe("notes")), inv.NOT_ENABLED, probes, rows)
+
+
+def test_a_launch_changed_while_the_probe_waits_starts_nothing(
+    granted, scopes, probes, rows, monkeypatch
+) -> None:
+    def _switch() -> None:
+        data = json.loads(scopes["global"].read_text(encoding="utf-8"))
+        data["mcpServers"]["notes"]["command"] = "other-notes-server"
+        scopes["global"].write_text(json.dumps(data), encoding="utf-8")
+
+    _lock_that_runs(monkeypatch, _switch)
+    _assert_refused(_run(_sdk().probe("notes")), inv.SERVER_CHANGED, probes, rows)
+
+
 def test_a_probe_that_raises_answers_an_error_and_frees_the_name(
     granted, scopes, monkeypatch, rows
 ) -> None:

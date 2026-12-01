@@ -12494,7 +12494,11 @@ passes, so a refused probe starts nothing:
   caller, as core's whole-inventory probe guard is.
 
 An allowed probe runs under `same_process_lock`, so it never starts a process another
-probe of the same launch is running, and `probe_server` itself still refuses a disabled
+probe of the same launch is running. The wait for that lock lasts as long as the other
+probe, so once it holds the lock it makes every check again (`_probe_plan`) and probes the
+row it reads then: a grant or a consent withdrawn while it waited refuses with its code,
+and a launch (command or arguments) that changed meanwhile refuses as `server_changed`.
+`probe_server` itself still refuses a disabled
 server, a registry pointer and a `secret://` reference. It answers an `McpProbe` with the
 string tool names and the probe's `status`, never the server's error text (the server's
 own output, which can carry a credential), and refreshes the cache `servers()` reads. A

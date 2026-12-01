@@ -63,6 +63,8 @@ SERVER_DISABLED = "server_disabled"
 CONSENT_UNKNOWN = "consent_unknown"
 #: ``refused`` while a probe of the same server name is running.
 PROBE_IN_PROGRESS = "probe_in_progress"
+#: ``refused`` when the server's launch changed while the probe waited for its turn.
+SERVER_CHANGED = "server_changed"
 
 #: The longest server name a probe accepts.
 MAX_SERVER_NAME_CHARS = 256
@@ -284,9 +286,12 @@ class McpInventorySDK:
         Refused, starting nothing, when the app may not use the inventory now, when
         *name* is not a server of the inventory, when the server is switched off on its
         row or in any MCP scope file, when a scope file cannot be read
-        (:data:`CONSENT_UNKNOWN`), or while a probe of the same name runs. An allowed probe
-        is the gateway's own, so its answer also refreshes the tool names
-        :meth:`servers` reports. Must be awaited on the gateway's event loop.
+        (:data:`CONSENT_UNKNOWN`), or while a probe of the same name runs. Every check is
+        made again once the probe holds ``same_process_lock``, so a grant or a consent
+        withdrawn while it waited for another probe of the same launch refuses too, and
+        a launch that changed meanwhile is :data:`SERVER_CHANGED`. An allowed probe is
+        the gateway's own, so its answer also refreshes the tool names :meth:`servers`
+        reports. Must be awaited on the gateway's event loop.
         """
         operation = "mcp_inventory_probe"
         if not isinstance(name, str) or not name.strip() or len(name) > MAX_SERVER_NAME_CHARS:
@@ -302,11 +307,23 @@ class McpInventorySDK:
             if refused:
                 _audit(self._app, operation, "denied", resources=resources, error=refused)
                 return McpProbe(name=name, refused=refused)
-            from kiro_crew.mcp_discovery import probe_server, same_process_lock
+            from kiro_crew import mcp_discovery
 
             try:
-                async with same_process_lock(row):
-                    probed = await probe_server(row)
+                async with mcp_discovery.same_process_lock(row):
+                    # The wait for the lock can be as long as another probe of the
+                    # same launch, and the grant or the consent may be withdrawn
+                    # meanwhile, so both are read again, and the row with them,
+                    # before anything starts.
+                    refused, fresh = await asyncio.to_thread(_probe_plan, self._app, name)
+                    if not refused and mcp_discovery._spawn_fingerprint(
+                        fresh
+                    ) != mcp_discovery._spawn_fingerprint(row):
+                        refused = SERVER_CHANGED
+                    if refused:
+                        _audit(self._app, operation, "denied", resources=resources, error=refused)
+                        return McpProbe(name=name, refused=refused)
+                    probed = await mcp_discovery.probe_server(fresh)
             except Exception as exc:  # noqa: BLE001 - a failed probe answers, it does not raise
                 logger.warning("app %s: probing %r failed: %s", self._app, name, type(exc).__name__)
                 _audit(self._app, operation, "failed", resources=resources, error="probe_failed")
@@ -327,6 +344,7 @@ __all__ = [
     "NOT_ENABLED",
     "PERMISSION",
     "PROBE_IN_PROGRESS",
+    "SERVER_CHANGED",
     "SERVER_DISABLED",
     "SERVER_NOT_FOUND",
     "McpInventory",
