@@ -99,7 +99,7 @@ _CALLS: list[Any] = [
     lambda: gc.fetch_pr_readiness("o", "r", "closed"),
     lambda: gc.fetch_pr_readiness_by_number("o", "r", [1, 22, 333]),
     lambda: gc.fetch_pr_summaries_by_number("o", "r", [1, 22, 333]),
-    lambda: gc._batch_dependency_graph("o", "r", timeout=5),
+    lambda: gc._batch_dependency_graph("o", "r", timeout=gc.GH_TIMEOUT_SEC),
     lambda: gc.search_viewer_open_pull_heads([("o", "r"), ("o2", "r2")]),
     lambda: gc.add_issue_labels("o", "r", 5, ["bug"]),
     lambda: gc.remove_issue_label("o", "r", 5, "area/ui x"),

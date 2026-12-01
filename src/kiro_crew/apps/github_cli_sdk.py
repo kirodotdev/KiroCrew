@@ -20,7 +20,7 @@ install, and never hands the token to the app. So this seam (App Kit level 32):
   (``github_cli_commands.match``): the subcommand, the endpoint shape, every flag and
   every value the catalog freezes. A ``--hostname`` (or a ``pin_host``) must name
   ``github.com`` or a GitHub Enterprise host the operator listed in
-  ``dashboard.github_hosts``.
+  ``dashboard.github_hosts``; with neither, the call is pinned to ``github.com``.
 * spawns through ``github_runner.run_gh``, the chokepoint every packaged ``gh`` caller
   uses: the trusted binary, the minimal gh-scoped environment and a bounded timeout. The
   app passes no environment and no binary, and nothing of the environment comes back.
@@ -226,7 +226,8 @@ class GithubCliSDK:
         one of the app's approved commands exactly. *input_text* is stdin, accepted only
         by a command that reads ``--input -``. *pin_host* sets ``GH_HOST`` for an argv
         with no ``--hostname``; either must name ``github.com`` or a host in
-        ``dashboard.github_hosts``. *timeout* is cut to :data:`MAX_TIMEOUT_SECS`.
+        ``dashboard.github_hosts``, and with neither ``GH_HOST`` is ``github.com``.
+        *timeout* is cut to :data:`MAX_TIMEOUT_SECS`.
 
         Never raises for a refusal or a failed run: ``refused`` and ``error`` say why.
         Call it off the event loop (``asyncio.to_thread``); it reads the grant and spawns.
@@ -260,10 +261,10 @@ class GithubCliSDK:
         ):
             _audit_denied(app, resource=command.id, reason=INVALID_ARGUMENTS)
             return GithubCliResult(command=command.id, refused=INVALID_ARGUMENTS)
-        host = hostname or pin_host
-        if (hostname and pin_host and hostname != pin_host) or (
-            host and host not in _listed_hosts()
-        ):
+        # Every call names its host: with neither spelling it is github.com, never the
+        # default host gh would otherwise pick from its own login or environment.
+        host = hostname or pin_host or GITHUB_COM
+        if (hostname and pin_host and hostname != pin_host) or host not in _listed_hosts():
             _audit_denied(app, resource=command.id, reason=HOST_NOT_ALLOWED)
             return GithubCliResult(command=command.id, refused=HOST_NOT_ALLOWED)
         return self._spawn(

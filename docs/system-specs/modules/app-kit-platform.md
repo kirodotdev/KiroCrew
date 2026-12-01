@@ -13229,10 +13229,11 @@ the approved set holds (`command_not_approved`); stdin only for a command that r
 `--input -`, at most 1 MiB (`invalid_arguments`); and a `--hostname`, or a `pin_host` for
 an argv without one, names `github.com` or an exact entry of the operator's
 `dashboard.github_hosts` (`source_providers.hosts.github_hosts_blocking`; an unreadable
-config lists none), the two equal when both are given (`host_not_allowed`). The admitted
-call is `github_runner.run_gh` with the trusted binary `resolve_gh()` finds (the generic
-`KIROCREW_GH_BIN` override only), `gh_env` with `GH_HOST` pinned to that host, and the
-timeout cut to 600 seconds. A missing `gh` is `gh_unavailable`, a timeout `timeout`, a
+config lists none), the two equal when both are given (`host_not_allowed`); with neither
+the host is `github.com`, so a call never reaches the default host `gh` would pick from its
+own login or an ambient `GH_HOST`. The admitted call is `github_runner.run_gh` with the
+trusted binary `resolve_gh()` finds (the generic `KIROCREW_GH_BIN` override only), `gh_env`
+with `GH_HOST` pinned to that host on every call, and the timeout cut to 600 seconds. A missing `gh` is `gh_unavailable`, a timeout `timeout`, a
 spawn failure `not_started`, output that is not UTF-8 `undecodable_output`, and a log that
 refuses the `invoked` row `audit_unavailable`, which runs nothing. Nothing raises.
 
@@ -13248,7 +13249,7 @@ state: there is no `auth` word, no free `--jq` and no `-F` file read.
 outcome `denied`, the refusal code as the error and the matched command id (or nothing,
 when none matched) as the resource. An admitted call writes `run_gh`'s critical `invoked`
 row before the spawn and its outcome row after, both with that source and with the command
-id, and the host when one is pinned, as the resource (`audit_source`, `audit_target`):
+id and the pinned host as the resource (`audit_source`, `audit_target`):
 never an argument value, a path, a query or the input.
 
 **Not here.** No backend SDK spelling ships: both apps that run `gh` serve their routes

@@ -295,7 +295,7 @@ def test_an_admitted_call_runs_through_the_chokepoint_and_hides_the_token(
     result = _sdk().run(
         ["api", "--method", "POST", "repos/o/r/issues/5/comments", "--input", "-"],
         input_text=body,
-        timeout=10_000,
+        timeout=gh_sdk.MAX_TIMEOUT_SECS * 2,
     )
     assert result.ok and result.command == COMMENT
     assert _TOKEN not in result.stdout and _TOKEN not in result.stderr
@@ -311,12 +311,12 @@ def test_an_admitted_call_runs_through_the_chokepoint_and_hides_the_token(
     ]
     assert call["input"] == body.encode()
     assert call["timeout"] == gh_sdk.MAX_TIMEOUT_SECS
-    assert call["env"] == github_runner.gh_env()
+    assert call["env"] == github_runner.gh_env(pin_host="github.com")
     assert [r["outcome"] for r in rows] == ["invoked", "ok"]
     for row in rows:
         assert row["caller"] == f"app:{APP}"
         assert row["source"] == "app_context"
-        assert row["resources"] == COMMENT
+        assert row["resources"] == f"{COMMENT} host=github.com"
         assert "repos/o/r" not in row["resources"] and _TOKEN not in str(row)
 
 
@@ -330,6 +330,26 @@ def test_a_hostname_pins_the_child_host(granted, rows, spawned) -> None:
 def test_a_pin_host_of_github_com_pins_the_child_host(granted, spawned) -> None:
     assert _sdk().run(["api", "user", "--jq", ".login"], pin_host="github.com").ok
     assert spawned[0]["env"]["GH_HOST"] == "github.com"
+
+
+def test_a_call_naming_no_host_is_pinned_to_github_com(granted, spawned, monkeypatch) -> None:
+    monkeypatch.setenv("GH_HOST", "ghe.example.test")
+    assert _sdk().run(["api", "user", "--jq", ".login"]).ok
+    assert spawned[0]["env"]["GH_HOST"] == "github.com"
+
+
+def test_an_empty_host_list_still_admits_github_com_only(
+    granted, rows, spawned, monkeypatch
+) -> None:
+    def _unreadable() -> frozenset[str]:
+        raise OSError("config unreadable")
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.source_providers.hosts.github_hosts_blocking", _unreadable
+    )
+    assert _sdk().run(["api", "user", "--jq", ".login"]).ok
+    refused = _sdk().run(["api", "repos/o/r/pulls/7", "--hostname", "ghe.example.test"])
+    assert refused.refused == gh_sdk.HOST_NOT_ALLOWED
 
 
 def test_a_log_that_refuses_the_invoked_row_runs_nothing(granted, spawned, monkeypatch) -> None:
@@ -365,7 +385,9 @@ def test_a_timeout_is_an_error(granted, rows, monkeypatch) -> None:
 
 
 def test_a_packaged_caller_keeps_its_rows(rows, spawned) -> None:
-    github_runner.run_gh(["/opt/gh/bin/gh", "api", "user"], timeout=5, audit_caller="core:x")
+    github_runner.run_gh(
+        ["/opt/gh/bin/gh", "api", "user"], timeout=gh_sdk.MAX_TIMEOUT_SECS, audit_caller="core:x"
+    )
     assert [(r["source"], r["resources"]) for r in rows] == [
         ("builtin-app", "gh api user"),
         ("builtin-app", "gh api user"),
