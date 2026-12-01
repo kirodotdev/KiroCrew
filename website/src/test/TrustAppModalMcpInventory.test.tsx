@@ -8,7 +8,7 @@
  * app alike. An app that does not declare it shows no box.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { render, renderHook, screen, within } from '@testing-library/react'
+import { cleanup, render, renderHook, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -52,7 +52,7 @@ describe('TrustAppModal MCP inventory disclosure', () => {
       const dialog = renderModal({ ...BASE, ...trustGrants(permissions) })
       expect(dialog.queryByTestId('trust-mcp-inventory')).toBeNull()
       expect(dialog.queryByText(`${K}.mcp_inventory_heading`)).toBeNull()
-      document.body.innerHTML = ''
+      cleanup()
     }
   })
 })
