@@ -15,6 +15,7 @@ from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 
 from kiro_crew.cron import CronJob, CronSchedule
 from kiro_crew.slack.gateway import _FAILURE_REMINDER_SECS
@@ -105,6 +106,7 @@ async def _run_script(gw, job, script_result=None, *, vet_reason=None, side_effe
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch("kiro_crew.slack.gateway.run_script_sandboxed", **mock_kw),
         patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=vet_reason),
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.sel"),
     ):
 
@@ -136,6 +138,7 @@ async def _run_command(gw, job, cmd_result=None, *, vet_reason=None, side_effect
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch("kiro_crew.slack.gateway.run_command_sandboxed", **mock_kw),
         gate,
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.sel"),
     ):
 
@@ -169,6 +172,7 @@ async def _run_message_callback_raising(gw, job, exc):
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch("kiro_crew.slack.gateway.sel"),
         patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=None),
+        inline_cron_gate_pool(),
     ):
 
         def capture_cron(on_job=None, **kw):
