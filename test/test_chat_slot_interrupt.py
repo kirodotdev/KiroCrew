@@ -535,6 +535,46 @@ class TestChatSlotInterrupt:
         }
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("running", [False, True], ids=["idle", "running"])
+    async def test_an_app_run_now_keeps_its_entry_quiet(self, _patch_sel, running):
+        """An app's own Run now is not a person's choice, so its entry keeps the quiet mark."""
+        slot = _ChatSlot("test")
+        slot._app = "owner-app"
+        if running:
+            task = MagicMock()
+            task.done.return_value = False
+            slot.task = task
+        slot.queue_append("first")
+        qid = slot.queue_append(
+            "app message",
+            meta={TURN_ACTOR_META_KEY: "app", SOUND_AUTOMATION_META_KEY: True},
+        )
+        state = _mock_state(slot)
+        request = MagicMock()
+        request.app = {"state": state}
+        request.match_info = {"slot": "test"}
+        request.get = lambda key, default="": "owner-app" if key == "app" else default
+
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_handlers.read_bounded_json",
+                new=AsyncMock(return_value=({"queue_id": qid}, None)),
+            ),
+            patch(
+                "kiro_crew.dashboard.chat_handlers._start_next_queued_turn",
+                new=AsyncMock(return_value=True),
+            ) as start,
+        ):
+            resp = await api_chat_slot_interrupt(request)
+
+        assert resp.status == 200
+        # The idle path dispatched the entry; the running path promoted it.
+        assert start.await_count == (0 if running else 1)
+        assert state.sessions.stop_turn.await_count == (1 if running else 0)
+        entry = next(item for item in slot._queue if item["id"] == qid)
+        assert entry["meta"][SOUND_AUTOMATION_META_KEY] is True
+
+    @pytest.mark.asyncio
     async def test_interrupt_with_unknown_queue_id_preserves_order(self, _patch_sel):
         """An unknown queue_id must not reorder anything (and must not 500)."""
         slot = _ChatSlot("test")
