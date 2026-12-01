@@ -431,18 +431,24 @@ describe('useThinkingTip', () => {
 })
 
 describe('thinking tip timing', () => {
-  fakeClock()
-  // The clock also follows real time, so a step that must stay short of the
-  // delay moves half of it: the other half is headroom for a loaded runner.
-  const HALF = TIP_DELAY_MS / 2
+  // A plain fake clock: only the test moves it, so each step stops exactly
+  // where it says, however slow the host is. The mocked reads settle on it
+  // through zero-length steps, so the turn's delay starts at fake time 0.
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+  const settled = async () => {
+    for (let i = 0; i < 50 && !vi.mocked(api.tipsExploratory).mock.calls.length; i++) await advance(0)
+    expect(api.tipsExploratory).toHaveBeenCalled()
+    await advance(0)
+  }
 
   it('shows nothing before the turn has run TIP_DELAY_MS, then the tip', async () => {
     mockApi()
     const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
-    await loaded()
-    await advance(HALF)
+    await settled()
+    await advance(TIP_DELAY_MS - 1)
     expect(result.current.tip).toBeNull()
-    await advance(TIP_DELAY_MS)
+    await advance(1)
     expect(result.current.tip?.id).toBe(SIDE.id)
   })
 
@@ -451,10 +457,10 @@ describe('thinking tip timing', () => {
     const { result, rerender } = renderHook(({ running }) => useThinkingTip(running, 's1', false, ENV), {
       initialProps: { running: true }, wrapper: wrapper(),
     })
-    await loaded()
-    await advance(HALF)
+    await settled()
+    await advance(TIP_DELAY_MS - 1)
     rerender({ running: false })
-    await advance(2 * TIP_DELAY_MS)
+    await advance(TIP_DELAY_MS)
     expect(result.current.tip).toBeNull()
     expect(feedback).not.toHaveBeenCalled()
   })
@@ -464,13 +470,13 @@ describe('thinking tip timing', () => {
     const { result, rerender } = renderHook(({ turnId }) => useThinkingTip(true, 's1', false, ENV, turnId), {
       initialProps: { turnId: 'g:1' }, wrapper: wrapper(),
     })
-    await loaded()
+    await settled()
     await advance(TIP_DELAY_MS)
     expect(result.current.tip).not.toBeNull()
     rerender({ turnId: 'g:2' })
-    await advance(HALF)
+    await advance(TIP_DELAY_MS - 1)
     expect(result.current.tip).toBeNull()
-    await advance(TIP_DELAY_MS)
+    await advance(1)
     expect(result.current.tip?.id).toBe(SIDE.id)
   })
 })
