@@ -65,6 +65,11 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
         /** false when the MCP reconcile FAILED before the restart: sessions did
          *  restart, but against a config that may not match the sources. */
         mcp_sync_ok: boolean
+        /** null with no MCP gateway broker running; false when the broker did
+         *  not come back, so the shared servers' restart cannot be confirmed. */
+        mcp_broker_restarted?: boolean | null
+        /** The shared servers whose restart cannot be confirmed. */
+        mcp_not_restarted?: string[]
       }>,
     sessionsMemory: () => fetch('/api/sessions/memory').then(j) as Promise<{
       sessions: {
