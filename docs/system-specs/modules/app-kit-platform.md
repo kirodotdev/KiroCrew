@@ -8017,7 +8017,8 @@ coupling) the app checks, with the same refusal text. `test/test_core_issue_rada
 pins the rows that still name it, and `test/test_issue_radar_crew_mcp_tools.py` and
 `test/test_issue_radar_investigation_tool.py` drive the tools through the real
 `kirocrew-core` call path (`issue-radar.md`, "Repository boundary"). Its `radar` crew-log
-fold is still core's: there is no app-keyed fold seam yet.
+fold is still core's while the wheel copy ships; the app-keyed crew log seam that replaces
+it is §41's level-30 crew log methods.
 
 Dev Fleet's five pod tools are on the seam: its shipped `app.json` declares `pod_up`,
 `pod_restart`, `pod_down`, `pod_status` and `pod_ls` under the namespace `pod`, with the
@@ -11702,9 +11703,10 @@ verified download is the public form of `download_to`), `executors.subprocess_ex
 the data home itself (`ctx.data_home` in-process, `KIROCREW_HOME` in a spawned backend,
 level 26), `platform.boot_platform`,
 and the domain modules
-(`crew_log`, `knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron` beyond
+(`knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron` beyond
 `CronStoreUnreadable`, level 27, since an app reaches its own jobs through `ctx.cron`,
-`notifications.bus`). Three such reaches are closed outside this package, with no name
+`notifications.bus`). An app's own entries in its chat slots' crew log are §41's
+level-30 crew log methods, not a `crew_log` name here. Three such reaches are closed outside this package, with no name
 in it: a Knowledge Library upload is the declared `=/api/knowledge/ingest` route, an
 artifact is made through `=/api/artifacts`, and a one-shot model call is
 `ctx.turns.run_oneshot` (§ 32a) in place of `knowledge.llm_pool.LLMPool`, as Research
@@ -11846,7 +11848,8 @@ approval and stop paths a typed dashboard message takes.
 (§30.1). An app tests for `ctx.chat_slots` itself, never the level alone. Level 21 added
 keywords to `open`, `archive` and `send`, and level 24 the methods `slots`, `status`,
 `set_model`, `revoke_trust`, `set_close_hooks`, `clear_close_hooks` and
-`nudge_stop_reasons` and the `agent` and `workspace` keywords of `open`; an app tests for a method with `getattr` and
+`nudge_stop_reasons` and the `agent` and `workspace` keywords of `open`, and level 30 the
+crew log methods `append_log_entry` and `read_log`; an app tests for a method with `getattr` and
 an older host raises `TypeError` for a keyword it lacks. The pin tool counts
 `ctx.chat_slots` at level 7 and does not count these, so a row whose tree calls one
 names the level itself (`--min-sdk-level`).
@@ -12109,6 +12112,101 @@ the owner's ruling on unbounded app loops. `nudge_stop_reasons()` (level 24) map
 `CONSECUTIVE_FAILURE_REASON`, read at each call and answered as a fresh dict, so an
 app tells a deliberate stop from a stand-down by the gateway's own spelling.
 
+**Crew log** (level 30). A former built-in kept its worker's durable record as a fold
+of entries it appended to the worker's session crew log by private name (Issue Radar's
+crew ledger, `radar/recorded`, through `crew_log.emit`, `projection`, `resolve` and
+`store`). `append_log_entry(state, key, action, data)` and `read_log(state, key, *,
+since=None, limit=0)` (`apps/chat_slot_crew_log.py`) are the public form, keyed by
+`ctx.name`, which the app never passes. An append writes ONE `app:<ctx.name>/<action>`
+entry signed `app:<ctx.name>`, both built from the one name
+(`schema.app_guest_type_and_src`), through `emit.on_app_recorded`, ignorable, which
+queues it on the ordinary writer and waits for that submission's own completion. It goes only into the session log of the live slot under *key*, and
+only when: the key is spelled as the app's (`is_own_key`), the slot is the app's
+(`owns`), it runs on its own session (`effective_session_key` equal to
+`own_session_key`, so never a channel thread's), its own session's unit resolves
+(`crew_log.resolve.unit_for_session_key`), that unit has a crew log, and the log's header
+names the slot (`unit_header_slot`), so the entry is never filed in another slot's
+history. A key with no live slot answers `crew_log_unavailable` unless its saved
+conversation records another owner, which is refused. *action* is a plain name of at most
+`ACTION_MAX_CHARS` (64), and *data* a JSON object that round-trips (no non-finite
+number), copied by that round trip so a container changed after the call cannot change
+what lands. It is bounded as the ledger writers are and more: one line
+(`emit.app_entry_fits`, the store's serializer with the type, `src` and the `ignorable`
+marker the line will carry; refused whole as `entry_too_large`), one append at a time per
+app (a thread lock held on the worker thread until it returns, so a caller that stops
+waiting lets no second append in), a bounded wait for the writer to start it
+(`APPEND_FLUSH_SECONDS`, 5s, the session ledger's), and one byte budget per app across
+all its slots, a token bucket as the notification push keeps (`APPEND_BURST_BYTES` 1 MiB,
+refilled at `APPEND_REFILL_BYTES_PER_SECOND` 16 KiB/s, each append charged its data's
+size and at least `APPEND_MIN_CHARGE_BYTES` 512, charged only after the slot and size
+checks and refunded when the writer refused the entry), so an app cannot grow the
+logs without limit. The answer is the writer's completion of THIS submission, never a
+search of the log, since an earlier append of the same fact would match one: `landed`
+with the `Entry` the writer's append returned (its `seq` and the log's own `time`);
+`not_recorded` when the writer gave the submission up (its `on_drop`: a refusal, a spent
+retry budget, or the buffer ceiling), so a resend cannot write it twice; and
+`landed=False` when the completion proves neither, the job finding no log, or the append
+not started within the wait, in which case it is abandoned under the job's gate, as
+`on_panel_published` abandons one, so it never lands after the answer. A read returns
+the entries signed `app:<ctx.name>` under the type prefix `app:<ctx.name>/` and nothing
+else (so app `notes` never reads `notes-tools`'s), across the slot's units by
+`session_ledger.crew_log_units(key, live, strict=True)`, the slot listing that leaves out a
+permanently deleted conversation's units and refuses a short listing
+(`crew_log_unreadable`), put in the slot's durable succession
+(`projection.units_in_succession`, the `previous_sid` chain each `session/opened` names)
+rather than the header's wall-clock `createdAt`, which a clock stepped backward inverts,
+with the live unit last. The slot is the
+app's when the live slot under *key* is, or, with none live, when the saved
+conversation's metadata records `app` as `ctx.name`; with no saved conversation at all
+the read is refused too. The walk is strict (`iter_from` with no vocabulary, so a turn
+type a newer build wrote cannot stop it, and its advancing-seq refusal kept), and a
+damaged log is `crew_log_unreadable`. So is damage the store steps over in silence,
+because the record it skips may be one of the app's own entries: a hole in a unit's seqs
+(a fresh walk starts at the first seq the oldest surviving segment names,
+`segment_first_seqs`, so a front a retention took is not a hole, and is read again when
+the first entry does not match, in case retention took more since; a continued one right
+after its mark), and any framed record the walk did not yield that is not a readable
+entry. The walk's span is told of every framed record before it is decoded
+(`ReadCursor.span`, a `ConsumedSpan`), so the seam's `_FrameWatch` holds the last one and
+decodes it again only when it was not yielded: an over-cap, blank or undecodable
+terminated record refuses, which catches a damaged LAST record and one whose seq the next
+append reused (the store numbers an append from the last record it can read), and an
+unterminated last record does not, since that is an append that never committed. A
+`write/dropped` marker is not refused: the append it accounts for was never answered
+`landed`, since an append is `landed` only when the writer's own completion returned its
+entry. A read stops at `READ_LIMIT` (2,000) entries or the
+caller's lower limit (`complete=False`). Its cursor records, per unit, the log's identity
+(`log_origin`), a proof of the records walked, the last seq walked, the walk's resume
+point and whether the unit gave an entry. Every proof is read BEFORE the data it
+certifies and checked again after it, the order `checkpoint.prefix_witness` sets. A
+counted mark's proof is the unit's settled cut count (`CrewLog.cuts`), read before the
+walk and found the same after it. A unit that states none (a log made before the
+counter, or whose seeding failed) is proved by the digest its walk took of the records AS
+IT FRAMED THEM (the walk's `ConsumedSpan`, re-framed by `ConsumedSpan.holds`), so the
+proof certifies the bytes the entries came from even when a cut no count records lands
+during or after the walk, and a counterless log pages forward instead of restarting on
+every read. A read from the cursor continues after each mark only while the proof holds
+(the same count; or no count yet, since a cut seeds one, and the same framed bytes, which
+damage, a rewrite or a cut changes),
+and starts over (`restarted`) when a walked unit is gone or out of place, its identity
+changed, its proof does not hold, its tail is below the mark, or an earlier unit gives an
+entry after a later one already did. A paged read whose mark could not be proved at all is
+`crew_log_unreadable` rather than the same page again on every read. A cut is the one change the store makes to committed
+records (a resume's repair drops an orphan chunk group and numbers its closers from the
+cut), so after one the seqs past a mark can be new records at reused numbers, which a
+seq comparison cannot see. A cut landing while a unit is walked restarts the walk, and a
+second one in the same read is `crew_log_unreadable`. The app folds the entries
+itself: no app fold is registered with the crew log, no memo is kept for it and nothing
+of it is written under the crew-log root. Every refusal of a slot that is not the app's,
+of a foreign session or log, and of the spent budget writes one
+`audit_app_slot_denial` row (operations `chat_slot_log_append` and `chat_slot_log_read`).
+The format half (crew-log-core.md § 4a): a session's crew log takes the `app:` guest, and
+the session folds' vocabulary (`KNOWN_TYPES`, a `schema.GuestAwareTypes`) holds every
+well-formed guest type, so a fold passes such an entry by rather than skipping it into the
+seq gap the `class` fold reads as damage. Issue Radar's own fold moves into its app
+repository with its re-pin, and the core `radar` fold and type go with the wheel copy; the
+entries its crews already wrote are `radar/recorded`, which this read does not return.
+
 **The gateway functions are read when a method runs** (`importlib`), so a context
 built before the dashboard is ready works once it is, and a test that replaces one at
 its own module is seen.
@@ -12135,6 +12233,8 @@ carries them and adopting it is no widening
 (`test/test_spec_builder_permission_parity.py`).
 
 Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_controls.py`,
+`apps/chat_slot_crew_log.py`, `crew_log/schema.py`, `crew_log/projection_catalogue.py`,
+`crew_log/emit_surfaces.py`,
 `apps/builtin_adoption_pins.py`,
 `apps/adoption-pins.json`, `dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
 `apps/builtin_adoption_checks.py`, `apps/permissions.py`, `apps/official_catalog.py`,
@@ -12149,7 +12249,8 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_co
 `test/test_app_chat_slot_sdk_close_hooks.py`,
 `test/test_app_chat_slot_sdk_nudge_admission.py`,
 `test/test_app_chat_slot_sdk_nudge_stop_reasons.py`, `test/test_app_chat_slot_sdk_notice_token.py`,
-`test/test_app_chat_slot_sdk_refusal_audit.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_refusal_audit.py`, `test/test_app_chat_slot_crew_log.py`,
+`test/test_crew_log_session_app_guest.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)
