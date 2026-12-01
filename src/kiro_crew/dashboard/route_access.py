@@ -177,6 +177,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Any dashboard caller (handlers/updates_check.py): the machine owner's click runs
     # the manual check; every other caller is answered as GET is.
     ("POST", "/api/update/check"): RouteAccess("updates.check", UNSTABLE),
+    # Owner dashboard only (handlers/telemetry_onboarding_step.py): counts one
+    # finished first-run step; reads two closed names and stores nothing.
+    ("POST", "/api/telemetry/onboarding-step"): RouteAccess(
+        "telemetry.onboarding_step.record", UNSTABLE
+    ),
     # Owner gate, then the machine owner alone (crew_api_responses).
     # Contract test: test_crew_api_responses.py.
     ("POST", "/v1/responses"): RouteAccess("crew_api.responses.create", PREVIEW),
