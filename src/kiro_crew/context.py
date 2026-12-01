@@ -1251,7 +1251,10 @@ def _replay_rows(
     transcript but not the agent's memory of it, so a later replay must not
     hand the earlier turns back.
     """
-    if conversation_log is not None and pending_messages is None and current_message is None:
+    if pending_messages is None and current_message is None:
+        if conversation_log is None:
+            return []
+
         # Only the newest rows survive the quotas, so a long transcript is read
         # from its end rather than parsed whole.
         def _newest(rows: Iterator[dict]) -> list[dict]:
@@ -1263,14 +1266,26 @@ def _replay_rows(
             )
 
         return conversation_log.read_newest_first(session_key, _newest, chained=True)
-    # The live-window merge reconciles against every disk row, so it reads them all.
-    messages = conversation_log.read_messages_chained(session_key) if conversation_log else []
-    if pending_messages is not None or current_message is not None:
-        messages = _merge_replay_rows(
-            messages, pending_messages or [], current_message, exclude_messages
+    pending = pending_messages or []
+    live_rows = [*pending, *([current_message] if current_message is not None else [])]
+    live_rows += exclude_messages or []
+
+    # The merge may reorder rows by timestamp, so every disk row is read, in one
+    # pass, but only the rows that can decide the result are held.
+    def _candidates(rows: Iterator[dict]) -> list[dict]:
+        return _replay._merge_candidates(
+            rows,
+            live_rows,
+            conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
+            inject_max=_REPLAY_INJECT_MAX_ROWS,
         )
-    elif exclude_last_n > 0:
-        messages = messages[:-exclude_last_n]
+
+    disk = (
+        conversation_log.read_oldest_first(session_key, _candidates, chained=True)
+        if conversation_log is not None
+        else []
+    )
+    messages = _merge_replay_rows(disk, pending, current_message, exclude_messages)
     messages = _without_warm_task_brief_messages(messages)
     messages = [row for row in messages if not _replay.is_context_cap_notice(row)]
     for i in range(len(messages) - 1, -1, -1):
