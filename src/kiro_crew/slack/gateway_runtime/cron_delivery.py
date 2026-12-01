@@ -260,6 +260,8 @@ async def _deliver_cron_agent_result(
             redacted_for_dash,
             meta=notify_meta,
         )
+    # The job's own caption replaces the default one on both chat legs ("" = none).
+    caption = job.header if isinstance(job.header, str) else None
     # A job belongs to ONE surface: the conversation that scheduled
     # it. Delivering to both would notify an operator twice for one
     # run, which is how notifications become noise people stop
@@ -273,10 +275,11 @@ async def _deliver_cron_agent_result(
     # this is inert for current installs.
     channel_delivered = False
     if not job.channel:
+        channel_caption = f"Cron: {job.name}" if caption is None else caption
         try:
             channel_delivered = await self._deliver_cron_to_channel(
                 job.session_key,
-                f"Cron: {job.name}\n\n{result_text}",
+                f"{channel_caption}\n\n{result_text}" if channel_caption else result_text,
                 actor_key=session_key,
                 pin=(job.channel_type, job.target_id),
             )
@@ -362,11 +365,16 @@ async def _deliver_cron_agent_result(
                 # A table here stays bullets, on purpose, unlike an
                 # uncaptioned reply (post_reply_text): the mrkdwn caption
                 # and the ack button share the first part's section.
+                default_header = f"⏰ *Cron: {job.name}*\n\n"
+                if caption is None:
+                    slack_header = default_header
+                else:
+                    slack_header = f"{caption}\n\n" if caption else ""
+                # With no caption, a result that was only images has no text
+                # left, so the default caption gives the ack button its message.
                 parts = render_for_slack(
-                    _cron_body,
-                    limit=_CRON_MSG_LIMIT,
-                    header=f"⏰ *Cron: {job.name}*\n\n",
-                )
+                    _cron_body, limit=_CRON_MSG_LIMIT, header=slack_header
+                ) or render_for_slack(_cron_body, limit=_CRON_MSG_LIMIT, header=default_header)
                 # First part as Block Kit message with ack button
                 blocks: list[dict] = [
                     {

@@ -1576,6 +1576,18 @@ An agent (message) job carries an optional `project_path` (string, default `""`)
 
 **A change applies to the next session.** Like an alias workspace change, a new `project_path` takes effect when the job's session is next created. A fire normally resets its session in its `finally`; a session retained because sub-agents are still pending keeps the cwd it was created with until it is reset.
 
+### Result Caption (`header`)
+
+A job carries an optional `header` (`str | None`, default `None`): the caption its result post starts with, in place of the default line. `None` keeps the default on every leg; `""` posts no caption; any other text is posted as written, then a blank line, as the default is. It applies to the job's result posts in a chat only:
+
+- the agent job's Slack leg (`cron_delivery._deliver_cron_agent_result`, through `render_for_slack(header=...)`, so it is redacted the way the default caption is; default `⏰ *Cron: <name>*`). With no caption, a result whose text is empty once its local images are taken out for upload falls back to the default caption, so the ack button still has a message;
+- its channel leg (`_deliver_cron_to_channel`, which redacts; default `Cron: <name>`);
+- a script or command job's pinned channel post (`cron_exec._deliver_script_result`; default `⏰ Cron: <name>`).
+
+Unchanged: the dashboard notification title (web-UI text stays without emoji, [2026-11-18 decision](../../decisions/2026-11-18-emoji-are-replaced-only-in-the-web-ui.md), and a title cannot be empty), the failure and interrupt messages (`cron_failure.py`), the duplicate-suppression bell note and reminders (`notify_only`). The store writes the key only when it is not `None` (`job_record`) and reads it with `_guard_opt_str`, so `""` survives a save and a store with no caption keeps its bytes; `apply_job_update` assigns it uncoerced. The string cap is `_CRON_STRING_FIELD_CAPS`' general one.
+
+**Surfaces.** `kirocrew cron add --header TEXT` or `--no-header` (`""`; an empty `--header` keeps the default), and `kirocrew cron update JOB_ID --header TEXT`, `--no-header`, or `--header=` (back to `None`); the two flags are mutually exclusive. `kirocrew cron list` prints `caption: <text>` or `caption: none` when it is set. The kwarg rides in the `add_job` call only when set. The MCP `cron_add`/`cron_update` tools and the Schedule form neither show nor set it, and their updates leave it as it is.
+
 ### Code-Based Script Execution (`cron_script.py`)
 
 Deterministic cron jobs that bypass the LLM entirely:
