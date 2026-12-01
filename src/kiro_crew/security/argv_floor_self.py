@@ -1657,6 +1657,9 @@ def _heredoc_data_view(text_lower: str) -> str:
     statement only stores or prints
     (:func:`_python_body_is_data`), spelled as a bare word and the only command in
     the text, or the one command after a plain ``cd <path> &&`` (:func:`_is_plain_cd`).
+    A ``cat > F`` body that the next and last command runs as ``python F``
+    (:func:`_is_stored_script`) is read as that ``python`` body, and kept when a
+    ``#`` comment line holding ``coding`` is among its first two lines.
     Every other body is kept, so ``bash <<'EOF'``, ``perl <<'EOF'`` and
     ``python3 script.py <<'EOF'`` are read as before. Nothing is blanked when the
     text outside the bodies has a pipe, a group, a substitution or a lone ``&``,
@@ -1684,8 +1687,11 @@ def _heredoc_data_view(text_lower: str) -> str:
         return text_lower
     argvs = [[word.raw for word in cmd.argv] for cmd in commands]
     live = [cmd for cmd, argv in zip(commands, argvs) if argv]
+    stored = None
     if len(live) == 2 and _is_plain_cd(live[0], text_lower):
         live = live[1:]
+    elif len(live) == 2 and _is_stored_script(live[0], live[1], text_lower):
+        stored, live = live[0], live[:1]
     if len(live) != 1:
         return text_lower  # another command can rebind the name (alias, hash -p, PATH)
     # The reader matches a heredoc's closing tag literally, but bash decodes a tag
@@ -1701,8 +1707,9 @@ def _heredoc_data_view(text_lower: str) -> str:
             continue
         # The raw word, never a normalised one: ``$cat`` or ``/tmp/x/cat`` may run a shell.
         options = argv[1:-1] if argv[-1] == "-" else argv[1:]
-        python = _PYTHON_PROGRAM_RE.match(argv[0]) is not None and all(
-            word.lower() in _PYTHON_INERT_OPTIONS for word in options
+        python = cmd is stored or (
+            _PYTHON_PROGRAM_RE.match(argv[0]) is not None
+            and all(word.lower() in _PYTHON_INERT_OPTIONS for word in options)
         )
         if argv[0] not in _HEREDOC_DATA_PROGRAMS and not python:
             continue
@@ -1711,6 +1718,11 @@ def _heredoc_data_view(text_lower: str) -> str:
                 continue
             if python and not _python_body_is_data(doc.body):
                 continue
+            if cmd is stored and any(
+                ln.lstrip(" \t\f").startswith("#") and "coding" in ln
+                for ln in doc.body.split("\n")[:2]
+            ):
+                continue  # a stored file's comment line here may declare its encoding
             blank = "".join(ch if ch == "\n" else " " for ch in doc.body)
             view = view[: doc.start] + blank + view[doc.end :]
     return view
@@ -1730,13 +1742,63 @@ def _is_plain_cd(cmd: "ShellCommand", text_lower: str) -> bool:
     return (
         len(argv) == 2
         and argv[0] == "cd"
-        and not argv[1].startswith("-")
-        and all((c.isascii() and c.isalnum()) or c in "/._-" for c in argv[1])
+        and _is_plain_path(argv[1])
         and cmd.separator == "&&"
         and not cmd.heredocs
         and not cmd.redirects
-        and "\r" not in text_lower
-        and not any("<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n"))
+        and _lines_read_as_typed(text_lower)
+    )
+
+
+def _is_stored_script(store: "ShellCommand", run: "ShellCommand", text_lower: str) -> bool:
+    """True if *store* is ``cat > F <<TAG`` and *run* is ``python F`` on the same word F.
+
+    The body ``cat`` stores is then the program ``python`` runs, so the view reads it
+    as a ``python -`` body. The words are read as the view gets them (lowered on the
+    self floors). ``cat`` has no other word, one heredoc and one other redirection,
+    ``>`` to F, and ends at a newline or ``&&``; F is a plain path (as for
+    :func:`_is_plain_cd`); ``python`` takes only :data:`_PYTHON_INERT_OPTIONS` before F,
+    nothing after it, no redirection or heredoc, and ends the text or its line. Never
+    on a text holding a ``\\r`` or a ``<<`` line that ends in a backslash.
+    """
+    out = [(op.raw, target) for op, target in store.redirects if not op.raw.startswith("<<")]
+    if len(store.redirects) != 2 or len(out) != 1 or len(store.heredocs) != 1:
+        return False
+    op, target = out[0]
+    if target is None:
+        path = op[1:]  # a glued ``>F``
+    else:
+        path = target.raw if op == ">" else ""
+    argv = [word.raw for word in run.argv]
+    return (
+        [word.raw for word in store.argv] == ["cat"]
+        and op.startswith(">")
+        and _is_plain_path(path)
+        and store.separator in ("\n", "&&")
+        and len(argv) >= 2
+        and argv[-1] == path
+        and _PYTHON_PROGRAM_RE.match(argv[0]) is not None
+        and all(word.lower() in _PYTHON_INERT_OPTIONS for word in argv[1:-1])
+        and not run.heredocs
+        and not run.redirects
+        and run.separator in ("", "\n")
+        and _lines_read_as_typed(text_lower)
+    )
+
+
+def _is_plain_path(word: str) -> bool:
+    """True if *word* is ASCII letters, digits and ``/ . _ -`` and does not start with ``-``."""
+    return (
+        bool(word)
+        and not word.startswith("-")
+        and all((c.isascii() and c.isalnum()) or c in "/._-" for c in word)
+    )
+
+
+def _lines_read_as_typed(text_lower: str) -> bool:
+    """True if *text_lower* holds no ``\\r`` and no ``<<`` line that ends in a backslash."""
+    return "\r" not in text_lower and not any(
+        "<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n")
     )
 
 
