@@ -54,6 +54,11 @@ from kiro_crew.dashboard.chat_handlers import (
 )
 from kiro_crew.dashboard.chat_runner import _run_chat
 from kiro_crew.dashboard.chat_utils import _sync_dashboard_slots
+from kiro_crew.dashboard.crew_api_approvals import (
+    ApprovalIndex,
+    gateway_approval_index,
+    record_raised,
+)
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
@@ -69,6 +74,8 @@ from kiro_crew.dashboard.crew_api_errors import (
     request_id_for,
 )
 from kiro_crew.dashboard.crew_api_event_records import (
+    APPROVAL_DECIDED,
+    APPROVAL_REQUESTED,
     MESSAGE_CREATED,
     TURN_COMPLETED,
     TURN_STARTED,
@@ -492,11 +499,14 @@ async def _answer(
     task: "asyncio.Task[Any]",
     answering: _Answering,
     said: "Callable[[str | None], Awaitable[None]] | None" = None,
+    turn_stream: "_TurnStream | None" = None,
 ) -> dict[str, Any]:
     """Read the turn's rows until it ends, and build the ``Response`` it is answered with.
 
     *said* is how a stream follows the turn: it is awaited with each piece of reply
     text as it is read, and with ``None`` when a wait ended with nothing new.
+    *turn_stream* is the turn's conversation stream, which is told of each tool
+    prompt as its row is read.
     """
     collected: list[str] = []
     outcome = _TurnOutcome()
@@ -507,17 +517,22 @@ async def _answer(
         task = slot.task or task
         # Read before the drain: a turn that ended meanwhile has written its last row.
         finished = task.done()
+        asked = False
         for row in slot.drain():
             outcome.observe(row)
             if row.get("cls") == "done":
                 ended = True
                 break
+            # The prompt's future is registered in the step that wrote its row.
+            asked = asked or row.get("role") == "permission"
             if row.get("role") == "chunk" or (row.get("role") == "assistant" and not collected):
                 collected.append(row.get("content") or "")
                 if said is not None:
                     await said(collected[-1])
         if ended or finished:
             break
+        if asked and turn_stream is not None:
+            await turn_stream.approvals_raised(state, slot.key)
         if _client_gone(request):
             await stop_slot_turn(state, slot, source="crew_api", escalate=False)
             await _settled(task)
@@ -562,6 +577,7 @@ async def _stream(
     task: "asyncio.Task[Any]",
     answering: _Answering,
     keep: "Callable[[dict[str, Any], dict[str, Any] | None], Awaitable[None]]",
+    turn_stream: "_TurnStream | None",
 ) -> web.StreamResponse:
     """Answer the turn as Responses stream events, and *keep* how it ended.
 
@@ -592,7 +608,7 @@ async def _stream(
         await resp.prepare(request)
         await _write(events.start(answering.response("in_progress")))
         try:
-            final = await _answer(request, state, slot, task, answering, _said)
+            final = await _answer(request, state, slot, task, answering, _said, turn_stream)
         except CallerGone:
             # Stopped for a reader that left: the ending the write path below keeps.
             raise ConnectionResetError from None
@@ -874,6 +890,8 @@ class _TurnStream:
         self._response_id = response_id
         self._last: asyncio.Future[None] | None = None
         self.ended = False
+        #: The ``apr_`` ids of the approvals this turn announced.
+        self._announced: set[str] = set()
 
     def _then(self, write: Callable[[], None]) -> asyncio.Future[None]:
         loop = asyncio.get_running_loop()
@@ -894,12 +912,97 @@ class _TurnStream:
         self._last = job
         return job
 
-    def started(self) -> asyncio.Future[None]:
+    def _append(self, kind: str, **data: Any) -> asyncio.Future[None]:
         return self._then(
             functools.partial(
-                self._events.append, self._conversation_id, TURN_STARTED, self._response_id
+                self._events.append, self._conversation_id, kind, self._response_id, **data
             )
         )
+
+    def started(self) -> asyncio.Future[None]:
+        return self._append(TURN_STARTED)
+
+    async def approvals_raised(self, state: Any, slot_key: str) -> None:
+        """Announce each approval waiting on the turn's session that it has not
+        announced: ``approval.requested`` once its record is written, then
+        ``approval.decided`` once its ending is written too.
+
+        Records that cannot be read or written announce nothing and leave the stream
+        broken, as an event that cannot be written does. Never changes the turn.
+        """
+        try:
+            raised = await record_raised(state, slot_key)
+        except Exception as exc:
+            logger.warning(
+                "Crew API turn %s announced no approval: its record was not written (%s)",
+                self._response_id,
+                type(exc).__name__,
+            )
+            lost = functools.partial(self._events.lost, self._conversation_id)
+            await asyncio.shield(self._then(lost))
+            return
+        for record, future in raised:
+            if record["id"] in self._announced:
+                continue
+            self._announced.add(record["id"])
+            await asyncio.shield(self._append(APPROVAL_REQUESTED, approval_id=record["id"]))
+            # Runs after the record's own watcher and after a route's answer, both of
+            # which write the ending into *record*.
+            index = gateway_approval_index(state)
+            future.add_done_callback(functools.partial(self._decided, index, record))
+
+    def _decided(self, index: ApprovalIndex, record: dict[str, Any], _future: Any) -> None:
+        """Write how the approval *record* names ended, once *index* has stored that
+        ending. A done callback of its request.
+
+        Its place in the stream is taken now, so the turn's end still comes after it.
+        Nothing is written for one still pending, which the gateway's stop cut and
+        the next process reads as ended by the restart, nor after the turn's end.
+        """
+        if record["state"] == "pending" or self.ended:
+            return
+        data = {"approval_id": record["id"], "state": record["state"]}
+        if record["expired_reason"] is not None:
+            data["expired_reason"] = record["expired_reason"]
+        self._last = asyncio.get_running_loop().create_task(
+            self._decided_once_stored(index, self._last, data)
+        )
+
+    async def _decided_once_stored(
+        self, index: ApprovalIndex, before: asyncio.Future[None] | None, data: dict[str, Any]
+    ) -> None:
+        """Write ``approval.decided`` with *data* after the write *before*, once *index*
+        stored the ending. An ending that cannot be stored is not announced: the stream
+        is marked broken in its place."""
+        write = functools.partial(
+            self._events.append,
+            self._conversation_id,
+            APPROVAL_DECIDED,
+            self._response_id,
+            **data,
+        )
+        try:
+            await index.store()
+        except Exception as exc:
+            logger.warning(
+                "Crew API approval %s ended; its ending was not stored, so it was not "
+                "announced (%s)",
+                data["approval_id"],
+                type(exc).__name__,
+            )
+            write = functools.partial(self._events.lost, self._conversation_id)
+        if before is not None and not before.done():
+            await asyncio.wait((before,))
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, write)
+        except RuntimeError as exc:
+            # The gateway is stopping and takes no more writes; the stream's open
+            # marker stays, so the next process takes the stream as broken.
+            logger.warning(
+                "Crew API approval %s ended; its end was not written to the event stream: %s",
+                data["approval_id"],
+                type(exc).__name__,
+            )
 
     def ended_with(self, item_ids: list[str], result: str) -> asyncio.Future[None]:
         """The turn ended as *result*, and the history now lists *item_ids* of it."""
@@ -1139,8 +1242,8 @@ async def _run(
                 stream_of_turn = _TurnStream(conversations.events, conversation_id, response_id)
                 await asyncio.shield(stream_of_turn.started())
             if parsed.stream:
-                return await _stream(request, state, slot, task, answering, _keep)
-            final = await _answer(request, state, slot, task, answering)
+                return await _stream(request, state, slot, task, answering, _keep, stream_of_turn)
+            final = await _answer(request, state, slot, task, answering, None, stream_of_turn)
             await _keep(final, None)
             return web.json_response(final)
     finally:

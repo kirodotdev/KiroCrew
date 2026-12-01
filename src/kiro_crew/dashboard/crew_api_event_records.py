@@ -2,7 +2,7 @@
 
 One file per conversation under ``member-records/crew-api-events/``, which no sandbox
 can read or write: one JSON line per event, in the order they were written. An event
-holds ids and a result word, never a message's text. ``seq`` counts the lines written
+holds ids and a state or result word, never a message's text. ``seq`` counts the lines written
 to a conversation's stream from 1.
 
 An event is written before any reader can see it, and a turn is never changed by an
@@ -80,7 +80,15 @@ EVENTS_KIND: Final = "crew-api-events"
 TURN_STARTED: Final = "turn.started"
 MESSAGE_CREATED: Final = "message.created"
 TURN_COMPLETED: Final = "turn.completed"
-TYPES: Final = (TURN_STARTED, MESSAGE_CREATED, TURN_COMPLETED)
+APPROVAL_REQUESTED: Final = "approval.requested"
+APPROVAL_DECIDED: Final = "approval.decided"
+TYPES: Final = (
+    TURN_STARTED,
+    MESSAGE_CREATED,
+    TURN_COMPLETED,
+    APPROVAL_REQUESTED,
+    APPROVAL_DECIDED,
+)
 
 #: The most bytes a stream's file holds. An event is about 200 bytes, so this holds
 #: some tens of thousands of them; past it, the oldest lines go (:meth:`EventLog._store`).
@@ -463,6 +471,14 @@ class EventLog:
                 self._break(conversation_id)
             if kind == TURN_COMPLETED:
                 self._turn_ended(conversation_id, written)
+        self._wake(conversation_id)
+
+    def lost(self, conversation_id: str) -> None:
+        """An event of the conversation could not be stored: mark its stream broken,
+        as :meth:`append` does for a write that failed, then wake its readers. Never
+        raises."""
+        with RETENTION_LOCK:
+            self._break(conversation_id)
         self._wake(conversation_id)
 
     def events_after(self, conversation_id: str, since: int | None, limit: int) -> dict[str, Any]:
