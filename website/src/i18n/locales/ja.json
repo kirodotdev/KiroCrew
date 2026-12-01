@@ -507,7 +507,7 @@
       "grillTree": {
         "accept": "承認",
         "answer": "答え…",
-        "answered": "回答:",
+        "answered_value": "回答済み：{{answer}}",
         "clarifier_answer": "明確化の回答",
         "collapse": "折りたたむ",
         "excluded": "除外",
@@ -518,7 +518,7 @@
         "max_depth_add_research_manually_or_prune": "最大深度 — 手動で調査を追加するか、削除",
         "no_suggestions_add_manually_or_retry": "提案なし — 手動で追加するか、再試行",
         "prune": "削除",
-        "rec": "推奨:",
+        "recommended_value": "推奨：<value/>",
         "research_question": "調査質問",
         "tree_is_getting_large_consider_pruning_branches": "ツリーが大きくなっています — 追求しないブランチの削除を検討してください。"
       },
@@ -593,6 +593,7 @@
         "first_cycle_in_progress": "最初のサイクルが進行中です…",
         "focus_on": "フォーカス…",
         "fork_challenge": "フォーク & 異議を唱える",
+        "fork_with_sub_questions_other": "{{count}} 件のサブ質問でフォーク →",
         "fork_failed_no_campaign_was_created": "フォーク失敗：キャンペーンが作成されませんでした。",
         "fork_failed_please_try_again": "フォークに失敗しました。もう一度お試しください。",
         "forked": "フォーク済み",
@@ -18356,6 +18357,7 @@
         "armed_run_this_to_install": "v{{version}} をインストールするには、ゲートウェイホストでこのコマンドを実行します。",
         "armed_run_this_to_switch": "v{{version}} に切り替えるには、ゲートウェイホストでこのコマンドを実行します。",
         "restart_stops_replies": "応答中の処理は停止します。",
+        "restart_loads_waiting_update": "再起動すると、設定済みまたはインストール済みの更新が読み込まれます。アクティブなセッションは一時的に切断されます。",
         "applying_restart_note": "新しいバージョンは実行中のバージョンの隣にインストールされ、次回ゲートウェイを再起動したときに始まります。このページはそのまま使えます。",
         "restart_to_use_version": "再起動して v{{version}} を使う",
         "armed_why_host": "この更新を承認できるのは、ゲートウェイのホストにいる人だけです。承認されると、ここに進行状況が表示されます。"

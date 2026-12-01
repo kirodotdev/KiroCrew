@@ -549,7 +549,7 @@
       "grillTree": {
         "accept": "accepter",
         "answer": "répondre…",
-        "answered": "répondu :",
+        "answered_value": "répondu : {{answer}}",
         "clarifier_answer": "Réponse de clarification",
         "collapse": "Réduire",
         "excluded": "Exclu",
@@ -560,7 +560,7 @@
         "max_depth_add_research_manually_or_prune": "profondeur maximale — ajoutez des recherches manuellement ou élaguez",
         "no_suggestions_add_manually_or_retry": "aucune suggestion — ajoutez manuellement ou réessayez",
         "prune": "Élaguer",
-        "rec": "reco :",
+        "recommended_value": "reco : <value/>",
         "research_question": "Question de recherche",
         "tree_is_getting_large_consider_pruning_branches": "L'arborescence devient volumineuse — envisagez d'élaguer les branches que vous ne poursuivrez pas."
       },
@@ -635,6 +635,9 @@
         "first_cycle_in_progress": "Premier cycle en cours...",
         "focus_on": "Se concentrer sur...",
         "fork_challenge": "Bifurquer et contester",
+        "fork_with_sub_questions_one": "Bifurquer avec {{count}} sous-question →",
+        "fork_with_sub_questions_many": "Bifurquer avec {{count}} sous-questions →",
+        "fork_with_sub_questions_other": "Bifurquer avec {{count}} sous-questions →",
         "fork_failed_no_campaign_was_created": "Échec de la bifurcation : aucune campagne n’a été créée.",
         "fork_failed_please_try_again": "Échec de la bifurcation. Réessayez.",
         "forked": "Bifurquée",
@@ -19402,6 +19405,7 @@
         "armed_run_this_to_install": "Pour installer la v{{version}}, exécute cette commande sur l'hôte de la passerelle.",
         "armed_run_this_to_switch": "Pour passer à la v{{version}}, exécute cette commande sur l'hôte de la passerelle.",
         "restart_stops_replies": "Les réponses en cours s'arrêtent.",
+        "restart_loads_waiting_update": "Le redémarrage charge la mise à jour déjà programmée ou installée. Les sessions actives seront brièvement déconnectées.",
         "applying_restart_note": "La nouvelle version s'installe à côté de celle qui tourne et démarre au prochain redémarrage de la gateway ; cette page continue de fonctionner.",
         "restart_to_use_version": "Redémarrer pour utiliser la v{{version}}",
         "armed_why_host": "Seule une personne sur l'hôte de la passerelle peut approuver cette mise à jour. Une fois approuvée, la progression s'affiche ici."

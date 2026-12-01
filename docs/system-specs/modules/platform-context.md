@@ -1233,7 +1233,13 @@ Wired sites:
   us-east-1 when that is empty, for a crew key and a JWT-SVID lease alike. A value the person did not give (absent, null, empty or
   blank) leases from us-east-1; any value they gave must be a known Region, or the
   relay refuses and sends nothing. A Region outside
-  the table refuses to start the relay, never another Region. With `kiro-sign-in`, or with the
+  the table refuses to start the relay, never another Region. A set
+  `tunnel.relay_lease_url` must name exactly one of that table's hosts, or one of
+  the exact host names in the `KIROCREW_RELAY_LEASE_HOSTS` environment variable
+  (comma-separated, read once when the lease module loads; no setting can add one),
+  on the default https port, or loopback for a local test lease service
+  (`lease.py::lease_service_url_problem`); any other host refuses the start, and
+  every call checks its URL again before the credential goes in a header. With `kiro-sign-in`, or with the
   credential and `tunnel.relay_lease_token_type` both empty while neither
   `KIROCREW_WORKLOAD_IDENTITY` (`kiro_crew/workload_identity.py`) nor the
   `agent_identity` seam names a workload identity (`provider.py::RelaySettings.validate`), a

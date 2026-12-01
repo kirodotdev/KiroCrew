@@ -352,6 +352,8 @@ class WeComDispatcher:
                 ChannelTurn(
                     start_priority=person_priority(inbound.person_origin),
                     channel_type="wecom",
+                    # The token ``/stop`` names this sender by.
+                    owner=owner_token("wecom", (userid,)),
                     session_key=session_key,
                     inbound_route=inbound_route,
                     # Session-directive consumer: monitor_start / autonudge_stop /
@@ -772,6 +774,7 @@ class WeComDispatcher:
         """
         assert self.client is not None
         session_key = self._session_key(inbound.userid)
+        owner = owner_token("wecom", (inbound.userid,))
         # Before the Stop record: a Stop the session's own automatic compaction
         # declines ends nothing and must record nothing.
         if compaction_in_flight(self.sessions, session_key):
@@ -790,7 +793,7 @@ class WeComDispatcher:
                     lambda: client.say(inbound, STOP_DECLINED_COMPACTING_TEXT),
                 )
                 return
-            note_user_stop(self.sessions, session_key)
+            await note_user_stop(self.sessions, session_key, owner)
             try:
                 # Through the queue-keeping helper: this channel queues nothing
                 # itself, but under a unified ``dm_scope`` the key is shared
@@ -800,7 +803,7 @@ class WeComDispatcher:
                 forced = await force_stop_keeping_others(
                     self.sessions,
                     session_key,
-                    entries_queued_by(owner_token("wecom", (inbound.userid,))),
+                    entries_queued_by(owner),
                 )
             except Exception:
                 logger.warning("wecom /stop: force stop failed for %s", session_key, exc_info=True)
@@ -810,7 +813,7 @@ class WeComDispatcher:
         # Recorded before the busy check, so a Stop landing while the session is
         # between an abandoned attempt and its replay still counts (see
         # ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         if not self.sessions.is_busy(session_key):
             await self.client.say(inbound, "ℹ️ 当前没有正在生成的回复。")
             return

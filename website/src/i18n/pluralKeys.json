@@ -507,6 +507,7 @@
   "apps.autoResearch.researchLabPage.estimate",
   "apps.autoResearch.researchLabPage.findings_tally",
   "apps.autoResearch.researchLabPage.cycles_count",
+  "apps.autoResearch.researchLabPage.fork_with_sub_questions",
   "components.crewMode.conductor_mode_row_count_stalled",
   "components.crewMode.conductor_mode_row_count_running",
   "components.crewMode.conductor_mode_paused_detail",

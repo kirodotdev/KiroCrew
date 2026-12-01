@@ -1450,7 +1450,9 @@ It also carries the [Determinism contract](#determinism-contract-read-this-first
 floors. Two of them act: `_kiro_crew_package_attr_floor` puts back every `kiro_crew.*`
 module, parent-package attribute and root-package global a test replaced, evicted or
 rebound (and reports the test; `KIROCREW_PKG_ATTR_STRICT=1` fails it instead; a module the
-test imported meanwhile stays, bound to what it saw), and
+test imported meanwhile stays, bound to what it saw; an import another thread is still
+running is not a change, so its module and the names of a package whose body is still
+running are left to that import), and
 `_reset_member_eventlog_singleton` drains the member event-log queue (class 4). The rest
 only REPORT, in one `[determinism floors]` warning per worker at session end: a test that
 changed the process time zone, left work running or queued on a shared
@@ -4293,6 +4295,36 @@ test happens to run second, so four different `test_public_repo_chip_status` tes
 turns failing across five runs. Either create the primitive lazily inside the running
 loop, or give the test file a fixture that resets the module state before each test.
 
+A **restart beside a live instance** belongs here too. A test that ticks one
+`AutoNudgeService` and then starts a second on the same `tmp_path` to prove "a restart
+loads the same state" races the first service's detached writes: a tick re-arms through
+`_persist_soon`, and that write lands after the awaited tick returns. The second
+service's `_load` reads the row before the write's rename and the digest record after
+its compaction, so it holds the row as changed outside the gateway and loads it stopped.
+Production runs one gateway per data home, so only the test has two writers.
+
+```python
+# Bad: the first service's _persist_soon write is still in flight.
+await service._timer(loop, delay=0.0)
+restarted = AutoNudgeService(base_dir=tmp_path)
+await restarted.start()
+
+# Good: settle every write the first service started without awaiting it.
+await service._timer(loop, delay=0.0)
+pending = [f for f in {*service._inflight_adds, *service._inflight_persistence} if not f.done()]
+await asyncio.wait_for(asyncio.gather(*pending), timeout=_LOST_RUN_SECS)
+restarted = AutoNudgeService(base_dir=tmp_path)
+await restarted.start()
+```
+
+MEASURED on an 8-vCPU Linux host with 16 busy loops and `-n 16 --count 3000`:
+`test_MUTATION_a_failed_holds_settlement_write_keeps_memory_store_and_restart_agreed`
+failed 176 of 3000 before and passed 3000 of 3000 after
+(`_settle_detached_writes` in `test/test_autonudge_shutdown_terminal_reprobe.py`). The
+same rule as the fire-and-forget drain under
+[Side effects](#the-classes-it-found-and-the-one-correct-fix-for-each): a second reader
+of the same files waits for the first writer's detached work.
+
 ### 4. Order dependence and shared state
 
 Under `-n auto --dist loadgroup` the scheduling unit is a test's **own nodeid** unless it
@@ -5297,6 +5329,33 @@ to the ctypes fallback too, and a host that allows it to `os` while the fallback
 fails is a genuine regression that must still red. A file that already has such a
 marker — `reaping = pytest.mark.skipif(not supervisor.can_reap(), ...)` — is telling
 you the precondition exists and this test forgot to use it.
+
+The same gate applies when the test never names the capability but waits for code
+that needs it. `platform_compat.terminate_pids_pinned` signals nothing when
+`pidfd_open` is refused, by design, so a test that starts real processes and waits
+for the pinned terminator to end them hangs out its whole `wait_until` budget there.
+
+```python
+# BAD: a Linux check alone; on a runner without pidfd_open nothing is signalled
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux-only")
+def test_the_kill_ends_the_left_job(...): ...
+
+# GOOD: gate on the same probe the terminator depends on
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not _process_group_supervisor.can_reap(),
+    reason="the pinned terminator needs Linux and a kernel that pins processes with pidfd_open",
+)
+def test_the_kill_ends_the_left_job(...): ...
+```
+
+MEASURED: `test_the_sync_provider_kill_ends_a_job_left_in_the_runtimes_session`
+passed on the pull request's `kirocrew-linux-4-core` (`ubuntu-26.04`) shards and
+then failed both parameters after 60 s on every CodeBuild `Backend Tests (3.12, 8)`
+shard of `main`, where its gated sibling
+`test_shutdown_ends_a_job_the_agent_left_in_its_session` was skipped. In a
+`python:3.12-slim` container whose seccomp profile refuses `pidfd_open` it failed
+6 of 6 runs; with the gate it is skipped there (3 of 3 file runs green) and
+still runs and passes where pidfd is allowed (3 of 3).
 
 **How to tell a capability gap from a real break, from the CI summary alone:** diff
 the counts between a passing and a failing run of the same shard. The failing

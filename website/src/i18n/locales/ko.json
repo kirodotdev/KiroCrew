@@ -507,7 +507,7 @@
       "grillTree": {
         "accept": "수락",
         "answer": "답변…",
-        "answered": "답변됨:",
+        "answered_value": "답변: {{answer}}",
         "clarifier_answer": "확인 질문 답변",
         "collapse": "접기",
         "excluded": "제외됨",
@@ -518,7 +518,7 @@
         "max_depth_add_research_manually_or_prune": "최대 깊이 — 조사를 직접 추가하거나 가지치기하세요",
         "no_suggestions_add_manually_or_retry": "제안 없음 — 직접 추가하거나 다시 시도하세요",
         "prune": "가지치기",
-        "rec": "권장:",
+        "recommended_value": "추천: <value/>",
         "research_question": "조사 질문",
         "tree_is_getting_large_consider_pruning_branches": "트리가 커지고 있습니다 — 진행하지 않을 가지는 정리하는 것을 고려하세요."
       },
@@ -593,6 +593,7 @@
         "first_cycle_in_progress": "첫 사이클이 진행 중입니다…",
         "focus_on": "집중할 부분…",
         "fork_challenge": "포크 후 반론 제기",
+        "fork_with_sub_questions_other": "하위 질문 {{count}}개로 포크 →",
         "fork_failed_no_campaign_was_created": "포크 실패: 캠페인이 생성되지 않았습니다.",
         "fork_failed_please_try_again": "포크에 실패했습니다. 다시 시도하세요.",
         "forked": "포크됨",
@@ -18356,6 +18357,7 @@
         "armed_run_this_to_install": "v{{version}}을(를) 설치하려면 게이트웨이 호스트에서 이 명령을 실행하세요.",
         "armed_run_this_to_switch": "v{{version}}(으)로 전환하려면 게이트웨이 호스트에서 이 명령을 실행하세요.",
         "restart_stops_replies": "진행 중인 응답은 중단됩니다.",
+        "restart_loads_waiting_update": "다시 시작하면 이미 예약되었거나 설치된 업데이트를 불러옵니다. 활성 세션은 잠시 연결이 끊깁니다.",
         "applying_restart_note": "새 버전은 실행 중인 버전 옆에 설치되고 다음에 게이트웨이를 다시 시작할 때 시작됩니다. 이 페이지는 계속 작동합니다.",
         "restart_to_use_version": "다시 시작하여 v{{version}} 사용",
         "armed_why_host": "이 업데이트는 게이트웨이 호스트에 있는 사람만 승인할 수 있습니다. 승인되면 여기에 진행 상황이 표시됩니다."

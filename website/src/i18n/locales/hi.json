@@ -528,7 +528,7 @@
       "grillTree": {
         "accept": "स्वीकारें",
         "answer": "उत्तर दें…",
-        "answered": "उत्तर दिया:",
+        "answered_value": "उत्तर: {{answer}}",
         "clarifier_answer": "स्पष्टीकरण का उत्तर",
         "collapse": "समेटें",
         "excluded": "बाहर रखा गया",
@@ -539,7 +539,7 @@
         "max_depth_add_research_manually_or_prune": "अधिकतम गहराई — शोध मैन्युअल रूप से जोड़ें या छाँटें",
         "no_suggestions_add_manually_or_retry": "कोई सुझाव नहीं — मैन्युअल रूप से जोड़ें या फिर कोशिश करें",
         "prune": "छाँटें",
-        "rec": "सुझाव:",
+        "recommended_value": "सुझाव: <value/>",
         "research_question": "शोध प्रश्न",
         "tree_is_getting_large_consider_pruning_branches": "ट्री बड़ा होता जा रहा है — जिन शाखाओं पर आगे नहीं बढ़ना है उन्हें छाँटने पर विचार करें।"
       },
@@ -614,6 +614,8 @@
         "first_cycle_in_progress": "पहला चक्र चल रहा है...",
         "focus_on": "इस पर ध्यान दें...",
         "fork_challenge": "फ़ोर्क करें और चुनौती दें",
+        "fork_with_sub_questions_one": "{{count}} उप-प्रश्न के साथ फ़ोर्क करो →",
+        "fork_with_sub_questions_other": "{{count}} उप-प्रश्नों के साथ फ़ोर्क करो →",
         "fork_failed_no_campaign_was_created": "फ़ोर्क विफल: कोई अभियान नहीं बना।",
         "fork_failed_please_try_again": "फ़ोर्क विफल। कृपया फिर कोशिश करें।",
         "forked": "फ़ोर्क किया गया",
@@ -18879,6 +18881,7 @@
         "armed_run_this_to_install": "v{{version}} इंस्टॉल करने के लिए, गेटवे होस्ट पर यह कमांड चलाओ।",
         "armed_run_this_to_switch": "v{{version}} पर जाने के लिए, गेटवे होस्ट पर यह कमांड चलाओ।",
         "restart_stops_replies": "चल रहे जवाब रुक जाएंगे।",
+        "restart_loads_waiting_update": "रीस्टार्ट करने पर पहले से तय या इंस्टॉल किया गया अपडेट लोड होगा। सक्रिय सेशन थोड़ी देर डिस्कनेक्ट होंगे।",
         "applying_restart_note": "नया संस्करण चल रहे संस्करण के बगल में इंस्टॉल होता है और अगली बार गेटवे रीस्टार्ट करने पर शुरू होता है; यह पेज काम करता रहता है।",
         "restart_to_use_version": "v{{version}} इस्तेमाल करने के लिए रीस्टार्ट करो",
         "armed_why_host": "इस अपडेट को केवल गेटवे होस्ट पर मौजूद व्यक्ति ही मंज़ूरी दे सकता है। मंज़ूरी मिलने के बाद प्रगति यहाँ दिखती है।"

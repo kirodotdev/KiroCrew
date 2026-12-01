@@ -570,7 +570,7 @@
       "grillTree": {
         "accept": "принять",
         "answer": "ответить…",
-        "answered": "ответ:",
+        "answered_value": "ответ: {{answer}}",
         "clarifier_answer": "Ответ на уточнение",
         "collapse": "Свернуть",
         "excluded": "Исключено",
@@ -581,7 +581,7 @@
         "max_depth_add_research_manually_or_prune": "максимальная глубина — добавьте исследование вручную или обрежьте ветки",
         "no_suggestions_add_manually_or_retry": "нет предложений — добавьте вручную или повторите",
         "prune": "Обрезать",
-        "rec": "рек.:",
+        "recommended_value": "рек.: <value/>",
         "research_question": "Исследовательский вопрос",
         "tree_is_getting_large_consider_pruning_branches": "Дерево становится большим — обрежьте ветки, которые не будете развивать."
       },
@@ -656,6 +656,10 @@
         "first_cycle_in_progress": "Выполняется первый цикл...",
         "focus_on": "Сосредоточиться на...",
         "fork_challenge": "Ответвить и оспорить",
+        "fork_with_sub_questions_one": "Ответвить: {{count}} подвопрос →",
+        "fork_with_sub_questions_few": "Ответвить: {{count}} подвопроса →",
+        "fork_with_sub_questions_many": "Ответвить: {{count}} подвопросов →",
+        "fork_with_sub_questions_other": "Ответвить: {{count}} подвопроса →",
         "fork_failed_no_campaign_was_created": "Не удалось ответвить: кампания не создана.",
         "fork_failed_please_try_again": "Не удалось ответвить. Попробуй ещё раз.",
         "forked": "Ответвлено",
@@ -19925,6 +19929,7 @@
         "armed_run_this_to_install": "Чтобы установить v{{version}}, выполни эту команду на хосте шлюза.",
         "armed_run_this_to_switch": "Чтобы перейти на v{{version}}, выполни эту команду на хосте шлюза.",
         "restart_stops_replies": "Текущие ответы прервутся.",
+        "restart_loads_waiting_update": "Перезапуск загрузит уже запланированное или установленное обновление. Активные сеансы на короткое время отключатся.",
         "applying_restart_note": "Новая версия устанавливается рядом с работающей и запускается при следующем перезапуске шлюза; эта страница продолжает работать.",
         "restart_to_use_version": "Перезапустить, чтобы использовать v{{version}}",
         "armed_why_host": "Одобрить это обновление может только тот, кто работает на хосте шлюза. После одобрения ход установки появится здесь."

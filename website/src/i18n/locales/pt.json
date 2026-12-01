@@ -549,7 +549,7 @@
       "grillTree": {
         "accept": "aceitar",
         "answer": "responder…",
-        "answered": "respondido:",
+        "answered_value": "respondido: {{answer}}",
         "clarifier_answer": "Resposta de esclarecimento",
         "collapse": "Recolher",
         "excluded": "Excluída",
@@ -560,7 +560,7 @@
         "max_depth_add_research_manually_or_prune": "profundidade máxima — adicione pesquisa manualmente ou pode ramos",
         "no_suggestions_add_manually_or_retry": "nenhuma sugestão — adicione manualmente ou tente novamente",
         "prune": "Podar",
-        "rec": "rec:",
+        "recommended_value": "sug.: <value/>",
         "research_question": "Pergunta de pesquisa",
         "tree_is_getting_large_consider_pruning_branches": "A árvore está ficando grande — considere podar os ramos que você não vai seguir."
       },
@@ -635,6 +635,9 @@
         "first_cycle_in_progress": "Primeiro ciclo em andamento...",
         "focus_on": "Focar em...",
         "fork_challenge": "Bifurcar e questionar",
+        "fork_with_sub_questions_one": "Bifurcar com {{count}} subpergunta →",
+        "fork_with_sub_questions_many": "Bifurcar com {{count}} subperguntas →",
+        "fork_with_sub_questions_other": "Bifurcar com {{count}} subperguntas →",
         "fork_failed_no_campaign_was_created": "Falha na bifurcação: nenhuma campanha foi criada.",
         "fork_failed_please_try_again": "Falha na bifurcação. Tente novamente.",
         "forked": "Bifurcada",
@@ -19402,6 +19405,7 @@
         "armed_run_this_to_install": "Para instalar a v{{version}}, execute este comando no host do gateway.",
         "armed_run_this_to_switch": "Para mudar para a v{{version}}, execute este comando no host do gateway.",
         "restart_stops_replies": "As respostas em andamento param.",
+        "restart_loads_waiting_update": "Reiniciar carrega a atualização que já está definida ou instalada. As sessões ativas desconectam brevemente.",
         "applying_restart_note": "A nova versão é instalada ao lado da que está em execução e começa na próxima vez que você reiniciar o gateway; esta página continua funcionando.",
         "restart_to_use_version": "Reiniciar para usar a v{{version}}",
         "armed_why_host": "Só alguém no host do gateway pode aprovar esta atualização. Depois de aprovada, o progresso aparece aqui."

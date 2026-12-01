@@ -1663,8 +1663,12 @@ a secret. Whole means a bounded start: the first 64 KiB of an error message
 (`_SCAN_MESSAGE_CHARS`) and the first 4 KiB of a refused URL (`_SCAN_URL_CHARS`), since the
 page chooses their length and only a few hundred characters are shown. A longer one shows
 none of itself: a cut anywhere can split a secret or drop the context a redaction rule
-needs to know one, so the agent reads `(message of N characters, too long to show)`, and a
-refused URL is listed as `…`, after the frame's own CDN origin (`dashboard_frame.RESOURCE_ORIGINS`)
+needs to know one, so the agent reads `(message of N characters, too long to show)`, after
+the `console.error: ` or `console.assert failed: ` label the check itself wrote, if any. A
+longer http(s) URL whose `?` or `#` starts inside the 4 KiB keeps its part before it,
+redacted whole: that is the text the redactor reads for a shorter URL with the same start,
+so a secret-shaped host is redacted with the same context either way. Any other refused URL
+is listed as `…`, after the frame's own CDN origin (`dashboard_frame.RESOURCE_ORIGINS`)
 when it was sent to one; a host the page names could itself hold a secret.
 A refused URL is
 stored with its query cut and redacted, so requests that differ only in their query are
@@ -1973,8 +1977,10 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   with the same chips and add field as the generic header
   (`components/ArtifactTagChips.tsx`). The agent chat, the comments, the
   activity log and the Publish panel each open as the one full-height column on the right, and the
-  canvas shrinks beside it; on a phone the open column takes the whole width and
-  the canvas is hidden (not unmounted) until it closes. Comments are on the whole
+  canvas shrinks beside it. On a phone, and wherever the page itself (the window
+  less the nav rail or a split) would leave the canvas under 400px beside the
+  column, the open column takes the whole width and the canvas is hidden (not
+  unmounted) until it closes. Comments are on the whole
   artifact, since a canvas has no text to anchor to. The comments column opens
   only from the menu: the generic page's auto-reveal of its comments panel does
   not apply. If an add, reply or edit draft is dirty, closing comments or
@@ -2032,7 +2038,9 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   none`). The tool dock scrolls sideways inside the canvas at every width,
   including a desktop split pane, and its tooltips render outside the scroll
   container. Zoom stays top right, off the dock's row. Below `md` the selection
-  toolbar sits across the top with its panels opening beneath it, their colour
+  toolbar sits across the top, under zoom (on the canvas page, 8px under the
+  page's floating controls and any notice they show), with its panels opening
+  beneath it, their colour
   rows wrapping to the canvas's width; colour panels stay within the space below
   the toolbar and scroll vertically without panning the canvas, including when
   Custom colour is open. On desktop the selection toolbar stays inside the canvas

@@ -266,9 +266,9 @@ async def test_a_set_lease_url_wins_over_the_region_and_the_profile(
 ) -> None:
     _workload(monkeypatch, ARN.format("eu-central-1"))
     await _renew_then_release(
-        _settings(lease_url="https://lease.example.test", lease_region="us-east-1")
+        _settings(lease_url="https://127.0.0.1:8443", lease_region="us-east-1")
     )
-    assert _urls(recorder) == _both("https://lease.example.test/")
+    assert _urls(recorder) == _both("https://127.0.0.1:8443/")
 
 
 async def test_a_release_alone_goes_to_the_crews_region_host(recorder: _Recorder) -> None:

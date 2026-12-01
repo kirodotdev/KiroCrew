@@ -24,6 +24,10 @@ all off the event loop (the shape of the memory-read pool and the tool gate).
 instead.  It prints one JSON object: the outcome counts and the arm counts,
 the pool size, and the resident set of one resolver child in KiB.
 
+The outcome keys, by what each call returns: ``ok`` (no refusal), ``cooldown``
+(a refusal under an open cooldown: its reason says "timed out under") and
+``refused`` (any other refusal).
+
 The arms, by the DEBUG line each one logs:
 
 ``allowance``    the calling thread's cumulative wait allowance was spent
@@ -34,7 +38,6 @@ The arms, by the DEBUG line each one logs:
 ``charged``      the cooldown warning: a prefix cooldown opened, for a miss
                  blocked in the filesystem or one under load after the
                  prefix's uncharged probes were used up
-``cooldown``     a refusal under an open cooldown ("timed out under")
 
 HOW TO RUN
 ----------

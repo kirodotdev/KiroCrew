@@ -1721,6 +1721,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
             turn.conversation_id,
             route=turn.inbound_route,
             start_priority=turn.start_priority,
+            owner=turn.owner,
             audit_caller=turn.audit_caller,
             origin=turn.origin_conversation,
             display_name=turn.user_display_name,

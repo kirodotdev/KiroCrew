@@ -512,14 +512,30 @@ def test_the_stream_size_guard_counts_encoded_bytes(log, monkeypatch) -> None:
         log.events_after(CONV, 0, 100)
 
 
-def test_a_stream_too_large_to_read_back_is_not_written(log, monkeypatch) -> None:
-    log.append(CONV, event_records.TURN_COMPLETED, RESP)
-    size = (log.directory / (CONV + ".jsonl")).stat().st_size
-    monkeypatch.setattr(event_records, "MAX_FILE_BYTES", size + 10)
-    log.append(CONV, event_records.TURN_COMPLETED, RESP)
-    assert (log.directory / (CONV + ".jsonl")).stat().st_size == size
-    with pytest.raises(Resync):
-        log.events_after(CONV, 1, 100)
+def test_a_full_stream_drops_its_oldest_lines_and_keeps_taking_events(log, monkeypatch) -> None:
+    for _ in range(3):
+        log.append(CONV, event_records.TURN_COMPLETED, RESP)
+    path = log.directory / (CONV + ".jsonl")
+    full = path.stat().st_size  # three lines of one length
+    monkeypatch.setattr(event_records, "MAX_FILE_BYTES", full)
+    for _ in range(2):
+        log.append(CONV, event_records.TURN_COMPLETED, RESP)
+    # Never more than a reader reads back: the two oldest lines went, no new one.
+    assert [line["seq"] for line in _lines(log)] == [3, 4, 5]
+    assert path.stat().st_size <= full
+    assert not (log.directory / (CONV + ".gap")).exists()
+    for reader in (log, EventLog(directory=log.directory)):
+        page = reader.events_after(CONV, 2, 100)
+        assert (_seqs(page), page["oldest_seq"], page["latest_seq"]) == ([3, 4, 5], 3, 5)
+        # A cursor that would pass over a dropped event is told to resync.
+        for cursor in (0, 1):
+            assert _resync(reader, cursor) == (3, 5)
+    # A loss at the limit is mended too: its gap line is written with an old line dropped.
+    _lose_an_event(log, monkeypatch)
+    assert _resync(EventLog(directory=log.directory), 5) == (6, 6)
+    assert [line.get("gap", line.get("seq")) for line in _lines(log)] == [4, 5, 6]
+    assert path.stat().st_size <= full
+    assert not (log.directory / (CONV + ".gap")).exists()
 
 
 def test_removing_a_stream_removes_its_gap_marker_too(log, monkeypatch) -> None:
