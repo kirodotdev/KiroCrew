@@ -74,6 +74,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP
 from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, fire_tool_hooks, get_global_hook_store
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.jsonl_util import bounded_raw_records_with_offsets
@@ -997,7 +998,10 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
         tool_output=final_output,
         tool_output_digest=tool_output_digest,
         tool_output_bytes=tool_output_bytes,
-        tool_output_cut=final_output != _redacted,
+        hook_tool_output=(
+            _redacted[:SPEC_HOOK_OUTPUT_CHAR_CAP] if final_output != _redacted else ""
+        ),
+        hook_tool_output_cut=len(_redacted) > SPEC_HOOK_OUTPUT_CHAR_CAP,
         # Same contract as `_dispatch._build_tool_result_event`: only a
         # result the redactor changed can hold a credential to trace.
         tool_output_credentials=(

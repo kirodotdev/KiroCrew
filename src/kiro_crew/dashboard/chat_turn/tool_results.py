@@ -962,12 +962,25 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         try:
             from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
 
+            # The spec's hooks get the longer copy of a result the ACP hold cut,
+            # unless a session directive replaced this frame's text.
+            _spec_out, _spec_cut = _redacted_out, bool(event.hook_tool_output)
+            if (
+                event.hook_tool_output
+                and not _dir_tool
+                and event.tool_call_id not in _dir_consumed_out
+            ):
+                _spec_out, _ = redact_exfiltration_urls(
+                    mcp_apps_render.strip_marker(_redact_tool_field(event.hook_tool_output))
+                )
+                _spec_out, _ = redact_credentials(_spec_out)
+                _spec_cut = event.hook_tool_output_cut
             await _fire(
                 turn,
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=_tool_name,
                 tool_response=bounded_hook_output(_redacted_out),
-                extra_hooks_tool_response=spec_hook_output(_redacted_out, event.tool_output_cut),
+                extra_hooks_tool_response=spec_hook_output(_spec_out, _spec_cut),
                 tool_id=(_post_identity.tool_id or None) if _post_identity else None,
                 tool_identity=_post_identity.tool_identity if _post_identity else "",
                 mcp_server=_post_identity.mcp_server if _post_identity else "",
@@ -1036,12 +1049,13 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
     )
     try:
         _output = _redact_tool_field(event.tool_output)
+        _spec_output = _redact_tool_field(event.hook_tool_output) or _output
         await _fire(
             turn,
             HOOK_EVENT_POST_TOOL_USE,
             tool_name=_raw,
             tool_response=bounded_hook_output(_output),
-            extra_hooks_tool_response=spec_hook_output(_output, event.tool_output_cut),
+            extra_hooks_tool_response=spec_hook_output(_spec_output, event.hook_tool_output_cut),
             tool_id=(_named.tool_id or None) if _named else None,
             tool_identity=_named.tool_identity if _named else "",
             mcp_server=_named.mcp_server if _named else "",

@@ -1645,12 +1645,16 @@ async def _run_inner_impl(
                     # The child's own ACP session id, for its spec hooks only.
                     _sid = getattr(client, "session_id", "") if _spec.hooks else ""
                     _post_output = _redact(event.tool_output or "")
+                    # The spec's hooks get the longer copy of a result the ACP hold cut.
+                    _spec_output = (
+                        _redact(event.hook_tool_output) if event.hook_tool_output else _post_output
+                    )
                     await self._manager.hook_store.fire(
                         HOOK_EVENT_POST_TOOL_USE,
                         tool_name=_tool_name,
                         tool_response=bounded_hook_output(_post_output),
                         extra_hooks_tool_response=spec_hook_output(
-                            _post_output, event.tool_output_cut
+                            _spec_output, event.hook_tool_output_cut
                         ),
                         # This child's own key, for per-session attribution;
                         # parent_session_key below names who spawned it.

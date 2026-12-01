@@ -8265,13 +8265,24 @@ the whole result: the three sites that run them (a dashboard turn, a channel tur
 subagent run) also pass
 `ScriptHookStore.fire(extra_hooks_tool_response=hook_output.spec_hook_output(...))`:
 `output` the same redacted text uncut, `output_length` its length, and `truncated` the
-event's `tool_output_cut`. The two ACP result builders a terminal tool result comes from
-(`_build_tool_result_event`, `AcpClient._extract_tool_call_update`) set that flag when
-they kept only the first `session_directive.MAX_TOOL_RESULT_CHARS` of the redacted
-result, and `providers.acp_turns._to_llm_event` and a KAS child's finished call carry it
-on. Pinned by `test_a_spec_post_tool_use_hook_gets_the_whole_redacted_output`
-(`test_kas_spec_hooks_channel_turn.py`) and `test_a_result_past_the_acp_hold_is_marked_cut`
-(`test_acp_client_tool_call_updates.py`).
+event's `hook_tool_output_cut`. The two ACP result builders a terminal tool result comes
+from (`_build_tool_result_event`, `AcpClient._extract_tool_call_update`) keep only the
+first `session_directive.MAX_TOOL_RESULT_CHARS` of the redacted result in `tool_output`;
+when that cut it, they also keep the redacted result up to
+`hook_output.SPEC_HOOK_OUTPUT_CHAR_CAP` (30,000) in `hook_tool_output`, and set
+`hook_tool_output_cut` when that bound cut it too. `providers.acp_turns._to_llm_event`
+and a KAS child's finished call carry both on. Where `hook_tool_output` is set, the three
+sites hand the `extra_hooks` that copy, with the site's own redaction, in place of the
+held text; the chat's tool row, the stored output and the Hooks-page hooks keep the held
+text. On the dashboard's own call the copy also loses the MCP App render marker, as the
+tool row's text does (`mcp_apps_render.strip_marker`), and a frame a session directive
+consumed or rewrote keeps its processed text, with `truncated` true when the hold cut
+the result. Pinned by `test_a_spec_post_tool_use_hook_gets_the_whole_redacted_output`
+(`test_kas_spec_hooks_channel_turn.py`),
+`test_a_result_past_the_acp_hold_keeps_a_longer_copy_for_spec_hooks`
+(`test_acp_client_tool_call_updates.py`) and
+`test_a_spec_hook_gets_a_result_the_acp_hold_cut_whole`
+(`test_dashboard_post_tool_truncation.py`).
 
 **Attribution keys in the stdin JSON.** Beyond `hook_event_name`, `cwd` and the
 event's own fields (`prompt`, `tool_name`, `tool_input`, `tool_response`,

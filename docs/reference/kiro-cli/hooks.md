@@ -126,9 +126,11 @@ length.
 
 A hook Kiro Crew runs in the harness's place, an agent spec's own or a
 `~/.kiro/hooks` file, gets that redacted output uncut, as kiro-cli gives the
-hooks it runs the whole result: up to that 8,000-character hold, with
-`output_length` its length and `truncated` `true` when the hold cut the result.
-A hook kiro-cli runs itself gets kiro-cli's own payload.
+hooks it runs the whole result. A result the 8,000-character hold cut reaches it
+as the redacted result up to 30,000 characters, the figure kiro-cli is reported
+to hand such a hook of an MCP result; `output_length` is its length and
+`truncated` is `true` only when that 30,000 bound cut it. A hook kiro-cli runs
+itself gets kiro-cli's own payload.
 
 ### Stop
 Runs when assistant finishes responding (end of each turn). No matcher. Useful
