@@ -123,7 +123,7 @@ import MemoryGraphTab, { MOTION_MS, SEARCH_DEBOUNCE_MS } from '../pages/overview
 import { ActivityRunner } from '../pages/overview/memoryGraph/graphActivityRunner'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { NODE_BUDGET } from '../pages/overview/memoryGraph/graphView'
-import { DIM_ALPHA } from '../pages/overview/memoryGraph/graphLight'
+import { SEARCH_DIM_MS, SEARCH_EXIT_MS } from '../pages/overview/memoryGraph/graphSearchLight'
 import { NodeCache, PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number, weight = 1) => ({
@@ -575,14 +575,19 @@ describe('the memory graph over every memory', () => {
     const [r, gr, b] = g.colors.slice(indexOf('aa') * 4, indexOf('aa') * 4 + 3)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
     await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledWith('member-a', 'needle', { kinds: undefined, mode: 'words' }), { timeout: 3000 })
-    await waitFor(() => expect(alphaOf(g, 'aa')).toBeCloseTo(DIM_ALPHA))
-    // The best hit is brightest; the weaker one still stands out from the dimmed.
-    expect(alphaOf(g, 'bb')).toBeGreaterThanOrEqual(solid)
-    expect(alphaOf(g, 'cc')).toBeLessThan(alphaOf(g, 'bb'))
-    expect(alphaOf(g, 'cc')).toBeGreaterThan(DIM_ALPHA)
-    // A dimmed mark loses its colour: its channels move toward one grey.
-    const dim = g.colors.slice(indexOf('aa') * 4, indexOf('aa') * 4 + 3)
-    expect(Math.max(...dim) - Math.min(...dim)).toBeLessThan(Math.max(r, gr, b) - Math.min(r, gr, b))
+    // The point shader lights the hits: the best first, the next by its rank;
+    // a mark that is no hit gets no arrival, and the shader dims it.
+    await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0))
+    expect(g.imageIndices[indexOf('aa')]).toBe(-1)
+    expect(g.imageIndices[indexOf('cc')]).toBeGreaterThan(g.imageIndices[indexOf('bb')])
+    // Glow by score (best 0.999, weakest 0), each plus 1: both are in the top ten and pulse.
+    expect(g.imageSizes[indexOf('bb')]).toBeCloseTo(1.999)
+    expect(g.imageSizes[indexOf('cc')]).toBeCloseTo(1)
+    const search = (g.config.kcActivity as { search: number[] }).search
+    expect(search[1]).toBe(1)
+    // The marks' own colours stay as they were: nothing is repainted per frame on the CPU.
+    expect(alphaOf(g, 'bb')).toBeCloseTo(solid)
+    expect([...g.colors.slice(indexOf('aa') * 4, indexOf('aa') * 4 + 3)]).toEqual([r, gr, b])
     expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('2 found')
   })
 
@@ -606,27 +611,43 @@ describe('the memory graph over every memory', () => {
     expect(screen.queryByText(/^beta/)).toBeNull()
   })
 
-  it('fades into the lit set and back out when the search is cleared, in steps', async () => {
+  it('spreads the light on the shader clock, a new search interrupts it, and clearing returns every mark', async () => {
     vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 1 }], total: 1 } as never)
     renderTab()
     const g = await drawn()
-    const solid = alphaOf(g, 'aa')
     const clock = cameraClock()
+    const u = g.config.kcActivity as { clock: number[]; search: number[] }
+    const solid = alphaOf(g, 'aa')
+    g.colorHistory.length = 0
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
     await clock.frame(SEARCH_DEBOUNCE_MS)
     expect(api.memoryGraphSearch).toHaveBeenCalledWith('member-a', 'needle', { kinds: undefined, mode: 'words' })
-    expect(alphaOf(g, 'aa')).toBeCloseTo(solid)
-    await clock.frame(MOTION_MS / 2)
-    expect(alphaOf(g, 'aa')).toBeCloseTo(solid + (DIM_ALPHA - solid) * 0.875)
-    await clock.frame(MOTION_MS / 2)
-    expect(alphaOf(g, 'aa')).toBeCloseTo(DIM_ALPHA)
+    await clock.frame(16)
+    const start = u.search[0]
+    expect(u.search[1]).toBe(1)
+    // The clock moves every frame of the spread; the marks' colours are never re-sent.
+    const before = u.clock[0]
+    await clock.frame(SEARCH_DIM_MS / 2)
+    expect(u.clock[0]).toBeGreaterThan(before)
+    // A new query mid-spread restarts it from how dim the graph already is.
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'cc', x: 0, y: 40, cluster: 0, score: 1 }], total: 1 } as never)
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'otter' } })
+    await clock.frame(SEARCH_DEBOUNCE_MS)
+    await clock.frame(16)
+    expect(u.search[0]).toBeGreaterThan(start)
+    expect(u.search[2]).toBeGreaterThan(0.5)
+    expect(u.search[2]).toBeLessThan(1)
+    expect(g.imageIndices[indexOf('bb')]).toBe(-1)
+    expect(g.imageIndices[indexOf('cc')]).toBeGreaterThanOrEqual(0)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } })
     await clock.frame(SEARCH_DEBOUNCE_MS)
-    expect(alphaOf(g, 'aa')).toBeCloseTo(DIM_ALPHA)
-    await clock.frame(MOTION_MS / 2)
-    expect(alphaOf(g, 'aa')).toBeCloseTo(DIM_ALPHA + (solid - DIM_ALPHA) * 0.875)
-    await clock.frame(MOTION_MS / 2)
-    expect(alphaOf(g, 'aa')).toBeCloseTo(solid)
+    await clock.frame(16)
+    expect(u.search[3]).toBeGreaterThan(u.search[0])
+    await clock.frame(SEARCH_EXIT_MS + 50)
+    expect(u.search[1]).toBe(0)
+    expect([...g.imageIndices].every(a => a === -1)).toBe(true)
+    // The CPU never dims a mark: only a camera settle re-sends colours, as they were.
+    expect(g.colorHistory.every(c => Math.abs(c[indexOf('aa') * 4 + 3] - solid) < 1e-6)).toBe(true)
     expect(screen.queryByTestId('memory-graph-lit')).toBeNull()
   })
 
@@ -902,11 +923,10 @@ describe('the memory graph over every memory', () => {
     vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 1 }], total: 1 } as never)
     renderTab()
     const g = await drawn()
-    const solid = alphaOf(g, 'aa')
-    g.colorHistory.length = 0
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
-    await waitFor(() => expect(alphaOf(g, 'aa')).toBeCloseTo(DIM_ALPHA), { timeout: 3000 })
-    expect(g.colorHistory.map(c => c[indexOf('aa') * 4 + 3]).every(a => Math.abs(a - solid) < 1e-6 || Math.abs(a - DIM_ALPHA) < 1e-6)).toBe(true)
+    await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0), { timeout: 3000 })
+    // Settled: the shader draws the end state, with no spread, pulse or fade.
+    expect((g.config.kcActivity as { search: number[] }).search[1]).toBe(2)
   })
 
   it('counts a box selection on the server and hands the box itself to the Memories tab', async () => {
@@ -934,7 +954,7 @@ describe('the memory graph over every memory', () => {
     const g = await drawn()
     if (mode === 'meaning') fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
-    await waitFor(() => expect(alphaOf(g, 'aa')).toBeLessThan(0.2))
+    await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0))
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 200, clientY: 150 })

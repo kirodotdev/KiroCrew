@@ -2433,15 +2433,22 @@ show, stay dark. Without an embedding model it answers 409
 `meaning_unavailable`, and the graph shows the list's "Search by meaning is not
 available" notice with its Search by words button. A box drawn over a lit search
 counts (`/api/memory/graph/select` with `q` and `mode`) and hands to the Memories
-list the same words in the same mode. The canvas lights the
-set (`memoryGraph/graphLight.ts`): each hit glows by its score relative to the
-set's own range (opacity 0.7 to 1, drawn 1.5 to 2.2 times its size), every other mark dims to
-0.1 opacity and turns 80% grey, links between two hits grow 3× stronger and the
-rest dim, only the topics holding hits keep their names, each with its hit count
-(`topic · 12`), a chip says how many are lit (`12 found`), and the
-camera fits the lit set. Lighting, changing and clearing (the search box is a
-search field: its clear button and Escape empty it) fade over the same 250 ms
-ease-out as a camera move, and jump straight to the end under reduced motion.
+list the same words in the same mode. The canvas lights the set in the patched
+point shader (`memoryGraph/graphSearchLight.ts` plans it, `ActivityRunner.setSearch`
+uploads two per-point buffers once per search, `SEARCH_GLSL` in
+`scripts/cosmos-graph-activity.mjs` draws it, so no mark is repainted on the CPU while
+it moves): hits light by score rank, the best at once and the last 900 ms later
+(earlier ranks closer together), each rising over 220 ms and brightened by its
+score relative to the set's own range; a hit is its own mark made bright, at its
+own size and shape, with no glow around it; the best ten flash brighter once;
+every other mark dims to 0.1 opacity and turns 80%
+grey over the same 1,120 ms. Links between two hits grow 3× stronger and the rest
+dim, only the topics holding hits keep their names, each with its hit count
+(`topic · 12`), a chip says how many are lit (`12 found`), and the camera fits the
+lit set. A new search starts from how dim the graph already is; clearing (the search
+box is a search field: its clear button and Escape empty it) returns every mark over
+380 ms; recall lights nothing while a search is lit. Under reduced motion, or with the
+tab hidden, the end state shows at once.
 The graph also shows memory reads as they happen. `GET /api/memory/recall` (the
 agent's `memory_recall`, the page's Test recall) and a session's first prompt send
 a `memory_activity` frame (`memory_graph_activity.announce`) to owner sockets only

@@ -30,7 +30,8 @@ import { NodeCache, PAGE_ROWS, gridStep, tilesFor } from './memoryGraph/nodeCach
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
 import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
-import { easeOut, lerp, litFrom, litLinkAlpha, litMark, litScale, litTopic, mixMarks, type Fade, type Lit, type Mark } from './memoryGraph/graphLight'
+import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type Lit, type LitMatch, type Mark } from './memoryGraph/graphLight'
+import { SEARCH_DIM_MS } from './memoryGraph/graphSearchLight'
 
 // Bundle shape, not runtime: cosmos.gl's d3 modules sit in the `vendor-d3`
 // chunk, which stays a lazy chunk of its own only while a page reaches it
@@ -184,7 +185,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** A search by meaning the server refused: the embedding model is not ready. */
   const [meaningUnavailable, setMeaningUnavailable] = useState<unknown>(null)
   /** What a search lit, and how many memories that is. */
-  const [lit, setLit] = useState<{ set: Lit; total: number } | null>(null)
+  const [lit, setLit] = useState<{ set: Lit; total: number; matches: LitMatch[] } | null>(null)
+  const litRef = useRef(lit)
+  litRef.current = lit
   /** The lighting on the canvas: fading from one lit set (or none) to the next. */
   const fadeRef = useRef<Fade>({ from: null, to: null, t: 1 })
   const [box, setBox] = useState<Box | null>(null)
@@ -432,12 +435,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const sizesRef = useRef(new Float32Array())
   const markSizes = useCallback((nodePx: number) => {
     const shown = shownRef.current, k = viewRef.current.k
-    const { from, to, t } = fadeRef.current, e = easeOut(t)
-    /** How much larger the fade draws a mark now: from the old set's size toward the new one's. */
-    const scale = (glow: (set: Lit) => number | undefined) => {
-      const next = litScale(to, to ? glow(to) : undefined)
-      return e >= 1 ? next : lerp(litScale(from, from ? glow(from) : undefined), next, e)
-    }
     // One buffer per shown set: a zoom asks ten times a second, and a new array
     // each time fed the garbage collector pauses of 100 ms and more.
     if (sizesRef.current.length !== shown.items.length) sizesRef.current = new Float32Array(shown.items.length)
@@ -446,10 +443,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (shown.mode === 'clusters') {
         // A soft disc about as wide on screen as the cluster, never a blob; larger while it holds a hit.
         const c = item as GraphCluster
-        sizes[i] = Math.min(CLUSTER_MAX_PX, Math.max(CLUSTER_MIN_PX, Math.min(48, 2 * c.r * k)) * scale(set => (set.clusters.has(c.id) ? 1 : undefined)))
+        sizes[i] = Math.min(CLUSTER_MAX_PX, Math.max(CLUSTER_MIN_PX, Math.min(48, 2 * c.r * k)))
       } else {
         const node = item as GraphNodeRow
-        sizes[i] = nodePx * KIND_SIZE[node.kind] * scale(set => set.glow.get(node.id))
+        sizes[i] = nodePx * KIND_SIZE[node.kind]
       }
     })
     return sizes
@@ -460,12 +457,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const g = cosmosRef.current, colors = colorsRef.current
     if (!g || !colors) return
     const shown = shownRef.current, n = shown.items.length
-    const { from, to, t } = fadeRef.current, e = easeOut(t)
-    /** A mark as the fade shows it now: from the old set's look toward the new one's. */
-    const lighted = (base: Mark, glow: (set: Lit) => number | undefined) => {
-      const next = litMark(base, to, to ? glow(to) : undefined)
-      return e >= 1 ? next : mixMarks(litMark(base, from, from ? glow(from) : undefined), next, e)
-    }
     const nodePx = dotPx(viewRef.current, sizeRef.current, boundsRef.current), k = viewRef.current.k
     const topic = topicColors(clustersRef.current, boundsRef.current, colors.dark).dot
     const byId = new Map(clustersRef.current.map(c => [c.id, c]))
@@ -477,17 +468,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (shown.mode === 'clusters') {
         const c = item as GraphCluster
         // Lit while it holds a hit; markSizes sizes it.
-        mark = lighted({ rgb: topic.get(c.id) ?? colors.unclustered, alpha: 0.35, px: 0 }, set => (set.clusters.has(c.id) ? 1 : undefined))
+        mark = { rgb: topic.get(c.id) ?? colors.unclustered, alpha: 0.35, px: 0 }
       } else {
         const node = item as GraphNodeRow
         shapes[i] = KIND_SHAPE[node.kind]
         const share = byId.has(node.cluster) ? ink.get(node.cluster)! : 1
         // An experience fades with recall's weight for it; facts and lessons do not.
-        mark = lighted({
+        mark = {
           rgb: topic.get(node.cluster) ?? colors.unclustered,
           alpha: share * (node.kind === 'episode' ? Math.max(MIN_ALPHA, Math.min(1, node.weight)) : 1),
           px: 0,
-        }, set => set.glow.get(node.id))
+        }
       }
       rgba[i * 4] = mark.rgb[0]; rgba[i * 4 + 1] = mark.rgb[1]; rgba[i * 4 + 2] = mark.rgb[2]; rgba[i * 4 + 3] = mark.alpha
     })
@@ -570,8 +561,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const start = from ? morphStart(next.items as GraphNodeRow[], from, pos) : null
     if (start && !reducedRef.current) {
       g.setPointPositions(start, true)
-      // Lights kept through the move follow their memories to the new indices.
+      // Lights kept through the move follow their memories to the new indices;
+      // other lit marks (a search) are sent again now that the points are in place.
       if (keepActivity) activityRef.current?.remap(before.items as GraphNodeRow[])
+      else activityRef.current?.refit()
       paint()
       g.render(0, 0)
       g.setPointPositions(pos, true)
@@ -584,6 +577,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         start[i * 2] = c ? c.x : nd.x; start[i * 2 + 1] = c ? c.y : nd.y
       })
       g.setPointPositions(start, true)
+      activityRef.current?.refit()
       paint()
       g.render(0, 0)
       g.setPointPositions(pos, true)
@@ -592,6 +586,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // Nodes that arrived since the last draw join at their places, with no motion.
       g.setPointPositions(pos, true)
       if (keepActivity) activityRef.current?.remap(before.items as GraphNodeRow[])
+      else activityRef.current?.refit()
       paint()
       g.render(0, 0)
     }
@@ -950,6 +945,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // would pan from a stale transform on a touch or a press over a point.
     silenceCosmosZoom(g)
     activityRef.current = activity
+    // A search that answered before the canvas was up lights as soon as it is.
+    if (litRef.current) activity.setSearch(litRef.current.matches)
     liveFns.current.syncActivity()
     // The WebGL device starts after the constructor returns, so a browser without
     // WebGL fails here rather than in the try above.
@@ -1083,7 +1080,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     void api.memoryGraphSearch(store, search, { kinds, mode }).then(r => {
       if (!live) return
       if (r.layout !== layoutRef.current) { liveFns.current.relayout(); return }
-      setLit({ set: litFrom(r.matches), total: r.total })
+      setLit({ set: litFrom(r.matches), total: r.total, matches: r.matches })
       // The camera fits what lit up, wherever in the store it is.
       if (r.matches.length) {
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
@@ -1100,22 +1097,24 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     return () => { live = false }
   }, [search, mode, kinds, ready, store, flyTo, reloads, overview?.layout])
 
-  /** Fade the canvas to the new lit set (or back to none) over one camera move's
-   *  ease; at once with reduced motion. Names hide while it fades and come back
-   *  for the new set. */
+  /** Light the new set (or clear it): the marks light in the point shader, by
+   *  rank (ActivityRunner.setSearch); here only the links between hits follow,
+   *  over the same beat. At once with reduced motion. Names hide while it
+   *  spreads and come back for the new set. */
   const fadeFrame = useRef<number | null>(null)
   useEffect(() => {
     const next = lit?.set ?? null
     if (fadeFrame.current !== null) { cancelAnimationFrame(fadeFrame.current); fadeFrame.current = null }
+    activityRef.current?.setSearch(lit?.matches ?? null)
     // shortcut: a set that lands mid-fade starts from the one it was fading to;
     // blend from the drawn colours if that step ever shows.
     fadeRef.current = { from: fadeRef.current.to, to: next, t: reducedRef.current || !cosmosRef.current ? 1 : 0 }
-    const draw = () => { liveFns.current.paint(); cosmosRef.current?.render(0, 0) }
+    const draw = () => { liveFns.current.paintLinks(); cosmosRef.current?.render(0, 0) }
     if (fadeRef.current.t >= 1) { draw(); liveFns.current.placeOverlay(); return }
     setLabels([])
     const t0 = performance.now()
     const step = (now: number) => {
-      const t = Math.min(1, (now - t0) / MOTION_MS)
+      const t = Math.min(1, (now - t0) / SEARCH_DIM_MS)
       fadeRef.current = { ...fadeRef.current, t }
       draw()
       if (t < 1) fadeFrame.current = requestAnimationFrame(step)
