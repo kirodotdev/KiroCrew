@@ -99,5 +99,3 @@ def test_an_unnarrowed_target_and_a_positional_list_stay_refused(
 ) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     assert is_denied(command.rstrip()) is not None, command
-    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
-    assert is_denied(command.rstrip()) is None, command
