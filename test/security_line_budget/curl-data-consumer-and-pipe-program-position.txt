@@ -1,0 +1,12 @@
++175
+Two false refusals of a loopback curl call are fixed in the self-protection floor.
+`curl` joins the data-consumer program list, so a `*` among its arguments
+(`--noproxy '*'`, `-H 'Accept: */*'`) reads as a string, not a globbed `pkill`.
+`_pipes_into_evaluator` grants the data-consumer exemption past a pipe only when the
+stage consuming that pipe is one bare, literal data reader (`grep`/`wc`/`head`/`tail`/
+`jq`/`cat`/`tee`); every other shape after a pipe falls back to the kill rule. An
+evaluator name in argument position (`| grep -c . jar`) reads as a plain grep, and a
+`;`/`&&`/newline ends a pipeline so a command after one is not restricted. To keep
+`shell_normalizer.py` under the 2,000-line cap, the data-consumer argument test
+`_data_consumer_exempt` lives in the sibling `shell_normalizer_consumers.py`, which
+`shell_normalizer` imports back.

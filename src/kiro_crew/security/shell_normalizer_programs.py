@@ -125,5 +125,10 @@ _DATA_CONSUMER_PROGRAMS = frozenset(
         "sha256sum",
         "xxd",
         "od",
+        # an HTTP client: every argument is an option, a header, a URL or a path, and no
+        # option runs another program, so a ``*`` among them (``--noproxy '*'``,
+        # ``-H 'Accept: */*'``) is a string, not a globbed ``pkill``.  ``wget`` is absent
+        # on purpose: ``--use-askpass=<prog>`` executes its argument.
+        "curl",
     }
 )

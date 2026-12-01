@@ -39,6 +39,9 @@ from typing import TYPE_CHECKING
 from kiro_crew.trust_patterns import ENV_ASSIGNMENT_RE
 
 from .call_views import once_per_call
+from .shell_normalizer_consumers import (  # noqa: F401  (also re-exported for importers)
+    _data_consumer_exempt,
+)
 from .shell_normalizer_escapes import (  # noqa: F401  (also re-exported for importers)
     _ANSI_C_QUOTE_RE,
     _decode_ansi_c_body,
@@ -376,12 +379,142 @@ def _glob_to_regex(pattern: str, depth: int = 0, budget: "list[int] | None" = No
     return "".join(out)
 
 
-def _pipes_into_evaluator(tokens: "list[str]") -> bool:
-    """True if this command pipes into a shell or evaluator.
+#: The data consumers a loopback pod call legitimately pipes into (the forms the
+#: pod-e2e skill teaches).  Everything after a pipe is left to main's verdict unless
+#: the stage consuming that pipe is EXACTLY one of these as a bare literal program --
+#: a short allowlist, so any other shape fails closed to main instead of being parsed
+#: for a hidden evaluator.
+_PLAIN_PIPE_CONSUMERS = frozenset({"grep", "wc", "head", "tail", "jq", "cat", "tee"})
 
-    ``echo <name> <verb> | sh`` produces the dangerous command as TEXT and then
-    hands it to something that runs it, so the "arguments are just data" reasoning
-    does not hold: the data IS the command.
+
+def _pipe_token_events(token: str) -> "list[tuple[str, str]]":
+    """One shell token split into ``("pipe"|"hard"|"open"|"close"|"word", text)`` events.
+
+    Cuts a glued command operator or group character into its own event so the walk
+    sees the shell's boundaries: ``x|sh`` opens a piped command, ``(read`` opens a
+    subshell, ``sh)`` / ``sh;}`` close a group. Only ``&&``/``||``/``;;``/``;``/``|``/
+    ``|&`` and ``(`` / ``)`` are cut; a lone ``&`` by a redirection (``2>&1``, ``&>f``)
+    and a ``>|`` / ``<|`` redirection ``|`` stay in the word, as
+    :func:`argv_rules._expand_glued_boundaries` leaves them. A token carrying a
+    substitution (``$( )``, ``${ }``, `` ` ``) is opaque -- its inner separators are
+    not outer boundaries -- so it is emitted whole and judged by the payload walk.
+    """
+    if any(mark in token for mark in ("$(", "${", "`")):
+        return [("word", token)]
+    events: "list[tuple[str, str]]" = []
+    buf = ""
+    i, n = 0, len(token)
+
+    def flush() -> None:
+        nonlocal buf
+        if buf:
+            events.append(("word", buf))
+            buf = ""
+
+    while i < n:
+        char, pair = token[i], token[i : i + 2]
+        if pair in ("&&", "||", ";;"):
+            flush()
+            events.append(("hard", pair))
+            i += 2
+        elif pair == "|&":
+            flush()
+            events.append(("pipe", pair))
+            i += 2
+        elif char == ";":
+            flush()
+            events.append(("hard", char))
+            i += 1
+        elif char == "|" and not (i > 0 and token[i - 1] in "<>"):
+            flush()
+            events.append(("pipe", char))
+            i += 1
+        elif char == "&" and not (
+            (i + 1 < n and token[i + 1] == ">") or (i > 0 and token[i - 1] in ">0123456789")
+        ):
+            flush()
+            events.append(("hard", char))
+            i += 1
+        elif char == "(":
+            flush()
+            events.append(("open", char))
+            i += 1
+        elif char == ")":
+            flush()
+            events.append(("close", char))
+            i += 1
+        else:
+            buf += char
+            i += 1
+    flush()
+    return events
+
+
+def _is_plain_consumer_stage(words: "list[str]") -> bool:
+    """True if *words* is one simple command that only READS its input.
+
+    *words* are the tokens between two pipe boundaries on the unquoted-token view
+    :func:`_pipe_token_events` gives.  The stage is "plain" only when its program is a
+    bare literal name from :data:`_PLAIN_PIPE_CONSUMERS`: no wrapper (the first word IS
+    the program, not ``env``/``sudo``/``nohup``), no ``VAR=value`` prefix, no leading
+    redirection, no path, and no glob, variable or command substitution in program
+    position.  :func:`_program_basename` peels quoting, redirection, substitution and
+    operator glue, so a program position that is anything but a clean literal name no
+    longer equals the raw word and is rejected.  A command substitution ANYWHERE in the
+    stage runs a command, so it is rejected too; a plain ``$VAR`` or glob in an ARGUMENT
+    (``grep -c . $H/jar``) is inert data and stays allowed.
+    """
+    if not words:
+        return False
+    program = words[0]
+    if program != _program_basename(program) or program not in _PLAIN_PIPE_CONSUMERS:
+        return False
+    return not any(mark in word for word in words for mark in ("$(", "`", "<(", ">("))
+
+
+def _all_pipes_feed_plain_consumers(tokens: "list[str]") -> bool:
+    """True if the command has a pipe and EVERY pipe feeds one bare data reader.
+
+    Splits the unquoted-token view :func:`_pipe_token_events` gives into the stage after
+    each pipe and requires each to pass :func:`_is_plain_consumer_stage`. A ``|&``, or a
+    stage that runs straight into a group or a substitution, is not a bare reader, so the
+    command then takes main's verdict instead of this exemption. A ``;``/``&&``/newline
+    ENDS a pipeline, so a command after one is not a pipe consumer and is not checked
+    here (``curl ... | head -c 600; echo; grep -c . jar`` -- the recorded loopback call).
+    """
+    events: "list[tuple[str, str]]" = []
+    for token in tokens:
+        events.extend(_pipe_token_events(token))
+    saw_pipe = False
+    i, n = 0, len(events)
+    while i < n:
+        kind, text = events[i]
+        if kind != "pipe":
+            i += 1
+            continue
+        saw_pipe = True
+        if text == "|&":  # stderr merged into the stream: not a bare read
+            return False
+        stage: "list[str]" = []
+        j = i + 1
+        while j < n and events[j][0] == "word":
+            stage.append(events[j][1])
+            j += 1
+        if j < n and events[j][0] in ("open", "close"):
+            return False  # the consumer runs into a subshell, group or substitution
+        if not _is_plain_consumer_stage(stage):
+            return False
+        i = j
+    return saw_pipe
+
+
+def _pipe_feeds_evaluator_base(tokens: "list[str]") -> bool:
+    """main's test: a nested shell, ``eval``/``source``/``.``, ``xargs`` or ``$SHELL`` after a pipe.
+
+    Once a ``|`` is seen, every later token is tested by basename, so a quoted ``)``/``#``
+    or a bare-word group closer cannot hide the shell token in it. This is the verdict for
+    any pipe whose consumer is not a bare data reader; a bare reader is granted the
+    exemption before this runs, by :func:`_pipes_into_evaluator`.
     """
     seen_pipe = False
     for token in tokens:
@@ -398,6 +531,28 @@ def _pipes_into_evaluator(tokens: "list[str]") -> bool:
         ):
             return True
     return False
+
+
+def _pipes_into_evaluator(tokens: "list[str]") -> bool:
+    """True if this command pipes into a shell or evaluator.
+
+    ``echo <name> <verb> | sh`` produces the dangerous command as TEXT and then hands it
+    to something that runs it, so the "arguments are just data" reasoning does not hold:
+    the data IS the command.
+
+    main's program-position test (:func:`_pipe_feeds_evaluator_base`) is the default for
+    everything after a pipe. The one case that grants the data-consumer exemption main
+    withholds is a pipe whose consumer is PROVABLY a bare data reader: when every pipe
+    feeds one literal ``grep``/``wc``/``head``/``tail``/``jq``/``cat``/``tee``
+    (:func:`_all_pipes_feed_plain_consumers`), an evaluator name in that reader's ARGUMENT
+    position (``| grep -c . jar``, ``| grep eval``) is the reader's data, not a program,
+    so the command is exempt. Any other shape after a pipe takes main's verdict, so a
+    shell hidden behind a wrapper, a group, a quoted ``)`` or a bare-word closer stays
+    refused.
+    """
+    if _all_pipes_feed_plain_consumers(tokens):
+        return False
+    return _pipe_feeds_evaluator_base(tokens)
 
 
 # Constructs by which a text-processing tool RUNS a command rather than printing it:
@@ -595,64 +750,6 @@ def _data_consumer_command_disqualified(tokens: "list[str]") -> bool:
     if any(_SCRIPT_EXECUTES_RE.search(tok) for tok in tokens):
         return True
     return False
-
-
-def _data_consumer_exempt(
-    index: int,
-    token: str,
-    programs: "list[str]",
-    tokens: "list[str]",
-    *,
-    command_disqualified: bool,
-) -> bool:
-    """True if *token* is an ARGUMENT of a command that treats arguments as data.
-
-    ``echo <name> <verb>`` prints two words -- a mention, not an invocation.
-
-    The exemption is refused in two cases:
-
-    * the token carries a control operator with a NEW PROGRAM after it
-      (``echo foo;kirocrew>/tmp/x``).  ``shlex`` splits on whitespace only, so such
-      a token is attributed to the PRECEDING command while the part after the
-      operator is a new command that really runs.  An operator at the very END of
-      the token (``cp $dir/*;``) starts no program inside the token: the word before
-      it is still this data consumer's argument, and the next command's words are
-      the next command's -- so that token IS exempt.  (This is the one place a
-      trailing operator may excuse a token: gated on the program being a data
-      consumer, a quoted ``'pkill;'`` or ``'kirocrew;'`` at PROGRAM position -- a
-      symlink literally named with the operator -- never reaches it.)
-    * the command pipes into a shell or evaluator (``echo … | sh``), where the
-      printed text is executed rather than displayed.
-    * the token OPENS with a command substitution (``ls $(kirocrew update)``,
-      ``cat `kirocrew token```, quotes before it notwithstanding): the token's own
-      basename reading IS the body's program, so excusing the token as data would
-      excuse the program that runs.  A substitution LATER in the word
-      (``cp report_$(hostname)_*.log <dir>``) or inside a BRACE GROUP
-      (``mv {$(date +%F),current}.log <dir>``) is a filename around a body: the
-      body is judged on its own by the payload walk, which descends into every
-      substitution wherever it sits, and the word itself is a filename bash never
-      runs.  Refusing those made two ops routines -- archiving host-stamped or
-      date-stamped logs into a product-named scratch directory -- read as a
-      self-kill (each confirmed newly-refused by the scope review).
-
-    Inheriting the exemption in any of these cases would turn a precision fix into a
-    bypass.
-    """
-    if index <= 0:
-        return False
-    if any(segment for segment in _CONTROL_OPERATOR_RE.split(token)[1:]):
-        return False
-    if _LEADING_SUBSTITUTION_RE.match(token):
-        return False
-    # The command-level guards live in ``_data_consumer_command_disqualified`` and
-    # their verdict arrives here already computed. Every caller iterates one fixed
-    # argv, so every caller can charge them once per argv rather than once per
-    # token, and the parameter is REQUIRED so that a caller cannot fall back to
-    # computing them per token -- the whole-argv sweep inside them is what makes
-    # that shape quadratic in the token count.
-    if command_disqualified:
-        return False
-    return programs[index] in _DATA_CONSUMER_PROGRAMS
 
 
 def _argv_programs(tokens: "list[str]") -> "list[str]":
