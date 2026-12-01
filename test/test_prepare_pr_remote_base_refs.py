@@ -340,7 +340,7 @@ class _ResolveProfile:
     def default_base_ref(self, worktree):
         return self.default
 
-    def resolve(self, worktree, base_ref=None):
+    def resolve(self, worktree, base_ref=None, rerun=None):
         self.profile_refs.append(base_ref)
         return {
             "reviewers": [{"name": "gpt", "contract": "x.yml"}],
@@ -416,7 +416,9 @@ def test_resolve_profile_reads_the_profile_from_origins_main(
 ) -> None:
     profile = _script(SCRIPTS / "resolve_profile.py")
     read_from = []
-    monkeypatch.setattr(profile, "resolve", lambda root, base_ref=None: read_from.append(base_ref))
+    monkeypatch.setattr(
+        profile, "resolve", lambda root, base_ref=None, rerun=None: read_from.append(base_ref)
+    )
 
     assert profile.main(["resolve_profile.py", str(shadowed_clone), spelling]) == 0
     assert read_from == [ORIGIN_MAIN]
