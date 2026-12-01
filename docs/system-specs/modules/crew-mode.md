@@ -3678,7 +3678,9 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   a channel opened. A hidden turn's text is not folded or held: text the model
   writes before a tool call is an ordinary reply row, shown in the chat like on
   any other turn, so the prompt carries the silent end (session.md, "Who may
-  end quietly"). The hidden turns are exactly
+  end quietly"). A hidden turn's prompt goes out as injected context
+  (`_text_injected`), so a picture it names reaches the model as its path, never
+  as an attached image. The hidden turns are exactly
   `dispatch_hidden_turn`'s callers: the first welcome
   (`mate_welcome._dispatch_greeting`), goal setup's kickoff and
   `[Milestones confirmed]` turns (`goal_setup`), and the four check-ins

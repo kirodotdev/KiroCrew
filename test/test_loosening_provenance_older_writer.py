@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import traceback
 from typing import Any
 
 import pytest
@@ -28,11 +30,68 @@ from kiro_crew.config.paths import config_dir
 #: The running build every test pretends to be.
 _RUNNING = "0.13.0.2"
 
+logger = logging.getLogger(__name__)
+
+#: The threads the test under way owns: its own, plus any it starts through :func:`_owned`.
+_own_threads: set[threading.Thread] = set()
+
+
+def _owned(thread: threading.Thread) -> threading.Thread:
+    """Count *thread*, which the test starts itself, as one of the test's own threads."""
+    _own_threads.add(thread)
+    return thread
+
+
+def _off_own_threads(what: str) -> bool:
+    """Whether this call runs off the test's own threads; such a call is named in one log line."""
+    current = threading.current_thread()
+    if current in _own_threads:
+        return False
+    frames = traceback.extract_stack()[-5:-2]
+    logger.warning(
+        "%s off the test's threads: thread=%s ident=%s stack=%s",
+        what,
+        current.name,
+        current.ident,
+        " <- ".join(f"{f.filename}:{f.lineno} {f.name}" for f in reversed(frames)),
+    )
+    return True
+
+
+def _enforcement_on_own_threads() -> bool:
+    """The scope gate, on only for the test's own threads.
+
+    Enforcement is judged only on the test's own threads; another thread reading
+    config in this home stays out of adoption.
+    """
+    return not _off_own_threads("config content check read")
+
+
+def _cache_stores_from_own_threads(monkeypatch) -> None:
+    """Let only the test's own threads fill the validated-config cache.
+
+    A read on another thread is judged with the check off, so the document it
+    caches is one the test's own reads must not be served.
+    """
+    from kiro_crew.config.validation import _CONFIG_CACHE
+
+    real_store = _CONFIG_CACHE.store
+
+    def _store(*args: Any, **kwargs: Any) -> bool:
+        if _off_own_threads("config cache store"):
+            return False
+        return real_store(*args, **kwargs)
+
+    monkeypatch.setattr(_CONFIG_CACHE, "store", _store)
+
 
 @pytest.fixture
 def _enforcing(monkeypatch):
     """Force the scope gate on and pin the running version, so verdicts are fixed."""
-    monkeypatch.setattr(lp, "enforcement_active", lambda: True)
+    _own_threads.clear()
+    _own_threads.add(threading.current_thread())
+    monkeypatch.setattr(lp, "enforcement_active", _enforcement_on_own_threads)
+    _cache_stores_from_own_threads(monkeypatch)
     monkeypatch.setattr(kiro_crew, "__version__", _RUNNING)
     from kiro_crew.config import loader
 
@@ -40,6 +99,7 @@ def _enforcing(monkeypatch):
     yield loader
     _leave_nothing_to_adopt()
     loader._invalidate_config_cache()
+    _own_threads.clear()
 
 
 def _leave_nothing_to_adopt() -> None:
@@ -270,7 +330,7 @@ def test_adoption_waits_out_another_writer_instead_of_racing_its_save(
             holding.set()
             release.wait(timeout=30)
 
-    t = threading.Thread(target=_writer, daemon=True)
+    t = _owned(threading.Thread(target=_writer, daemon=True))
     t.start()
     try:
         assert holding.wait(timeout=30)
@@ -302,7 +362,7 @@ def test_holding_another_files_lock_does_not_count_as_holding_this_one(
             holding.set()
             release.wait(timeout=30)
 
-    t = threading.Thread(target=_writer, daemon=True)
+    t = _owned(threading.Thread(target=_writer, daemon=True))
     t.start()
     try:
         assert holding.wait(timeout=30)
@@ -463,7 +523,7 @@ def test_a_start_beside_a_live_save_leaves_its_note_alone(_enforcing, _sel_event
             holding.set()
             release.wait(timeout=30)
 
-    t = threading.Thread(target=_writer, daemon=True)
+    t = _owned(threading.Thread(target=_writer, daemon=True))
     t.start()
     try:
         assert holding.wait(timeout=30)

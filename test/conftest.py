@@ -377,8 +377,10 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
 
 # Per-test resets of process-global kiro_crew.acp state.
 from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and importers
+    _end_skill_projections_a_test_left,
     _isolate_kas_approve_for_me,
     _isolate_kas_model_catalog_recording,
+    _kas_projection_relays_no_runner_auth_env,
     _reset_kas_agent_config_error_reports,
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
@@ -473,6 +475,7 @@ from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for py
     _reset_session_control_replays,
 )
 from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_session_listing_memo,
     _forget_session_vector_legs,
 )
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -893,22 +896,6 @@ def _relay_unless_a_test_opens_the_kas_route(_floor_monkeypatch):
         "_STATE",
         {"running": False, "done": 0, "total": 0, "error": ""},
     )
-
-
-@per_test_guard
-def _kas_projection_relays_no_runner_auth_env(_floor_monkeypatch):
-    """Project KAS agents without the runner's own ssh-agent socket or Kerberos cache.
-
-    The projection hands every stdio server the gateway's ``SSH_AUTH_SOCK`` and
-    ``KRB5CCNAME`` through Crew's launcher (``kas_env_launch.inherited_auth_env``).
-    Read from the host, that would route a projected server through the launcher
-    on any runner with an ssh-agent or a ``/tmp/krb5cc_<uid>`` file, and leave it
-    bare everywhere else. The tests of the relay put the real one back with
-    ``monkeypatch``.
-    """
-    from kiro_crew.acp import kas_env_launch
-
-    _floor_monkeypatch.setattr(kas_env_launch, "inherited_auth_env", lambda _forward: {})
 
 
 @per_test_guard

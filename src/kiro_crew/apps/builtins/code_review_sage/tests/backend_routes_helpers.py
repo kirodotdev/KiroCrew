@@ -6,16 +6,16 @@ parts import it from here, and ``test_review_queue.py`` and ``test_user_repos.py
 through the kept file. A helper only one part uses stays in that part.
 """
 
-import importlib.util
-from pathlib import Path
+import pytest
 
-_APP_ROOT = Path(__file__).resolve().parent.parent
-_ROUTES = _APP_ROOT / "backend" / "routes.py"
+from kiro_crew.testing.module_table import load_private_copy
 
 
 def _load_routes_module():
-    spec = importlib.util.spec_from_file_location("sage_backend_routes_under_test", str(_ROUTES))
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    # The copy is registered only while its body runs, so nothing outlives the call.
+    with pytest.MonkeyPatch.context() as patcher:
+        return load_private_copy(
+            "kiro_crew.apps.builtins.code_review_sage.backend.routes",
+            "sage_backend_routes_under_test",
+            patcher,
+        )

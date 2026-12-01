@@ -579,6 +579,9 @@ async def _start_dashboard_wake_turn(
     # every self-wake fire passes its true generation here.
     run_kwargs["_directive_loop_gen"] = fired_generation
     run_kwargs["_skill_trigger_text"] = trigger_text
+    # Automation wake text is context, not the owner's words, so the whole prompt
+    # goes out as injected context and a picture it names stays a path.
+    run_kwargs["_text_injected"] = True
     if owed_terminal:
         # The runner marks this accepted only past its last refusing gate, right
         # before provider entry, so a turn refused while it is being prepared (a

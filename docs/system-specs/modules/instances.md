@@ -277,7 +277,32 @@ fixed in DIP, so a static 138 CSS px would reach over Minimize below 100% zoom; 
    `ssh -N -L`, waits until the local forward accepts a TCP connection, mints a
    dashboard token on the remote over SSH (for a crew that runs a gateway; a
    headless crew's connect mints nothing, §16), and returns the live status plus the
-   token. Connect is **idempotent**: an already-connected instance returns its
+   token. Until that token is **stored**, the state the dashboard reports
+   (`_status_for` in `handlers_instances_gate.py`, behind `GET /api/instances`,
+   `GET /api/instances/{id}/status` and so the sidebar) is `connecting`, not
+   `connected`, although the tunnel's own state is already `CONNECTED`: a
+   reported `connected` is a promise that the crew can answer a proxied request,
+   and the sidebar polls a connected crew's sessions, so a poll landing during
+   the mint would otherwise be refused `503 proxy_no_credential` and journaled as
+   an error on a crew that is coming up fine. The reported state is **derived**
+   on each read, never recorded: a `CONNECTED` tunnel to a crew that needs a
+   credential (no `turn_url`) with no token in the manager (`get_token` empty)
+   reads `connecting`. So a connect cancelled mid-mint leaves nothing stale (the
+   crew reads `connecting` until the connect handler's token probe re-mints and
+   stores), and a self-heal rebuild that moved the forward and dropped the old
+   token reads `connecting` until its own mint is stored. No server-side path
+   re-mints for a forward that stays tokenless: the next client connect does
+   (a tab click, the restore on load and the auto-warm all connect a crew the
+   list does not report `connected`), and until then the crew reads
+   `connecting` rather than `connected` with every poll refused. The connect
+   response itself carries the forward's raw state beside any error. A headless or Fargate
+   crew's forward needs no token and reads `connected` as soon as it is up. The
+   manager's own `status()` and `status_all()` are untouched and keep answering
+   about the forward: the peer requests (`_peer_target`, which `connect`'s own
+   `_prime_peer_session` goes through after the store) and the remote verbs
+   read them, and each keeps its own refusal for a forward with no credential
+   (`proxy_no_credential`, `transfer_no_credential`, `search_no_credential`).
+   Connect is **idempotent**: an already-connected instance returns its
    current status, and the handler then *probes* the stored token before handing
    it over (see below). Two opt-in query flags bend that in opposite directions,
    and they are mutually exclusive (`400` together):

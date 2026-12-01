@@ -695,6 +695,7 @@ class ChannelTurns:
         monitor: MonitorWake | None = None,
         skill_trigger_text: str | None = None,
         quick_prompts: bool = True,
+        text_injected: bool = False,
     ) -> TurnOutcome:
         """Run one turn from fully resolved inputs; :meth:`answer` resolves them.
 
@@ -704,7 +705,9 @@ class ChannelTurns:
         *quiet* silences the tool-less and memory refusals without touching the
         record, which is all ``ChannelTurn.unprompted`` ever meant.
         *skill_trigger_text* and *quick_prompts* are handed to ``build_message``
-        unchanged.
+        unchanged. *text_injected* marks a turn whose text the person did not
+        write: its whole prompt goes out as injected context
+        (:mod:`kiro_crew.prompt_segments`), so a picture the text names stays a path.
         """
         channel = self.channel
         sessions = self._sessions
@@ -1219,6 +1222,10 @@ class ChannelTurns:
                     # A wake has nobody waiting on it, and a refused one stops its monitor.
                     _admission_timeout=None if monitor else TURN_BUILD_ADMISSION_TIMEOUT_SECS,
                 )
+                if text_injected:
+                    from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
+
+                    full_message = SegmentedPrompt([(SOURCE_INJECTED, full_message)])
                 # A monitor wake runs with nobody watching: a governance check
                 # that cannot be evaluated refuses the call.
                 tool_gate = build_tool_gate(

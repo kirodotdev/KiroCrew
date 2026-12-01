@@ -4078,6 +4078,10 @@ Contract:
   reclaimed, overwrite the good persisted path with the dead one. The live UI
   reads the image from disk at view time either way.
 - **Content-addressed**, so one image referenced by many messages is stored once.
+- **Every destination is rewritten where it stands.** The scan reports a reference
+  written inside another's title as well as the outer one, so each destination is
+  edited at its offsets in the text as given (`span_rewrite.rewrite_spans`), and
+  `same_text_modulo_images` compares every one of them, the outer one included.
 - **The slot save remembers what the row was written as.** When it commits the
   rewrite it keeps the row's earlier text by row id, and
   `message_entries.text_as_written(mid, content)` answers it while the row still
@@ -4109,7 +4113,7 @@ Contract:
   `![image](<stored copy>)`, and its `image_location_note` is dropped, since that
   note holds only until the turn's temp cleanup. A picture that cannot be kept
   leaves both lines as written, and nothing the user typed is copied. Feishu,
-  Teams, Webex and WeCom pass their pictures. A Slack message routed to a linked dashboard slot is stored the same
+  Teams, Webex, WeCom and Weixin pass their pictures. A Slack message routed to a linked dashboard slot is stored the same
   way before the hand-off, through `ConversationLog.store_ingested_images(key,
   content, images)` (the slot saves its own window, so this is the store without the
   append); see [slack-gateway](slack-gateway.md). Telegram calls the same method

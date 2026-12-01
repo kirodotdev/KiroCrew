@@ -513,6 +513,12 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         on_tab_close = getattr(args, "on_tab_close", None)
         if on_tab_close is not None:
             fields["on_tab_close"] = on_tab_close
+        # The same rule again: ``--no-header`` stores "" (no caption), and an
+        # empty ``--header`` keeps the default caption, as omitting it does.
+        if getattr(args, "no_header", False):
+            fields["header"] = ""
+        elif getattr(args, "header", None):
+            fields["header"] = args.header
         if folder_ref:
             # ── Folder: resolved after every vet and BEFORE add_job, the
             # position cron_add resolves it in. ``build_job`` is the store's
@@ -770,6 +776,8 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                 detail += f"  managed by: {j.managed_by}"
             if j.project_path:
                 detail += f"  project: {j.project_path}"
+            if isinstance(j.header, str):
+                detail += f"  caption: {safe_terminal_line(j.header) if j.header else 'none'}"
             if j.member_id:
                 detail += f"  bot: {safe_terminal_line(j.member_id)}"
             print(f"      {detail}")
@@ -920,6 +928,11 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             kwargs["approval_mode"] = "" if args.approval_mode == "default" else args.approval_mode
         if getattr(args, "project_path", None) is not None:
             kwargs["project_path"] = args.project_path.strip()
+        # "" is no caption; None (``--header=``) is back to the default caption.
+        if getattr(args, "no_header", False):
+            kwargs["header"] = ""
+        elif getattr(args, "header", None) is not None:
+            kwargs["header"] = args.header or None
         if getattr(args, "model", None) is not None:
             try:
                 kwargs["model"] = _cron_model(args.model.strip())

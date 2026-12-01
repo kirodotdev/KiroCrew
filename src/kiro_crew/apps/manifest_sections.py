@@ -773,6 +773,10 @@ class Permissions:
     #: Any other entry is dropped. A staged grant family,
     #: so an update that adds a scope waits for the owner.
     bots: list[str] = field(default_factory=list)
+    #: May list the operator's MCP server and tool names, and probe one the operator turned
+    #: on, through ``ctx.mcp_inventory`` (``apps/mcp_inventory_sdk.py``). Shown at the trust
+    #: prompt.
+    mcpInventory: bool = False  # noqa: N815
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -830,36 +834,19 @@ class Permissions:
             d["webhookSource"] = True
         if self.bots:
             d["bots"] = self.bots
+        if self.mcpInventory:
+            d["mcpInventory"] = True
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
 
     def list_errors(self) -> list[str]:
         """Validation errors of the list-valued grants ``browserSites``, ``kiroOperations``
-        and ``browserRecipes``."""
+        and ``browserRecipes`` (``permission_list_errors``)."""
         # Deferred: the validators stay off an MCP server's pre-list import budget.
-        from kiro_crew.apps.browser_recipes import recipe_errors  # noqa: PLC0415
-        from kiro_crew.apps.browser_sites import browser_site_errors  # noqa: PLC0415
-        from kiro_crew.apps.kiro_operations import kiro_operation_errors  # noqa: PLC0415
+        from kiro_crew.apps.permission_list_errors import list_grant_errors  # noqa: PLC0415
 
-        bad = "permissions.{} must be an array of strings"
-        return [
-            *(
-                [bad.format("browserSites")]
-                if self.bad_browser_sites
-                else browser_site_errors(self.browserSites)
-            ),
-            *(
-                [bad.format("kiroOperations")]
-                if self.bad_kiro_operations
-                else kiro_operation_errors(self.kiroOperations)
-            ),
-            *(
-                ["permissions.browserRecipes must be an array of recipes"]
-                if self.bad_browser_recipes
-                else recipe_errors(self.browserRecipes)
-            ),
-        ]
+        return list_grant_errors(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Permissions:
@@ -917,6 +904,7 @@ class Permissions:
             browser=browser_verbs(data.get("browser")),
             webhookSource=data.get("webhookSource") is True,  # noqa: N815
             bots=_bot_scopes(data.get("bots")),
+            mcpInventory=data.get("mcpInventory") is True,  # noqa: N815
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 

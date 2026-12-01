@@ -82,7 +82,7 @@ describe('MemoryPageShell', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New memory' })).not.toBeInTheDocument())
     expect(api.vectorSemanticWrite).toHaveBeenLastCalledWith('pref.os', 'linux')
     expect(onCreated).toHaveBeenCalledTimes(1)
-    expect(onDraftChange).toHaveBeenLastCalledWith(false)
+    await waitFor(() => expect(onDraftChange).toHaveBeenLastCalledWith(false))
     expect(screen.getByRole('status')).toHaveTextContent('Saved pref.os')
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByRole('status')).not.toBeInTheDocument()

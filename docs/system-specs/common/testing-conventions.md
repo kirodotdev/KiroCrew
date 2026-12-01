@@ -3088,6 +3088,16 @@ about the code. Each is a hermeticity gap, and each has one fix:
   there. A test about another row pins `_tz_probe_offset` and `_tz_data_from_system`
   (`cli_helpers._doctor_reads_current_tz_data`); the row's own tests are in
   `test_doctor_tz_data.py`.
+- **The operator's Claude Code settings are the host's.** The seed of
+  `<work_dir>/.claude/settings.local.json` reads the user tier (`CLAUDE_CONFIG_DIR`, else
+  `~/.claude/settings.json`) and the managed tier: it writes `availableModels` only when
+  one of them defines it, and unions in the models the user's own list covers
+  (`user_models_a_family_entry_covers`). A test that asserts on that list with those tiers
+  left on the real machine passes or fails with the developer's own settings file. Point
+  both tiers at an empty `tmp_path` directory through the isolation floor's monkeypatch
+  with `claude_settings_tier_helpers.empty_claude_settings_tiers`; the seed-provenance
+  suites take it as the autouse `acp_seed_provenance_helpers._empty_claude_settings_tiers`.
+  A test that wants a user file repoints `CLAUDE_CONFIG_DIR` through its own `monkeypatch`.
 - **A real kiro-cli in a known install directory is found without `PATH`.**
   `pin_kiro_cli` looks in the fixed install directories (`~/.local/bin` among them), so
   an unpinned writer gate spawned the host's `kiro-cli --version` inside the sandbox,
@@ -4467,7 +4477,11 @@ before `spec.loader.exec_module(mod)`. Without the registration a module like
 `AttributeError` inside `dataclasses`; never register the copy under the real name.
 `load_private_copy(module_name, copy_name, monkeypatch)` from
 `kiro_crew.testing.module_table` does all three steps and names the copy inside the
-module's own package (`kiro_crew.<copy_name>`). That placement is load-bearing:
+module's own package (`kiro_crew.<copy_name>`; a package's `__init__` goes inside that
+package, so its relative imports still resolve). A loader that copies only a slice of a
+module with `exec` names its namespace inside the package the same way. A test that
+runs a copy only while it loads, and keeps no registration, passes
+`pytest.MonkeyPatch.context()`. Naming the copy inside the package is load-bearing:
 `--cov=kiro_crew` is a package source, so coverage.py judges a module by its `__name__`,
 and a copy named outside the package goes unmeasured on any xdist worker that had not
 traced the file already. The branch only the copy runs (a missing `fcntl`, a missing

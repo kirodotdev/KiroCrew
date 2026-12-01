@@ -3,7 +3,9 @@
 The spawn tools' ``cwd`` must sit under ``agent.subagent_cwd_allowed_roots``, so both
 descriptions print the configured list. The session-control fence lets a fenced caller
 reach only the sessions it manages, so the ``target`` field of session_send,
-session_read_message, session_stop and session_close says so.
+session_read_message, session_stop and session_close says so, and the creator-only
+verbs (session_fork through its ``source``), which a handoff does not widen, say it
+reaches only the sessions it created.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew.config.sections_agent_fields import DEFAULT_CWD_ALLOWED_ROOTS
+from kiro_crew.dashboard.session_control_parts.caller_access import HANDOFF_WIDENED_OPERATIONS
 from kiro_crew.mcp_dashboard_session_tools import _session_tools
 from kiro_crew.mcp_tools.spawn_parts import schemas as schemas_mod
 
@@ -67,3 +70,30 @@ def test_session_target_descriptions_state_the_reach_rule(tool):
     assert "what they manage" in desc, desc
     assert "session_manager_chain" in desc, desc
     assert "created or was handed" not in desc, desc
+
+
+@pytest.mark.parametrize(
+    ("tool", "field"),
+    [
+        ("session_retry", "target"),
+        ("session_continue", "target"),
+        ("session_set_model", "target"),
+        ("session_reload", "target"),
+        ("session_set_color", "target"),
+        ("session_set_note", "target"),
+        ("session_rename", "target"),
+        ("session_generate_title", "target"),
+        ("session_fork", "source"),
+    ],
+)
+def test_creator_only_target_descriptions_state_the_creator_rule(tool, field):
+    # Each verb is named after its fence operation; outside the widened set a handoff
+    # moves nothing, so the manager-reach wording would promise reach it does not have.
+    assert tool.removeprefix("session_") not in HANDOFF_WIDENED_OPERATIONS
+    spec = next(t for t in _session_tools() if t.name == tool)
+    desc = spec.schema["properties"][field]["description"]
+    assert "session_handoff" in desc, desc
+    assert "not_creator" in desc, desc
+    assert "only sessions they created" in desc, desc
+    assert "neither a handoff nor agent.session_manager_chain" in desc, desc
+    assert "what they manage" not in desc, desc

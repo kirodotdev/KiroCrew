@@ -55,6 +55,7 @@ from kiro_crew.messaging.outbound_files import (
 )
 from kiro_crew.search_shown_text import shown_text
 from kiro_crew.security import redact
+from kiro_crew.span_rewrite import rewrite_spans
 from kiro_crew.validation import sanitize_string
 from kiro_crew.widget_parse import is_markdown_widget_body, parse_widgets
 
@@ -282,9 +283,7 @@ def readable_text(content: str) -> str:
     except Exception:
         logger.debug("history search: image scan failed", exc_info=True)
         return text
-    for ref in reversed(refs):
-        text = text[: ref.start] + text[ref.end :]
-    return text
+    return rewrite_spans(text, [(ref.start, ref.end, "") for ref in refs])
 
 
 def row_links(text: str) -> list[str]:

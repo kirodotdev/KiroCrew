@@ -509,6 +509,19 @@ against the store: the run does not start for a job gone or owned by another app
 by then. Like the Run button it runs a paused job, and the fire-time vet still
 applies. There is no sync form: the run starts as a task on the running loop.
 
+`CronSDK.list_jobs_async(include_disabled=False)` (seam level 27) is the service's own
+fresh read, `CronService.list_jobs_async` (the store re-read under its lock on a worker
+thread), held to the jobs `created_by` stamps as the app's, as `list_jobs` holds the
+cache read; the flag reaches the service as given, with its default, and a non-bool is
+`ValueError` before the service is read. `raise_if_store_unreadable()` is the service's
+own latch (`_load_failed`, no I/O, safe on the loop), raising
+`cron_service.store.CronStoreUnreadable` after a load that could not read the store,
+which otherwise lists as empty; the backend SDK names that class for an app's `except`
+(§40). An app that arms its
+jobs from a schedule reads fresh, then probes, before it concludes there is nothing to
+change. Neither reaches a job another app owns or says more than whether the store
+holding the app's own jobs could be read.
+
 `CronSDK`'s three create methods share one closed keyword allowlist
 (`_add_job_kwargs`), so the fields an app can set at create are exactly the ones
 that allowlist threads — a field `CronService.add_job` accepts but the allowlist
@@ -8411,7 +8424,9 @@ pre-publish verdict, the JSON sanitizer and the context errors, with `ctx.skills
 `*` in a `permissions.api` entry (§ Scoped frontend HTTP transport); level 24 extends
 `ctx.chat_slots` for an app's own worker slots: `open`'s `agent` and `workspace`, `slots`
 and `status`, a pin row's `legacySlotKeyPrefixes`, `set_model`, `revoke_trust`,
-`set_close_hooks` with `clear_close_hooks`, and `nudge_stop_reasons` (§41). Several seams
+`set_close_hooks` with `clear_close_hooks`, and `nudge_stop_reasons` (§41); level 25 adds
+`permissions.mcpInventory` with `ctx.mcp_inventory`, the operator's MCP server and tool
+names and a probe of a server the operator turned on (§49). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22 and 24, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
@@ -8557,8 +8572,20 @@ operation=BACKGROUND)`. Session acquisition is outside the budget; past it, or o
 the caller's cancellation, the provider is asked to cancel and the session is reset
 when it does not acknowledge, and the turn lease is always released, never the
 session. `run_oneshot(prompt, *, label)` is the tool-less pattern
-(`kirocrew-lite`, `REJECT_ALL`, released and destroyed). `has_session(key)` reads
-liveness. No method takes an app name, an approval policy or an admission class.
+(`kirocrew-lite`, `REJECT_ALL`, released and destroyed). `run_oneshot(...,
+on_behalf_of=request)` (level 26) is that call for a person's click: `_charge_for`
+refuses anything but an aiohttp `web.Request` with `TypeError` before a session is
+touched, then the turn is admitted with `budget_key=admission_gate.actor_budget(request)`
+(the person the request's published actor names, the bounded Unknown bucket when it
+names none) and the session opens with
+`start_priority=request_priority.owner_start_priority(request)`, FOREGROUND only for the
+dashboard owner's own request (an app token, an internal caller and an unauthenticated
+request stay BACKGROUND; [acp-client](acp-client.md) § Session-start gate lists it among
+the claimers). Both answers are read from the request by the dashboard's own rules, the
+admission class stays `BACKGROUND`, the ceiling is still asked about `kirocrew-lite` and
+every tool is still rejected; with no request nothing changes, and no other open names a
+priority (`test_no_session_open_names_a_start_priority_of_its_own`). `has_session(key)`
+reads liveness. No method takes an app name, an approval policy or an admission class.
 A key must be `<app>-<id>` with *id* 1 to 400 of `[A-Za-z0-9._-]`, checked before
 the session manager is touched, so an app cannot address a person's chat slot or a
 core session. The separator is a plain `-`, so app `x` can spell a key of app
@@ -8634,8 +8661,8 @@ decision record under `trust/` are `agentReadOnlyDirs` declarations (§ 39).
 Writers: `apps/agent_turn_sdk.py`, `apps/untrusted_text_sdk.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
-`test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_approval.py`,
-`test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
+`test/test_app_agent_turn_approval.py`, `test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 
@@ -8657,6 +8684,11 @@ external copy still reaches that pair by private name through its `_host`).
   result is dropped. An exception from `check` propagates after the lock is
   released. Because the disable path holds the lock around the app's
   `on_shutdown`, a call from that hook times out rather than deadlocking.
+- `host_exec_granted()` (level 26) is `apps.host_exec_grants.host_exec_granted(ctx.name)`:
+  the owner's enable as the sandbox-sealed marker under `host-exec-grants/` records it,
+  the source the pod gate, the app-token exchange and `ctx.refresh_agents` (§40) read,
+  never `installed.json`, which in-sandbox code can forge. Blocking (a stat), read-only;
+  a missing marker, an answer that is not a plain `True` and any error read `False`.
 
 Scope is identity, not a manifest grant: no member takes an app name, so the SDK
 reads only its own record and contends only on its own lock, and the lock itself
@@ -8671,7 +8703,7 @@ built-in for this, so no decoupling gate changes.
 
 Writers: `apps/lifecycle_sdk.py`, `apps/context.py`, `apps/app_sdk_level.py`,
 `website/src/app-sdk/sdkLevel.ts`. Tests: `test/test_app_lifecycle_sdk.py`,
-`test/test_app_sdk_level_mirror.py`. App authors: `docs/app-kit/api-reference.md`
+`test/test_app_context_host_reads.py`, `test/test_app_sdk_level_mirror.py`. App authors: `docs/app-kit/api-reference.md`
 "App lifecycle".
 
 ## 32c. App Kit seam level 9: an app reads and wakes the Bots the owner gave it
@@ -9652,6 +9684,39 @@ the `Paintbrush` glyph from the row's `legacyNav`. The row's `deletedCopy` freez
 last copy's `permissions`, `grants` and `agentTools` (§ 33), and the repository's
 `app.json` declares the same `permissions`, `agentTools` and `skills`, so E9 holds
 nothing back. A fix to the app lands in that repository.
+
+Research Lab (`auto-research`) declares the host services its backend reaches the same
+way, so its repository can drop the private objects its `_host.py` looks up for them
+(the knowledge store and pipeline off the dashboard state, `artifacts.ArtifactStore`
+and `knowledge.llm_pool.LLMPool`, § 40). No seam is added: each already has a public
+spelling, and the wheel copy declares it. `=/api/knowledge/ingest` is the Knowledge
+Library upload. It admits an app token on its grant (`require_owner_for_dashboard_caller`
+judges only the dashboard-user class) and runs its own type, content, size, archive and
+import-budget checks, so a campaign's findings reach the person's library through the
+route instead of through rows the app writes into the store. `=/api/artifacts` is the
+artifact create: its `source_path` dedup bumps the one artifact that holds the app's own
+report file, and the list's `source_path` filter answers whether that artifact still
+exists. `permissions.agentTurns` gives the backend `ctx.turns.run_oneshot` (§ 32a) in
+place of the Knowledge Library's pool, so the question planner and the report draft run
+as tool-less `kirocrew-lite` turns under the app's `capabilities.spawn` row and turn
+admission, with no model id named. Both host entries are exact: `/api/artifacts/*` would
+admit the edit, delete, publish and sharing routes of every artifact, and `/api/knowledge`
+every library route. Holding `=/api/artifacts` also admits what that path offers any app
+token that declares it: the list returns the library's records, and a `source_path` the
+create is given is read into the artifact when `_promote_verdict` admits it (home, the
+data home, a project folder or a relocate root, sensitive paths refused). The workflow
+routes are not declared. They refuse every app-owned caller ([workflows](workflows.md),
+"App-owned callers"), so an entry would reach nothing, and the campaign's Dynamic
+Workflow mode keeps its private `workflow_service` reach until a ruling gives an app a
+run of its own. The built-in approves the entries at every start, so a builtin-owned
+record, the one an adoption compares with, holds them, and the app repository declares
+the same list. A record already adopted at the current pin no longer registers the
+wheel copy (`builtin_released`); it updates from the repository like any installed app,
+so an update that adds these entries holds them back until the owner approves them on
+the app's page (§ 13).
+`test/test_auto_research_host_paths.py` pins the entries, the routes they reach and the
+neighbours they do not, the approved and frozen sets, E9 against the repository's list,
+and `ctx.turns` on the backend's context.
 
 **The trust prompt names the host paths.** `TrustAppModal` lists the manifest's
 `permissions.api` entries outside the app's own namespace in a box of their own, as
@@ -10831,6 +10896,7 @@ that wants one helper does not pay for the security stack.
 | Files | `atomic_write(path, content, *, fsync, mode, newline, restrict_to_owner)`, `ensure_owner_only_dir(path)` | `atomic_write.atomic_write`, `owner_only_files.ensure_directory` |
 | Files (level 21) | `read_bytes_with_retry(path, *, max_bytes)`, `replace_with_retry(src, dst)`, `rename_with_retry(src, dst)`, `restrict_to_owner(path)` | `atomic_write.read_bytes_with_retry`, `atomic_write.replace_with_retry` (its count arm: no `budget_s`), `atomic_write.rename_with_retry`; `platform_compat.restrict_to_owner` (owner `platform_owner_compat`) |
 | Files (level 22) | `mkdirs_owner_only(path)`, `owner_only_opener_for(path)`, `prepare_owner_only_sqlite(db_path)`, `read_json_or(path, default, *, logger, what)` | the `owner_only_files` names of the same spelling; `atomic_write.read_json_or` |
+| Files (level 27) | `atomic_write(..., parent_dir_fd)`, `pinned_parent_replace_supported()` | `atomic_write.atomic_write`'s `parent_dir_fd`, forwarded as given; `atomic_write.pinned_parent_replace_supported` |
 | Pinned paths (level 14) | `supports_pinned_walk()`, `is_reparse_point(path)`, `pin_parent(resolved_parent, *, what)`, `copy_file_pinned(src, dst, *, dir_fd, name, force_mode, max_bytes, expected_src_ident, on_skip, on_created)`, `fd_real_path(fd)`, `PinnedPathRefusal` | the `pinned_fs` names of the same spelling |
 | Pinned paths (level 21) | `open_file_no_reparse(path, *, nonblocking)`, `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | the `platform_compat` names of the same spelling (owners `platform_compat_links` and `platform_compat_files`), bound in `backend_sdk.pinned_leaf`; the flag is bound when that submodule is imported |
 | Redaction | `scrub_outbound(text)`, `ScrubResult` | `apps.scrub_sdk.ScrubSDK.outbound` (the `ctx.scrub` pass) |
@@ -10848,12 +10914,16 @@ that wants one helper does not pay for the security stack.
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
 | Process and locks (level 18) | `address_covers_loopback(address)` | `platform_compat.address_covers_loopback` |
 | Process and locks (level 22) | `open_lock_file(path, *, create)`, `open_create_or_existing(path, flags, mode, *, dir_fd)`, `stat_owned_by_current_user(st)`, `awake_now()` | the `platform_compat` names of the same spelling |
+| Process liveness (level 27) | `current_process_identity()`, `pid_identity_alive(pid, pid_domain, start_id)` | the `dashboard.crash_dump_store` names of the same spelling, after a type check of the key |
 | Host tools (level 18) | `trusted_git_bin()`, `trusted_system_bin(name)`, `uv_executable()`, `nvm_version_bin_dirs()`, `agent_template_host_values()` | `platform_compat.trusted_git_bin` and `trusted_system_bin`; `env.resolve_uv`; `env.nvm_version_bin_dirs`; `apps.agent_template_values.host_values` |
 | Host tools (level 22) | `node_bin_dirs()`, `find_node_tool(name, base_path)`, `isolated_python_argv(*args, executable, force_isolation)` | `env.node_bin_dirs`, `env.find_node_tool`, `platform_compat.isolated_python_argv` |
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
+| Context errors (level 27) | `CronStoreUnreadable` | `cron_service.store.CronStoreUnreadable`, bound when `backend_sdk.errors` is imported, the class `ctx.cron.raise_if_store_unreadable` raises |
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
+| In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
+| Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
 | Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()`, `gitlab_ambient_token_allowed(host)` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking`; `github_runner.gitlab_ambient_token_allowed`, answered as a bool and `False` for a non-`str` |
 | Outbound URLs (level 14) | `vet_public_url(url)`, `UrlRejectedError`, `address_is_not_public(address)` | `link_unfurl.vet_unfurl_url`, `link_unfurl.UnfurlRejected`, `link_unfurl.address_is_not_public` |
@@ -10963,6 +11033,25 @@ regular `tmp_pack_*` file older than the gateway's own threshold from the object
 a clone the caller names. The threshold is not a parameter, because a shorter one could
 remove a pack a live fetch is still writing; every file it removes is one the calling
 process could remove itself.
+The pinned-parent write (level 27) is the same `atomic_write` with the private
+`parent_dir_fd` forwarded: a descriptor the caller pinned (`pin_parent`), the temp file
+created `O_CREAT | O_EXCL | O_NOFOLLOW` relative to it and published by a `renameat`
+relative to it, so neither step resolves the parent by name and a folder swapped in at
+the name after the caller's check cannot redirect the write. It only narrows a write
+the app could make by name. The private refusals hold through it: a platform where
+`pinned_parent_replace_supported()` is `False` (no `O_NOFOLLOW` or no descriptor-relative
+`open` and `rename`, which is Windows) and a combination with `restrict_to_owner` (whose
+lockdown names the temp file by path) raise `ValueError` instead of writing unpinned, and
+`replace_budget_s` is not offered, as on the level-7 name. The liveness readers (level 27)
+are the gateway's own key for a record that names a process: `current_process_identity`
+answers `(pid_domain, start_id)` for the caller, and `pid_identity_alive` answers `None`
+for a PID of another host or PID namespace, `False` for a PID that is gone or now names a
+process with another start identity, and `True` for the caller itself or a live process
+whose identity matches or cannot be compared. Unlike the level-18 process names left out
+below, they list nothing and signal nothing: the answer is about one PID the caller
+already holds, the probe any process of the same user can make, and a key whose PID is
+not a positive `int` or whose parts are not a `str` or `None` is refused before anything
+is probed.
 `checkout_filter_reason` (level 22) is the worktree route's own refusal of a repository
 that declares a checkout filter driver (`filter.<name>.process`, `.smudge` or `.clean`) in
 its `--local` scope or, with `extensions.worktreeConfig` on, its `--worktree` scope, includes
@@ -11035,6 +11124,49 @@ deadline is not a refusal, and its own marker checks write one if it ends refuse
 row is best effort, as the host's admission audit is. The answer is an `AgentRefresh`: the rewritten names, the declared count
 and a `refused` code. The pin tool counts all three members at level 22 through
 `_CONTEXT_SEAMS`.
+
+**Context reads and settings** (level 26). Five context members and three backend SDK
+names, none gated by a permission, each answering with the app's own data or a value
+the dashboard already shows every page. `ctx.data_home` is `config_dir()` at each
+access, the in-process spelling of the `KIROCREW_HOME` a spawned backend gets; it names
+the folder `ctx.data_dir` is under and grants nothing. `ctx.model_list(request)` and
+`ctx.agent_roster(request)` hand the aiohttp request the app's own route is answering,
+unchanged, to the dashboard's `GET /api/models` and `GET /api/agents/catalog` handlers,
+looked up at call time (`apps/host_lists_sdk.py`), and return their `web.Response` as
+is, a coded 503 for a signed-out or cold harness included; anything but a
+`web.Request` is `TypeError` before a handler runs. The former built-ins answered
+their own `/models` and `/agents` routes exactly so, by private name. No model id is
+named: the list is the one the model selection path builds
+([model-selection](../common/model-selection.md)), and the handlers' own rules hold for
+the request (the agent catalog's `deny_app_slot_access` for an app token that names a
+slot, the file path gate on a `project_path`). `is_model_picker_id` is the picker's own
+id grammar, a shape check for an id a person picked from that list.
+`ctx.entry_point_admission(ep)` (`apps/entry_point_admission_sdk.py`) is the fleet's
+plugin admission answer for a package that plugs into an entry-point group of the app's
+own, the decision `platform.discovery` makes for a platform plugin: read-only (it never
+calls `seed_default_policy`, the first run's job, and never loads `ep`), fail-closed (the
+restrictive policy `load_admission_policy` returns for a missing or unreadable file, an
+evaluation that raises, an `allowed` that is not a plain `True` and an allowed row that
+cannot be written are not admitted; so is the gateway's own `PLUGIN_GROUP`, admitted at
+boot), and audited: one `<app>.entry_point_admission` row per answer, the allowed one
+through `record_or_raise`, a denial best effort with the reason. Anything but an
+`importlib.metadata.EntryPoint` is `TypeError` before anything is read.
+`ctx.lifecycle.host_exec_granted()` is §32b's. `ui_language` is the resolver the
+gateway's own session context uses over the operator's `dashboard.language`, `""` (not
+known, never English) on a raise, and `normalize_ui_language_tag` the one gate a
+request's language hint passes, so no app carries a copy of the shipped-catalog list.
+Vetted for level 26 and left out: naming the app's data directory to its own stdio MCP
+server in a declared `env` entry. The declared env is part of the launch an operator
+approves for the MCP gateway pool (`launch_approval.env_fingerprint`), so a
+gateway-added variable would move the fingerprint of every app stdio server and stop
+each existing approval from matching, and folding it out of the fingerprint or adding
+it after the match is a change to the pool's approval contract, not an App Kit seam.
+The server's own tree sits in `app_dir(<app>)`, beside the `data` folder `ctx.data_dir`
+is. The pin tool counts
+the four new context attributes at level 26 through `_CONTEXT_SEAMS`; the
+`run_oneshot` keyword and the `ctx.lifecycle` method are not counted, as no member of a
+level-2 seam is, so a row whose tree uses one names the level itself
+(`--min-sdk-level`).
 
 **Verified download** (level 20). `verified_download(url, dest, *, sha256, size)` in a
 spawned backend and `ctx.verified_download(...)` in-process are one call,
@@ -11314,7 +11446,13 @@ a fifth batch: `mkdirs_owner_only`, `owner_only_opener_for`, `prepare_owner_only
 `effective_sandbox_mode`, `publish_denied_reason`, `gitlab_hosts`,
 `gitlab_ambient_token_allowed`, `contains_credential_finding`, `sanitize_json_values`,
 `JobError`, `UnknownJobKind` and `SpawnError`, plus the context members `ctx.skills_dir`,
-`ctx.is_restricted_session` and `ctx.refresh_agents` (`_CONTEXT_SEAMS`). A host from level 7
+`ctx.is_restricted_session` and `ctx.refresh_agents` (`_CONTEXT_SEAMS`). Level 26 is a
+sixth batch: `ui_language`, `normalize_ui_language_tag` and `is_model_picker_id`, plus
+the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
+`ctx.entry_point_admission` (`_CONTEXT_SEAMS`). Level 27 adds
+`pinned_parent_replace_supported`, `current_process_identity`, `pid_identity_alive` and
+`CronStoreUnreadable`, plus the keyword `parent_dir_fd` on `atomic_write`
+(`_KEYWORD_LEVELS`). A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -11326,10 +11464,20 @@ to the app-owned chat slot seam of ruling item 4),
 `link_unfurl.pinned_connector` and `PinnedResolver`, the downloader's own staging and
 install steps (`asset_downloader.open_staging_nofollow` and `install_verified`; the
 verified download is the public form of `download_to`), `executors.subprocess_executor`,
-`config.loader.config_dir` and `KiroCrewConfig`, `platform.boot_platform`,
+`KiroCrewConfig` beyond the UI language (`ui_language`, level 26) and `config_dir` beyond
+the data home itself (`ctx.data_home` in-process, `KIROCREW_HOME` in a spawned backend,
+level 26), `platform.boot_platform`,
 and the domain modules
-(`crew_log`, `knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron`,
-`notifications.bus`). `platform.boot_platform` was vetted for level 17 and left out: it
+(`crew_log`, `knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron` beyond
+`CronStoreUnreadable`, level 27, since an app reaches its own jobs through `ctx.cron`,
+`notifications.bus`). Three such reaches are closed outside this package, with no name
+in it: a Knowledge Library upload is the declared `=/api/knowledge/ingest` route, an
+artifact is made through `=/api/artifacts`, and a one-shot model call is
+`ctx.turns.run_oneshot` (§ 32a) in place of `knowledge.llm_pool.LLMPool`, as Research
+Lab's wheel copy declares them (§ 33, "Permission parity of the wheel copies"). The
+workflow service is not offered: every workflow route refuses an app-owned caller
+([workflows](workflows.md)), and a seam that ran one for an app would open what those
+routes close. `platform.boot_platform` was vetted for level 17 and left out: it
 is no predicate, constant or argv builder but the edition's composition root, which
 reads the operator's config, runs companion discovery and the companion's code,
 registers ACP backends and speech providers and installs the whole platform context,
@@ -11409,10 +11557,13 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/download.py`, `apps/backend_sdk/git_scope.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
 `apps/backend_sdk/git_packs.py`, `apps/backend_sdk/git_checkout.py`,
-`apps/backend_sdk/host_policy.py`, `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
+`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
 (`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
 `ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`,
-`ctx.refresh_agents`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
+`ctx.refresh_agents`, `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster`,
+`ctx.entry_point_admission`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
+`apps/host_lists_sdk.py`, `apps/entry_point_admission_sdk.py`, `apps/lifecycle_sdk.py`
+(`host_exec_granted`),
 `apps/agent_template_values.py` (`host_values`), `apps/backend_sdk/errors.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
 `scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`,
@@ -11426,8 +11577,10 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_platform_context.py`, `test/test_app_backend_sdk_file_helpers.py`,
 `test/test_app_backend_sdk_runtime_helpers.py`, `test/test_app_backend_sdk_predicates.py`,
 `test/test_app_backend_sdk_git_checkout.py`, `test/test_app_context_skills_and_session.py`,
-`test/test_app_context_refresh_agents.py`, `test/test_audit_sdk.py` and
-`test/test_builtin_adoption_pins.py`.
+`test/test_app_context_refresh_agents.py`, `test/test_app_context_host_reads.py`,
+`test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
+`test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
+`test/test_audit_sdk.py` and `test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 
 ## 41. App-owned chat slots (seam level 7)
@@ -12434,6 +12587,92 @@ Writers: `apps/appearance_packs_sdk.py`, `apps/context.py`, `scripts/adoption_pi
 (`_CONTEXT_SEAMS`). Tests: `test/test_app_appearance_packs_sdk.py`,
 `test/test_builtin_adoption_pins.py`. App authors: `docs/app-kit/api-reference.md`
 § Appearance packs.
+
+## 49. An app reads the operator's MCP names and probes a server the operator turned on (seam level 25)
+
+An app that lets a person choose which of their MCP servers its own agents may use has
+to show those servers and their tools, and to list a server's tools on demand. Before
+this seam it read `mcp_discovery.list_servers`, `probe_server` and every MCP scope file
+by private name, which hands it each server's command, arguments, environment, URL and
+headers. The owner's ruling on that reach (D7, option A, "declare, then grant by scope")
+is: read only the server names and tool names, never the commands or environment
+variables; a probe needs the operator's consent; both shown at install.
+`ctx.mcp_inventory` (`apps/mcp_inventory_sdk.py`) is that shape and nothing more.
+
+**Declared, and checked on every call.** The capability is `permissions.mcpInventory` as
+the literal `true` (`Permissions.mcpInventory`); `ctx.mcp_inventory` is `None` without it.
+Every call reads the grant again (`grant_refusal`): the live manifest must still declare
+it (`not_declared`), and the owner's enable must stand, read from the sandbox-sealed
+marker `host_exec_grants.host_exec_granted`, never from `installed.json`, which in-sandbox
+code can forge (`not_enabled`). A grant that cannot be read is `not_enabled`.
+
+**Shown at install.** The trust prompt names it in its own box
+(`TrustAppModal`, `trust-mcp-inventory`, read through `trustGrants`), and a store entry
+discloses it before install (`official_catalog._DISCLOSED_PERMISSIONS`); the CLI's
+install summary prints an `MCP:` line (`permissions.format_permissions_summary`). An
+adopted former built-in may declare it only where the wheel copy it replaces does (E9,
+`builtin_adoption_checks.widening_refusal`), so the wheel copy that needs it declares it
+before the freeze, and the frozen `deletedCopy` carries it with the copy's `permissions`.
+
+**The read: names only.** `servers()` answers an `McpInventory` of `McpServerNames`, each
+built field by field from a `list_servers` row: its name, and the string tool names the
+gateway's probe cache holds for it (a server never probed answers none). The row's
+command, arguments, environment, URL, headers and error text are never read into the
+answer, so nothing a launch carries can reach the app; a test plants credential-shaped
+values in each and finds none in the answer or its audit row. Every server of the
+inventory is listed, a switched-off one included, because the person chooses among
+them. An inventory that cannot be read answers `inventory_unreadable` with no servers.
+
+**The probe: only under the operator's consent.** `probe(name)` starts the server *name*
+to list its tools, through the gateway's own `probe_server`, and only when every check
+passes, so a refused probe starts nothing:
+
+- the grant holds, and *name* is a non-empty string of at most 256 characters
+  (`invalid_name`);
+- *name* is a row of the inventory (`server_not_found`);
+- the row is not switched off (`disabled`, which `list_servers` sets from any scope), and
+  no MCP scope file switches the server off under its raw key or the alias the row is
+  reported under, read with the launch predicate `mcp_cleanup.mcp_entry_is_muted`, which
+  fails closed (`server_disabled`);
+- every scope file is read strictly: the files discovery scans (`_mcp_json_paths` and the
+  edition's scopes), each through the sensitive-path gate as discovery reads it. Where
+  discovery skips a file it cannot read, here a file that is there and cannot be read,
+  does not parse as an object, or holds an `mcpServers` or an entry for the server that is
+  not an object leaves the consent unknown and refuses (`consent_unknown`): that file may
+  hold the switch;
+- no probe of the same name runs through the seam (`probe_in_progress`). The set of names
+  being probed is the module's one piece of state, keyed by server and the same for every
+  caller, as core's whole-inventory probe guard is.
+
+An allowed probe runs under `same_process_lock`, so it never starts a process another
+probe of the same launch is running. The wait for that lock lasts as long as the other
+probe, so once it holds the lock it makes every check again (`_probe_plan`) and probes the
+row it reads then: a grant or a consent withdrawn while it waited refuses with its code,
+and a launch (command or arguments) that changed meanwhile refuses as `server_changed`.
+`probe_server` itself still refuses a disabled
+server, a registry pointer and a `secret://` reference. It answers an `McpProbe` with the
+string tool names and the probe's `status`, never the server's error text (the server's
+own output, which can carry a credential), and refreshes the cache `servers()` reads. A
+probe that raises answers `status` `error`.
+
+**Every call is recorded.** One Security Event Log row per call, caller `app:<name>`, source
+`app_context`, operation `mcp_inventory_read` or `mcp_inventory_probe`: `allowed` with the
+server count or the server and status, `denied` with the refusal code, and `failed` for a
+probe that raised. Each row is best effort, as the host's admission audit is: the decision
+stands whether or not it was written.
+
+No backend SDK spelling ships: the one app that needs the inventory runs its routes
+in-process. The pin tool counts `permissions.mcpInventory` and `ctx.mcp_inventory` at
+level 25 (`_seam_level_uses`, `_CONTEXT_SEAMS`), so a host below it keeps the wheel copy.
+
+Writers: `apps/mcp_inventory_sdk.py`, `apps/context.py`, `apps/manifest_sections.py`
+(`Permissions.mcpInventory`), `apps/permissions.py` (`format_permissions_summary`),
+`apps/official_catalog.py` (`_DISCLOSED_PERMISSIONS`), `apps/builtin_adoption_checks.py`
+(`widening_refusal`), `scripts/adoption_pin.py`, `website/src/components/appstore/TrustAppModal.tsx`,
+`website/src/components/appstore/trustGrants.ts`. Tests: `test/test_app_mcp_inventory_sdk.py`,
+`website/src/test/TrustAppModalMcpInventory.test.tsx`. App authors:
+`docs/app-kit/api-reference.md` § MCP inventory, `docs/app-kit/manifest-reference.md`
+(`permissions.mcpInventory`).
 
 ## Windows stale-backend cleanup capacity
 

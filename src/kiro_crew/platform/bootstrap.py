@@ -16,7 +16,7 @@ import dataclasses
 import logging
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Sequence, cast
+from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
 from kiro_crew import edition
 from kiro_crew.platform.context import (
@@ -175,6 +175,37 @@ def resolve_context_unbooted() -> PlatformContext:
         ctx = _policy_only(_composed_and_checked(cfg), cfg)
         set_context(ctx)
         return ctx
+
+
+def compose_policy_context_unbooted() -> Optional[PlatformContext]:
+    """:func:`resolve_context_unbooted`'s context, composed afresh and NOT installed.
+
+    For a long-lived process that runs no boot and no policy refresh (the MCP gateway
+    daemon): it applies the result to one call through
+    :func:`~kiro_crew.platform.context.scoped_context`, so every other
+    ``current_context()`` reader in that process keeps its own answer, and each call
+    composes again, so a ceiling tightened since the last one binds the next.
+    ``None`` when the process's own context already answers (installed, or the
+    standalone default): the call then needs no scope and reads the process's own
+    state, profile store included. A composition boot would refuse raises
+    ``PlatformCompositionError``. Blocking: call it off the event loop.
+    """
+    try:
+        current_context()
+        return None
+    except PlatformCompositionError:
+        pass
+    with _BOOT_LOCK:
+        try:
+            current_context()
+            return None
+        except PlatformCompositionError:
+            pass
+        # deferred (not a cycle): the config loader stays off this module's import path.
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig.load()
+        return _policy_only(_composed_and_checked(cfg), cfg)
 
 
 def compose_telemetry_provider(cfg: "KiroCrewConfig") -> "TelemetryProvider":

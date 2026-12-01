@@ -72,5 +72,20 @@
  * agent and workspace on `open`, the own-slot list and status, a former built-in's
  * legacy slot keys, the model switch between turns, the trust revoke, the close hooks
  * and the AutoNudge stop reasons); the dashboard gains nothing at that level.
+ *
+ * Level 25 adds `permissions.mcpInventory` with the backend's `ctx.mcp_inventory` (the
+ * person's MCP server and tool names, and a probe of a server they turned on), shown at
+ * the trust prompt.
+ *
+ * Level 26 adds backend reads and a one-shot made for a person (the one-shot charged
+ * to the person whose request it answers, the sealed owner-enable read, the data home,
+ * the dashboard's model list and agent roster, the plugin admission answer for the
+ * app's own entry points, the UI language and the model picker's id shape); the
+ * dashboard gains nothing at that level.
+ *
+ * Level 27 adds backend file, process and cron helpers (the atomic write through a
+ * pinned parent, the identity-keyed liveness of a process a record names, and the
+ * cron SDK's fresh list of an app's own jobs with the unreadable-store probe); the
+ * dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 24
+export const APP_SDK_LEVEL = 27

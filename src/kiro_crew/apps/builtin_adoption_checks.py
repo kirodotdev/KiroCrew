@@ -230,6 +230,9 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     # wheel copy the owner already runs does.
     if manifest.permissions.chatSlots and not (old and old.chatSlots):
         return "permission_widening"
+    # The same for the operator's MCP inventory, also declared at the trust prompt.
+    if manifest.permissions.mcpInventory and not (old and old.mcpInventory):
+        return "permission_widening"
     # The same for the chats its page may open: no prefix, folder, agent or memory
     # mode the wheel copy does not declare.
     launch = manifest.permissions.chatLaunch

@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 import yaml
+from test_crew_api_approvals import _decision, _native
 from test_crew_api_conversations import (
     NOT_IDS,
     UNKNOWN,
@@ -26,6 +27,7 @@ from test_crew_api_conversations import (
 from test_crew_api_responses import AS_OWNER, ASK, CALLERS, SPEC_DIR, _ask, _valid
 from test_crew_api_responses import client as _responses_client
 
+from kiro_crew.dashboard import crew_api_approval_records as approval_records
 from kiro_crew.dashboard import crew_api_conversations as conversations
 from kiro_crew.dashboard import crew_api_event_records as event_records
 from kiro_crew.dashboard import crew_api_events as events
@@ -716,6 +718,158 @@ async def test_a_turns_end_is_written_after_its_start_though_the_handler_is_canc
     await await_until(ended, what="the end to be written")
     assert _types(log.events_after(CONV, 0, 100)) == [
         "turn.started",
+        "message.created",
+        "turn.completed",
+    ]
+
+
+async def _turn_waiting_on_a_prompt(client, conversation_id: str) -> tuple[Any, asyncio.Future]:
+    """A turn running in *conversation_id* whose own tool prompt waits; the turn ends
+    when ``client.turn.release`` is set."""
+    client.turn.release = asyncio.Event()
+    asking = asyncio.ensure_future(_ask(client, {**ASK, "conversation": conversation_id}))
+    await await_until(client.turn.started, what="the turn to start")
+    return asking, _native(client.state, "rid", slot_key=client.turn.entered[0]["slot"].key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ending", "decided"),
+    [
+        ("allow", {"state": "allowed"}),
+        ("unanswered", {"state": "expired", "expired_reason": "timeout"}),
+    ],
+)
+async def test_a_tool_prompt_of_the_turn_is_announced_and_its_ending_too(
+    client, ending, decided
+) -> None:
+    _response, made = await _create(client)
+    asking, future = await _turn_waiting_on_a_prompt(client, made["id"])
+    try:
+
+        async def _announced() -> bool:
+            page = (await _get(client, conversation=made["id"], since=0))[1]
+            return _types(page) == ["turn.started", "approval.requested"]
+
+        # Before any Owner approval route ran: the prompt got its id when it was raised.
+        await async_wait_until(_announced)
+        _response, page = await _get(client, conversation=made["id"], since=0)
+        _valid("EventPage", page)
+        requested = page["events"][1]
+        approval_id = requested["data"]["approval_id"]
+        assert requested["data"] == {"approval_id": approval_id}
+        assert approval_id.startswith("apr_")
+        read = await client.get(f"/v1/crew/owner/approvals/{approval_id}", headers=AS_OWNER)
+        assert (await read.json())["state"] == "pending"
+        if ending == "allow":
+            answered = await client.post(
+                _decision(approval_id), json={"decision": "allow"}, headers=AS_OWNER
+            )
+            assert answered.status == 200
+        else:
+            future.cancel()  # the wait ran out with no answer
+
+        async def _decided() -> bool:
+            page = (await _get(client, conversation=made["id"], since=2))[1]
+            return _types(page) == ["approval.decided"]
+
+        await async_wait_until(_decided)
+    finally:
+        future.cancel()
+        client.turn.release.set()
+    _response, turn = await await_until(asking, what="the turn's answer")
+    _response, page = await _get(client, conversation=made["id"], since=0)
+    assert _types(page) == [
+        "turn.started",
+        "approval.requested",
+        "approval.decided",
+        "message.created",
+        "message.created",
+        "turn.completed",
+    ]
+    assert page["events"][2]["data"] == {"approval_id": approval_id, **decided}
+    assert {event["response"] for event in page["events"]} == {turn["id"]}
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_whose_record_cannot_be_written_is_not_announced(
+    client, monkeypatch
+) -> None:
+    _response, made = await _create(client)
+
+    def _unwritable(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(errno.EIO, "the disk failed")
+
+    monkeypatch.setattr(approval_records, "save", _unwritable)
+    asking, future = await _turn_waiting_on_a_prompt(client, made["id"])
+    try:
+
+        async def _broken() -> bool:
+            response = (await _get(client, conversation=made["id"], since=1))[0]
+            return response.status == 410
+
+        # No id that was never stored is announced, and the reader is told it missed one.
+        await async_wait_until(_broken)
+    finally:
+        future.cancel()
+        client.turn.release.set()
+    response, turn = await await_until(asking, what="the turn's answer")
+    assert (response.status, turn["status"]) == (200, "completed")
+    stored = _conversations(client).events._lines(made["id"])
+    assert [line.get("type", "gap") for line in stored] == [
+        "turn.started",
+        "gap",
+        "message.created",
+        "message.created",
+        "turn.completed",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_ending_whose_record_cannot_be_written_is_not_announced(
+    client, monkeypatch
+) -> None:
+    _response, made = await _create(client)
+    asking, future = await _turn_waiting_on_a_prompt(client, made["id"])
+    try:
+
+        async def _announced() -> bool:
+            page = (await _get(client, conversation=made["id"], since=0))[1]
+            return _types(page) == ["turn.started", "approval.requested"]
+
+        await async_wait_until(_announced)
+        page = (await _get(client, conversation=made["id"], since=0))[1]
+        approval_id = page["events"][1]["data"]["approval_id"]
+
+        def _unwritable(*_args: Any, **_kwargs: Any) -> None:
+            raise OSError(errno.EIO, "the disk failed")
+
+        monkeypatch.setattr(approval_records, "save", _unwritable)
+        answered = await client.post(
+            _decision(approval_id), json={"decision": "allow"}, headers=AS_OWNER
+        )
+        # The answer reached the prompt, so the failed write changes no response.
+        assert (answered.status, (await answered.json())["state"]) == (200, "allowed")
+
+        async def _told() -> bool:
+            response, page = await _get(client, conversation=made["id"], since=2)
+            return response.status == 410 or bool(page.get("events"))
+
+        await async_wait_until(_told)
+        response, page = await _get(client, conversation=made["id"], since=2)
+        # No ending that was never stored is announced, and the reader is told it missed one.
+        assert response.status == 410, page
+    finally:
+        future.cancel()
+        client.turn.release.set()
+    response, turn = await await_until(asking, what="the turn's answer")
+    assert (response.status, turn["status"]) == (200, "completed")
+    stored = _conversations(client).events._lines(made["id"])
+    assert [line.get("type", "gap") for line in stored] == [
+        "turn.started",
+        "approval.requested",
+        "gap",
+        "message.created",
         "message.created",
         "turn.completed",
     ]

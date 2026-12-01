@@ -9,7 +9,8 @@ a lock-file open, the trusted location of a host tool, the argv for a Python chi
 public-address check for a URL it fetches, a verified download of a pinned file, a
 media-type sniff, a descriptor-pinned path walk, copy, open and no-replace rename, a
 fenced-code scan, the sandbox tier, a publish verdict, the exceptions its context
-raises) otherwise looks
+raises, the dashboard's UI language, the model picker's id shape, an atomic write through a
+pinned parent, the liveness of a process a record names) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -30,8 +31,8 @@ text the caller already holds, a tool lookup only stops a ``PATH``-planted binar
 a verified download writes only into the app's own data directory, a retry or a
 no-replace rename only repeats or refuses a call the app could make itself, an
 owner-only or lock-file helper only decides how a file the app could create anyway is
-born, a tier or policy read only answers, and an audit row is attributed to the app
-the gateway named.
+born, a tier, policy or settings read only answers, and an audit row is attributed to
+the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
@@ -53,6 +54,11 @@ from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 
 if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.audit import audit_log  # noqa: F401
+    from kiro_crew.apps.backend_sdk.config_view import (  # noqa: F401
+        is_model_picker_id,
+        normalize_ui_language_tag,
+        ui_language,
+    )
     from kiro_crew.apps.backend_sdk.content import (  # noqa: F401
         CREDENTIAL_PLACEHOLDER,
         contains_credential_finding,
@@ -65,6 +71,7 @@ if TYPE_CHECKING:
         verified_download,
     )
     from kiro_crew.apps.backend_sdk.errors import (  # noqa: F401
+        CronStoreUnreadable,
         JobError,
         SpawnError,
         UnknownJobKind,
@@ -76,6 +83,7 @@ if TYPE_CHECKING:
         ensure_owner_only_dir,
         mkdirs_owner_only,
         owner_only_opener_for,
+        pinned_parent_replace_supported,
         prepare_owner_only_sqlite,
         read_bytes_nofollow,
         read_bytes_with_retry,
@@ -98,6 +106,10 @@ if TYPE_CHECKING:
         gitlab_ambient_token_allowed,
         gitlab_hosts,
         publish_denied_reason,
+    )
+    from kiro_crew.apps.backend_sdk.liveness import (  # noqa: F401
+        current_process_identity,
+        pid_identity_alive,
     )
     from kiro_crew.apps.backend_sdk.markdown import iter_fence_spans  # noqa: F401
     from kiro_crew.apps.backend_sdk.media import RASTER_SNIFF_BYTES, sniff_raster_mime  # noqa: F401
@@ -177,6 +189,9 @@ BACKEND_SDK_LEVEL = 7
 #: Public name -> the submodule that binds it.
 _LAZY_EXPORTS: dict[str, str] = {
     "audit_log": "audit",
+    "is_model_picker_id": "config_view",
+    "normalize_ui_language_tag": "config_view",
+    "ui_language": "config_view",
     "CREDENTIAL_PLACEHOLDER": "content",
     "contains_credential_finding": "content",
     "contains_exfiltration_url": "content",
@@ -184,6 +199,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "sanitize_json_values": "content",
     "VerifiedDownloadError": "download",
     "verified_download": "download",
+    "CronStoreUnreadable": "errors",
     "JobError": "errors",
     "SpawnError": "errors",
     "UnknownJobKind": "errors",
@@ -193,6 +209,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ensure_owner_only_dir": "files",
     "mkdirs_owner_only": "files",
     "owner_only_opener_for": "files",
+    "pinned_parent_replace_supported": "files",
     "prepare_owner_only_sqlite": "files",
     "read_bytes_nofollow": "files",
     "read_bytes_with_retry": "files",
@@ -209,6 +226,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "gitlab_ambient_token_allowed": "host_policy",
     "gitlab_hosts": "host_policy",
     "publish_denied_reason": "host_policy",
+    "current_process_identity": "liveness",
+    "pid_identity_alive": "liveness",
     "iter_fence_spans": "markdown",
     "RASTER_SNIFF_BYTES": "media",
     "sniff_raster_mime": "media",
@@ -332,17 +351,26 @@ _EXPORT_LEVELS: dict[str, int] = {
     "UnknownJobKind": 22,
     "checkout_filter_reason": 22,
     "gitlab_ambient_token_allowed": 22,
+    "is_model_picker_id": 26,
+    "normalize_ui_language_tag": 26,
+    "ui_language": 26,
+    "CronStoreUnreadable": 27,
+    "current_process_identity": 27,
+    "pid_identity_alive": 27,
+    "pinned_parent_replace_supported": 27,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
-#: after the name itself: ``max_output_bytes`` on ``run_sandboxed_async``, and
-#: ``extra_hidden_dirs`` and ``hide_data_home_secrets`` on the four spawn names. A
+#: after the name itself: ``max_output_bytes`` on ``run_sandboxed_async``,
+#: ``extra_hidden_dirs`` and ``hide_data_home_secrets`` on the four spawn names, and
+#: ``parent_dir_fd`` on ``atomic_write``. A
 #: keyword is not an attribute of the package, so it is not in ``__all__``; the adoption
 #: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name.
 _KEYWORD_LEVELS: dict[str, int] = {
     "max_output_bytes": 17,
     "extra_hidden_dirs": 18,
     "hide_data_home_secrets": 21,
+    "parent_dir_fd": 27,
 }
 
 __all__ = sorted({"SDK_LEVEL", "BACKEND_SDK_LEVEL", *_LAZY_EXPORTS})

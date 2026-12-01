@@ -12,6 +12,7 @@ import logging
 import math
 import time
 import uuid
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_persistence import (
@@ -33,6 +34,7 @@ from kiro_crew.dashboard.state import (
     note_crew_log_class,
     row_mid,
 )
+from kiro_crew.dashboard.tab_marks import seed_tab_marks
 from kiro_crew.history import append_rows_if_absent_off_loop, latest_transcript_ts
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
@@ -673,7 +675,7 @@ def _bind_cron_slot(
     *,
     session_key: str = "",
     workspace: str | None = None,
-    stored_folder: str = "",
+    stored_line: Mapping[str, Any] | None = None,
 ) -> Any | None:
     """Create-or-find the job's dashboard slot, bind its identity, publish it.
 
@@ -693,10 +695,11 @@ def _bind_cron_slot(
     ``workspace`` is the job agent's workspace (:func:`cron_tab_workspace`) when
     the caller resolved it off the loop; ``None`` resolves it here.
 
-    ``stored_folder`` is the folder the transcript's line names
-    (:func:`stored_cron_folder`), read off the loop by the caller. A tab minted
-    again after a close is filed back in it, so its first save does not write
-    the tab unfiled over the person's filing; the job's own folder still wins.
+    ``stored_line`` is the transcript's readable metadata line
+    (:func:`stored_cron_line`), read off the loop by the caller. A tab minted
+    again after a close is filed back in its folder and takes its pin, tags and
+    colour, so its first save does not write the tab unfiled and unmarked over
+    the person's choices; the job's own folder still wins.
     """
     link_key = session_key or f"cron:{job.id}"
     name = cron_tab_name(link_key)
@@ -791,13 +794,7 @@ def _bind_cron_slot(
 
     _sync_dashboard_slots(state)
     if minted:
-        # A folder deleted since, or one this tab's store may not sit in, is
-        # dropped: the tab lands unfiled, as it does for the job's own folder.
-        memory_store = str(getattr(slot, "memory_store", "") or "")
-        if chat_folder_exists(state, stored_folder) and not chat_folder_refuses_store(
-            state, stored_folder, memory_store
-        ):
-            slot.folder_id = stored_folder
+        seed_minted_cron_tab(state, slot, stored_line or {})
         persist_cron_chat_folder(state, job, slot)
     return slot
 
@@ -836,7 +833,7 @@ def inject_cron_result_to_dashboard(
     context_reading: dict[str, Any] | None = None,
     turn_stats: dict[str, Any] | None = None,
     session_key: str = "",
-    stored_folder: str = "",
+    stored_line: Mapping[str, Any] | None = None,
 ) -> None:
     """Inject cron result into linked dashboard chat slot (shared by to-chat and auto-inject).
 
@@ -892,11 +889,11 @@ def inject_cron_result_to_dashboard(
     its own tab and transcript (see :func:`_bind_cron_slot`). Empty means the
     job's ``cron:{id}`` tab.
 
-    ``stored_folder`` is :func:`_bind_cron_slot`'s: the folder a tab minted
-    again is filed back in.
+    ``stored_line`` is :func:`_bind_cron_slot`'s: the line a tab minted again
+    takes its folder, pin, tags and colour from.
     """
     slot = _bind_cron_slot(
-        state, job, history, dismissed, session_key=session_key, stored_folder=stored_folder
+        state, job, history, dismissed, session_key=session_key, stored_line=stored_line
     )
     if slot is None:
         return
@@ -1318,22 +1315,39 @@ async def prefetch_cron_dismissed(state: DashboardState, job_id: str) -> object:
     return dismissed
 
 
-async def stored_cron_folder(state: DashboardState, job_id: str) -> str:
-    """Off-loop read of the folder the job's closed tab was filed in; ``""`` if none.
+async def stored_cron_line(state: DashboardState, job_id: str) -> dict[str, Any]:
+    """Off-loop read of the job's closed tab's metadata line; ``{}`` if unread.
 
     Read only while the job has no tab, the one case :func:`_bind_cron_slot`
-    mints it and needs the line's ``folder_id``. A failed or unreadable read
-    answers ``""``: the tab lands unfiled, as it did before this read existed.
+    mints it and needs the line's folder, pin, tags and colour. A failed or
+    unreadable read answers ``{}``: the tab lands unfiled and unmarked.
     """
     log = state.conversation_log
     if log is None or state.get_slot(f"cron-{job_id}") is not None:
-        return ""
+        return {}
     try:
         meta, readable = await asyncio.to_thread(log.get_metadata_status, f"cron:{job_id}")
     except Exception:
-        return ""
-    folder = meta.get("folder_id") if readable else ""
-    return folder if isinstance(folder, str) else ""
+        return {}
+    return meta if readable and isinstance(meta, dict) else {}
+
+
+def seed_minted_cron_tab(state: DashboardState, slot: Any, line: Mapping[str, Any]) -> None:
+    """File a just-minted cron tab and mark it as the closed tab's *line* left it.
+
+    A folder deleted since, or one this tab's store may not sit in, is dropped:
+    the tab lands unfiled, as it does for the job's own folder.
+    """
+    folder = line.get("folder_id")
+    memory_store = str(getattr(slot, "memory_store", "") or "")
+    if (
+        isinstance(folder, str)
+        and chat_folder_exists(state, folder)
+        and not chat_folder_refuses_store(state, folder, memory_store)
+    ):
+        slot.folder_id = folder
+    if line:
+        seed_tab_marks(state, slot, line)
 
 
 async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:
@@ -1382,8 +1396,8 @@ async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:
         return
     history = await prefetch_cron_history(state, job.id, fresh=job.on_tab_close == "fresh")
     dismissed = await prefetch_cron_dismissed(state, job.id)
-    folder = await stored_cron_folder(state, job.id)
-    _bind_cron_slot(state, job, history, dismissed, workspace=workspace, stored_folder=folder)
+    line = await stored_cron_line(state, job.id)
+    _bind_cron_slot(state, job, history, dismissed, workspace=workspace, stored_line=line)
     await restore_cron_turn_timeout(state, job.id)
 
 
