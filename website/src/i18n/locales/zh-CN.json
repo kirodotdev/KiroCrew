@@ -3997,6 +3997,7 @@
       "open_app_details": "打开应用详情",
       "reload_page": "重新加载页面",
       "retry": "重试",
+      "startup_approval_changed": "自启动模块获批以来，此应用的文件已更改，或该批准无法验证。运行 {{approve}} 批准当前代码，或运行 {{revoke}} 撤销批准，然后重新加载页面。",
       "this_app_is_disabled": "此应用已停用",
       "this_app_provides_agents_and_skills_but_no_visua": "此应用提供代理和技能，但没有可视界面。请在聊天中使用它的代理。"
     },

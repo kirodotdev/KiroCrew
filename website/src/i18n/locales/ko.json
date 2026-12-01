@@ -3953,6 +3953,7 @@
       "open_app_details": "앱 세부 정보 열기",
       "reload_page": "페이지 새로 고침",
       "retry": "다시 시도",
+      "startup_approval_changed": "시작 모듈이 승인된 후 이 앱의 파일이 변경되었거나 해당 승인을 확인할 수 없습니다. {{approve}}을(를) 실행해 현재 코드를 승인하거나 {{revoke}}을(를) 실행해 승인을 철회한 다음 페이지를 다시 로드하세요.",
       "this_app_is_disabled": "이 앱은 비활성화되어 있습니다",
       "this_app_provides_agents_and_skills_but_no_visua": "이 앱은 에이전트와 스킬을 제공하지만 시각적 인터페이스는 없습니다.\n 채팅에서 이 앱의 에이전트를 사용하세요."
     },

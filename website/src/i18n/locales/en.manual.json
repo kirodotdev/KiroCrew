@@ -1650,7 +1650,8 @@
       "frame_blocked_refresh": "{{origin}} couldn't be shown because this page loaded before it was allowed. If you just enabled or approved this app, refresh the page.",
       "frame_needs_approval": "{{origin}} is waiting for your approval. Approve it on the app's details page to show it here.",
       "not_installed": "{{name}} isn't installed",
-      "open_app_details": "Open app details"
+      "open_app_details": "Open app details",
+      "startup_approval_changed": "This app's files changed since its startup module was approved, or that approval can't be verified. Run {{approve}} to approve the current code, or {{revoke}} to withdraw the approval, then reload the page."
     },
     "approvalCard": {
       "approval_no_longer_pending": "This approval expired, was already decided, or was replaced by a newer request — the agent is no longer waiting on it.",
