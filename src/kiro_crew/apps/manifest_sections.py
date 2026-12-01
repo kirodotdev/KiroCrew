@@ -802,6 +802,14 @@ class Permissions:
     #: family: an install approves them, an update that adds one waits for the owner.
     #: Shown at the trust prompt.
     githubCli: list[str] = field(default_factory=list)  # noqa: N815
+    #: The AWS CLI operations ``ctx.aws_cli`` may run (``apps/aws_cli_sdk.py``), each
+    #: ``"<service> <operation>"`` from the frozen table in ``apps/aws_cli_operations.py``:
+    #: the gateway's chokepoint, a window on a staging directory the gateway cut, and paid
+    #: calls only under the operator's recorded consent. Read on every call; shown at the
+    #: trust prompt.
+    awsCli: list[str] = field(default_factory=list)  # noqa: N815
+    #: ``awsCli`` present but not a list of strings. Not serialized.
+    bad_aws_cli: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -865,6 +873,8 @@ class Permissions:
             d["mcpInventory"] = True
         if self.githubCli:
             d["githubCli"] = list(self.githubCli)
+        if self.awsCli:
+            d["awsCli"] = list(self.awsCli)
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -903,6 +913,8 @@ class Permissions:
         sites_ok = isinstance(raw_sites, list) and all(isinstance(e, str) for e in raw_sites)
         raw_ops = data.get("kiroOperations", [])
         ops_ok = isinstance(raw_ops, list) and all(isinstance(e, str) for e in raw_ops)
+        raw_aws = data.get("awsCli", [])
+        aws_ok = isinstance(raw_aws, list) and all(isinstance(e, str) for e in raw_aws)
         raw_recipes = data.get("browserRecipes", [])
         recipes_ok = isinstance(raw_recipes, list)
         return cls(
@@ -937,6 +949,8 @@ class Permissions:
             bots=_bot_scopes(data.get("bots")),
             mcpInventory=data.get("mcpInventory") is True,  # noqa: N815
             githubCli=github_cli_commands(data.get("githubCli")),  # noqa: N815
+            awsCli=list(raw_aws) if aws_ok else [],  # noqa: N815
+            bad_aws_cli=not aws_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 

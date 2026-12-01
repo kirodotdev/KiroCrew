@@ -2498,6 +2498,50 @@ def pull(ctx, owner, repo, number):
 Every call writes a Security Event Log row under your app naming the command id, never your
 arguments or input; a refusal is a denial. The Gateway uses its own trusted `gh`
 (`KIROCREW_GH_BIN` overrides it), so an app-specific override variable no longer applies.
+### AWS CLI (`ctx.aws_cli`)
+
+Level 33. The AWS CLI with the person's own AWS profiles, run by the Gateway, for an app
+whose routes run in the Gateway. Declare each operation you run in
+[`permissions.awsCli`](manifest-reference.md) (for example
+`["sts get-caller-identity", "s3api list-objects-v2", "s3api put-object"]`); the trust
+prompt and the CLI's install summary list them, and `ctx.aws_cli` is `None` without one.
+Every call checks the declaration (that call's own operation) and the owner's enable again.
+
+```python
+async def list_drive(request, ctx):
+    aws = getattr(ctx, "aws_cli", None)
+    if aws is None:
+        return web.json_response({"error": "unavailable"}, status=503)
+    ticket = await aws.authorize("s3", profile=profile, region=region)
+    if ticket is None:  # the person has not confirmed S3 for this account
+        return web.json_response({"code": "aws_consent_required"}, status=409)
+    out = await asyncio.to_thread(
+        aws.checked,
+        ["s3api", "list-objects-v2", "--bucket", bucket, "--output", "json"],
+        profile,
+        action="s3:ListBucket",
+        consent=ticket,
+    )
+    return web.json_response(json.loads(out))
+```
+
+| Member | Description |
+|---|---|
+| `run(args, profile, timeout=30, *, region="", staging=None, consent=None)` | Runs `aws <args>` and answers `(returncode, stdout, stderr)`, both redacted (an `s3 presign` answer, the share link itself, is handed over whole). Blocking: call it through `asyncio.to_thread`. *args* is one declared operation with only that operation's own flags (`aws_cli_operations.OPERATION_FLAGS`), each given once, and no value may begin with `-`; never pass `--profile`, `--region` or any other global option: the Gateway appends *profile* (`""` for the CLI's default chain) and *region* (`""` for the profile's own), and a paid call runs in its ticket's region. A local file (`--body`, `get-object`'s output file) must be inside *staging*; the Gateway opens an upload body itself |
+| `checked(args, profile, *, action, timeout=30, region="", staging=None, consent=None)` | `run`, answering the stdout and raising `AWSError` for a non-zero exit, with the CLI's error redacted and trimmed and an IAM hint for an authorization error |
+| `with staging(prefix="aws-") as folder:` | A private folder the Gateway cuts under its masked staging root, removed when the block ends. Pass it as `staging=folder`; it is the only folder the CLI is shown, and every other folder under that root stays hidden |
+| `await authorize(service, *, profile, region)` | A `ConsentTicket` for `"s3"` or `"ce"`, or `None` when the person has not confirmed that service for that account and region (the refusal is logged). Pass it as `consent=` to every `s3`, `s3api` and `ce` call; it lasts 15 minutes, a changed or withdrawn confirmation voids it at once, and before each such call the Gateway checks the account again (one free STS call), refusing and withdrawing the confirmation if the profile now bills another account |
+| `await probe_identity(profile, region, *, refresh=False)` | Which account the profile resolves to (the free `sts:GetCallerIdentity` probe), as the consent cards show it; needs `sts get-caller-identity` declared |
+| `AWSError`, `Refused` | The engine's error type, and `AwsCliRefused` (its `reason` is the refusal code) |
+
+A refusal raises `AwsCliRefused` before anything runs: `not_declared`, `not_approved` (an
+update added the operation and the owner has not approved it yet), `not_enabled`,
+`operation_not_allowed`, `option_not_allowed`, `file_not_allowed`, `region_mismatch`,
+`account_changed`, `account_unverified`, `invalid_args`, `invalid_profile`,
+`invalid_region`, `consent_required`, `consent_changed`, `staging_not_owned`,
+`staging_shadowed` or `invalid_prefix`. Every call writes one Security Event Log row under
+your app, a refusal as a denial. The person's confirmation itself is recorded only on the
+Gateway's own consent card; an app cannot write it.
 
 ### Data home (`ctx.data_home`)
 
@@ -3282,8 +3326,9 @@ the [sandboxed children](#sandboxed-children-ctxstart_sandboxed_child)
 the chat slots' crew log (`append_log_entry` and `read_log`), and level 31 adds
 [`ctx.is_local_internal_caller`](#local-internal-caller-ctxis_local_internal_caller) and one
 JSON document from each of the `kirocrew pod` read verbs (`pod url --json` and
-`pod logs --json`, and the service unit and home in `pod status --json`), and level 32 adds
-`permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli); each level
+`pod logs --json`, and the service unit and home in `pod status --json`), level 32 adds
+`permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli), and level 33 adds
+the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`); each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one

@@ -603,6 +603,11 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
 
     if gh_commands := github_cli_commands(permissions.get(GITHUB_CLI_KEY)):
         disclosed[GITHUB_CLI_KEY] = gh_commands
+    from kiro_crew.apps.aws_cli_operations import GRANT_KEY as AWS_CLI_KEY
+    from kiro_crew.apps.aws_cli_operations import declared_aws_operations
+
+    if aws_operations := declared_aws_operations(permissions.get(AWS_CLI_KEY)):
+        disclosed[AWS_CLI_KEY] = aws_operations
     from kiro_crew.apps.browser_recipes import GRANT_FAMILY as BROWSER_RECIPES_KEY
     from kiro_crew.apps.browser_recipes import browser_recipe_grant_entries
 

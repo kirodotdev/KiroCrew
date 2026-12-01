@@ -175,6 +175,17 @@ own ``gh`` commands with the person's ``gh`` login, only the shapes of the froze
 the app declares (shown at install, an added one held for the owner), each call matched
 whole, checked against the live declaration, the approved set and the owner's enable,
 audited, and answered with redacted output. The token never reaches the app.
+
+Level 33 adds ``permissions.awsCli`` and ``ctx.aws_cli``: the AWS CLI through the
+gateway's chokepoint in the standard sandbox, for the operations the app declares from a
+frozen table, each with its own flags only and the profile and region set by the gateway;
+local files only inside a staging directory the gateway cut for the app, which the child
+sees as a private window; and an ``s3`` or ``ce`` call only under a ticket the gateway
+issued against the operator's recorded consent, the grant and the live account checked
+again right before the call, all shown at install. Level 33 also cuts that staging
+directory under core's own root, which the MicroVM control calls use with no app, and
+loads the seam providers of a former built-in whose wheel copy is gone from its tree
+adopted under pin trust, in every process; neither adds a name.
 """
 
-APP_SDK_LEVEL = 32
+APP_SDK_LEVEL = 33

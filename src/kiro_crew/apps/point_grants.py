@@ -270,6 +270,19 @@ def _kiro_operation_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("kiroOperations",), _kiro_operation_grant_entries, explicit_only=True)
 
 
+def _aws_cli_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.aws_cli_operations import aws_cli_grant_entries  # noqa: PLC0415
+
+    return aws_cli_grant_entries(permissions)
+
+
+#: ``aws_cli_operations.GRANT_KEY`` (``permissions.awsCli``), named here so registering it
+#: imports nothing. Explicit-only, so a stored set that never named an operation approves
+#: none, and an update that adds one holds it for the owner.
+register_permission_grants(("awsCli",), _aws_cli_grant_entries, explicit_only=True)
+
+
 def _browser_recipe_grant_entries(permissions: Any) -> dict[str, list[str]]:
     # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
     from kiro_crew.apps.browser_recipes import browser_recipe_grant_entries  # noqa: PLC0415

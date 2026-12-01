@@ -22,6 +22,8 @@ from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 from kiro_crew.apps.app_storage import AppStorage
 from kiro_crew.apps.appearance_packs_sdk import AppearancePacks
 from kiro_crew.apps.audit_sdk import AuditSDK
+from kiro_crew.apps.aws_cli_operations import declared_aws_operations
+from kiro_crew.apps.aws_cli_sdk import AwsCliSDK
 from kiro_crew.apps.browser_sdk import BrowserSDK, browser_sdk_for
 from kiro_crew.apps.browser_sdk import preview_on as browser_preview_on
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
@@ -172,6 +174,11 @@ class AppContext:
     # ``permissions.githubCli`` command; every call re-reads that declaration, the
     # approved set and the owner's enable.
     github_cli: GithubCliSDK | None = None
+    # The AWS CLI through the gateway's chokepoint, with paid calls under the
+    # operator's recorded consent (seam level 33, ``aws_cli_sdk``). None unless the
+    # manifest declares an operation in ``permissions.awsCli``; every call re-reads
+    # that declaration and the owner's enable.
+    aws_cli: AwsCliSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -611,6 +618,7 @@ def build_app_context(
 
         if declared_commands(perms.get("githubCli")):
             github_cli = GithubCliSDK(app_name)
+    aws_cli = AwsCliSDK(app_name) if declared_aws_operations(perms.get("awsCli")) else None
 
     return AppContext(
         name=app_name,
@@ -635,4 +643,5 @@ def build_app_context(
         browser_sdk=browser_sdk_for(app_name, perms, http_app=http_app),
         mcp_inventory=mcp_inventory,
         github_cli=github_cli,
+        aws_cli=aws_cli,
     )
