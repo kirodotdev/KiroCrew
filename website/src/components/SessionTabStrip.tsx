@@ -17,7 +17,7 @@ import {
   type TabFreeze,
   type TabStatus,
 } from '../lib/sessionTabs'
-import { sessionTabStatusMark } from '../lib/sessionTabMark'
+import { sessionTabMenuGlyph, sessionTabStatusMark } from '../lib/sessionTabMark'
 import { offlineProps } from '../utils/offline'
 import { i18nT } from '../i18n/t'
 import { useLongPressReorder } from '../hooks/useLongPressReorder'
@@ -379,7 +379,7 @@ export default function SessionTabStrip({ tabs, pinned = NO_PINS, activeKey, cue
       : hoverTitle
     menuRows.push({
       id: key,
-      glyph: sessionTabStatusMark(status),
+      glyph: sessionTabMenuGlyph(status),
       title,
       secondary: statusWord || undefined,
       tooltip,

@@ -29,6 +29,8 @@ export function tabAttentionKind(status: TabStatus): AttentionKind | null {
   return null
 }
 
+const TAB_MARK_PX = 12
+
 /**
  * The mark drawn inside a tab's status slot: the shared attention glyph when the
  * tab is waiting on the person, else the status dot. Aria-hidden — the tab's own
@@ -38,13 +40,13 @@ export function tabAttentionKind(status: TabStatus): AttentionKind | null {
  * exactly the states `tabStatusPulses` marks, so an owed approval keeps the
  * pulse it had as a dot.
  */
-export function sessionTabStatusMark(status: TabStatus, px = 12): ReactNode {
+export function sessionTabStatusMark(status: TabStatus, animate = true): ReactNode {
   const kind = tabAttentionKind(status)
-  const pulse = tabStatusPulses(status) ? 'animate-pulse' : ''
+  const pulse = animate && tabStatusPulses(status) ? 'animate-pulse' : ''
   if (kind) {
     return (
       <span aria-hidden="true" className={`inline-flex shrink-0 ${pulse}`}>
-        {attentionGlyph(kind, px)}
+        {attentionGlyph(kind, TAB_MARK_PX)}
       </span>
     )
   }
@@ -54,5 +56,20 @@ export function sessionTabStatusMark(status: TabStatus, px = 12): ReactNode {
       className={`block shrink-0 w-1.5 h-1.5 rounded-full ${pulse}`}
       style={{ background: TAB_STATUS_COLOR[status] }}
     />
+  )
+}
+
+/**
+ * The mark for an all-tabs menu row. The menu lists its rows in one column, so
+ * the mark sits in a fixed 12px box and every title starts at the same x whether
+ * the row draws a glyph or a dot. `null` (a row with no session) keeps the empty
+ * box. Menu rows did not pulse on main and still do not; the strip carries the
+ * live cue.
+ */
+export function sessionTabMenuGlyph(status: TabStatus | null): ReactNode {
+  return (
+    <span aria-hidden="true" className="inline-flex shrink-0 items-center justify-center" style={{ width: TAB_MARK_PX, height: TAB_MARK_PX }}>
+      {status ? sessionTabStatusMark(status, false) : null}
+    </span>
   )
 }

@@ -19,7 +19,7 @@ import {
   truncateTabTitle,
   type TabStatus,
 } from '../lib/sessionTabs'
-import { sessionTabStatusMark } from '../lib/sessionTabMark'
+import { sessionTabMenuGlyph, sessionTabStatusMark } from '../lib/sessionTabMark'
 import { i18nT } from '../i18n/t'
 interface Tab { slug: string }
 /** A Sessions tab has no slug, so its position names it. */
@@ -580,9 +580,7 @@ export default function EmbedTabStrip() {
             const title = getTitle(tab.slug, i)
             return {
               id: tabId(tab, i),
-              glyph: tab.slug
-                ? sessionTabStatusMark(getStatus(tab.slug))
-                : <span aria-hidden="true" className="block w-1.5 h-1.5 rounded-full" style={{ background: 'transparent' }} />,
+              glyph: sessionTabMenuGlyph(tab.slug ? getStatus(tab.slug) : null),
               title,
               tooltip: getHoverTitle(tab.slug, title),
             }

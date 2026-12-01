@@ -6,7 +6,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
-import { sessionTabStatusMark, tabAttentionKind } from './sessionTabMark'
+import { sessionTabMenuGlyph, sessionTabStatusMark, tabAttentionKind } from './sessionTabMark'
 
 describe('tabAttentionKind', () => {
   it('maps owed-action statuses to attention kinds and leaves the rest', () => {
@@ -54,6 +54,22 @@ describe('sessionTabStatusMark', () => {
     expect(dot).toBeTruthy()
     expect(dot!.className).toContain('animate-pulse')
     expect(dot!.getAttribute('style')).toContain('var(--accent)')
+  })
+
+  it('puts every menu-row mark in one fixed box, so the menu titles line up, and never pulses it', () => {
+    // A 12px glyph and a 6px dot must not start their row titles at two x positions.
+    for (const status of ['permission', 'question', 'running', 'unread', 'idle', null] as const) {
+      const { container } = render(<>{sessionTabMenuGlyph(status)}</>)
+      const box = container.firstElementChild as HTMLElement
+      expect(box.getAttribute('aria-hidden')).toBe('true')
+      expect(box.style.width).toBe('12px')
+      expect(box.style.height).toBe('12px')
+      expect(container.querySelector('.animate-pulse')).toBeNull()
+    }
+    const approval = render(<>{sessionTabMenuGlyph('permission')}</>).container
+    expect(approval.querySelector('svg')).toBeTruthy()
+    const empty = render(<>{sessionTabMenuGlyph(null)}</>).container
+    expect(empty.firstElementChild!.childElementCount).toBe(0)
   })
 
   it('keeps a steady dot for unread and idle', () => {
