@@ -80,15 +80,17 @@ def _documented(response) -> None:
 
 
 def _fail_writes_of(monkeypatch, log: EventLog, suffixes: tuple[str, ...]) -> None:
-    """Make every write of a file whose name ends in one of *suffixes* fail."""
-    write = log._write
+    """Make every write of a file whose name ends in one of *suffixes* fail, whether
+    the file is written whole or added to."""
+    for name in ("_write", "_add"):
+        write = getattr(log, name)
 
-    def _write(path: Path, text: str) -> None:
-        if path.name.endswith(suffixes):
-            raise OSError("disk full")
-        write(path, text)
+        def _fails(path: Path, text: str, write: Any = write) -> None:
+            if path.name.endswith(suffixes):
+                raise OSError("disk full")
+            write(path, text)
 
-    monkeypatch.setattr(log, "_write", _write)
+        monkeypatch.setattr(log, name, _fails)
 
 
 # ── the stream's record ──────────────────────────────────────────────────────
@@ -308,14 +310,13 @@ def _foreign_line() -> str:
     "damage",
     [
         lambda kept: kept + "not json\n",
-        lambda kept: kept + "{",
         lambda kept: "not json\n" + kept,
         lambda kept: kept + json.dumps({"seq": 4}) + "\n",
         lambda kept: kept + kept,
         lambda kept: kept + json.dumps({"gap": 3}) + "\n",
         lambda kept: kept + "\n",
     ],
-    ids=["garbage-last", "cut-line", "garbage-first", "bare-seq", "repeated", "low-gap", "blank"],
+    ids=["garbage-last", "garbage-first", "bare-seq", "repeated", "low-gap", "blank"],
 )
 def test_a_stream_that_cannot_be_believed_becomes_one_gap_above_what_it_names(log, damage) -> None:
     for _ in range(3):
@@ -518,22 +519,27 @@ def test_a_full_stream_drops_its_oldest_lines_and_keeps_taking_events(log, monke
     path = log.directory / (CONV + ".jsonl")
     full = path.stat().st_size  # three lines of one length
     monkeypatch.setattr(event_records, "MAX_FILE_BYTES", full)
+    seen = _watch_the_disk(monkeypatch)
+    log.append(CONV, event_records.TURN_COMPLETED, RESP)
+    # Written whole once, down to half the limit: the oldest lines went, no new one.
+    assert [line["seq"] for line in _lines(log)] == [4]
     for _ in range(2):
         log.append(CONV, event_records.TURN_COMPLETED, RESP)
-    # Never more than a reader reads back: the two oldest lines went, no new one.
-    assert [line["seq"] for line in _lines(log)] == [3, 4, 5]
+    # The next events are added in place until the file is full again.
+    assert [line["seq"] for line in _lines(log)] == [4, 5, 6]
+    assert seen.count("write .jsonl") == 1
     assert path.stat().st_size <= full
     assert not (log.directory / (CONV + ".gap")).exists()
     for reader in (log, EventLog(directory=log.directory)):
-        page = reader.events_after(CONV, 2, 100)
-        assert (_seqs(page), page["oldest_seq"], page["latest_seq"]) == ([3, 4, 5], 3, 5)
+        page = reader.events_after(CONV, 3, 100)
+        assert (_seqs(page), page["oldest_seq"], page["latest_seq"]) == ([4, 5, 6], 4, 6)
         # A cursor that would pass over a dropped event is told to resync.
-        for cursor in (0, 1):
-            assert _resync(reader, cursor) == (3, 5)
-    # A loss at the limit is mended too: its gap line is written with an old line dropped.
+        for cursor in (0, 1, 2):
+            assert _resync(reader, cursor) == (4, 6)
+    # A loss at the limit is mended too: its gap line is written with old lines dropped.
     _lose_an_event(log, monkeypatch)
-    assert _resync(EventLog(directory=log.directory), 5) == (6, 6)
-    assert [line.get("gap", line.get("seq")) for line in _lines(log)] == [4, 5, 6]
+    assert _resync(EventLog(directory=log.directory), 6) == (7, 7)
+    assert [line.get("gap", line.get("seq")) for line in _lines(log)] == [6, 7]
     assert path.stat().st_size <= full
     assert not (log.directory / (CONV + ".gap")).exists()
 
@@ -1068,21 +1074,33 @@ def _watch_the_disk(monkeypatch) -> list[str]:
     return seen
 
 
-def test_a_turn_costs_one_open_marker_and_each_write_is_synced_to_its_directories(
+def test_a_turn_costs_one_open_marker_and_its_other_events_are_added_in_place(
     log, monkeypatch
 ) -> None:
     seen = _watch_the_disk(monkeypatch)
     synced = ["sync events", "sync " + log.directory.parent.name]
     log.append(CONV, event_records.TURN_STARTED, RESP)
-    # The marker is on disk, directory and all, before the turn's first event.
+    # The marker is on disk, directory and all, before the turn's first event; so is
+    # the new stream file.
     assert seen == ["write .open", *synced, "write .jsonl", *synced]
     assert _names(log) == [CONV + ".jsonl", CONV + ".open"]
     del seen[:]
+    stream = log.directory / (CONV + ".jsonl")
+    fsync = os.fsync
+
+    def _fsync(fd: int) -> None:
+        # os is the whole worker's: count only the syncs of this stream's file.
+        if os.path.samestat(os.fstat(fd), os.stat(stream)):
+            seen.append("sync file")
+        fsync(fd)
+
+    monkeypatch.setattr(event_records.os, "fsync", _fsync)
     log.append(CONV, event_records.MESSAGE_CREATED, RESP, item_id="msg_1")
     log.append(CONV, event_records.MESSAGE_CREATED, RESP, item_id="msg_2")
     log.append(CONV, event_records.TURN_COMPLETED, RESP, result="completed")
-    # No marker for the turn's other events, and none left when it ended.
-    assert seen == ["write .jsonl", *synced] * 3
+    # Each is added to the end of the file and synced: no file is written whole and no
+    # directory changes. No marker for them, and none left when the turn ended.
+    assert seen == ["sync file"] * 3
     assert _names(log) == [CONV + ".jsonl"]
     assert _seqs(EventLog(directory=log.directory).events_after(CONV, 0, 100)) == [1, 2, 3, 4]
 
@@ -1096,6 +1114,23 @@ def test_a_process_that_dies_with_a_turn_open_leaves_the_stream_broken(log) -> N
     assert _lines(log)[-1] == {"gap": 2}
     assert _names(log) == [CONV + ".jsonl"]
     assert restarted.events_after(CONV, 2, 100)["events"] == []
+
+
+def test_a_line_cut_short_by_a_process_that_died_is_left_out_and_the_rest_is_kept(log) -> None:
+    log.append(CONV, event_records.TURN_STARTED, RESP)
+    log.append(CONV, event_records.MESSAGE_CREATED, RESP, item_id="msg_1")
+    path = log.directory / (CONV + ".jsonl")
+    whole = path.read_bytes()
+    # The process dies while it adds the third event: only the start of its line is there.
+    with open(path, "ab") as stream:
+        stream.write(b'{"seq": 3, "event_id": "evt_')
+    restarted = EventLog(directory=log.directory)
+    restarted.append(CONV, event_records.TURN_COMPLETED, RESP, result="failed")
+    # Not a stream that cannot be believed: its events stay, and the cut line is gone.
+    assert path.read_bytes().startswith(whole)
+    assert [line.get("gap", line.get("seq")) for line in _lines(log)] == [1, 2, 3, 4]
+    assert _seqs(restarted.events_after(CONV, 3, 100)) == [4]
+    assert _resync(restarted, 2) == (4, 4)
 
 
 @pytest.mark.parametrize("read_first", [True, False], ids=["read", "write"])
@@ -1162,11 +1197,15 @@ def test_a_directory_that_cannot_be_synced_leaves_the_stream_broken(log, monkeyp
 
     with monkeypatch.context() as patched:
         patched.setattr(event_records, "fsync_dir", _device_error)
-        log.append(CONV, event_records.MESSAGE_CREATED, RESP, item_id="msg_1")  # never raises
-        # The second event may not survive a power loss: no cursor is continued
-        # from, and the mending is not taken as done while it cannot be synced.
+        # Added in place: the file's name is in its directory already.
+        log.append(CONV, event_records.MESSAGE_CREATED, RESP, item_id="msg_1")
+        assert _seqs(log.events_after(CONV, 1, 100)) == [2]
+        _lose_an_event(log, monkeypatch)
+        # The gap line is written whole, a new name in the directory that may not
+        # survive a power loss: no cursor is continued from, and the mending is not
+        # taken as done while it cannot be synced.
         with pytest.raises(Resync):
-            log.events_after(CONV, 1, 100)
+            log.events_after(CONV, 2, 100)
     # Synced again: a reader that was given the second event is told of the gap.
     assert _resync(log, 2) == (4, 4)
     assert [line.get("gap", line.get("seq")) for line in _lines(log)] == [1, 2, 3, 4]
