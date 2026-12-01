@@ -3264,7 +3264,7 @@ the loop would read and decode the whole transcript. Both go through one counter
 
 1. A key inside its retry deadline is not counted: `retry_eligible` would
    refuse its pass anyway. This is what stops a backed-off chat counting every
-   turn after a restart, when `_prefs_offset` starts again at 0. Both callers
+   turn after a restart, before `_prefs_offset` is read back. Both callers
    check the deadline on the loop first (one metadata read) and schedule no task
    for such a key; the worker thread checks again for a deadline armed between
    that check and the count.
@@ -3305,7 +3305,34 @@ because the prefs-only prompt asks the model to omit unchanged keys. On
 not charged, and `_prefs_retry` arms an in-memory retry-at for the key from
 `_CONSOLIDATION_BACKOFF_BASE_SECS`, doubling per consecutive empty pass up to
 `_CONSOLIDATION_BACKOFF_MAX_SECS`. `maybe_consolidate` schedules nothing for a
-key inside that deadline, and a completed prefs pass clears it. The idle throttle is set
+key inside that deadline, and a completed prefs pass clears it. The retries have
+no count cap: the window is retried at most once per deadline, and the deadline
+is in memory, so a restart retries it on the next turn.
+
+**The prefs position survives a restart.** Each completed prefs pass also writes
+its window end and the `rotation_generation` its snapshot read to the metadata
+line (`prefs_consolidated`, `prefs_consolidated_generation`) through
+`ConversationLog.mark_prefs_consolidated`, a `rewrite_metadata_line` write that
+never moves the end back and writes nothing when the generation moved. A failed
+or refused pass writes nothing. The first threshold pass for a key in a process
+reads it back (`ConversationLog.prefs_position`); an end recorded under another
+`rotation_generation` reads as no recorded end. A transcript with no recorded end
+(a new session, one written before the end was recorded, or one rotated since) starts
+at `max(last_consolidated, total - _PREFS_RESEED_MAX_ROWS)`, 120 rows: the rows
+before that stay unconsolidated for the history pass, which reads from
+`last_consolidated`, so a long chat is not re-read from its marker after a
+restart. The reseeded floor carries the generation of its row count, just as a
+recorded or in-memory floor carries its own generation. The seed is kept separately
+in `_prefs_seed` before the scheduling checks and survives every unsuccessful attempt,
+so new rows do not move its start forward on retry. It is discarded on completion
+or when its generation no longer matches. `_prefs_offset` and `_prefs_generation`
+track completed windows only. Only a completed window records a position
+on the metadata line; an uncompleted seed does not survive a restart.
+If the pass snapshots a
+new generation, it starts at that snapshot's history marker instead of skipping
+rows by the stale floor. A count spanning a generation change is discarded and
+retried on a later check, without taking the writer lock.
+The idle throttle is set
 only when the history pass completes without one. A pass that raises has already
 logged it. A count that fails to read logs a warning and skips that check.
 
@@ -3363,6 +3390,15 @@ the abandon path advance `last_consolidated` to the end of the PROMPTED prefix
 prefix would mark messages consolidated that no model has read, dropping them
 from memory silently — the same loss on the failure path as on the success path.
 A long tail therefore drains over successive passes.
+
+**A quota refusal never counts toward the abandon cap.** When the provider
+refuses the turn before any text streams with an error tagged `usage_limit` (a
+spent allowance, such as Kiro's overage limit) or `throttle` (a rate limit),
+`_call_llm` raises `_ConsolidationNotDispatched`. The span then arms the
+environment backoff (`_CONSOLIDATION_BACKOFF_BASE_SECS` doubling, capped at
+`_CONSOLIDATION_BACKOFF_MAX_SECS`, 24 h) and keeps its attempt count, so a quota
+outage of any length abandons nothing; the span is retried once the limit lifts.
+Every other billed failure still counts.
 
 **An abandoned span is announced.** When a failed attempt reaches
 `_CONSOLIDATION_MAX_ATTEMPTS`, the abandon path logs a WARNING, marks the
@@ -3504,7 +3540,8 @@ keeps appending between passes — it re-runs the same whole-session check befor
 every later pass and stops the drain once the session turns sensitive.
 
 Prefs-only passes (`include_history=False`) are bounded the same way, against
-their own window. The window is an in-memory offset handed to the pass as
+their own window. The window is the threshold pass's offset (in memory, and
+recorded on the metadata line as above) handed to the pass as
 `PrefsWindow.start`; the pass prompts the oldest budget-sized chunk from there
 and reports the count it covered in `PrefsWindow.end`, and `_threshold_pass`
 advances `_prefs_offset` to that count, so a larger window drains over later

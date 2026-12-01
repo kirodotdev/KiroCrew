@@ -272,6 +272,59 @@ def advance_consolidation_sub_offset(
     rewrite_metadata_line(self, key, build)
 
 
+def prefs_position(self: ConversationLog, key: str) -> tuple[int, int] | None:
+    """``(window end, generation)`` the preference-only pass last completed, or None.
+
+    The threshold pass keeps its window in memory and reads this once per key, so a
+    gateway restart resumes where the last completed window ended instead of at the
+    ``last_consolidated`` marker. ``None`` when nothing was recorded, a value
+    cannot be read, or it was recorded under another ``rotation_generation`` (a
+    rotation or rewrite replaced the rows it counted); the caller then seeds the
+    window itself, under the same bound as a transcript that never recorded one.
+    """
+    meta = self._read_metadata(key)
+    position = _prefs_position_of(meta)
+    if position is None or position[1] != int(meta.get("rotation_generation", 0) or 0):
+        return None
+    return position
+
+
+def _prefs_position_of(meta: dict) -> tuple[int, int] | None:
+    try:
+        end = int(meta["prefs_consolidated"])
+        generation = int(meta["prefs_consolidated_generation"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if end < 0 or generation < 0:
+        return None
+    return end, generation
+
+
+def mark_prefs_consolidated(self: ConversationLog, key: str, end: int, generation: int) -> None:
+    """Record that the preference-only pass completed its window up to row *end*.
+
+    *generation* is the ``rotation_generation`` the pass's snapshot read. Nothing is
+    written when the transcript is gone, when its generation moved since (the rows
+    *end* counted were replaced), or when a later end is already recorded for the
+    same generation, so the position never moves back.
+    """
+
+    def build(path: Path, head: str | None, _rows: Callable[[], int]) -> bytes | None:
+        if not head:
+            return None
+        meta = json.loads(head)
+        if int(meta.get("rotation_generation", 0) or 0) != generation:
+            return None
+        stored = _prefs_position_of(meta)
+        if stored is not None and stored[1] == generation and stored[0] >= end:
+            return None
+        meta["prefs_consolidated"] = end
+        meta["prefs_consolidated_generation"] = generation
+        return (json.dumps(meta) + "\n").encode("utf-8")
+
+    rewrite_metadata_line(self, key, build)
+
+
 def unconsolidated_count(self: ConversationLog, key: str) -> int:
     """Count messages not yet processed by the consolidator.
 
