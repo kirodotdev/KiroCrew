@@ -6907,6 +6907,24 @@ Because the token grants nothing, its Linux boot-relativity costs a missed prune
 rather than a wrong kill. `platform_compat._own_identity_token` is the reboot-unique
 form should a future change need one.
 
+A row whose root reads DEAD is pruned, with one INFO line, except on Windows, where a
+tree is reached only through its root's `taskkill /T` and an exited root cannot be handed
+to it, so the row is the only record naming its children. There
+`_DeadRootPruneLog.kept`, called by the startup sweep and `cleanup_orphaned_session_roots`
+(not by the periodic sweep's dry-run arm, which reads only this gateway's own rows), keeps
+a token-bearing row while a live process lists the root as its parent and is not provably
+older than the recorded token, or while the process table cannot be read. It reads the
+one snapshot that sweep already takes for the INFO line, signals nothing, and logs one
+line: a WARNING in the startup sweep, a DEBUG line on the periodic tick. The token still
+authorizes nothing; it only rules a process out, and a child is never ended on it: once
+the root's pid can be reused, a parent link plus a creation time cannot prove a process
+belongs to the tree. Residuals: the kept processes are not ended, so a person ends them;
+a grandchild under an exited intermediate names that intermediate as its parent, so with
+no live child left the row is pruned; an unrelated process whose own dead parent held the
+root's pid can keep the row, which is why the line names only possible children; and a
+kept row keeps its dead gateway in `retained_gateway_pids()`. Each lasts only as long as
+that process does.
+
 The periodic sweep's two phases do not pass a verdict between them. The kill phase
 re-reads the entry and re-applies the subtractive check, since an event-loop hop
 separates the phases and a PID can be reallocated across it. A candidate whose entry is
