@@ -4176,10 +4176,12 @@ change card, and the server is written to the template's additions record
   agent then asks for it with `source: "gateway"`. A card's params reach the
   agent that asked, so a gateway entry's env and header values are masked on
   the card (`member_capability_catalog.mask_settings`: each set value reads
-  `[REDACTED]`, the keys stay). An entry that would show any other credential
+  `[REDACTED]`, the keys stay), and so is a URL with user info or a query
+  string (`?project_ref=` as on a remote OAuth server), which every capability
+  view hides whole; the apply fills each masked value in from the gateway's
+  own entry. An entry that would show any other credential
   is refused `carries_settings`, judged by `agent_capabilities.safe_view` on
-  the real entry: a credential argument, a URL with user info or a query
-  string, a redacted setting name, or an env or header value repeated anywhere
+  the real entry: a credential argument, a redacted setting name, or an env or header value repeated anywhere
   else in the entry, which also refuses a short value such as `1` or `true`
   that an argument happens to contain; such a server is added on the MCP page.
   The entry then passes

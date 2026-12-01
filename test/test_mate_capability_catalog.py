@@ -369,6 +369,39 @@ def test_a_gateway_server_with_env_or_headers_reaches_the_card_masked(
         assert routes.gateway_matches(card["params"]) == {"github"}
 
 
+QUERY_URL = "https://mcp.example.test/mcp?project_ref=abcdefghijklmnopqrst"
+
+
+def test_a_gateway_server_whose_url_has_a_query_reaches_the_card_masked(
+    crewmate, proposed, monkeypatch
+):
+    """Every capability view hides a URL with a query, so the card masks it rather than refusing."""
+    entry = {"url": QUERY_URL, "oauth": {"clientId": "crew"}}
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.mcp._find_server_spec_anywhere",
+        lambda name: dict(entry) if name == "github" else None,
+    )
+    state = FakeState()
+    _thread(state)
+    status, body = _ask(state, {"additions": [{"server": "github", "source": "gateway"}]})
+    assert status == 200, body
+    (card,) = proposed
+    value = card["params"]["draft"]["operations"][0]["value"]
+    assert value == {"url": "[REDACTED]", "oauth": {"clientId": "crew"}}
+    assert "project_ref" not in json.dumps(card)
+    assert routes.masks_settings(value)
+    assert routes.gateway_matches(card["params"]) == {"github"}
+    # The apply fills the URL in from the gateway's own entry, never from the card.
+    assert routes.gateway_transport_behind("github", value) == entry
+    assert routes.gateway_transport_behind("github", {**value, "oauth": {}}) is None
+
+
+def test_a_url_without_a_query_is_copied_as_it_is():
+    plain = {"url": "https://mcp.example.test/mcp"}
+    assert routes.mask_settings(plain) == plain
+    assert not routes.masks_settings(plain)
+
+
 @pytest.mark.parametrize(
     "origins",
     [None, {"github": {"source": "registry", "registry_id": "io/github"}}],
@@ -735,3 +768,27 @@ def test_the_press_writes_the_crewmates_file_and_the_next_worker_carries_it(tmp_
         mate_worker.worker_additions({"mcpServers": {}}, written),
     )
     assert "@acme" in merged["tools"] and "@acme/read" in merged["allowedTools"]
+
+
+def test_the_press_writes_the_gateways_url_behind_a_masked_one(tmp_path, monkeypatch):
+    import kiro_crew.mate_capabilities as mc
+
+    mates = tmp_path / "mates"
+    mates.mkdir()
+    path = mates / f"{MEMBER}.json"
+    path.write_text(json.dumps({"name": MEMBER, "tools": [], "allowedTools": []}), "utf-8")
+    monkeypatch.setattr(mc, "mate_agents_dir", lambda: mates)
+    monkeypatch.setattr(mc, "mate_config_path", lambda _m: path)
+    monkeypatch.setattr("kiro_crew.mcp_discovery.list_servers", lambda: GATEWAY_ROWS)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.mcp._find_server_spec_anywhere",
+        lambda name: {"url": QUERY_URL} if name == "github" else None,
+    )
+
+    ops = cat.addition_operations("github", {"url": "[REDACTED]"}, [])
+    revision = mc._revision(json.loads(path.read_text("utf-8")))
+    body = {"revision": revision, "operations": ops, "preview_token": revision}
+    mc.preview(MEMBER, body, {})
+    mc.put(MEMBER, {**body, "accept_parent": [], "accept_members": []}, {})
+
+    assert json.loads(path.read_text("utf-8"))["mcpServers"]["github"] == {"url": QUERY_URL}

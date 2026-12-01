@@ -102,11 +102,24 @@ _SETTINGS_KEYS = ("env", "headers")
 SETTING_MASK = "[REDACTED]"
 
 
+def _url_is_masked(url: Any) -> bool:
+    """Whether every capability view shows *url* as :data:`SETTING_MASK`.
+
+    ``agent_capabilities.safe_view`` hides a URL with a query string or userinfo
+    whole, since either may carry a credential, so a card masks it the same way
+    and its apply fills it in from the gateway like an env or header value.
+    """
+    from kiro_crew.agent_capabilities import safe_view
+
+    return isinstance(url, str) and bool(url) and safe_view({"url": url})["url"] == SETTING_MASK
+
+
 def mask_settings(transport: Any) -> Any:
-    """*transport* with each set env and header value shown as :data:`SETTING_MASK`."""
+    """*transport* with each set env and header value, and a URL every capability
+    view hides (:func:`_url_is_masked`), shown as :data:`SETTING_MASK`."""
     if not isinstance(transport, dict):
         return transport
-    return {
+    masked = {
         k: (
             {n: SETTING_MASK if x else x for n, x in v.items()}
             if k in _SETTINGS_KEYS and isinstance(v, dict)
@@ -114,12 +127,19 @@ def mask_settings(transport: Any) -> Any:
         )
         for k, v in transport.items()
     }
+    if _url_is_masked(masked.get("url")):
+        masked["url"] = SETTING_MASK
+    return masked
 
 
 def masks_settings(entry: Any) -> bool:
-    """Whether *entry* shows any env or header value as :data:`SETTING_MASK`."""
-    return isinstance(entry, dict) and any(
-        isinstance(entry.get(k), dict) and SETTING_MASK in entry[k].values() for k in _SETTINGS_KEYS
+    """Whether *entry* shows any env or header value, or its URL, as :data:`SETTING_MASK`."""
+    return isinstance(entry, dict) and (
+        entry.get("url") == SETTING_MASK
+        or any(
+            isinstance(entry.get(k), dict) and SETTING_MASK in entry[k].values()
+            for k in _SETTINGS_KEYS
+        )
     )
 
 
@@ -357,7 +377,7 @@ async def resolve_server(
     official registry's install plan for *registry_id*, the spec
     ``/api/mcp/discover/install`` would write, under the name that install would
     give it. A card's params reach the agent that asked, so a gateway entry's env
-    and header values come back masked (:func:`mask_settings`; the apply step
+    and header values, and a URL with a query string, come back masked (:func:`mask_settings`; the apply step
     fills them in, :func:`gateway_entry_behind` or
     :func:`gateway_transport_behind`), and one carrying any other
     credential, such as an argument, is refused (``carries_settings``, with
