@@ -42,6 +42,7 @@ from kiro_crew.apps.worker_auto_approve import WorkerAutoApprove
 
 if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.children import SandboxedChild
+    from kiro_crew.apps.github_cli_sdk import GithubCliSDK
 
 
 @dataclass
@@ -166,6 +167,11 @@ class AppContext:
     # ``permissions.mcpInventory``; every call re-reads that declaration and the owner's
     # enable.
     mcp_inventory: McpInventorySDK | None = None
+    # The ``gh`` commands the gateway runs for this app with the person's ``gh`` login
+    # (seam level 32, ``github_cli_sdk``). None unless the manifest declares a
+    # ``permissions.githubCli`` command; every call re-reads that declaration, the
+    # approved set and the owner's enable.
+    github_cli: GithubCliSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -597,6 +603,14 @@ def build_app_context(
 
     webhook_source = WebhookSourceSDK(app_name) if perms.get("webhookSource") is True else None
     mcp_inventory = McpInventorySDK(app_name) if perms.get("mcpInventory") is True else None
+    github_cli = None
+    if perms.get("githubCli"):
+        # Deferred, like the sandboxed child's: this module keeps its light import.
+        from kiro_crew.apps.github_cli_commands import declared_commands
+        from kiro_crew.apps.github_cli_sdk import GithubCliSDK
+
+        if declared_commands(perms.get("githubCli")):
+            github_cli = GithubCliSDK(app_name)
 
     return AppContext(
         name=app_name,
@@ -620,4 +634,5 @@ def build_app_context(
         webhook_source=webhook_source,
         browser_sdk=browser_sdk_for(app_name, perms, http_app=http_app),
         mcp_inventory=mcp_inventory,
+        github_cli=github_cli,
     )

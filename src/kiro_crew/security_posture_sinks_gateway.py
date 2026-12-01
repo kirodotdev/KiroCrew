@@ -1163,6 +1163,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "whole. Output the pass cannot redact is dropped and the child stopped.",
     ),
     (
+        "An app's gh output",
+        "apps/github_cli_sdk.py",
+        "The stdout and stderr of a gh command the gateway ran for an app through "
+        "`ctx.github_cli` (App Kit seam level 32), on their way to the app. Both are "
+        "passed through `redact_via_context` (both scanners) under `always_scan`, so a "
+        "token gh printed is replaced before the app reads it. The token itself is never "
+        "in the app's environment: the gateway spawns gh and passes the app no env.",
+    ),
+    (
         "A Bot's held limits on its Profile tab",
         "mate_held_rules.py",
         "The stored text of each limit a Bot's move held for a person, on its way "

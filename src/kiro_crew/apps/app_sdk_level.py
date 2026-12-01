@@ -169,6 +169,12 @@ recorded and never from a header or an address alone; every refusal writes a den
 row. It also gives the pod CLI's read verbs one JSON document each: ``pod url
 --json`` and ``pod logs --json`` are new, and ``pod status --json`` names the pod's
 service unit and isolated home, so an app that drives the CLI reads no pod internals.
+
+Level 32 adds ``permissions.githubCli`` and ``ctx.github_cli``: the gateway runs an app's
+own ``gh`` commands with the person's ``gh`` login, only the shapes of the frozen catalog
+the app declares (shown at install, an added one held for the owner), each call matched
+whole, checked against the live declaration, the approved set and the owner's enable,
+audited, and answered with redacted output. The token never reaches the app.
 """
 
-APP_SDK_LEVEL = 31
+APP_SDK_LEVEL = 32

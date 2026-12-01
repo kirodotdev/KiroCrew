@@ -81,8 +81,8 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
-#: (app-kit-platform.md §32a, §32b, §36, §40, §48, §49). An app reads them as ``ctx.<seam>`` or
-#: feature-detects them with ``getattr(<context>, "<seam>", None)``.
+#: (app-kit-platform.md §32a, §32b, §36, §40, §48, §49, §50). An app reads them as
+#: ``ctx.<seam>`` or feature-detects them with ``getattr(<context>, "<seam>", None)``.
 _CONTEXT_SEAMS = {
     "turns": 2,
     "untrusted": 2,
@@ -104,6 +104,7 @@ _CONTEXT_SEAMS = {
     "entry_point_admission": 26,
     "start_sandboxed_child": 29,
     "is_local_internal_caller": 31,
+    "github_cli": 32,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -209,8 +210,9 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     ``contributes.memoryProviders`` at level 8, and at level 10
     ``permissions.chatLaunch`` and any ``credentialMasks`` again, where the agent tool
     gate fences an installed app's masks as it fences the built-ins', a page's
-    ``opensPathParam`` at level 21, ``permissions.mcpInventory`` at level 25 and
-    ``permissions.sandboxedChildren`` at level 29), the context
+    ``opensPathParam`` at level 21, ``permissions.mcpInventory`` at level 25,
+    ``permissions.sandboxedChildren`` at level 29 and ``permissions.githubCli`` at level
+    32), the context
     seams any non-test ``.py`` file reaches, the backend SDK package (level 7) any of
     them names, and, once one of them names the package, each backend SDK name or
     keyword published above level 7 that any of them mentions, at that name's level,
@@ -279,6 +281,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json ui.pages opensPathParam"] = 21
     if permissions.get("sandboxedChildren") is True:
         uses["app.json permissions.sandboxedChildren"] = 29
+    if isinstance(permissions.get("githubCli"), list) and permissions["githubCli"]:
+        uses["app.json permissions.githubCli"] = 32
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)

@@ -104,5 +104,10 @@
  * Level 31 adds the backend's `ctx.is_local_internal_caller`, the gateway's own
  * verdict that a route's request came from a local Kiro Crew process, and JSON on the
  * pod CLI's read verbs; the dashboard gains nothing at that level.
+ *
+ * Level 32 adds the backend's `ctx.github_cli`, granted by `permissions.githubCli`: the
+ * gateway runs the app's declared `gh` commands with the person's login and hands back
+ * redacted output. The dashboard lists the commands at the trust prompt and holds an
+ * added one on the app's page; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 31
+export const APP_SDK_LEVEL = 32

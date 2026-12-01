@@ -457,6 +457,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  MCP:       sees the names of your MCP servers and their tools, never their")
         lines.append("             commands or settings, and may start one you turned on to")
         lines.append("             list its tools")
+    if perms.githubCli:
+        lines.append("  GitHub:    the gateway runs these gh commands for it with your gh login;")
+        lines.append("             the app gets their redacted output, never your token:")
+        lines.extend(f"             {command}" for command in perms.githubCli)
 
     if not lines:
         return "  No special permissions required"

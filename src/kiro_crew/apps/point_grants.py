@@ -284,6 +284,19 @@ register_permission_grants(
 )
 
 
+def _github_cli_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.github_cli_commands import github_cli_grant_entries  # noqa: PLC0415
+
+    return github_cli_grant_entries(permissions)
+
+
+#: ``github_cli_commands.GRANT_FAMILY`` (``permissions.githubCli``), named here so
+#: registering it imports nothing. Explicit-only: a set stored before this host knew the
+#: key approves no command, because the owner was never shown one.
+register_permission_grants(("githubCli",), _github_cli_grant_entries, explicit_only=True)
+
+
 def _frame_source_grant_entries(ui: Any) -> dict[str, list[str]]:
     # Deferred: ``frame_sources`` stays off the path an MCP server walks before its
     # tool list, which has a module budget (``test_mcp_listing_import_budget``).
