@@ -630,10 +630,10 @@ value or entry that is neither an object nor `null`,
 `credential_paths_unresolved`). The code is logged and SEL-audited (`chat.side_turn`, `denied`); the
 panel shows a generic message without it. The turn never runs under the base agent.
 
-**Orphaned derived specs are reaped.** kiro-cli lists every file in the
-registry as a selectable agent, so a derived spec whose base was deleted, or
-whose checkout was removed or does not declare the agent, would otherwise
-stay selectable for good. `side_readonly_spec.reap_orphaned_readonly_specs`
+**Orphaned derived specs are reaped; stale ones are doctor's.** kiro-cli lists
+every file in the registry as a selectable agent, so a derived spec whose base
+was deleted, or whose checkout was removed or does not declare the agent, would
+otherwise stay selectable for good. `side_readonly_spec.reap_orphaned_readonly_specs`
 runs in the gateway's boot agents-dir janitor task and on the hourly sweep
 wake, off the event loop and skipped in test mode. It removes a file only when
 all of these hold: it is a regular `.json` file directly in the registry
@@ -641,7 +641,30 @@ all of these hold: it is a regular `.json` file directly in the registry
 hardened reader refuses a hardlink); its declared `name` equals its stem and is
 the derived name of the base its owner-marked `description` names; no provider
 in the session registry was spawned under it; and the base does not resolve
-where publication looks. A user-scope base resolves while any
+where publication looks. A derived spec whose base is live but whose
+`mcpServers` still name a previous install's commands (publication rewrites the
+file only on a side turn) is NOT the reaper's: judging it means stat-ing paths
+the spec text names, which the gateway never does unprompted on a shared,
+user-writable registry. `kirocrew doctor` removes it instead, through
+`side_readonly_spec.remove_stale_readonly_spec` (`cli.md` § doctor item 29),
+after doctor's own managed rebuild, so a path the rebuild just cleared from the
+base counts as stale in the copy. That removal re-reads the file under the
+publication lock and judges the owner shape and the staleness again before
+unlinking the inode it judged: the copy's dead paths
+(`doctor_deadpath.spec_dead_paths`, the walk doctor runs) must not be named by
+the current base, compared by text (`doctor_deadpath.server_path_rows`, no path
+of the base is probed), because a dead path the base itself carries (the user's
+MCP file sets it) would be derived straight back on the next side turn, so the
+copy is kept and the base's own doctor row is the finding; a base that cannot
+be read keeps the copy too. On Windows a copy holding a UNC spelling outside
+the shares `hooks.unc_probe_allowed` admits is kept with no path probed
+(`os.path.exists` on a UNC path opens an SMB connection to the host it names),
+and a project variant's base is read only through the checkout and
+`.kiro/agents` that `hooks.validate_file_path` and `_project_scope_denied`
+admit, the same two screens the orphan check applies (`_screened_checkout`).
+Doctor recognises the derived spec by the owner marker, never by the
+`--readonly` name, so a user's own agent called that stays a foreign spec it
+never touches. A user-scope base resolves while any
 `<agent>.json`/`.md` entry exists, `agent.agent_spec_path` finds a spec
 declaring it (two declaring it still resolves), or
 `member_essential_context.linked_global_template_spec` finds a linked entry
@@ -655,7 +678,9 @@ it), and one whose `.kiro/agents` holds a spec-named link (never followed) are
 kept. The base is judged
 again under the lock publication holds from its base read to its write, with
 an `lstat` identity check, just before the unlink, so a racing publication
-either keeps its file or writes it again. A removal calls
+either keeps its file or writes it again; against a publication from another
+process (the gateway, while doctor runs) the lock holds nothing and the inode
+check is the guard, and a copy a side turn rewrote healthy meanwhile is kept. A removal calls
 `clear_list_agents_cache` (moving the spec generation every agents-dir memo
 revision carries) and refreshes the materialized-agent snapshot. Nothing
 removed could serve a turn: a side turn whose base does not resolve is refused
