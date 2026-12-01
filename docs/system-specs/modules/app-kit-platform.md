@@ -13415,7 +13415,11 @@ redactor unchanged.
 **Local files only inside the call's own staging directory.** `staging(prefix)` is a `with`
 block around `deploy/transfer_staging.pinned_staging`: a private directory under the
 `aws-control-staging` leaf of the data home, which every agent sandbox masks, cut owner-only
-under a pinned root and itself pinned, and removed on exit. It answers a `StagingDir`
+under a pinned root and itself pinned, and removed on exit. Each component is created and
+then opened through the pin of the one above it (the data home, by its resolved path, then
+the leaf, then the call's directory), and that open refuses a link or reparse point at the
+name, so no name is checked for a link and then resolved again
+(`test_a_component_swapped_for_a_link_after_its_create_is_refused`). It answers a `StagingDir`
 (`path`, `dir_fd`), live only while the block is open and only for the SDK that cut it,
 compared by identity (`staging_not_owned`). The only local files a call names are inside
 that directory (`file_not_allowed` otherwise): an upload's `--body` is a single-linked

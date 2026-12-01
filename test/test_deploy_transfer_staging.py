@@ -55,8 +55,48 @@ def test_a_link_at_the_root_is_refused(data_home, tmp_path) -> None:
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     make_dir_link(data_home / staging.STAGING_DIR_LEAF, elsewhere)
-    with pytest.raises(ValueError, match="not a real directory"):
-        staging.staging_root()
+    with pytest.raises(OSError):
+        with staging.pinned_staging("call-"):
+            pass
+    assert list(elsewhere.iterdir()) == [], "a directory was cut through the link"
+
+
+def _swap_after_create(monkeypatch, tmp_path, swaps):
+    """Make each created directory whose name *swaps* accepts a link to a decoy at once.
+
+    The swap lands between the create and the open that pins the name, the window a
+    screen-then-resolve would leave open.
+    """
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    (decoy / "keep").write_text("decoy", encoding="utf-8")
+    create = staging._make_dir_in
+
+    def _create_then_swap(parent, name):
+        create(parent, name)
+        if swaps(name):
+            planted = Path(parent.path) / name
+            planted.rmdir()
+            make_dir_link(planted, decoy)
+
+    monkeypatch.setattr(staging, "_make_dir_in", _create_then_swap)
+    return decoy
+
+
+@pytest.mark.parametrize("component", ["root", "call directory"])
+def test_a_component_swapped_for_a_link_after_its_create_is_refused(
+    data_home, tmp_path, monkeypatch, component
+) -> None:
+    """Each component is opened through its parent's pin, so the swap is refused, not used."""
+    if component == "root":
+        decoy = _swap_after_create(monkeypatch, tmp_path, lambda n: n == staging.STAGING_DIR_LEAF)
+    else:
+        decoy = _swap_after_create(monkeypatch, tmp_path, lambda n: n.startswith("call-"))
+    with pytest.raises(OSError):
+        with staging.pinned_staging("call-"):
+            pytest.fail("a staging directory was handed out through a link")
+    assert [p.name for p in decoy.iterdir()] == ["keep"], "the decoy was written or emptied"
+    assert (decoy / "keep").read_text(encoding="utf-8") == "decoy"
 
 
 def test_the_lift_is_every_spelling_of_the_directory(data_home, monkeypatch) -> None:

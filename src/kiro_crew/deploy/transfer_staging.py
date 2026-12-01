@@ -8,6 +8,8 @@ writing with the gateway's reach, would land the bytes wherever the link names. 
 file is staged under :data:`STAGING_DIR_LEAF`, a top-level leaf of the data home that
 every agent sandbox bind-masks (``sandbox._CREW_HIDDEN_LEAVES``; a test pins the two
 equal), in a fresh private directory that is pinned before anything inside it is named.
+Each component is reached through the pin of the one above it, so no name is checked
+for a link and then resolved again.
 
 Core owns it, so the MicroVM control calls (``cloud/microvm/api.py``) and an app's own
 CLI calls (``apps/aws_cli_sdk.py``) cut their directories from the same root, and no
@@ -23,9 +25,10 @@ refuses when the staging root sits beneath an independently masked directory.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
+import secrets
 import shutil
-import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -38,59 +41,95 @@ from kiro_crew import platform_compat
 #: masked from the CLI child, whereas this one is exactly what that child is granted.
 STAGING_DIR_LEAF = "aws-control-staging"
 
+#: Tries at an unused per-call directory name before giving up.
+_NAME_TRIES = 64
+
 
 class StagingShadowed(ValueError):
     """The staging root sits beneath another masked directory; lifting it would unmask that."""
 
 
-def staging_root() -> Path:
-    """The owner-only staging root under the data home, created if it is missing.
+def _restrict_to_owner(pinned: platform_compat.PinnedDirectory) -> None:
+    """Make *pinned* owner-only through its pin, never by a name that could move."""
+    if platform_compat.IS_POSIX:
+        platform_compat.fchmod_safe(pinned.fileno(), 0o700)
+    else:
+        # Windows has no descriptor ACL call; the held handle keeps the name on the
+        # directory it pinned (no rename or delete while it is open).
+        platform_compat.restrict_dir_to_owner(pinned.path)
 
-    On a sandboxed host it already exists before any agent runs: the sandbox
+
+def _make_dir_in(parent: platform_compat.PinnedDirectory, name: str) -> None:
+    """Create *name* in *parent*, relative to the pin where the platform allows it."""
+    if platform_compat.IS_POSIX:
+        os.mkdir(name, 0o700, dir_fd=parent.fileno())
+    else:
+        os.mkdir(os.path.join(parent.path, name))
+
+
+def _pinned_root() -> platform_compat.PinnedDirectory:
+    """The owner-only staging root under the data home, created if missing, and pinned.
+
+    No name is screened and then used. The data home is pinned by its resolved path,
+    since the operator may keep it behind a link of their own; the leaf is created
+    relative to that pin and then opened through it, and that open is the refusal:
+    ``O_NOFOLLOW | O_DIRECTORY`` on POSIX, an open that follows no reparse point and
+    must sit in the pinned home on Windows. A link or junction at the leaf, there before
+    the call or planted between the create and the open, is refused, never followed.
+
+    On a sandboxed host the leaf already exists before any agent runs: the sandbox
     materializes it before every namespace spawn, because a mask can only bind over a
-    name that exists. The ``mkdir`` matters only where nothing masks it (sandbox off,
-    Windows). A link or junction at the name, or a root that resolves anywhere but
-    directly under the data home, is refused rather than followed.
+    name that exists.
     """
     from kiro_crew.config.paths import data_home
 
-    base = data_home()
-    staging = base / STAGING_DIR_LEAF
-    if platform_compat.is_link_or_junction(staging):
-        raise ValueError("the transfer staging directory is not a real directory")
-    # No parents=True: the leaf sits directly under the data home, which exists for as
-    # long as the gateway does, so a missing parent is a real error.
-    staging.mkdir(exist_ok=True)
-    # Re-checked after mkdir: exist_ok accepts a pre-existing link, and resolving both
-    # sides catches a component swapped higher up.
-    if staging.resolve() != (base.resolve() / STAGING_DIR_LEAF):
-        raise ValueError("the transfer staging directory resolves outside the data home")
-    if not staging.is_dir():
-        raise ValueError("the transfer staging directory is not a real directory")
-    _restrict_to_owner(staging)
-    return staging
+    # Pinned by the resolved path, named by the operator's own spelling: paths handed
+    # out stay the ones the sandbox masks and the callers compare against.
+    spelling = os.fspath(data_home())
+    home = platform_compat.PinnedDirectory(
+        platform_compat.pin_directory(os.path.realpath(spelling)), spelling
+    )
+    try:
+        try:
+            _make_dir_in(home, STAGING_DIR_LEAF)
+        except FileExistsError:
+            pass
+        root = home.child(STAGING_DIR_LEAF)
+    finally:
+        home.close()
+    try:
+        _restrict_to_owner(root)
+    except BaseException:
+        root.close()
+        raise
+    return root
 
 
-def _restrict_to_owner(path: Path) -> None:
-    if platform_compat.IS_POSIX:
-        platform_compat.chmod_safe(str(path), 0o700)
-    else:
-        platform_compat.restrict_dir_to_owner(str(path))
+def _cut_child(root: platform_compat.PinnedDirectory, prefix: str) -> str:
+    """Create a fresh directory named ``<prefix><random>`` in *root*; its name."""
+    for _ in range(_NAME_TRIES):
+        name = prefix + secrets.token_hex(6)
+        try:
+            _make_dir_in(root, name)
+        except FileExistsError:
+            continue
+        return name
+    raise FileExistsError(errno.EEXIST, "no unused staging directory name", root.path)
 
 
 @contextlib.contextmanager
 def pinned_staging(prefix: str) -> Iterator[tuple[Path, int]]:
-    """A private directory under :func:`staging_root` and its pinned descriptor.
+    """A private directory under the staging root and its pinned descriptor.
 
     Yields ``(path, dir_fd)`` for the scope and removes both on exit. The root is
-    pinned first, before ``mkdtemp`` names a child under it, so a root swapped for a
-    link between the check and the create cannot place the child elsewhere; then the
-    child is pinned (:func:`platform_compat.pin_directory` refuses a link or reparse
-    point at the name). On POSIX the descriptor is a resolution root for the caller's
-    own opens; on Windows holding a directory blocks its rename and the rename of
-    every directory above it. The child is owner-only on both. On exit the
-    descriptors close before the tree is removed, because on Windows the pin is what
-    would make the removal fail.
+    pinned first (:func:`_pinned_root`), the directory is created relative to that pin,
+    and it is then opened through the pin, which refuses a link or reparse point at
+    its name, so neither name is resolved twice. On POSIX the descriptor is a
+    resolution root for the caller's own opens; on Windows holding a directory blocks
+    its rename and the rename of every directory above it. The directory is owner-only
+    on both. On exit its descriptor closes before the tree is removed, because on
+    Windows the pin is what would make the removal fail; the root stays pinned until
+    the removal is done.
 
     *prefix* is the first part of the directory's name, so it may not name a path.
     """
@@ -98,27 +137,23 @@ def pinned_staging(prefix: str) -> Iterator[tuple[Path, int]]:
         raise ValueError("a staging prefix is a plain name, not a path")
     if os.altsep and os.altsep in prefix:
         raise ValueError("a staging prefix is a plain name, not a path")
-    root = staging_root()
-    root_fd = platform_compat.pin_directory(str(root))
+    root = _pinned_root()
     try:
-        tmp = tempfile.mkdtemp(prefix=prefix, dir=str(root))
-    except BaseException:
-        os.close(root_fd)
-        raise
-    try:
-        dir_fd = platform_compat.pin_directory(tmp)
-    except BaseException:
-        os.close(root_fd)
-        shutil.rmtree(tmp, ignore_errors=True)
-        raise
-    try:
-        _restrict_to_owner(Path(tmp))
-        yield Path(tmp), dir_fd
+        name = _cut_child(root, prefix)
+        path = Path(root.path) / name
+        try:
+            child = root.child(name)
+        except BaseException:
+            shutil.rmtree(path, ignore_errors=True)
+            raise
+        try:
+            _restrict_to_owner(child)
+            yield path, child.fileno()
+        finally:
+            child.close()
+            shutil.rmtree(path, ignore_errors=True)
     finally:
-        if dir_fd >= 0:
-            os.close(dir_fd)
-        os.close(root_fd)
-        shutil.rmtree(tmp, ignore_errors=True)
+        root.close()
 
 
 def cli_window_dirs(path: str | os.PathLike[str]) -> tuple[str, ...]:
@@ -156,5 +191,4 @@ __all__ = [
     "StagingShadowed",
     "cli_window_dirs",
     "pinned_staging",
-    "staging_root",
 ]
