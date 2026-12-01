@@ -32,10 +32,14 @@ pytestmark = pytest.mark.xdist_group(name="supervised_child_trees")
 
 _CODE = Path(supervisor.__file__).read_text(encoding="utf-8")
 
-# A command that starts a helper in the same group, records the helper's pid
-# atomically, and then waits on it (``exit`` > 0 exits instead, leaving the helper).
+# A command that records its own pid, starts a helper in the same group, records the
+# helper's pid, each atomically, and then waits on it (``exit`` > 0 exits instead,
+# leaving the helper).
 _COMMAND = """
 import os, subprocess, sys, time
+with open({pid_file!r} + ".command.tmp", "w") as out:
+    out.write(str(os.getpid()))
+os.replace({pid_file!r} + ".command.tmp", {pid_file!r} + ".command")
 helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
 with open({pid_file!r} + ".tmp", "w") as out:
     out.write(str(helper.pid))
@@ -169,7 +173,13 @@ def test_the_group_ends_when_the_owner_lets_go_after_the_command_exited(tmp_path
     # owner lets go, and then it is ended too.
     with _controlled(tmp_path, "--stop-grace=0", exit_code=5) as (proc, write_end, pid_file):
         helper = _read_pid(pid_file)
-        wait_until(lambda: _alive(helper) and proc.poll() is None, timeout=FALLBACK_TIMEOUT_SECS)
+        command = _read_pid(pid_file.with_name(pid_file.name + ".command"))
+        # Only once the command has exited is its status 5 whatever the release does.
+        wait_until(
+            lambda: not _alive(command) and _alive(helper) and proc.poll() is None,
+            timeout=FALLBACK_TIMEOUT_SECS,
+            describe=lambda: f"command {command} alive={_alive(command)}",
+        )
         os.close(write_end)
         assert proc.wait(timeout=FALLBACK_TIMEOUT_SECS) == 5
         wait_until(
