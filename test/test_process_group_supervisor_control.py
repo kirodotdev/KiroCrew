@@ -45,6 +45,9 @@ if {exit_code!r}:
 helper.wait()
 """
 
+#: The descriptor the high case hands the supervisor: past ``select()``'s 1024 limit.
+_HIGH_FD = 2000
+
 # The owner: holds the write end, starts the supervisor with the read end, records the
 # supervisor's pid, then waits to be killed.
 _OWNER = """
@@ -54,9 +57,9 @@ if {high_fd!r}:
     # A descriptor past select()'s 1024 limit, as a busy owner can hand on.
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 4096), hard))
-    os.dup2(read_end, 2000)
+    os.dup2(read_end, {high_fd_number!r})
     os.close(read_end)
-    read_end = 2000
+    read_end = {high_fd_number!r}
 proc = subprocess.Popen(
     [sys.executable, "-I", "-c", {code!r}, "--control-fd=%d" % read_end, "--stop-grace=0",
      {python!r}, "-c", {command!r}],
@@ -180,6 +183,11 @@ def test_the_group_ends_when_the_owner_lets_go_after_the_command_exited(tmp_path
 @reaping
 @pytest.mark.parametrize("high_fd", [False, True], ids=["low-fd", "fd-2000"])
 def test_the_owner_exiting_ends_the_group_it_held(tmp_path: Path, high_fd: bool) -> None:
+    if high_fd:
+        resource = pytest.importorskip("resource")
+        hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+        if hard != resource.RLIM_INFINITY and hard <= _HIGH_FD:
+            pytest.skip(f"the hard RLIMIT_NOFILE ({hard}) leaves no descriptor {_HIGH_FD}")
     pid_file = tmp_path / "helper.pid"
     owner_file = tmp_path / "supervisor.pid"
     command = _COMMAND.format(pid_file=str(pid_file), exit_code=0)
@@ -193,6 +201,7 @@ def test_the_owner_exiting_ends_the_group_it_held(tmp_path: Path, high_fd: bool)
                 command=command,
                 owner_file=str(owner_file),
                 high_fd=high_fd,
+                high_fd_number=_HIGH_FD,
             ),
         ],
         cwd=tmp_path,
