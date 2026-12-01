@@ -298,34 +298,43 @@ def _terminate_survivors(pgid: int, own_pid: int, grace: float = _REAP_GRACE_SEC
         pass
 
 
+def _control_released(control_fd: int) -> bool:
+    """Whether the owner let go of the control pipe, waiting at most one poll interval.
+
+    ``poll`` rather than ``select``, which cannot watch a descriptor numbered 1024 or
+    more. The read end turns readable at end of file, when the owner closed its end or
+    exited, and a channel poll cannot watch is read as the owner gone.
+    """
+    try:
+        watcher = select.poll()
+        watcher.register(control_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+        return bool(watcher.poll(int(_POLL_SECONDS * 1000)))
+    except (OSError, ValueError):
+        return True
+
+
 def _wait_under_control(
     child_pid: int, pgid: int, own_pid: int, control_fd: int, grace: float
-) -> int:
+) -> tuple[int, bool]:
     """Wait for the command; end the whole group once the owner lets go of it.
 
     The owner holds the only write end of *control_fd*. It closes that end to stop
     the command, and the kernel closes it when the owner exits for any reason, a
-    SIGKILL included, so a group this supervisor leads never outlives its owner.
-    Either way the read end turns readable (end of file) and every member is ended
-    the way survivors are (:func:`_terminate_survivors`: SIGTERM, *grace*, SIGKILL),
-    each pinned by a pidfd before it is signalled. The owner itself signals nothing.
-    Returns the command's wait status.
+    SIGKILL included. Either way the group is ended the way survivors are
+    (:func:`_terminate_survivors`: SIGTERM, *grace*, SIGKILL, each member pinned by a
+    pidfd before it is signalled). The owner itself signals nothing. Returns the
+    command's wait status and whether the owner had let go; :func:`main` keeps
+    watching the pipe while anything the command left is still in the group.
     """
-    stopping = False
+    released = False
     while True:
         pid, status = os.waitpid(child_pid, os.WNOHANG)
         if pid == child_pid:
-            return status
-        if stopping:
+            return status, released
+        if released:
             time.sleep(_POLL_SECONDS)
-            continue
-        try:
-            readable, _, _ = select.select([control_fd], [], [], _POLL_SECONDS)
-        except OSError:
-            # A channel select() cannot watch is read as the owner gone.
-            readable = [control_fd]
-        if readable:
-            stopping = True
+        elif _control_released(control_fd):
+            released = True
             _terminate_survivors(pgid, own_pid, grace)
 
 
@@ -425,8 +434,9 @@ def main() -> None:
 
     own_pid = os.getpid()
     pgid = os.getpgrp()
+    released = False
     if control_fd is not None:
-        status = _wait_under_control(child_pid, pgid, own_pid, control_fd, grace)
+        status, released = _wait_under_control(child_pid, pgid, own_pid, control_fd, grace)
     else:
         _, status = os.waitpid(child_pid, 0)
     if reap_survivors and pgid == own_pid and can_reap():
@@ -444,7 +454,13 @@ def main() -> None:
         except OSError:
             # Unknown membership must not release the identity anchor.
             pass
-        time.sleep(_POLL_SECONDS)
+        if control_fd is None or released:
+            time.sleep(_POLL_SECONDS)
+        elif _control_released(control_fd):
+            # The owner let go while the command's leftovers are still in the group,
+            # which never outlives it either.
+            released = True
+            _terminate_survivors(pgid, own_pid, grace)
     raise SystemExit(_exit_code(status))
 
 

@@ -22,7 +22,7 @@ import pytest
 
 from kiro_crew import _process_group_supervisor as supervisor
 from kiro_crew import platform_compat
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 reaping = pytest.mark.skipif(not supervisor.can_reap(), reason="reaping needs Linux pidfd support")
 posix_only = pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="POSIX process groups")
@@ -45,10 +45,17 @@ helper.wait()
 # The owner: holds the write end, starts the supervisor with the read end, records the
 # supervisor's pid, then waits to be killed.
 _OWNER = """
-import os, subprocess, sys, time
+import os, resource, subprocess, sys, time
 read_end, write_end = os.pipe()
+if {high_fd!r}:
+    # A descriptor past select()'s 1024 limit, as a busy owner can hand on.
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 4096), hard))
+    os.dup2(read_end, 2000)
+    os.close(read_end)
+    read_end = 2000
 proc = subprocess.Popen(
-    [sys.executable, "-I", "-c", {code!r}, "--control-fd=%d" % read_end, "--stop-grace=1",
+    [sys.executable, "-I", "-c", {code!r}, "--control-fd=%d" % read_end, "--stop-grace=0",
      {python!r}, "-c", {command!r}],
     pass_fds=(read_end,),
     start_new_session=True,
@@ -73,7 +80,9 @@ def _alive(pid: int) -> bool:
 
 
 def _read_pid(path: Path) -> int:
-    return int(wait_until(lambda: path.is_file() and path.read_text(), timeout=30))
+    return int(
+        wait_until(lambda: path.is_file() and path.read_text(), timeout=FALLBACK_TIMEOUT_SECS)
+    )
 
 
 @contextlib.contextmanager
@@ -114,33 +123,60 @@ def _controlled(
             helper = int(pid_file.read_text())
             if own_group and _alive(helper):
                 supervisor._signal_member(helper, proc.pid, signal.SIGKILL)
-        proc.wait(timeout=60)
+        proc.wait(timeout=FALLBACK_TIMEOUT_SECS)
 
 
 @posix_only
 @reaping
 def test_closing_the_control_pipe_ends_the_whole_group(tmp_path: Path) -> None:
-    with _controlled(tmp_path, "--stop-grace=1") as (proc, write_end, pid_file):
+    with _controlled(tmp_path, "--stop-grace=0") as (proc, write_end, pid_file):
         helper = _read_pid(pid_file)
         assert proc.poll() is None and _alive(helper)
         os.close(write_end)
-        code = proc.wait(timeout=30)
-        assert code == 128 + signal.SIGTERM
-        wait_until(lambda: not _alive(helper), timeout=10, describe=lambda: f"{helper} alive")
+        code = proc.wait(timeout=FALLBACK_TIMEOUT_SECS)
+        # With no grace the SIGKILL can land before the SIGTERM is handled.
+        assert code in (128 + signal.SIGTERM, 128 + signal.SIGKILL)
+        wait_until(
+            lambda: not _alive(helper),
+            timeout=FALLBACK_TIMEOUT_SECS,
+            describe=lambda: f"{helper} alive",
+        )
 
 
 @posix_only
 @reaping
 def test_the_command_exit_code_passes_through_and_what_it_left_is_ended(tmp_path: Path) -> None:
     with _controlled(tmp_path, "--reap-survivors", exit_code=3) as (proc, _write_end, pid_file):
-        assert proc.wait(timeout=30) == 3
+        assert proc.wait(timeout=FALLBACK_TIMEOUT_SECS) == 3
         helper = int(pid_file.read_text())
-        wait_until(lambda: not _alive(helper), timeout=10, describe=lambda: f"{helper} alive")
+        wait_until(
+            lambda: not _alive(helper),
+            timeout=FALLBACK_TIMEOUT_SECS,
+            describe=lambda: f"{helper} alive",
+        )
 
 
 @posix_only
 @reaping
-def test_the_owner_exiting_ends_the_group_it_held(tmp_path: Path) -> None:
+def test_the_group_ends_when_the_owner_lets_go_after_the_command_exited(tmp_path: Path) -> None:
+    # No --reap-survivors: the helper the command left stays in the group until the
+    # owner lets go, and then it is ended too.
+    with _controlled(tmp_path, "--stop-grace=0", exit_code=5) as (proc, write_end, pid_file):
+        helper = _read_pid(pid_file)
+        wait_until(lambda: _alive(helper) and proc.poll() is None, timeout=FALLBACK_TIMEOUT_SECS)
+        os.close(write_end)
+        assert proc.wait(timeout=FALLBACK_TIMEOUT_SECS) == 5
+        wait_until(
+            lambda: not _alive(helper),
+            timeout=FALLBACK_TIMEOUT_SECS,
+            describe=lambda: f"{helper} alive",
+        )
+
+
+@posix_only
+@reaping
+@pytest.mark.parametrize("high_fd", [False, True], ids=["low-fd", "fd-2000"])
+def test_the_owner_exiting_ends_the_group_it_held(tmp_path: Path, high_fd: bool) -> None:
     pid_file = tmp_path / "helper.pid"
     owner_file = tmp_path / "supervisor.pid"
     command = _COMMAND.format(pid_file=str(pid_file), exit_code=0)
@@ -153,6 +189,7 @@ def test_the_owner_exiting_ends_the_group_it_held(tmp_path: Path) -> None:
                 python=os.path.realpath(sys.executable),
                 command=command,
                 owner_file=str(owner_file),
+                high_fd=high_fd,
             ),
         ],
         cwd=tmp_path,
@@ -162,13 +199,17 @@ def test_the_owner_exiting_ends_the_group_it_held(tmp_path: Path) -> None:
         supervised = _read_pid(owner_file)
         assert _alive(helper) and _alive(supervised)
         owner.kill()
-        owner.wait(timeout=30)
-        wait_until(lambda: not _alive(helper), timeout=30, describe=lambda: f"{helper} alive")
-        wait_until(lambda: not _alive(supervised), timeout=30)
+        owner.wait(timeout=FALLBACK_TIMEOUT_SECS)
+        wait_until(
+            lambda: not _alive(helper),
+            timeout=FALLBACK_TIMEOUT_SECS,
+            describe=lambda: f"{helper} alive",
+        )
+        wait_until(lambda: not _alive(supervised), timeout=FALLBACK_TIMEOUT_SECS)
     finally:
         if owner.poll() is None:
             owner.kill()
-            owner.wait(timeout=30)
+            owner.wait(timeout=FALLBACK_TIMEOUT_SECS)
 
 
 @posix_only
@@ -192,7 +233,7 @@ def test_a_control_fd_that_is_not_a_pipe_is_refused_before_the_command_runs(
             ],
             pass_fds=(fd,),
             start_new_session=True,
-            timeout=60,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
     assert proc.returncode == 127
     assert not marker.exists()
@@ -202,7 +243,7 @@ def test_a_control_fd_that_is_not_a_pipe_is_refused_before_the_command_runs(
 @reaping
 def test_control_mode_refuses_a_supervisor_that_does_not_lead_its_group(tmp_path: Path) -> None:
     with _controlled(tmp_path, own_group=False) as (proc, _write_end, pid_file):
-        assert proc.wait(timeout=30) == 127
+        assert proc.wait(timeout=FALLBACK_TIMEOUT_SECS) == 127
         assert not pid_file.exists()
 
 
@@ -220,3 +261,16 @@ def test_a_control_fd_that_names_no_inherited_pipe_is_refused(raw: str) -> None:
     with pytest.raises(SystemExit) as refused:
         supervisor._parse_control_fd(raw)
     assert refused.value.code == 127
+
+
+@posix_only
+def test_the_control_pipe_reads_released_only_once_the_owner_lets_go() -> None:
+    read_end, write_end = os.pipe()
+    try:
+        assert supervisor._control_released(read_end) is False
+        os.close(write_end)
+        assert supervisor._control_released(read_end) is True
+    finally:
+        os.close(read_end)
+    # A descriptor poll cannot watch reads as the owner gone.
+    assert supervisor._control_released(read_end) is True
