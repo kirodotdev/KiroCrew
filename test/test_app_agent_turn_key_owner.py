@@ -21,7 +21,7 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew import llm_helpers
-from kiro_crew.apps import agent_turn_sdk, manager_records, spawn_sdk
+from kiro_crew.apps import agent_turn_sdk, manager, manager_records, spawn_sdk
 from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused, AgentTurnSDK
 from kiro_crew.session_map import SessionMap
 from kiro_crew.shared_crew import turn_gate
@@ -73,7 +73,8 @@ def installed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """Install records under a tmp apps folder; returns ``install(name)``."""
     root = tmp_path / "apps"
     root.mkdir()
-    monkeypatch.setattr(manager_records, "apps_dir", lambda: root)
+    # Through the manager facade, which mirrors the name into every owner holding it.
+    monkeypatch.setattr(manager, "apps_dir", lambda: root)
 
     def install(name: str) -> None:
         (root / name).mkdir()
