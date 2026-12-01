@@ -1847,8 +1847,8 @@ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
       # process.arch cannot tell a single-arch app from the universal one
       # (both answer "arm64" on Apple Silicon), and the feed the app must
       # follow differs -- website/electron/auto-update.js reads this field
-      # and, when set, resolves feed/<channel>/<arch>/latest-mac.yml instead
-      # of the universal channel file. Universal builds leave it unset.
+      # and, when set, resolves feed/<channel>/<arch>/latest-mac.yml. Universal
+      # builds leave it unset and follow their host's arch instead.
       EB_ARGS+=(
         "--${EB_ARCH}"
         '-c.mac.artifactName=${productName}-${version}-${arch}-mac.${ext}'
