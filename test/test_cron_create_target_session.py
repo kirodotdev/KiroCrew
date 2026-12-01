@@ -323,3 +323,50 @@ async def test_no_target_or_relinked_chat_posts_nothing(monkeypatch, session_mem
     state = MagicMock()
     state.get_slot = lambda name: slots.get(name)
     assert await cron_inject.post_result_to_target_session(state, _job(target), "hi") is False
+
+
+@pytest.mark.asyncio
+async def test_busy_target_chat_gets_the_result_after_its_turn(monkeypatch, session_member):
+    """A result never lands mid-turn: it would replace the chat's streaming answer."""
+    import asyncio
+
+    posted = []
+    monkeypatch.setattr(
+        cron_inject,
+        "append_and_surface",
+        lambda _state, slot, _role, content, _cls: posted.append((slot, content)),
+    )
+    monkeypatch.setattr(cron_inject, "_TARGET_IDLE_POLL_SECS", 0.01, raising=False)
+    chat = _chat()
+    chat.running = True
+    state = MagicMock()
+    state.get_slot = lambda name: {"chat-1": chat}.get(name)
+    state._background_tasks = set()
+
+    assert (
+        await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hello")
+        is False
+    )
+    await asyncio.sleep(0.05)
+    assert posted == []
+    chat.running = False
+    await asyncio.wait_for(asyncio.gather(*state._background_tasks), timeout=5)
+    assert [slot for slot, _content in posted] == [chat]
+    assert posted[0][1].endswith("\n\nhello")
+
+
+@pytest.mark.asyncio
+async def test_busy_target_chat_past_the_wait_posts_nothing(monkeypatch, session_member):
+    monkeypatch.setattr(cron_inject, "append_and_surface", lambda *a, **k: pytest.fail("posted"))
+    monkeypatch.setattr(cron_inject, "_TARGET_IDLE_POLL_SECS", 0.01, raising=False)
+    monkeypatch.setattr(cron_inject, "_TARGET_IDLE_WAIT_SECS", 0.05, raising=False)
+    chat = _chat()
+    chat.running = True
+    state = MagicMock()
+    state.get_slot = lambda name: {"chat-1": chat}.get(name)
+    state._background_tasks = set()
+
+    import asyncio
+
+    await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hello")
+    await asyncio.wait_for(asyncio.gather(*state._background_tasks), timeout=5)

@@ -7,6 +7,7 @@ gateway.py and dashboard.handlers.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import math
@@ -1036,7 +1037,11 @@ def inject_cron_result_to_dashboard(
 
 
 async def post_result_to_target_session(
-    state: DashboardState, job: "CronJob", result_text: str
+    state: DashboardState,
+    job: "CronJob",
+    result_text: str,
+    *,
+    _deadline: float | None = None,
 ) -> bool:
     """Post a run's result into the chat the job was created to target.
 
@@ -1052,6 +1057,9 @@ async def post_result_to_target_session(
     person closed stays closed (``adopt_closed`` is left off): a delivery does
     not reopen a chat. Returns whether a row was posted; a chat that is gone,
     closed, or now shows another conversation costs the copy, never the run.
+
+    A chat with a turn running or queued gets the row only after that turn
+    ends (:func:`_post_after_turn`), and this returns False meanwhile.
     """
     key = job.target_session_key
     if not isinstance(key, str) or not key.startswith("dashboard:"):
@@ -1091,8 +1099,60 @@ async def post_result_to_target_session(
     )
     if any(msg.get("content") == content for msg in slot.messages):
         return False
+    if _turn_busy(slot):
+        # A row added mid-turn replaces the chat's streaming answer on screen.
+        _post_after_turn(state, job, result_text, slot_name, slot, _deadline)
+        return False
     append_and_surface(state, slot, "assistant", content, "msg msg-a")
     return True
+
+
+#: How long a result for a busy target chat waits for that chat's turn to end.
+_TARGET_IDLE_WAIT_SECS = 30 * 60.0
+_TARGET_IDLE_POLL_SECS = 1.0
+
+
+def _turn_busy(slot: Any) -> bool:
+    """A turn runs, is admitted, or waits in the queue on *slot*."""
+    return getattr(slot, "running", False) is True or bool(getattr(slot, "_queue", None))
+
+
+def _post_after_turn(
+    state: DashboardState,
+    job: "CronJob",
+    result_text: str,
+    slot_name: str,
+    slot: Any,
+    deadline: float | None,
+) -> None:
+    """Retry the post on a tracked task once *slot*'s turn ends.
+
+    The retry runs every check again, so a chat closed, relinked or handed to
+    another member while it waited gets nothing. A turn that outlasts the wait
+    costs the copy; the job's own tab still has the result.
+    """
+    now = time.monotonic()
+    if deadline is None:
+        deadline = now + _TARGET_IDLE_WAIT_SECS
+    elif now >= deadline:
+        logger.info("Cron '%s': target chat stayed busy; result not posted", _safe_job_name(job))
+        return
+    # The run's stamp and marker are read at post time: keep this run's.
+    snapshot = copy.copy(job)
+
+    async def _wait_then_post() -> None:
+        while _turn_busy(slot) and time.monotonic() < deadline:
+            if state.get_slot(slot_name) is not slot:
+                return
+            await asyncio.sleep(_TARGET_IDLE_POLL_SECS)
+        try:
+            await post_result_to_target_session(state, snapshot, result_text, _deadline=deadline)
+        except Exception:
+            logger.warning("Cron '%s': deferred target post failed", job.name, exc_info=True)
+
+    task = asyncio.create_task(_wait_then_post())
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
 
 
 def _app_owned(slot: Any) -> bool:
