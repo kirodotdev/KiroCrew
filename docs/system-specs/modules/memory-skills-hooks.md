@@ -3036,7 +3036,9 @@ Three bounds make it acceptable, and each is pinned by
   overflow direction is "keep" and the cap drops the DELETE rather than deferring it.
 - **Reversibility, which is the only reason a heuristic may delete at all.** Nothing in
   the module ever hard-deletes an episode — the sole hard `DELETE` is on `memory_events`
-  — so a tombstoned row keeps its id, text and vector. `get_retired_episodic()` lists
+  — so a tombstoned row keeps its id and text. Its vector is cleared by the daily
+  disk reclaim (see [Automatic backups](#automatic-backups-memory_backuppy)); a restored
+  row comes back with no vector and the embedding repair loop gives it one. `get_retired_episodic()` lists
   them newest-first with the semantic key that superseded each (carried in the
   `conflict_retire` event's `new_value`, since `memory_key` must hold the episode's id
   for the listing to join on it). That `superseded_by` is populated for member V2
@@ -3370,7 +3372,9 @@ self-contained file with no WAL to pair.
   backups inherit the fence that silo already sits behind and no new sensitive-path entry
   is needed. Files are owner-only.
 - **Naming**: `<stem>.<UTC microsecond stamp>-<UUID>.db`; older
-  `<stem>.<UTC second stamp>.db` names remain listable and restorable. Retention
+  `<stem>.<UTC second stamp>.db` names remain listable and restorable. A copy that is
+  no longer the newest is kept as `<same name>.gz` (see **Disk reclaim** below) and
+  lists, sorts, counts and restores under the same stamp. Retention
   orders both formats by their parsed stamp rather than mtime. A copied or restored
   file carries a new mtime while its name still says when its contents were taken.
   A file in the directory whose name carries no parseable stamp, such as an
@@ -3437,6 +3441,41 @@ self-contained file with no WAL to pair.
   without one, and its tightening warning still precedes the hint. A named V1
   store's `backups/` sits in the same read-only leaf and still fails there with a
   traceback.
+- **Disk reclaim (`memory_disk.py`)**: after its copies, the same heartbeat task runs
+  `reclaim_all_stores` over the same stores, whether or not `memory.backup_enabled`
+  is on. It deletes no row, tombstone, `memory_events` row or backup. Two things go:
+  1. *Vectors of deleted rows.* `purge_tombstone_vectors` sets `embedding` to NULL on
+     `is_deleted = 1` rows, through its own connection (as the CLI writes), in
+     transactions of `PURGE_BATCH` (256) rows walked by rowid along the `is_deleted`
+     index (`(kind, is_deleted)` on the crew lineage), so a pass reads each tombstone
+     once and holds the write lock for milliseconds. The UPDATE re-tests
+     `is_deleted = 1`, so a row restored mid-pass keeps its vector. `secure_delete` is
+     on for that connection, so the freed pages are zeroed. A member store's use lock
+     is held shared for the pass, as an opener holds it. The change-log triggers
+     record each row. A store whose memory a provider replaces is skipped, like the
+     other upkeep. Nothing reads a deleted row's vector: recall, dedup and the repair
+     loop all filter `is_deleted = 0`.
+  2. *Old V1 backups.* `compress_old_backups` gzips (level 6) every stamped V1 backup
+     except the newest; a copy stamped after now is left alone, as retention leaves
+     it. The gzip stream is written to a hidden `.partial`, read back and compared by
+     SHA-256 with the original before it is renamed into place and the original is
+     removed; the `.partial` is fsynced before the rename and the directory after it,
+     so the original goes only once the `.gz` and its name are on disk. A copy that does
+     not verify, or whose backup has a `-wal` beside it, is kept as it is. One stamp is
+     one recovery point: when a stopped pass left both `<name>.db` and `<name>.db.gz`,
+     `list_backups` shows only the `.db`, retention spends one slot on it and removes
+     both files when it expires, and the next pass keeps the `.gz` once it verifies.
+     Like the purge, compression skips a store whose memory a provider replaces. The
+     newest copy stays a plain database for the update path and an operator's `sqlite3`. Member V2 snapshots are DEFLATE ZIPs already.
+     `restore_from_backup` decodes a `.gz` source into a hidden `.partial` beside the
+     backups, stages from it as from a plain copy, and removes it; a stream that does
+     not decode is refused as an unreadable backup. A run killed mid-write leaves a
+     `.partial` the stale-stage sweep removes.
+  Measured on a synthetic Global V1 store (12,000 episodes and 3,000 facts with
+  1024-d float32 vectors, 25% deleted; 71.3 MB file, seven daily backups, 499 MB):
+  the first pass cleared 3,757 vectors and saved 74 MB of backups in 20.5 s; vectors
+  compress to about 83% and the zeroed pages to nearly nothing, so a copy taken after
+  the purge compresses to 63%.
 
 **V1 restore is staged and recoverable.** `restore_from_backup` requires the
 source's structural V1 lineage for Global. Named V1 also accepts the established
@@ -4315,8 +4354,8 @@ the unconditional gate is the stronger check layered in front of it.
   and `facets_supported: false` is what tells the UI to say so instead of rendering an
   empty carve that reads as "this crew remembers nothing".
 - **A backup is addressed by NAME, never by path.** The listing returns the stamped
-  basename, currently `memory.<stamp>-<UUID>.db` and also the supported legacy
-  `memory.<second-stamp>.db`; a filesystem path would disclose the
+  basename, currently `memory.<stamp>-<UUID>.db` (`.db.gz` once a newer copy exists)
+  and also the supported legacy `memory.<second-stamp>.db`; a filesystem path would disclose the
   data-home layout, and for a silo the `memory_stores/<name>/` layout the fence exists
   to keep out of the browser. `POST /api/memory/restore` resolves that name INSIDE the
   store's own `backups/` directory, in the validate-then-re-check-after-composition
