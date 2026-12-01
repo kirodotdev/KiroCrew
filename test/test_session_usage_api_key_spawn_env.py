@@ -46,18 +46,20 @@ class _FakeKiroCli:
 
 
 @pytest.fixture(autouse=True)
-def _key_only_in_dot_env(tmp_path: Path, monkeypatch):
+def _key_only_in_dot_env(tmp_path: Path, _floor_monkeypatch):
     _reset_usage_globals()
     env_file = tmp_path / ".env"
     env_file.write_text(f"KIRO_API_KEY={_KEY}\n", encoding="utf-8")
     # The loader facade mirrors this patch into loader_credentials, where .env is read.
-    monkeypatch.setattr("kiro_crew.config.loader.env_path", lambda: env_file)
-    monkeypatch.delenv("KIRO_API_KEY", raising=False)
-    monkeypatch.setattr(
+    _floor_monkeypatch.setattr("kiro_crew.config.loader.env_path", lambda: env_file)
+    _floor_monkeypatch.delenv("KIRO_API_KEY", raising=False)
+    _floor_monkeypatch.setattr(
         sessions_mod, "_wrap_argv_whoami", lambda b: ([b, "whoami", "--format", "json"], None)
     )
-    monkeypatch.setattr(sessions_mod, "_wrap_argv_usage_scrape", lambda b: ([b, "/usage"], None))
-    monkeypatch.setattr(sessions_mod, "cgroup_scope_argv", lambda argv: argv)
+    _floor_monkeypatch.setattr(
+        sessions_mod, "_wrap_argv_usage_scrape", lambda b: ([b, "/usage"], None)
+    )
+    _floor_monkeypatch.setattr(sessions_mod, "cgroup_scope_argv", lambda argv: argv)
     yield
     _reset_usage_globals()
 
