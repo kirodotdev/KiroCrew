@@ -705,6 +705,9 @@ export interface ChatSlotDetailResponse extends TurnIdentityFields {
   cursor?: unknown
   /** Set on a response that carries only the rows after the echoed cursor. */
   delta?: unknown
+  /** The newest prompt above the page, on a paged read that asked
+   *  (`prompt_above=1`); null when none. See api/promptAbove. */
+  prompt_above?: { index: number; message: ChatMessage } | null
 }
 
 export interface SubagentActivity {

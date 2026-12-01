@@ -157,6 +157,13 @@ export function findPinnedPromptIdx(items: DisplayItem[], handoffIdx: number): n
   return -1
 }
 
+/**
+ * The `idx` of a pinned prompt that is older than every loaded row: the
+ * slot-detail read's `prompt_above` (usePinnedPrompt). It names no row, so the
+ * transcript hides none for it and a jump to it pages older history in.
+ */
+export const PROMPT_ABOVE_IDX = -1
+
 /** Display index of the first prompt after `afterIdx`, or -1 if none. */
 export function findNextPromptIdx(items: DisplayItem[], afterIdx: number): number {
   for (let i = Math.max(afterIdx + 1, 0); i < items.length; i++) {
