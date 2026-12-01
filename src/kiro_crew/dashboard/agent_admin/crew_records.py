@@ -104,12 +104,14 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
     # The manifest's own name grammar, read where the answer is built: this module
     # takes its names from the agents facade, which carries no app vocabulary.
     from kiro_crew.apps.manifest import KEBAB_RE
+    from kiro_crew.config.loader import resolve_agent_tier_model
 
     app_kw = {"app_name": app_name} if KEBAB_RE.fullmatch(app_name) else {}
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     # Globs ~/.kiro/agents and may read the installed agent file — keep the
     # filesystem work off the event loop.
     model = await asyncio.to_thread(resolve_effective_model, cfg, agent_name or None, **app_kw)
+    agent_model = await asyncio.to_thread(resolve_agent_tier_model, cfg, agent_name or None)
     alias, kiro_agent, model_pin = await asyncio.to_thread(
         resolve_agent_identity, cfg, agent_name or None
     )
@@ -127,6 +129,9 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
         "kiro_agent": kiro_agent,
         # Whether the agent itself pins the model, vs inheriting it.
         "pinned": bool(model_pin),
+        # Whether `model` is the agent's own (its crew pin, its template setting or
+        # its template file's `model`), not an app setting or the Default Model.
+        "agent_model": bool(agent_model),
         # The effort a new session on this crew starts at, and whether the
         # crew pinned it or inherited a default. "" means no tier pins one
         # and the model's own default applies.
@@ -270,6 +275,7 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
         out["harness"] = backend_to_stored(runtime)
         if pin is not None:
             out["model"] = resolve_effective_model(cfg, crew, backend=runtime, **app_kw)
+            out["agent_model"] = bool(resolve_agent_tier_model(cfg, crew, backend=runtime))
         if session_backend is not None:
             out["harness_model"] = resolve_effective_model(
                 cfg, crew, backend=session_backend, **app_kw
