@@ -61,6 +61,7 @@ from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.frontmatter import SKILL_UPDATE, frontmatter_value
 from kiro_crew.history_consolidation_skills import _session_touched_sensitive
 from kiro_crew.history_consolidation_span import (
+    _CONSOLIDATION_DEFERRED,
     _CONSOLIDATION_EMPTY,
     _CONSOLIDATION_STALE,
     AttemptedSpan,
@@ -831,7 +832,9 @@ class HistoryConsolidator:
             self._release_count(claim)
         window = PrefsWindow(self._prefs_offset.get(key, 0), self._prefs_generation.get(key))
         try:
-            result = await self._consolidate(key, include_history=False, prefs_window=window)
+            result = await self._consolidate(
+                key, include_history=False, prefs_window=window, defer_unattended=True
+            )
         except Exception:
             # _consolidate has already logged it and released its claim; a
             # failed pass leaves the offset alone so the window is retried.
@@ -860,8 +863,12 @@ class HistoryConsolidator:
                 delay,
             )
             return
-        if result is _CONSOLIDATION_STALE:
-            # The user spoke while the model read the window, so its answer was
+        if result is _CONSOLIDATION_STALE or result is _CONSOLIDATION_DEFERRED:
+            # Deferred: no person sent a row of the window, so it waits for one
+            # (memory.defer_unattended_consolidation). Not a failure, and without
+            # a wait every later automated turn would snapshot the window again.
+            #
+            # Stale: the user spoke while the model read the window, so its answer was
             # discarded. In a live chat that is every pass: without a wait, each
             # later turn would start (and bill) another pass that ends the same way.
             # Keep the window pending and the failure count as it is, and try again
@@ -1000,12 +1007,15 @@ class HistoryConsolidator:
         finally:
             self._release_count(claim)
         try:
-            result = await self._consolidate(key, include_history=True)
+            result = await self._consolidate(key, include_history=True, defer_unattended=True)
         except Exception:
             return  # logged by _consolidate; no throttle, so the next sweep retries
         # A refusal is not a completed pass; setting the throttle for it would
-        # delay the retry past the backoff deadline.
-        if not _no_pass_ran(result):
+        # delay the retry past the backoff deadline. A deferral sets it, so the
+        # heartbeat does not snapshot the same span every tick, and never
+        # _idle_clean: a span that stops growing is checked again once the
+        # idle window passes, which is how the age cap fires with no new row.
+        if not _no_pass_ran(result) or result is _CONSOLIDATION_DEFERRED:
             self._history_consolidated[key] = now
 
     def check_idle_sessions(self) -> None:
@@ -1071,7 +1081,9 @@ class HistoryConsolidator:
             # ``_consolidate`` snapshots it off the loop and enforces the backoff.
             self._running.add(key)
             captured_now = now
-            t = asyncio.create_task(self._consolidate(key, include_history=True))
+            t = asyncio.create_task(
+                self._consolidate(key, include_history=True, defer_unattended=True)
+            )
             self._tasks.add(t)
 
             def _on_idle_done(
@@ -1088,8 +1100,13 @@ class HistoryConsolidator:
                     and not _no_pass_ran(fut.result())
                 ):
                     self._history_consolidated[k] = ts
-                elif k in self._seeded_keys and not fut.cancelled() and fut.exception() is None:
-                    self._history_consolidated[k] = ts  # refused seed: retried once per idle window
+                elif (
+                    not fut.cancelled()
+                    and fut.exception() is None
+                    and (k in self._seeded_keys or fut.result() is _CONSOLIDATION_DEFERRED)
+                ):
+                    # A refused seed, or a deferred span: retried once per idle window.
+                    self._history_consolidated[k] = ts
 
             t.add_done_callback(_on_idle_done)
 
@@ -1182,14 +1199,19 @@ class HistoryConsolidator:
         finally:
             self._release_count(claim)
         try:
-            result = await self._consolidate(key, include_history=True)
+            result = await self._consolidate(key, include_history=True, defer_unattended=True)
         except Exception as exc:
             self._logger.warning("consolidate_session failed for %s: %s", key, exc)
             return
         finally:
             self._running.discard(key)
-        # A refusal is not a completed pass; leave the throttle unset.
-        if not _no_pass_ran(result):
+        # A refusal, a deferral included, is not a completed pass; leave the
+        # throttle unset. A deferred key is tracked (an expiry can reach one no
+        # turn or seed did), so the idle sweep checks the span again and the age
+        # cap still fires with no new row.
+        if result is _CONSOLIDATION_DEFERRED:
+            self._last_activity.setdefault(key, _time.time())
+        elif not _no_pass_ran(result):
             self._history_consolidated[key] = _time.time()
 
     async def consolidate_now(self, key: str) -> bool:
