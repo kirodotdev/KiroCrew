@@ -6550,6 +6550,15 @@ publisher (`messaging/identity.py`, the same boundary that rewrites
 `AcpSessionProvider.stream` covers the sessions no surface publishes for — which
 is where a subagent's turns live, the session type the token exists to protect.
 
+**And replayed when the gateway spawns a daemon.** A turn can run for a long time,
+and a daemon restarted in the middle of it would leave every identity-bound tool
+call of that turn refused. So the gateway keeps the last claim frame it built for
+each live session (`claim._SENT_CLAIMS`, dropped with the session's agent binding
+at teardown) and sends them again once a daemon it spawned is serving
+(`GatewayManager._replay_bindings_when_ready`: `claim.replay_claims`, then
+`claim.replay_agent_bindings`). The frame is replayed as built, with the runtime's
+start token read when the claim was made, so a recycled pid is not named.
+
 A claim carries a session key or gatewayd discards it, so every provider is told
 which session it serves when it is CONSTRUCTED rather than only at `rekey()`: that
 is a warm-pool event, and a cold start (pool miss, pooling off, a subagent's own
