@@ -120,6 +120,16 @@ Level 25 adds ``permissions.mcpInventory`` and ``ctx.mcp_inventory``: the operat
 server and tool names, never a server's command, environment or headers, and a probe of a
 server no MCP scope switches off, both checked against the live declaration and the
 owner's enable on every call and shown at install.
+
+Level 26 adds the reads and the one-shot the remaining former built-ins took by private
+name: ``on_behalf_of`` on ``ctx.turns.run_oneshot``, which charges the one-shot to the
+person whose request it answers and starts its session at the priority the dashboard
+gives that request; ``ctx.lifecycle.host_exec_granted``, the owner's enable read from the
+sandbox-sealed marker; ``ctx.data_home``; ``ctx.model_list`` and ``ctx.agent_roster``,
+the dashboard's own model list and agent roster answered for the app's route;
+``ctx.entry_point_admission``, the fleet's read-only, fail-closed plugin admission answer
+for a package in the app's own entry-point group; and the backend SDK's ``ui_language``,
+``normalize_ui_language_tag`` and ``is_model_picker_id``.
 """
 
-APP_SDK_LEVEL = 25
+APP_SDK_LEVEL = 26

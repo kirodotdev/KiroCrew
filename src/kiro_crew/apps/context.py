@@ -28,6 +28,7 @@ from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
 from kiro_crew.apps.crewmate_sdk import CrewmateSDK
 from kiro_crew.apps.cron_sdk import CronSDK
 from kiro_crew.apps.embed_sdk import EmbedSDK
+from kiro_crew.apps.entry_point_admission_sdk import EntryPointAdmission
 from kiro_crew.apps.event_bus import EventBus
 from kiro_crew.apps.gateway_origin import loopback_gateway_origin
 from kiro_crew.apps.job_sdk import JobSDK
@@ -321,6 +322,78 @@ class AppContext:
         from kiro_crew.apps.agent_refresh_sdk import refresh_own_agents
 
         return await refresh_own_agents(self.name)
+
+    @property
+    def data_home(self) -> Path:
+        """The gateway's data home, as an absolute path (seam level 26).
+
+        ``kiro_crew.config.paths.config_dir()``, read at each access: ``~/.kiro/crew``
+        or the ``KIROCREW_HOME`` the gateway runs under, the folder ``data_dir`` sits
+        in. A spawned backend gets the same path in ``KIROCREW_HOME``; this is the
+        in-process spelling of it, for an app that names a path of the gateway's own
+        layout in what it renders or compares. Asking creates nothing and grants
+        nothing: what the app may read or write there is unchanged. The import is lazy
+        so this module keeps its light import.
+        """
+        from kiro_crew.config.paths import config_dir
+
+        return Path(config_dir())
+
+    async def model_list(self, request: Any) -> Any:
+        """The dashboard's ``GET /api/models`` answer to *request* (seam level 26).
+
+        The model list the dashboard's own pickers show, for the configured harness
+        and narrowed to what the signed-in account is served, by the gateway's own
+        handler given *request* (the aiohttp request this app's route is answering)
+        unchanged. Returns that handler's ``web.Response`` as is, a coded 503 for a
+        signed-out or cold harness included, so a route returns it straight back.
+        Anything but an aiohttp request is ``TypeError``.
+
+        Not gated by a permission: the route already holds the request, and the list
+        is the one every dashboard picker shows. The import is lazy so this module
+        keeps its aiohttp-free import.
+        """
+        from kiro_crew.apps.host_lists_sdk import host_list_response
+
+        return await host_list_response("models", request)
+
+    async def agent_roster(self, request: Any) -> Any:
+        """The dashboard's ``GET /api/agents/catalog`` answer to *request* (seam level 26).
+
+        The Bots and agent templates the dashboard's agent pickers offer, in their
+        separate namespaces, by the gateway's own handler given *request* unchanged;
+        the handler's own rules hold, so an app token that names a slot through the
+        request's session key is answered only for its own slot. Returns that
+        handler's ``web.Response`` as is. Anything but an aiohttp request is
+        ``TypeError``.
+
+        Not gated by a permission, for the reason :meth:`model_list` gives. The import
+        is lazy so this module keeps its aiohttp-free import.
+        """
+        from kiro_crew.apps.host_lists_sdk import host_list_response
+
+        return await host_list_response("agents", request)
+
+    def entry_point_admission(self, ep: Any) -> EntryPointAdmission:
+        """Whether the fleet admits the package behind *ep* (seam level 26).
+
+        ``apps.entry_point_admission_sdk.entry_point_admission`` for this context's
+        ``name``: *ep* is an ``importlib.metadata.EntryPoint`` in an entry-point group
+        of the app's own, and the answer is the gateway's plugin admission policy for
+        it (kill switch, allowlist, signature and capability ceiling), evaluated before
+        any of the package's code runs. Read-only: it never seeds the policy, which is
+        the gateway's first-run job, and never loads the entry point. Fail-closed: a
+        missing or unreadable policy, an evaluation that raises and an allowed answer
+        that cannot be recorded are not admitted, and so is an entry point in the
+        gateway's own platform group. Every answer is audited as
+        ``<app>.entry_point_admission``. Blocking: call it through
+        ``asyncio.to_thread`` from the event loop.
+
+        Not gated by a permission: it only answers, and only ever refuses.
+        """
+        from kiro_crew.apps.entry_point_admission_sdk import entry_point_admission
+
+        return entry_point_admission(self.name, ep)
 
     async def is_restricted_session(self, request: Any) -> bool:
         """Whether *request*'s session must not leave a durable trace (seam level 22).
