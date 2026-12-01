@@ -10,6 +10,7 @@ as text, so the pinned verdicts match what bash does, not a guess.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 
@@ -24,10 +25,29 @@ _L = "local" + "host"
 _V = "s" + "sh"
 #: Half the module's 120 s pytest timeout, so a stalled child fails here by name.
 _BASH_TIMEOUT = 50.0
-# Resolve bash once and run it by ABSOLUTE path: the child's env sets a replacement
-# PATH (/usr/bin:/bin), so a bare "bash" argv0 fails to start where bash lives elsewhere
-# (a Nix host), even though shutil.which found it on the runner's own PATH.
+# Resolve bash once and run it by ABSOLUTE path: the child's env sets a replacement PATH,
+# so a bare "bash" argv0 would otherwise fail to start where bash lives outside the standard
+# dirs (a Nix host), even though shutil.which found it on the runner's own PATH.
 _BASH = shutil.which("bash")
+_ENV = shutil.which("env")
+
+
+def _child_path() -> str:
+    """PATH for the proof child, built from where bash and ``env`` actually live plus the
+    standard dirs. The proof commands launch a bare ``bash``/``env`` through this PATH, so
+    hard-coding ``/usr/bin:/bin`` would fail to start them on a host whose bash lives
+    elsewhere (a Nix layout), even though the resolved outer bash runs by absolute path."""
+    dirs: list[str] = []
+    for exe in (_BASH, _ENV):
+        if exe:
+            d = os.path.dirname(exe)
+            if d and d not in dirs:
+                dirs.append(d)
+    for d in ("/usr/bin", "/bin"):
+        if d not in dirs:
+            dirs.append(d)
+    return ":".join(dirs)
+
 
 _BODY = "nice %s %s id" % (_V, _L)
 
@@ -67,7 +87,7 @@ def _bash_ran_body(command: str) -> bool:
             [_BASH, "-c", command],
             capture_output=True,
             timeout=_BASH_TIMEOUT,  # flake-ok: wall-clock ceiling on a real bash subprocess; the test asserts bash's verdict, never timing
-            env={"PATH": "/usr/bin:/bin", "HOME": "/tmp"},
+            env={"PATH": _child_path(), "HOME": "/tmp"},
             **UTF8_TEXT,
         )
     except subprocess.TimeoutExpired:
@@ -78,7 +98,7 @@ def _bash_ran_body(command: str) -> bool:
     return lines == ["RAN-AS-SCRIPT"]
 
 
-@pytest.mark.skipif(_BASH is None, reason="needs bash")
+@pytest.mark.skipif(_BASH is None or _ENV is None, reason="needs bash and env")
 def test_real_bash_runs_a_redefined_body_as_a_script():
     # The exported ``cat`` function runs ``bash`` with the heredoc on stdin, so ``echo
     # RAN-AS-SCRIPT`` in the body runs; the plain-variable row prints it with real ``cat``.
