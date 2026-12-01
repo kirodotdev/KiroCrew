@@ -1368,6 +1368,24 @@ const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)
 const KAS_LOGIN_READ_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
 
+/**
+ * The eleventh: the crew proxy answering `proxy_peer_not_connected` to the sidebar's
+ * folder poll (`GET /api/instances/{id}/proxy/api/chat/folders`). The poll runs every
+ * minute while the hub still calls the crew connected, so a crew whose host just went
+ * down answers it this way until the hub's status catches up. The hook keeps the
+ * `ApiError` and shows the failure in that crew's own group, so journaling it filed a
+ * dashboard-wide error report on whatever route was open, for a crew the person can
+ * see is offline. Named for the route, not the denial: only the folder poll
+ * (`crewPeerFolders`) uses it, and `crewPeerGet`, which backs the reads a person starts
+ * (opening a crew chat window), keeps `j`. Only this one code is opted
+ * out, because it is the one the poll is known to get while the hub still calls the
+ * crew connected. The proxy's other refusals still journal from the poll:
+ * `proxy_no_credential` and `proxy_unauthorized` need a person, and
+ * `proxy_peer_unreachable` is a crew the hub believes it can reach failing to answer.
+ */
+const CREW_PEER_FOLDERS_NOT_CONNECTED: BenignDenial = { status: 503, code: 'proxy_peer_not_connected' }
+const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_PEER_FOLDERS_NOT_CONNECTED)
+
 /** Add transport failures that have no HTTP Response to the same journal as apiFailure.
  *
  *  The journaled report is also PINNED to the rejection (`attachReport`). Every deadline here
@@ -1722,6 +1740,7 @@ const transport: ClientTransport = {
   jRelayViewer,
   jConfigPending,
   jKasLoginRead,
+  jCrewPeerFolders,
   sessionKeyHeader: _sk,
   checkSessionExpired,
   removeAuthBanner,
