@@ -2536,7 +2536,12 @@ read-your-writes should add it deliberately, with its own tests.
   identity does not express. Each covers a security dimension the other cannot,
   so a deny on EITHER denies the call: a `~/.aws/credentials` title still denies
   behind a harmless canonical name, and a denied canonical name still denies
-  behind benign prose. **Server-only identity.** When the backend proves the
+  behind benign prose. A title that is exactly that `mcp__<server>__<tool>`
+  spelling of a provenance-verified identity (`identity_trusted`) is asked for
+  an explicit deny only (`gate_decision(mcp_identity_trusted=True)`): its split
+  on the LAST `__` reads a tool named `a__b` as server `<server>__a`, which an
+  allow list naming the server would refuse, while a deny written in that
+  spelling still binds. **Server-only identity.** When the backend proves the
   server but not the tool (no `_meta.kiro.toolName`, or an uncached permission
   event), `gate_decision` is asked about `mcp__<mcp_server_name>` instead. That
   is a complete question for this plane and only this plane: `mcp_title_to_ref`
