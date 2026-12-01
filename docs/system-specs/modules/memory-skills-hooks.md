@@ -1911,6 +1911,20 @@ owner-authorized store. An old `/settings/overview?view=memory…` link (or bare
 a member view. Settings draws the page's one back row and the Memory title, so a
 phone shows "‹ Account & Settings" and "Memory" above the store picker.
 
+The page re-reads its whole view (lessons, rows, every count, backups) on the
+dashboard's refresh signal, after a turn that changed the store list, and each
+time the user comes back to it: the tab shown again after it was hidden, or the
+window focused again after it lost focus (`memoryPage/useReturnCount.ts`). A
+memory change made from a terminal (`kirocrew learn remove`, `kirocrew memory
+backup`) sends the page no event, so that return brings it up to date. A page
+left shown (focused or not; a hidden tab does not tick) also re-reads its whole
+view every 30 s (`MEMORY_PAGE_POLL_MS`), whether or not the store list's counts
+moved: a removed row and an added one leave the counts as they were. The timer
+and the re-read on a tab shown again are `lib/pollWhileVisible.ts`'s. Neither
+the return nor the timer re-reads while a draft is open or a document editor
+has focus (a pending read disables the editor and drops its focus); closing the
+draft, or the next tick after the editor loses focus, catches up.
+
 The Memories list filters on the lesson fields, the write origin (Source), an
 experience's tags and, on a bot's store, the **Channel** (`surface`) and
 **Member** (`crew`) that wrote each row (`memory_record_facets.FACET_GROUPS`; a
@@ -4892,6 +4906,134 @@ learned-rule operations address the exact prepared SQLite service. V1 retains
 workspace Markdown, JSONL fallback and separate FTS; its startup context is the
 bounded admission described above, with earlier activity behind `memory_recall`.
 
+## Memory index (`memory_index/`)
+
+A vector and word index beside each memory store, so V2 recall reads the rows worth
+scoring instead of every row. Design and phases:
+[rfc-memory-index](../../request-for-change/rfc-memory-index.md), tracked in
+[#42910](https://github.com/kirodotdev/KiroCrew/issues/42910). `memory.index.mode`
+(`off` by default) decides whether any of it runs; with `off` recall reads every row,
+as before, and no change log exists. The `local` backend in `on` or `shadow` needs
+usearch from the optional `memory-index` extra (`usearch>=2.26.6,<3`); its Linux
+wheels require glibc 2.28+, so core installs do not depend on it. Without usearch,
+`local.open` raises `MemoryIndexError` with install advice naming the extra's own
+distribution. `StoreIndex` records the failure and logs one WARNING per instance;
+recall keeps scanning rather than retrying the import on every query.
+Every installer adds the extra from wheels only and warns instead of failing
+when the host has none: `install.sh`, `install.ps1`, both branches of `cli.sh`,
+the desktop build on macOS and Windows, and `kirocrew update`
+(`platform/wheel_engine_extras.py`, whenever the tree it replaces does not carry
+the extra yet).
+`kirocrew doctor` prints one note under Vector Memory when `on` or `shadow` uses
+the `local` backend and usearch does not import.
+
+| Module | Owns |
+|---|---|
+| `contract.py` | `MemoryIndex` (a `typing.Protocol`), the `IndexDoc` / `IndexQuery` / `Hit` / `IndexStatus` / `EmbeddingSpace` / `StoreRef` records, the four capabilities (`vector`, `terms`, `substring`, `filters`) and `MemoryIndexError` |
+| `exact.py` | `ExactIndex` (`exact`), the reference backend: every search scores every document it holds, in memory, nothing on disk |
+| `local.py` | `LocalIndex` (`local`, the default): usearch HNSW (cosine, `i8` scalars, M=16; exact below `memory.index.exact_rows` vectors) plus SQLite FTS5 in `words.db`: `words_terms` (`detail=none`, `columnsize=0`, tokenizer `ascii`, over the `memory_v2.terms` string, with `fts5vocab` document counts). It stores no memory text and does not serve `substring` (no caller asks yet). Recall re-scores every candidate from the store's own float32 vector, so the `i8` scalars only choose candidates. Files are owner-only. One generation directory per build; `current` names the live one and `swap` repoints it with one rename; `adopt(name, build_seq=)` takes a generation another process wrote with `build_generation`. Saved vectors that lag the saved words read `stale` |
+| `build_child.py` | `run_build_in_child`: a rebuild in a spawned child (`nice 10`, 2 BLAS threads) that writes a generation and sends back its name and seq; the parent adopts and swaps it. On any failure the parent builds on its own thread |
+| `registry.py` | `backend_names()` and `create_index_backend(name)` over the built-ins only (`exact`, `local`). There is no public registration hook yet; it waits for the first real second backend |
+| `conformance.py` | `run_conformance(factory)`: the checks every backend must pass, each reported `pass`, `fail` or `skip` (a capability the backend does not declare) |
+| `changelog.py` | the store's change log: `memory_index_log` and the triggers that fill it, installed only while the mode is not `off` |
+| `store_index.py` | `StoreIndex`, one store's index (owner lock, build, catch-up, candidates) and `index_for(store)`; `settings_from(memory_cfg)` reads `memory.index` |
+| `recall_rows.py` | what V2 fact recall (`semantic_candidates_v2`) and episode recall (`search_episodic_v2`) read: candidates from the index in `on`, every row otherwise; `shadow_compare` for `shadow` |
+
+**Change log.** Triggers on `memory_items` (crew lineage) or `semantic_memory` /
+`episodic_memories` (V1), and on `memory_record_meta` identity columns, insert one
+`(rel, ident)` row per insert, content update or delete: `("semantic", key)` or
+`("episodic", id)`, never a value and never a rowid. An update of `last_accessed_at`
+alone does not log. The AUTOINCREMENT counter (`sqlite_sequence`) is the store's
+change counter (`changelog.current_seq`). A store built from the install's config with
+`memory.index.mode: off` strips the triggers and the table at `init()` (nothing would
+trim them); a store opened with no config leaves them. The snapshot redactor strips
+them from a staged copy, beside `strip_reconcile_state`.
+
+**Candidates: exactly the rows V2 could admit.** In `on`, with a ready index, recall
+reads only the rows the index names, through its own `is_deleted = 0` and lineage
+guard, plus every `pref.*` fact (a key range scan), then runs today's admission,
+ranking and MMR unchanged. V2 admits a row on its cosine or on its shared terms, so
+the index names both sets in full, each searched within its own relation (`rel`
+filter):
+
+- every vector whose cosine reaches the lowest floor recall uses for that query
+  (`memory_v2.lowest_cosine_floor`: 0.57 plain, 0.55 for a query embedded with the
+  model's query instruction) less a 0.02 margin for the `i8` scalars, so 0.55 or 0.53: the search deepens x4 from 256 until its
+  last hit is under that, or hands the query back to the scan past 16,384;
+- every row holding the keyword rule's `max(min(2, |Q|), ceil(|Q| / 2))` query terms
+  (`terms`, `min_match`), or the scan when 4,096 rows match.
+
+So the rows recall admits, ranks and renders are the scan's rows, at any depth:
+exactly below `memory.index.exact_rows` vectors (every vector compared); above it the
+vector side walks the HNSW graph, which can miss a row near the floor (measured
+equal to the scan at 100k rows; `shadow` counts misses before `on` is used). The
+change log's random install id (`changelog.log_id`) is part of the build's space
+signature, so a log another process stripped and recreated rebuilds the index. A
+fact recall with no query text (it keeps every fact) and an episode search without its
+relevance filter (it keeps every row with a vector) keep scanning. Each hand-back is
+counted in `StoreIndex.fallbacks`. In `shadow` the scan answers and `StoreIndex.shadow`
+counts, per kind, the top-64 rows checked and the ones the index did not name.
+
+**Freshness and ownership.** Before each search the index applies the logged changes
+past its `applied_seq` (read back from the store, at most 2,000; more rebuilds). A
+build reads one snapshot through its own read-only connection (no store lock held)
+in a spawned child (`build_child.py`; one build per process), and swaps in when done:
+on a thread the build's tokenizing held the interpreter lock, and a recall beside it
+took 2.2x to 2.9x as long; beside a child it takes as long as with no build. Recall scans
+until then. The embedding signature (`memory_meta` `embedding_space_sig` plus the
+dimension) is part of the build; a change rebuilds. The index directory
+`<store file>.index/` is owner-only, and one process holds its `owner.lock`; any
+other process that opens the store scans. `VectorMemoryStore.close` closes the index
+(saving its vectors, releasing the lock). `index_for` holds the same store lock
+through lookup, construction and publication, so concurrent callers share one
+index. A live change of `backend` or `exact_rows` closes that instance and opens a
+replacement with the new backend settings, reusing the on-disk generation. Changing
+between `on` and `shadow` reuses the instance. Builds use `StoreIndex.child_timeout`
+(default `build_child.CHILD_TIMEOUT_SECS`); the child-build test uses 60 seconds.
+An older stored format reads `stale` and rebuilds with format 2's `ascii` term
+tokenizer, which keeps each normalized Python term whole, including non-ASCII marks.
+The log has a hard bound that every writer enforces as it appends: the
+`memory_index_log_bound` trigger, once a new row is `changelog.MAX_ROWS` (4,096)
+seqs past the oldest one, deletes every row and leaves one `overflow` row. The
+counter keeps growing, so an index that had not applied the dropped rows sees a gap
+(`oldest_seq > applied_seq + 1`) and rebuilds. Whoever owns the index, and whatever
+state it is in, no path grows the log without limit; the strips and the trim above
+only keep it smaller and spare each write the trigger.
+A change counter below the index's
+`applied_seq`, or a log the index had to reinstall (writes made while none existed
+reached no index), rebuilds. A catch-up advances `applied_seq` only on its last
+write, so a failure part-way (a full disk) leaves those changes pending; the search
+then scans and the next one rebuilds. Once `TRIM_EVERY` (256) applied rows pile up,
+a catch-up trims them from the log; a reopened index that lags them rebuilds from the
+store, never from the log. `off` strips the log at `init()` on both open paths,
+member admission included, and `index_for` strips it (`changelog.strip_now`, its own
+transaction) when the mode turns `off` while running. A backend that cannot open (no
+usearch) strips it too and never reinstalls it, so a store with no working index
+keeps no log. Only the process that holds the index's owner lock installs the log;
+any other process on the store scans and never touches it. A `local` index opened `stale` never saves its
+vectors on `close`, so it stays `stale` until a rebuild swaps. A built generation
+whose `vectors.usearch` is gone opens `stale` the same way, and `adopt` refuses it.
+The `current` pointer is a file in the data home that the gateway trusts, so only a
+name the module itself writes (`gen-` plus 32 hex digits) is ever followed; any other
+name starts an empty generation. Every delete goes through `_remove_generation`,
+which removes only such a directory directly under the index root, never a link. Closing an index is
+best effort (a full disk only leaves it `stale`): it always gives up its owner lock
+and never keeps the store's connection open. `StoreIndex` takes the store's own `_db_lock`, never a
+second lock, because recall already holds that one when it asks for candidates. A
+named store's `memory.db.index/` is host-local state
+(`memory_stores.STORE_INDEX_DIR_NAME`), so it never rides in a bundle.
+
+Tested in `test/test_memory_index.py` (contract, registry, kit; the kit fails a
+backend that keeps removed documents, shows a build early, or cannot open) and
+`test/test_memory_index_store.py` (the log names writes and deletes but not reads and
+copies no value; fact and episode recall on the index equal the scan and follow a
+delete; `shadow` answers from the scan; recall scans while a build runs; `off`
+strips the log at open; a build in a child process is adopted and answers like the
+scan; a recreated log rebuilds; a full term window hands back to the scan and facts
+are not crowded out by episodes; closing the store frees the owner lock; an `exact`
+index opened empty is not ready; the index directory is host-local; `local` passes
+the kit on disk and marks lagging vectors stale).
+
 ## Memory providers (`memory_provider/`)
 
 Crew's memory has one seam with two implementations: Crew's own memory (everything
@@ -5079,6 +5221,11 @@ item count, the count per kind, the count of `cut` lines and the SHA-256 of the 
 lines. A line whose item was read past its kind's cap carries `cut: true`, and an import
 refuses it by name rather than restore it short. An import whose trailer does not match
 is refused as cut off or changed; one without a trailer imports with a warning. Import (32 MB at most) runs as a move job from `file:<hash>`.
+Its job notes name the first 20 refused lines and count the rest; a file with no
+importable line is refused (400 `invalid_import`) naming the first 5, counted the same
+way. A file of more than `MAX_ITEMS` (100,000) items imports the first `MAX_ITEMS`
+with one warning that the read stopped there (its trailer is never read); warnings
+are never cut.
 
 **Conformance kit.** `conformance.run(provider, write=...)` checks connect, health,
 context, search, list and get, paging to the end and `status=all` for a provider that
@@ -5908,16 +6055,27 @@ by name (a checkout spec shadowing a user-level name would set the scope of the
 user-level agent KAS runs) and never reads the session key's skill-scope pin
 (`skill_scope_pin.py`), which the gateway sets per turn after the session is
 built; an app-bound session's projected spec is already its registered file. It reads
-each matched skill's name through `hooks.safe_read_prefix` (frontmatter `name`,
-else its directory), and appends one rule to
+each matched skill's name through `hooks.safe_read_prefix` (frontmatter `name`
+as KAS reads it, else Crew's own reading of it, else its directory), and appends
+one rule to
 the agent's `permissions`: `{"capability": "skill", "exclude": [<names>],
 "effect": "deny"}`. Measured with that rule: 3 for the 3-skill spec, 35 for a
 35-skill spec, and an excluded skill still loads while a global one is refused.
 No rule is added for an unmapped `kirocrew` / `kirocrew-worker` (whole catalog)
-or for a scope that is exactly the default trees KAS already loads. An empty
-scope (an agent that may not inherit, or a workspace that turned inheritance off)
-denies every skill. KAS compiles `exclude` unsplit, and Crew bounds every rule at
-`kas_permissions._MAX_PATTERNS_PER_RULE` (KAS's compiler overflows near 114), so
+or for a scope that is exactly the default trees KAS already loads, unless the
+session `cwd` holds a workspace tree project trust has not admitted
+(`_unadmitted_workspace_skills`: the census below names a skill there, or cannot
+tell): KAS loads that tree anyway, so the scope becomes the default trees as Crew
+admits them (`~/.kiro/skills` and the replica), written as the rules below. The
+check runs once per session start, and the `exclude` form keeps only the names
+found then, so a skill added to either tree later is not offered in that session.
+Past the exclude bound on a platform that cannot walk the tree (Windows) such a
+scope keeps no rule, since only a deny of every skill could hold the tree back
+there. Those roots are glob-escaped, so a home path holding `[` keeps its skills.
+An empty scope (an agent that may not inherit, or a workspace that turned
+inheritance off) denies every skill. KAS compiles `exclude` unsplit, and Crew
+bounds every rule at `kas_permissions._MAX_PATTERNS_PER_RULE` (KAS's compiler
+overflows near 114), so
 past that many names the rule is written as split `match` denies of the
 default-tree skills outside the scope. That form cannot see a skill added to
 those trees after session start, and a name with glob characters is never
@@ -5978,9 +6136,11 @@ two things. The Skills page lists them read-only as sources `kiro-org` and
 `_resolve_skill_root` and refused by every write as `READONLY_SKILL_KEY_PREFIXES`).
 The KAS skill scope counts them among the trees KAS loads by default: a session with
 no skill rule (a whole-catalog agent, or one that inherits the default trees) is
-offered them, a spec's own allow by literal name keeps one in a narrowed scope (a
-deny would override the author), and the split `match` form denies the ones outside
-a wide scope. A mapped scope does not take them in, including one that adds
+offered them, and so is such a session held to the admitted trees (a replica KAS is
+still syncing at session start gives none), a spec's own allow by literal name
+keeps one in a narrowed scope (a deny would override the author), and the split
+`match` form denies the ones outside a wide scope. A mapped scope does not take
+them in, including one that adds
 `~/.kiro/skills` (the crewmate conductor's temporary inheritance names only the
 user and workspace trees). Measured on KAS before this: a mapped agent that allowed
 an org skill by name still had it denied by Crew's `exclude`
@@ -7604,7 +7764,7 @@ No new command. Users interact via the existing skill management surface:
 ## Hooks (`hooks.py` and `hook_runtime/`)
 
 Config-driven from `config.json` → `hooks` section:
-- **auto_approve_tools** / **auto_deny_tools** — tool patterns (exact, `prefix*`, `*suffix`, `*contains*`). An approve pattern is matched against the display title, except for an MCP-served call whose canonical identity is verified (`mcp_server_name`/`mcp_tool_name` from `_meta.kiro` AND the event's `mcp_identity_trusted` provenance flag, which every permission-path caller threads through — non-emptiness alone is not provenance): there it is matched against that identity as `Running: @server/tool` and `@server/tool` (`mcp_identity_ref`), in place of the title — never the lossy wire form `mcp__server__tool`, under which two identities whose server or tool name contains `__` collide — so a model-authored `description` in the title cannot approve a different tool than the one that executes. An identity that is present but unproven falls back to the title match. Deny patterns keep matching the title, the raw command and the wire `mcp__server__tool` name, and also the `@server/tool` / `Running: @server/tool` spelling whenever the server name is present (a deny target can only deny), so both lists can be written in one spelling and deny still beats approve on the identity plane. **Migration note:** for an MCP-served call with a verified identity the approve pattern is no longer compared to the title, so an approve pattern written against a title that does not spell the identity (for example one keyed on a tool's `description` text) stops auto-approving and the call shows an approval card; rewrite it as `@server/tool` (or `Running: @server/tool`, kiro-cli's own title for MCP calls). Deny patterns keep matching the title, the raw command, and the canonical `mcp__server__tool` name together. **A denied tool gets no static grant.** A static grant (`allowedTools`, a server's `autoApprove`, the KAS `permissions` allow rule derived from them) runs a call with no permission request, so the gate never sees it and a deny pattern would never bind; the default spec grants `web_fetch` and `web_search` that way. `may_skip_gate_now` and `may_skip_gate_for_session` therefore withhold every grant a deny pattern names (`governance._operator_denies`, read from the same load as `confirm_tools`): a built-in under its own name or one of its KAS ids (`remote_web_search` names `web_search`); an `@server/tool` grant under `@server/tool`, `Running: @server/tool`, `@server`, `mcp__server__tool` or the bare tool name; a whole-server grant (`@server`, `@server/q*`) by every pattern that can match one of those spellings for some tool of that server (`server_pattern_reach.may_name_server_call`), a bare name or wildcard (`read_private`, `delete_*`) included, since the gate judges the call under its bare tool name too. Kiro Crew's own managed servers (`mcp_cleanup.KIROCREW_BIN_MCP_SERVERS`) are judged against their real tools instead: a pattern withholds such a server's grant only when it matches one of those spellings for a tool the server can expose, switched-off ones included (`mcp_discovery_managed.managed_tool_names_for_policy`, kept per server for the process by `server_pattern_reach._managed_spellings`), and a list that is empty or cannot be read withholds. So `*curl*`, `*sudo*` or `web_fetch` keeps `@kirocrew-core` and withholds a third-party `@ops`, whose tools are not known here, while `delete_*` withholds `@kirocrew-core` too, because it names `delete_message`. Any other wildcard grant (`*`, `@*`, `fs_*`) is withheld while any deny pattern is set. The tool stays mounted and its calls reach the gate, where the deny refuses them (`Blocked by security policy: web_fetch`). A pattern qualified to another server (`@other/*`, `Running: @other/*`, `mcp__other__*`), or one with whitespace that cannot spell `Running: @server/<tool>` (`*rm -rf*`), withdraws no server grant and binds the calls that reach the gate; a pattern naming one tool keeps the exact grant of another (`read_private` keeps `@server/other_tool`). The gate follows a change at once; the KAS projection follows it at the next session start, and a grant already written into a spec on disk is withdrawn when the spec is next rebuilt. When the load could not read the settings, the files decide as they do for `confirm_tools`: while a file does not read as written and some file names `auto_deny_tools` (or a file cannot be read at all), the deny list is unknown and every static grant is withheld, so the calls reach the gate; a torn file that never names the key changes nothing. Pinned by `test_auto_deny_withholds_static_grants.py`.
+- **auto_approve_tools** / **auto_deny_tools** — tool patterns (exact, `prefix*`, `*suffix`, `*contains*`), case-insensitive. On Windows an approve pattern keeps `/` and `\` distinct (`_grant_matches`), so a grant for `Running: del /q foo` does not approve `Running: del \q foo`; deny and `confirm_tools` patterns still fold the two (`_tool_matches`), which can only deny or ask more. An approve pattern is matched against the display title, except for an MCP-served call whose canonical identity is verified (`mcp_server_name`/`mcp_tool_name` from `_meta.kiro` AND the event's `mcp_identity_trusted` provenance flag, which every permission-path caller threads through — non-emptiness alone is not provenance): there it is matched against that identity as `Running: @server/tool` and `@server/tool` (`mcp_identity_ref`), in place of the title — never the lossy wire form `mcp__server__tool`, under which two identities whose server or tool name contains `__` collide — so a model-authored `description` in the title cannot approve a different tool than the one that executes. An identity that is present but unproven falls back to the title match. Deny patterns keep matching the title, the raw command and the wire `mcp__server__tool` name, and also the `@server/tool` / `Running: @server/tool` spelling whenever the server name is present (a deny target can only deny), so both lists can be written in one spelling and deny still beats approve on the identity plane. **Migration note:** for an MCP-served call with a verified identity the approve pattern is no longer compared to the title, so an approve pattern written against a title that does not spell the identity (for example one keyed on a tool's `description` text) stops auto-approving and the call shows an approval card; rewrite it as `@server/tool` (or `Running: @server/tool`, kiro-cli's own title for MCP calls). Deny patterns keep matching the title, the raw command, and the canonical `mcp__server__tool` name together. **A denied tool gets no static grant.** A static grant (`allowedTools`, a server's `autoApprove`, the KAS `permissions` allow rule derived from them) runs a call with no permission request, so the gate never sees it and a deny pattern would never bind; the default spec grants `web_fetch` and `web_search` that way. `may_skip_gate_now` and `may_skip_gate_for_session` therefore withhold every grant a deny pattern names (`governance._operator_denies`, read from the same load as `confirm_tools`): a built-in under its own name or one of its KAS ids (`remote_web_search` names `web_search`); an `@server/tool` grant under `@server/tool`, `Running: @server/tool`, `@server`, `mcp__server__tool` or the bare tool name; a whole-server grant (`@server`, `@server/q*`) by every pattern that can match one of those spellings for some tool of that server (`server_pattern_reach.may_name_server_call`), a bare name or wildcard (`read_private`, `delete_*`) included, since the gate judges the call under its bare tool name too. Kiro Crew's own managed servers (`mcp_cleanup.KIROCREW_BIN_MCP_SERVERS`) are judged against their real tools instead: a pattern withholds such a server's grant only when it matches one of those spellings for a tool the server can expose, switched-off ones included (`mcp_discovery_managed.managed_tool_names_for_policy`, kept per server for the process by `server_pattern_reach._managed_spellings`), and a list that is empty or cannot be read withholds. So `*curl*`, `*sudo*` or `web_fetch` keeps `@kirocrew-core` and withholds a third-party `@ops`, whose tools are not known here, while `delete_*` withholds `@kirocrew-core` too, because it names `delete_message`. Any other wildcard grant (`*`, `@*`, `fs_*`) is withheld while any deny pattern is set. The tool stays mounted and its calls reach the gate, where the deny refuses them (`Blocked by security policy: web_fetch`). A pattern qualified to another server (`@other/*`, `Running: @other/*`, `mcp__other__*`), or one with whitespace that cannot spell `Running: @server/<tool>` (`*rm -rf*`), withdraws no server grant and binds the calls that reach the gate; a pattern naming one tool keeps the exact grant of another (`read_private` keeps `@server/other_tool`). The gate follows a change at once; the KAS projection follows it at the next session start, and a grant already written into a spec on disk is withdrawn when the spec is next rebuilt. When the load could not read the settings, the files decide as they do for `confirm_tools`: while a file does not read as written and some file names `auto_deny_tools` (or a file cannot be read at all), the deny list is unknown and every static grant is withheld, so the calls reach the gate; a torn file that never names the key changes nothing. Pinned by `test_auto_deny_withholds_static_grants.py`.
 - **auto_approve_tool_identities** — exact `@server/tool` grants, written only by the approval card's "Always allow this tool" and the MCP tool list's Always allow toggle (`dashboard/always_allow_tool.py`; those surfaces never write `auto_approve_tools`). The `operator-grants` tier matches an entry only against a verified identity (`mcp_identity_ref` of a call whose `identity_trusted` flag is set), with case-insensitive literal equality (no glob matching or path normalization), and never against a title or the normalized name, so a shell call whose model-written description reads `@server/tool` gets nothing from it. `confirm_tools` (and an unknown confirm list) outranks it exactly as it outranks `auto_approve_tools`. Heartbeat-scoped hooks drop it with `auto_approve_tools`; a reload that changes it is SEL-audited by count like `auto_approve_tools`; it never reaches a generated agent spec. Empty by default.
 - **confirm_tools** — tool patterns, in the `auto_approve_tools` spelling, that always ask. `may_skip_gate_now` withholds every static grant (`allowedTools`, `autoApprove`) on an MCP server a pattern names, so its calls reach the gate, and a match outranks an `auto_approve_tools` grant in the `operator-grants` tier. It never denies; the read-only classifier does not settle a confirm-listed MCP call, since its kind and title are agent-influenced and an MCP-served frame kiro-cli labels as shell runs outside the agent sandbox, so the bash classifier's read of its command proves nothing. `*` covers every server the agent's spec grants, Crew's own `@kirocrew-*` included, but not a builtin app agent's calls to its own app-scoped server, which the `app-own-server` tier approves first. When the load could not read the settings (an unparseable `config.json`, a degraded or non-object `hooks` section), the files decide: while a file does not read as written and some file names the key (or a file cannot be read at all), the list is unknown, so no static MCP grant is written and the gate, told through `HooksConfig.confirm_tools_unknown`, withholds every `auto_approve_tools` grant whatever list the load kept; a present `confirm_tools` that is not a list, or a non-object `hooks` section (validation keeps both and the loader records the section as degraded), is unknown too; a file that never names the key changes nothing, and a degradation flag left after the files read cleanly again is ignored. The key is declared in the schema with `restart=True`: the gate follows a change at once, but a grant already in the agent spec is withdrawn at the next restart. While any pattern is set, a wildcard grant ref (`*`, `@*`, `@ser*`) is withheld too, since the servers it covers are not known. Empty by default. See `docs/architecture/mcp.md`, "Servers the operator asked to confirm".
 - **auto_replies** — pattern → direct reply (skip ACP entirely)
@@ -7784,7 +7944,7 @@ a new result or config type to `hook_types`.
 
 A script hook's `command` is a single shell command line stored in
 `~/.kiro/crew/hooks.json`. It runs in that platform's native shell language, and
-a hook is therefore **not portable across platforms**. A Hooks-page tool hook's matcher may list plain tool names separated by `|`, each matched on its own beside the whole matcher (`tool_identity._hook_matcher_alternatives`, read by the fire, the KAS hooks list and the KAS projection's coverage), so `fs_write|execute_bash` meets either tool and a call titled with the same text (the shell command `ls|wc`) still meets `ls|wc`. Read whole, `fs_write|execute_bash` is a literal naming no known tool, so the projection covers every gateable capability for it. A matcher holding a glob character (`*`, `?`, `[`) or a space is not split: its parts would meet calls its author never named (`*|sh*` would hold `*`). Spec hooks and `~/.kiro/hooks` files keep kiro-cli's matcher rules, which refuse `|`; the approve, deny and confirm lists keep `_tool_matches`, where a `|` meaning would widen a saved pattern. A stored PreToolUse hook's tool matcher is compared with every name the call is known by (`hook_dispatch.pre_tool_match_names`): its title, its trusted identity and the kiro-cli names the harness's own id for the call stands for, so `execute_bash` meets KAS's `run_command`, goose's `shell`, opencode's `bash` and claude's `Bash` (`acp/harness_tool_names.py`; on claude the id is the name the adapter stamps in `_meta.claudeCode.toolName`). `ScriptHookStore.fire` also runs a caller's never-persisted `extra_hooks` (an agent spec's own `hooks` on a backend that cannot run them, `agent_sdk/spec_hooks.py`) after the stored ones, through the same matcher, gate and spawn, in `extra_hooks_cwd` (the session's workspace), and their payload's `cwd` says so. On AgentSpawn and UserPromptSubmit, whose output goes into the prompt, an extra hook whose `command` is the same string as that of a stored hook that already exited 0 with output in the same fire is skipped, so a script that is both a Hooks-page hook and an agent spec hook, such as an autoimported `~/.kiro/hooks` script, is injected once, as the stored hook, with the stored payload. A stored copy that was refused, failed or printed nothing leaves the spec copy running. On PreToolUse, PostToolUse and Stop both copies still run: each gets other input (tool names, payload fields, cwd), and its result can block the call, act on the tool's output or start another turn. The match is literal, and an autoimported script's command is its full path with every symlink resolved, so a stored hook matches it only when its command is exactly that path; the same script named with `~`, through a symlink or as `bash <path>` still runs twice ([decision](../../decisions/2026-11-28-a-script-that-is-a-saved-hook-and-a-spec-hook-is-injected-once.md)). An object-form spec hook's `max_output_size` rides on the in-memory `ScriptHook.max_output_size` (never saved, like `spec_origin`), and `run_script_hook` cuts that hook's stdout to that many UTF-8 bytes after redaction, with the truncation marker; `0`, the value for every other hook, leaves only the 64 KiB stream cap, which also clamps a larger value. Its `cache_ttl_seconds` is not honoured, and the conversion logs that once. Their tool matcher is written in kiro-cli's tool names, so the caller passes `extra_hooks_tool_names`, the names the harness's own id for the call stands for. An agent spec's own hook (`spec_origin` `user` or `project`) reads the stdin names kiro-cli's V2 engine, the one Crew runs on, gives every spec hook (`spec_hooks.kiro_cli_hook_payload`): a camelCase `hook_event_name`, `tool_name` as kiro-cli's full name (`shell`, `read`, `write`, `subagent`, or `@server/tool`), `tool_tags`, and `assistant_response` beside `assistant_text` on Stop. A `~/.kiro/hooks` file hook (`user_file`) was written for KAS and keeps the PascalCase event and the first `extra_hooks_tool_names` name; stored hooks keep their names too. `run_script_hook` asks the `events` governance check about the event in the store's PascalCase either way. A dashboard turn, a subagent run and a channel bot's turn (`messaging/tool_hooks.py`) pass them on PostToolUse as on PreToolUse: the id the call's permission request stated, else, for a call its frame classified as a shell command, KAS's shell tool (`spec_hooks.post_tool_hook_tool_id`), kept beside the call's canonical tool name and trusted MCP server so an `@server/tool` matcher still meets an MCP call (`spec_hooks.PostToolIdentity`, recorded per call in `_ChatTurn._pending_tool_ids` and the run's own map), because KAS's `tool_call` frame names no built-in tool and titles it in prose; a call nothing names keeps title matching. The first request that states an id names the call, and no later request under the same call id renames it (`PostToolIdentity.requested`, in `agent_sdk/spec_hooks_post_tool.py`): KAS raises one request per consent round under the call's id (`_meta.kiro.consentRound`), and a later round states the tool that round asks about, so a shell call that also reads its directory asks as `run_command` and then as `list_directory`; named by the last, the finished command would meet no `execute_bash` hook. A channel turn keeps the harness-written name its Hooks-page matchers meet the same way. claude's `tool_call` frames carry no tool id either, so on claude, where Crew fires every spec hook event but PreToolUse (`ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS`), a call that asked permission is named by the id its request stated (`claude#Edit` meets an `fs_write` matcher), and a call of kind `execute` that did not ask is named by the same shell fallback and meets an `execute_bash` matcher. codex is the other backend in that set alone. Under the `read-only` mode Crew sets, most codex calls ask no permission, so the `tool_call` event names the call itself (`harness_tool_id`, stamped by the session update parser and the direct client on codex only). The name comes from codex's row in `HARNESS_TOOL_TABLES` (`CODEX_TOOL_IDS_BY_KIRO_TOOL`, the model tools codex-acp 2.3.0 offers), read off what codex-acp writes and never off the title, which is a command or prose (`tool_call_identity.codex_tool_name`): a top-level `name` (`exec_command`, `write_stdin`), kind `edit` as `apply_patch` (codex's file change), kind `search` with `rawInput.type` `webSearch` as `web_search`, and kind `read` or `search` with no `rawInput`, or kind `execute`, as `exec_command`, since codex has no read or search tool and those are commands it parsed. So `codex#apply_patch` meets an `fs_write` matcher and `codex#exec_command` an `execute_bash` one (a `cat` included). `view_image` gets no name, because codex-acp reports it as one `tool_call` frame that is already `completed` and sends no update after it, so the turn gets no result to fire a PostToolUse hook on. An MCP call, which codex-acp also sends as kind `execute` but marks `_meta.is_mcp_tool_call`, gets no codex name, is classified as not shell and keeps its `@server/tool` names. A `postToolUse` matcher for a kiro-cli built-in outside the codex row (`fs_read`, `grep`, `glob`, `web_fetch`, `use_subagent`, `code`) meets no built-in codex call, so a new codex chat session gets a notice naming it, and a subagent, task-runner or cron turn names it as `hooks.postToolUse[<matcher>]` in the keys its notice lists (`spec_hooks.post_tool_matchers_no_builtin_meets`). Both notices say the hook still runs after an MCP tool with the same name, because the matcher meets an MCP call's bare tool name (`hook_dispatch.pre_tool_match_names`). Both fire PostToolUse once per call, on its terminal result (`tool_final`, or a status in `TERMINAL_TOOL_STATUSES`): a progress frame that carries partial output, as opencode sends, neither fires it nor retires the call's name. Every event kiro-cli runs a spec hook for (`agentSpawn` on the session's first turn, `userPromptSubmit`, `preToolUse` once per call at its permission request, `postToolUse`, `stop`) is pinned through a real `chat_runner._run_chat` KAS turn by `test_kas_spec_hooks_turn_loop.py`. The approval card adds no PreToolUse fire, for spec hooks and Hooks-page hooks alike: a call the gate (`HookManager.on_tool_call`) passes to the card had its PreToolUse fire at the gate, before the card, and approving the card does not fire it again (`_ChatTurn._pre_tool_hooks_fired`, set by that fire and reset at the start of every permission request's decision). On a backend in `ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS` that leaves one fire per call. On any other backend, kiro-cli among them, a Hooks-page hook also gets the informational fire on the call's `tool_call` frame (`dashboard/chat_turn/tool_rows.py`), so a call there that asks permission meets it twice, at the frame and at the gate. A deny-rules override card is drawn before the gate's fire and a host with no context builder never runs the gate, so those calls fire PreToolUse once, on the approval. The shells:
+a hook is therefore **not portable across platforms**. A Hooks-page tool hook's matcher may list plain tool names separated by `|`, each matched on its own beside the whole matcher (`tool_identity._hook_matcher_alternatives`, read by the fire, the KAS hooks list and the KAS projection's coverage), so `fs_write|execute_bash` meets either tool and a call titled with the same text (the shell command `ls|wc`) still meets `ls|wc`. Read whole, `fs_write|execute_bash` is a literal naming no known tool, so the projection covers every gateable capability for it. A matcher holding a glob character (`*`, `?`, `[`) or a space is not split: its parts would meet calls its author never named (`*|sh*` would hold `*`). Spec hooks and `~/.kiro/hooks` files keep kiro-cli's matcher rules, which refuse `|`; the approve, deny and confirm lists keep `_tool_matches`, where a `|` meaning would widen a saved pattern. A stored PreToolUse hook's tool matcher is compared with every name the call is known by (`hook_dispatch.pre_tool_match_names`): its title, its trusted identity and the kiro-cli names the harness's own id for the call stands for, so `execute_bash` meets KAS's `run_command`, goose's `shell`, opencode's `bash` and claude's `Bash` (`acp/harness_tool_names.py`; on claude the id is the name the adapter stamps in `_meta.claudeCode.toolName`). A stored hook whose `matcher` is set and is not text (a hand-edited list, number or object) loads as written, with a warning naming it, and a save keeps it, but `ScriptHookStore.fire` never runs its command, since running it would widen it to every call: on PreToolUse it blocks the call with a reason naming the row (a gate with no verdict blocks), and on every other event it is skipped. A falsy one (`null`, `0`, `[]`) is no matcher at all. `ScriptHookStore.fire` also runs a caller's never-persisted `extra_hooks` (an agent spec's own `hooks` on a backend that cannot run them, `agent_sdk/spec_hooks.py`) after the stored ones, through the same matcher, gate and spawn, in `extra_hooks_cwd` (the session's workspace), and their payload's `cwd` says so. On AgentSpawn and UserPromptSubmit, whose output goes into the prompt, an extra hook whose `command` is the same string as that of a stored hook that already exited 0 with output in the same fire is skipped, so a script that is both a Hooks-page hook and an agent spec hook, such as an autoimported `~/.kiro/hooks` script, is injected once, as the stored hook, with the stored payload. A stored copy that was refused, failed or printed nothing leaves the spec copy running. On PreToolUse, PostToolUse and Stop both copies still run: each gets other input (tool names, payload fields, cwd), and its result can block the call, act on the tool's output or start another turn. The match is literal, and an autoimported script's command is its full path with every symlink resolved, so a stored hook matches it only when its command is exactly that path; the same script named with `~`, through a symlink or as `bash <path>` still runs twice ([decision](../../decisions/2026-11-28-a-script-that-is-a-saved-hook-and-a-spec-hook-is-injected-once.md)). An object-form spec hook's `max_output_size` rides on the in-memory `ScriptHook.max_output_size` (never saved, like `spec_origin`), and `run_script_hook` cuts that hook's stdout to that many UTF-8 bytes after redaction, with the truncation marker; `0`, the value for every other hook, leaves only the 64 KiB stream cap, which also clamps a larger value. Its `cache_ttl_seconds` is not honoured, and the conversion logs that once. Their tool matcher is written in kiro-cli's tool names, so the caller passes `extra_hooks_tool_names`, the names the harness's own id for the call stands for. An agent spec's own hook (`spec_origin` `user` or `project`) reads the stdin names kiro-cli's V2 engine, the one Crew runs on, gives every spec hook (`spec_hooks.kiro_cli_hook_payload`): a camelCase `hook_event_name`, `tool_name` as kiro-cli's full name (`shell`, `read`, `write`, `subagent`, or `@server/tool`), `tool_tags`, and `assistant_response` beside `assistant_text` on Stop. A `~/.kiro/hooks` file hook (`user_file`) was written for KAS and keeps the PascalCase event and the first `extra_hooks_tool_names` name; stored hooks keep their names too. `run_script_hook` asks the `events` governance check about the event in the store's PascalCase either way. A dashboard turn, a subagent run and a channel bot's turn (`messaging/tool_hooks.py`) pass them on PostToolUse as on PreToolUse: the id the call's permission request stated, else, for a call its frame classified as a shell command, KAS's shell tool (`spec_hooks.post_tool_hook_tool_id`), kept beside the call's canonical tool name and trusted MCP server so an `@server/tool` matcher still meets an MCP call (`spec_hooks.PostToolIdentity`, recorded per call in `_ChatTurn._pending_tool_ids` and the run's own map), because KAS's `tool_call` frame names no built-in tool and titles it in prose; a call nothing names keeps title matching. The first request that states an id names the call, and no later request under the same call id renames it (`PostToolIdentity.requested`, in `agent_sdk/spec_hooks_post_tool.py`): KAS raises one request per consent round under the call's id (`_meta.kiro.consentRound`), and a later round states the tool that round asks about, so a shell call that also reads its directory asks as `run_command` and then as `list_directory`; named by the last, the finished command would meet no `execute_bash` hook. A channel turn keeps the harness-written name its Hooks-page matchers meet the same way. claude's `tool_call` frames carry no tool id either, so on claude, where Crew fires every spec hook event but PreToolUse (`ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS`), a call that asked permission is named by the id its request stated (`claude#Edit` meets an `fs_write` matcher), and a call of kind `execute` that did not ask is named by the same shell fallback and meets an `execute_bash` matcher. codex is the other backend in that set alone. Under the `read-only` mode Crew sets, most codex calls ask no permission, so the `tool_call` event names the call itself (`harness_tool_id`, stamped by the session update parser and the direct client on codex only). The name comes from codex's row in `HARNESS_TOOL_TABLES` (`CODEX_TOOL_IDS_BY_KIRO_TOOL`, the model tools codex-acp 2.3.0 offers), read off what codex-acp writes and never off the title, which is a command or prose (`tool_call_identity.codex_tool_name`): a top-level `name` (`exec_command`, `write_stdin`), kind `edit` as `apply_patch` (codex's file change), kind `search` with `rawInput.type` `webSearch` as `web_search`, and kind `read` or `search` with no `rawInput`, or kind `execute`, as `exec_command`, since codex has no read or search tool and those are commands it parsed. So `codex#apply_patch` meets an `fs_write` matcher and `codex#exec_command` an `execute_bash` one (a `cat` included). `view_image` gets no name, because codex-acp reports it as one `tool_call` frame that is already `completed` and sends no update after it, so the turn gets no result to fire a PostToolUse hook on. An MCP call, which codex-acp also sends as kind `execute` but marks `_meta.is_mcp_tool_call`, gets no codex name, is classified as not shell and keeps its `@server/tool` names. A `postToolUse` matcher for a kiro-cli built-in outside the codex row (`fs_read`, `grep`, `glob`, `web_fetch`, `use_subagent`, `code`) meets no built-in codex call, so a new codex chat session gets a notice naming it, and a subagent, task-runner or cron turn names it as `hooks.postToolUse[<matcher>]` in the keys its notice lists (`spec_hooks.post_tool_matchers_no_builtin_meets`). Both notices say the hook still runs after an MCP tool with the same name, because the matcher meets an MCP call's bare tool name (`hook_dispatch.pre_tool_match_names`). Both fire PostToolUse once per call, on its terminal result (`tool_final`, or a status in `TERMINAL_TOOL_STATUSES`): a progress frame that carries partial output, as opencode sends, neither fires it nor retires the call's name. Every event kiro-cli runs a spec hook for (`agentSpawn` on the session's first turn, `userPromptSubmit`, `preToolUse` once per call at its permission request, `postToolUse`, `stop`) is pinned through a real `chat_runner._run_chat` KAS turn by `test_kas_spec_hooks_turn_loop.py`. The approval card adds no PreToolUse fire, for spec hooks and Hooks-page hooks alike: a call the gate (`HookManager.on_tool_call`) passes to the card had its PreToolUse fire at the gate, before the card, and approving the card does not fire it again (`_ChatTurn._pre_tool_hooks_fired`, set by that fire and reset at the start of every permission request's decision). On a backend in `ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS` that leaves one fire per call. On any other backend, kiro-cli among them, a Hooks-page hook also gets the informational fire on the call's `tool_call` frame (`dashboard/chat_turn/tool_rows.py`), so a call there that asks permission meets it twice, at the frame and at the gate. A deny-rules override card is drawn before the gate's fire and a host with no context builder never runs the gate, so those calls fire PreToolUse once, on the approval. The shells:
 
 | | Shell | Env var in a command | Quote grouping |
 |---|---|---|---|
@@ -7912,6 +8072,20 @@ warning on `kiro_crew.hooks` rather than dropped silently. Pinned by
 client, a dashboard turn, a channel turn, a subagent run) builds `tool_response` with
 `hook_output.bounded_hook_output` from the redacted full output: `output` cut to its
 first 2,000 characters, `truncated`, and `output_length`, the length it was cut from.
+The hooks Crew runs in kiro-cli's place (the `extra_hooks`: an agent spec's own, the
+bundled `kirocrew` audit hook and an autoimported `~/.kiro/hooks/*.sh` script among them,
+and a `~/.kiro/hooks/*.json` file) are the exception, as kiro-cli hands the hooks it runs
+the whole result: the three sites that run them (a dashboard turn, a channel turn, a
+subagent run) also pass
+`ScriptHookStore.fire(extra_hooks_tool_response=hook_output.spec_hook_output(...))`:
+`output` the same redacted text uncut, `output_length` its length, and `truncated` the
+event's `tool_output_cut`. The two ACP result builders a terminal tool result comes from
+(`_build_tool_result_event`, `AcpClient._extract_tool_call_update`) set that flag when
+they kept only the first `session_directive.MAX_TOOL_RESULT_CHARS` of the redacted
+result, and `providers.acp_turns._to_llm_event` and a KAS child's finished call carry it
+on. Pinned by `test_a_spec_post_tool_use_hook_gets_the_whole_redacted_output`
+(`test_kas_spec_hooks_channel_turn.py`) and `test_a_result_past_the_acp_hold_is_marked_cut`
+(`test_acp_client_tool_call_updates.py`).
 
 **Attribution keys in the stdin JSON.** Beyond `hook_event_name`, `cwd` and the
 event's own fields (`prompt`, `tool_name`, `tool_input`, `tool_response`,
@@ -7924,7 +8098,7 @@ supplies them, so a hook reads them with a default:
 | `subagent_id` | present **only** on an event fired by a spawned subagent; its id |
 | `parent_session_key` | present only on a subagent's event: the session that spawned it (it is that session's governance scope) |
 | `agent_role` | the agent template the firing session runs |
-| `session_id` | on an `extra_hooks` (agent spec) hook only: the firing session's ACP session id, under the stdin key kiro-cli's own hook payload uses, on every event Crew fires them on for a dashboard chat turn, a subagent run, the task runner's PreToolUse gate (`tool_permission.SpecHooks`), or the PreToolUse gate an agent-channel member, a native Slack turn, `kirocrew chat`, a sub-agent report turn in its parent's session, a plain Slack auto-nudge, a workflow agent step or a task run's planning, review or lesson turn asks before any approval (`channel_spec_hooks.pre_tool_refusal`). A subagent's hooks get the child's own id, read from its client when they fire; a call a harness-native nested child makes carries the id of the session it ran under. Also set as `KIRO_SESSION_ID` in that hook's env, the env name kiro-cli uses. Absent (and the env var unset) before `session/new` and on stored hooks |
+| `session_id` | on an `extra_hooks` (agent spec) hook only: the firing session's ACP session id, under the stdin key kiro-cli's own hook payload uses, on every event Crew fires them on for a dashboard chat turn, a subagent run, the task runner's PreToolUse gate (`tool_permission.SpecHooks`), or the PreToolUse gate an agent-channel member, a native Slack turn, `kirocrew chat`, a sub-agent report turn in its parent's session, a plain Slack auto-nudge, a workflow agent step, a task run's planning, review or lesson turn or a webhook agent turn asks before any approval (`channel_spec_hooks.pre_tool_refusal`). A subagent's hooks get the child's own id, read from its client when they fire; a call a harness-native nested child makes carries the id of the session it ran under. Also set as `KIRO_SESSION_ID` in that hook's env, the env name kiro-cli uses. Absent (and the env var unset) before `session/new` and on stored hooks |
 | `acp_session_id` | the same value as `session_id`, present exactly when it is; the key the first KAS release of this field used, kept for hooks written against it |
 | `replay` | on a dashboard chat's `UserPromptSubmit` only: `true` when Kiro Crew sends the prompt again, unchanged, after the prompt hooks already ran for an earlier attempt of it; absent otherwise. When it is set and when not: [injected-messages](../common/injected-messages.md) |
 

@@ -72,7 +72,7 @@ function FeatureSite() {
   // the running footer here.)
   const messages: ChatMessage[] = [
     msg('user', "I'd like to request a feature"),
-    msg('error', i18nT('apps.designTweak.status.send_failed', { error: 'slot agent mismatch' })),
+    msg('error', i18nT('pages.chatPage.send_failed_with_error', { error: 'slot agent mismatch' })),
   ]
   return (
     <div data-capture-root className="bg-bg text-text py-4" style={{ width: 760, ['--mc-content-width' as string]: '680px' }}>

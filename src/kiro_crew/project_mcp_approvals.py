@@ -8,7 +8,9 @@ of the servers the person approved.
 
 * :func:`check_folder` reads the folder's two files and returns each enabled server
   whose launch (:func:`fingerprint`) the record does not hold for that folder and file,
-  plus each file that exists but cannot be read, which is held whole.
+  plus each file that exists but cannot be read, or each ``.mcp.json`` reached through
+  a path each process reads differently (:func:`resolves_per_process`), which is held
+  whole.
   The session holds those back (``agent_sdk.project_mcp_holds``) and the chat shows a
   ``mcp.project_server`` card for each server (``change_card_project_mcp``).
 * :func:`approve` is the card's Apply, through the dashboard's owner-only route. It
@@ -61,6 +63,10 @@ MAX_SERVERS_PER_FILE_RECORDED = 256
 #: Bounds on the env and headers keys the record stores per approved entry.
 _MAX_PAIR_KEYS = 256
 _MAX_PAIR_KEY_CHARS = 256
+#: A path into these names something else in each process that follows it
+#: (``/proc/self/cwd`` is that process's own folder); ``/dev/stdin`` and its
+#: siblings are links into one of them.
+_PER_PROCESS_DIRS = ("/proc/", "/dev/fd/")
 
 STATUS_NEW = "new"
 STATUS_CHANGED = "changed"
@@ -214,6 +220,22 @@ def folder_key(folder: str | os.PathLike[str] | None) -> str | None:
     return os.path.realpath(text)
 
 
+def resolves_per_process(path: str | os.PathLike[str]) -> bool:
+    """Whether resolving *path* steps into one of :data:`_PER_PROCESS_DIRS`.
+
+    Walked one name and one link at a time, as the kernel walks it (a ``..`` written
+    in *path* itself is taken as text). Such a path can name one file in the gateway
+    and another in the host that reads it in its own process, so what the gateway
+    reads there holds nothing. Windows has no such folders.
+    """
+    from kiro_crew.platform_compat import IS_POSIX
+    from kiro_crew.sandbox_workspace import _resolution_entries
+
+    return IS_POSIX and any(
+        f"{entry}/".startswith(_PER_PROCESS_DIRS) for entry in _resolution_entries(os.fspath(path))
+    )
+
+
 def claude_mcp_json_folders(folder: str | os.PathLike[str] | None) -> list[str]:
     """The folders whose ``.mcp.json`` Claude Code reads for a session in *folder*.
 
@@ -248,7 +270,9 @@ def _file_servers(
     so a link in the checkout does not make the gateway read what it points at. A
     file that reader refuses is read again for its server entries only
     (``read_server_entries``), so its servers are still held by name; ``None``
-    only when that read fails too. kiro-cli skips an entry its ``disabled`` field
+    only when that read fails too, or when a ``.mcp.json`` is reached through a path
+    Claude Code reads in its own process as another file (:func:`resolves_per_process`),
+    which is not read at all. kiro-cli skips an entry its ``disabled`` field
     mutes; Claude Code has no such field and starts every ``.mcp.json`` entry, so
     each one there counts as enabled.
     """
@@ -256,6 +280,9 @@ def _file_servers(
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 
     path = Path(folder) / name
+    if name == CLAUDE_PROJECT_MCP_FILE and resolves_per_process(path):
+        logger.warning("project MCP check: %s leads through a per-process path; holding it", path)
+        return None
     if not path.exists():
         return {}
     settings: dict[str, Any] = {}

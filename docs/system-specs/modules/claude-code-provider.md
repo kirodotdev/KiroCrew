@@ -997,7 +997,7 @@ is **not implemented here** — see the known gap below.
 Claude Code runs a subagent for its Agent (Task) tool inside the session's own
 process. `AcpClient` declares `clientCapabilities.subagents` on this backend
 (`client_native_children.CLAUDE_CLIENT_CAPABILITIES`), so claude-agent-acp
-(measured on 0.94.0) sends the child form:
+(measured on 0.94.0 and 0.107.0) sends the child form:
 
 - `subagent_update` on the parent session: the child's `sessionId`, a `title` (the
   agent type), a `description`, and a `state` (`running`, `requires_action`, or
@@ -1506,9 +1506,9 @@ it), or the session is stopped before its first prompt; it is not mode-pinned,
 because it has nothing a mode could approve. This is why claude is in
 `ACP_BACKENDS_HONOR_ZERO_TOOL_BAN` although its routing is not enforced, and why the
 knowledge pool runs on claude instead of falling back to kiro-cli. Measured on
-claude-agent-acp 0.94.0: `test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl`
-(0.93.0, the installers' pin, behaved the same; a project allow rule for Bash, Write
-and WebFetch in force; no `tool_call`, no permission request, nothing on disk).
+claude-agent-acp 0.107.0, the installers' pin: `test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl`
+(a project allow rule for Bash, Write and WebFetch in force; no `tool_call`, no
+permission request, nothing on disk).
 
 ### A fresh conversation on the live adapter
 
@@ -1543,8 +1543,8 @@ to its not-started state, so both callers take their kill-and-respawn fallback. 
 context crosses either reset.
 
 Membership rests on a live capture (`acp_frames/claude/new-conversation-live.jsonl`,
-claude-agent-acp 0.94.0): two `session/new` on one process, then `session/close` for
-the first answered `{}`, after which the first id answered `Session not found` and the
+claude-agent-acp 0.107.0): two `session/new` on one process, then `session/close` for
+the first answered `{}`, after which the first id answered `Resource not found` and the
 second still answered. Each session runs its own Claude Code process under the
 adapter, and the closed one's had exited. Every other backend on its own `AcpClient`
 raises `NotImplementedError` naming it and is reset by kill and respawn.
@@ -1562,7 +1562,10 @@ A `spawn_run` sub-agent (session key `subagent:<id>`) is started with
 `strictMcpConfig` too (`_claude_session_meta`). Its wire array already carries the
 servers its spec's `tools` allowlist grants; without the option the harness also
 added the user's, the project's and plugins' servers, including ones the spec leaves
-out. Ordinary and member chats keep the adapter's default.
+out. A Bot's own chat (its conductor agent, `kirocrew-mate-conductor`, with a session
+key) is started with `strictMcpConfig` as well: it runs only Crew's servers, which
+the wire array carries. Ordinary chats, and member chats on another agent, keep the
+adapter's default.
 
 ### An incognito or temporary chat
 
@@ -1674,7 +1677,7 @@ clears the adapter's flag layer, which hands effort back to the CLI's own per-mo
 resolution. That is what a cold start with no slot level runs, so `clear_effort`
 writes `default` (`EFFORT_CONFIG_OPTION_CLEAR_VALUES`) instead of asking the
 dashboard to reset the session. `test/fixtures/acp_frames/claude/effort-clear-live.jsonl`
-is the evidence: `high` and then `default` written on one 0.94.0 session, each read
+is the evidence: `high` and then `default` written on one 0.107.0 session, each read
 back. A session that did not advertise `default`, or refused the write, keeps the
 reset, with the slot's level put back first. So does a session with an inherited
 level (`agent.reasoning_effort`, a crew pin or a role effort, handed over by the

@@ -1096,9 +1096,7 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # after the ``origin/`` prefix so it cannot become an option. Nothing
         # agent-supplied, nothing written; same trust profile as the update
         # surfaces it serves (``_check_git_checkout`` / ``api_update_apply`` /
-        # ``_update`` above). The papyrus status caller does NOT spawn through
-        # these: it reuses only the argv/parse primitives and keeps its own
-        # sandbox-routed runner.
+        # ``_update`` above).
         "git_divergence.py::count_divergence",
         "git_divergence.py::count_divergence_sync",
         # The shared isolated update fetch: a `git fetch <url> <branch>` into a
@@ -1257,6 +1255,12 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # fixed flags and a validated numeric port, no shell/user command.
         "platform_compat_ports.py::_macos_tcp_peer_pid",
         "platform_compat_runtime.py::find_python_interpreter",
+        # Windows opener child for os.startfile / webbrowser.open. Fixed argv:
+        # `sys.executable -I -c` plus a module constant (and an int for `new`); the
+        # target travels over stdin, no shell, and the env is the user's own
+        # os.environ. Not agent-influenced: the target is Kiro Crew's own dashboard,
+        # sign-in or cloud link, or a `kirocrew://` link for the desktop app.
+        "platform_compat_runtime.py::_run_opener_child",
         "platform_compat_kill.py::kill_pid",
         "platform_compat_kill.py::kill_process_tree",
         # ``subprocess.run`` with a timeout that also ends the child's tree on

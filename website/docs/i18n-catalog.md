@@ -323,7 +323,7 @@ An app's `displayName`, `description`, `highlights[]`, `useCases[]`,
 `configuration[]`, and `ui.pages[0].label` live in
 `src/kiro_crew/apps/builtins/<app>/app.json` on the **Python** side, and the App Store
 components interpolate them raw. So they were English in every locale, and the nav rail
-read `Papyrus` while that app's own page header was translated.
+read `Mochi` while that app's own page header was translated.
 
 `src/components/appstore/appManifest.ts` holds `APP_MANIFEST_KEY`: one entry per
 built-in id, mapping each field to a catalog key under `apps.<camelId>.manifest.*`.
@@ -380,8 +380,9 @@ A bell note the gateway writes follows the same additive rule: the note keeps it
 English, and names its copy with `NotificationPayload.i18n`, which `noteText`
 (`components/notifications/notifMeta.tsx`) resolves through two `as const` maps to
 keys under `components.notifications.systemNote`. Give a new producer an entry in
-both maps, keys in `en.manual.json` whose English matches the note's, and the eleven
-translations. The spec is `docs/system-specs/modules/app-notifications.md`
+both maps (when the body is the user's own text, as for `heartbeat_result`, the title
+map alone plus its branch in `noteText`, which shows the stored body), keys in
+`en.manual.json` whose English matches the note's, and the eleven translations. The spec is `docs/system-specs/modules/app-notifications.md`
 § Localized copy.
 
 A Discover editorial card's curator copy follows it too: the published editorial

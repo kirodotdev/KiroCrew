@@ -56,6 +56,7 @@ from kiro_crew.computer_use.types import (
     MAX_TREE_DEPTH_LIMIT,
     MAX_TREE_NODES_LIMIT,
     MIN_SCREENSHOT_MAX_PX,
+    OMITTED_CAPTURE_FAILED,
     SCREENSHOT_DIR_NAME,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
@@ -206,6 +207,16 @@ class ComputerUseService:
         # withheld frame never reaches the disk.
         snap = floors.harden_snapshot(snap)
         snap = self._persist_image(snap)
+        if req.want_image and not snap.image_path and not snap.image_omitted:
+            if floors.screenshot_permitted(snap):
+                # A requested, PERMITTED capture came back with no image and no
+                # reason. The backends that know why stamp a specific code; this is
+                # the seam every backend passes, so the generic reason is filled in
+                # here and no backend can hand the model a permitted capture with
+                # no screenshot and no explanation. A withheld frame is left alone:
+                # the renderer announces the secure and truncated refusals from the
+                # flags, and the no-window refusal stays unannounced as before.
+                snap = replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
         # The dashboard live view mirrors the spooled frame from here, once, for
         # every backend; nothing captures a second time for it.
         floors.emit_live_frame(snap)
@@ -430,8 +441,16 @@ class ComputerUseService:
         except Exception:
             logger.debug("computer-use screenshot spool failed", exc_info=True)
             # Drop the bytes as well as the path: keeping them would make
-            # ``render`` report a size for an image that exists nowhere.
-            return replace(snap, image_jpeg=b"", image_width=0, image_height=0)
+            # ``render`` report a size for an image that exists nowhere. Stamp the
+            # reason, so the result says the capture failed instead of showing the
+            # tree with no image and no explanation.
+            return replace(
+                snap,
+                image_jpeg=b"",
+                image_width=0,
+                image_height=0,
+                image_omitted=OMITTED_CAPTURE_FAILED,
+            )
 
 
 def _shot_dir() -> str:

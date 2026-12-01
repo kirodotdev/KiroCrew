@@ -94,7 +94,14 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   any mixed case keeps the question and approval behaviour from before roots
   observations were used. `folder_use.roots_keeps_per_chat` decides this once
   from the same value-free declaration scan for the row, single-form toggle and
-  rewriter. Its sources are:
+  rewriter. The observation is read by name across every launch that name has
+  run (`HazardLedger.as_dict`, like every dashboard hazard read), so a server
+  whose command or args changed after it asked stays per chat. Hazards only
+  demote; on a shared backend a later launch's roots request alone moves nothing
+  to a private one before the next rewrite (`hazards.retreat_codes`, below); and
+  the gateway start admits a changed launch with no step. A launch-bound
+  `not_used` answer (below) goes stale when the launch changes, so it is given
+  again. Its sources are:
   - all agent declarations, including admitted crewmates and their service specs;
     any `secret://` env reference disagrees with running without the gateway;
   - the settings `mcp.json` declaration, with the same vault-reference rule;
@@ -142,7 +149,14 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   The fingerprint keeps `stub_servers` and the managed-launch signature based on
   the configured roster. `roots_excluded` holds only the names the common check
   made per-chat; it invalidates cached overlays without changing the live refresh
-  policy.
+  policy. The rewriter reads it by exact name for a name the check decided, so a
+  name the check routes is wrapped even when an alias twin is kept per chat. A
+  spelling the check did not decide (a raw settings key whose alias is routed)
+  stays per chat when any name sharing its alias does, and a settings server,
+  injected under its alias key, also stays out while that key is kept per chat.
+  The gateway start's pass widens the set it hands the wrapping sites (not the
+  fingerprint) with the folder users and the session-label opt-ins, named by
+  their routed spelling ("Auto-share at gateway start", below).
   Config hints such as a `.` argument are not read; an unknown server is asked.
 
 The answer only gates routing today. Whether `work_dir` joins the pool signature
@@ -240,9 +254,9 @@ the one per-caller hook on the forward path):
   the gateway asks for it on an internal stub first.
 - Kiro Crew's own servers (`supports_caller_identity`) are never adjusted.
 
-shortcut: a `roots_requested` row recorded by an older build keeps a server per
-chat until its launch changes or the row is cleared, because a server kept per
-chat never reaches a shared backend that could retract it.
+shortcut: a `roots_requested` row keeps a server per chat whatever launch its
+name runs later, until one of the folder-use sources above disagrees, because a
+server kept per chat never reaches a shared backend that could retract it.
 
 ## Serialized co-tenancy
 
@@ -479,9 +493,31 @@ review dialog or folder question for such a server.
   `kirocrew-*` servers (they follow their roster and leader, and the opt-in ones stay a
   choice), a remote one, a server answered `uses_cwd`, and one with any declaration
   whose command, args or env name the chat's folder (`detects_chat_folder`; an IANA time
-  zone name such as `America/Chicago` is not read as a relative path). A server that
-  asks a chat for its roots is kept per chat by the rewriter afterwards
+  zone name such as `America/Chicago` is not read as a relative path), and one
+  with any declaration that opts into the per-session label
+  (`x-kirocrew-session-label: true`, `FolderDeclarations.labelled_among`; only
+  the literal `true` opts in), since a shared backend could carry no chat's label.
+  A server that asks a chat for its roots is kept per chat by the rewriter afterwards
   (`folder_use.roots_keeps_per_chat`).
+- **The label opt-in holds on every start.** The gateway start's rewrite pass adds
+  the opted-in names in the configured stub set to `roots_excluded` beside the
+  folder users (`FolderDeclarations.labelled_among`, the one predicate the
+  sharing pass, the rewriter and the dashboard read), so a `stub_overrides` on
+  recorded before the opt-in was declared stops wrapping the server at the next
+  start; the entry is left as it is. The server row reports `can_stub: false`
+  and `session_label: true` with `cwd_roots` false, since no folder answer
+  changes this, so the page's Details line names the opt-in as the reason; the
+  toggle's answer-only path reports no routing change for it. The write route
+  is a backstop for the same rule: an enable press for an opted-in server is
+  refused `409 session_label`, and the batch share skips it with that reason
+  (`mcp_gateway_stubs`), so no override or launch approval is recorded for a
+  server the rewriter will keep per chat. The declarations
+  that were read count even when another source could not be: the opt-in never
+  widens pooling. One exception keeps today's routing: a name with a vault
+  reference in any declaration (`FolderDeclarations.vault`) is not kept per chat
+  by the opt-in, because the per-session element withholds the label from such
+  an entry anyway and an unwrapped entry would launch with the literal
+  reference.
 - **Crewmate servers are shared like any other (owner-accepted risk).** The crewmate
   folder (`config.paths.mate_agents_dir`, its conductor and worker specs included)
   sits outside the sandbox's read-only seal, so a session can add a stdio server to

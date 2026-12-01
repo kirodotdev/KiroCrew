@@ -25,6 +25,7 @@ from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
 from kiro_crew import member_goals
 from kiro_crew import members as members_mod
+from kiro_crew import running_bot_turns
 from kiro_crew.config import loader as config_loader
 from kiro_crew.config.loader import KiroCrewAgentConfig
 from kiro_crew.config.loader_document import config_path
@@ -33,7 +34,6 @@ from kiro_crew.dashboard import crew_api_bots as bots
 from kiro_crew.dashboard import crew_api_grant_requests as grant_requests
 from kiro_crew.dashboard import crew_api_grant_self as grant_self
 from kiro_crew.dashboard import local_authorization as la
-from kiro_crew.dashboard import running_bot_turns
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, ROUTES
 from kiro_crew.dashboard.handlers import members_app
 from kiro_crew.dashboard.handlers.core import _SENSITIVE_MASK
@@ -507,6 +507,57 @@ async def test_a_bot_whose_name_is_another_bots_member_id_does_not_make_it_busy(
     _, everyone = await _list(_request())
     by_name = {row["id"]: row["status"] for row in everyone["data"]}
     assert (by_name["Alpha"], by_name["alpha"]) == ("busy", "idle")
+
+
+async def _channel_turn(monkeypatch, cfg: Any, name: str) -> SimpleNamespace:
+    """A channel turn on the Bot *name*'s own session, noted as ``begin_channel`` notes
+    it: the record is a member selection of that Bot, the session is held as it and
+    the turn asked for it."""
+    from kiro_crew import execution_context
+    from kiro_crew.config import live
+
+    member_id = cfg.agents[name].member_id
+    record = SimpleNamespace(selection_kind="member", member_id=member_id)
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    monkeypatch.setattr(execution_context, "read_session_execution", lambda _key: record)
+    sessions = SimpleNamespace(get_agent_selection=lambda _key: ("member", name))
+    turn = SimpleNamespace()
+    await running_bot_turns.begin_channel(
+        turn, sessions, "slack:C1:1700000000.000100", "kirocrew", name
+    )
+    assert running_bot_turns.running_member_ids() == {member_id}
+    return turn
+
+
+@pytest.mark.asyncio
+async def test_a_channel_turn_on_a_bot_outside_the_grant_changes_nothing_for_the_app(
+    world, store, clock, monkeypatch
+) -> None:
+    tokens = _grant(store, clock, [WRITER, REVIEWER])
+    quiet = await bots.api_bots(_as_app(_request(), store, tokens))
+    await _channel_turn(monkeypatch, world.cfg, PRIVATE)
+    while_running = await bots.api_bots(_as_app(_request(), store, tokens))
+    assert while_running.body == quiet.body
+    # The machine owner sees the Bot busy.
+    _, everyone = await _list(_request("limit=100"))
+    assert {row["id"] for row in everyone["data"] if row["status"] == "busy"} == {PRIVATE}
+
+
+@pytest.mark.asyncio
+async def test_a_granted_bot_is_busy_while_a_channel_turn_runs_as_it(
+    world, store, clock, monkeypatch
+) -> None:
+    tokens = _grant(store, clock, [WRITER, REVIEWER])
+    turn = await _channel_turn(monkeypatch, world.cfg, REVIEWER)
+    _, body = await _list(_as_app(_request(), store, tokens))
+    _valid(body)
+    assert [(row["id"], row["status"]) for row in body["data"]] == [
+        (WRITER, "idle"),
+        (REVIEWER, "busy"),
+    ]
+    running_bot_turns.end(turn)
+    _, body = await _list(_as_app(_request(), store, tokens))
+    assert [row["status"] for row in body["data"]] == ["idle", "idle"]
 
 
 # ── which Bot a granted name is ──────────────────────────────────────────────

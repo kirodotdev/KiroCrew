@@ -413,6 +413,15 @@ def _seed_turn_timeout(state: DashboardState, slot: Any, meta: Optional[dict]) -
     )
 
 
+def _read_line_status(log: Any, key: str) -> tuple[dict, bool, bool]:
+    """The chat's metadata line, whether it is readable, and its effort marker. Blocking."""
+    from kiro_crew.dashboard.chat_persistence import _has_validated_effort_marker
+
+    meta, readable = log.get_metadata_status(key)
+    marker = readable and _has_validated_effort_marker(meta.get("reasoning_effort"))
+    return meta, readable, marker
+
+
 def _mint_result_tab(
     state: DashboardState,
     name: str,
@@ -421,26 +430,36 @@ def _mint_result_tab(
     agent_kind: str,
     execution: Any,
     line: Optional[dict],
+    effort_marker: bool,
 ) -> Any:
     """Mint the result tab of a closed chat *origin* from the run's *execution* record.
 
     *agent* and *agent_kind* are the record's agent; *line* is the chat's readable
-    metadata line, ``None`` when unread. A tab that joins a live tab holding an
-    agent (an earlier result tab on the same chat) keeps that tab's whole agent unit,
-    store included, so neither the line's unit, older than a switch the live tab has
-    not saved yet, nor the run's store is written; a lone tab gets the run's store.
+    metadata line, ``None`` when unread, and *effort_marker* the off-loop marker read
+    for its effort. A tab that joins a live tab holding an agent (an earlier result
+    tab on the same chat) keeps that tab's whole agent unit, store included, so
+    neither the line's unit, older than a switch the live tab has not saved yet, nor
+    the run's store is written; a lone tab gets the run's store. The line's model and
+    effort apply likewise, unless a live tab holds a chosen model unit.
     """
     from kiro_crew.dashboard.slot_persistence.metadata_values import (
         _mark_source_links_off_unread,
+        _restore_model_fields,
         _restore_source_links_off,
     )
-    from kiro_crew.dashboard.transcript_binding import agent_holders, joined_agent_holder
+    from kiro_crew.dashboard.transcript_binding import (
+        agent_holders,
+        joined_agent_holder,
+        live_model_outranks_disk,
+    )
 
     held = agent_holders(state)
     slot = state.get_or_create_slot(
         name=name, agent=agent, linked_session_key=origin, memory_mode=execution.memory_mode
     )
     _seed_turn_timeout(state, slot, line)
+    if line is not None and not live_model_outranks_disk(state, slot):
+        _restore_model_fields(slot, line, cfg=None, effort_marker=effort_marker)
     if not joined_agent_holder(slot, held):
         slot.memory_store = execution.store.legacy_name
         _seed_line_binding(slot, line or {}, agent_kind)
@@ -527,15 +546,15 @@ async def inject_bound_workflow_result(
             # The transcript's own turn time limit is read before a fresh slot
             # exists, so the slot never saves "follow the global" over it.
             limit_meta: dict = {}
-            limit_readable = False
+            limit_readable = effort_marker = False
             log = getattr(state, "conversation_log", None)
             if slot is None and log is not None:
                 try:
-                    limit_meta, limit_readable = await asyncio.to_thread(
-                        log.get_metadata_status, origin
+                    limit_meta, limit_readable, effort_marker = await asyncio.to_thread(
+                        _read_line_status, log, origin
                     )
                 except Exception:  # noqa: BLE001 - an unread limit stays deferred below
-                    limit_meta, limit_readable = {}, False
+                    limit_meta, limit_readable, effort_marker = {}, False, False
             if (
                 state.get_slot(_slot_key_from_session(origin)) is not None
                 or state.get_slot(fallback_name) is not slot
@@ -546,7 +565,7 @@ async def inject_bound_workflow_result(
                     return False
                 line = limit_meta if limit_readable else None
                 slot = _mint_result_tab(
-                    state, fallback_name, origin, agent, agent_kind, execution, line
+                    state, fallback_name, origin, agent, agent_kind, execution, line, effort_marker
                 )
                 minted_line = line or {}
             on_injected = None

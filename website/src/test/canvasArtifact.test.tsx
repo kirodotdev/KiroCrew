@@ -746,6 +746,10 @@ describe('the canvas thumbnail', () => {
     render(<CanvasThumb content={serializeCanvas(emptyCanvas())} />)
     expect(screen.getByText('Empty canvas')).toBeTruthy()
   })
+  it('does not call a canvas of free lines alone empty', () => {
+    render(<CanvasThumb content={serializeCanvas({ ...emptyCanvas(), connectors: [{ id: 'l', fromPt: { x: 0, y: 0 }, toPt: { x: 90, y: 40 } }] })} />)
+    expect(screen.queryByText('Empty canvas')).toBeNull()
+  })
   it('in a library card, shows the neutral tile while content is unread, and the label once an empty canvas is read', async () => {
     const { container, unmount } = render(<ContentThumb content="" kind="canvas" />)
     expect(screen.queryByText('Empty canvas')).toBeNull()

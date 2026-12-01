@@ -540,6 +540,26 @@ export const STORAGE_CARRYOVER_FILES: ReadonlySet<string> = new Set([
   'src/test/ChatSidebar.sourceLinkChip.test.tsx',
 ])
 type PolyfilledStorage = Storage & { _m: Map<string, string> }
+
+// vite.config.ts's `restoreMocks` restores every vi.spyOn spy before each test, and a
+// spy's restore stays registered after its own mockRestore(). A spy put on a FAKE
+// setTimeout is therefore restored again after the test's vi.useRealTimers(), and that
+// puts the uninstalled fake back on window, where it never fires. A fake-timer
+// function carries its clock, and the clock keeps the real function as `_<name>`.
+const FAKEABLE_TIMERS = [
+  'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate',
+  'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback',
+  'queueMicrotask',
+] as const
+beforeEach(() => {
+  if (vi.isFakeTimers()) return
+  const timers = globalThis as unknown as Record<string, { clock?: Record<string, unknown> } | undefined>
+  for (const name of FAKEABLE_TIMERS) {
+    const clock = timers[name]?.clock
+    if (clock && `_${name}` in clock) timers[name] = clock[`_${name}`] as never
+  }
+})
+
 beforeEach(({ onTestFinished }) => {
   const fakeAtStart = vi.isFakeTimers()
   const stores: [PolyfilledStorage, Map<string, string>][] = STORAGE_CARRYOVER_FILES.has(testFile)

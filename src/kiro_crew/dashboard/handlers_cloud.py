@@ -1068,6 +1068,9 @@ async def api_cloud_launch_cancel(request: web.Request) -> web.Response:
     async with _launch_lock(state):
         ev = _cancels(state).get(job_id)
         if ev is not None:
+            # On the file before the 200: a restart before the worker acts on the
+            # event would otherwise resume the launch with the cancel gone.
+            await _in_executor(store.keep_request, job_id, "cancel_requested")
             ev.set()
         else:
             # No worker in this process owns a job the file still calls active, so

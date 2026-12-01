@@ -434,12 +434,14 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     # slot is stamped in, so a template that shares a Bot's name still runs.
     caller_app = request.get("app", "") or ""
     own_slot = state._slots.get(normalized_slot_id) if caller_app and slot_id else None
+    owned = app_owns_slot(caller_app, own_slot)
     if await app_names_bot(
         caller_app,
         agent,
-        getattr(own_slot, "agent_kind", "") if app_owns_slot(caller_app, own_slot) else "",
+        getattr(own_slot, "agent_kind", "") if owned else "",
         "openai_compat.chat",
         normalized_slot_id,
+        stamped_agent=getattr(own_slot, "agent", "") if owned else "",
     ):
         return _app_not_found_response()
     completion_id = _make_id()

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         RESERVED_ROW_META_KEYS,
         STEER_REQUEUED,
         STEER_STEERED,
+        TEXT_INJECTED_META_KEY,
         TURN_ACTOR_META_KEY,
         TURN_END_WIRE_CLS,
         DashboardState,
@@ -1666,6 +1667,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # when the person last spoke or name the session. This marks which
             # kind it is instead (a reserved key a caller's meta cannot write).
             _user_row_meta[card_send.CARD_ORIGIN_META_KEY] = True
+            # The page's text is context, not the person's words, on a Regenerate too.
+            _user_row_meta[TEXT_INJECTED_META_KEY] = True
         # Shared Crew attribution: the server names the author from the actor the
         # auth middleware published, never from the body, and the first accepted
         # message of a never-stamped slot records its creator. Function-local
@@ -1798,8 +1801,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # interactive path is unchanged (no semaphore is even created).
         # The attachment ids this handler just accepted, so the ledger names the file
         # instead of leaving the turn's input unexplained. Passed only when there ARE
-        # some: an ordinary send then calls `_run_chat` with exactly the arguments it
-        # always did, which is what keeps the many test doubles of it valid.
+        # some.
         _accepted_attachment_meta = attachment_meta(user_meta)
         _accepted_attachments = [
             path for paths in _accepted_attachment_meta.values() for path in paths
@@ -1811,6 +1813,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # resolver's fallback is ``user``, so a site that observes an app and stays
         # silent records a person who never typed anything.
         _turn_kwargs: dict = {"_directive_user_origin": _person_send}
+        # ``_current_message`` is the row this send wrote, so the turn answers it
+        # even when another person's row lands before the turn starts (the walk
+        # back to the newest input row would take theirs, or none).
+        _turn_kwargs["_current_message"] = _user_row
         _turn_kwargs.update(channel_prompt.turn_kwargs(body))
         # The owner mark rides this dispatch's own call, so a turn that never
         # starts takes it with it (``turn_entry``).
@@ -1824,6 +1830,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # Nor do they inherit an auto-approval: the turn's tool calls prompt
             # as untrusted even in a thread that trusts (RFC section 3.6).
             _turn_kwargs["_card_origin"] = True
+            # And they go out as context, so a picture the page's text names stays a path.
+            _turn_kwargs["_text_injected"] = True
         if request_app:
             _turn_kwargs["_turn_actor"] = "app"
         elif cron_creator:

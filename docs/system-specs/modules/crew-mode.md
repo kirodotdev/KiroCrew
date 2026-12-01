@@ -291,7 +291,29 @@ on a name a Bot shares still runs the template, unless that name is the Bot's
 own file. The four routes that take an
 agent name from an app answer the request itself with the 404 an app gets for
 anything it may not reach (`slot_ownership.app_names_bot`; request contract in
-[learn-cron-dashboard](learn-cron-dashboard.md) → Chat). A person's own
+[learn-cron-dashboard](learn-cron-dashboard.md) → Chat). Each judges an app's
+agent by one rule, `slot_ownership.app_agent_refusal`, which `POST /api/chat/slots`,
+the agent switch, `app_names_bot` and `ctx.chat_slots.open(agent=)` share: bindings
+that run as a Bot's own are `BOT_IDENTITY_DENIED`, and a config that cannot say
+whether they do is `AGENT_CHECK_UNAVAILABLE`. That second answer covers no config
+loaded, and a load that could not read the rows that name the Bots
+(`bot_rows_unreadable`: `config.json` or `config.local.json` present but unparseable
+and loaded as defaults, `_base_unreadable` / `_overlay_unreadable`, or this read
+discarding the `agents` section). Defaults hold no Bot rows, so judging on them would
+read any Bot's name as an agent nothing knows; where the loader serves the endorsed
+copy of an unparseable file (the sealed hosts), the read succeeds and the agent is
+judged on that copy. A load or resolution that raises refuses an app's agent the same
+way on each of them. That second answer is asked only of an agent the app NAMED (the
+rule's `named` flag): the default template a create or an agent switch stamps when the
+request names none comes from the defaults themselves, a re-POST of a slot the app
+already holds changes no agent, and a send naming the agent already on the app's own
+slot names nothing new (`app_names_bot`'s `stamped_agent`), so each of those is judged
+on the Bot half alone and an app's agentless chats keep opening while the file is
+broken. Each refusal writes one app-isolation denial row. A caller
+with no app is not judged by this rule, so the owner's choice is unchanged. Turn
+admission keeps judging the turn's own bindings: on such a config they carry no Bot
+row and no Bot store, so the turn does not run as the Bot, and a Bot's own file is
+still caught by `is_mate_owned_agent`, which reads no config. A person's own
 session, and a Bot's thread an app reaches through `sessionApproval` with the
 `memberThreads` scope, are not the app's sessions and are not judged here.
 
@@ -494,6 +516,14 @@ are therefore bound like one file; which file a session runs is the session
 start's question (identical twins start, differing ones need an
 `agent.spec_pins` entry). A recorded private copy with twins is still
 `foreign_private_copy`.
+
+A binding writer that moves a crew OFF a template with a saved Capabilities
+intent is refused `409 capabilities_editor_required` (`require_unmanaged_template`,
+rechecked inside the locked rebind), never `409 stale_binding`: the refusal is
+by design and repeats on reload, while `stale_binding` means only that the
+crew's binding changed under the request. Both crew-update paths answer it with
+an `error` that names the template and says to change it in the Capabilities
+panel; publish and reset return the bare code.
 
 `GET /api/agents/templates` returns every global discovery row, every
 externally controlled string rendered through `_roster_mask` — the control
@@ -3480,6 +3510,11 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   Markdown is capped at `REPORT_MAX_CHARS` and a page at the Bot Dashboard
   page's own ceiling (`REPORT_HTML_MAX_BYTES` = `dashboard_frame.MAX_PAGE_BYTES`,
   in bytes, `report_too_large`), and either is scrubbed like every goal string.
+  The tool schema advertises the page cap as
+  `min(REPORT_HTML_MAX_BYTES, mcp_shared_listing.ADVERTISED_MAX_LENGTH_CAP)`
+  (1,000,000): the OpenAI Responses API refuses a tool list whose `maxLength`
+  exceeds that. A caller that honours the hint stops at 1,000,000 characters;
+  the server's own byte check stays the cap for a page sent past the hint.
   A page takes the plain goal-string scrub on save and the ordinary artifact
   redaction on read, exactly as any other artifact: it draws its charts as inline
   SVG and embeds no raster image (no `<img>`, no `data:image`), so the scrub costs
@@ -4914,7 +4949,10 @@ parts:
   Bots' own files and NOT into `~/.kiro/agents/`, so kiro-cli's own agent
   list does not show them (`agent_files.MATE_SERVICE_AGENT_FILENAMES`). Every
   reader follows them there: the KAS projection reads these two names in that
-  folder before the user level (`acp/harness/kas.resolve_projected_spec`), an
+  folder before the user level (`acp/harness/kas.resolve_projected_spec`), the
+  kiro-cli skill view does too, so the Kiro CLI harness, which lists only
+  `~/.kiro/agents/`, can select them by their view
+  (`acp/skill_projection_parts/preparation.prepare_native_skill_projection`), an
   array-backed host's session MCP read does too (`session_mcp._user_agent_spec`),
   and so do the capability catalog's and the migration's worker base and the
   copy of a Bot created on the conductor (`mate_config.source_agents_dir`).

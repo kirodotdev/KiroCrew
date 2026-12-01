@@ -221,12 +221,19 @@ it cannot be presented to the gateway as the session.
 
 The label is set when the server starts and is per session: on the shared
 kiro-cli runtime it rides the session's own `mcpServers` element, and on KAS the
-session's injected agent. It is ABSENT, never stale, in these cases, and the
-server should treat a missing label as "unknown session":
+session's injected agent. An opted-in server is not pooled through the MCP
+gateway, since a backend shared across sessions could carry no session's label:
+the gateway start's sharing pass leaves it per chat, the MCP Servers page shows
+it as not shareable, and a share recorded for the name before the opt-in was
+declared stops wrapping it at the next gateway start. The label is ABSENT, never
+stale, in these cases, and the server should treat a missing label as "unknown
+session":
 
 - a warm-pool session, which starts its servers before a chat claims it;
-- a server pooled through the MCP gateway (`mcp_gateway.stub_servers`), which is
-  shared across sessions;
+- a server name that any declaration (this one, another agent's, the global
+  `mcp.json`) gives a `secret://` env reference: that name keeps its gateway
+  routing, since only the gateway resolves the reference, and such an entry is
+  never labelled;
 - an entry the per-session element cannot reproduce exactly, which then starts
   natively as declared: one with `disabledTools`, `disabled`, `timeout`, `cwd`,
   `autoApprove`, a non-stdio transport, or an `env` value holding `${NAME}` or a
@@ -428,6 +435,7 @@ each replaced field with its old and new value (a WARNING line ending in
 | `ui.pages[].iconInactiveUrl` | string | | Optional sidebar icon for when the app is not selected (relative to ui/). Read from the first page. The sidebar row shows this file while another page is open, and the app's normal icon when its own page is open or the row is hovered. Use it for a greyed-out variant, the way built-in icons go grey. If the file fails to load, the row keeps the normal icon |
 | `ui.pages[].entryPoint` | string | | Per-page ESM bundle path, relative to ui/ (overrides `ui.entry`) |
 | `ui.pages[].mountFunction` | string | `"mount"` | Exported function name in the ESM bundle |
+| `ui.pages[].opensPathParam` | string | | The query parameter your page reads a file's absolute path from (1 to 64 of `A-Z a-z 0-9 _ -`). Read from the first page. The file viewer's ⋯ menu then offers "Open in <your app>" and opens your page at `<route>?<param>=<encoded path>`: `/apps/<name>`, or an adopted former built-in's legacy route. A built-in's page that qualifies comes first, then a former built-in the Gateway adopted from its pin, then the first enabled app in the apps list. The path is one the person chose; your backend still gates every path it reads. App Kit seam level 21 |
 | `ui.sidebar.section` | string | `"Apps"` | Sidebar section name |
 | `ui.sidebar.order` | number | `10` | Sort order within section |
 | `ui.overlays[].id` | string | | Overlay id; must match a bundled overlay component (see below) |
@@ -2160,7 +2168,7 @@ packages at all.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `permissions.api` | string[] | Allowed API path prefixes. An entry that starts with `=` names that one path and no child (`=/api/apps` admits `GET /api/apps` and refuses `/api/apps/install`; seam level 7, and an older host matches it to nothing). `/api/member-records/*` is the one that lets the app put a value on a Dashboard page of ANY Bot it names by slug; there is no per-crewmate form of the grant ([api-reference](api-reference.md#member-records)). `/api/project-scaffold` also turns on the two folder-scaffold host routes while the owner has turned your app on and the entry is approved; a broad entry such as `/api` does not ([api-reference](api-reference.md#permission-refusals)) |
+| `permissions.api` | string[] | Allowed API path prefixes. An entry that starts with `=` names that one path and no child (`=/api/apps` admits `GET /api/apps` and refuses `/api/apps/install`; seam level 7, and an older host matches it to nothing). A `*` part before an entry's last part stands for exactly one segment of the path, and the rest of the entry keeps its own rule: `/api/crons/*/enable` admits `POST /api/crons/<id>/enable` (which pauses and resumes the job) for any of your jobs and refuses `DELETE /api/crons/<id>`, `POST /api/crons/<id>/run` and every other cron route (seam level 23; an older host matches the entry to no job, so the call is refused there). The trust prompt and the app page's approval box say in words what such a `*` stands for. `/api/member-records/*` is the one that lets the app put a value on a Dashboard page of ANY Bot it names by slug; there is no per-crewmate form of the grant ([api-reference](api-reference.md#member-records)). `/api/project-scaffold` also turns on the two folder-scaffold host routes while the owner has turned your app on and the entry is approved; a broad entry such as `/api` does not ([api-reference](api-reference.md#permission-refusals)) |
 | `permissions.events` | string[] | Allowed WebSocket event types |
 | `permissions.mcpTools` | string[] | Allowed MCP tool names. A host tool may be written bare (`memory_recall`) or as `@kirocrew-core/memory_recall` |
 | `permissions.storage` | boolean | Can use app-scoped storage |

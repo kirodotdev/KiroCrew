@@ -9,6 +9,7 @@ import { api } from '../../api/client'
 import type { AcpBackendProbe } from '../../api/client'
 import { Card, Btn, Badge, SearchInput, ContentSkeleton } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
+import TruncatedText from '../../components/TruncatedText'
 import ErrorNotice from '../../components/ErrorNotice'
 import AgentSpecNotRewrittenNotice from '../../components/AgentSpecNotRewrittenNotice'
 import McpShareRefusedNotice from './McpShareRefusedNotice'
@@ -1100,6 +1101,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             // server row and its open list wear one stripe and tint together.
             const zebra = i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'
             const toolsPanelId = `mcp-tools-${encodeURIComponent(s.name)}`
+            const commandOrUrl = s.command || s.url
             // The one test for the `N tools` button and the open list it controls,
             // so the list only ever hangs under that button. The Tools cell's later
             // branches all need an empty tool list, so they never come first here.
@@ -1163,7 +1165,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       </Badge>
                     ))}
                   </div>
-                  <span className="text-muted text-[12px] block truncate max-w-[240px]" title={s.command}>{s.command || s.url || '—'}</span>
+                  {commandOrUrl
+                    ? <TruncatedText full={commandOrUrl} className="text-muted text-[12px] block max-w-[240px]" />
+                    : <span className="text-muted text-[12px] block">—</span>}
                 </td>
                 <td className="px-2.5 py-2 border-b border-border text-sm whitespace-nowrap" style={dimmedCell}>
                   <ScopeBadge

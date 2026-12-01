@@ -807,7 +807,10 @@ match falls through to it.
 
 ### Owner-Only Bang Commands
 
-These `!`-prefixed commands are restricted to `KIROCREW_OWNER_ID`. Most of them
+These `!`-prefixed commands are restricted to `KIROCREW_OWNER_ID`, except that a
+shared user (`slack.shared_access`) may also send `!stop`, `!title`, `!compact`,
+`!bot`, `!trust`, `!conductor` and `!channel agent` (what each covers for them is in
+[Slack integration](../../src/kiro_crew/docs/slack-integration.md)). Most of them
 are deprecated in favour of `/kirocrew` sub-commands: `!yolo`, `!stop`,
 `!agent`, `!ta`, `!dashboard`, `!channel`, `!link-to-dashboard` and `!restart`
 still run, and the reply carries a deprecation notice naming the slash command

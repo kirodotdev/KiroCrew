@@ -14,7 +14,7 @@ from typing import Any
 from kiro_crew import change_card_memory as _memory_kind
 from kiro_crew import member_goals as _goals
 from kiro_crew.constants import MAX_SHORT_STRING
-from kiro_crew.mcp_shared_listing import StdioServer
+from kiro_crew.mcp_shared_listing import ADVERTISED_MAX_LENGTH_CAP, StdioServer
 
 SERVER_NAME = "kirocrew-mate"
 
@@ -415,8 +415,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "html": {
                         "type": "string",
                         "minLength": 1,
-                        # The server holds the real cap, in bytes of UTF-8.
-                        "maxLength": _goals.REPORT_HTML_MAX_BYTES,
+                        # The server holds the real cap, in bytes of UTF-8; the hint
+                        # stays under what a provider accepts in a tool schema.
+                        "maxLength": min(_goals.REPORT_HTML_MAX_BYTES, ADVERTISED_MAX_LENGTH_CAP),
                     },
                 },
                 "required": ["kind", "title"],

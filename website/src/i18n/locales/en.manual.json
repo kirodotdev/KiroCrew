@@ -389,141 +389,6 @@
         "state_working": "Working"
       }
     },
-    "designTweak": {
-      "comments": {
-        "an_earlier_comment": "an earlier comment",
-        "element_count": "{{n}} elements",
-        "follow_up_to": "↩ follow-up to {{label}}",
-        "meta": "{{label}} · {{element}} · {{ago}}",
-        "open_in_preview": "Click to open this comment in the preview",
-        "remove_from_draft": "Remove this comment from the draft"
-      },
-      "devServer": {
-        "detect_hint": "Preview this project from its running dev server (keeps hot reload working)",
-        "dev_server": "Dev server",
-        "looking": "Looking…",
-        "preview_from_disk_instead": "Preview from disk instead",
-        "url_placeholder": "http://localhost:5173",
-        "use": "Use",
-        "url_label": "Dev server URL"
-      },
-      "layout": {
-        "drag_to_resize": "Drag to resize"
-      },
-      "modes": {
-        "edit": "Edit",
-        "label": "Mode",
-        "preview": "Preview"
-      },
-      "page": {
-        "tagline": "Point, describe, and watch the code catch up.",
-        "title": "Design Tweak"
-      },
-      "preview": {
-        "backend_did_not_answer": "The app backend did not answer. If you just changed it, toggle Design Tweak off and on in the Apps page.",
-        "dev_server_not_reachable": "Dev server not reachable",
-        "dim_desktop": "Desktop",
-        "dim_mobile": "Mobile",
-        "dim_tablet": "Tablet",
-        "dimensions": "Dimensions",
-        "fallback_name": "preview",
-        "frame_title": "App preview",
-        "loading_name": "Loading {{name}}…",
-        "needs_dev_server_title": "This is a web app — it needs a dev server",
-        "no_dev_script_in_package_json": "No dev script found in package.json — start it yourself, then press Dev server below.",
-        "no_html_entry": "There is no HTML entry point to serve from disk, so it has to be built and served by its own dev server.",
-        "not_reachable": "Preview not reachable",
-        "nothing_answered_at": "Nothing answered at {{url}}. Start the dev server for this project, then retry — or clear its URL to preview the files from disk instead.",
-        "refresh_preview": "Refresh preview",
-        "retry": "Retry",
-        "runs_command_in_project": "Runs {{command}} in {{name}}",
-        "start_dev_server": "Start dev server",
-        "starting": "Starting…",
-        "timed_out": "timed out",
-        "unbundled_entry": "Its entry point is {{entry}} — TypeScript/JSX, which a browser cannot run. The files have to be built as they are served, so there is nothing to preview from disk."
-      },
-      "projects": {
-        "add": "Add",
-        "browse_or_type_path": "Browse for a folder, or type its path",
-        "click_again_to_disconnect": "Click again to disconnect",
-        "connect": "Connect",
-        "connected": "Connected",
-        "dev_badge": "dev",
-        "load_new_app": "Load new app",
-        "loading": "Loading…",
-        "loading_your_apps": "Loading your apps…",
-        "looking_for_connected_apps": "Looking for your connected apps…",
-        "needs_dev_server": "Needs a dev server ({{command}})",
-        "no_app_selected": "No web app selected. Pick one in the dropdown — switching is instant.",
-        "no_dev_script": "no dev script found",
-        "none_loaded": "No web apps loaded yet.",
-        "path_placeholder": "/path/to/your/app",
-        "previewing_from": "Previewing from {{url}}",
-        "remove_from_list": "Remove from list",
-        "select_app": "Select a web app…",
-        "path_label": "Project folder path"
-      },
-      "requests": {
-        "archive_to_history": "Archive to History",
-        "chip_done": "{{n}} done",
-        "chip_in_progress": "{{n}} in progress",
-        "chip_not_sent": "{{n}} not sent",
-        "chip_queued": "{{n}} queued",
-        "delete_confirm": "Delete Request {{number}}? Its comments are removed permanently — this cannot be undone.",
-        "delete_request": "Delete request",
-        "empty_for_app": "No edit requests for {{name}} yet. Switch the preview to Edit mode, right-click an element, and describe the change. Comments collect into a request you send as a batch.",
-        "empty_no_app": "No web app connected. Pick one in the dropdown above — each app keeps its own requests, history, and chat session.",
-        "history": "History",
-        "more_actions": "More actions for Request {{number}}",
-        "no_comments": "No comments yet.",
-        "open_in_chat": "Open in chat",
-        "request_number": "Request {{number}}",
-        "sending": "Sending…",
-        "send_request": "Send as Request {{number}}",
-        "send_missing_request": "Send Request {{number}}",
-        "this_app": "this app"
-      },
-      "status": {
-        "add_failed": "Add failed: {{error}}",
-        "added_comment": "Added {{label}} — {{n}} in Request {{number}}, not sent yet.",
-        "added_dev_previewing": "Added {{name}} (dev server) — previewing.",
-        "added_found_dev_server": "Added {{name}} — found its dev server at {{url}}.",
-        "added_many_dev_servers": "Added {{name}} — {{n}} dev servers match this folder, so none was assumed. Set one in the dropdown.",
-        "added_previewing": "Added {{name}} — previewing.",
-        "already_registered": "Already registered — switched to {{name}}.",
-        "already_sent": "Request {{number}} was already sent.",
-        "archive_failed": "Archive failed: {{error}}",
-        "capture_failed": "Capture failed: {{error}}",
-        "could_not_start_dev_server": "Could not start the dev server.",
-        "delete_failed": "Delete failed: {{error}}",
-        "detect_failed": "Detect failed: {{error}}",
-        "dev_server_running": "Dev server running at {{url}}.",
-        "dev_server_stopped": "Dev server stopped — previewing from disk.",
-        "failed": "Failed: {{error}}",
-        "follow_up_added": "Follow-up {{label}} added to Request {{number}} — not sent yet.",
-        "follow_up_failed": "Follow-up failed: {{error}}",
-        "follow_up_origin_missing": "Could not find that comment to follow up on.",
-        "looking_for_dev_server": "Looking for a dev server…",
-        "no_dev_server_found": "No dev server found for this folder — start it, or type the URL.",
-        "opening_folder_picker": "Opening folder picker…",
-        "picker_unavailable": "Picker unavailable ({{error}}) — type the path instead.",
-        "preview_refreshed": "Preview refreshed — {{label}} done",
-        "previewing_from_disk": "Previewing {{name}} from disk.",
-        "previewing_from_url": "Previewing {{name}} from {{url}}.",
-        "remove_failed": "Remove failed: {{error}}",
-        "dispatch_failed_unconfirmed": "Request {{number}} was sealed but delivery could not be confirmed ({{error}}). Checking the session — the list will update.",
-        "sent_request_to_session": "Sent Request {{number}} ({{n}}) → {{label}} session.",
-        "no_session_for_request": "Request {{number}} is ready but this app has no folder, so there is no session to send it to. Set the app's folder, then send it from the list.",
-        "servers_match_folder": "{{n}} servers match this folder ({{ports}}) — pick one.",
-        "set_dev_server_for": "Set dev server for {{name}}.",
-        "starting_command": "Starting {{command}}…",
-        "starting_dev_server": "Starting the dev server…",
-        "stop_failed": "Stop failed: {{error}}",
-        "unknown": "unknown",
-        "unknown_error": "unknown error",
-        "using_running_dev_server": "Using the dev server already running at {{url}}."
-      }
-    },
     "fileExplorer": {
       "fileExplorerPage": {
         "link_open_failed": "Couldn’t open {{path}}.",
@@ -1482,61 +1347,6 @@
         "skip": "Skip"
       }
     },
-    "designCritique": {
-      "askLayer": {
-        "answer_failed_ask_again_below": "Answer failed — ask again below",
-        "ask_a_follow_up": "Ask a follow-up…",
-        "ask_again": "Ask again…",
-        "what_dont_you_understand_about_this": "What don’t you understand about this?"
-      },
-      "constants": {
-        "blocked_figma_app_missing_hint": "Open the file in Figma desktop and try again, or export the frames as PNGs and drop them here.",
-        "blocked_figma_app_missing_say": "I can’t reach Figma — the desktop app isn’t running, or I don’t have the Figma tools available.",
-        "blocked_figma_export_needed_hint": "Export each frame as a PNG and drop them in as screenshots — I critique the pixels either way.",
-        "blocked_figma_export_needed_say": "I can’t pull frames straight from a Figma link here — I don’t run the Figma desktop tools.",
-        "blocked_figma_file_closed_hint": "Open it in Figma desktop, then try again.",
-        "blocked_figma_file_closed_say": "Figma is running, but that file isn’t open.",
-        "blocked_figma_no_permission_auth_lead": "Figma access is per account, and I read whatever the desktop app has open — I have no login of my own. Here is how to fix it.",
-        "blocked_figma_no_permission_auth_step_1": "1. Ask the file owner to share it with your Figma account",
-        "blocked_figma_no_permission_auth_step_2": "2. Open it in Figma desktop",
-        "blocked_figma_no_permission_auth_step_3": "3. Come back and press Try again",
-        "blocked_figma_no_permission_auth_tail": "If access isn’t coming, exporting the frames as PNGs works just as well — I critique pixels either way.",
-        "blocked_figma_no_permission_hint": "Ask for access, or export the frames as PNGs and drop them here.",
-        "blocked_figma_no_permission_say": "Your Figma account can’t view that file.",
-        "blocked_no_access_hint": "If you have it checked out, give me the folder path instead.",
-        "blocked_no_access_say": "I couldn’t open that repo. It’s either private (and I have no credentials for it) or it doesn’t exist — GitHub returns the same error for both.",
-        "blocked_not_found_hint": "Check the owner and name, or give me a local folder path.",
-        "blocked_not_found_say": "That repo doesn’t exist at that URL.",
-        "blocked_other_hint": "Screenshots are the quickest way around it.",
-        "blocked_other_say": "I couldn’t get into that.",
-        "kind_figma": "Figma file",
-        "kind_local": "local code",
-        "kind_repo": "repo",
-        "kind_url": "running app",
-        "scan_finding_screens": "Finding the screens",
-        "scan_grouping_flows": "Grouping them into likely flows",
-        "scan_which_renderable": "Working out which ones I can render",
-        "sev_catastrophe": "Catastrophe",
-        "sev_cosmetic": "Cosmetic",
-        "sev_major": "Major",
-        "sev_minor": "Minor",
-        "stage_checking_hierarchy": "Checking hierarchy, contrast, and content",
-        "stage_double_checking": "Double-checking each finding",
-        "stage_getting_pixels": "Getting real pixels to look at",
-        "stage_reading_screens": "Reading the screens",
-        "stage_weighing_task": "Weighing it against the task",
-        "stage_writing_up": "Writing up the critique",
-        "wait_figma": "Opening the Figma file and listing its frames…",
-        "wait_local": "Scanning the code for routes…",
-        "wait_repo": "Cloning the repo and listing its routes…",
-        "wait_url": "Loading the page and following its links…"
-      }
-    },
-    "mdNotebook": {
-      "row": {
-        "deleteConfirm": "You can restore it from <trash>.trash</trash>. Trashed notes aren't synced to the remote."
-      }
-    },
     "mochi": {
       "chatPanel": {
         "open_in_file_explorer": "Open in File Explorer",
@@ -1629,14 +1439,6 @@
       "mate_also_called": "also called {{identity}}",
       "no_mates_yet_open": "No bots yet — open the Bots page",
       "action_open_crewmates": "Open Bots"
-    },
-    "papyrus": {
-      "workspace": {
-        "co_author_conflict_discard_button": "Discard changes",
-        "co_author_conflict_discard_title": "Discard unsaved changes?",
-        "context_not_attached": "Mention the paper in your next message so the co-author can see it. You can dismiss this once you've mentioned it.",
-        "context_notice_title": "Couldn't share this paper with the co-author"
-      }
     }
   },
   "components": {
@@ -2137,6 +1939,7 @@
         "host_api_heading": "It can also use parts of {{productName}} outside the app",
         "host_api_chat": "It can start its own chats with the agent and send messages in them.",
         "host_api_paths": "Paths it calls",
+        "host_api_one_segment": "A * in the middle of a path stands for any one part of it, such as one job's ID.",
         "webhook_source_heading": "This app also accepts requests from outside services",
         "webhook_source_desc": "Other services can send it requests, and a request can start work. If you set up a security policy, it controls this app under the name {{source}}.",
         "session_approval_desc": "Sending messages or choosing response options in your chats, approving or denying tool prompts, and switching a chat's approval mode.",
@@ -3124,6 +2927,8 @@
       "unzip_missing_install_first": "First, install unzip. The installer needs it, and the gateway host does not have it. Use one of these commands or your system's package manager.",
       "unzip_command_debian_ubuntu": "Debian or Ubuntu",
       "unzip_command_fedora_rhel": "Fedora or RHEL",
+      "unzip_needs_administrator": "Both commands need sudo. If you cannot use sudo on this machine, ask its administrator to install unzip, then check again.",
+      "sandbox_fix_needs_administrator": "This command needs sudo, and it must run from the gateway's own account, so the service is installed for that account. If you cannot use sudo here, ask an administrator of this machine to give this account sudo rights for it. Run from their own account, it installs the service for them, not for you.",
       "install_kiro_cli_then_run_on_host": "Then run this on the {{platform}} gateway host to install Kiro CLI.",
       "setup_intro": "Get a coding agent running on the <0>{{platform}} gateway host</0>, then the dashboard will open automatically.",
       "setup_intro_unknown_platform": "Get a coding agent running on the <0>gateway host</0>, then the dashboard will open automatically.",
@@ -3195,7 +3000,11 @@
       "unknown_error": "unknown error",
       "targets_load_failed": "Couldn’t load the channels this session can connect to.",
       "discord_add_user_id": "Add your Discord user ID",
-      "discord_add_user_id_why": "Until then, messages you send in Discord, in DMs or threads, are ignored."
+      "discord_add_user_id_why": "Until then, messages you send in Discord, in DMs or threads, are ignored.",
+      "feishu_add_open_id": "Add your Feishu open_id",
+      "feishu_add_open_id_why": "Until then, messages you send in Feishu, in DMs or groups, are ignored.",
+      "webex_add_email": "Add your Webex email",
+      "webex_add_email_why": "Until then, messages you send in Webex, in DMs or spaces, are ignored."
     },
     "linkPreview": {
       "copied": "Copied",
@@ -3399,7 +3208,12 @@
         "relay_crew_added_body": "Open it from Remote Crews in the Crew switcher.",
         "relay_crews_available_title_one": "You have access to {{count}} Shared Crew",
         "relay_crews_available_title_other": "You have access to {{count}} Shared Crews",
-        "relay_crews_available_body": "Open them from Remote Crews in the Crew switcher."
+        "relay_crews_available_body": "Open them from Remote Crews in the Crew switcher.",
+        "crew_mode_chats_not_moved_title": "A conductor mode chat did not move",
+        "crew_mode_chats_not_moved_body": "These chats stay on their own agent instead of {{target}}: {{names}}. {{productName}} tries again after the next config change or restart.",
+        "crew_mode_agent_unusable_title": "Conductor mode agent not changed",
+        "crew_mode_agent_unusable_body": "agent.crew_mode_agent names {{configured}}, which is not an agent template ({{why}}). Conductor mode chats stay on {{fallback}} until it is installed or the setting changes.",
+        "heartbeat_result_title": "Heartbeat"
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
@@ -4251,7 +4065,8 @@
       "filter_refused_title_unreadable_changes": "Kiro can't show changes right now",
       "filter_refused_title_unreadable_history": "Kiro can't show history right now",
       "ask_agent_changes": "Ask the agent about the changes",
-      "ask_agent_history": "Ask the agent about the history"
+      "ask_agent_history": "Ask the agent about the history",
+      "dubious_ownership": "Git refuses this repository because another user owns it. To trust it, add the repository's root folder to Git's safe.directory setting."
     },
     "workspaceTree": {
       "status_failed": "Couldn’t read the repository status.",
@@ -6417,6 +6232,13 @@
         "untracked": "Some servers are not tracked",
         "list_label": "MCP servers in this session"
       },
+      "turnClock": {
+        "running_for": "Running for {{elapsed}}",
+        "notify_offer": "Notify me when done",
+        "notify_offer_hint": "Shows a desktop notification when a chat finishes while you are away from this window.",
+        "dismiss_offer": "Don't offer again",
+        "load_failed": "The running time couldn't load. Check the connection to the gateway, then try again."
+      },
       "taskProgressBar": {
         "all_tasks_complete": "All tasks complete",
         "current_task": "Current task",
@@ -7222,6 +7044,7 @@
       "attached_file_inert": "Attached file (can't be opened here): {{path}}",
       "open_folder": "Open folder {{path}}",
       "send_failed": "Send failed",
+      "mcp_sign_in_message": "Sign in to {{name}}",
       "send_failed_connection": "Couldn't send — check your connection and try again.",
       "session_not_found": "Session \"{{name}}\" not found",
       "no_session_named": "No session is named {{name}}. Check the link, or start a new chat.",
@@ -7249,6 +7072,7 @@
       "delivery_unconfirmed_pending": "Delivery not confirmed yet.",
       "delivery_unconfirmed_resend_manually": "Delivery not confirmed yet. If no reply arrives within a minute and the message above still says it is pending, copy it and send it again. If the first send did get through, the agent receives it twice.",
       "could_not_read_file_reason": "Could not read {{path}} ({{reason}})",
+      "could_not_read_unc_path": "Could not read {{path}}: {{productName}} does not open network paths outside its own folders. For a WSL project, run {{productName}} inside WSL and open its dashboard from your Windows browser.",
       "screenshot_failed_reason": "Screenshot failed: {{reason}}",
       "snip_refused_in_embedded_pane": "Screen snip isn't available in this tab. Take a screenshot yourself and attach it.",
       "source_hosts_failed_reason": "Self-hosted GitLab and Jira links can't be opened in Changes for now: {{reason}}",
@@ -8391,12 +8215,13 @@
       "details_runs_failed": "Could not read what it runs.",
       "details_runs_cut": "Part of it is too long to show.",
       "handoff_hint_staged_edits": "Apply or discard your MCP server edits to ask the agent.",
-      "why_direct": "Each chat launches its own MCP server. Turn on Share to use one for all chats.",
-      "why_stub_off": "Share is on. It takes effect when MCP sharing is on.",
+      "why_direct": "Each chat launches its own MCP server. Turn on Share to use one for all chats. Any MCP Apps it has show as plain text until Share is on.",
+      "why_stub_off": "Share is on, so it runs through the gateway, which MCP Apps need. Using one copy for all chats waits for MCP sharing to be turned on.",
       "why_private_backend": "Its env names a vault secret, so each chat launches its own MCP server.",
       "why_shared": "All new chats use one copy.",
       "why_credentials": "Hands out credentials, so each chat launches its own MCP server.",
       "why_no_stdio": "It has no stdio pipe, so each chat connects on its own.",
+      "why_session_label": "It asks for the chat's session label, which a shared backend can't carry, so each chat runs its own copy.",
       "why_roots": "It starts in each chat's folder, so each chat runs its own copy.",
       "stub_error_cwd_roots": "{{name}} starts in each chat's folder, so each chat runs its own copy. If it doesn't use the folder, choose “Allow sharing (it doesn't use the folder)”.",
       "cwd_roots_not_used": "Allow sharing (it doesn't use the folder)",
@@ -9525,6 +9350,7 @@
         "armed_run_this_to_install": "To install v{{version}}, run this on the gateway host.",
         "armed_run_this_to_switch": "To switch to v{{version}}, run this on the gateway host.",
         "restart_stops_replies": "Replies in progress stop.",
+        "restart_loads_waiting_update": "Restarting loads the update that is already set or installed. Active sessions briefly disconnect.",
         "applying_restart_note": "The new version is installed beside the running one and starts the next time you restart the gateway; this page keeps working.",
         "restart_to_use_version": "Restart to use v{{version}}",
         "armed_why_host": "Only someone on the gateway host can approve this update. Once it is approved, progress appears here."

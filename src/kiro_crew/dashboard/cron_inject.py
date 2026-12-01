@@ -10,6 +10,8 @@ import asyncio
 import json
 import logging
 import math
+import time
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_persistence import (
@@ -1084,23 +1086,127 @@ def start_fresh_cron_tab(log: "ConversationLog", job_id: str) -> bool:
     acts only on a close the person made (:func:`note_person_close`), so an idle
     sweep, a bulk archive, an agent's close or a restart never empties a tab. The
     floor is the newest row's ``ts`` (``display_floor``), written only while that
-    close is still the line's latest. The rows stay in the transcript.
+    close is still the line's latest. The rows stay in the transcript, and the ones
+    the floor newly hides are copied to a History chat of their own
+    (:func:`_copy_hidden_rows_to_history`), kept only if the floor lands. Both
+    writes run under the transcript's lock, so a History resume of the closed tab
+    either reopens it first, and nothing is hidden or copied, or waits for them.
     """
     key = f"cron:{job_id}"
-    meta, readable = log.get_metadata_status(key)
-    closed_id = meta.get("closed_id") if readable and meta.get("closed") else None
-    # A close with no id (an older build's, or a failed resume's restored stamp)
-    # cannot be the person's.
-    if not isinstance(closed_id, str) or not closed_id or meta.get(PERSON_CLOSE_KEY) != closed_id:
-        return False
-    floor = latest_transcript_ts(*(row.get("ts") for row in log.read_messages_chained_tail(key, 1)))
-    if floor is None:
-        return False
-    return log.update_metadata_if(
+    with log._locked(key):
+        meta, readable = log.get_metadata_status(key)
+        closed_id = meta.get("closed_id") if readable and meta.get("closed") else None
+        # A close with no id (an older build's, or a failed resume's restored stamp)
+        # cannot be the person's.
+        if not isinstance(closed_id, str) or not closed_id:
+            return False
+        if meta.get(PERSON_CLOSE_KEY) != closed_id:
+            return False
+        rows = log.read_messages_chained_full(key)
+        floor = latest_transcript_ts(*(row.get("ts") for row in rows[-1:]))
+        if floor is None:
+            return False
+        shown_floor = meta.get(DISPLAY_FLOOR_KEY)
+        if isinstance(shown_floor, str) and shown_floor:
+            rows = clip_to_floor(rows, 0, shown_floor)[0]
+        copy_key = _copy_hidden_rows_to_history(log, key, meta, rows)
+
+        def same_close(current: dict[str, Any]) -> bool:
+            return bool(current.get("closed")) and current.get("closed_id") == closed_id
+
+        floored = False
+        try:
+            floored = log.update_metadata_if(key, {DISPLAY_FLOOR_KEY: floor}, same_close)
+        finally:
+            if copy_key and not floored:
+                _drop_history_copy(log, copy_key)
+        return floored
+
+
+#: What a History copy of a job tab's hidden rows keeps from the tab's line: what
+#: the conversation is, never the live tab's state. Its identity is bound apart.
+_HISTORY_COPY_FIELDS = (
+    "title",
+    "title_origin",
+    "agent",
+    "agent_kind",
+    "model",
+    "workspace",
+    "project",
+    "origin",
+    "folder_id",
+)
+
+
+def _copy_hidden_rows_to_history(
+    log: "ConversationLog", key: str, meta: dict[str, Any], rows: list[dict[str, Any]]
+) -> str:
+    """Copy *rows*, which a fresh reopen of *key*'s tab hides, to a closed History chat.
+
+    Returns the chat's key, or ``""`` when no row is a message. The chat is a
+    ``cron:<id>:<8 hex>`` transcript linked to itself and tagged ``cron_run="tab"``,
+    like a per-run tab's, so History lists it, ``run_residue`` keeps it and a resume
+    opens it as a tab of its own. It takes the user and assistant rows as a fork
+    does, and the job's execution identity through the fork binder, so it runs as
+    the job's agent and is no less private than the job's tab. A failure removes
+    what was written and raises, so the caller hides nothing.
+    """
+    copied = [_history_copy_row(row) for row in rows if row.get("role") in ("user", "assistant")]
+    if not copied:
+        return ""
+    from kiro_crew.dashboard.chat_fork import _bind_fork_execution, _fork_execution_context
+    from kiro_crew.dashboard.slot_persistence.metadata_line import close_identity
+
+    source = (
         key,
-        {DISPLAY_FLOOR_KEY: floor},
-        lambda current: bool(current.get("closed")) and current.get("closed_id") == closed_id,
+        str(meta.get("agent") or ""),
+        str(meta.get("memory_store") or ""),
+        str(meta.get("memory_mode") or "persistent"),
+        str(meta.get("agent_kind") or ""),
     )
+    execution = _fork_execution_context(*source)
+    copy_key = f"{key}:{uuid.uuid4().hex[:8]}"
+    try:
+        # The line first, then the identity, then the rows: no row is ever on disk
+        # under a line that does not yet carry the tab's memory mode and close.
+        log.update_metadata(
+            copy_key,
+            {
+                **{field: meta[field] for field in _HISTORY_COPY_FIELDS if field in meta},
+                "memory_mode": execution.memory_mode,
+                "linked_session_key": copy_key,
+                "cron_run": "tab",
+                "closed": True,
+                "closed_at": time.time(),
+                "closed_id": close_identity(True),
+            },
+        )
+        _bind_fork_execution(source, copy_key, execution)
+        log.rewrite_session(copy_key, copied)
+    except BaseException:
+        _drop_history_copy(log, copy_key)
+        raise
+    return copy_key
+
+
+def _history_copy_row(row: dict[str, Any]) -> dict[str, Any]:
+    """*row* as a History copy stores it: an agent's text redacted, as a fork redacts it."""
+    if row.get("role") == "user" or not isinstance(row.get("content"), str):
+        return row
+    content, _ = redact_exfiltration_urls(row["content"])
+    content, _ = redact_credentials(content)
+    return {**row, "content": content}
+
+
+def _drop_history_copy(log: "ConversationLog", copy_key: str) -> None:
+    """Remove a History copy whose floor did not land; logged, never raised."""
+    from kiro_crew.execution_context import clear_session_execution
+
+    try:
+        clear_session_execution(copy_key)
+        log.delete_session(copy_key)
+    except Exception:
+        logger.warning("Cron tab copy %s could not be removed", copy_key, exc_info=True)
 
 
 def read_cron_tab_rows(log: "ConversationLog", key: str) -> CronTabRows:

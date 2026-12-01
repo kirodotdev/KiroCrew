@@ -2435,21 +2435,24 @@ See [ACP client](acp-client.md#native-skill-startup-views).
 
 ### Codex dashboard session mount
 
-For an agent explicitly granted `kirocrew-dashboard`, the Codex mirror rebuilds
-its direct launch from the gateway-managed entry and injects that session's
-identity. Both creation and resume use this projection. The Codex harness sets
+For an agent explicitly granted `kirocrew-dashboard` or `kirocrew-work`, the Codex
+mirror rebuilds that server's direct launch from the gateway-managed entry and
+injects that session's identity, so a Conductor Mode chat and its worker have both
+dispatch and the work ledger on a default install. Both creation and resume use
+this projection. The Codex harness sets
 `DISABLE_MCP_CONFIG_FILTERING=true`: codex-acp otherwise drops a session entry
 when global Codex configuration declares the same name, leaving an unbound
 server in place of the verified mount. Spec-selected launchers
 never receive that identity. Disabled, ungranted and per-tool-restricted dashboard
-servers remain withheld. A granted gateway broker stub is also admitted through
-the same restriction checks; gatewayd verifies its claim and supplies per-call
-identity to the managed backend.
+and work-ledger servers remain withheld, and so does a work ledger an `excludedTools`
+entry may reach, since this array cannot apply one. A granted dashboard broker stub is also
+admitted through the same restriction checks; gatewayd verifies its claim and
+supplies per-call identity to the managed backend. A work-ledger stub is admitted
+only in the exact shape below.
 
-Every other identity-bound Crew server (`kirocrew-work`, `kirocrew-guide`,
-`kirocrew-mate` and the rest) is admitted only as that gateway broker stub, and
-only in its exact shape: a stdio element running the broker stub module under
-one `--server <name>`, whose `env` is exactly one stub-token pair equal to this
+Every other identity-bound Crew server (`kirocrew-guide`, `kirocrew-mate` and the
+rest) is admitted only as that gateway broker stub, and only in its exact shape:
+a stdio element running the broker stub module under one `--server <name>`, whose `env` is exactly one stub-token pair equal to this
 session's nonempty token. The server must also consume the per-call caller that
 gatewayd injects (`managed_server_is_session_bound` is false for it). The same
 restriction, `disabled` and `tools` checks apply. A spec-described entry for one
@@ -2461,10 +2464,14 @@ conductor spec has an overlay of its own, under its own name
 them through its own session key, never by name: both mirrored session paths pass
 that key to the stub lookup and withhold exactly the stubs it returns.
 
-On an enforced sandbox, credential-bearing host readers need the broker route:
-configure `mcp_gateway.stub_servers` to include `kirocrew-core` and
-`kirocrew-dashboard`. Direct children cannot read the gateway credential or SEL
-trust root there; the Codex dashboard mount does not relax those masks. Global Codex MCP entries
+On an enforced sandbox, direct children cannot read the gateway credential or SEL
+trust root; the Codex dashboard and work-ledger mounts do not relax those masks.
+Kiro Crew's own directly started servers (`ipc_pickup.PICKUP_SERVERS`, these two
+mounts included) reach the gateway there with a one-time agent-socket pickup on
+their element ([security](security.md)), with no setting. Where this gateway serves
+no agent socket, credential-bearing host readers need the broker route: configure
+`mcp_gateway.stub_servers` to include `kirocrew-core`, `kirocrew-dashboard` and
+`kirocrew-work`. Global Codex MCP entries
 are not a substitute for this session mount.
 
 ### Single-binary work-ledger stub mount

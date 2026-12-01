@@ -143,6 +143,17 @@ can reorder strictness or redefine matching):
   spellings stay as written, as they do in the keystone; off Windows nothing is
   folded.
 
+  **Path matcher — Windows `%VAR%` readings.** kiro-cli expands `~`, `$VAR`
+  and `${VAR}` only, so it writes a `%VAR%` segment as literal text, while this
+  host's `ntpath.expandvars` expands it. On Windows `_norm_items` therefore
+  gives two normalized items for such a path: the host's reading and the tool's
+  (`paths_resolver._expanded_spellings`). A deny refuses when it meets either.
+  An allow list (`_path_allowed`, used by `ScopedRuleset.permits` and by
+  enterprise-policy translation's `_admits`) admits only when every reading is
+  met by some entry, so separate entries may cover separate readings. The
+  sensitive-path keystone's `_candidate_forms` takes both readings' candidates.
+  Off Windows the two readings are the same string and nothing changes.
+
   **Path matcher — remote-workspace targets.** A remote workspace's file tools
   act on a Linux guest, so their targets are matched as the guest's POSIX paths
   on every gateway OS, a Windows one included. The flavour is chosen per call,
@@ -4721,7 +4732,17 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   every other playwright tool ask on each call. The probe cache is in memory and the
   spec is built at boot, before the first probe, so a server found with no list is
   remembered and `ensure_agent_materialized` rebuilds the spec at the next start
-  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. For a
+  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. Until
+  then the user-server sync (`add_sibling_grants`, the only caller passing
+  `remembered=True`) reads the tool names the server's last successful probe listed,
+  kept in `mcp-tool-names.json` under the data home (`mcp_tool_names_store`, written
+  for `_cache_probe` on a worker when it runs on an event loop, bounded on write and
+  on read, a damaged file read as empty), and asks the
+  predicate about each name again. Without it the boot rebuild wrote the spec with no grant for
+  the server, so every chat started before the probe asked for approval on each call
+  to its other tools, on both backends, also on the first restart after the rule was
+  added. A server never probed successfully still gets none. A name read there grants
+  nothing the `@server` grant would not, and the denied tool stays refused. For a
   third-party server, or one of Kiro Crew's own servers mounted under another name,
   a `@server` grant the spec held only in its own `allowedTools` is gone from the
   list that rebuild reads, so its other tools still ask after a cold boot: a stated

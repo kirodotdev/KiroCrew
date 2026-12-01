@@ -53,6 +53,7 @@ from kiro_crew.computer_use.types import (
     DEFAULT_SCREENSHOT_MAX_PX,
     MAX_SCREENSHOT_MAX_PX,
     MIN_SCREENSHOT_MAX_PX,
+    OMITTED_CAPTURE_FAILED,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
     SCREENSHOT_KEEP,
@@ -124,10 +125,13 @@ def capture_snapshot_image(
       explicitly rather than silently omitting the line, because a model that
       asked for pixels and got none retries in a loop unless it is told the
       omission was deliberate;
-    * the window id is unknown;
-    * the capture or encode produced no bytes (a closed window yields a NULL image
-      — verified, not a crash);
-    * persisting failed.
+    * the window id is unknown.
+
+    A capture that is ATTEMPTED and attaches nothing returns the snapshot with
+    ``image_omitted`` set to ``OMITTED_CAPTURE_FAILED`` instead, so the renderer
+    can say so: the capture or encode produced no bytes (a closed window yields a
+    NULL image — verified, not a crash), or persisting failed. The same retry-loop
+    reasoning as the secure note applies to a failure the model cannot see.
 
     Never raises. The accessibility tree is the primary channel, so a capture
     failure must degrade the result rather than fail the observation.
@@ -141,11 +145,11 @@ def capture_snapshot_image(
 
     raw, width, height = _encode_window(snap.app, max_px=max_px, quality=quality)
     if not raw:
-        return snap
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
 
     path = persist_jpeg(raw)
     if not path:
-        return snap
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
     # ``dataclasses.replace``, NOT a field-by-field rebuild. Enumerating the fields
     # here made this function silently lossy: every field added to ``Snapshot``
     # afterwards was dropped whenever a screenshot was attached, and the shape of the

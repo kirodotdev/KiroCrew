@@ -36,6 +36,7 @@ from kiro_crew.acp import session_mcp
 from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
 from kiro_crew.acp.raw_sdk_tasks import RAW_SDK_MESSAGE_FILTER
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
 from kiro_crew.providers.mirrors import claude_code as claude_mirror
 from kiro_crew.providers.mirrors import registry as mirrors_registry
 from kiro_crew.providers.mirrors.claude_code import ClaudeCodeMirror
@@ -1336,6 +1337,24 @@ class TestClientSeam:
         options = params["_meta"]["claudeCode"]["options"]
         assert options.get("strictMcpConfig", False) is strict
         assert killed == []
+
+    @pytest.mark.parametrize(
+        ("agent", "strict"),
+        [(MATE_CONDUCTOR_AGENT, True), ("kirocrew", False)],
+        ids=["bot-chat", "chat"],
+    )
+    def test_a_bots_own_chat_keeps_the_harness_own_servers_out(self, tmp_path, agent, strict):
+        """A Bot's own chat runs only Crew's servers, which the wire array carries, so the
+        user's own, the project's and plugins' servers stay out. Another chat with a
+        session key keeps the adapter's default."""
+        client = ClaudeAcpClient(
+            work_dir=tmp_path,
+            agent=agent,
+            acp_backend=ACP_BACKEND_CLAUDE,
+            session_key="dashboard_chat-bot-1",
+        )
+        options = client._claude_session_meta()["claudeCode"]["options"]
+        assert options.get("strictMcpConfig", False) is strict
 
     def test_a_side_read_only_session_keeps_the_exclusions_restrictions(self, tmp_path, agents_dir):
         """On the exclusion path the side shape is added to, never swapped for,

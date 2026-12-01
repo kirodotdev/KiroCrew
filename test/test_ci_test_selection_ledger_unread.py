@@ -431,7 +431,11 @@ def test_a_server_error_on_two_nights_gives_a_run_up_and_it_is_fitted_when_it_re
     assert _pass(tmp_path, now=NOW + 3 * NIGHT) == 0
     assert [row["run"] for row in rows(tmp_path, "run")] == [501]
     assert [row["file"] for row in rows(tmp_path, "failure")] == [FILE]
-    assert _unread(tmp_path) == {} and "run 501" not in summary(tmp_path)
+    # It leaves the given-up list; the misses line names it as a run that would have gone green.
+    text = summary(tmp_path)
+    assert _unread(tmp_path) == {} and "run 501 (attempt" not in text
+    assert "run 501 could not be read" not in text
+    assert "1 would have gone green (run 501)." in text
     assert _settled(tmp_path)[-1] is True
 
 

@@ -84,6 +84,7 @@ pytestmark = pytest.mark.asyncio
 
 CREDENTIAL = "lease-test-credential-7f3a"
 ROTATED = "lease-test-credential-rotated-91c2"
+KIRO_LEASE_URL = "https://management.us-east-1.kiro.dev"
 
 
 def answer(index: int, **overrides: Any) -> Dict[str, Any]:
@@ -1388,7 +1389,7 @@ async def test_lease_settings_the_client_must_not_use_are_refused_without_echo()
     def settings(**tunnel: Any) -> RelaySettings:
         return RelaySettings.from_config(_cfg(**tunnel))
 
-    settings(lease_url="https://lease.example.com", lease_credential="secret://x").validate()
+    settings(lease_url=KIRO_LEASE_URL, lease_credential="secret://x").validate()
     # No lease URL: the built-in one, which still needs the credential.
     settings(lease_credential="secret://x").validate()
     settings(lease_credential="kiro-sign-in").validate()
@@ -1407,7 +1408,7 @@ async def test_lease_settings_the_client_must_not_use_are_refused_without_echo()
     with pytest.raises(RelaySettingsError, match="relay_lease_url"):
         settings(lease_url="http://lease.example.com", lease_credential="secret://x").validate()
     with pytest.raises(RelaySettingsError) as refused:
-        settings(lease_url="https://lease.example.com", lease_credential=CREDENTIAL).validate()
+        settings(lease_url=KIRO_LEASE_URL, lease_credential=CREDENTIAL).validate()
     assert CREDENTIAL not in str(refused.value)
 
 
@@ -1554,7 +1555,7 @@ async def test_a_real_lease_service_never_points_the_host_token_at_a_plaintext_p
     # The host token rides the dial as a Bearer header, so a lease service that is
     # not on loopback must never steer it to a plaintext loopback port.
     source = LeaseHostTokenSource(
-        lease_url="https://lease.example.com",
+        lease_url=KIRO_LEASE_URL,
         credential=str(credential_file(tmp_path)),
         crew_version="0.9.1.0",
         home=tmp_path,
@@ -1840,7 +1841,7 @@ async def test_an_unknown_token_type_setting_keeps_the_relay_from_starting() -> 
     # KIRO_MACHINE_TOKEN: the lease service refuses it with a crew key.
     for refused in ("KIRO_MACHINE_TOKEN", "SSO_OIDC", "api_key", "kiro_machine_token", CREDENTIAL):
         cfg = _cfg(
-            lease_url="https://lease.example.com",
+            lease_url=KIRO_LEASE_URL,
             lease_credential="secret://x",
             lease_token_type=refused,
         )

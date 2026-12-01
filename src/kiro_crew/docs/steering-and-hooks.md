@@ -391,6 +391,8 @@ get it.
 
 The agent spec hooks Kiro Crew runs in kiro-cli's place also read kiro-cli's own stdin names, so a script written for kiro-cli takes the same branch: `hook_event_name` in camelCase (`preToolUse`, `stop`), `tool_name` as kiro-cli names the tool (`shell`, `read`, `write`, or `@server/tool` for an MCP tool), `tool_tags`, and `assistant_response` on `stop`. `assistant_text` stays beside it. A `write` call's `tool_input` also carries kiro-cli's keys beside the KAS ones: `command` `create` with `content`, or `command` `strReplace` with `replaceAll`. Hooks-page hooks and `~/.kiro/hooks` files keep the names above.
 
+On `postToolUse` such a hook, and a `~/.kiro/hooks` file Kiro Crew runs beside it, gets the tool output uncut, as kiro-cli gives the hooks it runs, rather than its first 2,000 characters: `tool_response.output` holds up to the about 8,000 characters Kiro Crew keeps of a tool result, `output_length` is its length, and `truncated` is `true` when that hold cut the result. Hooks-page hooks keep the 2,000-character cut.
+
 **A hook does not inherit the gateway's environment.** The gateway process holds
 provider keys and tokens, so a hook subprocess gets an allowlisted slice instead
 — `PATH`, the home and temp directories, locale, TLS trust, and `KIROCREW_HOME`.
@@ -654,10 +656,21 @@ them, and there are two scopes:
 | Global | `~/.kiro/prompts` |
 | Local | `<project>/.kiro/prompts` |
 
-To use one, type `@` in the composer and pick it by name — the same mention
-syntax skills use. From the Prompts tab, **Send to** picks the destination
-instead: a new chat, or one of your open sessions. Either way the prompt's name
-lands in the composer as `@<name>` and sends.
+To use one, start a message with `@<name>`, then a space and anything you want
+to add, which reaches the agent after the prompt's text. The name is read only
+at the very start of the message; `@<name>` anywhere else is sent as plain
+text. The composer's `@` picker lists files, not prompts, so type the name in
+full. Three other routes reach the same prompt:
+
+- In a dashboard chat, `/prompts` lists the prompts that chat can see, and
+  `/prompts get <name>` runs one there.
+- From the Prompts tab, **Send to** picks the destination: a new chat, or one
+  of your open sessions.
+- The search palette's **Prompts** tab matches names as you type and puts
+  `@<name>` in the open chat's composer, or starts a new session with it when
+  no chat is open. `Cmd+K` / `Ctrl+K` opens that palette only when
+  `dashboard.command_bar_enabled` is `false` (Settings → Display → View); by
+  default the same keys open the Command Bar, which does not list prompts.
 
 A global prompt can also be a slash command. Add `slash_command: true` to its
 frontmatter and `~/.kiro/prompts/review-cr.md` answers to `/review-cr`, with a row
@@ -699,7 +712,7 @@ should hold always is steering.
 ## Related docs
 
 - [Agents](agents.md): agent specs, and the resources a spec loads
-- [Skills](skills.md): markdown knowledge packs, and the `@` mention that loads one
+- [Skills](skills.md): markdown knowledge packs; `$<name>` in a message loads one
 - [Inbound webhooks](inbound-webhooks.md): the endpoint `register_hook` points at
 - [Memory and learning](memory-and-learning.md): the layer steering outranks
 - [Dashboard](dashboard.md): where the Steering files, Hooks and Prompts tabs sit

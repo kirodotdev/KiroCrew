@@ -246,9 +246,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         #
         # `download_to` also RETURNS its failure string with the url cut to
         # scheme+host and the exception reduced to its type, never `{exc}`. The
-        # callers own where that string goes: Papyrus's Tectonic install puts it in
-        # its install state, and the app's own routes hand that to the dashboard.
-        # That app module calls no redactor itself, so it is not listed.
+        # callers own where that string goes.
         "asset_downloader.py",
         "feature_videos_manifest.py",
         # Same transfer-side hygiene for the KAS engine installer: a fetch failure
@@ -461,6 +459,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # baseline pass and finishes the text through `redact_via_context`, so a
         # loaded companion's patterns still apply to whatever the app publishes.
         "apps/scrub_sdk.py",
+        # The backend SDK's spellings of that pass and of the local-path pass
+        # (`scrub_outbound`, `redact_local_paths`): each returns the redacted text to
+        # the spawned app's own code and emits nothing, so, as for
+        # `apps/scrub_sdk.py`, the app's own write is the boundary.
+        "apps/backend_sdk/redaction.py",
         # Scrubs, through ScrubSDK, the two texts an app writes onto its own chat
         # slot that the dashboard pushes to every client: a queued message's
         # `queued` row and the slot title. It owns no output -- both leave only in
@@ -1146,20 +1149,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "workflows/runner.py",
         "workflows/store.py",
         "apps/event_bus.py",
-        # Redacts agent progress text INBOUND, before it is persisted into the
-        # app's own queue JSON (`/thread`). Because the stored copy is already
-        # scrubbed, every later read of it — the panel's own `/queue`, and the
-        # thread rendered beside a pin — serves clean data, so there is no
-        # separate egress boundary to register. Three modules of this backend
-        # match the call-site scan and the boundary between them adds no new
-        # transport or audience: `server.py` owns the redactor pair itself and
-        # the app's whole security-policy surface, `request_state.py` applies it
-        # while BUILDING the panel-facing request and comment shapes, and
-        # `http_api.py` runs the ingest pass and re-applies the same floor on
-        # the read path it serves.
-        "apps/builtins/design_tweak/backend/http_api.py",
-        "apps/builtins/design_tweak/backend/request_state.py",
-        "apps/builtins/design_tweak/backend/server.py",
         "suggestions.py",
         "tips.py",
         "task_executor.py",
@@ -1441,17 +1430,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "apps/builtins/issue_radar/backend/http_routes/ai.py",
         "apps/builtins/issue_radar/backend/http_routes/recommendations.py",
         "apps/builtins/issue_radar/backend/http_routes/tagging.py",
-        "apps/builtins/papyrus/backend/routes.py",
-        # A behavior-preserving decomposition of the Spec Builder app backend.
-        # These modules still feed the same app-owned HTTP/dashboard surface; the
-        # split adds no transport or audience and therefore no posture sink.
-        "apps/builtins/spec_builder/backend/handlers.py",
-        "apps/builtins/spec_builder/backend/parsers.py",
-        "apps/builtins/spec_builder/backend/repository.py",
-        "apps/builtins/spec_builder/backend/repository_discovery.py",
-        "apps/builtins/spec_builder/backend/repository_git.py",
-        "apps/builtins/spec_builder/backend/repository_sentinel.py",
-        "apps/builtins/spec_builder/backend/runtime.py",
         "apps/builtins/workflows/server.py",
         # Bundled dev-skill scripts: print CI/review findings to a developer
         # terminal (pr_status.py also to the PR Readiness job log), not an

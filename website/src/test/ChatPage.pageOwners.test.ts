@@ -2,8 +2,7 @@
  * ChatPage's facade and its composed owners under pages/chat/page/.
  *
  * ChatPage.tsx stays the page's one public surface (App, PopoutFrame, the app
- * SDK's ChatPanel, Papyrus' co-author panel and the artifact companion chat
- * import it) and calls each owner hook where its inline code used to run.
+ * SDK's ChatPanel and the artifact companion chat import it) and calls each owner hook where its inline code used to run.
  * These pins keep that shape honest:
  *
  *  - the facade still exports what its importers use, and PREFILL_STORAGE_KEY

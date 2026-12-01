@@ -362,6 +362,7 @@ Release-adjacent, deliberately outside the release path:
 | `docker-smoke.yml` | PR gate on the container contract (amd64, load-to-daemon, no push). |
 | `pages.yml` | Deploys the marketing site in `site/` to GitHub Pages on `main`, path-scoped to `site/**`. |
 | `ship-report.yml` | Daily (3am PDT) merged-PR summary to Slack. Not a release step. |
+| `kas-al2-build.yml` | Manual dispatch only. Builds the Amazon Linux 2 KAS pieces (`packaging/kas-al2/`: Node and onnxruntime, linux-x64 and linux-arm64), runs their `verify` checks on amazonlinux:2 and amazonlinux:2023, and uploads the outputs, sha256 files, provenance and wall times as run artifacts. No credentials and no upload. |
 | `build-ffmpeg-decoder.yml` | Builds the minimal audio-only ffmpeg decoder the desktop app ships, per platform; manual dispatch publishes it as its own GitHub release, which the desktop build pins by size and SHA-256. Cut once per ffmpeg bump, never on a schedule. |
 
 ## Where artifacts land
@@ -653,7 +654,9 @@ wheel and `kirocrew kas install`, which stays the fallback and migration path.
 - **Build.** `build-platform-wheels.yml` (after `build-wheel.yml` in the same run), one leg per tag on the host
   it is for: `scripts/kas_platform_wheel.py build` stages the engine with the
   backend's own installer (every byte against the pinned manifest, the staged Node
-  run once) and `trim_for_shipping`, then writes the wheel. Each leg is also its
+  run once) and `trim_for_shipping`, writes the engine's notices into the tree
+  (`packaging/kas_notices.py`, as the desktop staging does; a package with no
+  license text fails the leg), then writes the wheel. Each leg is also its
   wheel's gate: `verify` fails unless the wheel holds the pinned engine with the
   manifest's digests and a Node for its tag, and a clean install must report
   `(built into the wheel)` with nothing downloaded and pass the same

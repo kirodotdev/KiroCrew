@@ -15,9 +15,9 @@ from kiro_crew import mcp_guide, ui_index
 @pytest.mark.parametrize(
     "query,lang",
     [
-        ("uninstall Papyrus", "en"),
-        ("remove the Papyrus app", "en"),
-        ("卸载 Papyrus", "zh-CN"),
+        ("uninstall Mochi", "en"),
+        ("remove the Mochi app", "en"),
+        ("卸载 Mochi", "zh-CN"),
         ("删除 Research Lab 应用", "zh-CN"),
     ],
 )

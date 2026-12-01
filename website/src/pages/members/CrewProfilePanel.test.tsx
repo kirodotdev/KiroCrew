@@ -39,6 +39,7 @@ vi.mock('./CrewExportView', () => ({
 
 import { useContext, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { i18nT } from '../../i18n/t'
 import CrewProfilePanel, { PROFILE_TABS, ProfilePagePushContext } from './CrewProfilePanel'
 
 /** The export view is `React.lazy`: the first open waits on its import. */
@@ -338,6 +339,13 @@ describe('CrewProfilePanel Profile tab', () => {
     expect(stub).toHaveAttribute('data-name', 'On-call desk')
     expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Make a copy')
     expect(document.activeElement).toBe(screen.getByTestId('crew-profile-back'))
+  })
+
+  it('hands the copy view the first Bot by the name the roster shows, not its key', async () => {
+    setup({ canCopy: true, member: member({ name: 'mate', slug: 'mate', slot_key: 'member-mate' }) })
+    fireEvent.click(screen.getByTestId('crew-profile-copy'))
+    const stub = await screen.findByTestId('export-view-stub', {}, { timeout: EXPORT_VIEW_WAIT_MS })
+    expect(stub).toHaveAttribute('data-name', i18nT('components.assistantWelcome.default_name'))
   })
 
   it('shows Make a copy only where the host passes the copy door', () => {

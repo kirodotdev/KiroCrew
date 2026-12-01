@@ -529,6 +529,15 @@ export function callsChat(paths: string[]): boolean {
 }
 
 /**
+ * Whether a listed host path has a `*` part before its last one, which the gateway
+ * reads as exactly one segment of the path there (never inside an `=` exact entry),
+ * so the box can say in plain words what that `*` stands for.
+ */
+export function hasOneSegmentWildcard(paths: string[]): boolean {
+  return paths.some(entry => !entry.startsWith('=') && entry.split('/').slice(0, -1).includes('*'))
+}
+
+/**
  * The three capabilities a trust grant confers, each paired with its icon.
  *
  * The label is a RESOLVED STRING, not a key: `check-i18n-keys.mjs` can only
@@ -1003,6 +1012,9 @@ export default function TrustAppModal({
                   </li>
                 ))}
               </ul>
+              {hasOneSegmentWildcard(hostApi) && (
+                <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_one_segment')}</p>
+              )}
             </div>
           )}
           {app.webhookSource && (

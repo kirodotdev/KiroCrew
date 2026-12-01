@@ -1569,6 +1569,9 @@ async def api_taskrunner_refine(request: web.Request) -> web.Response:
 
 async def api_taskrunner_refine_status(request: web.Request) -> web.Response:
     """GET /api/taskrunner/refine — poll refine progress."""
+    denied = await require_owner_for_dashboard_caller(request, "taskrunner.refine_status")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     return web.json_response(
         {

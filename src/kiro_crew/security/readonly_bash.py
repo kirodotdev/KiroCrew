@@ -1087,6 +1087,10 @@ def _glob_reaches(head: str, word: str) -> bool:
     """
     folded = head.lower()
     lowered = word.lower()
+    # A `[` with no `]` after it is a literal no `[`-free word can match; `fnmatch` takes
+    # quadratic time to see that. The ssh floor's `_glob_matches` is the same check.
+    if "[" not in lowered and "[" in folded[folded.rfind("]") + 1 :]:
+        return False
     if fnmatch.fnmatchcase(lowered, folded):
         return True
     if not word.startswith("--") or len(word) <= 3:

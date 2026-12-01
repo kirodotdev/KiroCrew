@@ -12,6 +12,8 @@ raised, the close handler restored the slot, and the tab could never be dismisse
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from chat_test_helpers import _make_state
 
@@ -161,7 +163,9 @@ async def test_malformed_carrier_is_not_the_legacy_case(tmp_path, legacy_store):
     a malformed carrier's retention is unknown, so the save must not guess.
     """
     state, slot = _state_with_legacy_slot(tmp_path, legacy_store)
-    state.conversation_log.update_metadata(KEY, {"execution_context": {"store": "garbage"}})
+    await asyncio.to_thread(
+        state.conversation_log.update_metadata, KEY, {"execution_context": {"store": "garbage"}}
+    )
 
     with pytest.raises(UnknownMemoryStore, match="malformed execution context"):
         await handlers.save_slot_off_loop(state, slot, best_effort=False)
@@ -173,7 +177,9 @@ async def test_malformed_carrier_is_not_the_legacy_case(tmp_path, legacy_store):
 async def test_undeclared_store_is_not_the_legacy_case(tmp_path, legacy_store):
     """No carrier AND a store nobody declares: retention is unknown, refusal stands."""
     state, slot = _state_with_legacy_slot(tmp_path, legacy_store)
-    state.conversation_log.update_metadata(KEY, {"memory_store": "member-nobody-0123"})
+    await asyncio.to_thread(
+        state.conversation_log.update_metadata, KEY, {"memory_store": "member-nobody-0123"}
+    )
     slot.memory_store = "member-nobody-0123"
 
     with pytest.raises(UnknownMemoryStore, match="declaration is unavailable"):

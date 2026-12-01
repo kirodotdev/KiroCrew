@@ -85,7 +85,9 @@ async def _resolve(event: LLMEvent) -> tuple[bool, str]:
     rows: list[dict] = []
     sel_stub = MagicMock()
     sel_stub.log_tool_invocation.side_effect = lambda **kw: rows.append(kw)
-    with patch.object(sel_mod, "sel", lambda: sel_stub):
+    # The gate's first call can import the dashboard, whose modules bind ``sel`` by
+    # name; stubbing the singleton keeps that binding the real accessor.
+    with patch.object(sel_mod.SecurityEventLog, "_instance", sel_stub):
         approved = await _resolve_permission(
             _Provider(), event, ToolApprovalPolicy.AUTO_APPROVE, None  # type: ignore[arg-type]
         )

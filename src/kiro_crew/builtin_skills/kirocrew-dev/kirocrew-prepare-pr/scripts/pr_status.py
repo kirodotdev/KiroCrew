@@ -1207,6 +1207,10 @@ def supersession_gate(argv, environ):
 
 
 def main(argv):
+    if any(a in ("-h", "--help") for a in argv[1:]):
+        print(__doc__)
+        return 0
+
     # Before the auth probe and PR detection below: this mode is given its
     # repo/PR/head explicitly and must stay usable from a workflow runner,
     # where `gh auth status` prose is noise and the JSON is the whole output.
@@ -1216,13 +1220,19 @@ def main(argv):
     if "--supersession-gate" in argv[1:]:
         return supersession_gate(argv, os.environ)
 
+    pos = positional_args(argv[1:])
+    unknown = [a for a in pos if a.startswith("-")]
+    if unknown:
+        # Read as the PR number, a flag reaches `gh pr view` as one of gh's own.
+        err("ERROR: unrecognized argument '{}'. Run with --help for usage.".format(unknown[0]))
+        return 2
+
     if run(["gh", "auth", "status"])[0] != 0:
         err("ERROR: gh not found or not authenticated. Run: gh auth login")
         return 2
 
     readiness_context = resolve_readiness_context(argv, os.environ)
     reviewers_filter = resolve_reviewers(argv, os.environ)
-    pos = positional_args(argv[1:])
     pr = pos[0] if pos else ""
     if not pr:
         pr = run(["gh", "pr", "view", "--json", "number", "-q", ".number"])[1]

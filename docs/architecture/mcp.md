@@ -74,9 +74,10 @@ evidence that the core reads that file.
 The existing `~/.kiro/agents/kirocrew.json` is the merge **base** when one
 exists and `clean=False`, so any server the user already customized survives
 (`autoApprove` edits, hand-edits, servers added with `kiro-cli mcp add --agent
-kirocrew`), except an entry Kiro Crew copied from the Kiro global, which leaves
-with its source (*A server renamed or removed in the Kiro global* below; deleting
-its `x-kirocrew-copied` key keeps it). Onto that base:
+kirocrew`), except an entry Kiro Crew copied from the Kiro global or the
+`~/.kiro/crew/mcp.json` store, which leaves with its source (*A server renamed or
+removed in the Kiro global* below; deleting its `x-kirocrew-copied` key keeps it).
+Onto that base:
 
 1. **App-contributed servers** (`_collect_app_mcp_servers()`), keyed
    `{app}:{server}`, are assigned first so an app's namespaced entry outranks a
@@ -146,6 +147,7 @@ its `x-kirocrew-copied` key keeps it). Onto that base:
    global's value for a key the store leaves out. On an edition-supplied name
    the store's `env` is merged over the `env` the edition ships instead of
    replacing it, so the store's keys win and the edition's other keys stay.
+   A name the spec lacks is added stamped `x-kirocrew-copied` (below).
    The spec then carries exactly those two sets: a key the store set on an
    earlier build but leaves out of its `env` now is removed, and a key the
    edition ships stays; to turn one off, set it to another value in the store.
@@ -167,8 +169,13 @@ overwritten by a stale global entry.
 every entry the previous rebuild wrote, so a copy would otherwise outlive the name
 it was copied from. An entry Kiro Crew creates in the spec from
 `~/.kiro/settings/mcp.json` -- step 2 adding an absent name, or the dashboard's
-switch-on copying a server the spec lacks (`mcp_agent_sync`) -- is stamped
-`x-kirocrew-copied` (`mcp_provenance.COPIED_KEY`). After step 4, a stamped entry is
+switch-on copying a server the spec lacks (`mcp_agent_sync`) -- or from the
+`~/.kiro/crew/mcp.json` store (step 4 adding a name the spec lacks) is stamped
+`x-kirocrew-copied` (`mcp_provenance.COPIED_KEY`), so a store server renamed or
+removed by hand leaves too. Step 4 updating an entry the spec already holds keeps
+its stamp as it is: one the user wrote stays theirs. `POST /api/mcp/remove` drops
+the name from the spec even when no source file still holds it (an unstamped copy
+an older build made, say), and answers `removed: true` for that too. After step 4, a stamped entry is
 removed, with every ref to it (a dropped grant goes to SEL as
 `mcp_auto_approve_revoked`), when no scope global and no `~/.kiro/crew/mcp.json`
 entry launches a server (a `command`, a `url` or a registry pointer; a toggle stub
@@ -1197,6 +1204,9 @@ is stdio.
       (`server_pattern_reach._managed_spellings`, for any pattern), and after it the
       per-tool stand-ins for a server that judgment withheld while the probe cache
       holds no list (`operator_deny_grants.sibling_tool_grants`, governance.md).
+      For a user's server the stand-ins read the names its last successful probe
+      listed before a restart (`mcp_tool_names_store`, `mcp-tool-names.json` under
+      the data home); no other reader of the probe cache uses that file.
     - The substitution is logged at **WARNING**, once per server: `ok` here means
       "this package declares these tools", not "the server answered", and the
       default log level is WARNING, so at info it would be invisible on exactly the
@@ -2131,6 +2141,19 @@ reports `sessions_reset`. This applies even when an `mcp.server` card leaves
 refreshes defaults; the card's checked option resets open chats so they pick up
 the new toolset.
 
+A gesture that shares several servers at once (turning sharing on from the page,
+**Enable all shareable**) batches that apply (`mcpManagementModel.shareMany`).
+Each server is still its own write, pinned to the launch read for it, but sent
+with `defer_apply: true`: the approval and the config write land, the broker is
+left alone, and the answer carries `apply_deferred: true`. After the last write,
+and only if one landed, the page sends `{"apply": true}` alone to the same route.
+That request writes nothing and runs `_apply_mcp_stub()` under
+`_MCP_GATEWAY_APPLY_LOCK`, with no `launch_approved`: it brings the broker to the
+saved set, so N servers cost one broker restart and one round of chat resets, and
+a set the declaration watch already served costs none. If that apply fails, the
+page names every server it covered as failed, as it does for a failed write. The
+Review dialog's **Share across chats** still applies once per press.
+
 `response_spill_threshold_bytes` is read in the BROKER process
 (`gatewayd`), which runs no config watcher — `config.live.snapshot()` is always
 `None` there — so a per-use read of the live snapshot would be inert and the
@@ -2791,7 +2814,10 @@ mutes, codex's withhold rules and session-bound stub shape, claude's deny rules.
 That read also re-checks them as KAS does (`withdrawn_worker_stubs`): a stub whose
 server it drops, mutes or marks registry-governed leaves the array, and its name
 stays withheld, so neither half mounts it. So a Codex worker reaches
-`kirocrew-work` through a stub bound to its own session token.
+`kirocrew-work` through a stub bound to its own session token when that lookup
+returns one, and through the managed launch bound to its own session when it
+returns none
+([providers](../system-specs/modules/providers.md#codex-dashboard-session-mount)).
 On pi, `AcpClient._resolve_session_mcp_servers` withholds from the
 worker's spec mounts the names of the stubs that keyed lookup returned, so the
 gateway, not pi, starts a Bot-added server and resolves its `secret://` values;
@@ -3898,7 +3924,9 @@ answers `tools/list` from):
   Behind `mcp_gateway.resource_subscriptions.enabled`, refusing as `disabled`
   when it is off. Contract:
   [rfc-mcp-resource-subscriptions](../request-for-change/rfc-mcp-resource-subscriptions.md) §4.9.3)
-- **AWS access:** `aws_access` (strict session identity only, and the gateway
+- **AWS access:** `aws_access` (optional `profile`, a profile name the owner gave,
+  the default setup when left out; optional `task`, one line the person reads.
+  Strict session identity only, and the gateway
   requires the transport to attest the declared key. The first call for an
   account and role waits for a person: no approval mode answers it. After that
   yes a call for the same account and role, from any chat, is an ordinary call
@@ -4065,10 +4093,14 @@ change card, and the server is written to the template's additions record
 (`template_mcp_additions`), never into the spec file. A Bot keeps
 `request_capabilities`, which edits its own file.
 
-- **The agent names a server, never a launch line.** The tool sends
-  `{server?, source, registry_id?, reason?}` and nothing else; the route answers
-  `400 invalid_body` to any other field (a `command`, `url`, `entry`, `template`
-  or session). The gateway builds the entry
+- **The agent names a server, never a launch line.** A template addition is a
+  body of `{server?, source, registry_id?, reason?}`; the route answers
+  `400 invalid_body` to any field outside `_BODY_KEYS` (a `command`, `url`,
+  `template` or session), and to `entry`, `uses_chat_folder` or `target` unless
+  the body asks about a server on the MCP page (`action` `change` or `remove`, or
+  `source: "custom"`, which `request_server_page.is_page_request` routes to the
+  `mcp.server` card; `target` is `crew`, `kiro-cli` or `project` there, see the
+  security spec). The gateway builds the entry
   (`member_capability_catalog.resolve_server`, shared with
   `request_capabilities`): `source: "gateway"` copies a server this gateway runs
   and has switched on, `source: "registry"` takes the official registry's
@@ -4286,8 +4318,9 @@ of its responsibility:
 
 ### An app's tools follow the app's enablement
 
-Every built-in app's agent tools — Design Tweak's, Issue Radar's, Dev Fleet's and Ops
-Mission Control's — are declared in its manifest and listed by the `app_tools` domain;
+Every first-party app's agent tools — Design Tweak's (whose pin row froze them when its
+wheel copy was deleted), Issue Radar's, Dev Fleet's and Ops Mission Control's — are
+declared in its manifest and listed by the `app_tools` domain;
 the `apps` domain that once held the hand-written ones is gone. `POST
 /api/app-tools/call` refuses a disabled app's call with `app_not_enabled`, on
 `kiro_crew.apps.manager`'s read of the app's `installed.json`. `tools/list` advertised every one of them
@@ -6699,11 +6732,15 @@ and a declaration it cannot reproduce (anything `native_mount_withholding` names
 an `autoApprove`, an env value holding `${NAME}` or `secret://`) stays native and
 unlabelled. On KAS `_project_mcp_servers` adds the one value to the projected entry
 after the credential strip and drops the marker from the wire. A session with no
-key yet (a warm-pool session) and a broker-pooled server get no label: a value
-baked into a process at start cannot follow a rekey, so absent is the only answer
-that is never wrong. Publishing the pid mapping earlier would not do it either: on
-the shared runtime one pid hosts several sessions, and the resolver refuses a
-mapping with more than one tenant.
+key yet (a warm-pool session) gets no label: a value baked into a process at
+start cannot follow a rekey, so absent is the only answer that is never wrong.
+Publishing the pid mapping earlier would not do it either: on the shared runtime
+one pid hosts several sessions, and the resolver refuses a mapping with more than
+one tenant. For the same reason an opted-in server is never broker-pooled: the
+declarations read for sharing record the opt-in (`FolderDeclarations.labelled`),
+the gateway start's sharing pass skips the name, and the rewrite pass keeps it
+per chat on every start whatever `stub_overrides` recorded before the opt-in was
+declared (the per-row `can_stub` on the MCP Servers page says so too).
 
 `register_hook` resolves through `require_strict_session_key`. Member hooks
 capture their originating execution record before provider allocation; Global
@@ -7418,6 +7455,13 @@ whichever caller's stub left last.
   as the MCP `Tool.title`, and the dashboard and channel task labels read the same
   file for the tool-call row's title. `test_mcp_tool_titles.py` fails when a listed
   tool and the table disagree.
+- No string in its `inputSchema` advertises a `maxLength` over
+  `mcp_shared_listing.ADVERTISED_MAX_LENGTH_CAP` (1,000,000). The OpenAI Responses
+  API refuses a request whose tool list carries a larger one, and the harness
+  turns that 400 into an empty reply for the whole session. A tool whose real cap
+  is higher advertises `min(cap, ADVERTISED_MAX_LENGTH_CAP)` and enforces the real
+  cap itself (`save_goal_report`'s `html`); `test_mcp_tool_schema_max_length.py`
+  walks every stdio server's list, nested properties included.
 - Durable state lives behind a gateway endpoint keyed by session.
 - The tool behaves identically whether it is the only caller or one of many
   sharing the backend.

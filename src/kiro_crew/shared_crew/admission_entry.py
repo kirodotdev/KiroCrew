@@ -47,6 +47,9 @@ def _hold(task: "asyncio.Future[Any]") -> None:
 _PENDING_SLOTS: set[str] = set()
 #: Slot key -> the admission a dashboard send waits in before its runner starts.
 _WAITING_SENDS: dict[str, _gate.Admission] = {}
+#: Canonical session key -> (owner token, admission) of each person's channel
+#: message waiting for admission on it (:func:`hold_waiting_channel_turn`).
+_WAITING_CHANNEL_TURNS: dict[str, list[tuple[str, _gate.Admission]]] = {}
 
 
 def mark_admission_pending(slot_key: str, pending: bool) -> None:
@@ -69,8 +72,13 @@ async def cancel_waiting_send(slot_key: str) -> bool:
     its work already ended before the cancel landed.
     """
     admission = _WAITING_SENDS.get(slot_key)
-    service = admission.service if admission is not None else None
-    work = admission.work if admission is not None else None
+    return admission is not None and await _cancel_waiting(admission)
+
+
+async def _cancel_waiting(admission: _gate.Admission) -> bool:
+    """Cancel the work *admission* still waits in, ``cancelled_by_user``; whether it did."""
+    service = admission.service
+    work = admission.work
     if service is None or work is None:
         return False
     live = service.live_work(work.work_id)
@@ -81,6 +89,60 @@ async def cancel_waiting_send(slot_key: str) -> bool:
     except InvalidTransition:
         return False
     return True
+
+
+def _channel_wait_key(session_key: str) -> str:
+    # Imported here: this module loads no messaging module at import time.
+    from kiro_crew.messaging.link import canonical_key
+
+    return canonical_key(session_key)
+
+
+def hold_waiting_channel_turn(
+    session_key: str, owner: str, admission: _gate.Admission
+) -> Callable[[], None]:
+    """Record a person's channel message waiting in *admission*; returns its release.
+
+    *owner* is the ``messaging.queue_drain.owner_token`` the sender's channel
+    builds for that person, so a Stop ends only the caller's own waiting
+    messages (:func:`cancel_waiting_channel_turns`), as its queue clear does.
+    The release is idempotent and is called once the wait is over.
+    """
+    key = _channel_wait_key(session_key)
+    entry = (owner, admission)
+    _WAITING_CHANNEL_TURNS.setdefault(key, []).append(entry)
+
+    def _release() -> None:
+        # By identity: two admissions can compare equal field by field.
+        entries = [e for e in _WAITING_CHANNEL_TURNS.get(key, ()) if e is not entry]
+        if entries:
+            _WAITING_CHANNEL_TURNS[key] = entries
+        else:
+            _WAITING_CHANNEL_TURNS.pop(key, None)
+
+    return _release
+
+
+async def cancel_waiting_channel_turns(session_key: str, owner: str) -> int:
+    """Cancel *owner*'s channel messages waiting for admission on *session_key*, as a Stop.
+
+    Each one's work ends ``cancelled_by_user`` at once: it never runs, it leaves
+    the queue now, and its channel is told it was cancelled rather than refused
+    for capacity. Only waiting work is touched: work that already started is
+    never cancelled here. An empty *owner* cancels nothing. How many it cancelled.
+    """
+    if not owner or not _WAITING_CHANNEL_TURNS:
+        return 0
+    key = _channel_wait_key(session_key)
+    cancelled = 0
+    for waiting in list(_WAITING_CHANNEL_TURNS.get(key, ())):
+        # Still registered: an earlier cancel's await can let this one start.
+        if not any(e is waiting for e in _WAITING_CHANNEL_TURNS.get(key, ())):
+            continue
+        entry_owner, admission = waiting
+        if entry_owner == owner and await _cancel_waiting(admission):
+            cancelled += 1
+    return cancelled
 
 
 #: Work payload key holding the prompt a chat turn was accepted with.

@@ -16,9 +16,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.apps.agent_refresh_sdk import AgentRefresh
 from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
 from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 from kiro_crew.apps.app_storage import AppStorage
+from kiro_crew.apps.appearance_packs_sdk import AppearancePacks
 from kiro_crew.apps.audit_sdk import AuditSDK
 from kiro_crew.apps.browser_sdk import BrowserSDK, browser_sdk_for
 from kiro_crew.apps.browser_sdk import preview_on as browser_preview_on
@@ -157,9 +159,15 @@ class AppContext:
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
+    # The gateway's appearance-pack library over this app's own `data_dir` (seam
+    # level 21, ``appearance_packs_sdk``). Unconditional, like `untrusted`: it reads
+    # and writes only under the data directory the app can already write, and it
+    # builds its store on first use, so a context that never touches it costs nothing.
+    appearance_packs: AppearancePacks = field(init=False)
 
     def __post_init__(self) -> None:
         self.untrusted = UntrustedTextSDK(self.name)
+        self.appearance_packs = AppearancePacks(self.data_dir)
 
     @property
     def browser(self) -> BrowserSDK | None:
@@ -273,6 +281,61 @@ class AppContext:
             else "unnamed"
         )
         return await require_owner_dashboard_request(request, f"{self.name}.{label}")
+
+    @property
+    def skills_dir(self) -> Path:
+        """Where this app's skills are registered, as an absolute path (seam level 22).
+
+        ``kiro_crew.apps.bridges.app_skills_dir`` for this context's own ``name``, read
+        at each access: the app's namespaced folder in the data home's skills
+        directory, which no other app's skills reach. For an app that renders its own
+        agent's prompt at runtime and tells the agent where its skills landed, since an
+        agent file shipped inside the app cannot name a data-home path. Asking creates
+        nothing and grants nothing: the folder is the one registration writes. The
+        import is lazy so this module keeps its light import.
+        """
+        from kiro_crew.apps import bridges
+
+        return Path(bridges.app_skills_dir(self.name))
+
+    async def refresh_agents(self) -> AgentRefresh:
+        """Rewrite this app's own declared agents now, while the owner's enable stands.
+
+        ``apps.agent_refresh_sdk.refresh_own_agents`` for this context's ``name``
+        (seam level 22): ``bridges.refresh_app_agents`` under the app's lifecycle lock,
+        held until the rewrite's worker returns, only while the sandbox-sealed enable
+        marker is present, checked before and after the rewrite. Returns an ``AgentRefresh``: the agent configs rewritten,
+        the number the manifest declares, and ``refused`` (``"not_enabled"`` or
+        ``"timed_out"``) when nothing was left rewritten. For an app whose agents
+        derive from something it changes at runtime, such as its MCP reach policy.
+
+        Not gated by a permission: it rewrites only the agents this app's manifest
+        already declares, which the gateway rewrites itself on every enable and boot.
+        """
+        from kiro_crew.apps.agent_refresh_sdk import refresh_own_agents
+
+        return await refresh_own_agents(self.name)
+
+    async def is_restricted_session(self, request: Any) -> bool:
+        """Whether *request*'s session must not leave a durable trace (seam level 22).
+
+        ``apps.session_check_sdk.session_is_restricted`` for this context's ``name``:
+        the two halves of the host's own memory write gate, in its order. Session
+        recognition first, so a missing ``X-Session-Key``, a key no live slot,
+        session, channel conversation or saved transcript owns, and a saved private
+        mode answer ``True``; then the restricted-mode predicate (an incognito or guest
+        session, an inherited mode other than persistent, a restricted slot, a channel
+        conversation marked private). A request with no dashboard state, and a check
+        that raises, answer ``True``. Every decision is audited as operation
+        ``<app>.session_check``, the app half taken from this context, and every
+        ``True`` leaves a denial as the check's last row.
+
+        Not gated by a permission: it only ever removes access. The import is lazy so
+        this module keeps its aiohttp-free import.
+        """
+        from kiro_crew.apps.session_check_sdk import session_is_restricted
+
+        return await session_is_restricted(self.name, request, self.logger)
 
 
 def manifest_declares_routes(manifest: dict[str, Any]) -> bool:

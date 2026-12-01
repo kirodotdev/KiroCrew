@@ -266,7 +266,19 @@ Three structural facts explain most of the rest:
   operating system or one shard is red in one job of every run. That look back
   stores nothing; it reads the run list, the previous run's jobs and the
   annotations of its failed jobs, only on such a run, and a read that fails
-  opens nothing. An open issue is updated by every red run that names a test. It
+  opens nothing. An open issue is updated by every red run that names a test.
+  A job that names no test and breaks on its own (`Backend Lint & Type Check`,
+  `Bundle Size Gate`, `Frontend Lint & Type Check`, `RED_JOBS` in
+  `.github/scripts/main_red_previous.py`; a matrix leg counts as its job) is
+  filed as a job issue, `ci: Main is red: <job>`: with no issue open, a run
+  where the test rules open nothing opens one when such a job is red in it and
+  in the previous verdict run (one more read, that run's job list), its record
+  starting at that run; a later run that names no test and is red on such a job
+  updates it while its record holds no test id; it closes on a green push run
+  that passed its job and every job its record holds, reduced or not, and needs
+  the full-backend proof below only when its record holds a test id. While a
+  job issue is open the other `main-red` workflows treat it as any open
+  watcher issue; the limits are in the watcher's header. It
   opens or updates one issue,
   `ci: Main is red: <first node id>`, in the shape of the CI failure issue form
   (`.github/ISSUE_TEMPLATE/ci_failure.yml`: its `ci: ` title prefix, its `bug`
@@ -274,8 +286,8 @@ Three structural facts explain most of the rest:
   rather than lose the issue, one section per form field in the form's order, and
   `_No response_` where the run knows nothing), under the `main-red` label (found by title
   prefix if the label cannot be created), holding that set, the first-red SHA and
-  the streak. A run that names no node id (a Fast Gate barrier timeout, a Coverage
-  Gate failure) writes nothing and says so in a warning with what it read, a run none of whose failed jobs could be read
+  the streak. A run that names no node id and has no such job red (a Fast Gate
+  barrier timeout, a Coverage Gate failure) writes nothing and says so in a warning with what it read, a run none of whose failed jobs could be read
   fails the watcher, and a cancelled run never reaches the job. A cancelled push
   run on `main` is a pending one that a later push replaced before its tests
   started; the running one is never cancelled, so `main` gets a test verdict
@@ -286,7 +298,7 @@ Three structural facts explain most of the rest:
   reference grammar as the Issue Gate; a comment that only cites the issue does
   not count), so a second author sees that a fix
   exists and can put `Fixes #<issue>` in their own. A later push run, or a
-  successful re-run of the last red one, comments and closes the issue only if
+  successful re-run of the last red one, comments and closes a test issue only if
   it ran the full backend suite (the `Backend Tests` shards' coverage upload ran,
   which `ci.yml` skips on a frontend-only or leaf-only scope). It is warn only: it
   writes an issue, comments on no pull request, assigns and mentions no one but
@@ -852,6 +864,14 @@ Turning selection off on them is safe.
   show the shard as one event. A Windows miss that stays counted, was never
   rerun and is its file's only failure in 14 days carries the note `one_off` in
   the Windows miss table: it changes no count, and a person reads those rows.
+- **The Linux misses are also counted by run.** The summary's line of misses
+  caused by the diff also gives the runs they fall in, so a reader sees whether
+  selection would have turned a red run green. A run stayed red when a file
+  selection would have run failed too and did not pass on a rerun; otherwise it
+  would have gone green, and the line names it. A rerun run's rows hold the
+  failures of every attempt under its newest one, so they cannot say whether
+  that selected file failed in the last attempt: the line names such a run apart,
+  to be read by hand.
 - **The Windows auto-off line says whether the pass settled.** A pass reads the
   newest runs first and stops at its budget, so what clears a failure may sit
   in a run it has not reached. A pass that left a listed run unread is not

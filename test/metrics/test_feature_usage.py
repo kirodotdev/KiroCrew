@@ -309,6 +309,7 @@ def _run_channel(monkeypatch, *, admit: bool, automation: bool):
             automation=automation,
             run=run,
             refused=refused,
+            owner="",
         )
     )
     return result, seen

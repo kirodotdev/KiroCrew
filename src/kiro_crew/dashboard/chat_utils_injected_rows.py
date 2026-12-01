@@ -633,6 +633,14 @@ STEER_POSSIBLY_DELIVERED_NOTE = (
 #: message behind them would leave the person unable to talk to their session.
 COMPOSER_SEND_META = "composer_send"
 
+#: Queue-entry and row meta key: the text is not the person's (a gateway prompt),
+#: so the drain runs it with ``_text_injected`` and a picture it names stays a
+#: path. A recovery requeue carries it on, the row the drain writes keeps it for a
+#: regenerate of that row, and an edit that changes the text drops it. Like
+#: ``EXPANSIONS_OFF_META_KEY`` it only takes something away, so the durable queue
+#: keeps it across a restart, where the entry loses its kind.
+TEXT_INJECTED_META_KEY = "textInjected"
+
 #: Queue-entry meta key: this entry is an AUTOMATION steer (a work-ledger wake)
 #: that the running turn ended before taking. Its value is the row's
 #: ``meta.nudge`` (``{"cycle", "loop_id"}``). The drain writes the entry as a

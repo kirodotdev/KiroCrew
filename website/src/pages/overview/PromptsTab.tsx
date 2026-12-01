@@ -381,8 +381,7 @@ export default function PromptsTab() {
   // alongside it — the browser's own Back/Forward button. A reload, a tab close,
   // or navigating the browser off the dashboard entirely destroys the same
   // draft, and `beforeunload` is the only thing the platform offers there — the
-  // same idiom, for the same reason, as ArtifactDetailPage, PapyrusPage,
-  // MdNotebook and ChatPage.
+  // same idiom, for the same reason, as ArtifactDetailPage and ChatPage.
   //
   // Still NOT covered, and deliberately named rather than implied: an in-app
   // `navigate()` caller that neither asks nor runs inside `useGuardedLeave`.

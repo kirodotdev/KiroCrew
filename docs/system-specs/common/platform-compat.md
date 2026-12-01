@@ -107,6 +107,7 @@ produces exactly those silent failures, which is why the helper is named per cal
 | Need | Use (`platform_compat`) | NOT |
 |------|--------------------------|-----|
 | Read a file another program may hold open | `open_file_for_shared_read(path)` returns a binary read descriptor (caller closes). A log reader uses it too, so the writer can rotate the log by rename during a read. Windows opens through `CreateFileW` granting read, write and delete sharing, so a file held with delete access (Word and Excel hold every open document that way) still opens, and this handle never blocks the holder's own rename or delete; a holder that does not share reading still refuses it with `winerror` 32 or 33, which the raised `OSError` carries. It follows a link at the name, as `os.open` does, so a caller that must refuse one checks the name first (the dashboard file viewer's `_open_rb_nofollow` keeps its `lstat` guard). Never use it to pin a path: the name can be renamed or deleted while the handle is held. On POSIX it is a plain read-only open. | `os.open` on Windows (the CRT omits `FILE_SHARE_DELETE`, so the open is a sharing violation while an Office app holds the file) |
+| Tell a replace that failed because another program holds the destination open from one that is genuinely denied | `file_held_open_elsewhere(path)`, asked only after the replace failed. On Windows a held destination fails `os.replace` with `winerror` 5, the same code an ACL or a read-only attribute gives. The helper opens the file once through `CreateFileW` with no sharing and closes it, and answers True only for `ERROR_SHARING_VIOLATION`. Anything else (it opened, access denied, not found, any error) is False. It writes nothing and never raises. Always False on POSIX, where an open handle never blocks a rename. The descriptor-pinned replace (`_pinned_replace`) uses it to answer `"busy"` instead of `"refused"` | reading every `winerror` 5 from a replace as busy (an ACL or read-only denial is persistent); an `os.open` probe (the CRT maps a sharing violation to `EACCES` and drops the `winerror`) |
 | File lock | `file_lock(fd, exclusive=)` / `acquire_lock`+`release_lock` / `try_acquire_lock`, which reads every failure as not taken; `try_acquire_lock_or_raise` returns `False` only when another holder has the lock and raises the `OSError` of a filesystem that cannot lock, so a caller that retries on busy never retries forever. Windows takes a byte-range lock on byte 0 (`msvcrt.locking`), acquired by spinning on the non-blocking code because msvcrt's own blocking code gives up with `EDEADLOCK`; the spin is bounded so a stuck holder is reported rather than waited on forever, and both platforms fail CLOSED past the ceiling. That range lock is MANDATORY, unlike POSIX advisory `flock`: while it is held, byte 0 is unreadable and unwritable through every other descriptor, including another descriptor of the holding process. So a lock descriptor is never written through — not even to place a byte for the range to cover, which a sibling's acquire turns into `EACCES` on the writer. A byte-range lock covers byte 0 of a ZERO-LENGTH file and still excludes every other descriptor and process, so a lock sidecar stays empty. On the event-loop thread the acquire is a single attempt on both platforms, and `flock` counts a sibling thread's descriptor as a competing holder, so a caller that must wait runs it through `asyncio.to_thread`; the refusal names the wait and the limit | `fcntl.flock`; writing a byte through a lock descriptor to make its range "lockable" |
 | Open a lock file the sweep will lock AND unlink while held | `open_lock_file_for_sweep(path)`: `O_RDWR \| O_NOFOLLOW` on POSIX; on Windows it opens with `FILE_SHARE_DELETE`, so the held lock's file can still be unlinked | `os.open` (the Windows CRT omits `FILE_SHARE_DELETE`, so unlinking a held lock fails) |
 | Create-or-open a lock sidecar race-safely | `open_create_or_existing(path, flags, mode, dir_fd=)` creates the name EXCLUSIVELY first and, when a sibling already made it, reopens WITHOUT `O_CREAT` so both hold the sibling's inode; never truncates; returns the raw fd the caller owns. `open_lock_file(path)` is the context-managed form for a plain lock file; `open_lock_file(path, create=False)` opens an existing one only and raises `FileNotFoundError` when it is absent, for a deleter that must not recreate what it locks. A leaf that vanishes between the two opens is a genuine `ENOENT` left to the caller. Every by-name lock-sidecar open under `src/kiro_crew` routes through it; the one standalone skill script that cannot import the package (`five-whys`) spells out the same two opens. `test/test_dir_fd_create_race_ratchet.py` refuses a new `dir_fd=` open whose flags carry `O_CREAT` without `O_EXCL`, and a by-name `os.open` of a lock-named path (the path expression or the enclosing function says `lock`) with the same flags; its `LOCK_ALLOWED` list carries a reason for each site left as it is | nonexclusive `O_CREAT`, which can return `ENOENT` on Darwin when two callers race to create the same absent name |
@@ -893,7 +894,11 @@ retires, and a spawn whose fail-soft ceiling failed has no Job and tears down by
 the drain alone, so reclamation never depends on the ceiling. `KILL_ON_JOB_CLOSE`
 stays unset, so a gateway that exits only closes the handle and running agents
 live on. A Job that no admitted tree pins (the PDF extractor's) is closed before
-`apply_job_limits` returns. Regressions:
+`apply_job_limits` returns. A tree with no ceiling to apply gets the same Job from
+`assign_windows_tree_job`, which sets only `BREAKAWAY_OK`; its root is admitted
+first with `pin_windows_process_tree`, which pins without signalling and without
+queuing the live tree for maintenance retry. A Windows app backend is spawned that
+way ([app-kit-platform](../modules/app-kit-platform.md)). Regressions:
 `test/test_runtime_cleanup_windows.py::test_runtime_kill_ends_a_member_whose_parent_already_exited`.
 
 An exit `AcpRuntime` observes rather than causes (the reader's EOF branch or
@@ -959,6 +964,64 @@ still need the manual retirement in `pod/README.md`.
 Native tests exercise owner-only access, descendant containment,
 nested resource jobs and breakaway refusal; injected failures run on all hosts.
 
+## Windows program lookup
+
+On Windows, a bare program name handed to `CreateProcess` (`subprocess.run(["git", ...])`)
+and a `shutil.which` lookup both search the current directory before PATH, unless
+`NoDefaultCurrentDirectoryInExePath` is present in the process's real environment.
+Both read the real environment at call time, so a value set at runtime takes effect
+at once (measured on Windows Server 2022, Python 3.12, issue #39483).
+
+Principle: Kiro Crew's OWN program lookups skip the working folder; every
+environment Kiro Crew hands to a program someone configured or chose (the user's
+terminal, the agent harness and its hooks and MCP servers, cron scripts, the task
+runner's test command, the user's editor) stays exactly what the user had.
+
+`ensure_utf8_console()` does this on Windows. When `os.environ` holds the marker
+value `_NO_CWD_LOOKUP_OURS` (inherited from a Kiro Crew parent), it deletes it, which
+also unsets the real variable. When `os.environ` then holds no value (the user set
+none), it calls `os.putenv` with the marker. `os.putenv` does not update `os.environ`,
+so:
+
+- `os.environ` stays the user's, and every environment built from it (`dict(os.environ)`,
+  `scrub_env`, `scrub_agent_subprocess_env`, `without_python_env`, the terminal's
+  `_pty_child_env`, cron's `_clean_cron_env`) keeps the user's own lookup;
+- an `env=None` child of one of Kiro Crew's own tool starts inherits the real
+  environment, so it gets the setting too, and a Kiro Crew entry point it starts
+  sees the marker and moves it back out of `os.environ`;
+- a value the user set themselves, in any letter case, is kept, and nothing is
+  written.
+
+Rule: start a program the user chose with an environment built from `os.environ`.
+When it goes through an OS opener that takes no environment, call
+`startfile_with_user_lookup(os.startfile, target)` or
+`browser_open_with_user_lookup(webbrowser.open, url, new=...)`. On Windows, when
+`os.environ` holds no value, they run the opener in a short-lived child Python started
+with `env=dict(os.environ)` as `isolated_python_argv("-I", "-c", <module constant>)` (the
+browser's `new` after it), no shell and no console window, the target on its stdin and
+never in its argv, so the running process's environment is never changed after startup;
+`-I` keeps a `webbrowser.py` in the working folder off the child's `sys.path`. The
+browser helper returns whether the child's `webbrowser.open` returned true; the
+`os.startfile` helper raises `OSError` with the child's last error line. Everywhere else
+they call the opener they are given in-process. Never start it with `env=None`. The
+sites that follow it today: the user's editor (`kirocrew config edit`,
+`cli_config._run_editor`), `kirocrew open` starting the desktop app
+(`cli_open.open_url`), the browser Kiro Crew opens (the
+gateway's dashboard auto-open in `slack/gateway_runtime/service_boot.py`, the sign-in
+page in `lts_signin_gateway.py`, and `_open_browser` in `cloud/login.py` and
+`cloud/connect.py`), and the computer-use app launch
+(`computer_use/launch_windows.spawn_detached`, which passes the variables Kiro Crew's
+`os.environ` holds, names upper-cased on Windows as for the terminal and the editor,
+without Kiro Crew's marker).
+
+The entry points that call `ensure_utf8_console()` first are `cli.py`, `__main__.py`
+and `mcp_entry.py`; `frontend.py`'s call is its `stage` command. gatewayd
+(`mcp_gateway/gatewayd.py` `main()`) does not call it and keeps main's lookup. A
+script an agent runs keeps the agent's own lookup by design. Pinned by
+`test/test_windows_program_lookup.py`; the floor fixture in `conftest.py` also
+`os.unsetenv`s the variable after a test when it was absent before, because a
+`putenv` is invisible to `os.environ`.
+
 ## Verifying a change
 
 `rename_noreplace` uses the Linux libc wrapper when available. On older glibc
@@ -985,7 +1048,11 @@ label never is) and the static side of
 this table. A shard passing is still not
 evidence that a gateway starts: files listed in
 `test/windows-collect-ignore.txt` are excluded on Windows, with further node ids in
-`test/windows-expected-failures.txt` and `test/macos-expected-failures.txt`.
+`test/windows-expected-failures.txt` and `test/macos-expected-failures.txt`. The
+Windows full-suite shard run also deselects the `static_scan` mark, which
+`test/static-scan-tests.txt` applies to tests that read the checkout as text and
+assert nothing about the host; Linux and macOS run them, and
+`test/test_static_scan_marks.py` holds each entry to that definition.
 What runs a real gateway on macOS and Windows is `ci.yml`'s `e2e-boot-matrix`
 job (`test/e2e/test_gateway_boot_matrix.py`), which boots one per test against
 the packaged fake ACP backend and asserts a completed prompt turn. Point a

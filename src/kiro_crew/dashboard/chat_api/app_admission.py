@@ -317,8 +317,14 @@ async def _app_send_refused(
         return True
     if existing is not None and not getattr(existing, "_app", ""):
         return False
+    own = existing is not None and getattr(existing, "_app", "") == request_app
     return await app_names_bot(
-        request_app, agent, getattr(existing, "agent_kind", ""), "chat_send", key
+        request_app,
+        agent,
+        getattr(existing, "agent_kind", ""),
+        "chat_send",
+        key,
+        stamped_agent=getattr(existing, "agent", "") if own else "",
     )
 
 

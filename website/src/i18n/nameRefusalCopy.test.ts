@@ -1,5 +1,5 @@
 /**
- * The paper-name and namespace-name refusal copy, as structure in every catalog.
+ * The namespace-name refusal copy, as structure in every catalog.
  *
  * A refused LETTER is named with its script and code point, because a Cyrillic or
  * Greek capital renders exactly like the Latin one the rule allows: `“О”` alone
@@ -17,11 +17,9 @@ import { describe, it, expect } from 'vitest'
 import { CATALOGS } from './catalogs'
 
 const LETTER_KEYS = [
-  'apps.papyrus.page.invalid_project_name_letter',
   'apps.codeReviewSage.components.learningRail.invalid_namespace_name_letter',
 ]
 const CHAR_KEYS = [
-  'apps.papyrus.page.invalid_project_name_char',
   'apps.codeReviewSage.components.learningRail.invalid_namespace_name_char',
 ]
 const SCRIPT_LABELS = ['latin', 'greek', 'cyrillic', 'other'] as const

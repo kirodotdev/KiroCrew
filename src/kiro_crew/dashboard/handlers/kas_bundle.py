@@ -3,8 +3,9 @@
 Two routes, both thin over :mod:`kiro_crew.agent_sdk.kas_bundle`:
 
 * ``GET /api/kas-bundle`` -- the pinned version, whether it is installed, whether
-  ``agent.kas_bundle`` is on, the state of an install this gateway is running, and
-  why this host cannot run the engine when it cannot.
+  ``agent.kas_bundle`` is on and whether the last KAS spawn ran on that choice, the
+  state of an install this gateway is running, and why this host cannot run the
+  engine when it cannot.
 * ``POST /api/kas-bundle/install`` -- install this release's pinned engine in the
   background. Owner-only and SEL-audited: it writes the gateway-owned ``engines``
   leaf and fetches ~55 MB, so a non-owner allowed user gets a coded 403.
@@ -64,6 +65,22 @@ def _status_payload(app: web.Application) -> dict[str, Any]:
     # (``kas_route``: the build's preference, the sign-in, cooldowns and pins all
     # decided), so the card never shows the engine chosen while chats run on kiro-cli.
     on_engine = bool(cfg.kas_bundle) if saved else bool(kas_bundle.kas_route().bundle)
+    # A running KAS process keeps its engine until Kiro Crew restarts. Saved on,
+    # every spawn takes the engine, so a restart is pending while the last spawn
+    # ran on kiro-cli. Saved off, a restart is pending only while the last spawn
+    # ran on the engine and a spawn started now would not: where kiro-cli cannot
+    # run, a restart keeps the engine. False before the first spawn.
+    # shortcut: judges the last spawn only, so a chat still running on the other
+    # engine is not reported once a newer one has started; walk the live sessions
+    # if that has to be told.
+    last_route = kas_bundle.last_kas_route()
+    last_on_engine = last_route is not None and last_route["route"] == "bundle"
+    if not saved or last_route is None:
+        restart_pending = False
+    elif on_engine:
+        restart_pending = not last_on_engine
+    else:
+        restart_pending = last_on_engine and not kas_bundle.kas_route().bundle
     installed = kas_bundle.installed_bundle()
     state = _install_state(app)
     # The gateway's one installer also runs installs a KAS spawn started; this
@@ -86,6 +103,9 @@ def _status_payload(app: web.Application) -> dict[str, Any]:
         # next KAS spawn takes. ``choice_saved`` says which.
         "engine_choice": "engine" if on_engine else "kiro_cli",
         "choice_saved": saved,
+        # Whether the saved choice is not yet the engine Kiro Crew runs: the last
+        # KAS spawn took the other one. False before the first spawn.
+        "restart_pending": restart_pending,
         "pinned_version": host_pin_version(),
         "runs_version": pinned_version(),
         "installed": (
@@ -111,7 +131,7 @@ def _status_payload(app: web.Application) -> dict[str, Any]:
         # The route the last KAS spawn took (``acp/kas_route.py``), so the panel
         # can say when Crew's own engine was chosen because kiro-cli cannot run.
         # ``None`` before the first KAS spawn in this gateway.
-        "route": kas_bundle.last_kas_route(),
+        "route": last_route,
     }
 
 

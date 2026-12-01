@@ -47,14 +47,7 @@ APP_NAMES = ("pptx_maker", "pptx-maker")
 #: (path relative to ``src/kiro_crew``, or to the repository root outside it, the
 #: literal): the core strings that still name the app, each with why it is not a seam.
 #: Each row is deleted together with the file or the citation it names.
-KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = frozenset(
-    {
-        # docs-lint's ignore entry for the deleted spec, which Papyrus's wheel copy
-        # still cites; a path the linter is told to skip, not a reach into the app.
-        # It goes when Papyrus's copy leaves core.
-        ("scripts/docs_lint.py", "docs/system-specs/modules/pptx-maker.md"),
-    }
-)
+KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = frozenset()
 
 
 @pytest.fixture(scope="module")

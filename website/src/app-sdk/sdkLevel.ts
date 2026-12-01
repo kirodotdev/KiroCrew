@@ -43,5 +43,34 @@
  *
  * Level 20 adds the backend's verified download (`ctx.verified_download` and the
  * backend SDK's `verified_download`); the dashboard gains nothing at that level.
+ *
+ * Level 21 adds a batch of backend SDK names, each by reference (the Windows
+ * sharing-violation retries, the owner-only lockdown, the local-path pass, the
+ * reserved device names, the empty worktree config scope, the no-reparse open and
+ * no-replace rename, and the fenced-code scan), and a hide-only option on a sandboxed
+ * spawn that hides the data home's secrets and keeps the policy files readable. It
+ * also adds `ctx.appearance_packs` for an app's backend, the gateway's appearance-pack
+ * library over the app's own data; the dashboard gains nothing from either. Level 21
+ * also changes the chat slot SDK: `open` takes a project and model, `archive` keeps a
+ * slot whose cancelled turn is still running, and `send` checks `sendId` as the
+ * dashboard does. A spawned backend's backend SDK names also resolve the platform
+ * context themselves. And an installed or adopted app's first page may declare
+ * `ui.pages[].opensPathParam`, so the file viewer's "Open in <app>" can open that page
+ * with the file's path.
+ *
+ * Level 22 adds a batch of backend SDK names, each by reference (the owner-only and
+ * lock-file helpers, the Node search, the Python child argv, the suspend-aware clock,
+ * the git pack reaper, the checkout filter refusal, the sandbox tier reads, the publish
+ * verdict, the GitLab host list, the pre-publish credential verdict, the JSON sanitizer
+ * and the job and spawn errors) and `ctx.skills_dir`, `ctx.is_restricted_session` and
+ * `ctx.refresh_agents`; the dashboard gains nothing at that level.
+ *
+ * Level 23 adds a `permissions.api` entry whose inner `*` part stands for one path
+ * segment, matched the same way by the scoped client.
+ *
+ * Level 24 extends the backend's chat slot SDK for an app's own worker slots (an
+ * agent and workspace on `open`, the own-slot list and status, a former built-in's
+ * legacy slot keys, the model switch between turns, the trust revoke, the close hooks
+ * and the AutoNudge stop reasons); the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 20
+export const APP_SDK_LEVEL = 24

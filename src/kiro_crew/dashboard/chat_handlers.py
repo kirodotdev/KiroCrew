@@ -313,6 +313,8 @@ from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
     _mate_home_locked_response,
     _persist_app_agent_owner,
     _persist_birth_line,
+    _resolved_birth_bindings,
+    _resolved_birth_project,
     _retract_failed_newborn,
     api_chat_slot_create,
 )
@@ -562,6 +564,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     SESSION_START_FAILED_KIND,
     SLOT_DETAIL_MAX_LIMIT,
     SYNTHETIC_RECOVERY_KIND,
+    TEXT_INJECTED_META_KEY,
     TURN_END_WIRE_CLS,
     _broadcast_expired_oauth_banners,
     _build_stream_chunk,
@@ -653,8 +656,10 @@ from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
 )
 from kiro_crew.dashboard.slot_color import write_slot_color  # noqa: F401
 from kiro_crew.dashboard.slot_ownership import (  # noqa: F401
+    AGENT_CHECK_UNAVAILABLE,
     BOT_IDENTITY_DENIED,
     SESSION_CONTROL_DENIED,
+    app_agent_refusal,
     app_may_control_session,
     app_names_bot,
     app_new_key_refusal,
@@ -865,6 +870,8 @@ _SESSION_RELOAD_NOTICE = (
 #: caller-supplied one would label typed text as a page's, or the reverse.
 #: ``SLACK_TEXT_META_KEY`` is the gateway's record that a row was copied in from a
 #: Slack thread, which the fallback title reads as Slack mrkdwn.
+#: ``TEXT_INJECTED_META_KEY`` is the gateway's record that a row's text is not the
+#: person's, which Regenerate reads; a caller-supplied one would mislabel typed text.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript
@@ -885,6 +892,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         "noteRowFor",
         CARD_ORIGIN_META_KEY,
         SLACK_TEXT_META_KEY,
+        TEXT_INJECTED_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).
@@ -923,9 +931,10 @@ _UNOWED_WINDOW_ROLES = _TRANSIENT_ROLES - {"permission", "elicitation", "chunk",
 # Modes a slot may be CREATED with. A deliberate superset of the mode-SWITCH
 # allowlist (chat_folders._VALID_MODES) and the fork override allowlist
 # (chat_fork): beyond "", each entry is an app-worker mode a shipped built-in app
-# registers for itself (apps/seams.py worker_slot_modes) and assigns at birth to the
-# throwaway worker slots it opens — the custom mode keeps them off the chat sidebar,
-# which renders only plain "" slots (chat/page/pageEnvironment.ts filteredSlots).
+# registers for itself, or its pin row froze once its copy was deleted (apps/seams.py
+# worker_slot_modes), and that the app assigns at birth to the throwaway worker slots
+# it opens; the custom mode keeps them off the chat sidebar, which renders only plain
+# "" slots (chat/page/pageEnvironment.ts filteredSlots).
 # Switching an existing session INTO an app-worker mode, or forking one with it as an
 # override, is not a real flow, so those two allowlists deliberately stay narrower — do
 # not "sync" them to this one.

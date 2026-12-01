@@ -61,7 +61,12 @@ to custom agents, needs an explicit owner decision.
   servers `mate_worker.conductor_mcp_servers` names (the gateway's own
   `agent._MANAGED_MCP_SERVERS`, in `src/kiro_crew/mate_worker.py`), turns
   `includeMcpJson` off and never reads the mate's own file. A user server
-  reaches the mate's worker only.
+  reaches the mate's worker only. On claude, codex and pi a Bot's own chat also
+  starts none of the servers in that harness's own user or project config, as its
+  worker does: claude runs it with `strictMcpConfig`
+  (`acp/client_claude_session.py`), codex turns the `config.toml` servers off for
+  it from codex-acp 2.8.0 (`acp/harness/codex.py`), and pi leaves its built-in MCP
+  support out (`acp/harness/pi.py`).
 - **Which servers, by name.** `agent._MANAGED_MCP_SERVERS`
   (`src/kiro_crew/agent.py`) lists `kirocrew-core`, `kirocrew-cron`,
   `kirocrew-computer`, `kirocrew-dashboard`, `kirocrew-work`,

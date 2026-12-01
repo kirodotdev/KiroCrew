@@ -93,6 +93,19 @@ describe('McpTab restructure', () => {
     expect(screen.getAllByRole('button', { name: 'Uninstall' })).toHaveLength(2)
   })
 
+  it('shows a cut-off command or URL in the tip on keyboard focus, never in a native title', async () => {
+    mockApi.mcpServers.mockResolvedValue([server('alpha'), { ...server('docs'), command: '', url: 'https://mcp.example.test/v1/mcp' }])
+    renderTab()
+    for (const text of ['alpha-cmd', 'https://mcp.example.test/v1/mcp']) {
+      const line = await screen.findByText(text)
+      expect(line).toHaveAttribute('title', '')
+      expect(line).toHaveAttribute('tabindex', '0')
+      fireEvent.focus(line)
+      expect(screen.getByRole('tooltip')).toHaveTextContent(text)
+      fireEvent.blur(line)
+    }
+  })
+
   it('badges a registry-managed remote server', async () => {
     mockApi.mcpServers.mockResolvedValue([{
       ...server('notion'),

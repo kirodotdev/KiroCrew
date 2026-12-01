@@ -1,6 +1,6 @@
 # MCP Examples
 
-Source: https://kiro.dev/docs/mcp/examples/ (fetched 2026-09-06; upstream retired
+Source: https://kiro.dev/docs/mcp/examples/ (fetched 2026-11-30; upstream retired
 `/docs/cli/mcp/examples/`)
 
 ## AWS Documentation server
@@ -18,6 +18,10 @@ Prerequisites: `uv` from Astral, Python 3.10+.
   }
 }
 ```
+
+On Windows, run it as `"command": "uv"` with `"args": ["tool", "run", "--from",
+"awslabs.aws-documentation-mcp-server@latest",
+"awslabs.aws-documentation-mcp-server.exe"]`.
 
 Tools: `search_documentation`, `read_documentation`, `recommend`.
 

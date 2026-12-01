@@ -93,7 +93,7 @@ class TestResolveCcPermissionMode:
         """No opt-in is the normal case, not a misconfiguration."""
         with caplog.at_level("WARNING"):
             assert resolve_cc_permission_mode(None, ACP_BACKEND_CLAUDE) is None
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.backends"] == []
 
     def test_nothing_asks_nothing_resolves(self) -> None:
         """THE mutation: no opt-in must never resolve to a mode."""

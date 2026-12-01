@@ -290,7 +290,6 @@ _CONVERTED: list[tuple[str, str]] = [
     ("apps/builtins/mochi/queue_file.py", "write_queue_atomic"),
     ("apps/builtins/mochi/activity_log.py", "_write_store"),
     ("apps/builtins/crew_companion/store.py", "_save_locked"),
-    ("apps/builtins/design_tweak/backend/request_state.py", "atomic_write_json"),
     ("apps/builtins/code_review_sage/sage_lib/store.py", "atomic_write_locked"),
     ("weixin/client.py", "_atomic_json_write"),
     ("embeddings_download.py", "_install_file"),

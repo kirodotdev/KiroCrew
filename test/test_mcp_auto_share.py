@@ -5,8 +5,8 @@ A fresh install's gateway start stubs a declared stdio server
 time it sees it (``LaunchApprovals.auto``), so the server runs shared with no
 card, dialog or click. Changed args are approved again on the next start, and
 the launch they replaced is retired. Left per chat with no step: a server whose
-args name the chat's folder, a disabled one, a never-pooled one, Kiro Crew's own and a
-remote one.
+args name the chat's folder, a disabled one, a never-pooled one, one that opts
+into the per-session label, Kiro Crew's own and a remote one.
 A person's off is kept through every later start, and sharing turned off skips
 the pass. A pass without ``auto`` (not the gateway start's) still refuses.
 """
@@ -155,6 +155,69 @@ def test_folder_users_disabled_never_pooled_and_remote_servers_stay_per_chat(tog
     )
 
     assert auto_share.share_declared_servers() == ["only-b", "shared"]
+
+
+def test_a_server_that_opts_into_the_session_label_is_never_shared(toggle_home):
+    """A pooled backend serves many chats, so it could carry no chat's label."""
+    labelled = {"command": _APPROVED_CMD, "args": [], "x-kirocrew-session-label": True}
+    _agents(
+        toggle_home,
+        a={
+            "memory": labelled,
+            "chat-dir": {**labelled, "args": ["--chat-dir=."]},
+            "creds-agent": {"command": "creds-agent", "x-kirocrew-session-label": True},
+            # Only the literal ``true`` opts in: shared exactly as before.
+            "spelled": {**labelled, "x-kirocrew-session-label": "true"},
+            # The label is withheld from a vault entry anyway; left unwrapped it
+            # would launch with the literal reference, so it keeps its routing.
+            "vaulted": {**labelled, "env": {"KEY": "secret://test-key"}},
+            "plain": {"command": _APPROVED_CMD, "args": []},
+        },
+    )
+
+    assert auto_share.share_declared_servers() == ["plain", "spelled", "vaulted"]
+
+
+def _label(path: Path) -> None:
+    """Add the session-label opt-in to ``srv``'s entry in the declaration at *path*."""
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    spec["mcpServers"]["srv"]["x-kirocrew-session-label"] = True
+    path.write_text(json.dumps(spec), encoding="utf-8")
+
+
+@pytest.mark.parametrize("where", ["agent spec", "settings mcp.json"])
+def test_a_shared_server_that_opts_into_the_label_stays_per_chat(tmp_path, toggle_home, where):
+    """A ``true`` recorded before the opt-in was declared is undone at the next start."""
+    _declare(toggle_home, where, _APPROVED_CMD, [])
+    assert auto_share.share_declared_servers() == ["srv"]
+    target_env, _approvals = _boot(tmp_path, toggle_home, frozenset({"srv"}))
+    assert _targets_running(target_env, _APPROVED_CMD)
+
+    declaration = (
+        toggle_home / "a.json"
+        if where == "agent spec"
+        else toggle_home.parent / "settings" / "mcp.json"
+    )
+    _label(declaration)
+    assert auto_share.share_declared_servers() == []
+    assert _config(tmp_path)["mcp_gateway"]["stub_overrides"] == {"srv": True}
+    target_env, approvals = _boot(tmp_path, toggle_home, frozenset({"srv"}))
+
+    assert _targets_running(target_env, _APPROVED_CMD) == []
+    assert approvals.refused == {}
+    # The entry the session's label element re-declares is the one kiro-cli
+    # launches: passed through with its marker, or merged from the real settings.
+    overlay = tmp_path / "boot" / "mcp-gateway" / "agents" / "a.json"
+    servers = json.loads(overlay.read_text(encoding="utf-8"))["mcpServers"]
+    if where == "agent spec":
+        assert servers["srv"]["x-kirocrew-session-label"] is True
+        assert "_kirocrew_mcp_gateway_wrapped" not in servers["srv"]
+    else:
+        assert "srv" not in servers
+
+    # An unchanged start is served from the rewrite cache and keeps it per chat.
+    target_env, _approvals = _boot(tmp_path, toggle_home, frozenset({"srv"}))
+    assert _targets_running(target_env, _APPROVED_CMD) == []
 
 
 def test_the_declaration_watch_does_not_follow_the_crewmate_folder(
@@ -656,6 +719,21 @@ def test_an_incomplete_census_still_keeps_a_known_folder_user_per_chat():
     facts = folder_use.FolderDeclarations(stdio={"fs"}, folder_named={"fs"}, complete=False)
 
     assert facts.folder_users(("fs",), frozenset(), {}, {}) == frozenset({"fs"})
+
+
+def test_an_incomplete_census_still_keeps_a_labelled_server_per_chat():
+    """The opt-in that was read holds whatever another source could not say."""
+    facts = folder_use.FolderDeclarations(
+        stdio={"ns/memory", "vaulted"},
+        labelled={"ns/memory", "vaulted"},
+        vault={"vaulted"},
+        complete=False,
+    )
+
+    # Name-wide, like the other declared facts: the alias twin is kept too.
+    assert facts.labelled_among(("ns/memory", "ns-memory", "vaulted", "plain")) == frozenset(
+        {"ns/memory", "ns-memory"}
+    )
 
 
 def test_an_incomplete_first_read_is_reconciled_on_the_first_complete_one(

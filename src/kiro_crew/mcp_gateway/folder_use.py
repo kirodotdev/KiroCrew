@@ -136,6 +136,11 @@ class FolderDeclarations:
     folder_named: set[str] = field(default_factory=set)
     #: Names switched off (``disabled: true``) in some declaration.
     disabled: set[str] = field(default_factory=set)
+    #: Names some declaration opts into the per-session label
+    #: (``agent_sdk.agent_specs.declares_session_label``). A shared backend serves
+    #: many chats, so it could carry no chat's label: such a server is never
+    #: pooled, whatever the share list says.
+    labelled: set[str] = field(default_factory=set)
     #: SHA-256 of every declared stdio launch read (name, command, args, env,
     #: disabled), so a watcher can tell an added, changed or removed launch from
     #: an unrelated spec edit. In memory only.
@@ -166,6 +171,23 @@ class FolderDeclarations:
             and name not in KIROCREW_BIN_MCP_SERVERS
             and not roots_observed(name, edition)
             and effective_answer(name, answers, bindings, self.launch(name)) != "not_used"
+        )
+
+    def labelled_among(self, names: Collection[str]) -> frozenset[str]:
+        """*names* some read declaration opts into the session label, kept per chat.
+
+        A declared contract, not a folder heuristic: no answer, edition listing
+        or unreadable source clears it, and the declarations that were read
+        still count when another source could not be. A name with a vault
+        reference in any declaration keeps its gateway routing instead: the
+        per-session element withholds the label from such an entry anyway
+        (``acp.session_label``), and left unwrapped it would launch with the
+        literal reference.
+        """
+        return frozenset(
+            name
+            for name in names
+            if roots_observed(name, self.labelled) and not roots_observed(name, self.vault)
         )
 
     def launch_free(self, name: str) -> bool:
@@ -222,6 +244,7 @@ _SHARING_VIOLATIONS = (32, 33)
 def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> FolderDeclarations:
     """Read agent, settings and admitted crewmate declarations. BLOCKING, values discarded."""
     from kiro_crew.agent_discovery import read_agent_spec_strict
+    from kiro_crew.agent_sdk.agent_specs import declares_session_label
     from kiro_crew.agent_spec_format import iter_agent_spec_files_strict
     from kiro_crew.change_card_mcp_server import detects_chat_folder
     from kiro_crew.mcp_gateway.hashing import hash_command
@@ -249,6 +272,8 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
                     facts.launch_digest.add(_launch_digest(source, name, entry))
                     if detects_chat_folder(name, entry):
                         facts.folder_named.add(name)
+                    if declares_session_label(entry):
+                        facts.labelled.add(name)
                 # The rebuild's own withhold of an unrouted ``secret://`` server
                 # is not the owner's off: routing is what lifts it.
                 if entry.get("disabled") is True and not is_withheld_mute(entry):

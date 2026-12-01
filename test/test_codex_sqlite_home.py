@@ -34,7 +34,7 @@ from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.harness.base import SpawnPlan
 from kiro_crew.acp.harness.codex import _read_codex_mcp_disable_overrides
 from kiro_crew.acp.types import ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
-from kiro_crew.mate_worker import MATE_WORKER_AGENT
+from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 
 SQLITE_HOME = "CODEX_SQLITE_HOME"
 
@@ -558,11 +558,17 @@ async def test_a_spec_that_mounts_anything_keeps_the_operators_servers(
 
 
 @pytest.mark.asyncio
-async def test_a_bot_worker_disables_user_and_project_servers(codex_spawn_stubbed, tmp_path):
-    """A Bot's worker mounts its grant, and starts none of the user's or the project's servers."""
-    spec = {**_TOOLLESS_SPEC, "name": MATE_WORKER_AGENT, "tools": ["*"]}
-    codex_home, work = _helper_layout(tmp_path, spec, agent=MATE_WORKER_AGENT)
-    env = await _helper_spawn_env(codex_home, work, tmp_path, agent=MATE_WORKER_AGENT)
+@pytest.mark.parametrize(
+    "agent", [MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT], ids=["worker", "bot-chat"]
+)
+async def test_a_bots_worker_and_own_chat_disable_user_and_project_servers(
+    codex_spawn_stubbed, tmp_path, agent
+):
+    """A Bot's worker and a Bot's own chat mount their grant, and start none of the user's
+    or the project's servers."""
+    spec = {**_TOOLLESS_SPEC, "name": agent, "tools": ["*"]}
+    codex_home, work = _helper_layout(tmp_path, spec, agent=agent)
+    env = await _helper_spawn_env(codex_home, work, tmp_path, agent=agent)
 
     assert "CODEX_CONFIG" in env
     servers = json.loads(env["CODEX_CONFIG"])["mcp_servers"]
