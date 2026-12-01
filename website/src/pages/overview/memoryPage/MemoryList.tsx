@@ -519,7 +519,9 @@ function RecordList({ rows, loading, busy, footer, onEnd, onWindowed, sort, mean
         onSelect={onSelect} onOpen={onOpenRow} onEdit={onEdit} onForget={onForget} />
   const stale = busy || (building && build.prev.length > 0)
   // Contained, so a row mounting or changing restyles and lays out the list alone.
-  const listProps = { className: `m-0 list-none overflow-hidden rounded-2xl border border-border bg-card p-0 transition-opacity [contain:content] ${windowed ? '[&>li]:[content-visibility:visible]' : ''} ${stale ? 'opacity-60' : ''}`, 'aria-busy': stale || undefined, 'aria-live': 'polite' as const, 'aria-label': t('memoryV2.tab_memories') }
+  // Not a live region when windowed: the window adds and removes rows as it
+  // scrolls, and a live list would read each one out.
+  const listProps = { className: `m-0 list-none overflow-hidden rounded-2xl border border-border bg-card p-0 transition-opacity [contain:content] ${windowed ? '[&>li]:[content-visibility:visible]' : ''} ${stale ? 'opacity-60' : ''}`, 'aria-busy': stale || undefined, 'aria-live': windowed ? undefined : 'polite' as const, 'aria-label': t('memoryV2.tab_memories') }
   return <div ref={hostRef}>
     {loading ? <LoadingRows count={3} />
       : !items.length ? null

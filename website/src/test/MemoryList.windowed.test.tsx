@@ -68,6 +68,14 @@ describe('the windowed memory list', () => {
     expect(within(items[3] as HTMLElement).getByText('Value 3')).toBeInTheDocument()
   })
 
+  it('is no live region, so rows entering the window as it scrolls are not read out', async () => {
+    api.memoryRecords.mockResolvedValue({ entries: [row(1)], total: 1, has_more: false, facets: {} })
+    renderWithProviders(<div data-scroller="1"><MemoryList store="member-x" storeName="x" privateMemory selecting={false} onSelectingChange={() => {}} /></div>)
+    const list = await screen.findByRole('list', { name: 'Memories' })
+    await within(list).findByText('Value 1')
+    expect(list).not.toHaveAttribute('aria-live')
+  })
+
   it('keeps the style the windowed list gives each row beside the row\'s own columns', async () => {
     api.memoryRecords.mockResolvedValue({ entries: [row(1)], total: 1, has_more: false, facets: {} })
     renderWithProviders(<div data-scroller="1"><MemoryList store="member-x" storeName="x" privateMemory selecting={false} onSelectingChange={() => {}} /></div>)
