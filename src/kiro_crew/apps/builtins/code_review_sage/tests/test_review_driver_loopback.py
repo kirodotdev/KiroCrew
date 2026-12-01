@@ -151,7 +151,9 @@ class TestReviewDriverLoopbackCallsIgnoreTheProxy:
         src = Path(review_driver.__file__).read_text(encoding="utf-8")
         head, sep, _ = src.partition("_APP_ROOT = ")
         assert sep, "the _APP_ROOT anchor moved; re-slice this test"
-        ns: dict = {"__name__": "review_driver_guard_probe"}
+        # Named inside the package, so coverage measured by package traces the slice.
+        probe_name = f"{review_driver.__name__}_guard_probe"
+        ns: dict = {"__name__": probe_name}
         with patched_sys_modules({"kiro_crew.loopback_http": None}):
             # Compiles a slice of THIS repo's own source, read from
             # review_driver.__file__; no external input reaches it. Running the real
@@ -160,7 +162,7 @@ class TestReviewDriverLoopbackCallsIgnoreTheProxy:
             # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
             exec(compile(head, review_driver.__file__, "exec"), ns)  # noqa: S102
         fallback = ns["loopback_urlopen"]
-        assert fallback.__module__ == "review_driver_guard_probe", (
+        assert fallback.__module__ == probe_name, (
             "the real helper was imported, so the fallback branch was never exercised"
         )
 
