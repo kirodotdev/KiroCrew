@@ -38,7 +38,12 @@ from . import argv_rules as _argv_rules
 from . import shell_normalizer as _shell_normalizer
 from .argv_floor_hosts import _GLOB_CHARS, _glob_matches, _host_is_self
 from .argv_floor_self import (
+    _CALL_WRAPPER_WORDS,
+    _CASE_BODY_KEYWORDS,
+    _ENV_ASSIGN_PREFIX_RE,
     _SELF_FLOOR_QUOTE_JUNK_RE,
+    _echo_output_words,
+    _echo_placements,
     _heredoc_data_view,
     _self_frames,
     _static_substitution_output,
@@ -180,6 +185,15 @@ _MAIN_READING = contextvars.ContextVar("ssh_floor_main_reading", default=False)
 # this pass can only ADD a denial, never remove one.
 _HEREDOC_RESET = contextvars.ContextVar("ssh_floor_heredoc_reset", default=False)
 
+# Set for the git/tar floor's EXTRA, additive echo pass only (``_is_git_tar_to_self``):
+# a flat ``echo`` substitution splices as every word it prints, not one operand.
+_WHOLE_ECHO = contextvars.ContextVar("ssh_floor_whole_echo", default=False)
+# Set by that floor's outermost read: the splice notes here an echo that prints more
+# than one word, in any frame it reads, which is what opens the extra pass.
+_ECHO_WORDS_MET: "contextvars.ContextVar[list[bool] | None]" = contextvars.ContextVar(
+    "ssh_floor_echo_words_met", default=None
+)
+
 
 def _splice_static_substitutions(text: str, *, escaped_too: bool = False) -> str:
     """*text* with each flat ``echo``/``printf`` substitution replaced by its static output.
@@ -189,17 +203,37 @@ def _splice_static_substitutions(text: str, *, escaped_too: bool = False) -> str
     ``eval`` or ``sh -c`` payload, an outer double quote) bash runs it.
     An output's quotes and trailing backslash are written as ``_`` (bash reads none of
     them; ``"$(echo 'a"b')" ; ssh``), except in heredoc text and *_MAIN_READING*.
+    Under *_WHOLE_ECHO* an ``echo`` the shell reader places splices every word it prints,
+    placed by :func:`_echo_placements`, a printed quote escaped as the data bash hands on;
+    one it cannot place splices as above. While the
+    git/tar floor's read has *_ECHO_WORDS_MET* set, each spliced echo printing more than
+    one word is noted there.
     """
     docs = [] if _MAIN_READING.get() else heredoc_text_spans(text)
+    places: "list[dict[int, str]]" = []  # read once, at the first echo that needs it
 
     def _splice(match: "re.Match[str]") -> str:
         body = match.group(1) if match.group(1) is not None else match.group(2)
-        out = _static_substitution_output(body)
+        noting = _ECHO_WORDS_MET.get()
+        words = _echo_output_words(body) if _WHOLE_ECHO.get() or noting is not None else None
+        if _WHOLE_ECHO.get() and words:
+            places[:] = places or [_echo_placements(text)]
+        place = places[0].get(match.start(), "") if places and words else ""
         escaped = match.group(2) is not None and _escaped(text, match.start())
-        if out == "\x00" or (escaped and not escaped_too and not _MAIN_READING.get()):
+        if place == "written" or escaped and not escaped_too and not _MAIN_READING.get():
             return match.group(0)
+        if noting is not None and words and len(words.split()) > 1:
+            noting.append(True)
+        out = (place and words) or _static_substitution_output(body)
+        if out == "\x00":
+            return match.group(0)
+        if place == "one":  # one word on every path, which a printed quote cannot end
+            return '"' + out.replace('"', '\\"') + '"'
         if _MAIN_READING.get() or any(a <= match.start() < e for a, e in docs):
             return out
+        if place:  # placed words hold no backslash, ``$`` or backtick to escape
+            out = out.replace('"', '\\"')
+            return out if place == "inside" else out.replace("'", "\\'")
         out = out.replace('"', "_").replace("'", "_")
         return out[:-1] + "_" if out.endswith("\\") else out
 
@@ -216,11 +250,6 @@ def _splice_static_substitutions(text: str, *, escaped_too: bool = False) -> str
 # IS that binary under a new name, so the walk binds it as the verb for the
 # rest of the line.
 _BINARY_COPY_VERBS: frozenset[str] = frozenset({"cp", "mv", "ln", "install"})
-
-
-# A leading environment-assignment word (``FOO=bar cmd``) keeps the NEXT
-# token in program position.  The walk reads lowercased text.
-_ENV_ASSIGN_PREFIX_RE = re.compile(r"[a-z_][a-z0-9_]*=")
 
 
 # rsync execs TWO env-var command values FROM HERE: ``RSYNC_RSH`` (its remote
@@ -856,16 +885,8 @@ _FUNCTION_BIND_CAP = 8
 
 
 # A call still INVOKES the function behind leading assignment words
-# (``x=1 f localhost``) and the invocation keywords that run their operand as
-# a command (``time f``, ``! f``, ``if f; then``).  ``command``/``exec``/
-# ``nohup`` are NOT here: ``command`` bypasses function lookup and the other
-# two exec real binaries, so none of them reaches the function body.
+# (``x=1 f localhost``) and the invocation keywords in ``_CALL_WRAPPER_WORDS``.
 _CALL_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=\S*\Z")
-
-
-_CALL_WRAPPER_WORDS: frozenset[str] = frozenset(
-    {"time", "!", "if", "elif", "while", "until", "then", "else", "do", "{", "("}
-)
 
 
 def _bind_positional_parameters(body: str, args: "list[str]") -> str:
@@ -972,7 +993,8 @@ def _ssh_floor_unmasked_text(text_lower: str) -> str:
     # literals; every other body keeps its original text (the ``$(hostname``
     # hints below read it) and stays the documented run-time residual.  A
     # single-quoted spelling resolves too -- an over-approximation toward
-    # deny, accepted for a deny floor.  Only the first word is spliced.
+    # deny, accepted for a deny floor.  Only the first word is spliced, except an
+    # echo's every printed word in the git/tar floor's extra reading (``_WHOLE_ECHO``).
     # An escaped backtick span stays unspliced here; one quoting level down
     # (``eval "ssh \`printf localhost\`"``) the ``_MAIN_READING`` pass of
     # ``_reaches_self_over_ssh`` splices it, as main did.
@@ -1121,13 +1143,6 @@ class _FrameEnvironment:
 _MAX_SSH_READING_DEPTH = 32
 _ssh_reading_depth = contextvars.ContextVar("_ssh_reading_depth", default=0)
 
-#: Words that open or close a compound command; one inside an arm body makes the
-#: ``case`` statement not plain.
-_CASE_BODY_KEYWORDS = frozenset(
-    {"case", "esac", "if", "then", "elif", "else", "fi", "for", "while", "until", "select"}
-    | {"do", "done", "function", "{", "}", "!", "[[", "]]", "in"}
-)
-
 
 def _plain_case_word(word: str) -> bool:
     """True if *word* is only letters, digits and ``@ / . - _ * ? |``, as written."""
@@ -1266,6 +1281,7 @@ def _is_ssh_to_self(
         _MAIN_READING.get(),
         _LITERAL_HOSTS.get(),
         _HEREDOC_RESET.get(),
+        _WHOLE_ECHO.get(),
         _ssh_reading_depth.get(),
     )
     key = ("ssh_to_self", text_lower, own_line, raw_text, *reading)
