@@ -298,6 +298,19 @@ def _terminate_survivors(pgid: int, own_pid: int, grace: float = _REAP_GRACE_SEC
         pass
 
 
+def _kill_stragglers(pgid: int, own_pid: int) -> None:
+    """One more pinned SIGKILL of every member, for one forked after the last sweep.
+
+    A member can fork between a sweep's listing and its signal (from a SIGTERM
+    handler, say), so once the group is being ended every poll repeats the sweep until
+    the group is empty, rather than waiting on a member nothing will signal.
+    """
+    try:
+        _signal_members(pgid, own_pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
 def _control_released(control_fd: int) -> bool:
     """Whether the owner let go of the control pipe, waiting at most one poll interval.
 
@@ -332,6 +345,7 @@ def _wait_under_control(
         if pid == child_pid:
             return status, released
         if released:
+            _kill_stragglers(pgid, own_pid)
             time.sleep(_POLL_SECONDS)
         elif _control_released(control_fd):
             released = True
@@ -439,6 +453,7 @@ def main() -> None:
         status, released = _wait_under_control(child_pid, pgid, own_pid, control_fd, grace)
     else:
         _, status = os.waitpid(child_pid, 0)
+    ending = released
     if reap_survivors and pgid == own_pid and can_reap():
         # Only while this process LEADS its own group: the caller spawned it with
         # start_new_session=True, so every member is something this command
@@ -447,6 +462,7 @@ def main() -> None:
         # cannot be pinned (no pidfd), nothing is signalled and the wait below
         # behaves as it does without the flag.
         _terminate_survivors(pgid, own_pid, grace)
+        ending = True
     while True:
         try:
             if not (_group_members(pgid) - {own_pid}):
@@ -454,13 +470,17 @@ def main() -> None:
         except OSError:
             # Unknown membership must not release the identity anchor.
             pass
-        if control_fd is None or released:
+        if ending:
+            _kill_stragglers(pgid, own_pid)
             time.sleep(_POLL_SECONDS)
-        elif _control_released(control_fd):
-            # The owner let go while the command's leftovers are still in the group,
-            # which never outlives it either.
-            released = True
-            _terminate_survivors(pgid, own_pid, grace)
+        elif control_fd is not None:
+            if _control_released(control_fd):
+                # The owner let go while the command's leftovers are still in the
+                # group, which never outlives it either.
+                ending = True
+                _terminate_survivors(pgid, own_pid, grace)
+        else:
+            time.sleep(_POLL_SECONDS)
     raise SystemExit(_exit_code(status))
 
 

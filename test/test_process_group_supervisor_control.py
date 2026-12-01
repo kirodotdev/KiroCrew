@@ -274,3 +274,61 @@ def test_the_control_pipe_reads_released_only_once_the_owner_lets_go() -> None:
         os.close(read_end)
     # A descriptor poll cannot watch reads as the owner gone.
     assert supervisor._control_released(read_end) is True
+
+
+# A command that keeps forking members into its group, each recording its pid, so a
+# member always appears after any one sweep's listing.
+_FORKER = """
+import os, time
+with open({pids!r}, "a") as out:
+    while True:
+        pid = os.fork()
+        if pid == 0:
+            time.sleep(120)
+            os._exit(0)
+        out.write("%d\\n" % pid)
+        out.flush()
+        time.sleep(0.01)
+"""
+
+
+@posix_only
+@reaping
+def test_a_member_forked_after_a_sweep_is_ended_by_the_next(tmp_path: Path) -> None:
+    pids = tmp_path / "members"
+    read_end, write_end = os.pipe()
+    try:
+        proc = subprocess.Popen(  # noqa: S603 - fixed argv, test-local
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                _CODE,
+                f"--control-fd={read_end}",
+                "--stop-grace=0",
+                os.path.realpath(sys.executable),
+                "-c",
+                _FORKER.format(pids=str(pids)),
+            ],
+            pass_fds=(read_end,),
+            cwd=tmp_path,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    finally:
+        os.close(read_end)
+    try:
+        wait_until(
+            lambda: pids.is_file() and len(pids.read_text().split()) >= 5,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+    finally:
+        os.close(write_end)
+    proc.wait(timeout=FALLBACK_TIMEOUT_SECS)
+    members = [int(pid) for pid in pids.read_text().split()]
+    wait_until(
+        lambda: not any(_alive(pid) for pid in members),
+        timeout=FALLBACK_TIMEOUT_SECS,
+        describe=lambda: [pid for pid in members if _alive(pid)],
+    )
