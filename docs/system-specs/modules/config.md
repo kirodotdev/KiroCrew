@@ -109,7 +109,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 | Owner | Owns |
 |---|---|
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
-| `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
+| `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
 | `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock, the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
 | `config/write_provenance.py` | The record of the latest `config.json` / `config.local.json` inode this gateway process published (read from the staged descriptor, held open), vouched for from each file of the bounded run of its own saves that led to it, with its per-process nonce, read by the Linux launcher's pin (security.md). Written by `write_config_atomically`; logs under `kiro_crew.config.loader`. |
 | `config/loader_builders.py` | The load-time field readers, the security clamp and its SEL event, the agent, session, telemetry and dashboard `_build_*` helpers, the harness-choice mapping (`_read_backend_choice`, `_stored_agent_dict`, `_restore_stored_harness_fields`), and the loop-stall and managed-launch readers. |
@@ -572,9 +572,25 @@ cannot be created either, there is no workspace to run in: `workspace_root()`
 raises an `OSError` of the default's own type whose message names both roots and
 both errors, and the gateway stops at boot. A `workspace_dir` file that exists but
 cannot be read counts as no saved path, as one that is not UTF-8 does, with a
-warning that names the file and the error. Each call resolves again and nothing
-waits for a late volume: a call made after the saved root's volume mounts returns
-the saved root. `workspace_root(create=False)` only resolves the configured path,
+warning that names the file and the error. Each call resolves again: a call made
+after the saved root's volume mounts returns the saved root. `workspace_root()`
+itself never waits, and neither does any caller but one: the gateway's boot waits up
+to 15 s (`workspace_boot_wait.SAVED_WORKSPACE_WAIT_SECS`) for a saved root that is not
+there yet, because it fixes the task runner's folder from the root before the
+dashboard binds. `wait_for_saved_workspace` is started at the top of
+`GatewayOrchestrator.run()` and awaited just before `_init_task_runner`; it checks
+`pending_saved_workspace_root()` off the event loop about once a second, one check at
+a time, and logs one warning when it starts (the saved root, the bound, and the fix:
+re-run `kirocrew setup` or set `KIROCREW_WORKSPACE`). "Not there yet" means: no
+`KIROCREW_WORKSPACE`, an absolute saved root that does not exist and cannot be
+created, and nothing on its path is a plain file or a link to an existing
+non-directory, so what blocks it is a dangling link (a volume not mounted yet) or an
+ancestor that cannot be written (a root-owned mount parent). A file in the way, a
+relative saved root, no saved root or an override is not waited for. After the wait,
+whether the root appeared or the bound passed, `workspace_root()` resolves exactly as
+above. A healthy boot pays one read of `workspace_dir` and one existence check; a
+check that hangs on an unresponsive mount is not cut short, as the resolve after it
+would hang the same way. `workspace_root(create=False)` only resolves the configured path,
 so it returns the saved root even where creating it would fail.
 
 Each session/task gets an isolated subdirectory under this root via `_session_work_dir(key)`:
