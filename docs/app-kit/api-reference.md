@@ -2783,13 +2783,14 @@ automation; a refused one raises `TurnRefused` and never runs. No session manage
 `ctx.turns.pool(max_concurrent=0)` returns your app's pool of one-session-per-task
 turns; read it with `getattr(ctx.turns, "pool", None)`, since an older host has none.
 Each task runs on a session of its own, `<app>-<label>-<hex>`, ended when the task
-ends, and passes the same spawn ceiling, tool gate and admission as `run`:
+ends, and passes the same spawn ceiling, own-agent rule, tool gate and admission as
+`run`:
 
 ```python
 pool = ctx.turns.pool(max_concurrent=4)
 done = await pool.run(
     prompt,
-    agent="my-app--reviewer",
+    agent="reviewer",
     label="review",
     work_dir=ctx.data_dir / "runs" / run_id,
     model=settings.get("model", ""),
@@ -2803,7 +2804,7 @@ print(done.reply, done.resume)
 | Argument | What it does |
 |----------|--------------|
 | `max_concurrent` | How many of your app's tasks may run at once, across every pool and context of your app: at most 30, whatever you ask; `0` keeps what you last set (5 at first). A task waits for a place before it does anything else |
-| `agent`, `timeout_secs`, `cancel_ack_secs` | As for `run` |
+| `agent`, `timeout_secs`, `cancel_ack_secs` | As for `run`: `agent` is one of your app's own agents, and a person's Bot, another app's agent or the host's default raises `AgentTurnRefused` before the task's session opens |
 | `label` | 1-32 of `a-z 0-9 _ -`, the middle of the session key |
 | `work_dir` | The session's directory: your `ctx.data_dir` or a directory under it (a relative path is taken under it), existing, and reached through no link or junction from `ctx.data_dir` down. Anything else raises `AgentTurnRefused`. `None` keeps the session's default |
 | `model` | `""` (the session's default) or a model id the person chose, in the shape every spawn surface accepts; never pick a model id yourself |

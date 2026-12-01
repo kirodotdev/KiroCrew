@@ -8865,10 +8865,14 @@ effort overlay under `workspace_cli_settings_lock`, `register_protected_pid` and
 auto-approval). `pool.run(text, *, agent, label, work_dir, model, effort, on_event,
 timeout_secs, cancel_ack_secs, keep_transcript)` runs one task on its own session
 `<app>-<label>-<uuid hex>` through `AgentTurnSDK._gated_turn`, the body `run()` now calls,
-so the spawn ceiling, the recorded-agent check, the own-agent verdict, `HOOK_BASED` with
-the gateway's approver, admission as `OperationKind.BACKGROUND` and the person-only
-directive refuser are the level-2 turn's own; the only additions are session-open options
-handed to `get_or_create`: `cwd`, `model` and `reasoning_effort_override`. The session is
+so the spawn ceiling, the own-agents-only refusal (`_not_own_denial` through
+`_require_spawn_permit`, asked of the named agent before the session opens and of a reused
+session's recorded agent, so a pooled turn never runs a person's Bot, another app's agent
+or the host default), the template namespace (`crew_agent=""`), the recorded-agent check,
+the own-agent verdict, `HOOK_BASED` with the gateway's approver, admission as
+`OperationKind.BACKGROUND` and the person-only directive refuser are the level-2 turn's
+own; the only additions are session-open options handed to `get_or_create`: `cwd`,
+`model` and `reasoning_effort_override`. The session is
 released and destroyed on every path, and its `_own_agent_by_session` entry dropped. The
 checks come first, before a place is taken or a session opens, each refusal writing one
 `agent_turn` denial row through `spawn_sdk._audit_spawn_denied`: `label` against the

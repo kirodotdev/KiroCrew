@@ -111,6 +111,16 @@ def _host_default(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(agent_turn_sdk, "_default_agent", lambda: "host-default")
 
 
+@pytest.fixture(autouse=True)
+def _every_agent_is_the_apps_own(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every agent here passes the own-agent refusal.
+
+    ``test_app_agent_turn_own_agents.py`` pins that refusal, a pooled turn's included,
+    against a real agents folder; these tests are about the pool.
+    """
+    _floor_monkeypatch.setattr(agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None)
+
+
 def test_every_test_starts_with_no_app_bound():
     # ``conftest_resets_agent_turn_pool._fresh_agent_turn_pool_bounds`` clears it around each test.
     assert agent_turn_pool._BOUNDS == {}
@@ -191,6 +201,7 @@ def test_a_task_runs_on_a_session_of_its_own_and_ends_it(tmp_path, streamed, adm
     assert opened == {
         "key": key,
         "agent": "a1",
+        "crew_agent": "",
         "owning_app": APP,
         "model": "auto",
         "cwd": str(work.resolve()),
@@ -206,7 +217,7 @@ def test_a_task_runs_on_a_session_of_its_own_and_ends_it(tmp_path, streamed, adm
 def test_an_unset_model_effort_and_work_dir_open_the_session_default(tmp_path, streamed, admitted):
     manager = _Manager()
     _run(_sdk(manager, tmp_path).pool().run("x", agent="a1"))
-    assert set(manager.opened[0]) == {"key", "agent", "owning_app"}
+    assert set(manager.opened[0]) == {"key", "agent", "crew_agent", "owning_app"}
 
 
 def test_a_failed_task_still_ends_its_session(tmp_path, monkeypatch, admitted, recorded):

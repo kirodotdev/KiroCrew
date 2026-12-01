@@ -314,7 +314,15 @@ def test_no_session_open_names_a_start_priority_of_its_own():
         if kw.arg is None and isinstance(kw.value, ast.Name)
     ]
     assert sorted(spread) == ["open_kwargs", "pool_options"]
-    assert "start_priority" not in agent_turn_sdk._POOL_OPEN_KEYS
+    # Both state the template namespace, so neither a turn nor a pooled one runs a Bot.
+    stated = [
+        kw.value.value
+        for call in opens
+        for kw in call.keywords
+        if kw.arg == "crew_agent" and isinstance(kw.value, ast.Constant)
+    ]
+    assert stated == ["", ""]
+    assert not {"start_priority", "crew_agent"} & agent_turn_sdk._POOL_OPEN_KEYS
     assert agent_turn_sdk._charge_for(None) == ("", {})
 
 
