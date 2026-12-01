@@ -599,8 +599,9 @@ ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL = frozenset({ACP_BACKEND_ANTIGRAVI
 # opencode is NOT a member, and the reason is not that nothing is supplied to it:
 # this set drives the RE-SEED on ``set_model``, because claude's
 # ``settings.local.json`` pins the model. What opencode is handed is inline config in
-# its own environment carrying ``permission`` alone, and its model travels as a
-# config option, so a claim that switches model leaves nothing stale to re-seed --
+# its own environment carrying ``permission`` (plus, on a conductor's or a Bot's own
+# chat, an ``mcp`` switch-off of opencode's own servers) and never a model: its model
+# travels as a config option, so a claim that switches model leaves nothing stale to re-seed --
 # and there is no file of Crew's in the work dir at all.
 #
 # deepseek is NOT a member, and for it the answer is simpler than for either
