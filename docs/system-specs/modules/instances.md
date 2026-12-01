@@ -2462,9 +2462,13 @@ Two SSM-specific behaviours:
   `terminate()` on the `aws` wrapper alone orphans it and wedges the port. Doing
   this with raw `os.killpg`/`os.getpgid` would silently degrade to
   wrapper-only termination on Windows, which Kiro Crew supports. Windows records
-  no process group, so a plugin that outlives an already-exited wrapper is not
-  reaped there; when either pipe is still open after the settle wait, teardown
-  logs a WARNING naming the instance and `127.0.0.1:<port>`, and signals nothing.
+  no process group and `taskkill /T` cannot walk a tree whose root has exited,
+  so the wrapper's creation time is read at spawn. When either pipe is still
+  open after the settle wait, teardown drains what the exited wrapper anchors
+  through `platform_compat.kill_process_tree_pinned` against that identity, off
+  the loop, and waits for the forward to settle. Only when the identity is
+  missing, the drain refuses or raises, or the pipes stay open does it log one
+  WARNING naming the instance and `127.0.0.1:<port>`.
 - **Readiness timeout.** `session-manager-plugin` completes a WebSocket handshake
   with the SSM service before binding, so the SSM transport uses a longer default
   connect timeout than a direct ssh TCP connect. An explicit caller-supplied
