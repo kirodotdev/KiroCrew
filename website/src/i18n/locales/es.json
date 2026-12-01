@@ -13514,6 +13514,7 @@
         "local_command_failed_before_start": "`{{command}}` falló. El registro de la pasarela tiene los detalles.",
         "permission_auto_rejected_stranded": "Permiso rechazado automáticamente (quedó pendiente entre turnos): {{tool}}",
         "permission_auto_rejected_no_security_context": "Permiso rechazado automáticamente (falta el contexto de seguridad): {{tool}}",
+        "turn_step_limit": "Este turno alcanzó el límite de pasos del agente (el máximo de solicitudes al modelo que puede hacer un turno), así que se detuvo antes de terminar. Envía un mensaje para continuar desde donde se detuvo — los pasos completados no se repetirán.",
         "turn_timeout": "Este turno alcanzó el límite de {{limit}} y se detuvo. El trabajo ya escrito en disco sigue ahí: no se revirtió nada. Envía un mensaje para continuar desde donde se detuvo.{{hint}}",
         "turn_timeout_native_pending": "Este turno alcanzó el límite de {{limit}}. El agente nativo no confirmó la solicitud de parada, por lo que su herramienta anterior podría seguir terminando. No reanudes esta sesión hasta que esté inactiva. El trabajo ya escrito en disco sigue ahí: no se revirtió nada.{{hint}}",
         "background_turn_abandoned": "Este turno nunca empezó: esperó {{waited}} un hueco de turno en segundo plano y se rindió. No se ejecutó nada y no se revirtió nada; el próximo mensaje o ciclo del bucle inicia un turno nuevo. Si los turnos siguen encolándose en el límite, aumenta `dashboard.max_background_turns`.",

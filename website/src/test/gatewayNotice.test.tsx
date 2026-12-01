@@ -583,6 +583,8 @@ describe('the status rows composed outside the dashboard', () => {
   it('keeps the error-family rows on the red ErrorCard, localized, with their args', () => {
     expect(resolveGatewayNotice(row('error', 'turn_interrupted_restart'), [], 0)).toEqual({ card: 'error', text: GN.turn_interrupted_restart })
     expect(resolveGatewayNotice(row('error', 'crew_turn_no_permit'), [], 0)).toEqual({ card: 'error', text: GN.crew_turn_no_permit })
+    // A turn the backend cut at its request cap: a red card, so the chat offers Continue.
+    expect(resolveGatewayNotice(row('error', 'turn_step_limit'), [], 0)).toEqual({ card: 'error', text: GN.turn_step_limit })
     expect(resolveGatewayNotice(row('error', 'eager_spawn_stopped', { failures: 3, detail: 'BootError' }), [], 0)?.text).toBe(
       GN.eager_spawn_stopped_other.replace('{{count}}', '3').replace('{{detail}}', 'BootError'),
     )
