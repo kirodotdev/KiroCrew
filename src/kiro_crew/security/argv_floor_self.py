@@ -1835,6 +1835,20 @@ def _is_self_cloud_destructive(text_lower: str) -> bool:
     return _matches_self_subcommand(text_lower, ("cloud", _SELF_CLOUD_DESTRUCTIVE_VERBS))
 
 
+def _is_self_stop(text_lower: str) -> bool:
+    """``kirocrew stop`` behind any shell dressing of interposed flags."""
+    return _matches_self_subcommand(text_lower, ("stop",))
+
+
+def _is_self_service_uninstall(text_lower: str) -> bool:
+    """``kirocrew service uninstall`` behind interposed shell dressing.
+
+    The ``service uninstall`` subcommand stops the gateway's service and removes it,
+    so it belongs with the stop family rather than the restart one.
+    """
+    return _matches_self_subcommand(text_lower, ("service", "uninstall"))
+
+
 def _is_self_skills_authority_retire(text_lower: str) -> bool:
     """``kirocrew skills authority-retire`` behind interposed shell dressing."""
     return _matches_self_subcommand(text_lower, ("skills", "authority-retire"))
