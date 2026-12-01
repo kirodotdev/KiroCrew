@@ -24,6 +24,7 @@ import MemoryCarveCard from '../pages/overview/MemoryCarveCard'
 import MemoryBackupsCard from '../pages/overview/MemoryBackupsCard'
 import MemoryRetiredCard from '../pages/overview/MemoryRetiredCard'
 import { MemoryStoreStats, MemoryStoreSwitcher, useMemoryStores } from '../pages/overview/MemoryStoreCard'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 /** The header switcher plus the store card that Settings > Store shows for `store`. */
 function StoreHeader({ store, onStoreChange }: { store: string; onStoreChange: (store: string) => void }) {
@@ -185,6 +186,7 @@ describe('memory store picker — the listing', () => {
     expect(screen.queryByRole('dialog', { name: 'New memory store' })).toBeNull()
     await pickStore(picker, CREW_STORE)
     expect(onStoreChange).toHaveBeenCalledExactlyOnceWith(CREW_STORE)
+    await waitForMenuFocusRestore()
   })
 
   it.each([

@@ -17,6 +17,7 @@ async function openCopy() {
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy from another memory…' }))
 }
 import type { MemoryStoreSummary } from '../types'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 const { api } = vi.hoisted(() => ({ api: {
   memoryStores: vi.fn(), memoryRecords: vi.fn(), memoryEditPreview: vi.fn(), memoryEditPreviewPage: vi.fn(), memoryEditApply: vi.fn(), memoryRecordsRefresh: vi.fn(), memoryRecordHistory: vi.fn(), memberMemoryPage: vi.fn(), memorySeed: vi.fn(), memoryRecall: vi.fn(), vectorContextPreview: vi.fn(),
@@ -871,6 +872,7 @@ describe('private member memory lifecycle', () => {
     await chooseWriter()
     expect(screen.getByRole('dialog', { name: 'Discard changes' })).toBeInTheDocument()
     expect(api.saveMemoryPreferences).not.toHaveBeenCalled()
+    await waitForMenuFocusRestore()
   })
 
   it('warns before browser navigation only while a member profile draft is unsaved', async () => {

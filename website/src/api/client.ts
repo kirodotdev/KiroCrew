@@ -796,7 +796,8 @@ function showSessionExpiredBanner(lead?: string): void {
   })
   el.append(dismiss)
   document.body.prepend(el)
-  requestAnimationFrame(() => input.focus())
+  // A banner a 2xx or the dismiss removed before this frame takes no focus.
+  requestAnimationFrame(() => { if (input.isConnected) input.focus() })
 }
 
 /**

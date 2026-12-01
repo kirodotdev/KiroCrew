@@ -193,6 +193,139 @@ export function beginTimerTeardown(): number {
   return clearLeakedTimers()
 }
 
+// ── A test waits for the focus moves it scheduled ──
+// A menu's close, a FocusScope unmount and a composer hand-back move focus one
+// animation frame or one zero-delay timer later. When a test ends first, the
+// callback fires inside the NEXT test and blurs or steals whatever that test just
+// focused, so the next test passes or fails by order. After each test (and after
+// RTL's cleanup, which runs first), let those callbacks run, so none of them can
+// reach the next test. A callback the test itself scheduled (from its body or its
+// beforeEach) that calls focus() or blur() then fails the test: the test has to
+// wait for its own close or hand-back. One the teardown scheduled, such as the
+// focus restore of a menu RTL unmounted while it was open, belongs to no test and
+// just runs here. A callback scheduled from inside another inherits its origin.
+// happy-dom runs an animation frame on setImmediate, so a test with nothing
+// pending pays no wait.
+type CallbackOrigin = 'test' | 'teardown'
+const pendingFrames = new Set<unknown>()
+const pendingZeroDelayTimers = new Set<unknown>()
+const MAX_SETTLE_ROUNDS = 20
+let currentTest: { result?: { state: string } } | undefined
+let runningOrigin: CallbackOrigin | undefined
+let settlingLateCallbacks = false
+let lateFocusCalls: string[] = []
+beforeEach(({ task }) => { currentTest = task })
+
+const originOfNewCallback = (): CallbackOrigin =>
+  runningOrigin ?? (currentTest?.result?.state === 'run' ? 'test' : 'teardown')
+const runWithOrigin = <T>(origin: CallbackOrigin, callback: () => T): T => {
+  const outer = runningOrigin
+  runningOrigin = origin
+  try {
+    return callback()
+  } finally {
+    runningOrigin = outer
+  }
+}
+
+const realRequestAnimationFrame = globalThis.requestAnimationFrame
+const realCancelAnimationFrame = globalThis.cancelAnimationFrame
+globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+  const origin = originOfNewCallback()
+  const id = realRequestAnimationFrame((time) => {
+    pendingFrames.delete(id)
+    runWithOrigin(origin, () => callback(time))
+  })
+  pendingFrames.add(id)
+  return id
+}) as typeof requestAnimationFrame
+globalThis.cancelAnimationFrame = ((id: number) => {
+  pendingFrames.delete(id)
+  realCancelAnimationFrame(id)
+}) as typeof cancelAnimationFrame
+
+const trackedSetTimeout = globalThis.setTimeout as unknown as (...args: unknown[]) => unknown
+const trackedClearTimeout = globalThis.clearTimeout
+const zeroDelaySetTimeout = ((handler: unknown, delay?: number, ...rest: unknown[]) => {
+  if (typeof handler !== 'function' || (delay ?? 0) > 0) return trackedSetTimeout(handler, delay, ...rest)
+  const origin = originOfNewCallback()
+  const handle = trackedSetTimeout((...args: unknown[]) => {
+    pendingZeroDelayTimers.delete(handle)
+    return runWithOrigin(origin, () => (handler as (...a: unknown[]) => unknown)(...args))
+  }, delay, ...rest)
+  pendingZeroDelayTimers.add(handle)
+  return handle
+}) as unknown as typeof setTimeout
+for (const key of Reflect.ownKeys(trackedSetTimeout)) {
+  if (key === 'length' || key === 'name' || key === 'prototype') continue
+  const desc = Object.getOwnPropertyDescriptor(trackedSetTimeout, key)
+  if (desc) Object.defineProperty(zeroDelaySetTimeout, key, desc)
+}
+globalThis.setTimeout = zeroDelaySetTimeout
+globalThis.clearTimeout = ((handle?: unknown) => {
+  pendingZeroDelayTimers.delete(handle)
+  trackedClearTimeout(handle as never)
+}) as typeof clearTimeout
+
+const describeFocusTarget = (element: Element): string => {
+  const id = element.id ? `#${element.id}` : ''
+  const label = element.getAttribute('aria-label') ?? element.getAttribute('data-testid')
+  return `<${element.tagName.toLowerCase()}${id}${label ? ` "${label}"` : ''}>`
+}
+for (const proto of [HTMLElement.prototype, SVGElement.prototype]) {
+  for (const name of ['focus', 'blur'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(proto, name)) continue
+    const real = proto[name] as (this: Element, ...args: unknown[]) => void
+    Object.defineProperty(proto, name, {
+      configurable: true,
+      writable: true,
+      value: function (this: Element, ...args: unknown[]) {
+        if (settlingLateCallbacks && runningOrigin === 'test') {
+          const where = (new Error().stack ?? '').split('\n').slice(2, 6).map((line) => line.trim()).join(' <- ')
+          lateFocusCalls.push(`${name}() on ${describeFocusTarget(this)}, ${where}`)
+        }
+        return real.apply(this, args)
+      },
+    })
+  }
+}
+
+/**
+ * Let the animation frames and zero-delay timers still pending run, and return
+ * every focus() or blur() call made by one the test scheduled. Exported so the
+ * regression test can drive the exact settle the per-test hook relies on. A test
+ * still on fake timers owns its frames; they are dropped with its fake clock, so
+ * nothing runs here.
+ */
+export async function settleLateFocusCallbacks(): Promise<string[]> {
+  lateFocusCalls = []
+  if (vi.isFakeTimers()) return lateFocusCalls
+  settlingLateCallbacks = true
+  try {
+    for (let round = 0; round < MAX_SETTLE_ROUNDS && (pendingFrames.size || pendingZeroDelayTimers.size); round++) {
+      await new Promise<void>((resolve) => {
+        if (pendingZeroDelayTimers.size) realSetTimeout(resolve, 0)
+        else realSetImmediate(resolve)
+      })
+    }
+  } finally {
+    settlingLateCallbacks = false
+  }
+  return lateFocusCalls
+}
+
+afterEach(async () => {
+  const calls = await settleLateFocusCallbacks()
+  if (calls.length) {
+    throw new Error(
+      `This test ended with ${calls.length} focus move(s) it scheduled still pending on an animation ` +
+        'frame or zero-delay timer; they would land in the next test. Wait for the close or focus ' +
+        'hand-back (await the restored focus with waitFor, or the frame) before the test ends; see ' +
+        `website/docs/testing.md § Rules every test keeps. ${calls.join(' | ')}`,
+    )
+  }
+})
+
 // Initialize i18n for EVERY test file, pinned to English.
 //
 // Load-bearing: ~4000 existing assertions match visible English text
