@@ -943,8 +943,9 @@ engine instead ([aws-control.md](aws-control.md)).
   "signed out". With no vault sign-in and a usable kiro-cli one that the relay would run
   on (`kas_route.relay_runs_on_kiro_cli_sign_in`), the card says Kiro Agent is using
   the Kiro CLI sign-in; when signing in here would also move new chats to the built-in
-  engine (`sign_in_moves_to_engine` on `GET /api/kas-bundle`, the read behind the chat's
-  sign-in card), it says that too. When the main harness is Kiro CLI (`agent.acp_backend` loads
+  engine (`sign_in_moves_to_engine` on `GET /api/kas-bundle`), it says that too. The chat's
+  sign-in card reads `chat_sign_in_moves_to_engine`, the same value except false while a
+  `KIRO_API_KEY` reaches kiro-cli. When the main harness is Kiro CLI (`agent.acp_backend` loads
   as `kiro`: a Kiro CLI pick the gateway has not moved onto KAS, so sessions start
   kiro-cli's v2 launch, which never asks Crew for a credential), the answer carries
   `kiro_cli_harness: true` and `active` follows kiro-cli's own login alone, whatever

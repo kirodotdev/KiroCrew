@@ -172,6 +172,16 @@ def _sign_in_moves_to_engine() -> bool:
     return kas and kas_bundle.crew_sign_in_moves_to_bundle()
 
 
+def _api_key_set() -> bool:
+    """Whether a ``KIRO_API_KEY`` reaches kiro-cli here. Blocking; False when unreadable."""
+    from kiro_crew.agent_sdk.kas_bundle import kiro_cli_api_key_set
+
+    try:
+        return kiro_cli_api_key_set()
+    except Exception:  # noqa: BLE001 - an unreadable .env keeps the prompt as it was
+        return False
+
+
 async def _reply_payload(request: web.Request) -> dict[str, Any]:
     """The status both routes answer with, so every reply carries every field.
 
@@ -194,6 +204,12 @@ async def _reply_payload(request: web.Request) -> dict[str, Any]:
         owner
         and not payload["chat_needs_sign_in"]
         and (await asyncio.to_thread(_sign_in_moves_to_engine))
+    )
+    # The chat's sign-in-once prompt: the same, except with a KIRO_API_KEY set. The
+    # key is a whole sign-in and the prompt's dialog offers none, so the chat does
+    # not ask for another; Settings still says a sign-in here would move chats.
+    payload["chat_sign_in_moves_to_engine"] = payload["sign_in_moves_to_engine"] and not (
+        await asyncio.to_thread(_api_key_set)
     )
     return payload
 

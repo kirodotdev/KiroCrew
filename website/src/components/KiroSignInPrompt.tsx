@@ -17,7 +17,8 @@ import { KiroSignInStrip } from './KiroSignInDialog'
  * starts the chat, never sees it.
  *
  * It also shows when kiro-cli is signed in and Kiro Crew is not on a build that
- * prefers Kiro Crew's own engine (`sign_in_moves_to_engine`): the chat runs on
+ * prefers Kiro Crew's own engine (`chat_sign_in_moves_to_engine`, which stays
+ * false while a `KIRO_API_KEY` signs kiro-cli in): the chat runs on
  * kiro-cli, and signing in once moves new chats to the built-in engine. kiro-cli's
  * login is never copied.
  *
@@ -40,7 +41,7 @@ export default function KiroSignInPrompt() {
     retry: false,
   })
   const blocking = kas && bundleQuery.data?.chat_needs_sign_in === true
-  const moves = kas && bundleQuery.data?.sign_in_moves_to_engine === true
+  const moves = kas && bundleQuery.data?.chat_sign_in_moves_to_engine === true
   const needed = blocking || moves
   // A sign-in that lands in the dialog re-reads this entry; a terminal one is
   // seen within a minute.

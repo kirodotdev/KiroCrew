@@ -6440,7 +6440,9 @@ or sharing-preview failure cooling down), reason `build_default`
 (`kas_route.build_default_selects_bundle`). kiro-cli's sign-in is never copied:
 a host signed in only to kiro-cli keeps the relay, and the dashboard asks the
 owner to sign in once (`crew_sign_in_moves_to_bundle`, `GET /api/kas-bundle`
-`sign_in_moves_to_engine`, the chat's `KiroSignInPrompt`). A saved
+`sign_in_moves_to_engine`, the chat's `KiroSignInPrompt`). The chat's prompt
+reads `chat_sign_in_moves_to_engine`, which is false while a `KIRO_API_KEY` reaches
+kiro-cli (`kiro_cli_api_key_set`): the key is a whole sign-in. A saved
 `agent.kas_bundle` of either value turns the rule off. Two kinds of host,
 told apart by the marker `kas/engine-ran` (written by the gateway after the first
 engine start that succeeded, `remember_engine_ran`, inside the sign-in store's

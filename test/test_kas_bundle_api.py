@@ -92,6 +92,7 @@ async def test_status_reports_the_pin_and_nothing_installed(cfg, monkeypatch):
         "choice_saved": False,
         "restart_pending": False,
         "sign_in_moves_to_engine": False,
+        "chat_sign_in_moves_to_engine": False,
     }
 
 
@@ -135,6 +136,39 @@ async def test_status_says_when_one_sign_in_moves_chats_to_the_engine(
     monkeypatch.setattr(kas_bundle, "crew_sign_in_moves_to_bundle", lambda: moves)
     body = _body(await handler.api_kas_bundle_status(_FakeRequest(owner=owner)))
     assert body["sign_in_moves_to_engine"] is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("key", "chat"), [(True, False), (False, True)], ids=["api-key", "no-key"])
+async def test_an_api_key_hides_only_the_chats_sign_in_once_prompt(cfg, monkeypatch, key, chat):
+    """A KIRO_API_KEY is a whole sign-in: the chat does not ask for another, and
+    Settings still says a sign-in here would move new chats to the engine."""
+    cfg.acp_backend = "kas"
+    monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
+    monkeypatch.setattr(kas_bundle, "bundle_route_lacks_sign_in", lambda: False)
+    monkeypatch.setattr(kas_bundle, "crew_sign_in_moves_to_bundle", lambda: True)
+    monkeypatch.setattr(kas_bundle, "kiro_cli_api_key_set", lambda *a: key)
+    body = _body(await handler.api_kas_bundle_status(_FakeRequest()))
+    assert body["sign_in_moves_to_engine"] is True
+    assert body["chat_sign_in_moves_to_engine"] is chat
+
+
+@pytest.mark.asyncio
+async def test_an_api_key_in_the_data_home_env_hides_the_chat_prompt(cfg, monkeypatch, tmp_path):
+    """A key in the data home's .env counts as an inherited one does."""
+    from kiro_crew.config import loader
+
+    cfg.acp_backend = "kas"
+    monkeypatch.delenv("KIRO_API_KEY", raising=False)
+    monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
+    monkeypatch.setattr(kas_bundle, "bundle_route_lacks_sign_in", lambda: False)
+    monkeypatch.setattr(kas_bundle, "crew_sign_in_moves_to_bundle", lambda: True)
+    monkeypatch.setattr(
+        loader, "read_env_file_credential", lambda name: "ksk_env" if name == "KIRO_API_KEY" else ""
+    )
+    body = _body(await handler.api_kas_bundle_status(_FakeRequest()))
+    assert body["sign_in_moves_to_engine"] is True
+    assert body["chat_sign_in_moves_to_engine"] is False
 
 
 def _glibc_too_old():
