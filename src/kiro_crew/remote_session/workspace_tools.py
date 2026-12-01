@@ -375,8 +375,10 @@ def _under_timeout(argv: List[str], timeout: float) -> Tuple[List[str], float]:
     """``argv`` under coreutils ``timeout`` when present, and how long to wait for it.
 
     ``timeout`` signals the command's whole process group itself, on expiry and
-    when it is terminated, then KILLs after the grace. Without it ``run_command``
-    signals the group itself (``_unwind``). The wait covers its expiry and grace.
+    when it is terminated, then KILLs after the grace. When ``run_command``
+    unwinds a command (a retirement on any host, or an expiry without
+    ``timeout``), it signals the group itself (``_stop_group``). The wait covers
+    its expiry and grace.
     """
     timer = shutil.which("timeout")
     if not timer:
@@ -390,47 +392,68 @@ def _stop_read(proc: Any) -> None:
         proc.terminate()
 
 
-def _signal_group(proc: Any, sig: int) -> None:
-    """Send ``sig`` to the command's process group, or its leader if that fails.
+def _signal_group(proc: Any, sig: int) -> bool:
+    """Send ``sig`` to the command's process group; False when no member is left.
 
     The command was started with ``start_new_session=True``, so ``proc.pid`` is
     also the group id. This guest file ships without ``platform_compat_kill``, so
     it signals the group itself; ``test_kill_chokepoint_ratchet`` counts the site.
-    A group already gone is not an error. If the group signal is refused (macOS
-    answers EPERM for a group whose only member is an unreaped zombie), the leader
-    is signalled instead.
+    ``sig`` 0 only asks whether a member is left. A group already gone is not an
+    error. If the group signal is refused (macOS answers EPERM for a group whose
+    only member is an unreaped zombie), the leader is signalled instead and no
+    member is reported left.
     """
     try:
         os.killpg(proc.pid, sig)
     except ProcessLookupError:
-        return
+        return False
     except OSError:
         with contextlib.suppress(OSError):
             proc.send_signal(sig)
+        return False
+    return True
+
+
+def _stop_group(proc: Any) -> None:
+    """TERM the command's group, then KILL whatever of it is left after the grace.
+
+    The KILL does not depend on the leader: a member that ignores TERM outlives a
+    shell that exits on it. The leader is reaped before the group is polled, so a
+    zombie leader is not counted as a member, and the group id stays taken while
+    any member is left.
+    """
+    _signal_group(proc, signal.SIGTERM)
+    deadline = time.monotonic() + 2 * _KILL_GRACE_SECS
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=2 * _KILL_GRACE_SECS)
+    while proc.returncode is not None and time.monotonic() < deadline:
+        if not _signal_group(proc, 0):
+            return
+        time.sleep(_GROUP_POLL_SECS)
+    _signal_group(proc, signal.SIGKILL)
+    proc.wait(timeout=10)
 
 
 def _unwind(proc: Any, *, group: bool = False) -> None:
-    """Stop and reap a still-running command; without ``timeout``, the leader only.
+    """Stop and reap a still-running command.
 
-    ``group=True`` is for a command that has no ``timeout`` above it to signal its
-    group: TERM goes to the whole group, and KILL to it after the grace. On
+    ``group=True`` (``run_command``) stops the command's whole process group on
+    every POSIX host, under ``timeout`` or not (``_stop_group``). Otherwise only
+    the leader is signalled, which under ``timeout`` reaches the group. On
     Windows the whole tree is ended instead: there is no group signal, and
     git.exe is a launcher, so stopping the leader would orphan the real git.
     """
-    posix_group = group and sys.platform != "win32"
+    if group and sys.platform != "win32":
+        _stop_group(proc)
+        return
     if sys.platform == "win32":
         _stop_tree(proc)
-    elif posix_group:
-        _signal_group(proc, signal.SIGTERM)
     else:
         _stop_read(proc)
     try:
         proc.wait(timeout=2 * _KILL_GRACE_SECS)
     except subprocess.TimeoutExpired:
-        if posix_group:
-            _signal_group(proc, signal.SIGKILL)
-        else:
-            proc.kill()
+        proc.kill()
         proc.wait(timeout=10)
 
 
@@ -863,6 +886,8 @@ class Workspace:
 
 #: Seconds a timed-out command gets to exit on SIGTERM before SIGKILL.
 _KILL_GRACE_SECS = 5
+#: How often a stopped command's group is checked for members left in the grace.
+_GROUP_POLL_SECS = 0.05
 #: How long a finished command's remaining output may take to arrive.
 _READER_GRACE_SECS = 2.0
 
