@@ -385,6 +385,10 @@ class AcpClient:
         # of denied calls, which must never reach ``completed``.
         self._pi_gate_request_tool: dict[str, str] = {}
         self._pi_gate_denied_ids: set[str] = set()
+        # toolCallId -> the built-in and file targets an Antigravity permission
+        # request named, so an approved write that completes under another id can
+        # be matched to it (``acp.antigravity_step_ask``).
+        self._antigravity_asked_tool: dict[str, tuple[str, frozenset[str]]] = {}
         self._session_key = session_key
         # Set by ``runtime_ownership.acquire_session_lease`` once the gateway
         # registers this client's session: the one tenant of its own process,

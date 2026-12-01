@@ -52,6 +52,11 @@ from kiro_crew.acp._dispatch import (
     offered_allow_id,
     unclassified_call_refused,
 )
+from kiro_crew.acp.antigravity_step_ask import (
+    consume_antigravity_step_ask,
+    forget_antigravity_ask,
+    note_antigravity_asked_tool,
+)
 from kiro_crew.acp.harness import pi as pi_mod
 from kiro_crew.acp.harness.copilot import COPILOT_IDENTITY_OVERFLOW
 from kiro_crew.acp.harness_tool_names import HARNESS_UNASKED_TOOL_IDS, mimocode_actor_asks_nothing
@@ -1151,6 +1156,7 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     denied = tool_call_id in self._pi_gate_denied_ids
     self._pi_gate_asked_ids.discard(tool_call_id)
     self._pi_gate_denied_ids.discard(tool_call_id)
+    forget_antigravity_ask(self, tool_call_id)
     unanswered = shell_only and _consume_unanswered_asks(self, tool_call_id)
     if status != "completed":
         return
@@ -1170,6 +1176,8 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
             and not is_shell
             and await _unasked_call_is_expected(self, update, tool_call_id)
         ):
+            return
+        if shell_only and not is_shell and consume_antigravity_step_ask(self, update, tool_call_id):
             return
         outcome, what = "ran_without_gate", "without asking Kiro Crew's gate"
     else:
@@ -1476,6 +1484,7 @@ def _note_pi_gate_asked(self: AcpClient, msg: JsonRpcMessage) -> None:
         return
     self._pi_gate_asked_ids.add(tool_call_id)
     self._pi_gate_denied_ids.discard(tool_call_id)
+    note_antigravity_asked_tool(self, tool_call_id, tool_call)
     if msg.id is not None:
         self._pi_gate_request_tool[str(msg.id)] = tool_call_id
 
