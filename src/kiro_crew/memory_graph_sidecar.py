@@ -32,6 +32,7 @@ from kiro_crew import memory_graph_layout as gl
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.memory_graph_files import PAGE_CAP
+from kiro_crew.sqlite_uri import read_write_uri
 
 #: Ids per ``IN (...)`` lookup, under SQLite's variable limit on every build.
 _IN_CHUNK = 500
@@ -67,7 +68,7 @@ class LayoutSidecar:
 
     def _connect(self) -> sqlite3.Connection:
         # ``mode=rw``: only a build creates the file, never a read or a placement.
-        return sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=rw", uri=True)
+        return sqlite3.connect(read_write_uri(self.path.resolve()), uri=True)
 
     def _read(self, sql: str, args: Sequence = ()) -> list[tuple]:
         """Rows of *sql*; none when there is no usable layout file yet."""
