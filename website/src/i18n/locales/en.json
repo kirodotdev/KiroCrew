@@ -6713,6 +6713,7 @@
         "local_command_failed_before_start": "`{{command}}` failed. The gateway log has the details.",
         "permission_auto_rejected_stranded": "Permission auto-rejected (stranded between turns): {{tool}}",
         "permission_auto_rejected_no_security_context": "Permission auto-rejected (missing security context): {{tool}}",
+        "turn_step_limit": "This turn hit the agent's step limit (the most model requests one turn can make), so it stopped before it finished. Send a message to continue from where it stopped — completed steps will not re-run.",
         "turn_timeout": "This turn hit the {{limit}} limit and was stopped. Work already written to disk is still there — nothing was rolled back. Send a message to continue from where it stopped.{{hint}}",
         "turn_timeout_native_pending": "This turn hit the {{limit}} limit. The native agent did not acknowledge the stop request, so its previous tool may still be finishing. Do not resume this session until it becomes idle. Work already written to disk is still there — nothing was rolled back.{{hint}}",
         "background_turn_abandoned": "This turn never started: it waited {{waited}} for a free background-turn slot and gave up. Nothing ran and nothing was rolled back; the next message or loop cycle starts a new turn. If turns keep queueing at the cap, raise `dashboard.max_background_turns`.",
