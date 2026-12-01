@@ -2,10 +2,10 @@
 
 The order is fixed and the reasons are the person's: their own Chrome carries their
 logins and is the one they can watch and take over; Edge is the same browser under
-another name on a Windows machine without Chrome; Kiro's own Chromium, headless, is
-for a host with no display, a gateway reached from another machine, or a Chrome whose
-``RemoteDebuggingAllowed`` policy is off. A snap-packaged Chromium is skipped because
-snap confinement breaks the debugging port.
+another name on a Windows machine without a usable Chrome; Kiro's own Chromium,
+headless, is for a host with no display, a gateway reached from another machine, or a
+Chrome whose ``RemoteDebuggingAllowed`` policy is off. A snap-packaged Chromium is
+skipped because snap confinement breaks the debugging port.
 
 Every probe is a ``stat``, a directory listing or a policy-file read, never a launch.
 A probe that cannot run answers "not found" rather than raising: the caller is a
@@ -19,7 +19,7 @@ import json
 import os
 import shutil
 import sys
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -153,12 +153,17 @@ def choose_browser(
     facts: HostFacts | None = None,
     kiro_chromium: Path | None = None,
     kiro_profile: Path | None = None,
+    refused: Collection[BrowserKind] = frozenset(),
 ) -> BrowserChoice:
     """Pick the browser for this host.
 
     *cfg* is the ``browser`` config section (only ``choice`` is read; absent means
     ``auto``). *kiro_chromium* and *kiro_profile* are the fallback's executable and
     user-data directory, passed in so this module never knows the data home.
+    *refused* names the person's browsers a start found not accepting debugging
+    connections; under ``auto`` the order skips them, and a hand pick ignores it. On a
+    display host whose Chrome policy allows debugging, when a refused browser is still
+    here and nothing is left, Kiro's Chromium gets a window.
     """
     key = platform_key(platform)
     facts = facts if facts is not None else probe_host(platform)
@@ -170,13 +175,20 @@ def choose_browser(
         return BrowserChoice("kiro_chromium", kiro_chromium, not facts.has_display, kiro_profile)
     if not facts.has_display or facts.policy_off:
         return kiro_headless
-    if facts.chrome is not None and not facts.chrome_is_snap:
+    if choice != CHOICE_AUTO:
+        refused = frozenset()
+    has_chrome = facts.chrome is not None and not facts.chrome_is_snap
+    if has_chrome and "user_chrome" not in refused:
         return BrowserChoice("user_chrome", facts.chrome, False, facts.chrome_profile)
     if choice == CHOICE_USER_CHROME:
         # Asked for Chrome, none found: the fallback is the only thing that works.
         return kiro_headless
-    if key == "win32" and facts.edge is not None:
+    has_edge = key == "win32" and facts.edge is not None
+    if has_edge and "edge" not in refused:
         return BrowserChoice("edge", facts.edge, False, facts.edge_profile)
+    if has_chrome or has_edge:
+        # The person's browser is here but refused: they are at a display, so a window.
+        return BrowserChoice("kiro_chromium", kiro_chromium, False, kiro_profile)
     return kiro_headless
 
 
