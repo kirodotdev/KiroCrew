@@ -20,6 +20,7 @@ from typing import Any
 
 from kiro_crew.agent_sdk import harness_id_tool_name, mcp_call_arguments
 from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.eval.scenario import (
     Assertion,
@@ -762,6 +763,7 @@ class EvalRunner:
         text = ""
         refusal = RefusalHopText()
         calls = _TurnCalls()
+        spec_gate = SessionSpecGate(provider, session_key)
 
         # A scenario's later turns run on the same session, so a turn can open
         # with the alternation placeholder (``drop_echo``).
@@ -781,29 +783,39 @@ class EvalRunner:
                 calls.refine(event)
             elif event.kind == EVENT_PERMISSION_REQUEST:
                 calls.refine(event)
-                reason = await asyncio.to_thread(
-                    refusal_for,
-                    event,
-                    session_key=session_key,
-                    agent=self.gate_agent,
-                    security_only=False,
-                )
+                # The agent spec's own PreToolUse hooks first, as on the other unattended turns.
+                spec_refusal = await spec_gate.refusal(event) if spec_gate.gated else None
+                reason: str | None
+                if spec_refusal is not None:
+                    reason = spec_refusal[0]
+                else:
+                    reason = await asyncio.to_thread(
+                        refusal_for,
+                        event,
+                        session_key=session_key,
+                        agent=self.gate_agent,
+                        security_only=False,
+                    )
                 if reason is not None:
+                    refuser = (
+                        "permission gate" if spec_refusal is None else "agent's PreToolUse hooks"
+                    )
                     logger.warning(
-                        "Rejected tool by permission gate: %s", safe_terminal_line(str(event.title))
+                        "Rejected tool by %s: %s", refuser, safe_terminal_line(str(event.title))
                     )
                     sel().log_tool_invocation(
                         session_key=session_key,
                         tool_name=event.title,
                         outcome="rejected_hook_deny",
                         source="eval_runner",
+                        error="spec_hook" if spec_refusal is not None else "",
                     )
                     # Audit FIRST, then tell the model in-band that the HOST
                     # refused this (a rejected permission reaches it as
                     # kiro-cli's "User denied tool execution"), then answer the
-                    # wire. The gate judged the call itself: a policy verdict,
-                    # with the gate's own reason so the class remediation can
-                    # key off it.
+                    # wire. The hook or the gate judged the call itself: a
+                    # policy verdict, with its own reason so the class
+                    # remediation can key off it.
                     await _steer_host_deny(provider, event, reason, cause=DENY_CAUSE_POLICY)
                     await provider.reject_tool(event.request_id)
                     continue

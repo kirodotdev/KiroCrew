@@ -609,8 +609,11 @@ order and its cause rule.
 
 **The eval harness and the subagent surface steer the same notice.**
 `eval/runner.py` answers a scenario turn's permission requests inline, audit →
-steer → reject, at three sites: the permission gate's refusal (`refusal_for`) —
-`policy`, with the gate's own reason; the harness's own path check on a
+steer → reject, at four sites: the agent spec's PreToolUse hooks' refusal
+(`SessionSpecGate`, asked first) or the permission gate's (`refusal_for`) —
+`policy`, with the hook's or the gate's own reason; an organisation's `ask` on a
+KAS web call (`web_ask_rule`), which nobody can answer in an eval run —
+`surface_policy`; the harness's own path check on a
 filesystem tool (a sensitive credential path, or no path it can read from the
 input) — `policy`; and a tool the harness does not know to be read-only —
 `surface_policy`, the notice saying the harness runs tools read-only and
