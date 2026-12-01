@@ -19257,6 +19257,9 @@
         "new_chat_crew_mode": "Démarrer les nouvelles discussions en Conductor mode",
         "new_chat_crew_mode_description": "Avec Conductor mode, chaque tâche tourne dans sa propre discussion et rend compte sur le Tableau de la nouvelle discussion. Tu peux le désactiver dans n'importe quelle nouvelle discussion avant le premier message.",
         "new_chat_crew_mode_hint": "Ne s'applique pas aux discussions Incognito ou Temporaire, ni aux discussions sur un autre agent.",
+        "new_chat_previous_project": "Utiliser le répertoire de travail de la discussion précédente pour les nouvelles discussions",
+        "new_chat_previous_project_description": "Une nouvelle discussion s'ouvre dans le répertoire de travail de la dernière discussion que tu avais ouverte.",
+        "new_chat_previous_project_hint": "Un dossier que tu choisis et qui est lié à un projet garde son projet, et un dossier de barre latérale par défaut lié à un autre projet n'accueille pas la nouvelle discussion. Avec Nouveaux dossiers de session activé, la nouvelle discussion réutilise ce répertoire au lieu d'un nouveau dossier. Une discussion avec un Bot, ou lancée par un agent, une app, une planification ou un canal de messagerie, ne transmet rien.",
         "rail_label": "Paramètres du chat",
         "side_panel": "Panneau latéral",
         "side_panel_always_open": "Garder le panneau latéral ouvert",
@@ -23600,7 +23603,8 @@
       "session_gone_open_failed_named": "« {{name}} » a été supprimée et ne peut pas être ouverte.",
       "truncated_chars": "…({{count}} caractères tronqués — rouvre la session pour voir la sortie complète)",
       "truncated": "…(tronqué)",
-      "session_folder_unavailable": "Ce chat n’a pas pu obtenir son propre dossier ; il s’est donc ouvert dans ton dossier de projet par défaut. Vérifie Nouveaux dossiers de session dans les paramètres."
+      "session_folder_unavailable": "Ce chat n’a pas pu obtenir son propre dossier ; il s’est donc ouvert dans ton dossier de projet par défaut. Vérifie Nouveaux dossiers de session dans les paramètres.",
+      "previous_project_unavailable": "Cette discussion n'a pas pu utiliser le répertoire de travail de la discussion précédente, qui a peut-être été déplacé ou supprimé, elle s'est donc ouverte là où démarrent les nouvelles discussions."
     }
   },
   "utils": {

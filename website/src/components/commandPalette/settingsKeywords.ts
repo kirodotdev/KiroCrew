@@ -245,6 +245,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.tool-calls-start-expanded': ['expand tool calls', 'tool call details', 'collapse tool calls'],
   'chat.topic-tags': ['auto tags', 'topic labels', 'tag sessions by topic'],
   'chat.turn-time-limit-seconds': ['turn timeout', 'stops after 4 hours', 'long running turn', 'max turn duration', 'agent stopped after a while', 'time limit'],
+  'chat.use-the-previous-chat-s-working-directory-for-new-chats': ['same folder as last chat', 'new chat in the same project', 'keep project for new chats', 'carry working directory', 'new chat opens in default workspace'],
   'chat.what-enter-does-while-the-agent-is-working': ['steer', 'queue message', 'interrupt the agent', 'send while running', 'steer or queue'],
   'chat.widget-density': ['compact widgets', 'dense layout', 'widget spacing'],
   'chat.your-role': ['my role', 'job title', 'developer or manager', 'who i am'],

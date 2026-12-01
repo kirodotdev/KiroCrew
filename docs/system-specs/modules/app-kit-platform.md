@@ -6797,7 +6797,7 @@ and dispatches the row; no app markup or code runs in the menu.
   notice (`newChatError`).
 
 Writers: `apps/manifest_session_create.py`, `apps/manifest_contributes.py`,
-`apps/manifest.py`, `dashboard/chat_api/slot_create.py` (`_birth_project`),
+`apps/manifest.py`, `dashboard/chat_api/slot_birth_project.py` (`_birth_project`),
 `website/src/apps/sessionCreateContributions.tsx`, `website/src/store/chat/lifecycle.ts`,
 `website/src/pages/chat-sidebar/create.ts`, `website/src/pages/chat-sidebar/SidebarHeader.tsx`.
 
@@ -12119,7 +12119,7 @@ owner, a person's included. A new slot is then created by
 the folded key lands on that is not the app's is refused too. `open(..., project=, model=)`
 (level 21) stamps a NEW slot as `POST /api/chat/slots` stamps a create's, and an existing
 slot keeps both, unjudged: `project` is judged off the event loop before that last lookup
-by `slot_create._resolved_birth_project`, the one check the route's `_birth_project` also
+by `slot_birth_project._resolved_birth_project`, the one check the route's `_birth_project` also
 runs (a directory; no Windows share outside the gateway's roots, refused before any
 probe; not a sensitive path; not overlapping the data home), audited under
 `app:<ctx.name>` when it refuses, which raises `ChatSlotProjectRefused` (a `ValueError`

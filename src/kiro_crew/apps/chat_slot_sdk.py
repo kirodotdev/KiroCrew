@@ -436,7 +436,7 @@ class ChatSlotSDK:
 
         *project* and *model* (seam level 21) are stamped on a new slot only, as
         ``POST /api/chat/slots`` stamps a create's: *project* is judged by the same
-        check that route runs (``slot_create._resolved_birth_project``: a directory,
+        check that route runs (``slot_birth_project._resolved_birth_project``: a directory,
         no Windows share outside the gateway's roots, not a sensitive path, not
         overlapping the data home), off the event loop and before the last lookup,
         and a refusal raises :class:`ChatSlotProjectRefused` with the route's code

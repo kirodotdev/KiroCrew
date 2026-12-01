@@ -19257,6 +19257,9 @@
         "new_chat_crew_mode": "Avvia le nuove chat in Conductor mode",
         "new_chat_crew_mode_description": "Con Conductor mode ogni attività gira in una chat a parte e riferisce sulla Bacheca della nuova chat. Puoi disattivarlo in qualsiasi nuova chat prima del primo messaggio.",
         "new_chat_crew_mode_hint": "Non vale per le chat Incognito o Temporaneo, né per le chat con un altro agente.",
+        "new_chat_previous_project": "Usa la directory di lavoro della chat precedente per le nuove chat",
+        "new_chat_previous_project_description": "Una nuova chat si apre nella directory di lavoro dell'ultima chat che avevi aperto.",
+        "new_chat_previous_project_hint": "Una cartella che scegli collegata a un progetto mantiene il suo progetto, e una cartella predefinita della barra laterale collegata a un altro progetto non accoglie la nuova chat. Con Nuove cartelle di sessione attivo, la nuova chat riusa quella directory invece di una cartella nuova. Una chat con un Bot, o avviata da un agente, un'app, una pianificazione o un canale di messaggistica, non passa nulla.",
         "rail_label": "Impostazioni chat",
         "side_panel": "Pannello laterale",
         "side_panel_always_open": "Tieni aperto il pannello laterale",
@@ -23600,7 +23603,8 @@
       "session_gone_open_failed_named": "“{{name}}” è stata eliminata e non può essere aperta.",
       "truncated_chars": "…({{count}} caratteri troncati: riapri la sessione per vedere l'output completo)",
       "truncated": "…(troncato)",
-      "session_folder_unavailable": "Questa chat non ha potuto ottenere una propria cartella, quindi si è aperta nella cartella di progetto predefinita. Controlla Nuove cartelle di sessione nelle impostazioni."
+      "session_folder_unavailable": "Questa chat non ha potuto ottenere una propria cartella, quindi si è aperta nella cartella di progetto predefinita. Controlla Nuove cartelle di sessione nelle impostazioni.",
+      "previous_project_unavailable": "Questa chat non ha potuto usare la directory di lavoro della chat precedente, che potrebbe essere stata spostata o eliminata, quindi si è aperta dove iniziano le nuove chat."
     }
   },
   "utils": {

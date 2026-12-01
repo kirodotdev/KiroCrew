@@ -438,6 +438,8 @@ export interface DashboardConfig {
   default_memory_mode: MemoryMode
   /** New chats start in conductor mode where it is offered (`dashboard.new_chat_crew_mode`). */
   new_chat_crew_mode?: boolean
+  /** New chats open in the previous chat's working directory (`dashboard.new_chat_previous_project`). */
+  new_chat_previous_project?: boolean
   widget_density: 'more' | 'less'
   verbosity: 'default' | 'concise' | 'answer_only'
   /** Language code the agent replies in; '' = the language of the user's message. */
