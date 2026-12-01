@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -547,6 +548,26 @@ def test_a_relative_program_resolves_against_an_absolute_working_directory(
     assert _run(scenario()) == os.path.join(str(tmp_path), "./x")
 
 
+def test_a_relative_path_hit_with_no_directory_left_is_refused_by_name(
+    _floor_monkeypatch,
+) -> None:
+    def gone() -> str:
+        raise FileNotFoundError("the working directory was removed")
+
+    _floor_monkeypatch.setattr(children, "os", _Rebound(os, getcwd=gone))
+    found: list[str] = [os.path.join("bin", "tool")]
+    _floor_monkeypatch.setattr(
+        children,
+        "sandbox",
+        _Rebound(sandbox, _resolve_spawn_target=lambda _argv, _env, _cwd: found[0]),
+    )
+    with pytest.raises(FileNotFoundError, match="working directory is gone"):
+        children._supervised_program(["tool"], {}, None)
+    # An absolute PATH hit needs no directory at all.
+    found[0] = os.path.join(os.sep, "bin", "tool")
+    assert children._supervised_program(["tool"], {}, None) == found[0]
+
+
 def test_a_launch_that_fails_removes_what_the_sandbox_prepared(_floor_monkeypatch) -> None:
     removed: list[str | None] = []
 
@@ -646,6 +667,44 @@ def test_a_windows_child_runs_only_once_it_is_in_its_job(_floor_monkeypatch, job
     else:
         assert (answer, killed) == (7, 0)
         assert calls == [opened, ("resume", UNALLOCATABLE_PID)]
+
+
+def test_a_windows_child_its_job_cannot_hold_is_a_failed_launch_not_a_denial(
+    _floor_monkeypatch, monkeypatch
+) -> None:
+    # Its start was admitted (one allowed row), so the row the refusal writes says the
+    # launch failed rather than a second admission decision that contradicts it.
+    rows: list[dict[str, Any]] = []
+
+    async def discard(_proc):
+        return None
+
+    monkeypatch.setattr(
+        "kiro_crew.sel.sel", lambda: SimpleNamespace(log_api_access=lambda **row: rows.append(row))
+    )
+    _floor_monkeypatch.setattr(
+        children,
+        "platform_compat",
+        _Rebound(
+            platform_compat,
+            IS_WINDOWS=True,
+            open_kill_on_close_job=lambda _pid, **_limits: None,
+            _discard_output_until_exit=discard,
+        ),
+    )
+    _floor_monkeypatch.setattr(
+        children, "sandbox", _Rebound(sandbox, _cgroup_limits_from_config=lambda: (6, 256, 0, 0))
+    )
+
+    async def scenario():
+        with pytest.raises(children.SandboxedChildRefused) as refused:
+            await children._hold_in_job(APP, _Proc(), "app_backend")
+        return refused.value.reason
+
+    assert _run(scenario()) == host.UNSUPPORTED_HOST
+    assert [(r["outcome"], r["source"], r["operation"]) for r in rows] == [
+        ("failed", "app_backend", "app_execution_admission")
+    ]
 
 
 # ── a start in flight ───────────────────────────────────────────────────────
