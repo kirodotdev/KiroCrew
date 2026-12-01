@@ -864,7 +864,8 @@ def validate_provider_directory(candidate: str) -> str:
     try:
         resolved = original.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
-        message = "path does not exist" if isinstance(exc, OSError) else "path does not resolve"
+        loop = isinstance(exc, RuntimeError) or platform_compat.is_symlink_loop_error(exc)
+        message = "path does not resolve" if loop else "path does not exist"
         raise ValueError(message) from exc
     same_path = (
         original.as_posix().casefold() == resolved.as_posix().casefold()

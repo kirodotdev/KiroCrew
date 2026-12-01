@@ -12,6 +12,7 @@ import struct
 import zlib
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.apps.manifest import app_name_error
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.snapshot import _caller_name
@@ -54,7 +55,7 @@ def _resolve_for_write(root: Path, *rel: str) -> Path:
         # equality check below instead (resolve() normalizes it away).
         if not expected.is_relative_to(resolved_root) or expected == resolved_root:
             raise ValueError(f"refusing a path component that leaves {root}: {rel}")
-        resolved = target.resolve()
+        resolved = platform_compat.resolve_refusing_loops(target)
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"cannot resolve {target} under {root}: {exc}") from exc
     if resolved != expected:
