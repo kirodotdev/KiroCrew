@@ -44,7 +44,6 @@ acp_client_name
 afterFileEdit
 builder_id_callback_token
 registryBaseUrl
-triggeringResource
 
 # Other agent harnesses' plugin APIs (Codex, openclaw, hermes, grok-build),
 # cited by harness-plugin-mapping.md

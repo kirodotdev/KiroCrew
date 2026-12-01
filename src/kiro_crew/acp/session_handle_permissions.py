@@ -56,6 +56,7 @@ from kiro_crew.acp.client_permissions import (
     _is_child_permission_frame,
     once_for_always,
 )
+from kiro_crew.acp.kas_spec_denies import with_kas_verdict
 from kiro_crew.acp.session_handle_native_children import kas_requesting_subagent
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.types import (
@@ -1111,6 +1112,9 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
             event.spec_denied_grant = denies
             event.spec_granted_paths = tuple(getattr(self, "kas_crew_answered_paths", ()))
             event.spec_granted_read_paths = tuple(getattr(self, "kas_crew_answered_read_paths", ()))
+        # KAS's own verdict on this one request, which a scoped shell ask's grant
+        # waits on (``kas_spec_denies.with_kas_verdict``).
+        event.spec_denied_grant = with_kas_verdict(event.spec_denied_grant, _perm_params)
     if self._runtime.acp_backend in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS:
         # A harness that never reads ``toolsSettings`` (claude): the shell and write
         # allowlists its own setup stamped on this handle
