@@ -740,6 +740,7 @@ from kiro_crew.dashboard.chat_persistence_parts.member_store import (  # noqa: E
     _member_private_selection,
     _member_restore_identity,
     _missing_member_database_repair,
+    _notify_member_memory_recreated,
     _pin_private_agent_assignment,
     _recreate_missing_member_database,
     member_store_ownership_holds,
