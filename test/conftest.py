@@ -390,6 +390,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
 )
 from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_agent_turn_pool_bounds,
+    _fresh_chat_launch_seeds,
 )
 from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_third_party_agent_tools,

@@ -12768,8 +12768,13 @@ nothing, sets the record's id, provider and directory, so no binding (another pr
 person's first turn through an ordinary `set`) lands between the check and the seed, and a
 conversation the chat already maps is never replaced. On the loop that `set` defers its
 write, so no disk write is made under the lock; the prepare then awaits `sessions.aflush()`
-outside it, and a write that fails withdraws the seed (`forget_conversation_if_sid`) and
-refuses with `resume_not_saved`. A seed
+outside it, and a write that fails (or is cancelled) withdraws the seed
+(`forget_conversation_if_sid`) and refuses with `resume_not_saved`. Until that write settles
+the seed is published in `chat_launch_sdk._SEEDING` (one loop future per session key, put
+in the same loop step as the seed and removed in a `finally`): a second prepare of the same
+chat, from any app context, waits for it before its own check, refusing with the same code
+when the write failed and finding the saved conversation when it landed, so no prepare
+reports a chat armed on a mapping that is not yet saved. A seed
 writes one `_audit_app_allow` row and each refusal one `_audit_app_denial` row under
 `chat_launch` before `ChatLaunchRefused` (a `PermissionError` with a `code`). Last, a
 declared `folder` is found or created in one `state.mutate_folders` transaction: a hidden

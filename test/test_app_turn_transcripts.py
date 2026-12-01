@@ -362,6 +362,76 @@ def test_a_seed_whose_save_fails_is_withdrawn_and_refused(home, rows, declared):
     assert state.sessions.map == {} and [r[0] for r in rows] == ["denied"]
 
 
+class _GatedSessions(_Sessions):
+    """A save that waits for the test's word, so a second prepare overlaps it."""
+
+    def __init__(self, *, fail: bool) -> None:
+        super().__init__(flush_error=OSError("disk full") if fail else None)
+        self.in_flush: asyncio.Event | None = None
+        self.release: asyncio.Event | None = None
+
+    async def aflush(self) -> None:
+        assert self.in_flush is not None and self.release is not None
+        self.flushes += 1
+        self.in_flush.set()
+        await self.release.wait()
+        if self.flush_error is not None:
+            raise self.flush_error
+
+
+def _overlap(monkeypatch: pytest.MonkeyPatch, *, fail: bool) -> tuple[Any, Any, _GatedSessions]:
+    """A leader prepare in its save, a follower of the same chat waiting on it, then the save."""
+    first, second = _record(sid="sid-a"), _record(sid="sid-b")
+    key = "resume-probe-followup-x"
+
+    async def _main() -> tuple[list[Any], _GatedSessions]:
+        sessions = _GatedSessions(fail=fail)
+        sessions.in_flush, sessions.release = asyncio.Event(), asyncio.Event()
+        waiting = asyncio.Event()
+        wait_for_seed = chat_launch_sdk._wait_for_seed
+
+        async def _waiting(pending: Any) -> str:
+            waiting.set()
+            return await wait_for_seed(pending)
+
+        monkeypatch.setattr(chat_launch_sdk, "_wait_for_seed", _waiting)
+        state = _State(sessions)
+        leader = asyncio.create_task(
+            ChatLaunchSDK(APP, http_app={"state": state}).prepare(key, resume=first)
+        )
+        await sessions.in_flush.wait()
+        # Another context's SDK: the wait is the module's, not one instance's.
+        follower = asyncio.create_task(
+            ChatLaunchSDK(APP, http_app={"state": state}).prepare(key, resume=second)
+        )
+        await waiting.wait()
+        assert not follower.done()
+        sessions.release.set()
+        return list(await asyncio.gather(leader, follower, return_exceptions=True)), sessions
+
+    (lead, follow), sessions = asyncio.run(asyncio.wait_for(_main(), _BOUND))
+    return lead, follow, sessions
+
+
+def test_a_follower_is_refused_when_the_leaders_save_fails(home, rows, declared, monkeypatch):
+    lead, follow, sessions = _overlap(monkeypatch, fail=True)
+    for result in (lead, follow):
+        assert isinstance(result, ChatLaunchRefused), result
+        assert result.code == chat_launch_sdk.RESUME_NOT_SAVED
+    assert sessions.map == {} and sessions.flushes == 1
+    assert [s[1] for s in sessions.seeded] == ["sid-a"]
+    assert chat_launch_sdk._SEEDING == {}
+    assert [r[0] for r in rows] == ["denied", "denied"]
+
+
+def test_a_follower_is_ready_only_once_the_leaders_save_landed(home, rows, declared, monkeypatch):
+    lead, follow, sessions = _overlap(monkeypatch, fail=False)
+    assert lead.agent == follow.agent == "resume-probe--reviewer"
+    assert sessions.map == {"dashboard:resume-probe-followup-x": "sid-a"}
+    assert sessions.flushes == 1 and chat_launch_sdk._SEEDING == {}
+    assert [r[0] for r in rows] == ["allowed"]
+
+
 def _real_map(tmp_path: Path) -> Any:
     from unittest.mock import patch
 

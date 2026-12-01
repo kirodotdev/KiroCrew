@@ -56,6 +56,18 @@ TRANSCRIPT_GONE = "transcript_gone"
 RESUME_NOT_SAVED = "resume_not_saved"
 
 
+#: session key -> the outcome of the seed whose write is in flight for that chat: ``""``
+#: once it is saved, else the refusal code. A later prepare of the same chat, from any
+#: app context, waits for it instead of reading the seed's in-memory mapping as saved.
+#: Event-loop only; each entry is removed by the prepare that put it, in a ``finally``.
+_SEEDING: dict[str, asyncio.Future[str]] = {}
+
+
+async def _wait_for_seed(pending: asyncio.Future[str]) -> str:
+    """The outcome of another prepare's seed of the same chat, once its write settled."""
+    return await asyncio.shield(pending)
+
+
 class ChatLaunchRefused(PermissionError):
     """:meth:`ChatLaunchSDK.prepare` refused; :attr:`code` says why."""
 
@@ -222,24 +234,47 @@ class ChatLaunchSDK:
                 TRANSCRIPT_GONE, resource, "the recorded transcript is no longer on disk"
             )
         session_key = f"dashboard:{key}"
-        # One step under the map's own lock, in memory: no binding, the person's first
-        # turn included, lands between the check and the seed, and a chat that already
-        # maps a conversation keeps it. The write is deferred, never made under the lock.
+        # A seed of this chat whose write has not settled is not yet a conversation the
+        # chat keeps: wait for its outcome, and refuse with it when its write failed.
+        while (pending := _SEEDING.get(session_key)) is not None:
+            earlier = await _wait_for_seed(pending)
+            if earlier:
+                raise self._refuse(
+                    earlier, resource, "the resume armed on this chat meanwhile was not saved"
+                )
+        # One step under the map's own lock, in memory, with no await since the check
+        # above: no binding, the person's first turn included, lands between the check
+        # and the seed, and a chat that already maps a conversation keeps it. The write
+        # is deferred, never made under the lock.
         armed, seeded = sessions.seed_conversation_if_unmapped(
             session_key, recorded.sid, provider=recorded.provider, cwd=recorded.cwd
         )
-        if seeded:
-            try:
-                await sessions.aflush()
-            except Exception:  # noqa: BLE001 - an unsaved resume is withdrawn, not reported armed
-                logger.warning("app %s: a chat resume could not be saved", self._app)
+        if not seeded:
+            if not armed:
+                raise self._refuse(KEY_TAKEN, resource, "the chat's mapping could not be read")
+            return recorded.agent
+        # Published to the other prepares of this chat in the same loop step as the seed,
+        # so none reads the unsaved mapping as armed; settled on every path below.
+        outcome: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        _SEEDING[session_key] = outcome
+        code = RESUME_NOT_SAVED
+        try:
+            await sessions.aflush()
+            code = ""
+        except Exception:  # noqa: BLE001 - an unsaved resume is withdrawn, not reported armed
+            logger.warning("app %s: a chat resume could not be saved", self._app)
+        finally:
+            if code:
+                # Failed or cancelled: the seed is withdrawn, so no chat opens on an
+                # unsaved resume, and every prepare waiting on it is refused alike.
                 sessions.forget_conversation_if_sid(session_key, recorded.sid)
-                raise self._refuse(
-                    RESUME_NOT_SAVED, resource, "the chat's resume could not be saved"
-                ) from None
-            _audit(self._app, f"{resource} resume={resume}")
-        elif not armed:
-            raise self._refuse(KEY_TAKEN, resource, "the chat's mapping could not be read")
+            if _SEEDING.get(session_key) is outcome:
+                del _SEEDING[session_key]
+            if not outcome.done():
+                outcome.set_result(code)
+        if code:
+            raise self._refuse(code, resource, "the chat's resume could not be saved")
+        _audit(self._app, f"{resource} resume={resume}")
         return recorded.agent
 
 
