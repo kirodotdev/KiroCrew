@@ -3400,8 +3400,9 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   them first with `memory_list` (`POST /api/member/self/memory/list`,
   `handlers/member_memory_self.py`: one kind per page, each row's id, its text as
   the Memory page shows it, dates, confidence or importance, and `last_used`, when
-  recall last used an experience, only on a store that records it: a V2 store
-  never writes `last_accessed_at`, so its rows carry no `last_used`). The card carries up to 20 changes, each `delete` or `edit`
+  recall last returned the row, only where the store recorded it: a V1 experience's
+  `last_accessed_at`, or on V2 any kind with a `memory_usage` entry, which also gives
+  `uses`). The card carries up to 20 changes, each `delete` or `edit`
   of one memory by id with a one-line reason, and is raised only from a turn the
   user sent. The gateway fills `member` and `store` from the Bot's own thread: the
   store its configuration binds (`member_memory_records.own_store`), never the
