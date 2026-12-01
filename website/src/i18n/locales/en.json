@@ -3228,6 +3228,9 @@
       "loading": "Loading",
       "reload_page": "Reload page",
       "retry": "Retry",
+      "startup_approval_approve": "To approve the current code, run:",
+      "startup_approval_changed": "{{name}} changed since its startup approval, so the gateway will not load it. Approve the current code or withdraw the approval, then reload the page.",
+      "startup_approval_revoke": "To withdraw the approval, run:",
       "this_app_is_disabled": "This app is disabled",
       "this_app_provides_agents_and_skills_but_no_visua": "This app provides agents and skills but no visual interface.\n            Use its agents from chat."
     },

@@ -4800,6 +4800,9 @@
       "open_app_details": "打开应用详情",
       "reload_page": "重新加载页面",
       "retry": "重试",
+      "startup_approval_approve": "要批准当前代码，请运行：",
+      "startup_approval_changed": "{{name}} 在启动批准后已更改，因此网关不会加载它。请批准当前代码或撤销批准，然后重新加载页面。",
+      "startup_approval_revoke": "要撤销批准，请运行：",
       "this_app_is_disabled": "此应用已停用",
       "this_app_provides_agents_and_skills_but_no_visua": "此应用提供代理和技能，但没有可视界面。请在聊天中使用它的代理。"
     },

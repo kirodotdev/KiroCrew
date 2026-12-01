@@ -22,6 +22,7 @@ import AppLoadingFallback from './AppLoadingFallback'
 import { importAppBundle } from './appBundleImport'
 import { appBundleReplacedSinceImport, noteAppBundleImport } from './appBundleFreshness'
 import { refusedDeclaredOrigin } from './appFrameSources'
+import { startupApprovalRefused } from './appStartupRefusal'
 import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 
@@ -288,6 +289,32 @@ function ReplacedBundleNotice() {
   )
 }
 
+/** Shown in place of an app whose bundle the gateway refused because its files
+ *  changed since the startup approval: the owner approves or revokes, then reloads. */
+function StartupApprovalChanged({ app }: { app: AppHostProps['app'] }) {
+  return (
+    <div className="flex-1 flex items-center justify-center p-8" data-testid="app-host-startup-approval">
+      <div className="max-w-md grid gap-4 justify-items-center">
+        {/* Nothing of the app rendered, so the hand-off loses nothing. */}
+        <ErrorNotice
+          askAgent
+          className="text-left"
+          message={i18nT('components.appHost.startup_approval_changed', { name: appDisplayName(app) })}
+          footer={(
+            <div className="grid gap-2 text-sm">
+              <p>{i18nT('components.appHost.startup_approval_approve')}</p>
+              <code className="font-mono select-all">{`kirocrew app startup ${app.name}`}</code>
+              <p>{i18nT('components.appHost.startup_approval_revoke')}</p>
+              <code className="font-mono select-all">{`kirocrew app startup ${app.name} --revoke`}</code>
+            </div>
+          )}
+        />
+        <Btn onClick={() => window.location.reload()}><RefreshCw size={14} /> {i18nT('components.appHost.reload_page')}</Btn>
+      </div>
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------------------
 // AppHost
 // ---------------------------------------------------------------------------
@@ -377,12 +404,15 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
       noteAppBundleImport(app.name)
       // A startup mount never reloads the page, so a missing registry chunk must
       // not either: it fails here instead and `onFailure` contains it.
-      return importAppBundle(bundlePath, { demanded: !suppressReload }).catch(err => {
+      return importAppBundle(bundlePath, { demanded: !suppressReload }).catch(async err => {
         // eslint-disable-next-line no-console -- surface bundle load failures for debugging
         console.error('[AppHost] Failed to load %s from %s:', app.name, bundlePath, err)
         if (onFailure) {
           onFailure(err)
           return { default: () => null }
+        }
+        if (await startupApprovalRefused(bundlePath)) {
+          return { default: () => <StartupApprovalChanged app={app} /> }
         }
         // Return a module with a default export that shows the error
         return {

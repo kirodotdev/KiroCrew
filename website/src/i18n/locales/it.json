@@ -5104,6 +5104,9 @@
       "open_app_details": "Apri i dettagli dell'app",
       "reload_page": "Ricarica pagina",
       "retry": "Riprova",
+      "startup_approval_approve": "Per approvare il codice attuale, esegui:",
+      "startup_approval_changed": "{{name}} è cambiata dall’approvazione di avvio, quindi il gateway non la carica. Approva il codice attuale o revoca l’approvazione, poi ricarica la pagina.",
+      "startup_approval_revoke": "Per revocare l’approvazione, esegui:",
       "this_app_is_disabled": "Questa app è disattivata",
       "this_app_provides_agents_and_skills_but_no_visua": "Questa app fornisce agenti e skill ma nessuna interfaccia visiva.\n            Usa i suoi agenti dalla chat."
     },

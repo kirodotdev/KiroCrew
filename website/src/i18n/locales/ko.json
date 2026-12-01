@@ -4756,6 +4756,9 @@
       "open_app_details": "앱 세부 정보 열기",
       "reload_page": "페이지 새로 고침",
       "retry": "다시 시도",
+      "startup_approval_approve": "현재 코드를 승인하려면 다음을 실행하세요:",
+      "startup_approval_changed": "{{name}}이(가) 시작 승인 이후 변경되어 게이트웨이가 불러오지 않습니다. 현재 코드를 승인하거나 승인을 철회한 다음 페이지를 새로 고치세요.",
+      "startup_approval_revoke": "승인을 철회하려면 다음을 실행하세요:",
       "this_app_is_disabled": "이 앱은 비활성화되어 있습니다",
       "this_app_provides_agents_and_skills_but_no_visua": "이 앱은 에이전트와 스킬을 제공하지만 시각적 인터페이스는 없습니다.\n 채팅에서 이 앱의 에이전트를 사용하세요."
     },

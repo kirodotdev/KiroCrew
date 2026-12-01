@@ -5104,6 +5104,9 @@
       "open_app_details": "Ouvrir les détails de l’application",
       "reload_page": "Recharger la page",
       "retry": "Réessayer",
+      "startup_approval_approve": "Pour approuver le code actuel, exécute :",
+      "startup_approval_changed": "{{name}} a changé depuis son approbation de démarrage, donc la passerelle ne le chargera pas. Approuve le code actuel ou retire l’approbation, puis recharge la page.",
+      "startup_approval_revoke": "Pour retirer l’approbation, exécute :",
       "this_app_is_disabled": "Cette application est désactivée",
       "this_app_provides_agents_and_skills_but_no_visua": "Cette application fournit des agents et des compétences, mais aucune interface visuelle.\n            Utilisez ses agents depuis le chat."
     },

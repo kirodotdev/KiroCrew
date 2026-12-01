@@ -4952,6 +4952,9 @@
       "open_app_details": "App-Details öffnen",
       "reload_page": "Seite neu laden",
       "retry": "Wiederholen",
+      "startup_approval_approve": "Um den aktuellen Code freizugeben, führe aus:",
+      "startup_approval_changed": "{{name}} wurde seit der Startfreigabe geändert, daher lädt das Gateway die App nicht. Gib den aktuellen Code frei oder ziehe die Freigabe zurück und lade dann die Seite neu.",
+      "startup_approval_revoke": "Um die Freigabe zurückzuziehen, führe aus:",
       "this_app_is_disabled": "Diese App ist deaktiviert",
       "this_app_provides_agents_and_skills_but_no_visua": "Diese App stellt Agenten und Skills bereit, aber keine visuelle Oberfläche.\n            Verwende ihre Agenten aus dem Chat."
     },
