@@ -2156,6 +2156,24 @@ can be changed only where `session_key` itself can. The operator still recovers 
 refused job with `kirocrew cron adopt <id> --release` (or `--session-of` an open
 non-app tab); a released job carries no `session_key` and passes this gate.
 
+**A Bot's helper schedules for the Bot.** On the same `cron_add` the route also asks
+`helper_bot_thread_key`: walking `_created_by` (the creation stamp `session_create`
+and `session_fork` write, which no handoff, adoption or release moves) up the live
+slots from the caller, is the first Bot thread (`slot_ownership.is_member_thread`) it
+meets the one that started this session, directly or through sessions it started?
+Then, off the loop, `runs_as_bot_of`: does the caller's execution record name that
+thread's member, persistent? Both are the records `cron_add` captures a job from, so a
+session the thread started as another crewmate keeps its own key and its job runs as
+that crewmate. Two yeses reach `cron_add` as `CallerContext.bot_thread_key`, and the
+job records that thread's `effective_session_key` as its `session_key`, exactly the
+owner the Bot's own `cron_add` writes, so the Bot's thread lists and manages it and its
+results go there. `is_person_tab` is then asked of that thread, because it is the owner
+the record names. A restricted caller (`is_restricted`, or a restricted record), a
+caller with no live slot, and a line that leaves the live slots before a Bot thread
+keep their own key, so a restricted helper still meets the store's refusal of a
+persistent schedule. `from_meta` never reads the field, and nothing changes for a job
+that already exists: who may act on it is still the exact `session_key` match.
+
 Applied at both
 caller-side sites so the two halves stay mirrors, and scoped to cron callers so no
 other caller pays for the lookup.
