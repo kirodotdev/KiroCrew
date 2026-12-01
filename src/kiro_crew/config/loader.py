@@ -524,6 +524,19 @@ def _agent_tier_model(
     return _template_model(config, kiro_agent or "", in_scope)
 
 
+def resolve_agent_tier_model(
+    config: KiroCrewConfig, agent_name: str | None = None, *, backend: str | None = None
+) -> str:
+    """The model *agent_name* itself sets, or ``""`` when it leaves the choice to the tiers below.
+
+    Tiers 1 and 2 of :func:`resolve_effective_model` under the same backend scope, so a
+    non-empty answer is exactly the case where that resolver's answer came from the
+    agent (its crew ``model``, the user's ``templates.<name>.model``, or the template
+    file's own ``model``) rather than from an app setting or the Default Model.
+    """
+    return _agent_tier_model(config, agent_name, _model_scope_filter(config, backend))
+
+
 def _model_scope_filter(config: KiroCrewConfig, backend: str | None = None) -> Callable[[str], str]:
     namespace = capabilities_for(
         config.agent.acp_backend if backend is None else backend

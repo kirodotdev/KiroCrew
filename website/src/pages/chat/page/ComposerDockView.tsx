@@ -274,7 +274,7 @@ interface ComposerDockViewProps {
   fastUnavailable?: string
   /** The active slot's KAS approve-for-me (the read's `approve_for_me` field). */
   approveForMe?: boolean
-  modelMarker: 'auto' | 'default' | null
+  modelMarker: 'auto' | 'default' | 'agent' | null
   pinModelToAgentMut: ReturnType<typeof useComposerChips>['pinModelToAgentMut']
   projectBranch: string
   projectGit: ReturnType<typeof useComposerChips>['projectGit']
@@ -777,6 +777,7 @@ export default function ComposerDockView({
               modelName={shownModel}
               modelIsInheritedDefault={modelMarker === 'default'}
               modelIsAutoChosen={modelMarker === 'auto'}
+              modelIsAgentSet={modelMarker === 'agent'}
               // The turn's model is Jev's to pick exactly when the routing gate
               // says so: the slot names no model, and the preview is on. Reads the
               // slot's RAW model, not `shownModel` -- that one substitutes the

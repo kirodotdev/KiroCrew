@@ -222,6 +222,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     _pinShownModel,
     chipDefault.settingsDefault,
     chipDefault.agentPinned,
+    chipDefault.agentModel,
   )
 
   return {

@@ -900,10 +900,15 @@ its own once the cache refreshes with a list that carries it.
   session on the install's harness, or one whose read has not loaded, shows no
   mark.
 - The composer chip's marker (`modelChipMarker` in `website/src/lib/model.ts`)
+  reads `agent` when a slot with no model of its own shows the model its agent
+  sets: `GET /api/agents/resolved-model` answers `agent_model: true` when tier 1 or
+  2 (the crew pin, `templates.<name>.model` or the template file's `model`) gave
+  its `model`, and the chip's hover and accessible name say the agent set it, not
+  the Default Model. That is display only; which model runs does not change. It
   reads `default` only when the model shown is the Settings default and the slot
-  takes it from there, and `auto` when the session was served a different model
-  for a slot that picked Auto or holds a withheld pin. A pin, an agent's own
-  model, or a default the surface cannot read carries no marker. When the config
+  takes it from there through an agent that sets none, and `auto` when the session
+  was served a different model for a slot that picked Auto or holds a withheld pin.
+  A pin, or a default the surface cannot read, carries no marker. When the config
   read or the agent-pin read fails (`useSettingsDefaultModel` reports `failed`),
   the composer shows an inline "failed to load config" notice instead.
 - When the configured list failed with `kiro_prerequisite_required` (kiro-cli's
