@@ -3956,14 +3956,22 @@ isolated run.
   `url.<base>.insteadOf` rewrites to the URL it is handed, so a URL already
   rewritten under that config would be rewritten twice. A checkout whose own
   config the paired probe refuses (a repository-level `credential.helper`) falls
-  back to the isolated fetch.
-- **What still fails closed.** The fetch runs from a scratch git directory under
-  the system `PATH`, so a helper loaded only through a conditional include on
-  the checkout's path, branch or remotes (`includeIf "gitdir:"`, `"onbranch:"`,
-  `"hasconfig:remote.*.url:"`) still does not run, and outside Windows neither
-  does a helper program git finds only on a `PATH` directory other than the
-  system bin directories and git's own exec path: that click reports
-  `git_fetch_failed`, and `kirocrew update` is unaffected.
+  back to the isolated fetch. The fetch runs from a scratch git directory outside
+  the checkout, where no conditional include on the checkout's path, branch or
+  remotes matches, so the global and system `credential.*` entries git resolves
+  for the checkout itself are handed to it
+  (`update_fetch._scratch_credential_pairs`): a helper that an
+  `includeIf "gitdir:"`, `"onbranch:"` or `"hasconfig:remote.*.url:"` selects
+  signs in. Which of the operator's conditional includes apply follows the
+  checkout's own path, branch and remotes, as for `kirocrew update` and a
+  terminal `git fetch` there. The checkout's own `credential.*` entries are never
+  handed over.
+- **What still fails closed.** Only `credential.*` is handed over, so any other
+  setting a conditional include selects for the checkout (a `core.sshCommand`,
+  say) does not reach the fetch. The fetch runs under the system `PATH`, so
+  outside Windows a helper program git finds only on a `PATH` directory other
+  than the system bin directories and git's own exec path does not run: that
+  click reports `git_fetch_failed`, and `kirocrew update` is unaffected.
 - **Who gets it.** A governed install (a security policy installed, an
   enterprise profile, the LTS edition, or `agent.mcp_registry_mode` turned on)
   always keeps the click isolated, so the operator's config is read only where
