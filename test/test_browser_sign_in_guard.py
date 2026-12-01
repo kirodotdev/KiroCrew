@@ -12,146 +12,31 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
+from browser_sign_in_guard_helpers import (
+    IDP,
+    PAGE,
+    SECRET,
+    SID,
+    SIGN_IN_URL,
+    TAB,
+    Provider,
+    Relay,
+    _cookie,
+    _guard,
+    _redirect,
+    _request,
+)
 
 from kiro_crew.browser_harness import credentials
 from kiro_crew.browser_harness import ops as harness_ops
 from kiro_crew.browser_harness import sign_in, sign_in_guard
-from kiro_crew.browser_harness.sign_in_guard import SignInGuard
 from kiro_crew.platform.defaults import DefaultBrowserCredentialProvider
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.synthetic_credentials import github_classic, synth
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import default_timeout
 
-SECRET = synth(32, seed=43)
-IDP = "signin.example.net"
-SIGN_IN_URL = f"https://{IDP}/start?return=https%3A%2F%2Fapp.example.com%2Fx"
-PAGE = "https://app.example.com/x"
-TAB = "T1"
-SID = "S1"
 #: Only turns a hang into a named failure; every wait here is on a signal.
 _HANG = default_timeout()
-
-
-class Relay:
-    """A CDP stand-in: records every send, keeps a jar per context."""
-
-    def __init__(self, *, keep_cookies: bool = True, tab_url: str = PAGE) -> None:
-        self.sent: list[tuple[str, dict[str, Any], str | None]] = []
-        self.jar: dict[str, list[dict[str, Any]]] = {}
-        self.keep_cookies = keep_cookies
-        self.tab_url = tab_url
-        self.on_tab_adopted: Any = None
-        self.on_tab_event: Any = None
-        self.adopted = {TAB: SID}
-
-    def session_context_ids(self) -> list[str]:
-        return ["C2"]
-
-    def context_of(self, target_id: str) -> str:
-        return "C1"
-
-    def opener_of(self, target_id: str) -> str:
-        return TAB if target_id == "P1" else ""
-
-    def adopted_sessions(self) -> dict[str, str]:
-        return dict(self.adopted)
-
-    def methods(self, name: str) -> list[dict[str, Any]]:
-        return [p for m, p, _ in self.sent if m == name]
-
-    async def send(
-        self, method: str, params: dict[str, Any] | None = None, session_id: str | None = None
-    ) -> dict[str, Any]:
-        params = params or {}
-        self.sent.append((method, params, session_id))
-        context = params.get("browserContextId", "")
-        if method == "Target.getTargetInfo":
-            return {"targetInfo": {"browserContextId": "C1", "url": self.tab_url}}
-        if method == "Storage.getCookies":
-            return {"cookies": [dict(c) for c in self.jar.get(context, [])]}
-        if method == "Storage.setCookies" and self.keep_cookies:
-            jar = self.jar.setdefault(context, [])
-            for cookie in params["cookies"]:
-                domain = cookie.get("domain") or urlsplit(cookie["url"]).hostname
-                jar[:] = [c for c in jar if (c["name"], c["domain"]) != (cookie["name"], domain)]
-                if cookie.get("expires") != 1:
-                    path = cookie.get("path") or "/"
-                    jar.append(
-                        {
-                            "name": cookie["name"],
-                            "domain": domain,
-                            "path": path,
-                            "value": cookie.get("value"),
-                        }
-                    )
-        return {}
-
-
-class Provider:
-    """A provider with both optional methods; records what it was asked."""
-
-    def __init__(self, answer: Any = None, *, hosts: Any = (IDP,)) -> None:
-        self.answer = answer if answer is not None else {"ok": True, "cookies": [_cookie()]}
-        self.hosts = hosts
-        self.asked: list[tuple[Any, str, str, tuple[Any, ...]]] = []
-
-    def name(self) -> str:
-        return "Test sign-in"
-
-    def domains(self) -> tuple[str, ...]:
-        return ("example.com",)
-
-    def sign_in_hosts(self) -> Any:
-        return self.hosts
-
-    def sign_in_for_origin(
-        self, target: Any, origin: str, sign_in_url: str, *, site_cookies: Any
-    ) -> Any:
-        self.asked.append((target, origin, sign_in_url, site_cookies))
-        if isinstance(self.answer, BaseException):
-            raise self.answer
-        return self.answer
-
-
-def _cookie(**extra: Any) -> dict[str, Any]:
-    return {"name": "site_token", "value": SECRET, "httpOnly": True, **extra}
-
-
-def _guard(relay: Relay, provider: Provider, *, held: bool = False) -> SignInGuard:
-    guard = SignInGuard(relay, provider, (IDP,), ("example.com",), ("example.com",))
-    guard.held = lambda _t: held
-    for tab in (TAB, "T2"):
-        guard.note_caller(tab, "dashboard:chat-1")
-    return guard
-
-
-def _redirect(location: str = SIGN_IN_URL, *, frame: str = TAB) -> dict[str, Any]:
-    return {
-        "method": "Fetch.requestPaused",
-        "params": {
-            "requestId": "R1",
-            "frameId": frame,
-            "resourceType": "Document",
-            "request": {"url": PAGE},
-            "responseStatusCode": 302,
-            "responseHeaders": [
-                {"name": "Location", "value": location},
-                {"name": "Set-Cookie", "value": f"state={SECRET}; Path=/; Secure"},
-            ],
-        },
-    }
-
-
-def _request(url: str, kind: str, *, frame: str = TAB) -> dict[str, Any]:
-    return {
-        "method": "Fetch.requestPaused",
-        "params": {
-            "requestId": "R2",
-            "frameId": frame,
-            "resourceType": kind,
-            "request": {"url": url},
-        },
-    }
 
 
 @pytest.fixture
@@ -551,21 +436,6 @@ async def test_two_tabs_bouncing_together_share_one_sign_and_both_reopen() -> No
     sessions = [sid for m, _p, sid in relay.sent if m == "Page.navigate"]
     assert sorted(sessions) == ["S1", "S2"]
     assert guard.take("T2")[-1]["outcome"] == "signed_in"
-
-
-@pytest.mark.asyncio
-async def test_a_redirect_to_another_listed_host_gets_no_cookies() -> None:
-    # The agent opened example.com; it 302s to app.example.com (listed, never signed),
-    # which bounces to sign-in. Another site gets nothing.
-    relay, provider = Relay(), Provider()
-    guard = _guard(relay, provider)
-    guard.begin(TAB, "https://example.com/")
-    hop = _redirect("https://app.example.com/x")
-    hop["params"]["request"]["url"] = "https://example.com/"
-    await guard.on_event(TAB, SID, hop)
-    await guard.on_event(TAB, SID, _redirect())
-    assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
 
 
 @pytest.mark.asyncio

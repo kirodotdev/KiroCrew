@@ -7,7 +7,8 @@ adds to it:
 
 - A ``navigate`` names its host to the guard (:meth:`SignInGuard.begin`), and a
   ``tabs new`` the host of the tab it opens (:meth:`SignInGuard.expect_new`), so a
-  redirect to a sign-in host for THAT host may be signed. Once a sign for it lands,
+  redirect to a sign-in host for THAT host, or for a listed site that host's own
+  redirect sent the navigation to, may be signed. Once a sign for it lands,
   the same URL is opened again here through ``ops.navigate_to``, so the agent gets a
   judged landing (the URL gate, the commit wait) rather than the aborted first one.
 - Every op, once it ends, waits for a sign in flight on the caller's tab, deletes

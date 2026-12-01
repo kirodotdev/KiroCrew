@@ -26,7 +26,11 @@ script that went to the sign-in host itself, the page the tab is on), never the
 sign-in URL. It must be ``https``, in BOTH ``domains()`` and
 ``browser.credentials.domains``, not a sign-in host, and either the host the agent's
 own ``navigate`` asked for (:meth:`SignInGuard.begin`) or a host already signed in
-this browser context (a renewal). Anything else is ``origin_not_requested``.
+this browser context (a renewal), or the page that navigation was redirected to:
+the sign-in bounce is the next answer of one chain of main-frame redirects that
+began, while the op runs, at a site the agent asked for, and every site of the
+chain is in both domain lists (:meth:`SignInGuard._note_hop`). Anything else is
+``origin_not_requested``.
 
 **Which cookies.** Each one the provider returns must name ``origin``'s host
 exactly (or no domain): it is written host-only (``url=origin``), ``secure``, as a
@@ -42,6 +46,7 @@ fixed reason code; never a URL, a cookie name or a value.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -162,6 +167,17 @@ def origin_of(url: Any) -> str:
         return ""
     host = parts.hostname.lower()
     return f"https://{host}" + (f":{port}" if port and port != 443 else "")
+
+
+def _hop_key(url: str) -> str:
+    """What a redirect hop is compared by: a digest of *url*'s origin, path and query,
+    so its size does not depend on what the site sent; ``""`` for no ``https`` origin."""
+    origin = origin_of(url)
+    if not origin:
+        return ""
+    parts = urlsplit(url)
+    page = "\n".join((origin, parts.path or "/", parts.query))
+    return hashlib.sha256(page.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def classify(event: Mapping[str, Any], hosts: Sequence[str]) -> tuple[str, str]:
@@ -297,6 +313,18 @@ class SignInGuard:
     #: Tab -> origins of URLs its caller's gate passed (the op's request, the tab's page):
     #: a same-origin sign-in hop (``/login``) is that origin's, whatever its path.
     _gated: dict[str, set[str]] = field(default_factory=dict)
+    #: Tab -> the last redirect of the chain its op's own navigation is in: the browser's
+    #: id of the request that was redirected, and the page it was sent to
+    #: (:func:`_hop_key`). Only the next answer of that same chain can match it. Dropped
+    #: when the chain ends or leaves the sites that may be signed, when the op ends and
+    #: when the settings change.
+    _hop: dict[str, tuple[str, str]] = field(default_factory=dict)
+    #: Tab -> the browser's id of the request that was the next answer of that chain
+    #: and ended it: when that answer is a sign-in bounce, the sign for that one request
+    #: is the op's own. Dropped with the next document the tab is answered with, when
+    #: the op ends, when the next one starts and when the settings change, so it never
+    #: outlives the op or the settings it was read under, and no other request can use it.
+    _bounced: dict[str, str] = field(default_factory=dict)
     #: Tab -> how many ops have started on it: a renewal re-opens only if none did since.
     _ops: dict[str, int] = field(default_factory=dict)
     _new_tabs: list[str] = field(default_factory=list)
@@ -375,6 +403,7 @@ class SignInGuard:
         if not isinstance(request_id, str):
             return
         action, sign_in_url = classify(event, self.hosts)
+        self._note_hop(target_id, event)
         if action == "continue" and self._off_gate_landing(target_id, event):
             # A page the guard re-opened went on to one its caller may not open.
             await self._answer(
@@ -416,12 +445,63 @@ class SignInGuard:
     def begin(self, target_id: str, requested_url: str) -> None:
         """An agent ``navigate`` to *requested_url* starts on *target_id*."""
         self._requested[target_id] = {host_of(requested_url)}
+        self._hop.pop(target_id, None)
+        self._bounced.pop(target_id, None)
         self._navigating.add(target_id)
         self._pass_gate(target_id, requested_url)
 
     def _pass_gate(self, target_id: str, url: str) -> None:
         if self._gate_allows(target_id, url):
             self._gated.setdefault(target_id, set()).add(origin_of(url))
+
+    def _note_hop(self, target_id: str, event: Mapping[str, Any]) -> None:
+        """Follow the chain of redirects the op's own navigation is in.
+
+        Only the main frame's document answers count, while an op that named a site
+        runs. A chain begins with an answer that no redirect led to, from a page on a
+        site the agent asked for; it goes on with the answer of the page its last
+        redirect named. Each such answer that redirects again, between ``https`` sites
+        that may be signed (:meth:`_allowed`), names the next page. Any other answer
+        ends the chain: one that is not a redirect, one from a page no such chain
+        named, one from or to a site that may not be signed. When the answer of the
+        named page ends it, that request is kept: if it is a sign-in bounce, its sign
+        is the op's own."""
+        if not self._main_document(target_id, event):
+            return
+        status = event.get("responseStatusCode")
+        url = str((event.get("request") or {}).get("url") or "")
+        redirects = isinstance(status, int) and 300 <= status < 400
+        location = _header(event, "location") if redirects else ""
+        to = _join(url, location) if location else ""
+        asked = self._requested.get(target_id, ())
+        begins = event.get("redirectedRequestId") is None and host_of(url) in asked
+        named = self._is_hop(target_id, event)
+        self._bounced.pop(target_id, None)
+        if (begins or named) and all(origin_of(u) and self._allowed(host_of(u)) for u in (url, to)):
+            self._hop[target_id] = (str(event.get("requestId")), _hop_key(to))
+            return
+        self._hop.pop(target_id, None)
+        if named:
+            self._bounced[target_id] = str(event.get("requestId"))
+
+    def _is_hop(self, target_id: str, event: Mapping[str, Any]) -> bool:
+        """Whether *event* is the answer of the page the chain's last redirect named."""
+        named = self._hop.get(target_id)
+        url = (event.get("request") or {}).get("url")
+        return (
+            named is not None
+            and event.get("redirectedRequestId") == named[0]
+            and _hop_key(str(url or "")) == named[1]
+        )
+
+    @staticmethod
+    def _main_document(target_id: str, event: Mapping[str, Any]) -> bool:
+        """Whether *event* is an answer to the tab's own document request."""
+        return (
+            event.get("frameId") == target_id
+            and event.get("resourceType") == "Document"
+            and isinstance(event.get("responseStatusCode"), int)
+        )
 
     def allow(self, target_id: str, requested_url: str) -> None:
         """*requested_url*'s host may be signed on *target_id*; the guard re-opens it."""
@@ -470,6 +550,8 @@ class SignInGuard:
         """The op on *target_id* ended (or was cut by a takeover): its signs end with it,
         so none re-opens a page the person has moved on from."""
         self._requested.pop(target_id, None)
+        self._hop.pop(target_id, None)
+        self._bounced.pop(target_id, None)
         self._navigating.discard(target_id)
         for task in self._pending.pop(target_id, set()):
             task.cancel()
@@ -637,6 +719,10 @@ class SignInGuard:
                 host in self._requested.get(target_id, ())
                 or host in self._requested.get(who, ())
                 or (context, host) in self._signed
+                or (
+                    target_id in self._bounced
+                    and self._bounced[target_id] == event.get("requestId")
+                )
             )
         ):
             return {**told, "reason": "origin_not_requested"}
@@ -908,6 +994,8 @@ def prepare(
         guard = SignInGuard(relay, provider, hosts, settings.domains, (), choice.headless)
         guard.held, guard.browse_denied = _tab_held, _keys_browse_denied
     guard.generation += 1
+    guard._hop.clear()  # named under the older domain lists
+    guard._bounced.clear()
     guard.provider, guard.settings_of, guard.allowed = provider, settings_of, settings.domains
     guard._want, guard.settled = hosts, False
     # On only once every session holds the hosts; off at once (signs stop).

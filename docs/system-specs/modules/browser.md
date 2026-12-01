@@ -588,9 +588,27 @@ whose response redirected (or of the page the tab is on, for a script that went 
 the sign-in host itself), never the sign-in URL, and it must be `https`, in both
 domain lists, not a sign-in host, and either a host the agent asked for in the
 op now running (its `navigate` URL, or a `tabs new` URL for the tab it opens; a
-`tabs new` that reuses a blank current tab counts for that tab). A redirect to
-another host, even a listed one, gets nothing unless that host was signed before or a host already
-signed in that browser context (`origin_not_requested` otherwise). The sign is
+`tabs new` that reuses a blank current tab counts for that tab), a host already
+signed in that browser context, or the page that op's own navigation was redirected
+to. For the last: while the op runs, the guard follows one chain of main-frame
+document redirects (`SignInGuard._note_hop`). A chain begins with an answer that no
+redirect led to, from a page on a site the agent asked for, and each redirect of it
+between `https` sites in both domain lists names the page it leads to (origin, path
+and query, kept as a digest beside the browser's id of the redirected request). A
+sign-in bounce is signed for its page's own origin only when it is the next answer
+of that chain, from exactly the page the last redirect named:
+`Fetch.requestPaused`'s `redirectedRequestId` must name that redirect's request.
+The op then opens the URL it asked for again. Any other answer ends the chain. The
+chain and what its bounce allows, which is the sign for that one request, are
+dropped when the op ends, when the next `navigate` starts and when the settings
+change; what the bounce allows also ends with the next document the tab is
+answered with, so a sign still being authorised then signs nothing. So any other
+redirect to another host, even a listed one, gets
+nothing (`origin_not_requested`): a frame's, a page that moved itself by script or
+that loaded before it bounced, another page of the listed site than the one the
+redirect named, a chain that began at, led to or passed through a site off the
+lists or a page that is not `https`, and every such redirect in a browser that
+does not report `redirectedRequestId`. The sign is
 registered before its request is answered, so the op that waits for it
 (`settle`) always sees it. One sign runs per context and host; a host
 signed under 30 s ago that bounces again is not signed again
