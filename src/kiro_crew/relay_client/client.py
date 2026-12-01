@@ -25,6 +25,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Set
 
 import aiohttp
 
+from kiro_crew.log_gate import info_past_default_gate
 from kiro_crew.relay_client.backoff import Backoff, CloseAction, ConnectionEnd, classify
 from kiro_crew.relay_client.connection import HostConnection, RelayTimings
 from kiro_crew.relay_client.ingress import CrewIngress
@@ -538,15 +539,22 @@ class RelayClient:
         # Otherwise a failed dial would discard work with no hand-off to replace it.
         if self._draining is not None:
             await self._draining.close(1000)
+        # Only a hand-off while the old one still serves leaves no gap; one that
+        # ended first was an outage, and the uptime starts again.
+        gapless = old.serving
         self._draining = old
         self._spawn(self._drain(old, old_run))
-        self.moves += 1
-        _info_past_default_gate(
-            "relay connection moved (%s); %d moves since the relay client started",
-            old.move_reason or "no reason given",
-            self.moves,
-        )
-        await self._now_connected(new, moved=True)
+        if await self._now_connected(new, moved=gapless):
+            self.moves += 1
+            # The default log gate drops INFO, so a move would otherwise show only
+            # as an uptime reset. One line per move needs no rate limit: each move
+            # first waits for a new connection to reach ``ready``.
+            info_past_default_gate(
+                logger,
+                "relay connection moved (%s); %d moves since the relay client started",
+                old.move_reason or "no reason given",
+                self.moves,
+            )
         return new, new_run
 
     async def _drain(self, old: HostConnection, old_run: "asyncio.Future[ConnectionEnd]") -> None:
@@ -572,7 +580,8 @@ class RelayClient:
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
-    async def _now_connected(self, conn: HostConnection, *, moved: bool = False) -> None:
+    async def _now_connected(self, conn: HostConnection, *, moved: bool = False) -> bool:
+        """Report *conn* as the live connection; ``False`` when it closed before that."""
         url = (self._credential.crew_url if self._credential else None) or self._crew_url_for(
             conn.endpoint_id
         )
@@ -584,7 +593,7 @@ class RelayClient:
             try:
                 await conn.send_token(self._credential)
             except ConnectionError:
-                return
+                return False
         self._state = STATE_CONNECTED
         self._error = ""
         if not (moved and self._connected_at):
@@ -597,6 +606,7 @@ class RelayClient:
             await self._lose_url()
             self._url = url
             await self._call(self._on_connect, url)
+        return True
 
     async def _lose_url(self) -> None:
         if self._url:
@@ -620,18 +630,6 @@ class RelayClient:
                     await conn.send_token(credential)
                 except ConnectionError:
                     logger.debug("a relay connection closed before its new token went out")
-
-
-def _info_past_default_gate(msg: str, *args: object) -> None:
-    """Write one INFO line while the ``kiro_crew`` level gate is at WARNING or below.
-
-    ``agent.log_level`` leaves the gate at WARNING by default, which drops INFO, so
-    a move would otherwise show only as an uptime reset. Same rule as
-    ``dashboard/ws_close_log.py``. One line per move needs no rate limit of its
-    own: each move first waits for a new connection to reach ``ready``.
-    """
-    if logger.isEnabledFor(logging.WARNING) and logger.manager.disable < logging.INFO:
-        logger.handle(logger.makeRecord(logger.name, logging.INFO, __file__, 0, msg, args, None))
 
 
 def _describe(end: ConnectionEnd) -> str:

@@ -14,7 +14,14 @@ import types
 from typing import Iterator, List, Tuple
 
 import pytest
-from relay_client_helpers import FakeCrew, FakeRelay, make_client, stop, valid_message
+from relay_client_helpers import (
+    FakeCrew,
+    FakeRelay,
+    make_client,
+    ready_frame,
+    stop,
+    valid_message,
+)
 
 from kiro_crew.relay_client.client import STATE_CONNECTED
 from kiro_crew.testing.wait import async_wait_until
@@ -128,6 +135,35 @@ async def test_a_1012_that_ends_a_drain_logs_how_many_requests_it_cut(gateway_lo
                 "relay move: the relay ended the old connection (1012) with 1 relayed "
                 "HTTP requests still open; they were cut"
             ]
+        finally:
+            crew.release.set()
+            await stop(client, ingress)
+
+
+async def test_a_move_whose_old_connection_ended_first_starts_the_uptime_again(
+    wall_clock,
+) -> None:
+    async with FakeRelay() as relay, FakeCrew() as crew:
+        client, _, ingress = make_client(relay, crew)
+        await client.start()
+        try:
+            old = await relay.next_leg()
+            await old.handshake()
+            await async_wait_until(lambda: client.state == STATE_CONNECTED)
+            connected_at = client.snapshot()["connected_at"]
+            (old_conn,) = client._live
+
+            await old.send(valid_message("frames/reconnect", 1))
+            new = await relay.next_leg()
+            await new.recv_type("hello")
+            # The relay ends the old connection before the replacement is ready:
+            # nothing served the endpoint in between.
+            await old.close(1012)
+            await async_wait_until(lambda: not old_conn.serving)
+            await new.send(ready_frame())
+            await async_wait_until(lambda: client.moves == 1)
+
+            assert client.snapshot()["connected_at"] > connected_at
         finally:
             crew.release.set()
             await stop(client, ingress)
