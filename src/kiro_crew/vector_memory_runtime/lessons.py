@@ -52,6 +52,7 @@ from kiro_crew.project_scope import (
     scope_is_admissible,
     scope_selector_is_inadmissible,
 )
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery, _RecallSpaceChanged
 
@@ -712,12 +713,17 @@ def count_lessons(store: VectorMemoryStore) -> int:
     seconds per client) must not pull every lesson row into memory just to
     ``len()`` it. Same predicate and ``_db_lock`` serialization as
     ``get_lessons``, so it is safe from executor threads and the loop
-    alike and always agrees with ``len(get_lessons())``.
+    alike and always agrees with ``len(get_lessons())``. Every recall reports it, so the
+    answer is kept until a write moves the store's change token (:mod:`count_cache`).
     """
-    rows = store._fetch_all_locked(
-        "SELECT COUNT(*) AS n FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
-    )
-    return int(rows[0]["n"]) if rows else 0
+
+    def count() -> int:
+        rows = store._fetch_all_locked(
+            "SELECT COUNT(*) AS n FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+        )
+        return int(rows[0]["n"]) if rows else 0
+
+    return _count_cache.cached_count(store, "lessons", count)
 
 
 def has_any_decodable_lesson(store: VectorMemoryStore) -> bool:

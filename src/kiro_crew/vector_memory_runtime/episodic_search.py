@@ -22,6 +22,7 @@ from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_v2
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE
 from kiro_crew.memory_index import recall_rows as _index_rows
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
@@ -1025,11 +1026,14 @@ def touch_last_accessed(store: VectorMemoryStore, mem_ids: list[str]) -> None:
         if not due:
             return
         stamp = vm._now_iso()
+        changes_before = store.db.total_changes
         store.db.executemany(
             f"UPDATE {store._epi_rel} SET last_accessed_at = ? WHERE id = ?{store._epi_guard}",
             [(stamp, m) for m in due],
         )
         store.db.commit()
+        # The stamp changes no count, so the next recall's lesson count stays a cache hit.
+        _count_cache.note_access_stamp(store, changes_before)
         for m in due:
             store._last_accessed_touch[m] = now
         if len(store._last_accessed_touch) > store._LAST_ACCESSED_CACHE_MAX:
