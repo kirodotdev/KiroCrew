@@ -394,13 +394,13 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
     onProposal={(proposal, operation) => { setDetailKey(null); edit.takeProposal(detail, proposal, operation) }} />
 
   return <div ref={rootRef} className="min-w-0" data-testid="memory-list">
-    {stacked ? <div className="space-y-4">{toolbar}<HeldUnderSheet cover={cover}>{list}</HeldUnderSheet>{detailPanel}</div> : <div className="flex gap-6">
+    {stacked ? <div className="space-y-4"><HeldUnderSheet cover={cover}><>{toolbar}{list}</></HeldUnderSheet>{detailPanel}</div> : <div className="flex gap-6">
       {/* The rail stays in view while the list scrolls, as tall as the window, and scrolls on its own. */}
       {!compact && <FilterRail open={railOpen} width={railWidth} onResize={resizeRail}>
         <FilterPanel bot={botName} capped view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range}
           trailing={railHide} />
       </FilterRail>}
-      <div className="min-w-0 flex-1 space-y-4">{toolbar}<HeldUnderSheet cover={cover}>{list}</HeldUnderSheet></div>
+      <HeldUnderSheet cover={cover}><div className="min-w-0 flex-1 space-y-4">{toolbar}{list}</div></HeldUnderSheet>
       <MemoryDetailSlide contentKey={detail ? detailKey : null}>{detailPanel}</MemoryDetailSlide>
     </div>}
     {sheet && <FilterSheet cover={cover} openRef={openSheet} phone={phone} canClear={activeFilterCount(view.filters) > 0} onClear={stable.clear}><FilterPanel bot={botName} view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range} /></FilterSheet>}
@@ -414,8 +414,8 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
  *  and the list then shows the latest answer. */
 type ListCover = { covered: boolean; release: () => void }
 
-/** The list, kept as it is while the phone's sheet covers it: a new answer or
- *  filter leaves the rows behind the sheet alone, since laying them out on each
+/** The toolbar and list, kept as they are while the phone's sheet covers them:
+ *  a new answer or filter leaves the page behind the sheet alone, since laying them out on each
  *  slider step would hold the sheet's frames. The sheet closing renders the
  *  latest list, at transition priority so the close animation keeps its frames. */
 function HeldUnderSheet({ cover, children }: { cover: ListCover; children: ReactElement }) {
