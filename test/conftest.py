@@ -388,6 +388,9 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_live_requested_auto_clients,
     _reset_user_rate_limit_pause,
 )
+from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_third_party_agent_tools,
+)
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_host_ssh_agent_in_registry_git_env,
 )
