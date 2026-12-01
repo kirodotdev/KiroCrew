@@ -160,8 +160,6 @@ function SettledSlider({ value, onSettle, resetKey, ...rest }: Omit<ComponentPro
   return <Slider {...rest} value={draft ?? value} onChange={next => { pending.current = next; setDraft(next) }} />
 }
 
-/** Rows a first render mounts at once: about what a phone screen shows. */
-export const FIRST_ROWS = 8
 // Rendering time a growing list may take per frame, leaving the rest of the
 // 16.7 ms frame for style, layout and paint.
 const FRAME_BUDGET_MS = 6

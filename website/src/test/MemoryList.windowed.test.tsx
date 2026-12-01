@@ -112,6 +112,26 @@ describe('the windowed memory list', () => {
     expect(seen.scrolledTo).toEqual([2])
   })
 
+  it('mounts a cached list straight into the window, never every row first', async () => {
+    api.memoryRecords.mockResolvedValue({ entries: [row(1), row(2), row(3)], total: 3, has_more: false, facets: {} })
+    const page = (store: string) => <div data-scroller="1"><MemoryList store={store} storeName="x" privateMemory selecting={false} onSelectingChange={() => {}} /></div>
+    const view = renderWithProviders(page('member-x'))
+    await screen.findByText('Value 3')
+    // Leave the list (switching stores remounts it), then come back to the cached answer.
+    view.rerender(<div />)
+    expect(screen.queryByText('Value 3')).toBeNull()
+    // A row that mounts and is then thrown away while the cached store comes back.
+    let discarded = 0
+    const observer = new MutationObserver(changes => changes.forEach(change => change.removedNodes.forEach(node => {
+      if (node instanceof HTMLElement) discarded += [...(node.matches('li') ? [node] : []), ...node.querySelectorAll('li')].filter(li => /Value \d/.test(li.textContent ?? '')).length
+    })))
+    observer.observe(document.body, { childList: true, subtree: true })
+    view.rerender(page('member-x'))
+    await screen.findByText('Value 1')
+    observer.disconnect()
+    expect(discarded).toBe(0)
+  })
+
   it('loads the next page when the windowed list reaches its end, not before', async () => {
     const page = (from: number, n: number, more: boolean) => ({ entries: Array.from({ length: n }, (_, i) => row(from + i)), total: 65, has_more: more, facets: {} })
     api.memoryRecords.mockImplementation((_store: string, _query: unknown, offset: number) => Promise.resolve(offset ? page(51, 15, false) : page(1, 50, true)))

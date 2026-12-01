@@ -32,7 +32,7 @@ import { MEMORY_QUERY_PREFIXES, memoryQueryRetry } from '../MemoryStoreCard'
 import { errorText, recordIdentity } from '../memoryRecordParts'
 import { MANUAL_LIMIT, useMemoryRecordEdit, useMemoryRecordSelection } from '../useMemoryRecordEdit'
 import { activeFilterCount, byMeaning, effectiveSort, filtersForKind, loadView, saveView, setConfidenceBound, toggleFilter, type KindTab, type ListView, type SearchMode } from './memoryListView'
-import { ActiveFilters, FIRST_ROWS, FilterPanel, KindPills, RecordRow, SavedTopics, SearchModeSwitch, SortControl, useFrameBudget, type ChipFilter, type VirtualItemAttrs } from './MemoryListParts'
+import { ActiveFilters, FilterPanel, KindPills, RecordRow, SavedTopics, SearchModeSwitch, SortControl, type ChipFilter, type VirtualItemAttrs } from './MemoryListParts'
 import { useMemoryTopics } from './memoryTopics'
 import { firstOfEach } from './memoryPaging'
 import { MemoryRecordDetail } from './MemoryRecordDetail'
@@ -429,8 +429,8 @@ function LoadingRows({ count }: { count: number }) {
 
 
 /**
- * The list's rows. A new answer is built a few rows a frame, so one landing
- * mid-drag never holds a frame; rows that did not change keep their place and
+ * The list's rows. Inside the page's scroll container only the rows in and near
+ * view mount (react-virtuoso); rows that did not change keep their place and
  * skip rendering (RecordRow is memoized).
  */
 function RecordList({ rows, loading, busy, footer, onEnd, onWindowed, sort, meaning, kind, selecting, isSelected, lockedRow, chip, detailKey, onOpen, actions, jumpFocus, landingKey, focusScrolled }: {
@@ -452,53 +452,34 @@ function RecordList({ rows, loading, busy, footer, onEnd, onWindowed, sort, mean
   jumpFocus: string | null; landingKey?: string; focusScrolled: MutableRefObject<boolean>
 }) {
   const { t } = useTranslation()
-  // `count` rows of `rows` are built; below them, the rest of the list it replaces.
-  // An empty list in between (a new search loading) leaves nothing to keep.
-  // The first list mounts a screenful at once; a later answer keeps the rows it
-  // shares with the list on screen and mounts the rest a frame budget at a time.
-  const [build, setBuild] = useState(() => ({ rows, count: Math.min(rows.length, FIRST_ROWS), prev: [] as MemoryRecord[] }))
-  const head = build.count >= build.rows.length ? build.rows : build.rows.slice(0, build.count)
-  const headKeys = head === build.rows ? null : new Set(head.map(recordIdentity))
-  const shown = headKeys ? [...head, ...build.prev.filter(row => !headKeys.has(recordIdentity(row)))] : head
-  if (build.rows !== rows) {
-    let same = 0
-    while (same < rows.length && rows[same] === shown[same]) same++
-    setBuild({ rows, count: build.rows.length ? same : Math.min(rows.length, FIRST_ROWS), prev: build.rows.length ? shown : [] })
-  }
   // The page's scroll container. With one, only the rows in and near view are
   // mounted (react-virtuoso), so an answer replacing rows lays out a screenful,
   // not the whole list. Without one (no layout, e.g. a test DOM) every row renders.
   const hostRef = useRef<HTMLDivElement>(null)
-  const [scroller, setScroller] = useState<HTMLElement | null>(null)
+  // `undefined` until the layout effect has looked: the first render mounts no row,
+  // so a cached list of many pages never mounts in full before the window takes it.
+  const [scroller, setScroller] = useState<HTMLElement | null | undefined>(undefined)
   useLayoutEffect(() => { setScroller(scrollParent(hostRef.current)) }, [])
   const windowed = !!scroller
   useLayoutEffect(() => { onWindowed?.(windowed) }, [onWindowed, windowed])
-  const building = !windowed && build.count < build.rows.length
-  const nextBatch = useFrameBudget()
-  useEffect(() => {
-    if (!building) return
-    const frame = requestAnimationFrame(time => { const add = nextBatch(time); setBuild(old => ({ ...old, count: old.count + add })) })
-    return () => cancelAnimationFrame(frame)
-  }, [building, build, nextBatch])
-  const listed = windowed ? rows : shown
-  const focused = jumpFocus ? listed.find(row => recordIdentity(row) === jumpFocus) : landingKey ? listed.find(row => row.id === landingKey) : undefined
+  const focused = jumpFocus ? rows.find(row => recordIdentity(row) === jumpFocus) : landingKey ? rows.find(row => row.id === landingKey) : undefined
   const focusRow = useRef<HTMLLIElement>(null)
   const virtuoso = useRef<VirtuosoHandle>(null)
   // Under a score sort, rows with no score come last, newest first; a divider marks where.
   const scoreSort = sort === 'confidence' || sort === 'importance' || sort === 'strength'
-  const firstUnscored = !scoreSort ? -1 : sort === 'strength' ? listed.findIndex(row => !row.decay)
-    : listed.findIndex(row => typeof row.importance !== 'number' || (sort === 'confidence') === (row.kind === 'episode'))
+  const firstUnscored = !scoreSort ? -1 : sort === 'strength' ? rows.findIndex(row => !row.decay)
+    : rows.findIndex(row => typeof row.importance !== 'number' || (sort === 'confidence') === (row.kind === 'episode'))
   const divider = firstUnscored > 0 && kind === 'all'
   useEffect(() => {
     if (!focused || focusScrolled.current) return
     if (windowed) {
       // A windowed row may not be mounted yet: scroll the list to it by its place.
-      const index = listed.indexOf(focused)
+      const index = rows.indexOf(focused)
       virtuoso.current?.scrollToIndex({ index: index + (divider && index >= firstUnscored ? 1 : 0), align: 'center' })
     } else if (focusRow.current) focusRow.current.scrollIntoView({ block: 'center' })
     else return
     focusScrolled.current = true
-  }, [focused, focusScrolled, windowed, listed, divider, firstUnscored])
+  }, [focused, focusScrolled, windowed, rows, divider, firstUnscored])
   const onSelect = useCallback((row: MemoryRecord) => actions.current.toggle(row), [actions])
   const onOpenRow = useCallback((row: MemoryRecord) => onOpen(recordIdentity(row)), [onOpen])
   const onEdit = useCallback((row: MemoryRecord) => actions.current.begin({ type: 'set', row }), [actions])
@@ -507,28 +488,28 @@ function RecordList({ rows, loading, busy, footer, onEnd, onWindowed, sort, mean
   const items = useMemo<ListItem[]>(() => {
     if (!rows.length && !footer) return []
     const out: ListItem[] = []
-    if (rows.length) listed.forEach((row, index) => { if (divider && index === firstUnscored) out.push('divider'); out.push(row) })
+    if (rows.length) rows.forEach((row, index) => { if (divider && index === firstUnscored) out.push('divider'); out.push(row) })
     // Shown after the last page of strong matches, where the weaker ones would follow.
     if (footer) out.push('footer')
     return out
-  }, [rows.length, listed, divider, firstUnscored, footer])
-  const rowPlace = useMemo(() => new Map(listed.map((row, index) => [row, index + 1])), [listed])
+  }, [rows, divider, firstUnscored, footer])
+  const rowPlace = useMemo(() => new Map(rows.map((row, index) => [row, index + 1])), [rows])
   const renderItem = (item: ListItem, attrs?: VirtualItemAttrs) => item === 'divider'
     ? <li key="divider" {...attrs} className="flex h-9 items-center border-b border-border bg-bg-hover px-4 text-[12px] text-muted">{t(DIVIDER_KEYS[sort as keyof typeof DIVIDER_KEYS])}</li>
     : item === 'footer' ? (isValidElement(footer) ? cloneElement(footer as ReactElement<VirtualItemAttrs>, { key: 'footer', ...attrs }) : null)
     // A windowed list holds only some rows, so each says its place among the loaded rows.
-    : <RecordRow key={recordIdentity(item)} {...attrs} {...(windowed ? { 'aria-setsize': listed.length, 'aria-posinset': rowPlace.get(item) } : {})} row={item} sort={sort} meaning={meaning} selecting={selecting} selected={isSelected(item)} chip={chip}
+    : <RecordRow key={recordIdentity(item)} {...attrs} {...(windowed ? { 'aria-setsize': rows.length, 'aria-posinset': rowPlace.get(item) } : {})} row={item} sort={sort} meaning={meaning} selecting={selecting} selected={isSelected(item)} chip={chip}
         selectDisabled={lockedRow(item)}
         open={detailKey === recordIdentity(item)} focus={item === focused} saved={item === focused && !jumpFocus} focusRef={item === focused ? focusRow : undefined}
         onSelect={onSelect} onOpen={onOpenRow} onEdit={onEdit} onForget={onForget} />
-  const stale = busy || (building && build.prev.length > 0)
+  const stale = busy
   // Contained, so a row mounting or changing restyles and lays out the list alone.
   // Not a live region when windowed: the window adds and removes rows as it
   // scrolls, and a live list would read each one out.
   const listProps = { className: `m-0 list-none overflow-hidden rounded-2xl border border-border bg-card p-0 transition-opacity [contain:content] ${windowed ? '[&>li]:[content-visibility:visible]' : ''} ${stale ? 'opacity-60' : ''}`, 'aria-busy': stale || undefined, 'aria-live': windowed ? undefined : 'polite' as const, 'aria-label': t('memoryV2.tab_memories') }
   return <div ref={hostRef}>
     {loading ? <LoadingRows count={3} />
-      : !items.length ? null
+      : !items.length || scroller === undefined ? null
       : scroller ? <Virtuoso<ListItem, ListContext> ref={virtuoso} customScrollParent={scroller} data={items} context={{ listProps }}
           increaseViewportBy={VIEWPORT_MARGIN} components={VIRTUAL_COMPONENTS} endReached={onEnd}
           computeItemKey={(_index, item) => typeof item === 'string' ? item : recordIdentity(item)}
