@@ -1,0 +1,766 @@
+"""Run an agent-sequence message cron job: one step after another, each on its own key.
+
+Each step claims its key's session, runs the step agent's turn, and hands back,
+releases and resets the key in its own ``finally``. The single-agent turn is
+:mod:`kiro_crew.slack.gateway_runtime.cron_turn`'s, and a step that fails for good
+stops its key's sub-agent runs with that module's ``_end_failed_cron_turn``.
+
+Orchestrator fields read: ``_cfg``, ``_cron_injecting``, ``cron_svc``, ``ctx_builder``,
+``sessions``, ``subagent_mgr``.
+
+Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
+see :mod:`kiro_crew.slack.gateway_runtime`.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import asyncio
+    import time
+
+    from kiro_crew.slack.gateway import (
+        SESSION_NOT_FOUND_GIVE_UP_TEXT,
+        SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
+        UNATTENDED_MCP_WAIT_SECS,
+        AcpError,
+        Any,
+        CronJob,
+        GatewayOrchestrator,
+        ToolApprovalPolicy,
+        _annotate_model_downgrade,
+        _annotate_model_fallback,
+        _annotate_partial_block,
+        _app_job_names_bot,
+        _apply_gate_verdict,
+        _cron_stream_with_posttoken_resume,
+        _CronCapture,
+        _dedup_text,
+        _defer_cron_before_dispatch,
+        _end_failed_cron_turn,
+        _GateTally,
+        _normalize_slot_key,
+        _result_hash,
+        _subagent_work_pending,
+        acp_error_after_tool_activity,
+        acp_error_is_session_not_found,
+        approval_wait_marker,
+        auto_job_approver,
+        cancelled_wait_raises,
+        configured_fallback_chain,
+        consume_reinjection,
+        cron_sequence_step_keys,
+        cron_tab_name,
+        dataclass,
+        declared_mcp_not_ready_note,
+        declared_mcp_note_change,
+        effective_job_approval_mode,
+        engine_attributed_model,
+        live,
+        logger,
+        note_turn_landed,
+        open_turn_crew_log,
+        persist_token_record_async,
+        provider_fallback_active,
+        provider_last_turn_usage,
+        provider_model_pin_partial,
+        publish_turn_identity,
+        read_context_tokens,
+        read_effective_agent,
+        rearm_reinjection,
+        record_interaction_event,
+        rollback_skill_bodies,
+        run_in_embed_pool,
+        settle_turn,
+        stop_reason_landed,
+        wait_for_declared_mcp,
+    )
+
+
+async def _cron_run_sequence(
+    self: GatewayOrchestrator, job: CronJob, cap: _CronCapture
+) -> str | None:
+    """Run an agent-sequence message job, one step after another.
+
+    Each step runs on its own session key (``cron_sequence_step_keys``: stable for a
+    persistent job, fresh on every run for a stateless one) and hands back,
+    releases and resets that key in its own ``finally``. A step that fails for good
+    stops its key's sub-agent runs there instead (``_end_failed_cron_turn``), and the
+    failure propagates.
+    """
+    msg, cron_execution = cap.msg, cap.cron_execution
+    cron_memory_store = cap.cron_memory_store
+    agents = cap.cron_agents
+    assert self.sessions is not None
+    assert self.ctx_builder is not None
+
+    @dataclass(frozen=True)
+    class _SequenceStep:
+        alias: str
+        kiro_agent: str | None
+        cwd: str | None
+        crew: str | None
+        dispatch_agent: str
+        session_key: str
+
+    # Resolve once per fire so the pre-loop comparison and dispatch
+    # use one runtime identity. Keep a list parallel to ``agents``:
+    # duplicate aliases are separate steps sharing one key.
+    steps: list[_SequenceStep] = []
+    # The job's own project directory is one per job, so every
+    # step runs in it; a job without one keeps each step's own workspace.
+    from kiro_crew.cron_service.fields import cron_session_cwd
+
+    # Read with the keys and kept for the whole run: the flag can be changed while
+    # the run is in flight, and every step follows the key it was given.
+    persistent = job.persistent_session
+    for agent, step_key in zip(agents, cron_sequence_step_keys(job, agents)):
+        # Off the loop: the workspace folder is resolved and judged on the filesystem.
+        _seq_kagent, _seq_cwd, _seq_crew = await asyncio.to_thread(
+            self._resolve_cron_agent,
+            cron_execution,
+            agent,
+            sequence_step=True,
+            template_namespace=_app_job_names_bot(
+                job, agent, live.snapshot() or getattr(self, "_cfg", None)
+            ),
+        )
+        _seq_cwd = await asyncio.to_thread(cron_session_cwd, job, _seq_cwd)
+        steps.append(
+            _SequenceStep(
+                alias=agent,
+                kiro_agent=_seq_kagent,
+                cwd=_seq_cwd,
+                crew=_seq_crew,
+                dispatch_agent=_seq_kagent or agent,
+                session_key=step_key,
+            )
+        )
+
+    # Sweep every per-step key before dispatching anything.
+    # Deferring mid-loop would replay completed steps on the next
+    # fire, so one mismatch defers the whole sequence instead.
+    for step in steps:
+        if not step.alias:
+            logger.error(
+                "Cron '%s': empty agent_sequence step cannot resolve a crew; "
+                "refusing to dispatch",
+                job.name,
+            )
+            _defer_cron_before_dispatch(
+                job,
+                f"cron '{job.name}': empty agent_sequence step cannot resolve a crew; "
+                "refusing to dispatch",
+            )
+            # The job's own configuration causes this refusal, so a
+            # retry meets it again: a plain one-shot is parked
+            # (``run_parks_one_shot``) instead of retried every floor.
+            job.refusal_cannot_clear = True
+            return None
+        _live_agent = self._retained_session_agent_mismatch(
+            job, step.session_key, step.dispatch_agent
+        )
+        if _live_agent is not None:
+            logger.info(
+                "Cron '%s': sequence step %r session retained under agent %r "
+                "but this fire resolves it to %r; deferring the whole sequence "
+                "rather than reusing its runtime",
+                job.name,
+                step.alias,
+                _live_agent,
+                step.dispatch_agent,
+            )
+            _defer_cron_before_dispatch(
+                job,
+                f"sequence step {step.alias!r} session retained under agent "
+                f"{_live_agent!r} with work pending; this fire resolves the "
+                f"step to {step.dispatch_agent!r} and will not run a partial "
+                "sequence",
+            )
+            return None
+        _live = self.sessions.get_provider(step.session_key) if self.sessions else None
+        if _live is not None and await self._cron_batch_kind_defers(
+            job, step.session_key, _live, reprojected=False
+        ):
+            return None
+
+    result_text = "_No response._"
+    # Each step's spec notices, kept apart from result_text because the next
+    # step's reply replaces it; the stored result carries all of them.
+    _seq_mcp_notes: list[str] = []
+    # Each step's (agent, missing-server note): the run keeps one combined
+    # note under the job's key, recorded only once the result is stored, so
+    # a step that raises or a superseded run delivers none.
+    _seq_step_notes: list[tuple[str, str]] = []
+    # Run-scoped for the same reason: a refused person-only directive.
+    _seq_directive_refusals: list[str] = []
+    _seq_downgraded = False
+    # Run-scoped: a sequence where one agent got a tool through has
+    # done work, even if a later agent was blocked outright.
+    _gate = _GateTally()
+    # The run's result is the last agent's reply: whether that reply was empty
+    # (for the duplicate check, as on the single-agent site), the session and
+    # client that wrote it, which deliver it, and that session's MCP report,
+    # read before the step's own reset clears it.
+    _seq_empty_reply = False
+    _seq_reply_key = ""
+    _seq_reply_client: Any = None
+    _seq_reply_mcp: dict[str, Any] | None = None
+    # Imported here: this module's functions run on the gateway's globals.
+    from kiro_crew.apps.own_agent_tools import app_run_of
+    from kiro_crew.dashboard.mate_thread_wakes import provider_mcp_payload
+    from kiro_crew.tracing import turns as trace_turns
+
+    for step in steps:
+        # Each agent is its own turn of the run's trace, not an attempt of the
+        # previous one; outside the re-load loop, so a re-run stays an attempt.
+        trace_turns.next_turn()
+        # One re-load per step when a live backend lost this step's
+        # session: the step is re-run on a fresh runtime that
+        # session/loads the same id. A second loss ends the fire.
+        _seq_snf_retry_used = False
+        while True:
+            _seq_snf_retry = False
+            _seq_snf_err = ""
+            agent = step.alias
+            agent_session_key = step.session_key
+            if self.cron_svc is not None:
+                self.cron_svc.register_active_session_key(job.id, agent_session_key)
+            if not persistent:
+                # As on the single-agent site: a stateless step's key is new on
+                # every fire, so its transcript is tagged for the residue prune
+                # once the key is active.
+
+                def tag_step_transcript(key: str = agent_session_key) -> None:
+                    from kiro_crew.history import ConversationLog
+
+                    ConversationLog().update_metadata(key, {"cron_run": "ephemeral"})
+
+                await asyncio.to_thread(tag_step_transcript)
+            _acq = False
+            # Set when this attempt fails the step for good (every raise below, not
+            # the Session-not-found re-load): the finally then stops the key's
+            # sub-agent runs instead of deferring its reset to them.
+            _seq_failed = False
+            # Whether a re-projection left this step holding the replay gap.
+            _seq_reprojected = False
+            # Post-compaction re-injection bookkeeping for the finally:
+            # consumed the one-shot flag / turn landed. The stream
+            # returns text only, so the completion's stop reason is
+            # captured through on_complete (last completion wins: a
+            # post-token resume's continuation is the turn that ended).
+            _seq_reinjection = False
+            _seq_landed = False
+            # None until a completion is observed: a stream that ends
+            # without one is not landed.
+            _seq_stop: dict[str, str | None] = {"reason": None}
+            # Whether the backend reported a completed compaction during
+            # the step's stream, which drops the session-start context.
+            _seq_compaction: dict[str, bool] = {"completed": False}
+
+            def _seq_note_complete(ev: Any, _box: dict[str, str | None] = _seq_stop) -> None:
+                _box["reason"] = str(getattr(ev, "stop_reason", "") or "")
+
+            def _seq_note_compaction(ev: Any, _box: dict[str, bool] = _seq_compaction) -> None:
+                if getattr(ev, "text", "") == "completed":
+                    _box["completed"] = True
+
+            try:
+                _seq_execution = cron_execution.with_template(
+                    step.dispatch_agent, step.crew or step.alias
+                )
+                (
+                    client,
+                    is_new,
+                    _resumed,
+                    _downgraded,
+                    _seq_token,
+                ) = await self._acquire_with_model_fallback(
+                    job,
+                    cron_execution,
+                    step.session_key,
+                    step.dispatch_agent,
+                    step.cwd,
+                    step.crew,
+                    execution=_seq_execution,
+                    replace_execution=True,
+                )
+                _seq_downgraded = _seq_downgraded or _downgraded
+                _acq = True
+                # As on the single-agent site: a stale KAS batch is reset and
+                # claimed again under the replay gap, closed after the release. The
+                # fence reads the token the acquire minted the instant its claim
+                # returned (before the rebind await), never the live session.
+                from kiro_crew.agent_sdk.spec_hooks import (
+                    reproject_unattended_claim,
+                    running_agent,
+                )
+
+                async def _seq_reclaim(
+                    _step: Any = step, _execution: Any = _seq_execution
+                ) -> tuple[tuple[Any, bool, bool], Any]:
+                    nonlocal _seq_downgraded
+                    got, fresh, resumed, downgraded, tok = await self._acquire_with_model_fallback(
+                        job,
+                        cron_execution,
+                        _step.session_key,
+                        _step.dispatch_agent,
+                        _step.cwd,
+                        _step.crew,
+                        execution=_execution,
+                        replace_execution=True,
+                    )
+                    _seq_downgraded = _seq_downgraded or downgraded
+                    return (got, fresh, resumed), tok.entry
+
+                # Past the sweep a step never defers, or the steps before it would
+                # replay: on a person's batch with sub-agent work on its key, it runs
+                # as projected.
+                from kiro_crew.agent_sdk.kas_project_hooks import scheduled_turn_reprojects
+
+                _seq_kind = scheduled_turn_reprojects(
+                    client
+                ) and not await self._cron_key_work_pending(agent_session_key)
+                _seq_reprojection = await reproject_unattended_claim(
+                    self.sessions,
+                    agent_session_key,
+                    running_agent(client, step.dispatch_agent or ""),
+                    (client, is_new, _resumed),
+                    _seq_reclaim,
+                    _seq_token,
+                    scheduled=_seq_kind,
+                )
+                client, is_new, _resumed = _seq_reprojection.claimed
+                _seq_reprojected = _seq_reprojection.reprojected
+                if _seq_reprojection.superseded:
+                    # A hard Stop replaced this step's session with a successor
+                    # another turn owns during the staleness probe: abandon the
+                    # fire. The finally releases and closes the gap.
+                    logger.info(
+                        "Cron '%s': step session replaced during re-projection; abandoning",
+                        job.name,
+                    )
+                    if step is steps[0]:
+                        # Nothing was sent on this fire, so it is retained like
+                        # every other undispatched exit, not recorded as a success.
+                        _defer_cron_before_dispatch(
+                            job, "the session was replaced by a Stop before this run started"
+                        )
+                    else:
+                        # Earlier steps already ran: a retry would replay them, so
+                        # the fire is not kept as never started, nor a success.
+                        job.last_status = "error"
+                        job.last_error = (
+                            f"the session of sequence step {step.alias!r} was replaced "
+                            "by a Stop; the steps before it ran, the rest did not"
+                        )
+                    return None
+                # Publish this turn's session identity so managed MCP
+                # tools resolve their parent session. The cron path was
+                # the ONE turn-running surface that skipped this (every
+                # other surface publishes — see messaging.identity), and
+                # under session sharing the runtime env carries no
+                # KIROCREW_SESSION_KEY and macOS sets no
+                # KIROCREW_HOST_PID, so the ancestor PID-walk over the
+                # per-turn pidfile mapping is the only identity source
+                # left. Without the publish, spawn_run resolved an
+                # empty parent ("notification only (parent=)") unless an
+                # unrelated surface happened to be mid-turn.
+                await publish_turn_identity(self.sessions, agent_session_key)
+                if persistent:
+                    # The step's crew log, which its ledger records into, filed
+                    # under the key's tab name: the name the ledger's
+                    # ``canonical_slot`` folds a session-less read of the key to. A
+                    # stateless step opens none, as on the single-agent site.
+                    open_turn_crew_log(
+                        client,
+                        session_key=agent_session_key,
+                        agent=step.dispatch_agent or "",
+                        resumed=_resumed,
+                        slot=_normalize_slot_key(cron_tab_name(agent_session_key)),
+                    )
+                if is_new:
+                    # Unattended: hold the first prompt (bounded) for the
+                    # agent spec's MCP servers, which nobody can reconnect.
+                    await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
+                # A compaction drops session-start context. Read-and-clear
+                # the one-shot flag so this turn re-injects it exactly
+                # once; the finally re-arms it if the turn never lands.
+                _seq_reinjection = consume_reinjection(self.sessions, agent_session_key)
+                # Off-loop: build_message embeds the episodic query.
+                full_message, _ = await run_in_embed_pool(
+                    self.ctx_builder.build_message,
+                    msg,
+                    is_new,
+                    agent_session_key,
+                    interactive=False,
+                    # The execution template, as dispatched: a crew
+                    # alias names no template file, and a private
+                    # crewmate's essentials refuse a missing one.
+                    agent=step.dispatch_agent,
+                    memory_store=cron_memory_store or None,
+                    execution_context=cron_execution,
+                    context_provider=client,
+                    resumed=_resumed,
+                    needs_reinjection=_seq_reinjection,
+                    minimal_context=job.minimal_context,
+                    request_prefix_context=cap.prior_result or None,
+                )
+                # The step agent's own spec hooks on a backend that never runs
+                # them (KAS): AgentSpawn and UserPromptSubmit before the prompt,
+                # PreToolUse on each permission request, Stop once it lands.
+                from kiro_crew.cron_service.turn_hooks import CronTurnHooks
+                from kiro_crew.messaging.script_hooks import with_hook_context
+
+                _seq_hooks = await CronTurnHooks.prepare(
+                    client,
+                    step.dispatch_agent,
+                    agent_session_key,
+                    msg,
+                    fresh_session=is_new and not _resumed,
+                )
+                full_message = await with_hook_context(
+                    full_message, await _seq_hooks.prompt_context()
+                )
+                # Wall clock for the cron agent turn: acp never assigns
+                # TurnUsage.duration_ms, so the row falls back to this.
+                # Brackets only the model turn — session acquisition and
+                # the episodic-query embed above are setup, not the turn.
+                _turn_t0 = time.monotonic()
+                result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
+                    client,
+                    full_message,
+                    job_name=job.name,
+                    directive_refusals=_seq_directive_refusals,
+                    on_resume=lambda: settle_turn(self.sessions, agent_session_key),
+                    # The gate resolves this session's governance profile, as it
+                    # does for a chat turn, and refuses when it cannot evaluate.
+                    # The agent is the step's alias or record name, the id a chat
+                    # turn on it hands the gate, so a task profile bound to that
+                    # name applies here; the template is for dispatch only.
+                    session_key=agent_session_key,
+                    agent=step.alias,
+                    app_run=app_run_of(job, client),
+                    unattended=True,
+                    approval_policy=(
+                        ToolApprovalPolicy.AUTO_APPROVE
+                        if effective_job_approval_mode(job.approval_mode) == "auto"
+                        else ToolApprovalPolicy.HOOK_BASED
+                    ),
+                    hooks=self.ctx_builder.hooks,
+                    # The job names the call it waits on, so its deadline can say so.
+                    # The card's requester line ends with the user-authored job
+                    # name, so it cannot forge the id or agent before it.
+                    on_tool_approval=approval_wait_marker(
+                        job,
+                        # ``auto`` is re-checked per request: a mid-turn deny asks instead.
+                        (
+                            auto_job_approver(
+                                self._interactive_approval(
+                                    "cron",
+                                    requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
+                                    on_host_decision=cancelled_wait_raises,
+                                )
+                            )
+                            if effective_job_approval_mode(job.approval_mode) == "auto"
+                            else self._interactive_approval(
+                                "cron",
+                                requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
+                                on_host_decision=cancelled_wait_raises,
+                            )
+                        ),
+                    ),
+                    on_tool_gate=_gate.note,
+                    on_complete=_seq_note_complete,
+                    on_compaction=_seq_note_compaction,
+                    fallback_models=configured_fallback_chain(),
+                    spec_hooks=_seq_hooks,
+                )
+                # The prompt reached the model and the turn completed, so
+                # the finally must NOT restore the re-injection flag --
+                # only for a succeeded stop reason.
+                _seq_landed = stop_reason_landed(_seq_stop["reason"])
+                if _seq_landed:
+                    # This step's release confirms what it received inline.
+                    note_turn_landed(self.sessions, agent_session_key)
+                    # Per-interaction telemetry, as every landed-turn engine
+                    # reports it: one event per step that landed.
+                    record_interaction_event(client, agent_session_key, "cron")
+                    await _seq_hooks.stop(result_text)
+                _seq_empty_reply = not result_text
+                if _seq_empty_reply:
+                    result_text = _gate.empty_reply_placeholder()
+                result_text = _annotate_model_fallback(
+                    result_text, client, stop_reason=_seq_stop["reason"]
+                )
+                _seq_reply_key, _seq_reply_client = agent_session_key, client
+                _seq_reply_mcp = provider_mcp_payload(client)
+                _seq_step_notes.append((agent, declared_mcp_not_ready_note(client)))
+                # The spec notices for this step's session, once per agent.
+                _seq_notices = _seq_hooks.notices()
+                if _seq_notices and _seq_notices not in _seq_mcp_notes:
+                    _seq_mcp_notes.append(_seq_notices)
+                logger.info("Cron '%s': agent '%s' completed", job.name, agent)
+
+                # ── Per-turn usage row: background spend. ──
+                try:
+
+                    _used, _window = read_context_tokens(client)
+                    _turn_usage = provider_last_turn_usage(client)
+                    if _carried_credits:
+                        # A resumed turn's post-turn read sees only the
+                        # continuation prompt; bill the interrupted
+                        # prompt's snapshotted credits too.
+                        _turn_usage.credits += _carried_credits
+                    await persist_token_record_async(
+                        agent_session_key,
+                        # Blank on a downgrade: the configured model was
+                        # unavailable and the default ran instead, so the
+                        # requested id would attribute spend to a model
+                        # that never executed. Blank defers to
+                        # model_source, which reports what actually ran.
+                        # A half-applied pair pin bills the bare
+                        # model that ran, not the suffixed pin, and an
+                        # engine fallback bills the model it moved to.
+                        (
+                            ""
+                            if (_seq_downgraded or provider_fallback_active(client))
+                            else engine_attributed_model(
+                                (job.model and provider_model_pin_partial(client))
+                                or job.model
+                                or "",
+                                client,
+                            )
+                        ),
+                        _turn_usage,
+                        provider=(self._cfg.agent.provider if hasattr(self, "_cfg") else "acp"),
+                        surface="cron",
+                        agent=read_effective_agent(client) or agent or "",
+                        context_used=_used,
+                        context_window=_window,
+                        elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
+                        model_source=client,
+                        trigger="cron",
+                    )
+                except Exception:
+                    logger.debug("usage row (cron seq) persist failed", exc_info=True)
+            except Exception as _seq_exc:
+                _seq_failed = True
+                if not acp_error_is_session_not_found(_seq_exc):
+                    raise
+                # Re-running the step re-sends its prompt, which
+                # could repeat a tool the lost turn already ran.
+                if acp_error_after_tool_activity(_seq_exc):
+                    raise AcpError(
+                        f"{SESSION_NOT_FOUND_NOT_REPLAYED_TEXT} {_seq_exc}"
+                    ) from _seq_exc
+                if _seq_snf_retry_used:
+                    raise AcpError(f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {_seq_exc}") from _seq_exc
+                # Spawning a sub-agent is tool activity, so a loss with THIS
+                # turn's sub-agents in flight took the no-replay arm above; this
+                # is work another turn left on the same key, still running or
+                # injecting. A re-run against the un-reset stale binding would
+                # only hit Session not found again, and a reset under that work
+                # is what the step gives up instead of. Decided here, while the
+                # step still holds the key, so the finally stops those runs
+                # before a waiting completion can claim the session.
+                if (
+                    self.subagent_mgr
+                    and await _subagent_work_pending(self.subagent_mgr, agent_session_key)
+                ) or self._cron_injecting.get(agent_session_key, 0) > 0:
+                    logger.info(
+                        "Cron '%s': lost session of step %r but sub-agents "
+                        "pending; not retrying this step",
+                        job.name,
+                        agent,
+                    )
+                    raise AcpError(f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {_seq_exc}") from _seq_exc
+                _seq_failed = False
+                _seq_snf_retry_used = True
+                _seq_snf_retry = True
+                _seq_snf_err = str(_seq_exc)
+                logger.warning(
+                    "Cron '%s': backend lost the session of step %r, "
+                    "re-loading it on a fresh runtime and retrying the step",
+                    job.name,
+                    agent,
+                )
+            finally:
+                # Before the reset below: a turn that consumed the
+                # post-compaction flag but never landed, or whose backend
+                # compacted the session, sets the flag so a session that
+                # survives (deferred reset) re-injects.
+                rearm_reinjection(
+                    self.sessions,
+                    agent_session_key,
+                    consumed=_seq_reinjection,
+                    landed=_seq_landed,
+                    compacted=_seq_compaction["completed"],
+                )
+                rollback_skill_bodies(self.ctx_builder, agent_session_key, landed=_seq_landed)
+                if _acq:
+                    try:
+                        # As on the single-agent site, a failed step ends its
+                        # conversation before its key is marked finished.
+                        if _seq_failed:
+                            await _end_failed_cron_turn(self.sessions, agent_session_key)
+                    finally:
+                        # Owed even when the run is cancelled meanwhile, as on
+                        # the single-agent site. This step is done with its key:
+                        # the last sub-agent's cleanup may retire it while the run
+                        # goes on.
+                        _finish_key = getattr(self.cron_svc, "finish_session_key", None)
+                        if callable(_finish_key):
+                            _finish_key(job.id, agent_session_key)
+                        self.sessions.release(agent_session_key)
+                        if _seq_reprojected:
+                            # After the release, as on the single-agent site.
+                            from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
+
+                            close_reprojection_gap(self.sessions, agent_session_key)
+                elif _seq_failed:
+                    # This attempt failed before it held the key: the key's runs
+                    # stop when no session is left under it, and the key itself
+                    # is retired below.
+                    await _end_failed_cron_turn(self.sessions, agent_session_key)
+                if _acq and _seq_failed:
+                    # The failed step stopped its key's runs above, so nothing
+                    # is left to defer to and the reaper needs no key of it.
+                    if self.cron_svc is not None:
+                        self.cron_svc.clear_active_session_key(job.id, agent_session_key)
+                elif _acq:
+                    # Mirror the single-agent finally below: defer the
+                    # reset when this agent's sub-agents are still
+                    # running, QUEUED behind the concurrency/stagger
+                    # gate, or mid-injection — _subagent_done resets
+                    # after the last one. Now that this path publishes
+                    # turn identity, a non-final agent's spawn_run
+                    # resolves a REAL parent key, so an unconditional
+                    # reset here would tear down the session a pending
+                    # completion is about to inject into (cold-starting
+                    # a context-free replacement) and the completion's
+                    # own cleanup would clear the reaper registration
+                    # for the NEXT agent's still-in-flight turn.
+                    _has_pending = bool(
+                        self.subagent_mgr
+                        and await _subagent_work_pending(self.subagent_mgr, agent_session_key)
+                    )
+                    _has_injecting = self._cron_injecting.get(agent_session_key, 0) > 0
+                    if _has_pending or _has_injecting:
+                        logger.info(
+                            "Cron '%s': deferring reset of %s, subagents pending",
+                            job.name,
+                            agent_session_key,
+                        )
+                    else:
+                        # skip_if_busy: as in the single-agent finally, a tab
+                        # turn that took the key after the release above is
+                        # left running rather than killed. skip_if_injecting:
+                        # as there, a hand-off that began after the read above
+                        # keeps the session and its key.
+                        reset = await self.sessions.reset(
+                            agent_session_key, skip_if_busy=True, skip_if_injecting=True
+                        )
+                        if not reset and self._cron_injecting.get(agent_session_key, 0) > 0:
+                            logger.info(
+                                "Cron '%s': deferring reset of %s, an injection began",
+                                job.name,
+                                agent_session_key,
+                            )
+                        else:
+                            if not reset and self.sessions.is_busy(agent_session_key):
+                                logger.info(
+                                    "Cron '%s': not resetting %s, another turn holds it",
+                                    job.name,
+                                    agent_session_key,
+                                )
+                            if self.cron_svc is not None:
+                                self.cron_svc.clear_active_session_key(job.id, agent_session_key)
+                else:
+                    # The step's claim failed: with no session under its key the
+                    # reaper has nothing to end, so the key is retired.
+                    if self.cron_svc is not None and not self.sessions.has_session(
+                        agent_session_key
+                    ):
+                        self.cron_svc.clear_active_session_key(job.id, agent_session_key)
+            if not _seq_snf_retry:
+                break
+            # The finally above defers its reset while sub-agents
+            # are pending so a completion about to inject is not
+            # torn down; honour that same deferral here. Work pending
+            # before the release gave the step up there already; this
+            # is work that appeared after it (a turn that took the key
+            # in the gap). The step does not hold the key here and a
+            # session is registered there, so the give-up leaves that
+            # session and its runs alone and the reset to
+            # _subagent_done (a re-run against the un-reset stale
+            # binding would only hit Session not found again).
+            _retry_has_pending = bool(
+                self.subagent_mgr
+                and await _subagent_work_pending(self.subagent_mgr, agent_session_key)
+            )
+            _retry_has_injecting = self._cron_injecting.get(agent_session_key, 0) > 0
+            if _retry_has_pending or _retry_has_injecting:
+                logger.info(
+                    "Cron '%s': lost session of step %r but sub-agents "
+                    "pending; deferring reset and not retrying this step",
+                    job.name,
+                    agent,
+                )
+                raise AcpError(f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {_seq_snf_err}")
+            # A turn that took the key after the finally's release (the
+            # job's dashboard tab shares it) is not torn down for the retry.
+            # A retry against the un-reset stale binding would
+            # only hit Session not found again, so give the step up.
+            if not await self.sessions.reset(
+                agent_session_key, skip_if_busy=True
+            ) and self.sessions.is_busy(agent_session_key):
+                logger.info(
+                    "Cron '%s': lost session of step %r but another turn "
+                    "holds it; not resetting and not retrying this step",
+                    job.name,
+                    agent,
+                )
+                raise AcpError(f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {_seq_snf_err}")
+    _seq_note = "\n".join(f"Warning: {agent}: {note}." for agent, note in _seq_step_notes if note)
+    _seq_missing = declared_mcp_note_change(f"cron:{job.id}", _seq_note, record=False)
+    if _seq_missing:
+        _seq_mcp_notes.insert(0, _seq_missing)
+
+    def _seq_annotated(text: str) -> str:
+        if _seq_directive_refusals:
+            text = "\n\n".join([*_seq_directive_refusals, text])
+        if _seq_downgraded:
+            text = _annotate_model_downgrade(job, text)
+        return _annotate_partial_block(text, _gate)
+
+    _seq_reply = result_text
+    result_text = _seq_annotated(
+        "\n".join(_seq_mcp_notes) + "\n\n" + _seq_reply if _seq_mcp_notes else _seq_reply
+    )
+    # As on the single-agent site, the duplicate check carries the run's full
+    # missing-server note rather than the warning printed only when that set
+    # changes, and leaves out the spec notices that lead every run.
+    _seq_dedup = _seq_annotated(f"{_seq_note}\n\n{_seq_reply}" if _seq_note else _seq_reply)
+    rh = _result_hash(_dedup_text(_seq_dedup, _gate, empty_reply=_seq_empty_reply))
+    job.set_run_result(result_text)
+    declared_mcp_note_change(f"cron:{job.id}", _seq_note)
+    # This path owns the same verdict as the single-agent one, so a
+    # multi-agent job's failure counter moves in both directions —
+    # which is what keeps auto-pause both reachable and clearable.
+    _apply_gate_verdict(job, _gate)
+    # The result reaches the job's tab, the bell, Slack and a channel as a
+    # single-agent run's does, from the session of the agent that wrote it. No
+    # context meter or turn footer goes with it: the tab runs on the job's own
+    # key, which is none of the agents' sessions, and the run was several turns.
+    return await self._deliver_cron_agent_result(
+        job,
+        _seq_reply_key,
+        _seq_reply_client,
+        result_text,
+        rh,
+        None,
+        None,
+        mcp_report=_seq_reply_mcp,
+    )
