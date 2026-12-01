@@ -782,6 +782,10 @@ def _adversarial() -> list[tuple[str, Callable[[int], str]]]:
         ("url_repeat", fill("https://")),
         ("url_nested_query", fill("a://h/?state=")),
         ("anthropic_near", fill("sk-ant-api0")),
+        # Glued tokens: every ``pypi-`` glued to the last, and one long first token
+        # whose every length could end where a second token starts.
+        ("pypi_glued", fill("pypi-" + "x" * 8)),
+        ("pair_long_first", fill(" pypi-" + "M" * 1024)),
         ("b64_run", fill("A")),
         ("session_run", fill("A", lead="SessionToken=")),
         ("mask_run_lower", fill("x")),
