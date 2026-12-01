@@ -445,6 +445,7 @@ export default function SessionTabStrip({ tabs, pinned = NO_PINS, activeKey, cue
         }`}
       >
         <span
+          aria-hidden="true"
           data-testid={`session-tab-status-${status}`}
           className="shrink-0 inline-flex items-center justify-center"
         >
