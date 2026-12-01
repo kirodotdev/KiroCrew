@@ -1,8 +1,9 @@
 """The Windows rm floor's PowerShell reading: filters and comma arrays.
 
-``-Include`` / ``-Filter`` narrow a wildcard target to its matches, and a comma after a
-parameter's value goes on with that parameter's array. Each test forces ``IS_WINDOWS`` on,
-so it gives the same result on a Linux, macOS or Windows runner.
+A bound ``-Include`` / ``-Filter`` that is not match-all narrows its target to the
+matches, a comma after a parameter's value goes on with that parameter's array. Each
+test forces ``IS_WINDOWS`` on, so it gives the same result on a Linux, macOS or Windows
+runner.
 """
 
 from __future__ import annotations
@@ -19,13 +20,18 @@ pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
 
 #: Main allows every one of these (it has no PowerShell reading), and so does the floor.
 _ALLOWED = (
-    # a filter narrows a wildcard under home or a root to its matches
+    # a filter that names something narrows a home or root target, wildcard or not
     r"Remove-Item -Path $HOME\* -Recurse -Include *.tmp",
     r"Remove-Item -Path C:\* -Recurse -Force -Filter *.tmp",
     r"Remove-Item -Recurse -Force ~\* -Include *.tmp, *.log",
     r"Remove-Item -Include *.tmp -Recurse -Force ~\*",
-    r"Remove-Item -Path $HOME\* -Recurse -Include:*.tmp",
+    r"Remove-Item -Path $HOME\* -Recurse -Include:*.TMP",
     r"Remove-Item -Path $HOME\* -Recurse -Include *.tmp -Exclude *.log",
+    r"Remove-Item -Recurse -Force $HOME -Include *.tmp",
+    r"Remove-Item -Recurse -Force ~ -Filter *.tmp",
+    r"Remove-Item -Recurse -Force C:\ -Filter *.tmp ",
+    r"Remove-Item -Recurse -Force C:/ -Include 'a*', 'b*'",
+    r"Remove-Item -Path $HOME\*, $HOME -Recurse -Include *.tmp",
     # after a parameter that takes an array, a comma goes on with that parameter
     r"Remove-Item -Recurse -Force ./build -Exclude *.tmp, ~",
     r"Remove-Item -Recurse -Force ./build -Exclude *.tmp ,~",
@@ -35,13 +41,26 @@ _ALLOWED = (
 )
 #: Each of these deletes home or a drive root, or all of it bar an exclusion.
 _REFUSED = (
-    # the folder itself is a wipe, filter or not; a wildcard needs a filter to be one
-    r"Remove-Item -Recurse -Force $HOME -Include *.tmp",
-    r"Remove-Item -Recurse -Force C:\ -Filter *.tmp ",
-    r"Remove-Item -Recurse -Force ~ -Filter *.tmp",
-    r"Remove-Item -Path $HOME\* -Recurse -Exclude *.log",
+    # no filter, a filter that matches everything, or only -Exclude: nothing is narrowed
     r"Remove-Item -Path $HOME\* -Recurse",
-    r"Remove-Item -Path $HOME\*, $HOME -Recurse -Include *.tmp",
+    r"Remove-Item -Path $HOME\* -Recurse -Exclude *.log",
+    r"Remove-Item -Recurse -Force $HOME -Exclude *.log",
+    r"Remove-Item -Path ~\* -Recurse -Force -Include *",
+    r"Remove-Item -Path C:\* -Recurse -Force -Filter *",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include *.*",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include **",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include ?*",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Filter *?",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include:*",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include:",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include '*'",
+    r'Remove-Item -Path $HOME\* -Recurse -Force -Include "*.*"',
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include *.tmp, *",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include *.tmp,*",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include *.tmp -Include *",
+    r"Remove-Item -Recurse -Force $HOME -Include *",
+    r"Remove-Item -Recurse -Force ~ -Filter *.*",
+    r"Remove-Item -Recurse -Force C:\ -Filter * ",
     # a comma list on the positional or -Path value is all targets
     r"Remove-Item -Recurse -Force ./build, ~",
     r"Remove-Item -Recurse -Force ./build,~",
@@ -56,7 +75,7 @@ _REFUSED = (
 
 
 @pytest.mark.parametrize("command", _ALLOWED)
-def test_a_filtered_wildcard_or_an_array_element_is_not_a_wipe(
+def test_a_narrowed_target_or_an_array_element_is_not_a_wipe(
     monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
@@ -64,7 +83,7 @@ def test_a_filtered_wildcard_or_an_array_element_is_not_a_wipe(
 
 
 @pytest.mark.parametrize("command", _REFUSED)
-def test_the_folder_itself_and_a_positional_list_stay_refused(
+def test_an_unnarrowed_target_and_a_positional_list_stay_refused(
     monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)

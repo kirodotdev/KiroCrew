@@ -1,4 +1,4 @@
-+183
++192
 On Windows the rm floor reads PowerShell Remove-Item and its aliases (rm only when
 -Recurse and -Force both bind) with
 -Recurse, binding its parameters the way PowerShell does (-WhatIf and -Recurse:$false
@@ -10,6 +10,6 @@ bare C: or C:* is drive-relative) as the root target. In the rm reading the f of
 The PowerShell reading matches $HOME / ${HOME} in any case, as PowerShell does. A view with the \ after a drive letter or ~/$HOME read as / lets C:\ or ~\ followed
 by a parameter stay its own word. Linux and macOS verdicts are unchanged; the views only
 add refusals. A -WhatIf exempts only when bare or glued to $true / 1, and the view keeps
-a backslash-newline continuation. A wildcard under home or a root that -Include or
--Filter narrows is not a wipe, and a comma goes on with the array of the parameter
+a backslash-newline continuation. A target that an -Include or -Filter that is not
+match-all narrows is not a wipe, and a comma goes on with the array of the parameter
 before it.

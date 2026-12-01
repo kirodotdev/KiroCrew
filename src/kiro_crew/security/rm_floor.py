@@ -122,6 +122,7 @@ _PS_ALIASES = dict(
 )
 #: Windows only. cmd deletes whose ``/s`` recurses: rd/rmdir the tree, del/erase its files.
 _CMD_REMOVE_WORDS = frozenset({"rd", "rmdir", "del", "erase"})
+_PS_MATCH_ALL_RE = re.compile(r"[*?]+(?:\.[*?]+)*")
 _WINDOWS_CAN_FIRE_RE = re.compile(r"(?i)remove-item|\b(?:ri|rd|del|erase)\b")
 #: A cmd switch word: ``/s``, ``/Q``, ``/s/q``, ``/a:h``. A bare ``/`` is an operand.
 _CMD_SWITCH_RE = re.compile(r"(?:/[A-Za-z?][-:A-Za-z]*)+")
@@ -336,6 +337,14 @@ def _ps_target_kind(word: str) -> "str | None":
     return _target_kind(word.upper() if word[:1] == "$" else word, git_bash=False)
 
 
+def _ps_narrows(value: str) -> bool:
+    """A PowerShell ``-Include`` / ``-Filter`` value word (one array of comma-separated
+    patterns) names something narrower than everything. Empty, and a pattern made only of
+    ``*`` and ``?`` (``*``, ``*.*``, ``**``, ``?*``), match all and narrow nothing."""
+    names = [p for piece in value.split(",") if (p := piece.strip("'\" "))]
+    return bool(names) and not any(_PS_MATCH_ALL_RE.fullmatch(p) for p in names)
+
+
 def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
     """The targets a PowerShell ``Remove-Item -Recurse`` (or an alias) or a cmd
     ``rd``/``rmdir``/``del``/``erase /s`` wipes. Both readings are tried; each only adds."""
@@ -350,7 +359,8 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
         waiting_param = ""  # the parameter that value belongs to
         last: "str | None" = None  # the role of the word just read, while a comma may go on
         last_comma = False  # that word ended in ``,``: the next word is the same array
-        filtered = False  # ``-Include`` / ``-Filter`` bind a value: a wildcard target is a filter
+        last_param = ""  # the parameter the word just read was a value of
+        narrows: dict[str, bool] = {}  # ``-Include`` / ``-Filter``: every value word narrows
         done = False  # after ``--`` every word is a path, ``-WhatIf`` and ``-Exclude`` too
         for arg in args:
             if arg == "--" and not waiting and not done:
@@ -363,8 +373,11 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
                 role = last if joined and last is not None else waiting
                 if role in ("", "path"):
                     operands.extend(arg.split(","))  # ``C:\,D:\`` is a list of two paths
-                filtered = filtered or waiting_param in ("include", "filter")
-                last, last_comma, waiting, waiting_param = role, arg.endswith(","), "", ""
+                holder = last_param if joined else waiting_param
+                if holder in ("include", "filter"):
+                    narrows[holder] = narrows.get(holder, True) and _ps_narrows(arg)
+                last, last_comma, waiting = role, arg.endswith(","), ""
+                last_param, waiting_param = holder, ""
                 if done:
                     last = None
                 continue
@@ -381,21 +394,17 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
             elif role != "switch" and glued:
                 if role == "path":
                     operands.extend(value.split(","))
-                filtered = filtered or (param in ("include", "filter") and value != "")
-                last, last_comma = role, value.endswith(",")
+                if param in ("include", "filter"):
+                    narrows[param] = narrows.get(param, True) and _ps_narrows(value)
+                last, last_comma, last_param = role, value.endswith(","), param
             elif role != "switch":
                 waiting, waiting_param = role, param
         if flags["recurse"] and not flags["whatif"] and (flags["force"] or not ps_rm):
-            # a wildcard under home or a root (``$HOME\*``) that ``-Include`` / ``-Filter``
-            # narrow deletes only the matches; the folder itself, ``-Exclude`` or none
-            # of them narrowing, is still a wipe
-            # shortcut: any -Include / -Filter value counts, even ``*``, which matches
-            # everything; read the pattern if a bare ``*`` has to stay refused.
-            kinds |= {
-                kind
-                for arg in operands
-                if (kind := _ps_target_kind(arg)) and not (filtered and arg.endswith("/*"))
-            }
+            # a target that an ``-Include`` / ``-Filter`` narrows (``$HOME\*``, ``~``, ``C:\``)
+            # loses only the matches; ``-Exclude`` alone, or a filter that matches
+            # everything, narrows nothing
+            if not any(narrows.values()):
+                kinds |= {kind for arg in operands if (kind := _ps_target_kind(arg))}
     if name in _CMD_REMOVE_WORDS:
         switches = [arg for arg in args if _CMD_SWITCH_RE.fullmatch(arg)]
         if any(re.search(r"(?i)/s(?![a-z])", arg) for arg in switches):
