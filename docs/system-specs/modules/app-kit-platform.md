@@ -11560,9 +11560,13 @@ a program that keeps running while the app reads its output, and hands back a
 - *Reaped with its owner.* Every live child is in its process's registry
   (`sandboxed_child_host._REGISTRY`) by app name, and so is a start that is past the
   grant and still launching. An in-process app's are stopped by
-  `teardown_app_runtime` after the app's own shutdown hooks (and by
-  `stop_app_hooks_for_uninstall`), a child that does not confirm its stop being a
-  teardown failure, and by the gateway's shutdown (`hooks_integration.on_gateway_shutdown`),
+  `hooks_integration.on_app_disable`, after the app's own `on_shutdown` and before its
+  routes and modules go, so by every teardown that unloads the app's code: the dashboard's
+  `teardown_app_runtime`, `stop_app_hooks_for_uninstall`, and the hook reconciler's for a
+  reload, a denied reinstall or a disable made outside the gateway. A child that does not
+  confirm its stop is a teardown failure (`sandboxed_children`), and the reconciler keeps
+  the app's loaded record and retries. They are also stopped by the gateway's shutdown
+  (`hooks_integration.on_gateway_shutdown`),
   which asks every tree to end and waits for them beside the backend sweep, cut at the
   same `_BACKEND_STOP_BUDGET_SECS` so the two take no more of the graceful budget than
   that sweep alone; a tree still ending at the cut ends with the process.

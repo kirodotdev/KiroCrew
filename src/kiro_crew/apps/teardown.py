@@ -228,8 +228,17 @@ async def stop_sandboxed_children(name: str) -> str | None:
     return None
 
 
+#: ``on_app_disable`` result keys whose ``failed:`` value is third-party code still
+#: running, and how a teardown failure names each.
+_RESIDUAL_EXECUTION = {
+    "cron_cleanup": "cron cleanup",
+    "startup_cleanup": "startup cleanup",
+    "sandboxed_children": "sandboxed children stop",
+}
+
+
 async def _note_children_left(name: str, failures: list[str]) -> None:
-    """Stop *name*'s sandboxed children here, whatever its hooks did; note what is left."""
+    """Stop *name*'s sandboxed children when ``on_app_disable`` raised; note what is left."""
     if (note := await stop_sandboxed_children(name)) is not None:
         failures.append(redact(note))
 
@@ -486,10 +495,9 @@ async def teardown_app_runtime(
         # on and the operator had no way to learn state was dropped.
         if hooks_result:
             for key, value in hooks_result.items():
-                if key in {"cron_cleanup", "startup_cleanup"} and isinstance(value, str):
+                if key in _RESIDUAL_EXECUTION and isinstance(value, str):
                     if value.startswith("failed:"):
-                        label = "cron cleanup" if key == "cron_cleanup" else "startup cleanup"
-                        _fail(f"{label} incomplete: {value}")
+                        _fail(f"{_RESIDUAL_EXECUTION[key]} incomplete: {value}")
                     else:
                         _warn(value)
                 elif key == "hooks_shutdown" and value == "failed":
@@ -501,13 +509,10 @@ async def teardown_app_runtime(
     except Exception as exc:  # noqa: BLE001 - a failed hook must not skip the rest
         logger.warning("shutdown hooks failed for app %r: %s", name, exc, exc_info=True)
         _fail(f"hooks disable failed: {exc}")
-
-    # After the app's own shutdown code, which may stop its children itself: whatever
-    # long-lived sandboxed child it still holds in this process is third-party code
-    # running, so one that does not confirm its stop is a failure.
-    children_note = await stop_sandboxed_children(name)
-    if children_note is not None:
-        _fail(children_note)
+        # ``on_app_disable`` stops the app's sandboxed children; when it raised, they
+        # are stopped here, since each is third-party code still running.
+        if (children_note := await stop_sandboxed_children(name)) is not None:
+            _fail(children_note)
 
     # The backend process is stopped for EVERY app, self-managed included: it is the
     # thing actually executing third-party code.
@@ -611,7 +616,6 @@ async def stop_app_hooks_for_uninstall(name: str, *, state: Any = None) -> Teard
         failures.append(redact(f"hooks disable failed: {exc}"))
         await _note_children_left(name, failures)
         return TeardownResult(warnings=[], failures=failures)
-    await _note_children_left(name, failures)
     for key, value in (result.items() if isinstance(result, dict) else ()):
         if key == "hooks_shutdown":
             if value == "failed":

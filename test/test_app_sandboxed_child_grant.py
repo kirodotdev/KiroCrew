@@ -530,7 +530,10 @@ def test_a_start_whose_grant_read_spans_a_disable_is_refused(
     assert sandboxed_child_host.live_children(APP) == ()
 
 
-def test_teardown_and_uninstall_report_a_child_that_did_not_stop(monkeypatch) -> None:
+_LEFT = "failed: 2 sandboxed child process tree(s) did not confirm they stopped"
+
+
+def test_a_child_that_did_not_stop_is_a_teardown_and_uninstall_failure(monkeypatch) -> None:
     asked: list[str] = []
 
     async def left(name: str) -> int:
@@ -542,17 +545,79 @@ def test_teardown_and_uninstall_report_a_child_that_did_not_stop(monkeypatch) ->
     assert note is not None and "2 sandboxed child" in note
 
     async def disabled(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        return {}
+        return {"sandboxed_children": _LEFT}
+
+    async def raised(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("the disable broke")
 
     async def nothing(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(teardown, "on_app_disable", disabled)
     monkeypatch.setattr(teardown, "notify_app_disabled", nothing)
     monkeypatch.setattr(teardown, "loaded_hook_manifest", lambda _name: None)
-    result = _run(teardown.stop_app_hooks_for_uninstall(APP))
+    # ``on_app_disable`` stops the children and reports what is left ...
+    monkeypatch.setattr(teardown, "on_app_disable", disabled)
+    reported = _run(teardown.stop_app_hooks_for_uninstall(APP))
+    # ... and when it raised, the teardown stops them itself.
+    monkeypatch.setattr(teardown, "on_app_disable", raised)
+    fell_back = _run(teardown.stop_app_hooks_for_uninstall(APP))
     assert asked == [APP, APP]
-    assert any("2 sandboxed child" in failure for failure in result.failures)
+    assert any("2 sandboxed child" in failure for failure in reported.failures)
+    assert any("2 sandboxed child" in failure for failure in fell_back.failures)
+
+
+def test_disabling_an_app_stops_its_children_before_its_routes_go(monkeypatch) -> None:
+    from kiro_crew.apps import hooks_integration
+
+    order: list[str] = []
+
+    async def left(name: str) -> int:
+        order.append(f"children:{name}")
+        return 2
+
+    class _Routes:
+        def deregister_app_routes(self, name: str) -> None:
+            order.append(f"routes:{name}")
+
+    class _Dispatcher:
+        _cron_service = None
+
+    monkeypatch.setattr(sandboxed_child_host, "stop_app_children", left)
+    monkeypatch.setattr(hooks_integration, "_route_registry", _Routes())
+    monkeypatch.setattr(hooks_integration, "_lifecycle_dispatcher", _Dispatcher())
+    result = _run(
+        hooks_integration.on_app_disable(
+            APP, {"name": APP, "manifest": {}}, run_app_hooks=False, startup_stopped=True
+        )
+    )
+    assert order == [f"children:{APP}", f"routes:{APP}"]
+    assert result["sandboxed_children"] == _LEFT
+
+
+def test_the_hook_reconciler_retries_a_teardown_that_left_a_child(monkeypatch) -> None:
+    # A reload, a denied reinstall or an outside disable tears the app down through
+    # the reconciler: a child left running keeps the record, so the next tick retries.
+    from kiro_crew.apps import hook_reconcile, hooks_integration
+
+    unloaded: list[str] = []
+
+    async def disabled(_name: str, _app_info: Any, **_kwargs: Any) -> dict[str, Any]:
+        hooks_integration.clear_loaded_hook_signature(APP)
+        return {"sandboxed_children": _LEFT}
+
+    monkeypatch.setattr(hook_reconcile, "on_app_disable", disabled)
+    monkeypatch.setattr(hook_reconcile, "unload_app_modules", unloaded.append)
+
+    async def scenario() -> tuple[bool, Any]:
+        await hooks_integration.record_loaded_hook_signature(APP, {"name": APP, "manifest": {}})
+        try:
+            settled = await hook_reconcile._disable_loaded(APP, {"name": APP})
+            return settled, hooks_integration.loaded_hook_signature(APP)
+        finally:
+            hooks_integration.clear_loaded_hook_signature(APP)
+
+    settled, kept = _run(scenario())
+    assert settled is False and kept is not None and unloaded == []
 
 
 def test_gateway_shutdown_stops_every_app_child(monkeypatch) -> None:

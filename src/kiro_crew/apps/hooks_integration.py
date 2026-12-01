@@ -798,6 +798,12 @@ async def on_app_disable(
 ) -> dict[str, Any]:
     """Called before an app is disabled — deregister routes and invoke shutdown hook.
 
+    It also stops the app's long-lived sandboxed children in this process, after its
+    own ``on_shutdown`` and before its routes and modules go, so no teardown that
+    unloads the app's code leaves them running: the dashboard's, uninstall's and the
+    hook reconciler's (a reload, a denied reinstall, an outside disable). A tree that
+    does not confirm its stop is reported as ``sandboxed_children: "failed: ..."``.
+
     ``keep_manifest_crons=True`` is for a teardown that an enable of the same
     app follows at once (a code reload): the cron jobs its current manifest
     declares keep their id, run history and enabled state instead of being
@@ -855,6 +861,13 @@ async def on_app_disable(
             phase="shutdown",
         )
         result["hooks_shutdown"] = "ok" if success else "failed"
+
+    # The app's own shutdown code had its chance to stop its children; what is left is
+    # third-party code still running, ended here before the modules unload.
+    from kiro_crew.apps.teardown import stop_sandboxed_children
+
+    if (children_note := await stop_sandboxed_children(app_name)) is not None:
+        result["sandboxed_children"] = f"failed: {children_note}"
 
     # Deregister routes
     if _route_registry:

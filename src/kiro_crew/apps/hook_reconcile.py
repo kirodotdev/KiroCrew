@@ -242,6 +242,12 @@ async def _disable_loaded(
         logger.info("hook reconcile: %s on_shutdown failed; retaining record for retry", name)
         await record_loaded_hook_signature(name, {"name": name, "manifest": retained or {}})
         return False
+    # A sandboxed child that did not confirm its stop is the app's code still running,
+    # so this teardown is UNSETTLED in the same way: retained, and retried next tick.
+    if str(result.get("sandboxed_children", "")).startswith("failed:"):
+        logger.info("hook reconcile: %s sandboxed children still running; will retry", name)
+        await record_loaded_hook_signature(name, {"name": name, "manifest": retained or {}})
+        return False
     # Settled teardown: unload the app's modules so a later reinstall
     # (disable/enable without a process restart) re-imports fresh code instead of
     # reusing stale transitive helper modules still resident in sys.modules --
