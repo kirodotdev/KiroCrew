@@ -173,10 +173,10 @@ class AppContext:
     # ``permissions.githubCli`` command; every call re-reads that declaration, the
     # approved set and the owner's enable.
     github_cli: GithubCliSDK | None = None
-    # The Bots this app creates, runs and retires, only its own (seam level 33,
+    # The Bots this app creates and retires, only its own (seam level 33,
     # ``app_members_sdk``). None unless the manifest declares ``permissions.members``
-    # and the gateway's Application was wired in; every call re-reads that declaration
-    # and the owner's enable, and its turns go through ``turns``.
+    # and the gateway's Application was wired in; every call re-reads that declaration,
+    # the owner's approval and the owner's enable.
     members: AppMembersSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
@@ -624,7 +624,7 @@ def build_app_context(
         # Deferred: only an app that declares the grant imports the members seam.
         from kiro_crew.apps.app_members_sdk import AppMembersSDK
 
-        members = AppMembersSDK(app_name, turn_host, turns=turns)
+        members = AppMembersSDK(app_name, turn_host)
 
     return AppContext(
         name=app_name,

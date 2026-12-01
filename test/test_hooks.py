@@ -988,15 +988,6 @@ class TestHookGateKwargs:
         # let a best-effort warning claim to have blocked a running call.
         "slack/handler_runtime/permission_ladder.py",
     }
-    # Gate wrappers that hand the gateway's gate the kwargs their own caller built with
-    # ``**hook_gate_kwargs(event)``, unchanged but for ``agent``: the extraction is the
-    # caller's scanned site, and the wrapper may neither add nor drop an event field.
-    FORWARDING_SITES = {
-        # A Bot's turn (``ctx.members``): ``_BotAndAgentGate`` asks the gate under the
-        # Bot's name and under the agent it runs, the stricter verdict winning; the
-        # kwargs are ``stream_and_collect``'s own.
-        "apps/agent_turn_sdk.py",
-    }
     # ``.judge(`` calls that are not a hook-gate consultation, keyed by (site,
     # receiver), so another receiver in the same module is still scanned.
     NOT_HOOK_JUDGE_SITES = {
@@ -1181,8 +1172,7 @@ class TestHookGateKwargs:
         outside that span spells none of the event-derived kwargs by hand — so
         the next enforcement field is threaded in the helper once, and a site
         cannot quietly drop a signal again. The informational Slack tool_call
-        site, the auto-improvement runner's three overrides and the Bot turn's
-        two-name wrapper (which forwards its caller's kwargs whole) are the pinned
+        site and the auto-improvement runner's three overrides are the pinned
         exceptions; anything else is an offender."""
         from pathlib import Path
 
@@ -1212,11 +1202,6 @@ class TestHookGateKwargs:
                 remainder, overrides = self._strip_helper_spans(call)
                 hand_copied = sorted(k for k in event_kwargs if f"{k}=" in remainder)
                 if not uses_helper:
-                    if rel in self.FORWARDING_SITES:
-                        # Forwards its caller's kwargs whole: no field spelled by hand.
-                        if hand_copied or "**kwargs" not in remainder:
-                            offenders.append(f"{rel}:{line} forwarding site drifted")
-                        continue
                     if rel in self.INFORMATIONAL_SITES:
                         # Informational: may not arm deny-by-default or the
                         # arg-derived tiers, but must still carry the identity

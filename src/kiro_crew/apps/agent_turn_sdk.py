@@ -55,7 +55,6 @@ import asyncio
 import logging
 import re
 import uuid
-from collections.abc import Awaitable
 from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
@@ -141,119 +140,6 @@ def _is_own_agent(app: str, agent: str) -> bool:
     except Exception:
         logger.warning("%s: agent spec unresolved; app turn is not own-agent", app, exc_info=True)
         return False
-
-
-#: Why a Bot's turn an app drives may not start or drive another session.
-_DELEGATION_REFUSED = (
-    "A Bot's turn that an app runs cannot start or drive another session: that session "
-    "would run outside the app's governance."
-)
-#: The audit code of that refusal (``app_member_turn`` / ``denied``).
-DELEGATION_REFUSED = "delegation_refused"
-#: Kiro Crew's own tools, beside its sub-agent tools, that start or drive another session:
-#: a sub-agent steered, a task or a workflow started, a job scheduled to run later.
-_DELEGATING_CORE_TOOLS = frozenset(
-    {"spawn_steer", "task_run", "workflow_run", "workflow_rerun_subtree", "cron_add"}
-)
-
-
-def delegation_refused(tool_name: str, call: dict[str, Any]) -> str:
-    """What *tool_name* with gate kwargs *call* would start or drive, or ``""``.
-
-    Every tool of the session control a Bot's thread mounts
-    (``members.MEMBER_DISPATCH_SERVER``), Kiro Crew's own sub-agent, task, workflow and
-    scheduling tools (``tool_silence.CORE_SUBAGENT_TOOLS`` and
-    :data:`_DELEGATING_CORE_TOOLS` on ``kirocrew-core``), an engine sub-agent spawn
-    (``spawn_target``) and a harness's own sub-agent tool
-    (``tool_silence.HARNESS_SUBAGENT_TOOLS``). Read from the call's identity and from its
-    title alike, so either names it.
-    """
-    from kiro_crew.acp.tool_silence import (
-        CORE_SUBAGENT_TOOLS,
-        HARNESS_SUBAGENT_TOOLS,
-        _bare_tool_name,
-    )
-    from kiro_crew.members import MEMBER_DISPATCH_SERVER
-    from kiro_crew.session_directive import CORE_MCP_SERVER
-
-    server = str(call.get("mcp_server_name") or "")
-    names = {
-        _bare_tool_name(n)
-        for n in (str(call.get("mcp_tool_name") or ""), str(tool_name or ""))
-        if n
-    }
-    if server == MEMBER_DISPATCH_SERVER or MEMBER_DISPATCH_SERVER in str(tool_name or ""):
-        return "session control"
-    core = CORE_SUBAGENT_TOOLS | _DELEGATING_CORE_TOOLS
-    if server in ("", CORE_MCP_SERVER) and names & core:
-        return sorted(names & core)[0]
-    if call.get("spawn_target"):
-        return "sub-agent"
-    if names & HARNESS_SUBAGENT_TOOLS or call.get("harness_builtin_tool") in HARNESS_SUBAGENT_TOOLS:
-        return "sub-agent"
-    return ""
-
-
-def _audit_delegation_refused(app: str, what: str, session_key: str) -> None:
-    """The refusal's Security Event Log row, under the app. Best effort."""
-    try:
-        from kiro_crew.sel import sel
-
-        sel().log_api_access(
-            caller=f"app:{app}",
-            operation="app_member_turn",
-            outcome="denied",
-            source="app_context",
-            resources=f"session={session_key} delegation={what}",
-            error=DELEGATION_REFUSED,
-        )
-    except Exception:  # noqa: BLE001 - the refusal stands whether or not it is logged
-        logger.debug("app member delegation audit failed", exc_info=True)
-
-
-class _BotAndAgentGate:
-    """The hook gate a Bot's turn is judged by: the stricter answer under its two names.
-
-    A Bot's turn runs an agent (the conductor every Bot chats on) under the Bot's own
-    name, and the operator may bind a profile to either. The gateway's own gate is
-    asked under both, and the stricter verdict holds: a deny under either name denies,
-    and a call is approved without asking only when both names approve it; otherwise it
-    asks. So neither the name an app gives its Bot nor the agent it runs can loosen what
-    the other is held to. Every other attribute is the gateway's hook manager, unchanged.
-
-    It is built for one turn ``ctx.members.run`` runs, and that turn is the app's, so it
-    starts and drives no other session: a call :func:`delegation_refused` names is
-    refused before the gate is asked, with a ``delegation_refused`` row under the app,
-    since that session would run outside the app's governance. Nothing is recorded on
-    the Bot's thread, so the person's own turns there dispatch as before.
-    """
-
-    __slots__ = ("_hooks", "_bot", "_agent", "_app")
-
-    def __init__(self, hooks: Any, bot: str, agent: str, app: str) -> None:
-        self._hooks = hooks
-        self._bot = bot
-        self._agent = agent
-        self._app = app
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._hooks, name)
-
-    def on_tool_call(self, tool_name: str, **kwargs: Any) -> Any:
-        from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, ToolHookResult
-
-        what = delegation_refused(tool_name, kwargs)
-        if what:
-            _audit_delegation_refused(self._app, what, str(kwargs.get("session_key") or ""))
-            return ToolHookResult.deny_policy(_DELEGATION_REFUSED)
-        verdicts = []
-        for agent in (self._bot, self._agent):
-            verdict = self._hooks.on_tool_call(tool_name, **{**kwargs, "agent": agent})
-            if verdict.action == TOOL_DENY:
-                return verdict
-            verdicts.append(verdict)
-        asks = [v for v in verdicts if v.action != TOOL_AUTO_APPROVE]
-        return asks[0] if asks else verdicts[0]
 
 
 async def _refuse_unsettled(_event: Any) -> bool:
@@ -445,54 +331,15 @@ class AgentTurnSDK:
         for the budget and ``TurnRefused`` for admission.
         """
         key = self.check_key(key)
-        return await self._run_turn(
-            key,
-            text,
-            agent=agent,
-            timeout_secs=timeout_secs,
-            cancel_ack_secs=cancel_ack_secs,
-        )
-
-    async def _run_turn(
-        self,
-        key: str,
-        text: str,
-        *,
-        agent: str,
-        timeout_secs: float | None,
-        cancel_ack_secs: float,
-        crew_agent: str = "",
-        before_open: Callable[[], Awaitable[None]] | None = None,
-        verify_open: Callable[[Any], Awaitable[None]] | None = None,
-    ) -> str:
-        """:meth:`run`'s turn on the checked *key*, and the turn ``ctx.members`` runs a Bot on.
-
-        ``ctx.members`` passes the Bot's own thread key, which :meth:`check_key` never
-        admits, so no app reaches it through :meth:`run`. *crew_agent* opens the session
-        as that Bot (``get_or_create(crew_agent=...)``), and the hook gate judges the
-        turn's calls under both that name and the agent the session runs
-        (:class:`_BotAndAgentGate`), the stricter answer winning. *before_open* is
-        awaited once the spawn ceiling permits the agent and before the session is
-        acquired, so a refusal there acquires nothing; *verify_open* is awaited with the
-        session manager once the session is held, and a refusal there releases it.
-        :meth:`run` passes none of them: an app reaches a Bot only through
-        ``apps/app_members_sdk.py``, which checks that the Bot is the app's own.
-        """
         sessions = self._manager()
         asked = await self._require_spawn_permit(key, agent)
-        if before_open is not None:
-            await before_open()
-        # A Bot's session names the Bot it runs as, and nothing else: never a priority.
-        member = {"crew_agent": crew_agent} if crew_agent else {}
         # ``owning_app`` is the app the gate below judges this session's calls
         # under, so the session's own governance reads (its KAS projection among
         # them) judge under the same app.
         provider, is_new, _resumed = await sessions.get_or_create(
-            key, agent=asked, owning_app=self._app, **member
+            key, agent=asked, owning_app=self._app
         )
         try:
-            if verify_open is not None:
-                await verify_open(sessions)
             running = await self._require_recorded_agent(sessions, key, asked)
             # Only a turn on one of the app's own agents may follow the gateway's
             # ``auto`` mode: the host default agent or another app's agent asked
@@ -512,14 +359,8 @@ class AgentTurnSDK:
         app = self._app
         hooks = self._hooks()
         approver = _approver_for(app, own_agent=own_agent) or _refuse_unsettled
-        # A Bot's calls are judged under its own name AND the agent it runs, the
-        # stricter answer winning, so a profile bound to either holds, and the app's turn
-        # starts no other session; every other turn is judged as the agent it runs.
-        gate_agent = crew_agent or running
-        if crew_agent and hooks is not None:
-            hooks = _BotAndAgentGate(hooks, crew_agent, running, app)
 
-        async def _stream_turn() -> str:
+        async def _run_turn() -> str:
             from kiro_crew.channel_spec_hooks import SessionSpecGate
             from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
             from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
@@ -534,7 +375,7 @@ class AgentTurnSDK:
                 approval_policy=ToolApprovalPolicy.HOOK_BASED,
                 hooks=hooks,
                 session_key=key,
-                agent=gate_agent,
+                agent=running,
                 app=app,
                 on_tool_approval=approver,
                 on_event=person_only_directive_refuser(key, refusals),
@@ -549,7 +390,7 @@ class AgentTurnSDK:
 
         turn_task = asyncio.create_task(
             run_admitted_or_raise(
-                _stream_turn(),
+                _run_turn(),
                 session_key=key,
                 text=text,
                 automation=True,

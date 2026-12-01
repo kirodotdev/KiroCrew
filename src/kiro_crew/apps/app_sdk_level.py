@@ -177,11 +177,10 @@ whole, checked against the live declaration, the approved set and the owner's en
 audited, and answered with redacted output. The token never reaches the app.
 
 Level 33 adds ``permissions.members`` and ``ctx.members``: an app creates Bots of its own,
-made as the dashboard makes a Bot, runs their turns on each Bot's own thread through
-``ctx.turns``'s gate and admission, and retires them through the dashboard's delete, never
-a Bot a person or another app made. A Bot is the app's while its roster record names the
-app as its source, the grant is read with the owner's enable on every call, and it is
-shown at install.
+made as the dashboard makes a Bot, and retires them through the dashboard's delete, never
+a Bot a person or another app made; it runs none of their turns. A Bot is the app's while
+its roster record names the app as its source, the grant is read with the owner's approval
+and enable on every call, and it is shown at install and held on an update that adds it.
 """
 
 APP_SDK_LEVEL = 33

@@ -1,7 +1,7 @@
 /**
  * The trust gate names `permissions.members` before the owner says yes.
  *
- * An app that declares it adds Bots of its own to the crew, runs them and retires them
+ * An app that declares it adds Bots of its own to the crew and retires them
  * (App Kit seam level 33), so the prompt says so in its own box outside the three-row
  * ceiling. Every entry point builds the gate's target through `trustGrants`, which reads
  * only the manifest's literal `true`. An install approves what the prompt showed; an

@@ -1,17 +1,17 @@
-"""``ctx.members`` (seam level 33): an app creates, runs and retires Bots of its own only.
+"""``ctx.members`` (seam level 33): an app creates and retires Bots of its own only.
 
 What is pinned, per ruling D6 A ("write only its own share"): the capability exists only
 for a manifest that declares ``permissions.members`` as the literal ``true`` and a gateway
-that wired its Application in, and every call re-reads that declaration and the owner's
-sealed enable. A Bot is the app's own while its roster record names the app as its
-source: a person's Bot and another app's are refused and never changed, and every Bot is
-refused while the roster cannot be read whole. A create is the dashboard's create (the
-Bot's own file, its binding named after it, a private store and workspace), so the
-startup crewmate move treats it as any Bot; a retire is the dashboard's own delete, armed
-with the Bot's id, whose teardown ends the Bot's thread; a turn is ``ctx.turns``'s, on
-that thread, opened as that Bot. Every refusal writes a Security Event Log denial row
-under ``app:<name>``, and the grant is shown at install, disclosed before a store install
-and held to the wheel copy at adoption.
+that wired its Application in, and every call re-reads that declaration, the owner's
+approval of it and the owner's sealed enable. A Bot is the app's own while its roster
+record names the app as its source: a person's Bot and another app's are refused and
+never changed, and every Bot is refused while the roster cannot be read whole. A create
+is the dashboard's create (the Bot's own file, its binding named after it, a private
+store and workspace), so the startup crewmate move treats it as any Bot; a retire is the
+dashboard's own delete, armed with the Bot's id, whose teardown ends the Bot's thread.
+The seam runs no Bot turn. Every refusal writes a Security Event Log denial row under
+``app:<name>``, and the grant is shown at install, held back on an update that adds it,
+disclosed before a store install and held to the wheel copy at adoption.
 """
 
 from __future__ import annotations
@@ -24,10 +24,9 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import llm_helpers, members
+from kiro_crew import members
 from kiro_crew.apps import app_members_sdk as members_sdk
 from kiro_crew.apps import host_exec_grants, manager
-from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
 from kiro_crew.apps.app_members_sdk import AppMemberRefused, AppMembersSDK
 from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 from kiro_crew.apps.builtin_adoption_checks import widening_refusal
@@ -39,9 +38,7 @@ from kiro_crew.config.loader import KiroCrewConfig, update_config_locked
 from kiro_crew.config.resolution import reset_degraded_observations
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.eventlog import service as service_mod
-from kiro_crew.execution_context import read_session_execution, resolve_member_execution
 from kiro_crew.mate_config import has_mate_config
-from kiro_crew.shared_crew import turn_gate
 
 APP = "crew-app"
 OTHER_APP = "other-app"
@@ -87,17 +84,12 @@ def granted(monkeypatch) -> dict[str, Any]:
     def _manifest(name: str) -> AppManifest | None:
         if name not in APPS:
             return None
-        permissions = {"members": True, "agentTurns": True} if state["declares"] else {}
+        permissions = {"members": True} if state["declares"] else {}
         return AppManifest.from_dict({"name": name, "version": "1.0.0", "permissions": permissions})
 
     monkeypatch.setattr(manager, "get_app_manifest", _manifest)
     monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda n: state["enabled"])
     return state
-
-
-class _Provider:
-    async def cancel(self, *, wait_ack_timeout: float = 0.0) -> str:
-        return "acked"
 
 
 class _SessionMap:
@@ -114,54 +106,20 @@ class _SessionMap:
 
 
 class _Manager:
-    """Records every session manager call; each ``get_or_create`` starts a session."""
+    """The session manager calls a create and a retire make, recorded."""
 
-    def __init__(self, *, plain: bool = False) -> None:
+    def __init__(self) -> None:
         self.events: list[tuple[Any, ...]] = []
-        self.agents: dict[str, str] = {}
-        self.members: dict[str, str] = {}
         self.live: set[str] = set()
         self.destroyed: list[str] = []
-        self.on_destroy: Any = None
-        #: Hand back a session started with no Bot, whatever was asked.
-        self.plain = plain
-        #: Run after a session starts and before it is handed back.
-        self.on_open: Any = None
         self._session_map = _SessionMap(self)
-
-    async def get_or_create(self, key: str, agent: str | None = None, **kwargs: Any):
-        self.events.append(("get_or_create", key, str(agent), dict(sorted(kwargs.items()))))
-        self.agents[key] = agent or ""
-        self.members[key] = "" if self.plain else kwargs.get("crew_agent", "")
-        self.live.add(key)
-        if self.on_open is not None:
-            await asyncio.to_thread(self.on_open)
-        return _Provider(), True, False
-
-    def get_agent(self, key: str) -> str:
-        return self.agents.get(key, "")
-
-    def get_agent_selection(self, key: str) -> tuple[str, str]:
-        member = self.members.get(key, "")
-        return ("member", member) if member else ("template", self.agents.get(key, ""))
-
-    def release(self, key: str) -> None:
-        self.events.append(("release", key))
-
-    async def reset(self, key: str) -> None:
-        self.events.append(("reset", key))
 
     async def destroy(self, key: str) -> None:
         self.destroyed.append(key)
         self.live.discard(key)
-        if self.on_destroy is not None:
-            self.on_destroy()
 
     async def refresh_defaults(self) -> None:
         self.events.append(("refresh_defaults",))
-
-    def has_session(self, key: str) -> bool:
-        return key in self.live
 
 
 def _state(sessions: Any) -> SimpleNamespace:
@@ -174,38 +132,13 @@ def _state(sessions: Any) -> SimpleNamespace:
     )
 
 
-@pytest.fixture
-def streamed(monkeypatch) -> list[dict[str, Any]]:
-    calls: list[dict[str, Any]] = []
-
-    async def _stream(provider: Any, message: str, **kwargs: Any) -> str:
-        calls.append({"message": message, **kwargs})
-        return "reply"
-
-    monkeypatch.setattr(llm_helpers, "stream_and_collect", _stream)
-    return calls
-
-
-@pytest.fixture
-def admitted(monkeypatch) -> list[dict[str, Any]]:
-    calls: list[dict[str, Any]] = []
-
-    async def _admit(work: Any, **kwargs: Any) -> Any:
-        calls.append(kwargs)
-        return await work
-
-    monkeypatch.setattr(turn_gate, "run_admitted_or_raise", _admit)
-    return calls
-
-
 def _run(coro: Any) -> Any:
     return asyncio.run(asyncio.wait_for(coro, _BOUND))
 
 
-def _sdk(app: str = APP, manager_: Any = None, *, turns: bool = True) -> AppMembersSDK:
+def _sdk(app: str = APP, manager_: Any = None) -> AppMembersSDK:
     sessions = manager_ if manager_ is not None else _Manager()
-    turn_sdk = AgentTurnSDK(app, lambda: sessions, lambda: None) if turns else None
-    return AppMembersSDK(app, {"state": _state(sessions)}, turns=turn_sdk)
+    return AppMembersSDK(app, {"state": _state(sessions)})
 
 
 def _refused(coro: Any) -> str:
@@ -279,11 +212,8 @@ def test_the_context_carries_it_only_for_a_declaring_manifest_on_a_wired_gateway
     tmp_path,
 ) -> None:
     host = {"state": None}
-    ctx = build_app_context(
-        APP, tmp_path, permissions={"members": True, "agentTurns": True}, turn_host=host
-    )
+    ctx = build_app_context(APP, tmp_path, permissions={"members": True}, turn_host=host)
     assert isinstance(ctx.members, AppMembersSDK)
-    assert ctx.members._turns is ctx.turns
     for perms in ({}, {"members": "true"}, {"members": False}):
         assert build_app_context(APP, tmp_path, permissions=perms, turn_host=host).members is None
     assert build_app_context(APP, tmp_path, permissions={"members": True}).members is None
@@ -294,12 +224,14 @@ def test_no_method_takes_an_app_name() -> None:
 
     for method in (AppMembersSDK.list, AppMembersSDK.create, AppMembersSDK.retire):
         assert "app" not in inspect.signature(method).parameters
-    # Nor a template, an agent, a session key or an approval policy: the Bot runs as
-    # every Bot does, on its own thread, under the turn gate.
+    # Nor a template: the Bot runs the conductor and its worker as every Bot does.
     assert "template" not in inspect.signature(AppMembersSDK.create).parameters
-    assert not {"app", "agent", "key", "thread", "approval_policy"} & set(
-        inspect.signature(AppMembersSDK.run).parameters
-    )
+
+
+def test_the_seam_gives_a_bot_no_work() -> None:
+    # Pins the deferred member turns: a turn on a Bot's thread can start sessions that run
+    # outside the app's governance, so the seam runs none.
+    assert not hasattr(AppMembersSDK, "run")
 
 
 def test_the_install_summary_names_it() -> None:
@@ -358,11 +290,9 @@ def test_every_call_is_refused_and_recorded_without_the_declaration(granted, row
     assert _refused(sdk.list()) == members_sdk.NOT_DECLARED
     assert _refused(sdk.create("Scout")) == members_sdk.NOT_DECLARED
     assert _refused(sdk.retire("scout")) == members_sdk.NOT_DECLARED
-    assert _refused(sdk.run("scout", "hi")) == members_sdk.NOT_DECLARED
     assert _denials(rows, "app_member_list") == [members_sdk.NOT_DECLARED]
     assert _denials(rows, "app_member_create") == [members_sdk.NOT_DECLARED]
     assert _denials(rows, "app_member_retire") == [members_sdk.NOT_DECLARED]
-    assert _denials(rows, "app_member_turn") == [members_sdk.NOT_DECLARED]
     assert _made() == set()
 
 
@@ -682,21 +612,6 @@ def test_the_crewmate_move_treats_an_apps_bot_as_any_bot_on_its_own_file(granted
     assert (after[member.name], after[twin.name]) == (before[member.name], before[twin.name])
 
 
-def test_a_bot_keeps_its_agent_and_its_thread_through_a_restart(
-    granted, streamed, admitted
-) -> None:
-    from kiro_crew import mate_config_migration
-
-    member = _create()
-    _run(_sdk(manager_=_Manager()).run(member.member_id, "before"))
-    mate_config_migration.migrate_existing_crewmates(KiroCrewConfig.load())
-    execution = resolve_member_execution(KiroCrewConfig.load(), member.name)
-    assert execution.template_id == read_session_execution(_thread(member)).template_id
-    sessions = _Manager()
-    assert _run(_sdk(manager_=sessions).run(member.member_id, "after")) == "reply"
-    assert sessions.events[0][1:3] == (_thread(member), execution.template_id)
-
-
 # ── list ────────────────────────────────────────────────────────────────────
 
 
@@ -747,33 +662,14 @@ def test_a_retire_deletes_the_apps_own_bot(granted, rows) -> None:
     assert outcomes == ["allowed"]
 
 
-def test_a_retire_ends_a_turn_the_bot_is_running(granted, rows, admitted, monkeypatch) -> None:
-    # The turn runs on the Bot's own thread, which the delete's teardown destroys, so a
-    # retire never leaves the Bot working.
+def test_a_retire_ends_the_bots_thread_session(granted, rows) -> None:
+    # The delete's own teardown: the Bot's thread session, live and mapped, is destroyed.
     member = _create()
     sessions = _Manager()
-
-    async def scenario() -> list[str]:
-        started = asyncio.Event()
-        ended = asyncio.Event()
-        sessions.on_destroy = ended.set
-
-        async def _stream(provider: Any, message: str, **kwargs: Any) -> str:
-            started.set()
-            await asyncio.wait_for(ended.wait(), _BOUND)
-            raise RuntimeError("the session was destroyed")
-
-        monkeypatch.setattr(llm_helpers, "stream_and_collect", _stream)
-        sdk = _sdk(manager_=sessions)
-        turn = asyncio.create_task(sdk.run(member.member_id, "work"))
-        await asyncio.wait_for(started.wait(), _BOUND)
-        assert await sdk.retire(member.member_id) is True
-        with pytest.raises(RuntimeError):
-            await asyncio.wait_for(turn, _BOUND)
-        return [e[1] for e in sessions.events if e[0] == "get_or_create"]
-
-    opened = _run(scenario())
-    assert opened and set(opened) <= set(sessions.destroyed)
+    key = _thread(member)
+    sessions.live.add(key)
+    assert _run(_sdk(manager_=sessions).retire(member.member_id)) is True
+    assert key in sessions.destroyed
     assert member.name not in _roster()
 
 
@@ -908,266 +804,3 @@ def test_a_retire_refreshes_the_session_defaults(granted) -> None:
 def test_a_member_id_that_is_not_one_is_refused(granted, rows, member_id) -> None:
     assert _refused(_sdk().retire(member_id)) == members_sdk.INVALID_MEMBER
     assert _denials(rows, "app_member_retire") == [members_sdk.INVALID_MEMBER]
-
-
-# ── run ─────────────────────────────────────────────────────────────────────
-
-
-def test_a_turn_runs_on_the_bots_own_thread_through_the_turn_gate(
-    granted, rows, streamed, admitted
-) -> None:
-    member = _create()
-    sessions = _Manager()
-    reply = _run(_sdk(manager_=sessions).run(member.member_id, "find one"))
-    assert reply == "reply"
-    key = _thread(member)
-    assert key.startswith("dashboard:member-")
-    running = resolve_member_execution(KiroCrewConfig.load(), member.name).template_id
-    opened = [e for e in sessions.events if e[0] == "get_or_create"]
-    assert opened == [
-        ("get_or_create", key, running, {"crew_agent": member.name, "owning_app": APP})
-    ]
-    # The turn is ctx.turns': the hook gate under the app's identity, admitted as Crew
-    # automation, the session kept.
-    call = streamed[0]
-    assert (call["app"], call["agent"], call["session_key"]) == (APP, member.name, key)
-    assert call["approval_policy"] is llm_helpers.ToolApprovalPolicy.HOOK_BASED
-    assert admitted and admitted[0]["automation"] is True
-    assert sessions.events[-1] == ("release", key)
-    bound = read_session_execution(key)
-    assert bound is not None and bound.member_id == member.member_id
-    turns = [r for r in rows if r["operation"] == "app_member_turn"]
-    assert [r["outcome"] for r in turns] == ["allowed"]
-    # Pinned: the turn writes no row to the thread's transcript.
-    from kiro_crew.history import ConversationLog
-
-    assert not ConversationLog().has_messages(key)
-
-
-def test_a_thread_the_person_opened_first_still_runs_the_apps_turn(
-    granted, rows, streamed, admitted
-) -> None:
-    # Opening the Bot's thread on the dashboard pins the Bot's own execution there; the
-    # app's turn binds that same execution, so the thread stays the Bot's for both.
-    from kiro_crew.execution_context import bind_session_execution
-
-    member = _create()
-    key = _thread(member)
-    own = resolve_member_execution(KiroCrewConfig.load(), member.name)
-    bind_session_execution(key, own, vouch=True)
-    sessions = _Manager()
-    sessions.live.add(key)
-    assert _run(_sdk(manager_=sessions).run(member.member_id, "hi")) == "reply"
-    assert _denials(rows, "app_member_turn") == []
-    assert read_session_execution(key) == own
-
-
-class _Verdicts:
-    """A hook manager whose gate answers per agent name and records what it was asked."""
-
-    def __init__(self, answers: dict[str, str]) -> None:
-        self.answers = answers
-        self.asked: list[str] = []
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-
-    def on_tool_call(self, tool_name: str, *, agent: str = "", **kwargs: Any) -> Any:
-        self.asked.append(agent)
-        self.calls.append((tool_name, {"agent": agent, **kwargs}))
-        return SimpleNamespace(action=self.answers.get(agent, "auto_approve"), reason=agent)
-
-    def effective_denied_regexes(self, **kwargs: Any) -> list[str]:
-        return []
-
-
-@pytest.mark.parametrize(
-    "bot, running, verdict",
-    [
-        # A profile bound to the agent holds even where the Bot's own name is looser.
-        ("auto_approve", "deny", "deny"),
-        ("deny", "auto_approve", "deny"),
-        ("auto_approve", "allow", "allow"),
-        ("allow", "auto_approve", "allow"),
-        ("auto_approve", "auto_approve", "auto_approve"),
-    ],
-)
-def test_a_bots_calls_are_judged_under_its_name_and_its_agent_the_stricter_winning(
-    granted, streamed, admitted, bot, running, verdict
-) -> None:
-    member = _create()
-    agent = resolve_member_execution(KiroCrewConfig.load(), member.name).template_id
-    hooks = _Verdicts({member.name: bot, agent: running})
-    sessions = _Manager()
-    turns = AgentTurnSDK(APP, lambda: sessions, lambda: hooks)
-    sdk = AppMembersSDK(APP, {"state": _state(sessions)}, turns=turns)
-    _run(sdk.run(member.member_id, "go"))
-    gate = streamed[0]["hooks"]
-    assert gate is not hooks
-    result = gate.on_tool_call("fs_write", agent=member.name, session_key=_thread(member))
-    assert result.action == verdict
-    assert set(hooks.asked) <= {member.name, agent} and member.name in hooks.asked
-    # Every other attribute is the gateway's own hook manager.
-    assert gate.effective_denied_regexes() == []
-
-
-def test_the_two_name_gate_forwards_every_field_of_the_call(granted, streamed, admitted) -> None:
-    # The stream builds the call's kwargs with ``hook_gate_kwargs(event)``; the Bot's
-    # gate hands the gateway's gate all of them, session, app and identity included,
-    # and changes only the agent it asks under.
-    member = _create()
-    agent = resolve_member_execution(KiroCrewConfig.load(), member.name).template_id
-    hooks = _Verdicts({})
-    sessions = _Manager()
-    turns = AgentTurnSDK(APP, lambda: sessions, lambda: hooks)
-    _run(AppMembersSDK(APP, {"state": _state(sessions)}, turns=turns).run(member.member_id, "go"))
-    gate = streamed[0]["hooks"]
-    fields = {
-        "session_key": _thread(member),
-        "app": APP,
-        "app_run": ("", ""),
-        "tool_kind": "edit",
-        "raw_params": {"path": "a.txt"},
-        "mcp_server_name": "notes",
-        "mcp_tool_name": "write_note",
-        "mcp_identity_trusted": True,
-        "classifier_only": False,
-    }
-    gate.on_tool_call("fs_write", agent=member.name, **fields)
-    assert hooks.calls == [
-        ("fs_write", {**fields, "agent": member.name}),
-        ("fs_write", {**fields, "agent": agent}),
-    ]
-
-
-@pytest.mark.parametrize(
-    "title, call",
-    [
-        ("session_create", {"mcp_server_name": "kirocrew-dashboard", "mcp_tool_name": "x"}),
-        ("@kirocrew-dashboard/session_send", {}),
-        ("spawn_run", {"mcp_server_name": "kirocrew-core", "mcp_tool_name": "spawn_run"}),
-        ("@kirocrew-core/workflow_run", {}),
-        ("kirocrew-core___cron_add", {}),
-        ("invoke_sub_agent", {"spawn_target": "helper"}),
-        ("Task", {"harness_builtin_tool": "use_subagent"}),
-    ],
-)
-def test_an_app_member_turn_that_tries_to_dispatch_is_refused_with_its_row(
-    granted, rows, streamed, admitted, title, call
-) -> None:
-    # A session the turn started or drove would run outside the app's governance, so
-    # the app's turn starts and drives none: refused before the gate is asked, however
-    # permissive the gate, with a denial row under the app.
-    from kiro_crew.apps.agent_turn_sdk import DELEGATION_REFUSED
-    from kiro_crew.hooks import TOOL_DENY
-
-    member = _create()
-    hooks = _Verdicts({})
-    sessions = _Manager()
-    turns = AgentTurnSDK(APP, lambda: sessions, lambda: hooks)
-    _run(AppMembersSDK(APP, {"state": _state(sessions)}, turns=turns).run(member.member_id, "go"))
-    gate = streamed[0]["hooks"]
-    verdict = gate.on_tool_call(title, agent=member.name, session_key=_thread(member), **call)
-    assert verdict.action == TOOL_DENY and "another session" in verdict.reason
-    assert verdict.security_deny is False
-    assert hooks.calls == []
-    assert _denials(rows, "app_member_turn") == [DELEGATION_REFUSED]
-    # Any other call is still the gateway's to judge, under both names.
-    assert gate.on_tool_call("fs_read", agent=member.name).action == "auto_approve"
-    assert len(hooks.calls) == 2
-
-
-def test_a_dashboard_turn_of_the_same_bot_still_dispatches(granted, streamed, admitted) -> None:
-    # The refusal is the app's turn's own gate; nothing is left on the Bot's thread, so the
-    # person's own turns there keep the gateway's gate, session control included.
-    from kiro_crew.members import MEMBER_DISPATCH_SERVER
-
-    member = _create()
-    hooks = _Verdicts({})
-    sessions = _Manager()
-    turns = AgentTurnSDK(APP, lambda: sessions, lambda: hooks)
-    _run(AppMembersSDK(APP, {"state": _state(sessions)}, turns=turns).run(member.member_id, "go"))
-    key = _thread(member)
-    verdict = hooks.on_tool_call(
-        "session_create", agent=member.name, session_key=key, mcp_server_name=MEMBER_DISPATCH_SERVER
-    )
-    assert verdict.action == "auto_approve"
-    bound = read_session_execution(key)
-    assert bound is not None and bound.app == ""
-
-
-def test_a_plain_turn_keeps_the_gateways_own_gate(streamed, admitted) -> None:
-    hooks = _Verdicts({})
-    sessions = _Manager()
-    turns = AgentTurnSDK(APP, lambda: sessions, lambda: hooks)
-    _run(turns.run(f"{APP}-plain-1", "go", agent="a1"))
-    assert streamed[0]["hooks"] is hooks
-    assert streamed[0]["agent"] == "a1"
-
-
-def test_a_plain_turn_cannot_reach_a_bots_thread(granted, streamed) -> None:
-    member = _create()
-    sessions = _Manager()
-    turns = AgentTurnSDK(APP, lambda: sessions, lambda: None)
-    with pytest.raises(ValueError):
-        _run(turns.run(_thread(member), "hi"))
-    assert sessions.events == [] and streamed == []
-
-
-def test_a_turn_needs_agent_turns_declared(granted, rows) -> None:
-    member = _create()
-    assert _refused(_sdk(turns=False).run(member.member_id, "hi")) == (
-        members_sdk.TURNS_NOT_DECLARED
-    )
-    assert _denials(rows, "app_member_turn") == [members_sdk.TURNS_NOT_DECLARED]
-
-
-def test_a_turn_on_a_persons_bot_opens_nothing(granted, rows, streamed) -> None:
-    _person_bot("alice")
-    sessions = _Manager()
-    assert _refused(_sdk(manager_=sessions).run("alice", "hi")) == members_sdk.NOT_OWNED
-    assert sessions.events == [] and streamed == []
-    assert _denials(rows, "app_member_turn") == [members_sdk.NOT_OWNED]
-
-
-def test_a_live_session_with_no_bot_record_is_refused(granted, rows, streamed) -> None:
-    member = _create()
-    sessions = _Manager()
-    sessions.live.add(_thread(member))
-    assert _refused(_sdk(manager_=sessions).run(member.member_id, "hi")) == (
-        members_sdk.SESSION_NOT_MEMBER
-    )
-    assert [e for e in sessions.events if e[0] == "get_or_create"] == []
-    assert streamed == []
-    assert _denials(rows, "app_member_turn") == [members_sdk.SESSION_NOT_MEMBER]
-
-
-def test_a_session_the_manager_did_not_start_as_the_bot_is_released_unused(
-    granted, rows, streamed, admitted
-) -> None:
-    member = _create()
-    sessions = _Manager(plain=True)
-    assert _refused(_sdk(manager_=sessions).run(member.member_id, "hi")) == (
-        members_sdk.SESSION_NOT_MEMBER
-    )
-    assert sessions.events[-1] == ("release", _thread(member))
-    assert streamed == [] and admitted == []
-    assert _denials(rows, "app_member_turn") == [members_sdk.SESSION_NOT_MEMBER]
-
-
-def test_a_bot_that_stopped_being_the_apps_while_its_thread_opened_runs_nothing(
-    granted, rows, streamed, admitted
-) -> None:
-    member = _create()
-    key = _thread(member)
-    sessions = _Manager()
-
-    def hand_over() -> None:
-        def mutate(doc: dict) -> dict:
-            doc["agents"][member.name]["source"] = "kirocrew"
-            return doc
-
-        update_config_locked(mutate=mutate)
-
-    sessions.on_open = hand_over
-    assert _refused(_sdk(manager_=sessions).run(member.member_id, "hi")) == (members_sdk.NOT_OWNED)
-    assert sessions.events[-1] == ("release", key)
-    assert streamed == [] and admitted == []

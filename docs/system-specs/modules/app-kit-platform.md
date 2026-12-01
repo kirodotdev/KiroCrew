@@ -8599,8 +8599,8 @@ in-process route's request is a local Kiro Crew process, and one JSON document f
 the pod CLI's read verbs (§40);
 level 32 adds `permissions.githubCli` with `ctx.github_cli`, the gateway running an app's
 own `gh` commands from a frozen catalog with the person's `gh` login (§50);
-level 33 adds `permissions.members` with `ctx.members`, Bots of the app's own that it creates,
-runs through `ctx.turns` and retires (§51).
+level 33 adds `permissions.members` with `ctx.members`, Bots of the app's own that it creates
+and retires (§51).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -11863,8 +11863,8 @@ install steps (`asset_downloader.open_staging_nofollow` and `install_verified`; 
 verified download is the public form of `download_to`), `executors.subprocess_executor`,
 `KiroCrewConfig` beyond the UI language (`ui_language`, level 26) and the app's own Bots
 (`ctx.members`, level 33, § 51, which replaces the `KiroCrewConfig`, `KiroCrewAgentConfig`,
-`member_workspace`, `memory_stores` and `execution_context` reaches a Bot-making app took
-to create its Bots and run their turns) and `config_dir` beyond
+`member_workspace` and `memory_stores` reaches a Bot-making app took to create and delete its
+Bots; running their turns, the `execution_context` reach, waits on #45605) and `config_dir` beyond
 the data home itself (`ctx.data_home` in-process, `KIROCREW_HOME` in a spawned backend,
 level 26), `platform.boot_platform`,
 and the domain modules
@@ -13287,7 +13287,7 @@ the two apps' `tests/test_github_cli_catalog.py`,
 `docs/app-kit/api-reference.md` § GitHub CLI, `docs/app-kit/manifest-reference.md`
 (`permissions.githubCli`).
 
-## 51. An app creates, runs and retires Bots of its own, never anyone else's (seam level 33)
+## 51. An app creates and retires Bots of its own, never anyone else's (seam level 33)
 
 An app that keeps a standing team of agents (Auto-Improvement's Scout and Engineer) made
 them ordinary Bots: it wrote the roster record, provisioned each Bot's private memory
@@ -13297,7 +13297,7 @@ in its own data directory, all by private name (`KiroCrewConfig`, `KiroCrewAgent
 (D6, option A, "write only its own share") is: the app creates and retires only the Bots it
 made, declared and shown at install. `ctx.members` (`apps/app_members_sdk.py`) is that shape
 and nothing more, built on the owners the dashboard's Bots already run through, so an app's
-Bot is an ordinary Bot in every respect but who may drive it.
+Bot is an ordinary Bot in every respect but who may create and delete it.
 
 **Declared, approved, and checked on every call.** The capability is `permissions.members`
 as the literal `true` (`Permissions.members`). `ctx.members` is `None` without it and on a
@@ -13372,48 +13372,19 @@ is found by its id, so a rename by the owner is followed. The default agent is r
 (`member_is_default`). A member id no roster record carries (the owner deleted the Bot)
 answers `False`.
 
-**Turns.** `run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` is
-`ctx.turns.run`'s turn (`AgentTurnSDK._run_turn`, the one turn path both run), so the manifest
-declares `permissions.agentTurns` too (`turns_not_declared`). The session is the Bot's own
-thread: the key the dashboard's thread for that Bot uses
-(`members_thread._member_thread_slot` through `session_key_for`,
-`dashboard:member-<member id>.memory-<store>`), which `ctx.turns.run`'s key check never
-admits. The spawn ceiling is asked about the agent the Bot runs (its conductor), every tool
-goes through the hook gate under the app's identity, a call the gate does not settle asks the
-owner (the conductor is not one of the app's own agents, so `auto` mode never approves for
-it), and the turn is admitted as Crew automation. The session is opened as the Bot
-(`get_or_create(crew_agent=<name>)`), its execution bound to the key without vouching once
-the ceiling permits and before the session is acquired. That execution is the Bot's own
-(`resolve_member_execution` with no app), the one the dashboard pins on the same thread when
-the person opens it, so a thread the person opened first binds as a no-op; the app's
-attribution is the turn's (`owning_app`, the gate's `app`, the admission and audit rows).
-The thread's own-store authority is re-established from its key and the config at its
-gate-verified admission (`revouch_at_verified_admission`), as for any Bot thread. Once the
-session is held the manager must record it as that Bot's (`get_agent_selection` answers
-`("member", <name>)`) and the Bot must still be the app's own, or it is released unused
-(`session_not_member`, `not_owned`), as it is when the key's live session has no execution
-or its record names another. The hook gate judges each call under both the Bot's own name
-and the agent it runs (`agent_turn_sdk._BotAndAgentGate`, the gateway's gate asked twice): a
-deny under either denies, and a call is approved without asking only when both approve it,
-so a profile bound to the agent holds whatever the app names its Bot, and one bound to the
-Bot's name holds too. The turn starts and drives no other session, since that session would
-run outside the app's governance: the same gate refuses, before the gateway's gate is asked
-and with a `delegation_refused` row under the app, every call `agent_turn_sdk.delegation_refused`
-names (the session control the thread mounts, `members.MEMBER_DISPATCH_SERVER`; Kiro Crew's
-own sub-agent, task, workflow and scheduling tools on `kirocrew-core`; an engine sub-agent
-spawn; a harness's own sub-agent tool). The gate is the turn's own, so nothing is recorded on
-the Bot's thread and the person's turns there dispatch as before. Delegated workers under an
-app's member turns are tracked separately (#45605). No method takes an app name, an
-agent, a session key, an approval policy or an admission class. The app's message is the prompt: the turn assembles no member
-context, as no `ctx.turns` turn does, and writes no row to the thread's transcript
-(deferred, #45557).
+**No turns.** The seam gives a Bot no work: it has no `run`. A turn on a Bot's thread can
+start other sessions (the thread mounts session control, whose dispatch verbs the Bot's own
+spec pre-approves, and the session can reach the sub-agent, task, workflow and scheduling
+tools), and a session started that way carries no app attribution, so the app's profile,
+admission and audit would not reach it. Withholding those tools for an app's turn is a
+per-session change on a thread the person shares, so member turns, and the workers they
+would hand work to, wait on a design of their own (#45605).
 
 **Every call is recorded.** One Security Event Log row per call, caller `app:<name>`, source
-`app_context`, operation `app_member_list`, `app_member_create`, `app_member_retire` or
-`app_member_turn`: `denied` with the refusal code for every refusal, `allowed` with the member
-id once the call completed (a turn once its session is bound), and `failed` for a create or
-retire that broke part way. A refusal raises `AppMemberRefused` (a `PermissionError`) with its
-`code`. Each row is best effort, as the host's admission audit is: the decision stands whether
+`app_context`, operation `app_member_list`, `app_member_create` or `app_member_retire`:
+`denied` with the refusal code for every refusal, `allowed` with the member id once the call
+completed, and `failed` for a create or retire that broke part way. A refusal raises
+`AppMemberRefused` (a `PermissionError`) with its `code`. Each row is best effort, as the host's admission audit is: the decision stands whether
 or not it was written.
 
 **Not here.** The Bots a wheel copy made before this level name the app as their `source`,
@@ -13423,8 +13394,7 @@ counts `permissions.members` and `ctx.members` at level 33 (`_seam_level_uses`,
 `_CONTEXT_SEAMS`), so a host below it keeps the wheel copy.
 
 Writers: `apps/app_members_sdk.py`, `apps/members_grant.py`, `apps/point_grants.py` (the
-`members` family), `apps/manager_lookup.py` (`membersGrant`), `apps/agent_turn_sdk.py`
-(`_run_turn`, `_BotAndAgentGate`), `apps/context.py`, `apps/manifest_sections.py` (`Permissions.members`),
+`members` family), `apps/manager_lookup.py` (`membersGrant`), `apps/context.py`, `apps/manifest_sections.py` (`Permissions.members`),
 `apps/permissions.py` (`format_permissions_summary`), `apps/official_catalog.py`
 (`_DISCLOSED_PERMISSIONS`), `apps/builtin_adoption_checks.py` (`widening_refusal`),
 `dashboard/agent_admin/crew_removal.py` (`_delete_crew_member`), `scripts/adoption_pin.py`,

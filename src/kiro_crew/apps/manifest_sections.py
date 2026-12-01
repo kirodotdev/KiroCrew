@@ -802,9 +802,10 @@ class Permissions:
     #: family: an install approves them, an update that adds one waits for the owner.
     #: Shown at the trust prompt.
     githubCli: list[str] = field(default_factory=list)  # noqa: N815
-    #: May create Bots of its own, run their turns through ``ctx.turns`` and retire
-    #: them, never another Bot, through ``ctx.members`` (``apps/app_members_sdk.py``).
-    #: Read on every call; shown at the trust prompt.
+    #: May create Bots of its own and retire them, never another Bot, through
+    #: ``ctx.members`` (``apps/app_members_sdk.py``). A staged grant family
+    #: (``apps/members_grant.py``): shown at the trust prompt, held on an update that
+    #: adds it, read on every call.
     members: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe

@@ -271,8 +271,7 @@ def test_no_session_open_names_a_start_priority_of_its_own():
 
     ``run`` opens with none. ``run_oneshot`` spreads ``_charge_for``'s keywords, which
     carry ``owner_start_priority`` of the request it is made for and nothing without
-    one (``test_app_agent_turn_sdk_on_behalf_of.py`` pins both answers). The turn
-    ``run`` and ``ctx.members.run`` share spreads only the Bot it opens as.
+    one (``test_app_agent_turn_sdk_on_behalf_of.py`` pins both answers).
     """
     tree = ast.parse(Path(agent_turn_sdk.__file__).read_text(encoding="utf-8"))
     opens = [
@@ -290,7 +289,7 @@ def test_no_session_open_names_a_start_priority_of_its_own():
         for kw in call.keywords
         if kw.arg is None and isinstance(kw.value, ast.Name)
     ]
-    assert sorted(spread) == ["member", "open_kwargs"]
+    assert spread == ["open_kwargs"]
     assert agent_turn_sdk._charge_for(None) == ("", {})
 
 

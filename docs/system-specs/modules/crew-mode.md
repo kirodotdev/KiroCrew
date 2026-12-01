@@ -3780,8 +3780,7 @@ runs it through `crew_removal._remove_member_leftovers`: the route,
 `kirocrew agent delete`, the `POST /api/agents/sync` prune of a package Bot
 whose spec is gone, the startup prune of never-chatted generated mates, and an
 app retiring a Bot of its own (`ctx.members.retire`), which runs the route's own
-delete (`crew_removal._delete_crew_member`) armed with the Bot's `member_id`, so the
-thread-session step also ends the app's turns, which run on the Bot's thread.
+delete (`crew_removal._delete_crew_member`) armed with the Bot's `member_id`.
 
 Since such a Bot has a goal and no description, the Profile card's About
 shows its first goal, marked **From the goal**, while the description is

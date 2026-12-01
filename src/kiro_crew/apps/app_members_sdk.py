@@ -1,4 +1,4 @@
-"""``ctx.members``: the Bots an app creates, runs and retires, only its own.
+"""``ctx.members``: the Bots an app creates and retires, only its own.
 
 The owner's ruling D6 (option A, "write only its own share") lets an app create and
 retire Bots of its own, declared in its manifest and shown at install. This seam (App Kit
@@ -26,13 +26,11 @@ level 33) is that shape, on the owners the dashboard's Bots already run through:
   any Bot on its own file.
 * :meth:`AppMembersSDK.retire` deletes one through the dashboard delete's own steps
   (``_delete_crew_member``), armed with the Bot's ``member_id``, source and store re-read
-  under its lock. Its teardown ends the Bot's thread session, the one ``run`` uses.
-* :meth:`AppMembersSDK.run` runs a turn on the Bot's own thread, the session key the
-  dashboard's thread for that Bot uses, through ``ctx.turns``: its spawn ceiling, tool
-  gate (under the Bot's name and the agent it runs, the stricter answer winning),
-  approval prompt and Crew admission, attributed to the app. The session is opened as
-  the Bot with the Bot's own execution bound (the one the dashboard pins there), and
-  checked to be the Bot's, still the app's own, once it is held.
+  under its lock, with every teardown step that delete runs.
+* A Bot's turns are not this seam's: an app gives its Bots no work through it. A turn
+  on a Bot's thread can start other sessions (its session control and sub-agent tools,
+  some pre-approved by the Bot's own spec) that would run outside the app's governance,
+  so running a Bot's turn for an app waits on a design of its own.
 
 Every refusal raises :class:`AppMemberRefused` with a code and writes one Security Event
 Log ``denied`` row under ``app:<name>``; a call that completes writes an ``allowed`` row,
@@ -45,8 +43,6 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any
-
-from kiro_crew.apps.agent_turn_sdk import DEFAULT_CANCEL_ACK_SECS, AgentTurnSDK
 
 logger = logging.getLogger(__name__)
 
@@ -81,12 +77,6 @@ NOT_OWNED = "not_owned"
 MEMBER_CHANGED = "member_changed"
 #: The Bot is the default agent, which the owner must change first.
 MEMBER_IS_DEFAULT = "member_is_default"
-#: The manifest does not declare ``permissions.agentTurns``, so no turn can run.
-TURNS_NOT_DECLARED = "turns_not_declared"
-#: The Bot's thread holds, or the manager handed back, another session than this Bot's.
-SESSION_NOT_MEMBER = "session_not_member"
-#: The Bot's memory store, execution or thread could not be resolved.
-MEMBER_UNAVAILABLE = "member_unavailable"
 #: Provisioning, publishing or deleting the Bot failed part way (a ``failed`` row).
 WRITE_FAILED = "write_failed"
 
@@ -112,9 +102,9 @@ class AppMemberRefused(PermissionError):
 class AppMember:
     """One of the app's own Bots.
 
-    ``member_id`` is its immutable identity, what :meth:`AppMembersSDK.retire` and
-    :meth:`AppMembersSDK.run` take. ``name`` is its roster key, which the owner may
-    rename; ``display_name`` the label it shows when it differs from the key.
+    ``member_id`` is its immutable identity, what :meth:`AppMembersSDK.retire` takes.
+    ``name`` is its roster key, which the owner may rename; ``display_name`` the label it
+    shows when it differs from the key.
     """
 
     member_id: str
@@ -370,48 +360,17 @@ def _create_blocking(app_name: str, name: str, description: str) -> AppMember:
     return _as_member(key, member)
 
 
-def _thread_key(cfg: Any, name: str, member_id: str) -> str:
-    """The session key of Bot *name*'s own thread, as the dashboard's thread derives it."""
-    from kiro_crew.dashboard.chat_utils_slots import session_key_for
-    from kiro_crew.dashboard.handlers.members import _member_thread_slot
-
-    slot_key, _store = _member_thread_slot(cfg, name, member_id)
-    return session_key_for(slot_key)
-
-
-def _bind_member_session(key: str, execution: Any, live: bool) -> str:
-    """Publish *execution* as session *key*'s, or why it cannot be. Blocking.
-
-    *execution* is the Bot's own, as the dashboard's thread pins it, so a thread the person
-    opened first is the same execution and binds as a no-op. A live session with no
-    execution record is not this Bot's, and a key whose record names another execution is
-    refused by the binder itself. Publishes without vouching: a Bot thread's own-store
-    authority is re-established from its key and the config at its gate-verified
-    admission (``revouch_at_verified_admission``), never from an app.
-    """
-    from kiro_crew.execution_context import bind_session_execution, read_session_execution
-
-    try:
-        if live and read_session_execution(key) is None:
-            return SESSION_NOT_MEMBER
-        bind_session_execution(key, execution, vouch=False)
-    except Exception:  # noqa: BLE001 - an unreadable or foreign record is not this Bot's
-        return SESSION_NOT_MEMBER
-    return ""
-
-
 class AppMembersSDK:
     """``ctx.members`` for one app, whose name the gateway gave its context."""
 
-    __slots__ = ("_app", "_http_app", "_turns")
+    __slots__ = ("_app", "_http_app")
 
-    def __init__(self, app_name: str, http_app: Any, turns: AgentTurnSDK | None = None) -> None:
-        """*http_app* is the gateway's Application; *turns* the app's ``ctx.turns``, if any."""
+    def __init__(self, app_name: str, http_app: Any) -> None:
+        """*http_app* is the gateway's Application, whose state the delete reads."""
         if not isinstance(app_name, str) or not app_name:
             raise ValueError("an app members SDK needs the app's name")
         self._app = app_name
         self._http_app = http_app
-        self._turns = turns
 
     def _state(self) -> Any:
         getter = getattr(self._http_app, "get", None)
@@ -501,9 +460,8 @@ class AppMembersSDK:
         """Delete the app's own Bot *member_id*; ``True`` once deleted.
 
         ``False`` when no Bot carries the id any more (the owner deleted it). The delete
-        is the dashboard's own: its avatar, goal check-ins, thread session (where
-        ``run``'s turns run, a turn in flight included), worktrees and private template
-        copy go with it, and its memory store is kept as every delete keeps one. Raises
+        is the dashboard's own: its avatar, goal check-ins, thread sessions, worktrees and
+        private template copy go with it, and its memory store is kept as every delete keeps one. Raises
         :class:`AppMemberRefused`: ``not_owned`` for any Bot but the app's own,
         ``member_changed`` when it was renamed or re-made meanwhile and
         ``member_is_default`` while it is the default agent.
@@ -548,101 +506,6 @@ class AppMembersSDK:
         _audit(self._app, operation, "allowed", resources=f"{resources} name={name!r}", error="")
         return True
 
-    def _turn_plan(self, member_id: str) -> tuple[str, str, Any]:
-        """``(name, thread key, execution)`` of the app's own Bot *member_id*. Blocking."""
-        from kiro_crew.execution_context import resolve_member_execution
-
-        cfg, name, _record = _owned_record(self._app, member_id)
-        if not name:
-            raise AppMemberRefused(NOT_OWNED)
-        try:
-            # The Bot's own execution, the one the dashboard pins on the same thread when
-            # the person opens it; the app's attribution rides on the turn instead.
-            execution = resolve_member_execution(cfg, name)
-            key = _thread_key(cfg, name, member_id)
-        except Exception as exc:  # noqa: BLE001 - a Bot without its store or thread runs nothing
-            raise AppMemberRefused(MEMBER_UNAVAILABLE) from exc
-        if execution.member_id != member_id:
-            raise AppMemberRefused(MEMBER_UNAVAILABLE)
-        return name, key, execution
-
-    async def run(
-        self,
-        member_id: str,
-        text: str,
-        *,
-        timeout_secs: float | None = None,
-        cancel_ack_secs: float = DEFAULT_CANCEL_ACK_SECS,
-    ) -> str:
-        """Send *text* to the app's own Bot *member_id* on its own thread; the reply.
-
-        The session is the Bot's own thread, the key the dashboard's thread for that Bot
-        uses, so retiring the Bot ends it like any Bot's. The turn is
-        ``ctx.turns.run``'s: the spawn ceiling is asked about the agent the Bot runs,
-        every tool goes through the tool gate under the app's identity, judged under
-        both the Bot's name and that agent with the stricter answer winning, a call the
-        gate does not settle asks the owner, and the turn is admitted as Crew automation.
-        The session is opened as the Bot with its own memory store bound, and once it is
-        held it must be the one the manager started as that Bot, still the app's own, or
-        it is released unused. The manifest must declare ``permissions.agentTurns`` too.
-        Raises :class:`AppMemberRefused` for this seam's refusals and whatever
-        ``ctx.turns.run`` raises for the turn's own.
-        """
-        operation = "app_member_turn"
-        turns = self._turns
-        try:
-            if turns is None:
-                raise AppMemberRefused(TURNS_NOT_DECLARED)
-            member_id = _check_member_id(member_id)
-            name, key, execution = await asyncio.to_thread(self._turn_plan, member_id)
-        except AppMemberRefused as exc:
-            raise self._refuse(operation, exc.code, f"member={member_id!r}") from None
-        resources = f"member={member_id} session={key}"
-
-        async def bind() -> None:
-            sessions = self._state_sessions(turns)
-            live = bool(sessions is not None and sessions.has_session(key))
-            refused = await asyncio.to_thread(_bind_member_session, key, execution, live)
-            if refused:
-                raise self._refuse(operation, refused, resources)
-            _audit(self._app, operation, "allowed", resources=resources, error="")
-
-        async def verify(sessions: Any) -> None:
-            # The session held must be the one the manager started as this Bot.
-            getter = getattr(sessions, "get_agent_selection", None)
-            try:
-                selection = getter(key) if callable(getter) else None
-            except Exception:  # noqa: BLE001 - an unreadable selection is not this Bot's
-                selection = None
-            if selection != ("member", name):
-                raise self._refuse(operation, SESSION_NOT_MEMBER, resources)
-            # And the Bot must still be the app's own: a retire or a revoked enable that
-            # landed while the session opened stops the turn before it streams.
-            try:
-                _cfg, still, _record = await asyncio.to_thread(_owned_record, self._app, member_id)
-            except AppMemberRefused as exc:
-                raise self._refuse(operation, exc.code, resources) from None
-            if still != name:
-                raise self._refuse(operation, NOT_OWNED, resources)
-
-        return await turns._run_turn(
-            key,
-            text,
-            agent=execution.template_id,
-            timeout_secs=timeout_secs,
-            cancel_ack_secs=cancel_ack_secs,
-            crew_agent=name,
-            before_open=bind,
-            verify_open=verify,
-        )
-
-    @staticmethod
-    def _state_sessions(turns: AgentTurnSDK) -> Any:
-        try:
-            return turns._manager()
-        except RuntimeError:
-            return None
-
 
 __all__ = [
     "INVALID_DESCRIPTION",
@@ -651,7 +514,6 @@ __all__ = [
     "MAX_OWNED_MEMBERS",
     "MEMBER_CHANGED",
     "MEMBER_IS_DEFAULT",
-    "MEMBER_UNAVAILABLE",
     "NAME_IS_AN_AGENT",
     "NAME_TAKEN",
     "NOT_APPROVED",
@@ -661,9 +523,7 @@ __all__ = [
     "PERMISSION",
     "RESERVED_NAME",
     "ROSTER_UNREADABLE",
-    "SESSION_NOT_MEMBER",
     "TOO_MANY_MEMBERS",
-    "TURNS_NOT_DECLARED",
     "WRITE_FAILED",
     "AppMember",
     "AppMemberRefused",

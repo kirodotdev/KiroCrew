@@ -111,7 +111,7 @@
  * added one on the app's page; a page gains nothing at that level.
  *
  * Level 33 adds `permissions.members` with the backend's `ctx.members` (Bots of the app's
- * own, created, run through `ctx.turns` and retired, never anyone else's), shown at the
- * trust prompt; a page gains nothing at that level.
+ * own, created and retired, never anyone else's), shown at the trust prompt and held on
+ * the app's page when an update adds it; a page gains nothing at that level.
  */
 export const APP_SDK_LEVEL = 33

@@ -2501,15 +2501,15 @@ arguments or input; a refusal is a denial. The Gateway uses its own trusted `gh`
 
 ### Bots of your own (`ctx.members`)
 
-Level 33. Bots your app adds to the person's crew, gives work and removes: a standing team
-your app keeps, each an ordinary Bot made as the dashboard makes one, with its own memory
-and workspace, chatting on the same conductor every Bot uses. Declare
+Level 33. Bots your app adds to the person's crew and removes: a standing team your app
+keeps, each an ordinary Bot made as the dashboard makes one, with its own memory and
+workspace, chatting on the same conductor every Bot uses. Declare
 [`permissions.members`](manifest-reference.md) as `true`; the trust prompt and the CLI's
 install summary show it, and `ctx.members` is `None` without it. An install approves it; an
 update of your app that newly declares it gets nothing until the owner approves it on your
-app's page. Its turns are [`ctx.turns`](#agent-turns-ctxturns)' turns, so declare
-`permissions.agentTurns` too. Every call checks the declaration, that approval and the
-owner's enable again.
+app's page. Every call checks the declaration, that approval and the owner's enable again.
+The seam gives your Bots no work: a turn on a Bot's thread can start other sessions outside
+your app's governance, so running one for your app waits on a design of its own.
 
 ```python
 async def ensure_scout(ctx, known_id: str | None) -> str:
@@ -2520,31 +2520,27 @@ async def ensure_scout(ctx, known_id: str | None) -> str:
         return known_id
     scout = await members.create("Scout", description="Finds work")
     return scout.member_id
-
-
-reply = await ctx.members.run(scout_id, "Find one candidate and say why it is worth doing.")
 ```
 
 | Method | Returns | Description |
 |---|---|---|
 | `await list()` | `tuple[AppMember, ...]` | Your app's own Bots still in the crew, in roster order: `member_id` (the Bot's immutable identity), `name` (its key, which the person may rename), `display_name`, `description`. A Bot the person deleted is left out |
 | `await create(name, *, description="")` | `AppMember` | Creates a Bot of your own, as the dashboard's create makes one: its own agent file, a private memory store and workspace. *name* follows the rules of that create: no credential-shaped text, no line breaks, tabs or edge whitespace; a name that is not a plain id becomes the label of an id derived from it. A name another Bot already has or shows is refused, and that Bot is never changed. `description` follows the rule every Bot description follows: at most 4,000 characters, never credential-shaped, control characters dropped |
-| `await retire(member_id)` | `bool` | Deletes your own Bot *member_id* as the dashboard's delete does: its thread session ends, a turn you are running on it included, and its memory store is kept. `True` once deleted, `False` when the person already deleted it. A Bot renamed by the person is still found by its id |
-| `await run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` | reply text | Sends *text* to your Bot on its own thread, the one the dashboard shows for that Bot, opened as that Bot with its own memory; the person may open and use that thread too. `ctx.turns.run` cannot address it. The same spawn ceiling, tool gate, owner approval and Crew admission as `ctx.turns.run`; the tool gate judges each call under both the Bot's name and the agent it runs, and the stricter answer holds. During your turn the Bot starts and drives no other session: its session-control, sub-agent, task, workflow and scheduling calls are refused (`delegation_refused`). Your message is the prompt; the Bot's rules and memory are not added to it |
+| `await retire(member_id)` | `bool` | Deletes your own Bot *member_id* as the dashboard's delete does: its thread sessions end, and its memory store is kept. `True` once deleted, `False` when the person already deleted it. A Bot renamed by the person is still found by its id |
 
 Every refusal raises `AppMemberRefused` (a `PermissionError`) with a `code`, and writes a
-Security Event Log row under your app: `not_declared`, `not_approved` (an update added the grant and the owner has not approved it yet), `not_enabled`, `reserved_name` (your
-app is named like a source the Gateway writes on a person's Bot, such as `kirocrew`), and
+Security Event Log row under your app: `not_declared`, `not_approved` (an update added the
+grant and the owner has not approved it yet), `not_enabled`, `reserved_name` (your app is
+named like a source the Gateway writes on a person's Bot, such as `kirocrew`), and
 `roster_unreadable` (nothing can be read safely, so nothing is done), `invalid_name`,
 `name_taken`, `name_is_an_agent` (the name is an agent's: one in the person's agents folder,
-or the Bot template's), `invalid_description`, `too_many_members` (64 Bots at a time),
-`invalid_member`, `not_owned` (any Bot but your own: a person's, another app's, or a Bot no
-longer yours), `member_changed` (it was re-made under its name while you retired it),
-`member_is_default`, `turns_not_declared`, `session_not_member` (the Bot's thread is held by
-something else), `member_unavailable` and `write_failed`. A Bot is yours while its roster
-record names your app as its source, so keep the `member_id`s you get back. An uninstall
-leaves your Bots in the crew under your app's name, and a reinstall of your app finds them
-again. `run` also raises what `ctx.turns.run` raises for the turn itself.
+the Bot template's, or the conductor's or worker's), `invalid_description`,
+`too_many_members` (64 Bots at a time), `invalid_member`, `not_owned` (any Bot but your own:
+a person's, another app's, or a Bot no longer yours), `member_changed` (it was re-made under
+its name while you retired it), `member_is_default` and `write_failed`. A Bot is yours while
+its roster record names your app as its source, so keep the `member_id`s you get back. An
+uninstall leaves your Bots in the crew under your app's name, and a reinstall of your app
+finds them again.
 
 ### Data home (`ctx.data_home`)
 
