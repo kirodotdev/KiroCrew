@@ -1730,15 +1730,21 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         register_app_window_paths,
     )
     from kiro_crew.dashboard.token_auth_sessionless import (  # noqa: F401
+        _MAX_LOG_LOOKUPS_IN_FLIGHT,
         _MAX_TRACKED,
         _NO_SESSION_KEYS,
         _SESSIONLESS_COUNTS,
+        _SESSIONLESS_UNCHECKED,
         LOG_WINDOW_SECS,
         SESSIONLESS_INTERNAL_CALL_MODES,
+        _audit,
         _caller_on_host,
+        _log_lookups_in_flight,
         _names_no_session,
         _platform_has_sandbox,
+        _row_due,
         _sessionless_log_last,
+        _sessionless_unchecked_last,
         sessionless_internal_call_mode,
     )
     from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401
@@ -1806,7 +1812,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         persist_next_revocation_gen,
         publish_revocation_gen,
     )
-    from kiro_crew.executors import local_auth_executor, subprocess_executor  # noqa: F401
+    from kiro_crew.executors import subprocess_executor  # noqa: F401
+    from kiro_crew.internal_caller_pool import (  # noqa: F401
+        MAX_INTERNAL_CALLER_WORKERS,
+        internal_caller_executor,
+    )
     from kiro_crew.mcp_gateway.socketsec import (  # noqa: F401
         PeerCredResult,
         check_peer_is_self,

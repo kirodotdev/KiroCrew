@@ -1624,13 +1624,21 @@ session, did not arrive on an agent-socket capability, and comes from a process
 (the owner-token mint's evidence: the connection's peer pid over the unix socket
 or loopback TCP, then the Linux namespaces or the macOS sandbox state). Windows
 has no OS sandbox and is not checked. The blocking peer read runs on
-`local_auth_executor`.
+`internal_caller_pool.internal_caller_executor` (`mc-callercheck`), as does the same check in
+`sandboxed_internal_caller`, never on the owner-token mint's
+`local_auth_executor`: over loopback TCP the read walks every process's
+descriptors, and one call per internal request must not queue the mint.
 
 `dashboard.sessionless_internal_calls` decides the outcome. `"log"`, the default,
 admits the call and runs the host check on every such call, including repeated
-caller and path pairs. Only the `internal_auth.sessionless_caller` row with outcome
-`would_deny` is rate-limited: a pair not placed on the host writes at most one row
-every `LOG_WINDOW_SECS` (600 s). The caller in the row and its counter/timestamp
+caller and path pairs, while fewer than `_MAX_LOG_LOOKUPS_IN_FLIGHT` checks are
+running. A log-mode call that arrives with that many in flight is admitted with
+no check: its verdict cannot change the response, so it does not wait. It is
+counted in `_SESSIONLESS_UNCHECKED` by caller and path, and writes an
+`internal_auth.sessionless_caller` row with outcome `unchecked` at most once per
+pair every `LOG_WINDOW_SECS`. The row with outcome `would_deny` is rate-limited
+the same way, in its own window: a pair not placed on the host writes at most one
+row every `LOG_WINDOW_SECS` (600 s). The caller in the row and its counter/timestamp
 bucket is `X-Internal-Caller` only when it belongs to `KNOWN_INTERNAL_CALLERS`;
 every other value, including a missing header, becomes `other`. `"enforce"` looks
 at every such call, refuses one not placed on the host with 403
@@ -1642,7 +1650,8 @@ call, and the Settings Advanced page shows it read-only. This is step 2 of the
 staged plan in #42971, inside
 [rfc-sandbox-ipc-capability.md](../../request-for-change/rfc-sandbox-ipc-capability.md)
 goal 1; the default moves to `"enforce"` in a later change once the log shows no
-Kiro Crew caller of this shape.
+Kiro Crew caller of this shape. A caller and path with an `unchecked` row is not
+yet shown clear, since at least one of its calls was admitted without the check.
 
 Whatever that mode says, the chat routes that act as the person already hold such
 a caller to an agent's reach (`dashboard/sandboxed_internal_caller.py`). The rule
@@ -1950,6 +1959,7 @@ already names where to sign in.
 | `?token=` refused, session cookie beside it authenticated instead | `dashboard.token_auth` | `query_token_rejected` | the link's refusal reason (`token expired`, `invalid signature`, `token superseded`, ...); the token itself is never logged. The request proceeds on the cookie, which grants nothing a cookie-only request would not: no exchange, no new cookie, and no `on_token_consumed` call, so a Slack challenge link refused this way opens no window. Written by the main flow and by both internal-path cookie branches (`_log_query_token_refused`); `_extract_and_validate_token` only returns the refusal reason, so each caller names the caller through `_audit_uid`, the verified peer login when a tailnet peer resolved, like the request's other rows. The request's own row follows it: `ok`, or `denied` when the cookie's peer pin does not match. The matching `gateway.log` line writes the decoded request path with `%r`, so a `%0D%0A` or `%E2%80%A8` in the link cannot start a second line. |
 | Internal-route request granted (loopback `X-Internal-Secret`, or an agent-socket capability) | `internal_auth`, `source=token_auth` | `granted` | request path; caller is the peer address (empty on a unix socket, the dashboard's or the agent socket), or the verified tailnet login; `error` is `agent socket capability` for an agent-socket grant. The grant branch writes no `dashboard.token_auth` row with caller `internal` beside it, because that row would carry no fact this one lacks. An agent-socket request also carries the agent-socket gate's own `dashboard.token_auth` `granted` row (caller `agent-ipc`), which the same middleware writes earlier. The internal arm's secret refusals (no secret configured, a wrong or empty secret, a delegated caller whose record is gone) each write both an `internal_auth` and a `dashboard.token_auth` `denied` row. |
 | Internal call that names no session, from a caller not placed on the host | `internal_auth.sessionless_caller`, `source=token_auth` | `would_deny` (log mode, at most one per caller and path per 600 s) / `denied` (enforce mode, every refusal) | request path; caller is `X-Internal-Caller` when in `KNOWN_INTERNAL_CALLERS`, otherwise `other` (including when absent). Enforce mode also writes a `dashboard.token_auth` `denied` row. |
+| Internal call that names no session, admitted in log mode with the host check skipped because every lookup slot was busy (any caller, on the host or not) | `internal_auth.sessionless_caller`, `source=token_auth` | `unchecked` (at most one per caller and path per 600 s) | request path; caller is `X-Internal-Caller` when in `KNOWN_INTERNAL_CALLERS`, otherwise `other` (including when absent). |
 | SPA shell served on cold-start nav | `dashboard.token_auth` | `shell_unauth` (no token) / `shell_unauth_invalid_token` (expired/forged token) | request path. **These replace `denied`/403 for non-API `GET`/`HEAD` navigations** — any volume-based scanning/brute-force alert keyed on `denied` or 403 counts for nav paths MUST also watch these two outcomes, or credential-less probing of a remote-exposed dashboard goes invisible. A forged token on a nav serves the secret-free shell but keeps the distinct `shell_unauth_invalid_token` signal (not `ok`). |
 
 ## Security Properties
