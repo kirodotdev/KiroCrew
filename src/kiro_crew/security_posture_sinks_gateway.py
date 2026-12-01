@@ -1172,6 +1172,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "in the app's environment: the gateway spawns gh and passes the app no env.",
     ),
     (
+        "An app's AWS CLI output",
+        "apps/aws_cli_sdk.py",
+        "The stdout and stderr of each AWS CLI call an app runs through `ctx.aws_cli`, on "
+        "their way to the app (App Kit seam level 33). Both pass `security.redact` before "
+        "the app reads them and are withheld when it cannot run; the one exception is "
+        "`s3 presign`'s stdout, the signed share link the app asked for.",
+    ),
+    (
         "A Bot's held limits on its Profile tab",
         "mate_held_rules.py",
         "The stored text of each limit a Bot's move held for a person, on its way "

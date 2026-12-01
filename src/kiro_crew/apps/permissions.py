@@ -461,6 +461,11 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  GitHub:    the gateway runs these gh commands for it with your gh login;")
         lines.append("             the app gets their redacted output, never your token:")
         lines.extend(f"             {command}" for command in perms.githubCli)
+    if perms.awsCli:
+        lines.append("  AWS:       runs these AWS commands with your AWS profiles; a command")
+        lines.append("             that costs money runs only after you confirm that service")
+        lines.append("             for the AWS account:")
+        lines.extend(f"               aws {entry}" for entry in perms.awsCli)
 
     if not lines:
         return "  No special permissions required"
