@@ -2747,7 +2747,12 @@ line = await ctx.turns.run_oneshot(prompt, label="translate")
 | `has_session(key)` | bool | Whether a live session exists for *key* |
 
 A key is `<app>-<id>`, where *id* is 1 to 400 of `A-Z a-z 0-9 . _ -`; any other key
-raises `ValueError` before anything runs. You choose neither the identity nor the
+raises `ValueError` before anything runs. A key's conversation belongs to the app that
+opened it: `run` on a key whose saved conversation another app opened raises
+`AgentTurnRefused` (an app named `review` can spell `review-followup-x`, a key of an app
+named `review-followup`, but cannot resume it). A conversation saved before the host
+recorded this is yours only when your app is the longest installed app name the key
+starts with. You choose neither the identity nor the
 approval: every tool `run` asks for is decided by the host's tool gate with your
 app's name, so the operator's profile for your app applies, and a call the gate
 neither denies nor grants goes to the owner's approval prompt, as a cron job's

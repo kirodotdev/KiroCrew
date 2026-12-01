@@ -50,8 +50,14 @@ it fixes the parts an app must not choose:
   ``A-Z a-z 0-9 . _ -``. Any other key is refused with :class:`ValueError` before
   the session manager is touched, so an app cannot address a person's chat slot
   or a core session. The separator is a plain ``-``, so an app named ``x`` can
-  still spell a key of an app named ``x-y``; the SDK is not a boundary against
-  the app's own in-gateway Python, which could reach the manager anyway.
+  still spell a key of an app named ``x-y``. The session map therefore records
+  the app each conversation was opened under (``owning_app``, written beside the
+  session id), and :meth:`AgentTurnSDK.run` refuses, before any session opens,
+  a key whose entry names another app. An entry that names none predates the
+  field: only the longest installed app whose prefix covers the key may resume
+  it, and it is stamped that app's (:func:`_legacy_owner_denial`). The SDK is
+  not a boundary against the app's own in-gateway Python, which could reach the
+  manager anyway.
 
 Present on ``ctx.turns`` only when the manifest declares
 ``permissions.agentTurns``. The session manager and the gate are looked up on
@@ -164,6 +170,85 @@ def _not_own_denial(app: str, agent: str) -> str | None:
     if _is_own_agent(app, agent):
         return None
     return f"agent {agent!r} is not one of this app's own agents ({app}--<agent>.json)"
+
+
+def _entry_owner(sessions: Any, key: str) -> str | None:
+    """The app the session map records *key*'s conversation as belonging to.
+
+    ``None`` when the map holds no entry for *key*, ``""`` for an entry that names no
+    app (written before the field existed). Raises when the manager has no map that can
+    say, so the caller refuses rather than guess. In memory: safe on the event loop.
+    """
+    probe = getattr(getattr(sessions, "_session_map", None), "app_owner", None)
+    if not callable(probe):
+        raise RuntimeError("the session map cannot say whose session key this is")
+    owner = probe(key)
+    if owner is not None and not isinstance(owner, str):
+        raise RuntimeError("the session map's owner answer is not a name")
+    return owner
+
+
+def _claim_entry(sessions: Any, key: str, app: str) -> bool:
+    """Stamp *key*'s entry, which names no app, as *app*'s; whether *app* owns it now."""
+    stamp = getattr(getattr(sessions, "_session_map", None), "stamp_app_owner", None)
+    return bool(callable(stamp) and stamp(key, app))
+
+
+def _covering_apps(key: str) -> list[str]:
+    """Every app name *key* can be a session key of (``<name>-<id>``), shortest first."""
+    from kiro_crew.apps.execution import APP_NAME_RE
+
+    return [
+        key[:i]
+        for i, char in enumerate(key)
+        if char == "-" and APP_NAME_RE.fullmatch(key[:i]) and _KEY_ID_RE.fullmatch(key[i + 1 :])
+    ]
+
+
+def _app_installed(name: str) -> bool:
+    """Whether app *name* has an install record. Blocking; raises when that cannot be told.
+
+    The record test ``apps.manager_records._recorded_app_names`` lists an app by: a
+    regular ``installed.json`` in its folder. A missing record is no app; any other
+    error reading it is not an answer.
+    """
+    import os
+    import stat
+
+    from kiro_crew.apps.manager_records import (
+        _MISSING_RECORD_ERRNOS,
+        INSTALLED_META_FILENAME,
+        app_dir,
+    )
+
+    try:
+        record = os.stat(app_dir(name) / INSTALLED_META_FILENAME)
+    except OSError as exc:
+        if exc.errno in _MISSING_RECORD_ERRNOS:
+            return False
+        raise
+    return stat.S_ISREG(record.st_mode)
+
+
+def _legacy_owner_denial(app: str, key: str) -> str | None:
+    """Why *app* may not resume *key*'s entry that names no app, or None when it may.
+
+    Such an entry was written before the map recorded an owning app. Of the installed
+    apps whose ``<name>-`` prefix covers *key*, only the longest may resume it: its name
+    is the most specific reading of the key. *app* must be installed and none of the
+    covering names longer than it may be. Blocking (a stat per covering name); run it
+    in a thread. An install record that cannot be read refuses.
+    """
+    try:
+        if not _app_installed(app):
+            return f"app {app!r} has no install record, so it cannot claim session key {key!r}"
+        for name in _covering_apps(key):
+            if len(name) > len(app) and _app_installed(name):
+                return f"session key {key!r} is read as a longer-named installed app's key"
+    except (OSError, ValueError):
+        logger.warning("%s: install records unreadable; refusing key %s", app, key, exc_info=True)
+        return f"the installed apps could not be read to decide whose session key {key!r} is"
+    return None
 
 
 async def _refuse_unsettled(_event: Any) -> bool:
@@ -322,6 +407,35 @@ class AgentTurnSDK:
             await self._require_spawn_permit(key, running, own_only=own_only)
         return running
 
+    async def _require_key_owner(self, sessions: Any, key: str, agent: str) -> None:
+        """Refuse *key* unless its conversation is this app's, before any session opens.
+
+        The session map's entry for *key* names the app the conversation was opened
+        under (:func:`_entry_owner`): another app's is refused, and so is a map that
+        cannot be read. No entry is a new conversation, which the session's start
+        stamps this app's. An entry that names no app is refused unless this app is the
+        longest installed one covering the key (:func:`_legacy_owner_denial`), and is
+        then stamped this app's first. Each refusal raises :class:`AgentTurnRefused`
+        after one SEL denial row.
+        """
+        try:
+            owner = _entry_owner(sessions, key)
+        except Exception:
+            logger.warning("%s: session map unreadable for %s", self._app, key, exc_info=True)
+            owner = None
+            denial = f"whose session key {key!r} is could not be read from the session map"
+        else:
+            denial = ""
+        if not denial and owner not in (None, "", self._app):
+            denial = f"session key {key!r} belongs to another app"
+        if not denial and owner == "":
+            legacy = await asyncio.to_thread(_legacy_owner_denial, self._app, key)
+            denial = legacy or ""
+            if not denial and not _claim_entry(sessions, key, self._app):
+                denial = f"session key {key!r} was claimed by another app"
+        if denial:
+            raise self._refuse(agent, denial, by="key ownership")
+
     def _manager(self) -> Any:
         sessions = self._sessions()
         if sessions is None:
@@ -359,13 +473,14 @@ class AgentTurnSDK:
         When the budget runs out, or the caller is cancelled, the provider is
         asked to cancel (waiting *cancel_ack_secs* for its acknowledgement) and
         the session is reset when it does not acknowledge. Raises on failure,
-        :class:`AgentTurnRefused` for the spawn ceiling or an agent that is not
-        this app's own, ``asyncio.TimeoutError`` for the budget and ``TurnRefused``
-        for admission.
+        :class:`AgentTurnRefused` for the spawn ceiling, an agent that is not this
+        app's own or a key whose conversation is another app's,
+        ``asyncio.TimeoutError`` for the budget and ``TurnRefused`` for admission.
         """
         key = self.check_key(key)
         sessions = self._manager()
         asked = await self._require_spawn_permit(key, agent)
+        await self._require_key_owner(sessions, key, agent)
         # ``owning_app`` is the app the gate below judges this session's calls
         # under, so the session's own governance reads (its KAS projection among
         # them) judge under the same app. ``crew_agent=""`` states the template

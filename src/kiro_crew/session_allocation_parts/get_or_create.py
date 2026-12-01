@@ -1839,6 +1839,9 @@ async def _get_or_create_impl(
                             cwd=provider_cwd,
                             kas_memory="",
                         )
+                if owning_app and not is_stateless:
+                    # Beside the id just recorded: the app this conversation is (``ctx.turns``).
+                    owner._session_map.stamp_app_owner(key, owning_app)
 
                 # Cleanup owns its task slot; allocation only asks the
                 # facade to ensure it once the new session is registered.
