@@ -16,8 +16,8 @@ binds it by name, so it reads and writes the map's own state on the instance, an
 the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_batch_depth``, ``_batch_dirty``, ``_data``, ``_dirty``,
-``_flush_task``, ``_load_failed``, ``_reread_task``, ``_set_aside_owed``, ``_snapshot_seq``,
-``_thread_to_session``, ``_written_seq``.
+``_flush_task``, ``_load_failed``, ``_pending_seeds``, ``_reread_task``, ``_set_aside_owed``,
+``_snapshot_seq``, ``_thread_to_session``, ``_written_seq``.
 
 Instance fields read: ``_io_lock``, ``_path``.
 """
