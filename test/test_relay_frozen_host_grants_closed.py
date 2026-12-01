@@ -43,12 +43,12 @@ _UNREADABLE = "frozen host grants unreadable"
 
 
 @pytest.fixture(autouse=True)
-def _fresh_reads(_floor_monkeypatch: pytest.MonkeyPatch):
-    """Each test reads its own table and logs its own warning. The shared floor
-    (``conftest_floor_restores``' ``_clear_adoption_pin_caches``) re-fills the frozen
-    read from the shipped table after the test."""
+def _fresh_reads():
+    """Each test reads its own table. The shared floor (``conftest_floor_restores``'
+    ``_clear_adoption_pin_caches``) re-fills the frozen read from the shipped table
+    after the test, and ``conftest_resets_host_grants`` gives each test the failed
+    read's warning afresh."""
     seam._read_frozen_host_grants.cache_clear()
-    _floor_monkeypatch.setattr(seam, "_unreadable_logged", False)
 
 
 def _pin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
