@@ -19,7 +19,6 @@ from turn_harness import Do, SlotSpec, TurnScript, run_turn
 
 from kiro_crew import autonudge
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
-from kiro_crew.apps.builtins.spec_builder.backend.runtime import _reserve_slot_turn
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
 from kiro_crew.dashboard import chat_runner as cr
 from kiro_crew.dashboard import run_clock
@@ -155,24 +154,6 @@ async def test_an_app_reservation_released_without_a_turn_leaves_no_stamp(run):
 
 
 @pytest.mark.asyncio
-async def test_a_refused_spec_builder_reservation_leaves_no_stamp(run):
-    state, slot, clock, done = run
-
-    released = asyncio.Event()
-
-    async def _refused_answer() -> None:
-        reservation = _reserve_slot_turn(state, slot)
-        assert reservation is asyncio.current_task()
-        reservation.add_done_callback(lambda _task: released.set())
-
-    await asyncio.create_task(_refused_answer())
-    await released.wait()
-    assert slot.task is None
-    assert slot._run_started_at is None
-    assert (await _a_turn_of_three_seconds(slot, clock, done))["run_seconds"] == 3
-
-
-@pytest.mark.asyncio
 async def test_a_drain_that_starts_nothing_leaves_no_stamp(run, _floor_monkeypatch):
     state, slot, clock, done = run
 
@@ -184,7 +165,7 @@ async def test_a_drain_that_starts_nothing_leaves_no_stamp(run, _floor_monkeypat
     released = asyncio.Event()
 
     async def _refused_answer() -> None:
-        reservation = _reserve_slot_turn(state, slot)
+        reservation = ChatSlotSDK(APP).reserve(state, slot)
         reservation.add_done_callback(lambda _task: released.set())
         slot._queue.append({"id": "queued", "content": "continue"})
 

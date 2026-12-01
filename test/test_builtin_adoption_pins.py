@@ -421,12 +421,39 @@ _SHIPPED_PINS = [
     {
         "name": "spec-builder",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-        "commit": "efd6cdae32c0dfdc5d68f1adbdf7f438db186f58",
-        "version": "0.1.2",
-        "treeSha256": "bee38b7c4098e38d75253f6d3e2db659085532bf0694051f02cce24a61285065",
-        "archiveSha256": "1026117076b932436e49fcd0527f6e6dd5787788e825fbbfb7fea4317b4765c9",
-        "minAppSdkLevel": 7,
+        "commit": "519b8a6dc49e7d39a23801838ec5ed12ec41781a",
+        "version": "0.1.3",
+        "treeSha256": "b6f8fff28ff0a2a48808becbcbb37086c14d772c9e5993f6a21208b85670c0f4",
+        "archiveSha256": "5c6ca15efd2c3a8f17ae602c030ca3321f4dfd5fab476223ff5497d41536b804",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/spec-builder", "icon": "ClipboardList"},
+        # ``adoption_pin.py freeze spec-builder``: the copy at the parent of the commit
+        # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/spec-builder",
+                    "/api/apps/spec-builder/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "=/api/models",
+                    "=/api/recent-projects",
+                ],
+                "storage": True,
+                "chatSlots": True,
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/spec-builder",
+                    "/api/apps/spec-builder/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "=/api/models",
+                    "=/api/recent-projects",
+                ]
+            },
+            "agentReadOnlyDirs": ["trust"],
+        },
     },
     {
         "name": "auto-research",

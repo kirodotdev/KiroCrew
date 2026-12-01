@@ -731,7 +731,7 @@ While the read is failing no push read is sent at all: change signals and
 connects are dropped rather than held, so a stream of frames cannot hit a
 failing endpoint every 250 ms, and the poll's next good read carries the change.
 
-Hosts that pass it: `AppHost`, `SpecBuilderPage`. Others (`IncidentChat`,
+Hosts that pass it: `AppHost`. Others (`IncidentChat`,
 whose slot is unowned; session controls; the vendored iframe SDK) pass none
 and poll.
 Writers: `website/src/app-sdk/slotPush.ts`, `website/src/app-sdk/ChatEmbed.tsx`,
@@ -4826,7 +4826,7 @@ file outside the install directory would open cleanly, report `S_ISREG`, sit und
 cap, and have its bytes served with a 200 — laundering, through an unsandboxed
 gateway, a read the app's own sandboxed code can be refused. Every other
 descriptor-validated read in the tree applies the same gate (`memory_files.py`,
-`memory_stores.py`, the `spec_builder` duplicate transaction, `onboarding_scan.py`,
+`memory_stores.py`, `onboarding_scan.py`,
 `pinned_fs.copy_file_pinned`), so this route
 was the outlier rather than a new rule.
 
@@ -6806,94 +6806,30 @@ Writers: `website/src/app-sdk/FileTree.tsx`, `website/src/pierre/workspaceTreeCl
 `website/src/app-sdk/index.ts`, `website/public/vendor/kirocrew-app-sdk.mjs`,
 `website/src/app-sdk/sdkLevel.ts`, `apps/app_sdk_level.py`.
 
-## 19. Spec Builder's backend is composed by lifecycle owner
+## 19. Spec Builder ships from its own repository
 
-Spec Builder's backend carries more orchestration than a typical app: agent turns
-that must never run twice over one spec directory, a one-way decision ledger, an
-autonomous build loop, and destructive delete and duplicate transactions. The
-behaviour those owners implement — the decision record and its outbox, creation
-identity, and Stop/Delete revocation — is specified in
-[security](security.md) under "Spec Builder's decision record". This section
-records which module owns which part, so a change lands in its owner.
+Spec Builder (`spec-builder`) has left this repository: it installs from
+`KiroCrewCaptain/kirocrew-app-spec-builder` at the commit its pin row names (§ 33), and
+that repository owns its backend, its page, its routes and their tests, the decision
+record and its outbox included. Core keeps three things for it.
 
-| Module under `src/kiro_crew/apps/builtins/spec_builder/backend/` | Owns |
-|---|---|
-| `routes.py` | Route registration and the enabled-app gate |
-| `handlers.py` | The route facade, plus every response that projects stored or agent-writable values through the app redactor: list, detail, settings, repo info, browse, messages, and the duplicate adapter |
-| `orchestration/request_identity.py` | Authentication, the JSON body, and the client-rendered creation identity (`_ClientClaim`, `_pinned_entry`) |
-| `orchestration/turn_guard.py` | The per-directory turn lock and alias occupancy (`_turn_lock`, `_alias_slots`, `_final_alias_conflict`) |
-| `orchestration/dispatch_claims.py` | Process-owned dispatch and execution generations, and the Stop/Delete barrier (`_execution_stop_barrier`) |
-| `orchestration/execution_state.py` | The autonomous run: nudge-loop lookup and removal, the `planning -> executing` claim, status reconciliation, halt, and orphan recovery |
-| `orchestration/decision_outbox.py` | Relaying one durable answer through a turn: the relay boundary, dispatch, finalization, and crash replay |
-| `orchestration/create.py`, `messages.py`, `execution.py`, `controls.py`, `delete.py` | The mutating route families: create; message, decision answer and recovery; execute and stop; approve, task, title and archive; delete |
-| `orchestration/duplicate.py` | The duplicate's staged publication transaction |
-| `runtime.py` | The worker session binding: slot scoping, turn relay, turn and slot stop, and the transcript projection |
-| `decisions.py` | The protected decision ledger and its outbox rows |
-| `repository.py`, `parsers.py` | The index, settings (the hand-edited `settings.json` is read through `user_json`: one leading UTF-8 byte-order mark is dropped before the parse, and a UTF-16/UTF-32 file reads as no settings with a warning on each read naming the file and the re-save repair), deletion tombstones and slot identity, the safe filesystem, and the document reads |
-| `repository_duplicate.py` | The duplicate's staged copy, its publication without replacement, and recovery of an abandoned one |
-| `repository_sentinel.py` | The STOP sentinel and the handoff gate that arms it |
-| `repository_discovery.py` | Spec discovery, each spec's phase and documents, and new spec directories |
-| `repository_git.py` | The audited git spawn and the worktree helpers |
+- **The decoupling gate.** `test/test_core_spec_builder_decoupling.py` runs the shared
+  `test/core_app_independence.py` scans: no module under `src/kiro_crew` outside
+  `apps/builtins/`, and no `scripts/` file, imports `kiro_crew.apps.builtins.spec_builder`
+  or names `spec_builder` / `spec-builder` in a non-docstring string. The one pinned
+  string is the docs lint's runtime-data row for
+  `apps/spec-builder/data/trust/spec-builder-decisions.json`, which [security](security.md)
+  cites. The outbox's process-local claim sets are the app's own, and the same test pins
+  that `DashboardState` declares neither.
+- **The queue drain's fold.** When the drain folds queued answers into one row, the row
+  keeps every `spec_decision_delivery_id` it folded under `spec_decision_delivery_ids`
+  (`dashboard/chat_turn/queue_drain.py`), so the app's outbox finds an earlier answer on
+  the merged row. The fold names no app id.
+- **The decision record's fence.** The record sits in the `trust/` directory the app
+  declares in `agentReadOnlyDirs` (§ 39), so agents can read it and cannot write it.
 
-Imports only point down this order: `routes`, `handlers`, the `orchestration`
-owners, `runtime`, `decisions`, the `repository_*` owners, `repository`, `parsers`.
-There is no cycle, and no owner imports the facade. A `repository_*` owner imports
-only `repository` and `parsers`, never another owner. `handlers.py` re-exports each route entry point straight
-from its owner, one hop, so `routes.py` keeps a single import surface.
-
-Two placements are constraints rather than style. Only the modules listed in
-`NON_EGRESS_REDACTION_MODULES` (`handlers.py`, `runtime.py`, `repository.py`,
-`repository_discovery.py`, `repository_git.py`, `repository_sentinel.py`,
-`parsers.py`) call the redactor, so a redacting projection stays in one of them. The
-persisted-transcript read stays in `_serialize_messages` in `runtime.py`, the
-plumbing site the transcript-derivation seam allowlists.
-
-`_INDEX_LOCK` is always taken before `_DECISIONS_LOCK`, and both are held only on
-worker threads. The per-directory `asyncio.Lock` from `_turn_lock` is the only lock
-held across an await. The app's tests reach every module through one facade,
-`tests/routes_facade.py`, which patches each module that binds a name, so every
-shared name must be one object. `test_orchestration_composition_contract.py` pins
-that, the import order, the one-hop facade, and the lock order end to end. The
-route tests are split by the behaviour they pin into `test_routes_<topic>.py` files
-beside `test_routes.py`, which keeps the route contract. They share state
-redirection, the autouse live-state guard and the client builders in
-`tests/routes_helpers.py`, and a new route test goes in the part for its behaviour.
-The per-helper coverage suites, `tests/test_routes_coverage*.py`, share their fakes
-in `tests/routes_coverage_helpers.py`.
-
-**Repository boundary.** Spec Builder is to leave this repository whole, so no module
-under `src/kiro_crew` outside `apps/builtins/`, and no `scripts/` file, imports
-`kiro_crew.apps.builtins.spec_builder` or names `spec_builder` / `spec-builder` in a
-non-docstring string. The core needs nothing from the app, so there is no seam to
-fill. The outbox's two process-local claim sets (in flight, and consumed but not yet
-finalized) are the app's own: `orchestration/decision_outbox.py` creates them on the
-dashboard state on first use, and `DashboardState` declares neither.
-`test/test_core_spec_builder_decoupling.py` is the gate, on the shared
-`test/core_app_independence.py` scanner. The only core strings left naming the app are
-a pinned list that may only shrink: the `security_posture.py` rows classifying its
-backend modules, and the docs lint's runtime-data row for
-`apps/spec-builder/data/trust/spec-builder-decisions.json`, which [security](security.md)
-cites. Its
-dashboard half is `website/src/apps/spec-builder/specBuilderBoundary.test.ts`: outside
-`src/apps/spec-builder/`, only `apps/builtinRegistry.ts` imports the UI, and the
-page's tests live beside it. The app's rows of core contracts are pinned in the app's
-`tests/`: the `fd_real_path` binding, the parser's fail-closed security import and
-the Windows extended-prefix fold (`test_host_parity.py`), the provenance its turns
-carry (`test_turn_provenance.py`), and the Pause under a declined Stop
-(`test_pause_while_compacting.py`). What still names the app in core, deliberately for
-this wave: the app-store row in `appManifest.ts`, the `apps.specBuilder.*` catalog
-keys, the core comments and docs that cite it as an example, the capture scenes under
-`website/capture/` and `website/scripts/`, and the repository-wide scan tables whose
-rows name its files (`test_lenient_read_rewrite_ratchet.py`,
-`test_chat_follow_default_slot_kinds.py`, `test_transcript_derivation_seam.py`,
-`test_source_pin_budget.py`, and the dashboard's site lists in
-`ResizeHandle.parity.test.tsx`, `RadioChipGroup.test.tsx`,
-`windowsBasenameSites.test.tsx`, `hoverVariantPolicy.test.ts` and
-`countSingularForms.test.ts`). Each goes with the app.
-
-Writers: `apps/builtins/spec_builder/backend/handlers.py`, `runtime.py`,
-`decisions.py`, `orchestration/`; `apps/builtins/spec_builder/tests/routes_facade.py`
-(`BACKEND_MODULES`).
+Writers: `dashboard/chat_turn/queue_drain.py`. Tests:
+`test/test_core_spec_builder_decoupling.py`, `test/test_queue_drain_preserve_decision_id.py`.
 
 ## 20. The App Registry is composed by pipeline owner
 
@@ -9170,7 +9106,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth and Papyrus the ninth. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth and Spec Builder the tenth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can.
@@ -9216,7 +9152,7 @@ both paths and compares their grants, `test_a_pin_that_declares_more_than_the_fr
 `test_a_grant_family_registered_later_is_frozen_with_no_change`,
 `test_a_frozen_copy_stands_for_the_record_registering_that_copy_writes` and the
 `freeze` and `verify` tests). Personal Shopper's, Create Folders From Project's, Meetings',
-PPTX Maker's, Agent Worlds', Design Tweak's, Design Critique's and Notes' rows each carry the copy frozen from the parent of the commit that deleted it.
+PPTX Maker's, Agent Worlds', Design Tweak's, Design Critique's, Notes' and Spec Builder's rows each carry the copy frozen from the parent of the commit that deleted it.
 
 **The row freezes the limit inputs too.** Rows 1 to 4 and 9 of the table below are
 limits whose input only the wheel copy supplied, so with the copy deleted each failed
@@ -9234,9 +9170,9 @@ when its file's text names the key (`credential_masks.pin_table_may_freeze`, whi
 reads it raw first, and answers at once once the loader is in the process), so a table
 that froze nothing of that kind costs a listing no module
 (`test/test_mcp_listing_import_budget.py`); the first row that does freeze one loads
-`builtin_adoption_pins` there. Meetings' row freezes `agentReadOnlyDirs` alone, which
-neither reader asks for (the mask leg reads `credentialMasks`, and the sandbox and the
-tool gate read the read-only leg per spawn and per call), so it loads nothing there.
+`builtin_adoption_pins` there. Meetings' and Spec Builder's rows freeze `agentReadOnlyDirs`
+alone, which neither reader asks for (the mask leg reads `credentialMasks`, and the sandbox
+and the tool gate read the read-only leg per spawn and per call), so they load nothing there.
 Design Tweak's row is the first to freeze `agentTools`, so the `kirocrew-core` listing
 loads `builtin_adoption_pins` (one module, a stdlib-only loader) when it reads the
 block, and the import budget counts it.
@@ -10838,19 +10774,13 @@ Tracked in #33612, with `credentialMasks`' move-aside spelling.
 **Built-ins.** Meetings declares `notes` (its per-meeting user notes). Its wheel copy
 is deleted, so the declaration comes from its pin row's `deletedCopy` (§ 33, row 9), which
 gives `apps/meetings/data/notes` the tool-gate fence of a `_WRITE_PROTECTED_HOME_PATHS` row
-plus the OS seal; core carries no row for it. Spec Builder
-declares `trust` and keeps its decision record at
-`apps/spec-builder/data/trust/spec-builder-decisions.json`. The legacy location is the data home's
-`trust/` (the SEL trust root), whose read+write row stays for the SEL key. The backend
-settles the record once, the first time it finds the new path absent
-(`decisions._move_legacy_decisions`): it moves an existing record there, copy first and
-remove after, so a failure at either step keeps every answer, or writes an empty one when
-there is none, so a file an agent's shell plants at the old, sandbox-visible `trust/`
-afterwards is never imported. It reads the old record only as a regular file with one
-name: a symlink or a second hard link planted there makes the store unusable instead of
-copying its target into the agent-readable record. Agents may read it, which the decision's "read but not
-write" names. A purge uninstall
-removes the record with the app's data.
+plus the OS seal; core carries no row for it. Spec Builder declares `trust` and keeps its
+decision record at `apps/spec-builder/data/trust/spec-builder-decisions.json`; its wheel
+copy is deleted too, so its pin row's `deletedCopy` carries the declaration the same way.
+The legacy location is the data home's `trust/` (the SEL trust root), whose read+write row
+stays for the SEL key; the one-time move of a record found there is the app's own, in its
+repository. Agents may read the record, which the decision's "read but not write" names. A
+purge uninstall removes the record with the app's data.
 
 **Seam level.** `agentReadOnlyDirs` is level 7. An app reads `ctx.sdk_level` and, below 7, knows
 nothing fences the directories: an older host ignores the key.
@@ -10861,12 +10791,10 @@ Writers: `apps/agent_readonly_dirs.py`, `apps/credential_masks.py`, `apps/manife
 name in the expiry log), `sandbox_aliases.py`, `sandbox_argv.py`,
 `sandbox_tiers.py`, `sandbox.py` (facade), `apps/backend.py`, `apps/manager_records.py`,
 `apps/manager_install.py`, `apps/manager_uninstall.py`, `scripts/adoption_pin.py`,
-`apps/adoption-pins.json` (Meetings' frozen row), `apps/builtins/spec_builder/app.json`,
-`apps/builtins/spec_builder/backend/decisions.py`. Tests:
+`apps/adoption-pins.json` (Meetings' and Spec Builder's frozen rows). Tests:
 `test/test_app_agent_readonly_dirs.py` (including a real Linux namespace spawn that
 gets `EROFS` writing a declared directory and keeps writing its sibling),
-`test/test_app_update_keeps_data_in_place.py::test_a_running_sandbox_keeps_its_seal_and_mask_across_an_update`,
-`src/kiro_crew/apps/builtins/spec_builder/tests/test_routes_decision_ledger.py`.
+`test/test_app_update_keeps_data_in_place.py::test_a_running_sandbox_keeps_its_seal_and_mask_across_an_update`.
 
 ## 40. The backend SDK: public host controls for an app's own Python (seam level 7)
 
@@ -11785,37 +11713,33 @@ app tells a deliberate stop from a stand-down by the gateway's own spelling.
 built before the dashboard is ready works once it is, and a test that replaces one at
 its own module is seen.
 
-**The built-in.** Spec Builder's wheel copy declares `chatSlots`, so an adopted copy
-that reads `ctx.chat_slots` is not a widening. The installed copy feature-detects the
-attribute and falls back to its named host lookups on an older host.
+**The built-in.** Spec Builder's last wheel copy declared `chatSlots`, so an adopted
+copy that reads `ctx.chat_slots` is not a widening. That copy is deleted: the wheel pins
+Spec Builder (`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-spec-builder`
+release 0.1.3 with `minAppSdkLevel` 21, whose backend reaches the host only through the
+App Kit context (this section's seam among it) and the backend SDK (§ 40), and the row's `deletedCopy` carries the deleted copy's `permissions` (`chatSlots`
+included), its grants and the `agentReadOnlyDirs` entry `trust` (§ 39), which E9 and the
+swap read for a host that never adopted. A host whose record is builtin-owned swaps it in
+place onto the pinned tree at a restart, keeping `data/` (the decision record under
+`data/trust/` included), `.app_secret`, the approved grants and `enabled`; the rail keeps
+`/spec-builder` and the `ClipboardList` glyph from the row's `legacyNav`. A fix to the
+app lands in that repository.
 
-The wheel pins Spec Builder (`apps/adoption-pins.json`, § 33) at
-`KiroCrewCaptain/kirocrew-app-spec-builder` with `minAppSdkLevel` 7, the level of
-`chatSlots`, `ctx.chat_slots` and the `agentReadOnlyDirs` entry `trust` (§39), so a
-host whose record is builtin-owned swaps it in place onto that tree at a restart,
-keeping `data/` (the decision record under `data/trust/` included), `.app_secret`, the approved grants and `enabled`; the rail keeps
-`/spec-builder` and the `ClipboardList` glyph, and the wheel copy's `version` is the
-pinned one (D12). The repository's `app.json` declares the same `permissions`,
-`agentReadOnlyDirs` and `skills` as the wheel copy, so E9 holds nothing back. A fix to
-the app lands in that repository first; a change to the wheel copy needs its
-`App repo:` line.
-
-The wheel copy also declares the two host paths the built-in reads as dashboard code,
-each as an exact entry ("Permission parity of the wheel copies", § 33): `=/api/models`,
-the model list its settings dialog reads through the dashboard's shared
-`useAvailableModels()`, and `=/api/recent-projects`, the recent project folders its
-project picker shows, which its backend reads from the dashboard's own
-`recent_projects.json`. The repository's release that reads both through the page's
-scoped client declares the same two, so the copy a deletion PR freezes carries them and
-adopting that release is no widening; a host that runs the copy grants both at its next
-start.
+The last copy also declared the two host paths the built-in read as dashboard code, each
+as an exact entry ("Permission parity of the wheel copies", § 33): `=/api/models`, the
+model list its settings dialog read through the dashboard's shared `useAvailableModels()`,
+and `=/api/recent-projects`, the recent project folders its project picker showed, which
+its backend read from the dashboard's own `recent_projects.json`. The pinned release reads
+both through its page's scoped client and declares the same two, so the frozen copy
+carries them and adopting it is no widening
+(`test/test_spec_builder_permission_parity.py`).
 
 Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_controls.py`,
 `apps/builtin_adoption_pins.py`,
 `apps/adoption-pins.json`, `dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
 `apps/builtin_adoption_checks.py`, `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`, `scripts/adoption_pin.py`,
-`apps/builtins/spec_builder/app.json`, `website/src/components/appstore/trustGrants.ts`,
+`website/src/components/appstore/trustGrants.ts`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_slot_sdk.py`,
 `test/test_app_chat_slot_sdk_open_agent.py`, `test/test_app_chat_slot_sdk_own_slots.py`,

@@ -3,16 +3,16 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 160,
+    "nightly": 159,
     "native-only": 13,
     "needs-secret": 25,
     "excluded": 23,
-    "total": 263
+    "total": 262
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
-    "P2": 155,
+    "P2": 154,
     "P3": 61
   },
   "per_feature": {
@@ -123,7 +123,7 @@
     },
     "apps": {
       "smoke": 3,
-      "nightly": 7,
+      "nightly": 6,
       "native-only": 2,
       "needs-secret": 5,
       "excluded": 1
@@ -3431,32 +3431,6 @@
         "app-file-explorer-browse"
       ],
       "component": "website/src/apps/file-explorer/FileExplorerPage.tsx"
-    },
-    {
-      "id": "app-spec-builder-requirements",
-      "feature": "apps",
-      "title": "Spec Builder: pick a project, generate requirements, and approve",
-      "user_story": "As an engineer, I want to turn a feature idea into Requirements -> Design -> Tasks with an embedded agent and approve each stage, so that an execution session builds the approved plan.",
-      "start_url": "/spec-builder",
-      "entry_path": "Enable Spec Builder > Rail > Spec Builder > New spec > choose project folder and mode > chat idea > review docs card > Approve",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Embeds ChatEmbed scoped to /api/chat; optional fresh worktree creation touches git in the chosen project. Generated markdown comes from the agent over the ACP backend."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 7,
-      "rationale": "Local project + embedded chat run headless with a fake backend that returns markdown; multi-stage approval flow is too long for smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/spec_builder/app.json",
-        "website/src/apps/spec-builder/SpecBuilderPage.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-spec-builder-requirements"
-      ],
-      "component": "website/src/apps/spec-builder/SpecBuilderPage.tsx"
     },
     {
       "id": "app-workflows-validate-run",

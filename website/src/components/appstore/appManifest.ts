@@ -219,17 +219,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.opsMissionControl.manifest.use_case_1'],
     configuration: ['apps.opsMissionControl.manifest.configuration_1'],
   },
-  // `spec-builder` ships no `highlights`, so its list is empty on both sides and
-  // `appHighlights()` returns the manifest's own empty array. An entry is still
-  // required: the sync gate derives keys from the app id, not from this table.
-  'spec-builder': {
-    displayName: 'apps.specBuilder.manifest.display_name',
-    description: 'apps.specBuilder.manifest.description',
-    pageLabel: 'apps.specBuilder.manifest.page_label',
-    highlights: [],
-    useCases: ['apps.specBuilder.manifest.use_case_1'],
-    configuration: ['apps.specBuilder.manifest.configuration_1'],
-  },
   'workflows': {
     displayName: 'apps.workflows.manifest.display_name',
     description: 'apps.workflows.manifest.description',

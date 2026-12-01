@@ -48,7 +48,6 @@ const PREDATES_STACK = [
   'apps/mochi/src/renderer/ContextMenu.tsx',
   'apps/mochi/src/renderer/PackEditor.tsx',
   'apps/mochi/src/renderer/WatchlistPanel.tsx',
-  'apps/spec-builder/components/SpecDetail.tsx',
   'components/AgentImportFlow.tsx',
   'components/AgentSelector.tsx',
   'components/AgentSkillsEditor.tsx',
