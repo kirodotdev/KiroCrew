@@ -25,7 +25,9 @@ signed; a frame is blocked only.
 script that went to the sign-in host itself, the page the tab is on), never the
 sign-in URL. It must be ``https``, in BOTH ``domains()`` and
 ``browser.credentials.domains``, not a sign-in host, and either the host the agent's
-own ``navigate`` asked for (:meth:`SignInGuard.begin`) or a host already signed in
+own ``navigate`` asked for (:meth:`SignInGuard.begin`), a host that navigation's main
+frame loaded or was redirected to after loading that host while the op ran, or a
+host already signed in
 this browser context (a renewal). Anything else is ``origin_not_requested``.
 
 **Which cookies.** Each one the provider returns must name ``origin``'s host
@@ -284,6 +286,9 @@ class SignInGuard:
     _requested: dict[str, set[str]] = field(default_factory=dict)
     #: Tabs an agent ``navigate`` runs on: that op opens the page again, not the guard.
     _navigating: set[str] = field(default_factory=set)
+    #: Tabs whose running ``navigate`` has loaded the host it asked for: each later
+    #: main-frame load in that op is the same navigation's (``_follow_chain``).
+    _chained: set[str] = field(default_factory=set)
     #: The host a ``tabs new`` asked for, and its caller; the next adopted tab gets them.
     _expect_new: str = ""
     _expect_caller: str = ""
@@ -375,6 +380,7 @@ class SignInGuard:
         if not isinstance(request_id, str):
             return
         action, sign_in_url = classify(event, self.hosts)
+        self._follow_chain(target_id, event)
         if action == "continue" and self._off_gate_landing(target_id, event):
             # A page the guard re-opened went on to one its caller may not open.
             await self._answer(
@@ -411,12 +417,40 @@ class SignInGuard:
         except Exception:  # noqa: BLE001 - a request whose tab closed needs no answer
             logger.debug("browser sign-in: %s not answered", method, exc_info=True)
 
+    def _follow_chain(self, target_id: str, event: Mapping[str, Any]) -> None:
+        """While the agent's own ``navigate`` runs, once its main frame has loaded the
+        host it asked for, every host that frame loads or is redirected to next is that
+        navigation's: a site that moved to a new domain (by a redirect or by its page),
+        or a signer hop on the way to the site. Each may be signed for itself during
+        that op; nothing carries over to the next one."""
+        requested = self._requested.get(target_id)
+        if target_id not in self._navigating or requested is None:
+            return
+        if event.get("frameId") != target_id or event.get("resourceType") != "Document":
+            return
+        status = event.get("responseStatusCode")
+        if status is None:
+            return  # a request, not a load: a document sent to sign-in loads nothing
+        url = str((event.get("request") or {}).get("url") or "")
+        # The chain starts at a load of a host the agent asked for; a tab that never
+        # loaded one has no chain to extend.
+        if target_id not in self._chained and host_of(url) not in requested:
+            return
+        self._chained.add(target_id)
+        location = _header(event, "location")
+        redirect = isinstance(status, int) and 300 <= status < 400 and location
+        for hop in (url, _join(url, location) if redirect else ""):
+            # A sign-in host is never signed; ``_allowed`` refuses it either way.
+            if origin_of(hop) and host_of(hop) not in self.hosts:
+                requested.add(host_of(hop))
+
     # ── what an op sees ──
 
     def begin(self, target_id: str, requested_url: str) -> None:
         """An agent ``navigate`` to *requested_url* starts on *target_id*."""
         self._requested[target_id] = {host_of(requested_url)}
         self._navigating.add(target_id)
+        self._chained.discard(target_id)
         self._pass_gate(target_id, requested_url)
 
     def _pass_gate(self, target_id: str, url: str) -> None:
@@ -471,6 +505,7 @@ class SignInGuard:
         so none re-opens a page the person has moved on from."""
         self._requested.pop(target_id, None)
         self._navigating.discard(target_id)
+        self._chained.discard(target_id)
         for task in self._pending.pop(target_id, set()):
             task.cancel()
 

@@ -588,9 +588,13 @@ whose response redirected (or of the page the tab is on, for a script that went 
 the sign-in host itself), never the sign-in URL, and it must be `https`, in both
 domain lists, not a sign-in host, and either a host the agent asked for in the
 op now running (its `navigate` URL, or a `tabs new` URL for the tab it opens; a
-`tabs new` that reuses a blank current tab counts for that tab). A redirect to
-another host, even a listed one, gets nothing unless that host was signed before or a host already
-signed in that browser context (`origin_not_requested` otherwise). The sign is
+`tabs new` that reuses a blank current tab counts for that tab), a host that
+`navigate`'s main frame loaded or was redirected to while that op ran, after it
+had loaded the host the op asked for (a site moved to a new domain by a redirect
+or by its own page, a signer hop on the way to the site), or a host already signed
+in that browser context (`origin_not_requested` otherwise). A frame's load adds
+nothing, a sign-in host is never added, and nothing carries over to the next op.
+A page's own `fetch` or XHR to a sign-in host is failed and signs nothing. The sign is
 registered before its request is answered, so the op that waits for it
 (`settle`) always sees it. One sign runs per context and host; a host
 signed under 30 s ago that bounces again is not signed again
