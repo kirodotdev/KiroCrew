@@ -1631,6 +1631,32 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     first (`_without_quoted_heredoc_text`), and the payload's slice of the submitted
     text goes to `raw_text`, so a body that no program runs stays data. This pass,
     too, only adds a denial.
+    This pass is main's own reading and runs on the uncut text, so a printed or
+    written body (`cat`, `tee`, `git commit -F -`, `gh … --body-file -`) is judged
+    here as main judges it. Only the folding scanner leg reads a descended payload
+    after the data-body cut (`_cut_data_bodies`), and that leg only adds denials:
+    the cut keeps it from adding a refusal of printed data main does not make. A
+    body a program runs is a script. A body a scheduler installs for later (a
+    `crontab` / `at` / `batch` body, or its `echo` / `printf` producer piped into
+    one) is NOT read by this floor: the scheduler reading is deferred to a follow-up
+    issue tracked with this change, and the removed reader is preserved on branch
+    `r74-scheduler-followup`. This floor makes no claim that scheduler bodies are
+    guarded against a self-ssh installed to run later; a `crontab` / `at` / `batch`
+    body is judged by main's own command reading only, as on origin/main. A body
+    nothing runs (`cat`, `tee`, `printf`,
+    `git commit -F -`, `gh … --body-file -`) is data, whatever the wrapper's shape
+    (`bash -lc`, `command bash -c`, a trailing `; false`, an output redirect). A
+    wrapper whose output reaches a program that runs it (a pipe into a shell, `<(`,
+    or a redirect beside a second command) keeps its children's bodies
+    (`_frame_output_may_run`).
+    No loopback fence on the host's own sshd replaces this reading today. The
+    sandbox has no network namespace, so a fence would have to be an OS-level rule
+    that drops the sandboxed process tree's connections to this machine's own
+    addresses, on every platform the gateway runs on. That fence is issue #9806,
+    the fix of record. It is not in this change because it is a per-platform
+    sandbox change (Linux network namespaces or nftables owner matches, macOS
+    sandbox profiles, Windows firewall rules) with its own rollout. This command-line
+    tier is interim until #9806 lands, and it stays additive under it.
   - `argv_floor_ssh_bodies.py` — the floor's reading of substitution bodies
     (`_reaches_self_over_ssh`). The static splice reads only the first command of a
     `$( )` or backtick body, so `$(echo hi; ssh -p 22 <this host> id)` would splice to

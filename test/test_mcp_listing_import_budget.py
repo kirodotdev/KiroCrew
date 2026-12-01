@@ -163,11 +163,17 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: third-party agent tools the owner approved (``GET /api/app-tools/list``), through
 #: ``kiro_crew.mcp_core_parts.gateway``, the client the small servers use; every module
 #: that client imports was loaded already, so the count rose by that one file.
+#: Raised by 3 for every server: the ssh-to-self floor adds
+#: ``shell_normalizer_quote_pairs`` (the empty-quote collapse) and
+#: ``shell_normalizer_protected`` (the protected-substitution reader), which load through
+#: ``_OWNERS`` when the floor is imported, before tool listing, and ``argv_floor_ssh_case``,
+#: which holds the ``case`` statement reading that lives apart from ``argv_floor_ssh`` to stay
+#: under the line cap.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 511,
-    "mcp-cron": 375,
-    "mcp-guide": 369,
-    "mcp-mate": 372,
+    "mcp-core": 514,
+    "mcp-cron": 378,
+    "mcp-guide": 372,
+    "mcp-mate": 375,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
