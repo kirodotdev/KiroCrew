@@ -3149,6 +3149,39 @@ store, never opens a store and adds no per-member task or model load. V1
 retrieval, admission, decay, consolidation and capacity behavior remain
 unchanged.
 
+While the host is idle (under half a runnable task per core, no person's turn) and
+memory is ample, each visit first runs the model-free row repairs of
+`memory_self_repair.repair_visit`, before any model decision. Each pass reads live
+rows in pages of 256 (`BATCH_ROWS`) in identity order, at most 16 pages a visit
+(`BATCHES_PER_VISIT`), stopping between pages on shutdown or a busy host, and keeps
+its cursor in `memory_meta` so a restart resumes it. The wrong-width pass sets to
+NULL a live vector whose byte length is not `_embedding_dim * 4`, only while the
+recorded vector space is that of an already-ready model
+(`peek_ready_shared_embedder`; a visit never builds or loads one) at the store's
+width and no rebuild is pending; it runs once per space (`memory_self_repair:vector_width`), and the
+NULL-vector backfill recomputes the cleared rows. The empty-row pass forgets, with
+source `memory_repair`, a live episode with blank text through `delete_episodic`
+(tombstone, `forget` revision and `delete` audit event, never a hard delete); a
+forgotten episode comes back through `restore_episodic`
+(`POST /api/memory/retired/restore`). Facts and lessons have no restore path, so a
+fact whose value the write gate refuses as empty (`_is_degenerate_value_json`) and
+a lesson with neither rule nor NOT-clause are only counted, with up to 50 keys each,
+and their rows are not changed. The pass runs once per store
+(`memory_self_repair:empty_rows`) and not while `memory.writes_enabled` or
+`memory.persistence_enabled` is off. The duplicate-lesson record
+(`memory_self_repair:duplicate_lessons`, recounted at most once a day) counts the
+live lessons that share a canonical scope and a rule, split from its NOT-clause as
+the lesson codec splits it (`_lesson_fields_for_row`), equal under
+`resolve_exact_rule`'s `strip().lower()`, keeping the `user_explicit` copy, else the
+newest; it lists at most 50 keys and changes no row. It pages like the other passes,
+keeps its cursor and the copy kept per rule (a digest, no text) in
+`memory_self_repair:duplicate_lessons_scan`, and publishes the count only when a
+scan reaches the last lesson. `memory_stats` reports all
+three under `self_repair` (`vectors_cleared`, `empty_forgotten`, `empty_facts`,
+`empty_fact_ids`, `empty_lessons`, `empty_lesson_ids`, `duplicate_lessons`,
+`duplicate_lesson_ids`), and each pass logs one INFO line when
+it finishes.
+
 The first heartbeat after memory becomes ready schedules a tracked background
 backup pass for every active memory store: the default store first, then declared
 named V1 stores and active member V2 stores.

@@ -454,6 +454,14 @@ def _repair_store_once(self: GatewayOrchestrator, name: str, store: Any, *, fres
             return False
         return store.has_pending_embeddings()
 
+    if host_idle() and memory_ample():
+        from kiro_crew.memory_self_repair import repair_visit
+
+        # Model-free row repairs, before any model decision: they need none.
+        try:
+            repair_visit(store, lambda: self._memory_repair_stop.is_set() or not host_idle())
+        except Exception:  # noqa: BLE001 - left for a later visit; the embedding sweep still runs
+            logger.debug("Memory self-repair deferred", exc_info=True)
     backend = peek_ready_shared_embedder()
     # The store whose backlog alone keeps the model resident, or "".
     owner = getattr(self, "_memory_backlog_model", "") if backend is not None else ""
