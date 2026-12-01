@@ -232,9 +232,7 @@ def test_an_inventory_that_cannot_be_read_answers_nothing(granted, monkeypatch, 
 
 def test_a_probe_of_a_server_the_operator_turned_on_runs(granted, scopes, probes, rows) -> None:
     result = _run(_sdk().probe("notes"))
-    assert result == inv.McpProbe(
-        name="notes", tools=("read_note", "write_note"), status="ok"
-    )
+    assert result == inv.McpProbe(name="notes", tools=("read_note", "write_note"), status="ok")
     assert [p.name for p in probes] == ["notes"]
     _no_secret(result, rows)
     assert (rows[-1]["operation"], rows[-1]["outcome"]) == ("mcp_inventory_probe", "allowed")
