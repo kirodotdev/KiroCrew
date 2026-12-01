@@ -223,7 +223,7 @@ def aws_cli_errors(value: Any) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(e, str) for e in value):
         return ["permissions.awsCli must be an array of strings"]
     errors = [
-        f"permissions.awsCli entry is not an AWS CLI operation Kiro Crew runs for apps: {e!r}"
+        f"permissions.awsCli entry is not an AWS CLI operation an app may declare: {e!r}"
         for e in value
         if e not in _DECLARABLE
     ]

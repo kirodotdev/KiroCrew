@@ -1915,7 +1915,7 @@
         "github_cli_heading": "GitHub commands this app runs with your gh sign-in",
         "github_cli_note": "{{productName}} runs only these gh commands for the app, with your gh sign-in, and records each run in the audit log. The app gets their output with credentials removed, never your token.",
         "aws_cli_heading": "This app can also run AWS commands with your AWS profiles",
-        "aws_cli_desc": "Kiro Crew runs a fixed set of S3, Cost Explorer, STS and tagging commands for it and passes only the profile name. None of these commands prints your AWS keys. A command that costs money, such as S3 storage or Cost Explorer, runs only after you confirm that service for that AWS account.",
+        "aws_cli_desc": "{{productName}} runs a fixed set of S3, Cost Explorer, STS and tagging commands for it and passes only the profile name. None of these commands prints your AWS keys. A command that costs money, such as S3 storage or Cost Explorer, runs only after you confirm that service for that AWS account.",
         "hidden_sessions_heading": "Its chats stay out of your session list",
         "hidden_sessions_desc": "Chats it creates as its own private chats do not appear in your sidebar or Older sessions; open them from the app's page. Its other chats stay listed under the app. Approvals and questions from hidden chats still reach you.",
         "chat_launch_heading": "This app can also open chats for you",

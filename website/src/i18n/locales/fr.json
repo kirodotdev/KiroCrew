@@ -5289,7 +5289,7 @@
         "github_cli_heading": "Commandes GitHub que cette app exécute avec ta connexion gh",
         "github_cli_note": "{{productName}} n'exécute pour l'app que ces commandes gh, avec ta connexion gh, et inscrit chaque exécution dans le journal d'audit. L'app reçoit leur sortie sans identifiants, jamais ton jeton.",
         "aws_cli_heading": "Cette app peut aussi exécuter des commandes AWS avec tes profils AWS",
-        "aws_cli_desc": "Kiro Crew exécute pour elle un ensemble fixe de commandes S3, Cost Explorer, STS et de balisage, et ne transmet que le nom du profil. Aucune de ces commandes n'affiche tes clés AWS. Une commande payante, comme le stockage S3 ou Cost Explorer, ne s'exécute qu'après que tu as confirmé ce service pour ce compte AWS.",
+        "aws_cli_desc": "{{productName}} exécute pour elle un ensemble fixe de commandes S3, Cost Explorer, STS et de balisage, et ne transmet que le nom du profil. Aucune de ces commandes n'affiche tes clés AWS. Une commande payante, comme le stockage S3 ou Cost Explorer, ne s'exécute qu'après que tu as confirmé ce service pour ce compte AWS.",
         "hidden_sessions_heading": "Ses chats n’apparaissent pas dans ta liste de sessions",
         "hidden_sessions_desc": "Les discussions qu'elle crée comme ses propres discussions privées n'apparaissent ni dans ta barre latérale ni dans Sessions plus anciennes ; ouvre-les depuis la page de l'application. Ses autres discussions restent listées sous l'application. Les approbations et questions des discussions masquées te parviennent toujours.",
         "chat_launch_heading": "Cette app peut aussi ouvrir des chats pour toi",
