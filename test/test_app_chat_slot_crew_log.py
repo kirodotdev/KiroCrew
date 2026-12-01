@@ -795,7 +795,9 @@ def _successor_unit(unit: str, created_ms: int, previous: str, n: str) -> None:
     """One unit of the slot, its header stamped at *created_ms*, opened as the successor
     of *previous* (``""`` for none), holding one of the app's entries ``{"n": n}``."""
     with pytest.MonkeyPatch.context() as clock:
-        clock.setattr(crew_log_store, "now_ms", lambda: created_ms)
+        clock.setattr(  # flake-ok: the header stamp is set, never slept for
+            crew_log_store, "now_ms", lambda: created_ms
+        )
         handle = CrewLog.create(lg.KIND_SESSION, unit, owner="owner", agent="kirocrew", slot=KEY)
     try:
         opened: dict[str, Any] = {
