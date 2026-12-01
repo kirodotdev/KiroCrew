@@ -38,6 +38,8 @@
  * that slot's persisted draft; a pane: drop) then decides.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /** A transcription request in flight. */
 export interface PendingTranscription {
   id: number
@@ -161,6 +163,16 @@ function hold(result: TranscriptResult): void {
 /** True while `flushHeld` is handing results over; see `deliveringHeld`. */
 let flushing = false
 
+/** Ids up to this one were issued before the last test reset; their requests belong to an earlier test. */
+let issuedBeforeReset = 0
+
+registerModuleStateReset(() => {
+  held.length = 0
+  inFlight = null
+  failed = null
+  issuedBeforeReset = nextId
+})
+
 /** Try every held result against the live subscribers; keep what still has no home. */
 function flushHeld(releaseBusy: boolean): void {
   if (!held.length || !sinks.size) return
@@ -272,6 +284,7 @@ export function beginTranscription(sessionId: string | null): PendingTranscripti
 
 /** Deliver a request's outcome to the live subscribers, or hold it for the next. */
 export function settleTranscription(result: TranscriptResult): void {
+  if (result.id <= issuedBeforeReset) return
   // Guarded so a straggler cannot clear a NEWER request's in-flight record and
   // leave a returning instance showing idle while that one is still running.
   if (inFlight?.id === result.id) inFlight = null

@@ -17,6 +17,8 @@
  * visible in the browser console, not only from server-side rotation counts.
  */
 
+import { registerModuleStateReset, settleInThisTest, testResetGeneration } from '../lib/moduleStateReset'
+
 export interface RefreshResult {
   ok: boolean
   status: number
@@ -25,35 +27,44 @@ export interface RefreshResult {
 
 let _inFlight: Promise<RefreshResult> | null = null
 
+/** The POST itself. A network error answers status 0, which no real response carries. */
+async function postRefresh(): Promise<RefreshResult> {
+  try {
+    const resp = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'include' })
+    let body: unknown = null
+    try { body = await resp.json() } catch { /* no / invalid JSON body */ }
+    return { ok: resp.ok, status: resp.status, body }
+  } catch {
+    return { ok: false, status: 0, body: null }
+  }
+}
+
+function logRefreshOutcome({ ok, status }: RefreshResult): void {
+  if (ok) {
+    // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
+    console.info('[refresh] /api/auth/refresh -> 200 (session rotated)')
+  } else if (status === 0) {
+    // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
+    console.warn('[refresh] /api/auth/refresh network error (transient; will retry)')
+  } else if (status === 401) {
+    // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
+    console.warn('[refresh] /api/auth/refresh -> 401 (terminal: chain revoked / no refresh cookie)')
+  } else {
+    // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
+    console.warn(`[refresh] /api/auth/refresh -> ${status} (transient; will retry on next trigger)`)
+  }
+}
+
 export function refreshOnce(): Promise<RefreshResult> {
   if (_inFlight) return _inFlight
-  _inFlight = (async (): Promise<RefreshResult> => {
-    let status = 0
-    let ok = false
-    let body: unknown = null
-    try {
-      const resp = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'include' })
-      status = resp.status
-      ok = resp.ok
-      try { body = await resp.json() } catch { /* no / invalid JSON body */ }
-      if (ok) {
-        // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
-        console.info('[refresh] /api/auth/refresh -> 200 (session rotated)')
-      } else if (status === 401) {
-        // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
-        console.warn('[refresh] /api/auth/refresh -> 401 (terminal: chain revoked / no refresh cookie)')
-      } else {
-        // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
-        console.warn(`[refresh] /api/auth/refresh -> ${status} (transient; will retry on next trigger)`)
-      }
-    } catch {
-      // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
-      console.warn('[refresh] /api/auth/refresh network error (transient; will retry)')
-    }
-    return { ok, status, body }
-  })()
+  const startedIn = testResetGeneration()
+  // The breadcrumb runs on the fenced promise, so a refresh a reset made stale logs nothing.
+  _inFlight = settleInThisTest(postRefresh()).then((result) => {
+    logRefreshOutcome(result)
+    return result
+  })
   // Clear the single-flight slot once settled so the next lapse starts fresh.
-  void _inFlight.finally(() => { _inFlight = null })
+  void _inFlight.finally(() => { if (startedIn === testResetGeneration()) _inFlight = null })
   return _inFlight
 }
 
@@ -75,3 +86,4 @@ export function pendingRefresh(): Promise<RefreshResult> | null {
 export function __resetRefreshOnceForTests(): void {
   _inFlight = null
 }
+registerModuleStateReset(__resetRefreshOnceForTests)

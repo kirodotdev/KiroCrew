@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /* ── Built-in terminal appearance preference ────────────────────────────────
  * A single app-wide preference for the xterm.js terminals (activity-bar tabs
@@ -204,3 +205,4 @@ export function __resetTerminalFontStore(): void {
     try { localStorage.removeItem(STORAGE_KEY) } catch { /* ignore */ }
   }
 }
+registerModuleStateReset(__resetTerminalFontStore)

@@ -4,6 +4,7 @@ import { slotListHoldTest } from '../../utils/slotListHold'
 import { crewRootOf, mateRootOf, mateThreadsHidingSessions, slackRowHidden } from '../../lib/crewMode'
 import { isEmbeddableHubOrigin } from '../../lib/tunnelOrigin'
 import type { DashboardState } from '../dashboardSlice'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The unread record behind the session badges: its Web Storage persistence,
  *  the count relayed to the Instances hub, and the drain and held-orphan
@@ -114,6 +115,7 @@ export const __resetSharedUnreadQueueForTests = (): void => {
   pendingTimer = null
   pendingShared = {}
 }
+registerModuleStateReset(__resetSharedUnreadQueueForTests)
 
 const writeSharedUnread = (add: Record<string, string>, remove: readonly string[]): void => {
   try {

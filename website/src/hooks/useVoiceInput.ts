@@ -8,6 +8,7 @@ import { beginTranscription, settleTranscription, subscribeTranscripts, failedCa
 import type { SttModelProgress } from '../lib/sttProviders'
 import { i18nT } from '../i18n/t'
 import type { TranscriptParts } from '../lib/dictationText'
+import { settleInThisTest } from '../lib/moduleStateReset'
 
 function pickMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return ''
@@ -80,7 +81,8 @@ async function transcribeCapture(blob: Blob, ext: string, sessionId: string | nu
   // including one that mounts after the recording page is gone.
   const request = beginTranscription(sessionId)
   try {
-    const res = await api.sttTranscribe(blob, ext)
+    // Fenced: an answer a test reset made stale never arrives, so it logs and settles nothing.
+    const res = await settleInThisTest(api.sttTranscribe(blob, ext))
     if (res.error) {
       // eslint-disable-next-line no-console -- surface STT failures for debugging
       console.error('[voice] STT error:', res.error)

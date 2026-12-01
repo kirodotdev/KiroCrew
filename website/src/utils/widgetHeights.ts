@@ -21,6 +21,7 @@
 // so they survive); the artifacts thumbnail lays out at a fixed base width and
 // uses its own.
 import { safeSetItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 // localStorage key — a storage identifier, never rendered.
 const CACHE_KEY = 'mc-widget-heights'
@@ -34,16 +35,25 @@ const PERSIST_DEBOUNCE_MS = 1000
 // sample to draw on.
 const DEFAULT_WIDGET_HEIGHT = 200
 
-const cache: Map<string, number> = (() => {
+function storedHeights(): Map<string, number> {
   try {
     const stored = localStorage.getItem(CACHE_KEY)
     return stored ? new Map<string, number>(JSON.parse(stored)) : new Map<string, number>()
   } catch {
     return new Map<string, number>()
   }
-})()
+}
+
+const cache: Map<string, number> = storedHeights()
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null
+registerModuleStateReset(() => {
+  if (persistTimer) clearTimeout(persistTimer)
+  persistTimer = null
+  // Re-read storage as load does: the test setup puts storage back between tests.
+  cache.clear()
+  for (const [key, height] of storedHeights()) cache.set(key, height)
+})
 
 function persist(): void {
   try {

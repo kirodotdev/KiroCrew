@@ -22,6 +22,8 @@
  * snapshot is referentially stable until that row actually changes.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /** One held projection: the value, the seq it arrived at, and how to render it. */
 interface Row {
   value: unknown
@@ -246,3 +248,4 @@ export class MemberProjectionStore {
 
 /** Process-wide singleton the WebSocket layer feeds and hooks read. */
 export const memberProjectionStore = new MemberProjectionStore()
+registerModuleStateReset(() => memberProjectionStore.clear())

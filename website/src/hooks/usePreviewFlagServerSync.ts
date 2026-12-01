@@ -14,6 +14,7 @@ import {
   type PreviewFlagChange,
 } from '../utils/previewFlags'
 import { safeGetItem, safeRemoveItem } from '../utils/safeStorage'
+import { registerModuleStateReset, settleInThisTest, testResetGeneration } from '../lib/moduleStateReset'
 
 /** The slice of the `['kirocrewConfig']` body this sync reads. */
 export type PreviewFlagsConfigBody = { dashboard?: { feature_previews?: unknown }; locked_controls?: unknown }
@@ -94,6 +95,7 @@ export function __resetPreviewFlagServerSyncForTests(): void {
   tails.clear()
   baselines.clear()
 }
+registerModuleStateReset(__resetPreviewFlagServerSyncForTests)
 
 /** The server's `{name: bool}` map, or `null` when the body has none to trust. */
 function serverFlags(body: PreviewFlagsConfigBody | undefined): Record<string, unknown> | null {
@@ -101,7 +103,7 @@ function serverFlags(body: PreviewFlagsConfigBody | undefined): Record<string, u
   return fp !== null && typeof fp === 'object' && !Array.isArray(fp) ? fp as Record<string, unknown> : null
 }
 
-function settle(qc: QueryClient, flag: string): void {
+function settle(qc: QueryClient, flag: string, stale: () => boolean): void {
   const left = (pending.get(flag) ?? 1) - 1
   if (left > 0) pending.set(flag, left)
   else {
@@ -111,8 +113,9 @@ function settle(qc: QueryClient, flag: string): void {
   // Reconcile against the refetched body directly: one equal to the body already
   // cached keeps its identity (structural sharing), so the hook's effect would not
   // run again, and a refused write would leave the cache disagreeing with it.
+  // A refetch that answers after a test reset reconciles nothing.
   void qc.invalidateQueries({ queryKey: CONFIG_KEY })
-    .then(() => reconcilePreviewFlags(qc.getQueryData<PreviewFlagsConfigBody>(CONFIG_KEY)))
+    .then(() => { if (!stale()) reconcilePreviewFlags(qc.getQueryData<PreviewFlagsConfigBody>(CONFIG_KEY)) })
 }
 
 /**
@@ -128,9 +131,12 @@ function persist(qc: QueryClient, flag: string, on: boolean): void {
   // to `!on` instead would land on the previous click, not on a saved value.
   if (!baselines.has(flag)) baselines.set(flag, !on)
   pending.set(flag, (pending.get(flag) ?? 0) + 1)
+  const startedIn = testResetGeneration()
+  const stale = () => startedIn !== testResetGeneration()
   const write = (tails.get(flag) ?? Promise.resolve())
-    .then(() => api.patchConfig(previewFlagConfigPath(flag), on))
+    .then(() => { if (!stale()) return api.patchConfig(previewFlagConfigPath(flag), on) })
     .then(() => {
+      if (stale()) return
       // Store the accepted value in the cached config body, so readers of it agree with the write.
       qc.setQueryData<PreviewFlagsConfigBody>(CONFIG_KEY, prev =>
         prev && setConfigPathValue(prev, previewFlagConfigPath(flag), on))
@@ -146,6 +152,7 @@ function persist(qc: QueryClient, flag: string, on: boolean): void {
       // still true after this one saved.
       if (writeError?.flag === flag) setWriteError(null)
     }, (e: unknown) => {
+      if (stale()) return
       // A 403 is owner-only unless the session itself no longer authenticates,
       // which is a different cause to name.
       const status = (e as { status?: unknown } | null)?.status
@@ -160,7 +167,7 @@ function persist(qc: QueryClient, flag: string, on: boolean): void {
         cachePreviewFlag(flag, baselines.get(flag) ?? !on)
       }
     })
-  const tail = write.then(() => settle(qc, flag))
+  const tail = settleInThisTest(write.then(() => { if (!stale()) return settle(qc, flag, stale) }))
   tails.set(flag, tail)
   void tail.then(() => { if (tails.get(flag) === tail) tails.delete(flag) })
 }

@@ -9,6 +9,7 @@ import { useSyncExternalStore } from 'react'
 import { safeGetSessionItem, safeSetSessionItem } from '../../../utils/safeStorage'
 import { createSlotDraftStore } from '../../../utils/slotDraftStore'
 import { i18nT } from '../../../i18n/t'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 import type { RemoteCrewCapabilities } from '../../../types'
 
 export interface CrewWindowTarget {
@@ -156,6 +157,7 @@ export function reloadCrewWindowForTest() {
   current = read()
   listeners.forEach(l => l())
 }
+registerModuleStateReset(reloadCrewWindowForTest)
 
 /** The per-field capability failures that can clear on their own. */
 const TRANSIENT_CAPS = new Set(['capability_unreachable', 'capability_peer_revalidating'])

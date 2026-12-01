@@ -366,3 +366,41 @@ describe('usePreviewFlagServerSync', () => {
     expect(patchSpy).not.toHaveBeenCalled()
   })
 })
+
+describe('preview flag writes across a test reset', () => {
+  it('sends no write queued behind one in flight at the reset, and reports nothing for it', async () => {
+    const { runModuleStateResets } = await import('../lib/moduleStateReset')
+    const { whenPreviewFlagSaved } = await import('../hooks/usePreviewFlagServerSync')
+    let answer!: () => void
+    patchSpy.mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ ok: true }) }) as never)
+    const qc = newClient()
+    mountSync(qc)
+    act(() => { setPreviewFlag(PREVIEW_EXPLORE, true) })
+    act(() => { setPreviewFlag(PREVIEW_EXPLORE, false) })
+    const saved = vi.fn()
+    void whenPreviewFlagSaved(PREVIEW_EXPLORE).then(saved)
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1))
+    runModuleStateResets()
+    answer()
+    for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(patchSpy).toHaveBeenCalledTimes(1)
+    expect(saved).not.toHaveBeenCalled()
+  })
+
+  it('a config refetch that answers after the reset reconciles nothing', async () => {
+    const { runModuleStateResets } = await import('../lib/moduleStateReset')
+    const qc = newClient()
+    const { unmount } = mountSync(qc)
+    await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalledTimes(1))
+    let answerRefetch!: (b: Body) => void
+    vi.mocked(api.kirocrewConfig).mockImplementation(() => new Promise<Body>((resolve) => { answerRefetch = resolve }) as never)
+    act(() => { setPreviewFlag(PREVIEW_EXPLORE, true) })
+    await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalledTimes(2))
+    unmount()
+    runModuleStateResets()
+    localStorage.setItem(PREVIEW_EXPLORE, '1')
+    answerRefetch({ dashboard: { feature_previews: { explore: false } } })
+    for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(localStorage.getItem(PREVIEW_EXPLORE)).toBe('1')
+  })
+})

@@ -24,6 +24,7 @@
  * TTL pruning and writing; `peek` uses the same merge without changing state.
  */
 import { safeSetItem, safeSetSessionItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export interface SlotDraftStoreOpts<T> {
   /** Storage key holding the `Record<slot, T>` blob. */
@@ -291,6 +292,7 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
         for (const k of Object.keys(timestamps)) delete timestamps[k]
         saveFailed = false
       }
+  registerModuleStateReset(__resetForTests)
 
   return { load, peek, save, lastSaveFailed: () => saveFailed, set, __resetForTests }
 }

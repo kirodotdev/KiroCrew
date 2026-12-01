@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { ElicitationDraft } from './ElicitationCard'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /**
  * Unsent answers to a pending MCP elicitation card, kept per ask for the life
@@ -31,6 +32,7 @@ export const ELICITATION_DRAFT_LIMIT = 64
 
 const drafts = new Map<string, ElicitationDraft>()
 const listeners = new Set<() => void>()
+registerModuleStateReset(() => drafts.clear())
 
 function notify(): void {
   for (const cb of listeners) cb()

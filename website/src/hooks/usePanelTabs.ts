@@ -11,6 +11,7 @@ import {
   type PanelTabDescriptor,
 } from './panelTabRegistry'
 import { pathBasename, stripTrailingSeparators, uploadDisplayName } from '../utils/pathBasename'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Singleton "view" tabs (opened from the + menu, one instance each). */
 export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'command-center' | 'workers'
@@ -942,6 +943,7 @@ export function __resetPanelTabs(): void {
   }
   for (const cb of listeners) cb()
 }
+registerModuleStateReset(__resetPanelTabs)
 
 /**
  * Tabbed side panel state: every view (category views, terminal) and every

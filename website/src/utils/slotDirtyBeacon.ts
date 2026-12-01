@@ -17,6 +17,7 @@
  * lose its protection, which is the failure the beacon exists to prevent.
  */
 import { safeSetItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * One key PER COMPOSER, rather than one key holding every claim.
@@ -302,3 +303,4 @@ export function __resetSlotDirtyForTests(): void {
     /* storage unavailable — nothing to reset */
   }
 }
+registerModuleStateReset(__resetSlotDirtyForTests)

@@ -236,3 +236,22 @@ describe('isPastGrace', () => {
     expect(isPastGrace('zzzzzzzzzzzz-aaaaaaaa', now)).toBe(true)
   })
 })
+
+describe('sound file store across a test reset', () => {
+  it('aborts a write still in its transaction and never settles it into the next test', async () => {
+    const { factory, db } = fakeIndexedDb()
+    const abort = vi.fn()
+    const transaction = db.transaction
+    db.transaction = ((store: string, mode: IDBTransactionMode) =>
+      Object.assign(transaction(store, mode), { abort })) as typeof db.transaction
+    install(factory)
+    expect(await getSoundFile('warm-up')).toBeNull()
+    const continued = vi.fn()
+    void putSoundFile('late', new Blob(['abc'])).then(continued)
+    const { runModuleStateResets } = await import('../lib/moduleStateReset')
+    runModuleStateResets()
+    for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(abort).toHaveBeenCalledTimes(1)
+    expect(continued).not.toHaveBeenCalled()
+  })
+})
