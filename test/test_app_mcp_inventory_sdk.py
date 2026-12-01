@@ -122,7 +122,7 @@ def probes(monkeypatch) -> list[Any]:
     async def _probe(server: Any) -> Any:
         started.append(server)
         server.tools = ["read_note", "", {"x": 1}, "write_note"]
-        server.status = "connected"
+        server.status = "ok"
         server.error = f"server said {_ENV_SECRET}"
         return server
 
@@ -233,7 +233,7 @@ def test_an_inventory_that_cannot_be_read_answers_nothing(granted, monkeypatch, 
 def test_a_probe_of_a_server_the_operator_turned_on_runs(granted, scopes, probes, rows) -> None:
     result = _run(_sdk().probe("notes"))
     assert result == inv.McpProbe(
-        name="notes", tools=("read_note", "write_note"), status="connected"
+        name="notes", tools=("read_note", "write_note"), status="ok"
     )
     assert [p.name for p in probes] == ["notes"]
     _no_secret(result, rows)
@@ -317,7 +317,7 @@ def test_a_second_probe_of_the_same_server_is_refused_while_one_runs(
         async def _slow(server: Any) -> Any:
             started.set()
             await release.wait()
-            server.status = "connected"
+            server.status = "ok"
             return server
 
         monkeypatch.setattr("kiro_crew.mcp_discovery.probe_server", _slow)
@@ -328,7 +328,7 @@ def test_a_second_probe_of_the_same_server_is_refused_while_one_runs(
         return await asyncio.wait_for(first, FALLBACK_TIMEOUT_SECS), second
 
     first, second = asyncio.run(_scenario())
-    assert first.status == "connected" and first.refused == ""
+    assert first.status == "ok" and first.refused == ""
     assert second.refused == inv.PROBE_IN_PROGRESS
     assert "notes" not in inv._PROBING
 

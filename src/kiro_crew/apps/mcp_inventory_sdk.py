@@ -92,7 +92,7 @@ class McpInventory:
 class McpProbe:
     """What :meth:`McpInventorySDK.probe` answered; ``refused`` is ``""`` when it ran.
 
-    ``status`` is the probe's own word (``connected``, ``error``, ``needs_auth`` and the
+    ``status`` is the probe's own word (``ok``, ``error``, ``needs_auth`` and the
     rest of ``mcp_discovery``'s statuses), never the server's error text.
     """
 
