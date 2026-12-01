@@ -907,7 +907,7 @@ class TestTheAdoptionPinCachesAreRefilled:
 
         from kiro_crew.apps import builtin_host_grants as grants_mod
 
-        grants_mod.frozen_host_grants.cache_clear()
+        grants_mod._read_frozen_host_grants.cache_clear()
         shipped = grants_mod.frozen_host_grants()
         mint = f"/apps/{NAME}/api/mint"
         frozen = {
@@ -920,7 +920,7 @@ class TestTheAdoptionPinCachesAreRefilled:
         next(cycle)
         with pytest.MonkeyPatch.context() as test_monkeypatch:
             install_pins(test_monkeypatch, tmp_path / "adoption-pins.json", [row])
-            grants_mod.frozen_host_grants.cache_clear()
+            grants_mod._read_frozen_host_grants.cache_clear()
             assert [g.app for g in grants_mod.frozen_host_grants()] == [NAME]
         assert mint in grants_mod.relay_credential_paths(), "not cached, so drop this entry"
         with pytest.raises(StopIteration):

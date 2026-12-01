@@ -34,13 +34,15 @@ the copy freezes its ``HOST_GRANTS`` into ``deletedCopy.hostGrants``
 freeze``), and once no wheel copy of that app ships, :func:`frozen_host_grants` reads the
 row instead, held to the same rules for the row's name. It is read fail-closed: a pin
 table that cannot be read, a row the loader dropped and a row with no frozen grants
-grant nothing. The row's relay refusal applies whatever the app's record is, since it
-only refuses. Its other fields apply only while the record is the former built-in
-adopted under pin trust (``builtin_adoption_gate.adopted_under_pin_trust``), so an app
-installed under the same name from anywhere else gets none of them, with one exception
-that grants nothing: ``config_top_keys`` only keeps the unrecognized-key warning quiet,
-and the config loader reads it while it loads, before an adoption can be read, so it is
-taken from every frozen row.
+grant nothing. A read that raises is never cached, so the next call reads again, and
+while it fails the relay refuses every path a frozen row could name, not none
+(:func:`is_relay_credential_path`). The row's relay refusal applies whatever the app's
+record is, since it only refuses. Its other fields apply only while the record is the
+former built-in adopted under pin trust (``builtin_adoption_gate.adopted_under_pin_trust``),
+so an app installed under the same name from anywhere else gets none of them, with one
+exception that grants nothing: ``config_top_keys`` only keeps the unrecognized-key
+warning quiet, and the config loader reads it while it loads, before an adoption can be
+read, so it is taken from every frozen row.
 """
 
 from __future__ import annotations
@@ -62,6 +64,9 @@ logger = logging.getLogger(__name__)
 _GRANTS_SUBMODULE = "host_grants"
 _GRANTS_NAME = "HOST_GRANTS"
 _ENV_NAMESPACE = "KIROCREW_"
+#: The roots of an app's own namespace, ``<root><app>/...``: the only place a row's
+#: paths may sit (:func:`_namespace_app`).
+_APP_NAMESPACE_ROOTS = ("/api/apps/", "/apps/")
 #: ``builtin_adoption_pins.HOST_GRANTS_KEY``, its module name, table and harness
 #: override, restated so a process whose pin table froze no grants loads neither that
 #: module nor any other to learn so (this one is read on the config loader's and every
@@ -110,8 +115,18 @@ def _installed_name(package: str) -> str:
     return package.replace("_", "-")
 
 
-def _owns_path(app: str, path: str) -> bool:
-    return path.startswith((f"/api/apps/{app}/", f"/apps/{app}/"))
+def _namespace_app(path: str) -> str:
+    """The app whose own namespace holds *path* below its root, or ``""``.
+
+    ``/api/apps/<app>/<rest>`` or ``/apps/<app>/<rest>`` with *rest* not empty: the shape
+    every path a row grants must have, and so the shape the relay's closed fallback
+    refuses (:func:`is_relay_credential_path`).
+    """
+    for root in _APP_NAMESPACE_ROOTS:
+        if path.startswith(root):
+            app, sep, rest = path[len(root) :].partition("/")
+            return app if sep and rest else ""
+    return ""
 
 
 def _parse(package: str, raw: object) -> HostGrants:
@@ -155,7 +170,7 @@ def _parse_row(raw: object, owner: str, where: str, *, sequences: tuple[type, ..
         if not env.startswith(_ENV_NAMESPACE) or env == _ENV_NAMESPACE:
             raise ValueError(f"{where} forwards {env!r}; only {_ENV_NAMESPACE}* names may")
     for path in grants.strict_internal_paths + grants.relay_credential_paths:
-        if not _owns_path(grants.app, path) or path.endswith("/"):
+        if _namespace_app(path) != grants.app or path.endswith("/"):
             raise ValueError(f"{where} claims {path!r}, outside the app's own namespace")
     return grants
 
@@ -227,36 +242,82 @@ def freeze_copy_host_grants(copy_root: Path, name: object) -> dict[str, Any]:
 
 
 @functools.lru_cache(maxsize=1)
-def frozen_host_grants() -> tuple[HostGrants, ...]:
+def _read_frozen_host_grants() -> tuple[HostGrants, ...]:
     """The grants each pin row froze from a wheel copy this build does not ship. Read once.
 
-    A pinned app with no ``app.json`` under its package directory and no shipped row,
-    whose row carries ``deletedCopy.hostGrants``, in name order. A table whose text never
-    names that key froze none, so the pin loader is left unloaded then
-    (:func:`_pin_table_may_freeze`). Fail-closed: the pin loader has already dropped a
-    row whose frozen grants break the rules, and anything that cannot be read here
-    grants nothing and is logged.
+    A pinned app with no wheel copy (:func:`_shipped_copies`) whose row carries
+    ``deletedCopy.hostGrants``, in name order. A table whose text never names that key
+    froze none, so the pin loader is left unloaded then (:func:`_pin_table_may_freeze`).
+    Raises when anything cannot be read: ``lru_cache`` keeps a value this returns and
+    never a call that raised, so a failed read is read again on the next call.
     """
-    shipped = {grants.app for grants in builtin_host_grants()}
-    try:
-        if not _pin_table_may_freeze():
-            return ()
-        from kiro_crew.apps import builtins
-        from kiro_crew.apps.builtin_adoption_pins import frozen_limit_input, load_adoption_pins
-
-        root = Path(builtins.__file__).parent
-        out: list[HostGrants] = []
-        for name, pin in sorted(load_adoption_pins().items()):
-            if name in shipped or (root / name.replace("-", "_") / "app.json").is_file():
-                continue
-            raw = frozen_limit_input(pin, _FROZEN_KEY)
-            if raw is not None:
-                where = f"adoption pin {name!r} deletedCopy.hostGrants"
-                out.append(_parse_row(raw, name, where, sequences=(list,)))
-        return tuple(out)
-    except Exception:  # noqa: BLE001 - an unreadable frozen row grants nothing
-        logger.warning("frozen host grants unreadable; none apply", exc_info=True)
+    if not _pin_table_may_freeze():
         return ()
+    from kiro_crew.apps.builtin_adoption_pins import frozen_limit_input, load_adoption_pins
+
+    shipped = _shipped_copies()
+    out: list[HostGrants] = []
+    for name, pin in sorted(load_adoption_pins().items()):
+        if name in shipped:
+            continue
+        raw = frozen_limit_input(pin, _FROZEN_KEY)
+        if raw is not None:
+            where = f"adoption pin {name!r} deletedCopy.hostGrants"
+            out.append(_parse_row(raw, name, where, sequences=(list,)))
+    return tuple(out)
+
+
+#: Whether a failed frozen read was logged: once per process, as every later call that
+#: also fails reads again (:func:`_frozen_or_none`).
+_unreadable_logged = False
+
+
+def _frozen_or_none() -> tuple[HostGrants, ...] | None:
+    """:func:`_read_frozen_host_grants`, or None when that read raised."""
+    global _unreadable_logged
+    try:
+        return _read_frozen_host_grants()
+    except Exception:  # noqa: BLE001 - an unreadable frozen row grants nothing
+        if not _unreadable_logged:
+            _unreadable_logged = True
+            logger.warning(
+                "frozen host grants unreadable; none apply, and the relay refuses every"
+                " app path a frozen row could name until a read succeeds",
+                exc_info=True,
+            )
+        return None
+
+
+def frozen_host_grants() -> tuple[HostGrants, ...]:
+    """The grants each pin row froze from a wheel copy this build does not ship.
+
+    Fail-closed: the pin loader has already dropped a row whose frozen grants break the
+    rules, and a read that raises grants nothing, is logged once and is read again on
+    the next call (:func:`_read_frozen_host_grants`).
+    """
+    return _frozen_or_none() or ()
+
+
+def _shipped_copies() -> frozenset[str]:
+    """The apps this build ships a wheel copy of: a shipped row, or a built-in package
+    directory holding an ``app.json``. Only an app outside it is read from a frozen row.
+
+    Listed from the tree, never looked up by a name, so a name a request carries
+    (:func:`_could_be_frozen`) is only ever compared, never made into a path.
+    """
+    from kiro_crew.apps import builtins
+
+    names = {grants.app for grants in builtin_host_grants()}
+    with os.scandir(Path(builtins.__file__).parent) as entries:
+        for entry in entries:
+            if entry.is_dir() and (Path(entry.path) / "app.json").is_file():
+                names.add(_installed_name(entry.name))
+    return frozenset(names)
+
+
+def _ships_copy(name: str) -> bool:
+    """Whether this build ships app *name*'s wheel copy (:func:`_shipped_copies`)."""
+    return name in _shipped_copies()
 
 
 def _pin_table_may_freeze() -> bool:
@@ -325,7 +386,52 @@ def strict_internal_paths() -> frozenset[str]:
 def relay_credential_paths() -> frozenset[str]:
     """Exact credential-minting paths the built-ins contribute to the relay refusal.
 
-    Every frozen row's too, whatever the record: the set only refuses.
+    Every frozen row's too, whatever the record: the set only refuses. A frozen read that
+    fails adds none here; the relay asks :func:`is_relay_credential_path`, which refuses
+    in their place.
     """
-    rows = builtin_host_grants() + frozen_host_grants()
+    return _relay_paths(builtin_host_grants() + frozen_host_grants())
+
+
+def is_relay_credential_path(path: str) -> bool:
+    """Whether the built-ins' host grants refuse *path* to every relayed caller.
+
+    *path* as ``kiro_relay.limits`` matches it: decoded, canonical, a trailing ``/``
+    trimmed. A path of :func:`relay_credential_paths`, read on this call, so the refusal
+    never depends on when its reader was imported. While the frozen read fails, every
+    path a frozen row could name is refused as well: one in the own namespace of an app
+    a pin row may name and this build ships no copy of (:func:`_namespace_app`,
+    :func:`_could_be_frozen`), since a read that failed cannot say which of them a row
+    froze. A shipped copy's namespace is not, as no
+    frozen row is read beside it, unless whether it ships cannot be told either. A path
+    outside every app's namespace is in no row, so nothing is read for it.
+    """
+    app = _namespace_app(path)
+    if not app:
+        return False
+    shipped = builtin_host_grants()
+    frozen = _frozen_or_none()
+    if frozen is None:
+        return path in _relay_paths(shipped) or _could_be_frozen(app)
+    return path in _relay_paths(shipped + frozen)
+
+
+def _relay_paths(rows: tuple[HostGrants, ...]) -> frozenset[str]:
     return frozenset(p for g in rows for p in g.relay_credential_paths)
+
+
+def _could_be_frozen(app: str) -> bool:
+    """Whether a frozen row could be read for *app*.
+
+    *app* must be a name a pin row may carry (``manifest_names.app_name_error``, the rule
+    the pin loader drops a row by, which refuses the segments of the shared
+    ``/api/apps/<segment>`` routes) and ship no copy. When that cannot be told, it could.
+    """
+    try:
+        from kiro_crew.apps.manifest_names import app_name_error
+
+        if app_name_error(app) is not None:
+            return False
+        return not _ships_copy(app)
+    except Exception:  # noqa: BLE001 - a name that cannot be told is no exception
+        return True

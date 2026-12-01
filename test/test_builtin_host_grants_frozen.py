@@ -44,7 +44,7 @@ def _fresh_reads():
     ``_clear_adoption_pin_caches``) re-fills the frozen grants from the shipped table
     after the test, so nothing here is cleared on the way out."""
     seam.builtin_host_grants.cache_clear()
-    seam.frozen_host_grants.cache_clear()
+    seam._read_frozen_host_grants.cache_clear()
 
 
 def _pin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, frozen: object | None) -> None:
@@ -237,18 +237,24 @@ def test_an_unreadable_pin_table_grants_nothing(monkeypatch, tmp_path: Path):
 
 
 def test_a_frozen_read_that_raises_grants_nothing(monkeypatch, tmp_path: Path):
-    """Held by ``patch.object`` for these calls only, so the shared floor re-fills the
-    real loader's cache, not this stand-in, after the test."""
+    """Nothing is granted, and the relay refuses the frozen path all the same
+    (``test_relay_frozen_host_grants_closed.py`` holds the relay side). Held by
+    ``patch.object`` for these calls only, so the shared floor re-fills the real
+    loader's cache, not this stand-in, after the test."""
     _pin(monkeypatch, tmp_path, FROZEN)
+    _adopted(monkeypatch, True)
 
     def unreadable() -> dict:
         raise OSError("pin table gone")
 
     with patch.object(pins_mod, "load_adoption_pins", unreadable):
         assert seam.frozen_host_grants() == ()
+        assert NAME not in seam.build_rlimit_apps()
+        assert f"/api/apps/{NAME}/pod/up" not in seam.strict_internal_paths()
         assert seam.relay_credential_paths() == frozenset(
             p for g in seam.builtin_host_grants() for p in g.relay_credential_paths
         )
+        assert seam.is_relay_credential_path(f"/apps/{NAME}/api/pod/token")
 
 
 def test_a_frozen_row_beside_a_shipped_copy_is_never_read(monkeypatch, tmp_path: Path):

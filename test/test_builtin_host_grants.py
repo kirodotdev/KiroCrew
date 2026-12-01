@@ -67,14 +67,15 @@ def test_dev_fleet_grants_are_what_the_gateway_applies(fresh_cache) -> None:
 
 
 def test_the_core_tables_carry_the_grants() -> None:
-    """The three core tables a grant feeds hold it, read at their own import."""
+    """The core tables a grant feeds hold it: two read at their own import, the relay's
+    refusal on each call."""
     from kiro_crew.config import validation
     from kiro_crew.dashboard import server
     from kiro_crew.dashboard.kiro_relay import limits
 
     assert _DEV_FLEET_STRICT <= server._STRICT_INTERNAL_API_PATHS
     assert "/api/apps/dev-fleet/pod" not in server._STRICT_INTERNAL_API_PATHS
-    assert _DEV_FLEET_RELAY <= limits._LOCAL_CREDENTIAL_EXACT
+    assert all(limits.is_local_credential_path(path) for path in _DEV_FLEET_RELAY)
     assert "dev_fleet" in validation._APP_OWNED_TOP_KEYS
 
 
