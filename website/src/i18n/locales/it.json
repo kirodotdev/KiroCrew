@@ -210,6 +210,7 @@
       "stale_owner_session_sign_in_again": "Questa sessione è precedente al proprietario configurato (l'accesso è avvenuto prima che KIROCREW_OWNER_ID fosse impostato). Esegui kirocrew token in un terminale, quindi incolla l'URL di accesso nel banner in cima a questa pagina per accedere di nuovo.",
       "stream_ended_without_completion": "Lo stream è terminato senza completarsi",
       "token_not_accepted": "Questo URL di accesso non è stato accettato. Esegui di nuovo kirocrew token e incolla qui sotto il nuovo URL di accesso.",
+      "sign_in_url_not_verified_here": "Questo {{productName}} non è riuscito a verificare quell’URL di accesso. Questo indirizzo potrebbe raggiungere un {{productName}} diverso da quello che intendevi, per esempio tramite una porta inoltrata, oppure l’URL potrebbe non essere stato copiato per intero. Assicurati che questo indirizzo raggiunga il {{productName}} che intendevi, esegui lì kirocrew token e incolla qui sotto il nuovo URL di accesso.",
       "token_exchange_unreachable": "Non è stato possibile raggiungere il gateway, quindi l'URL di accesso non è stato verificato. Verifica che sia in esecuzione, poi premi di nuovo Invio.",
       "unexpected_server_response": "Risposta del server inaspettata"
     }
