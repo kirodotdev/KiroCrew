@@ -252,6 +252,9 @@ jobs:
               # Run by build_backend to write the bundle's Python notices.
               - 'packaging/python_notices.py'
               - 'packaging/python-licenses/**'
+              # Run by stage_kas_bundle to write the bundled engine's notices.
+              - 'packaging/kas_notices.py'
+              - 'packaging/kas-licenses/**'
               - 'scripts/stamp-distribution.sh'
               # The smoke install itself: a change to it must run it once.
               - 'scripts/smoke-linux-packages.sh'

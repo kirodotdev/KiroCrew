@@ -262,9 +262,10 @@ back at build time through the same reader the gateway uses
 error, not a refusal on the user's first prompt.
 
 Every build stages one root, `backend-dist/kas/`, holding
-`<version>/{bundle,node,install.json}` plus a `BUNDLED-VERSION` file beside the
-version directory. A universal macOS build stages the engine once: its tarball
-is already `darwin-universal`, and `kas_bundle.make_universal_node` fetches the
+`<version>/{bundle,node,install.json,THIRD-PARTY-NOTICES.txt}` plus a
+`BUNDLED-VERSION` file beside the version directory. A universal macOS build
+stages the engine once: its tarball is already `darwin-universal`, and
+`kas_bundle.make_universal_node` fetches the
 other architecture's pinned Node build and `lipo -create`s both into one Mach-O
 at the record's `node_bin` path, probing each slice through `arch -arm64` /
 `arch -x86_64`. A slice probe that times out is rerun once: the slice that is
@@ -279,6 +280,16 @@ stages the tree untrimmed, exactly as `kirocrew kas install` lays it down. The
 universal staged tree holds only regular files and directories; the universal
 macOS build fails on any symlink or hardlink in it, because the signing service
 refuses a universal bundle with shared trees.
+After the staging (and a universal build's trim), `packaging/kas_notices.py`
+writes that `THIRD-PARTY-NOTICES.txt`: Node's `LICENSE` and every npm package in
+the engine's `node_modules` with the license and notice files at its package
+root (paths relative to the version directory). A package with no license file
+there (a `NOTICE` alone is not one) takes its license text from
+`packaging/kas-licenses/<package name>-<version>/`, which the notices file
+includes; any other fails the build. The engine's own package is listed with its
+`THIRD-PARTY-NOTICES` and is not held to that rule. The platform wheels'
+staging (`scripts/kas_platform_wheel.py`) runs the same step, and
+`test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
 `BUNDLED-VERSION` and the install record beside it, and exports the root as
 `KIROCREW_BUNDLED_KAS_DIR` for either architecture. It runs nothing at boot: the route is off by default outside

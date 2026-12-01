@@ -653,7 +653,9 @@ wheel and `kirocrew kas install`, which stays the fallback and migration path.
 - **Build.** `build-platform-wheels.yml` (after `build-wheel.yml` in the same run), one leg per tag on the host
   it is for: `scripts/kas_platform_wheel.py build` stages the engine with the
   backend's own installer (every byte against the pinned manifest, the staged Node
-  run once) and `trim_for_shipping`, then writes the wheel. Each leg is also its
+  run once) and `trim_for_shipping`, writes the engine's notices into the tree
+  (`packaging/kas_notices.py`, as the desktop staging does; a package with no
+  license text fails the leg), then writes the wheel. Each leg is also its
   wheel's gate: `verify` fails unless the wheel holds the pinned engine with the
   manifest's digests and a Node for its tag, and a clean install must report
   `(built into the wheel)` with nothing downloaded and pass the same
