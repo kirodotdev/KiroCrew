@@ -3088,6 +3088,16 @@ about the code. Each is a hermeticity gap, and each has one fix:
   there. A test about another row pins `_tz_probe_offset` and `_tz_data_from_system`
   (`cli_helpers._doctor_reads_current_tz_data`); the row's own tests are in
   `test_doctor_tz_data.py`.
+- **The operator's Claude Code settings are the host's.** The seed of
+  `<work_dir>/.claude/settings.local.json` reads the user tier (`CLAUDE_CONFIG_DIR`, else
+  `~/.claude/settings.json`) and the managed tier: it writes `availableModels` only when
+  one of them defines it, and unions in the models the user's own list covers
+  (`user_models_a_family_entry_covers`). A test that asserts on that list with those tiers
+  left on the real machine passes or fails with the developer's own settings file. Point
+  both tiers at an empty `tmp_path` directory through the isolation floor's monkeypatch
+  with `claude_settings_tier_helpers.empty_claude_settings_tiers`; the seed-provenance
+  suites take it as the autouse `acp_seed_provenance_helpers._empty_claude_settings_tiers`.
+  A test that wants a user file repoints `CLAUDE_CONFIG_DIR` through its own `monkeypatch`.
 - **A real kiro-cli in a known install directory is found without `PATH`.**
   `pin_kiro_cli` looks in the fixed install directories (`~/.local/bin` among them), so
   an unpinned writer gate spawned the host's `kiro-cli --version` inside the sandbox,
