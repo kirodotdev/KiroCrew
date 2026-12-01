@@ -15,6 +15,7 @@ copy at adoption.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from typing import Any
 
@@ -41,6 +42,9 @@ USER = "GET user"
 DECLARED = [USER, PULL, COMMENT]
 
 _TOKEN = github_classic(seed=31)
+#: An absolute path on every host: ``run_gh`` refuses an argv[0] that ``os.path.isabs``
+#: rejects, and ``ntpath`` rejects a drive-less POSIX path.
+_FAKE_GH = os.path.abspath(os.path.join(os.sep, "opt", "gh", "bin", "gh"))
 
 
 class _Rows:
@@ -90,7 +94,7 @@ def granted(monkeypatch) -> dict[str, Any]:
 def spawned(monkeypatch) -> list[dict[str, Any]]:
     """Record every ``gh`` the chokepoint spawns, answering with a token in both pipes."""
     calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(github_runner, "resolve_gh", lambda **_: "/opt/gh/bin/gh")
+    monkeypatch.setattr(github_runner, "resolve_gh", lambda **_: _FAKE_GH)
 
     def _run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         calls.append({"argv": list(argv), **kwargs})
@@ -311,7 +315,7 @@ def test_an_admitted_call_runs_through_the_chokepoint_and_hides_the_token(
     assert _TOKEN not in result.stdout and _TOKEN not in result.stderr
     [call] = spawned
     assert call["argv"] == [
-        "/opt/gh/bin/gh",
+        _FAKE_GH,
         "api",
         "--method",
         "POST",
@@ -384,7 +388,7 @@ def test_a_missing_gh_is_an_error_with_a_denial_row(granted, rows, monkeypatch) 
 
 
 def test_a_timeout_is_an_error(granted, rows, monkeypatch) -> None:
-    monkeypatch.setattr(github_runner, "resolve_gh", lambda **_: "/opt/gh/bin/gh")
+    monkeypatch.setattr(github_runner, "resolve_gh", lambda **_: _FAKE_GH)
 
     def _slow(argv: list[str], **kwargs: Any) -> None:
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
@@ -396,7 +400,7 @@ def test_a_timeout_is_an_error(granted, rows, monkeypatch) -> None:
 
 def test_a_packaged_caller_keeps_its_rows(rows, spawned) -> None:
     github_runner.run_gh(
-        ["/opt/gh/bin/gh", "api", "user"], timeout=FALLBACK_TIMEOUT_SECS, audit_caller="core:x"
+        [_FAKE_GH, "api", "user"], timeout=FALLBACK_TIMEOUT_SECS, audit_caller="core:x"
     )
     assert [(r["source"], r["resources"]) for r in rows] == [
         ("builtin-app", "gh api user"),

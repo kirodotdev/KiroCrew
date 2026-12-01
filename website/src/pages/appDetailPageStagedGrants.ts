@@ -45,8 +45,6 @@ export function stagedGrantsOf(app: AppInfo | null) {
   const stagedKiroOperations = app?.kiroOperationsGrant?.staged || []
   // gh commands an install did not approve, or an update added.
   const stagedGithubCli = app?.githubCliGrant?.staged || []
-  // gh commands an install did not approve, or an update added.
-  const stagedGithubCli = app?.githubCliGrant?.staged || []
   const stagedBrowserRecipes = app?.browserRecipesGrant?.staged || []
   // `permissions.browser` verbs: an install never approves them either.
   const stagedBrowser = knownBrowserVerbs(app?.browserGrant?.staged)
