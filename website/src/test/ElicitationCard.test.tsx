@@ -376,3 +376,120 @@ describe('ElicitationCard unsent draft across a remount', () => {
     expect(readElicitationDraft(elicitationDraftKey('dashboard:main', `m${ELICITATION_DRAFT_LIMIT}`)!)).toEqual({ note: String(ELICITATION_DRAFT_LIMIT) })
   })
 })
+
+describe('ElicitationCard Enter in a text field', () => {
+  // A free-text answer, as a Codex question with no options arrives.
+  const ANSWER: ElicitationField[] = [{ name: 'answer', kind: 'string', required: true, title: 'Answer' }]
+  const ask = (meta: Record<string, unknown> = {}) => row({ fields: ANSWER, ...meta })
+  const answerBox = () => screen.getByLabelText('Answer')
+  const type = (text: string) => fireEvent.change(answerBox(), { target: { value: text } })
+  const enter = (init: Partial<KeyboardEventInit> & { keyCode?: number } = {}) => fireEvent.keyDown(answerBox(), { key: 'Enter', code: 'Enter', ...init })
+
+  // A fresh Response per post: a body can be read once, and these tests send
+  // more than one answer.
+  beforeEach(() => { clearElicitationDrafts(); post.mockReset(); post.mockImplementation(() => Promise.resolve(new Response('{"ok":true}'))) })
+
+  it('submits through the same request the Submit button sends', async () => {
+    const first = render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    type('Event-driven automation')
+    fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    first.unmount()
+    clearElicitationDrafts()
+    render(<ElicitationCard message={ask({ mid: 'mid-2' })} slot="dashboard:main" />)
+    type('Event-driven automation')
+    enter()
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(post.mock.calls[1][0]).toBe(post.mock.calls[0][0])
+    expect(post.mock.calls[1][1]).toEqual({ ...post.mock.calls[0][1], request_mid: 'mid-2' })
+    expect(post.mock.calls[1][1]).toMatchObject({ action: 'accept', content: { answer: 'Event-driven automation' } })
+    // The gateway took the Enter answer, as it took the click's.
+    await waitFor(() => expect(readElicitationDraft(elicitationDraftKey('dashboard:main', 'mid-2')!)).toBeUndefined())
+    expect(screen.queryByTestId('elicitation-answer-error')).toBeNull()
+  })
+
+  it.each([
+    ['Shift', { shiftKey: true }],
+    ['Alt', { altKey: true }],
+    ['Ctrl', { ctrlKey: true }],
+    ['Meta', { metaKey: true }],
+  ])('leaves %s+Enter alone', (_name, mods) => {
+    render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    type('an answer')
+    enter(mods)
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('does not submit on an Enter that commits an IME candidate', () => {
+    render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    type('漢字')
+    // Mid-composition, as Chromium reports it.
+    enter({ isComposing: true })
+    enter({ keyCode: 229 })
+    // WebKit: the committing keydown arrives after compositionend with the
+    // native flag already clear; only the hook's latch knows it.
+    fireEvent.compositionStart(answerBox())
+    fireEvent.compositionEnd(answerBox(), { data: '漢字' })
+    enter()
+    expect(post).not.toHaveBeenCalled()
+    expect((answerBox() as HTMLInputElement).value).toBe('漢字')
+  })
+
+  it('sends one answer for a held key or two quick Enters', async () => {
+    let release!: (r: Response) => void
+    post.mockReturnValueOnce(new Promise<Response>(r => { release = r }))
+    render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    type('an answer')
+    enter()
+    enter()
+    enter({ repeat: true })
+    expect(post).toHaveBeenCalledTimes(1)
+    release(new Response('{"ok":true}'))
+    await waitFor(() => expect(readElicitationDraft(elicitationDraftKey('dashboard:main', 'mid-1')!)).toBeUndefined())
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the normal check on a form with a required field still empty', () => {
+    const fields: ElicitationField[] = [...ANSWER, { name: 'why', kind: 'string', required: true, title: 'Why' }]
+    render(<ElicitationCard message={ask({ fields })} slot="dashboard:main" />)
+    type('an answer')
+    enter()
+    expect(screen.getByRole('status')).toHaveTextContent('Why')
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('keeps the answer when an Enter submit fails, and a second Enter retries it', async () => {
+    post.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'gateway restarting' }), { status: 503 }))
+    render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    type('an answer')
+    enter()
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('gateway restarting'))
+    expect((answerBox() as HTMLInputElement).value).toBe('an answer')
+    enter()
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(post.mock.calls[1][1]).toMatchObject({ action: 'accept', content: { answer: 'an answer' } })
+  })
+
+  it('keeps the Enter inside the card, so the composer or a page shortcut never sees it', async () => {
+    const outer = vi.fn()
+    render(
+      // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- test harness listener only
+      <div onKeyDown={outer}><ElicitationCard message={ask()} slot="dashboard:main" /></div>,
+    )
+    type('an answer')
+    enter({ shiftKey: true })
+    enter()
+    // A plain Enter is the card's; a modified one is left to whoever owns it.
+    expect(outer).toHaveBeenCalledTimes(1)
+    expect(outer.mock.calls[0][0].shiftKey).toBe(true)
+    // Let the answer the plain Enter sent settle inside the test.
+    await waitFor(() => expect(readElicitationDraft(elicitationDraftKey('dashboard:main', 'mid-1')!)).toBeUndefined())
+  })
+
+  it('sends nothing from a card that cannot answer', () => {
+    render(<ElicitationCard message={ask()} slot={null} />)
+    type('an answer')
+    enter()
+    expect(post).not.toHaveBeenCalled()
+  })
+})
