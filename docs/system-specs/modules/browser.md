@@ -598,11 +598,14 @@ the same check a sign makes now (both domain lists, not a sign-in host, the live
 settings, the governance ceiling). The chain is bound by URL: its answers are the
 one to the URL the op asked for (its first request, or the op's re-open of it after
 a sign) and then, hop by hop, the one to the exact URL the last redirect named.
-URLs compare as the browser sends them (`sign_in_guard._request_key`): scheme and
-host case, a default port and a fragment do not count, and a control character,
-space or non-ASCII character in the path or query is percent-encoded as UTF-8;
-nothing else is rewritten, so two requests the browser sends differently never
-match, and a spelling it would change in another way fails closed. An answer to any other
+A paused request's URL is compared as the browser sent it, never rewritten; the
+op's URL and each resolved `Location` are first spelled as the browser sends them
+(`sign_in_guard._as_sent`: ends trimmed, tab and newlines removed, no fragment,
+lowercase scheme and host, no default port, `/` for an empty path, an empty `?`
+kept, a control character, space or non-ASCII character in the path or query
+percent-encoded as UTF-8). So two requests the browser sent differently never
+match, and a spelling it would rewrite in another way matches no request and fails
+closed. An answer to any other
 URL belongs to another navigation, such as one the earlier page's script starts
 before the agent's own request goes out, and adds nothing. So only a listed host,
 answering this navigation's own request, picks which listed host is signed. The

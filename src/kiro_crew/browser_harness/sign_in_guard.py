@@ -50,7 +50,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from kiro_crew.browser_harness import credentials
 from kiro_crew.browser_harness.budgets import SIGN_IN_PROVIDER_S
@@ -194,30 +194,41 @@ def _join(url: str, location: str) -> str:
         return ""
 
 
-def _request_key(url: str) -> str:
-    """*url* as the browser sends a request for it, to tell whether two name the same
-    request; ``""`` when it does not parse or carries a user name.
+#: What a browser strips from both ends of a URL it parses (C0 controls and space),
+#: and what it removes from anywhere in it (tab and newlines).
+_URL_TRIM = "".join(map(chr, range(0x21)))
+_URL_DROP = str.maketrans("", "", "\t\n\r")
 
-    A URL the browser sent keys to itself, so two different requests never share a
-    key. A URL as typed (the navigate's, or a ``Location``) keys to the request the
-    browser makes for it as far as every browser spells that the same way: scheme
-    and host lowercase, a default port, an empty path and the fragment dropped, and a
-    control character, a space or a non-ASCII character in the path or query
-    percent-encoded as UTF-8. Nothing else is rewritten, so a spelling the browser
-    would change in another way (a dot segment, a bracket it encodes) keys to no
-    request at all, and the chain fails closed."""
+
+def _as_sent(url: str) -> str:
+    """The URL a browser requests for *url* (the navigate's, or a resolved
+    ``Location``), to compare with the URL of a request it did send, which is compared
+    as it is and never rewritten; ``""`` when it does not parse or carries a user name.
+
+    Only what every browser does to such a URL is applied: both ends trimmed of
+    controls and space, tab and newlines removed, the fragment dropped, scheme and
+    host lowercase, a default port and an empty path dropped or made ``/``, an empty
+    ``?`` kept, and a control character, space or non-ASCII character in the path or
+    query percent-encoded as UTF-8. So the result is either the request the browser
+    sends, or a spelling it never sends (one it would rewrite in another way, such as
+    a bracket it encodes or a dot segment), which matches no request and fails closed.
+    Two requests the browser sent differently never compare equal."""
+    text = url.strip(_URL_TRIM).translate(_URL_DROP).split("#", 1)[0]
     try:
-        parts = urlsplit(url.strip())
+        parts = urlsplit(text)
         port = parts.port
-        path, query = (_encode_unsafe(part) for part in (parts.path or "/", parts.query))
+        path = _encode_unsafe(parts.path or "/")
+        query = _encode_unsafe("?" + parts.query) if "?" in text else ""
     except (ValueError, UnicodeError):
         return ""
     scheme, host = parts.scheme.lower(), (parts.hostname or "").lower()
     if not scheme or not host or "@" in parts.netloc:
         return ""
+    if ":" in host:
+        host = f"[{host}]"
     if port is not None and port != {"https": 443, "http": 80}.get(scheme):
         host = f"{host}:{port}"
-    return urlunsplit((scheme, host, path, query, ""))
+    return f"{scheme}://{host}{path}{query}"
 
 
 def _encode_unsafe(part: str) -> str:
@@ -321,11 +332,11 @@ class SignInGuard:
     _requested: dict[str, set[str]] = field(default_factory=dict)
     #: Tabs an agent ``navigate`` runs on: that op opens the page again, not the guard.
     _navigating: set[str] = field(default_factory=set)
-    #: Tab -> the URL its running ``navigate`` asked for (:func:`_request_key`): an
+    #: Tab -> the URL its running ``navigate`` asked for, as sent (:func:`_as_sent`): an
     #: answer to it is that navigation's own, the first one or the op's re-open.
     _navigate_url: dict[str, str] = field(default_factory=dict)
-    #: Tab -> the URL the last redirect of that navigation's chain led to: the next
-    #: answer of the chain is the one to it (``_follow_chain``).
+    #: Tab -> the URL the last redirect of that navigation's chain led to, as sent: the
+    #: next answer of the chain is the one to it (``_follow_chain``).
     _chain_next: dict[str, str] = field(default_factory=dict)
     #: The host a ``tabs new`` asked for, and its caller; the next adopted tab gets them.
     _expect_new: str = ""
@@ -483,9 +494,8 @@ class SignInGuard:
         if status is None or classify(event, self.hosts)[0] == "sign":
             return  # a request, or the bounce to sign-in: neither moves the navigation
         url = str((event.get("request") or {}).get("url") or "")
-        here = _request_key(url)
-        if not here or here not in (asked, self._chain_next.get(target_id)):
-            return
+        if not url or url not in (asked, self._chain_next.get(target_id)):
+            return  # another navigation's answer, compared as the browser sent it
         location = _header(event, "location")
         to = _join(url, location) if location else ""
         linked = (
@@ -500,7 +510,7 @@ class SignInGuard:
             return  # the op that saw this answer has ended
         if linked:
             requested.add(host_of(to))
-            self._chain_next[target_id] = _request_key(to)
+            self._chain_next[target_id] = _as_sent(to)
         else:
             self._chain_next.pop(target_id, None)
 
@@ -510,7 +520,7 @@ class SignInGuard:
         """An agent ``navigate`` to *requested_url* starts on *target_id*."""
         self._requested[target_id] = {host_of(requested_url)}
         self._navigating.add(target_id)
-        self._navigate_url[target_id] = _request_key(requested_url)
+        self._navigate_url[target_id] = _as_sent(requested_url)
         self._chain_next.pop(target_id, None)
         self._pass_gate(target_id, requested_url)
 

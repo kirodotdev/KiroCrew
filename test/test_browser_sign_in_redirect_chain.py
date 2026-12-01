@@ -203,12 +203,12 @@ async def test_an_earlier_pages_navigation_during_the_navigate_adds_nothing() ->
 @pytest.mark.asyncio
 async def test_a_url_as_typed_and_as_the_browser_sends_it_are_one_chain() -> None:
     # The agent typed a space and a non-ASCII letter, which the browser sends encoded,
-    # and the host's case, a default port and a fragment do not count. A Location
-    # written the same way matches the request the browser then makes for it.
+    # and an upper-case host, a default port and a fragment, which it does not send. A
+    # Location written the same way matches the request the browser then makes for it.
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
-    guard.begin(TAB, "https://Example.com/café?q=a b#top")
-    sent = "https://example.com:443/caf%C3%A9?q=a%20b"
+    guard.begin(TAB, "https://Example.com:443/café?q=a b#top")
+    sent = "https://example.com/caf%C3%A9?q=a%20b"
     await guard.on_event(TAB, SID, _hop(sent, "https://www.example.com/ü"))
     await guard.on_event(TAB, SID, _hop("https://www.example.com/%C3%BC", PAGE))
     assert guard._requested[TAB] == {"example.com", "www.example.com", "app.example.com"}
@@ -216,14 +216,19 @@ async def test_a_url_as_typed_and_as_the_browser_sends_it_are_one_chain() -> Non
 
 @pytest.mark.asyncio
 async def test_a_url_the_browser_sends_another_way_is_another_request() -> None:
-    # The agent asked for /a[b]. An earlier page's navigation to /a%5Bb%5D, or to the
-    # same path on example.com. (a trailing dot), is a different request, so neither's
-    # redirect adds app.example.com; the agent's own request does.
+    # The agent asked for /a[b]. An earlier page's navigation to /a%5Bb%5D, to /a[b]?
+    # (an empty query), or to the same path on example.com. (a trailing dot) is a
+    # different request, so none of their redirects adds app.example.com; the agent's
+    # own request does.
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.begin(TAB, "https://example.com/a[b]")
-    await guard.on_event(TAB, SID, _hop("https://example.com/a%5Bb%5D", PAGE))
-    await guard.on_event(TAB, SID, _hop("https://example.com./a[b]", PAGE))
+    for other in (
+        "https://example.com/a%5Bb%5D",
+        "https://example.com/a[b]?",
+        "https://example.com./a[b]",
+    ):
+        await guard.on_event(TAB, SID, _hop(other, PAGE))
     assert guard._requested[TAB] == {"example.com"}
     await guard.on_event(TAB, SID, _hop("https://example.com/a[b]", PAGE))
     assert guard._requested[TAB] == {"example.com", "app.example.com"}
