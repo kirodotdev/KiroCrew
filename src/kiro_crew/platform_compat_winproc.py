@@ -946,7 +946,7 @@ def open_kill_on_close_job(pid: int, *, max_procs: int, max_memory_bytes: int) -
     """Put the SUSPENDED child *pid* in a new Job that ends with its one handle.
 
     For a tree whose whole lifetime belongs to the process that started it (an app's
-    sandboxed child, App Kit seam level 25). The Job carries ``KILL_ON_JOB_CLOSE``,
+    sandboxed child, the App Kit handle). The Job carries ``KILL_ON_JOB_CLOSE``,
     so closing the returned handle, or the holder exiting for any reason, ends every
     process in it, and ``TerminateJobObject`` on the handle ends the tree at once.
     ``BREAKAWAY_OK`` is not set, so no member can leave. It applies the same

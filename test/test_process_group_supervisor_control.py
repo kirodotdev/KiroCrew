@@ -1,7 +1,7 @@
 """The supervisor's control pipe: a group it leads never outlives the owner of the pipe.
 
 ``--control-fd=<n>`` names the read end of a pipe whose write end only the owner holds
-(``apps/backend_sdk/children.py``, App Kit seam level 25). The owner closing it, or the
+(``apps/backend_sdk/children.py``, the App Kit handle). The owner closing it, or the
 owner exiting for any reason, ends every member of the supervisor's group, each pinned
 by a pidfd before it is signalled; the owner itself signals nothing. These tests drive
 the supervisor's own source as the handle does and check the helpers it leaves behind.
