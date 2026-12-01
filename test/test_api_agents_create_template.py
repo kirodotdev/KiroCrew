@@ -595,6 +595,26 @@ class TestFirstGreetingOwed:
         assert "nul" not in {entry.name for entry in members_root().iterdir()}
 
     @pytest.mark.asyncio
+    async def test_a_crewmate_named_after_a_windows_device_writes_its_file_under_another_name(
+        self,
+    ):
+        """``mates/agents/Nul.json`` is the NUL device on Windows, so the Bot's own
+        file, written before the create publishes, takes the name ``_Nul.json``."""
+        import json
+
+        from kiro_crew.config.paths import mate_agents_dir
+        from kiro_crew.mate_config import has_mate_config, mate_config_path
+
+        status, _data = await _post(
+            {"name": "Nul", "kiro_agent": "kirocrew"}, _fake_config(), installed=("kirocrew",)
+        )
+
+        assert status == 200
+        assert mate_config_path("Nul") == mate_agents_dir() / "_Nul.json"
+        assert json.loads(mate_config_path("Nul").read_text(encoding="utf-8"))["name"] == "Nul"
+        assert has_mate_config("Nul")
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("flag", [None, False, "true", 1])
     async def test_a_create_without_the_flag_owes_nothing(self, flag):
         cfg = _fake_config()

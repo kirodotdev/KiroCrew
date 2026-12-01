@@ -2717,7 +2717,8 @@ the Bot's own file live in `~/.kiro/mates/agents/`, which the agents loop
 above reads for two files only (the conductor and worker specs, below). So the gateway start
 passes that folder to the same pass (`rewrite_kwargs`' `mate_source_dir`), and
 `mcp_gateway/mate_overlays.py` writes one overlay per Bot file to
-`<overlay_dir>/mates/<id>.json`. That subdirectory
+`<overlay_dir>/mates/`, named like the file (`<id>.json`, or `_<id>.json` for a
+Bot named after a Windows device; `mate_config.mate_config_path`). That subdirectory
 is never read by an agent-name lookup, so a Bot id cannot answer a session of
 an `~/.kiro/agents` agent of the same name, or the reverse.
 
@@ -2745,13 +2746,15 @@ which an app overlay refresh, or the refresh a change card or Add abilities runs
 when it adds or changes a gateway-routed server on a Bot, may see change; a new
 target still makes the refresh wait for a restart, and the card or pane then
 says so). It differs
-in four places. The stub's `--agent` identity is `crewmate:<id>`, never the
+in four places. The stub's `--agent` identity is `crewmate:<id>`, the Bot id the
+file name maps back to (`mate_config.mate_id_of_file`), never the
 file's own `name`, so the sidecar
 (`env_sidecar_name(agent, server)`) and caller identity are the Bot's own. A
 file gets no settings injection: the worker's servers are its Bot file's. A
-file is taken only when it is a plain file (no symlink) in a plain folder, is not
-the Bot conductor or worker spec, and is named by this instance's Bot owner
-record. A file that predates the record and has no entry is recorded as this
+file is taken only when it is a plain file (no symlink) in a plain folder, is
+its Bot's own file (not an escaped name while a bare file an earlier build wrote
+holds that id), is not the Bot conductor or worker spec, and is named by this
+instance's Bot owner record. A file that predates the record and has no entry is recorded as this
 instance's at that check when this instance's roster binds it, and is off the
 record otherwise. A symlinked or non-folder `~/.kiro/mates/agents`, a symlinked Bot
 file and a file off the record are skipped with a log line and treated as

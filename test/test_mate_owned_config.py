@@ -459,7 +459,7 @@ def _mate_edit_env(layout, monkeypatch, member="qwe", spec=None):
 
     _user, mates, _checkout = layout
     spec = spec or {"name": member, "prompt": "hi", "tools": [], "allowedTools": []}
-    (mates / f"{member}.json").write_text(json.dumps(spec), encoding="utf-8")
+    mate_config_path(member).write_text(json.dumps(spec), encoding="utf-8")
     # mate_config + mate_capabilities resolve the owned path through paths_mod
     # (kiro home is already patched by the layout fixture), so has_mate_config,
     # mate_config_path and mate_agents_dir all land in the layout's mates dir.
@@ -597,9 +597,13 @@ def test_a_removed_servers_approvals_leave_the_list_a_kept_servers_stay_off(layo
     assert _approvals(mc.get("qwe", {})) == {"@notes/read": False}
 
 
-def test_a_base_approval_the_file_never_listed_can_be_switched_off_and_on(layout, monkeypatch):
+# ``Nul``'s file is ``_Nul.json``, so its revocations must be kept under ``Nul``, not the file name.
+@pytest.mark.parametrize("member", ["qwe", "Nul"])
+def test_a_base_approval_the_file_never_listed_can_be_switched_off_and_on(
+    layout, monkeypatch, member
+):
     """A migrated file holds only additions; the worker base's own grants are still editable."""
-    mc, mates = _mate_edit_env(layout, monkeypatch)
+    mc, mates = _mate_edit_env(layout, monkeypatch, member=member)
     (mates / "kirocrew-mate-worker.json").write_text(
         json.dumps(
             {"name": "kirocrew-mate-worker", "tools": ["fs_read"], "allowedTools": ["fs_read"]}
@@ -612,10 +616,10 @@ def test_a_base_approval_the_file_never_listed_can_be_switched_off_and_on(layout
             r for r in view["rows"] if r["section"] == "allowedTools" and r["id"] == "fs_read"
         )
 
-    assert _row(mc.get("qwe", {}))["present"] is True
+    assert _row(mc.get(member, {}))["present"] is True
 
     def _put(action):
-        revision = mc._revision(json.loads((mates / "qwe.json").read_text()))
+        revision = mc._revision(json.loads(mate_config_path(member).read_text()))
         op = {"section": "allowedTools", "id": "fs_read", "action": action}
         if action == "set":
             op["value"] = True
@@ -627,15 +631,15 @@ def test_a_base_approval_the_file_never_listed_can_be_switched_off_and_on(layout
             "accept_members": [],
         }
         preview_body = {k: v for k, v in body.items() if k != "preview_token"}
-        assert any(i["id"] == "fs_read" for i in mc.preview("qwe", preview_body, {})["impact"])
-        return mc.put("qwe", body, {})
+        assert any(i["id"] == "fs_read" for i in mc.preview(member, preview_body, {})["impact"])
+        return mc.put(member, body, {})
 
     from kiro_crew import mate_approval_revocations as revocations
 
     assert _row(_put("remove"))["present"] is False
-    assert revocations.revoked("qwe") == ["fs_read"]
+    assert revocations.revoked(member) == ["fs_read"]
     assert _row(_put("set"))["present"] is True
-    assert revocations.revoked("qwe") == []
+    assert revocations.revoked(member) == []
 
 
 def test_a_mate_preview_labels_each_impact_and_shows_the_proposed_rows(layout, monkeypatch):
