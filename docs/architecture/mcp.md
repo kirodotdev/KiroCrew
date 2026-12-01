@@ -1498,7 +1498,13 @@ the process that ran it, the path and SHA-256 of every file it merged, taken
 before the merge reads them (`mcp_sources.sources_fingerprint`: the Kiro global
 `mcp.json`, each provider global, the `~/.kiro/crew/mcp.json` store).
 `ensure_agent_materialized` reruns the rebuild before a default-agent session
-when one of those files no longer matches. A server added to
+when one of those files no longer matches. The digest
+(`agent_spec_format.mcp_file_digest`) leaves out the value of a per-launch env
+nonce (`agent_spec_format.volatile_env_keys()`): a launcher that re-stamps one
+into such a file on every launch has not edited it, so no session start and no
+poll of the MCP declaration watch, which takes the same digest, rebuilds for
+it. The key itself, every other `env` value and the rest of the file still
+count. A server added to
 `~/.kiro/settings/mcp.json` by hand or with `kiro-cli mcp add` while the gateway
 runs therefore reaches the next new chat without a sync or a restart; on KAS the
 projection would otherwise exclude it, because a stale spec does not declare it.
