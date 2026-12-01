@@ -503,6 +503,11 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # lives under .github/scripts). It judges no code and its input exists
         # only once the review workflows have run on a pushed head.
         "scripts/ai-block-hold.sh",
+        # Decides whether ci.yml's Backend Lint needs to run, from the event name
+        # and the merge commit GitHub checks out for a pull request (it lives
+        # under .github/scripts). It judges no code, and its input, that merge
+        # commit, exists only once the pull_request event fires.
+        "scripts/backend_lint_scope.py",
         # Computes which test_*.py files a non-leaf PR added or modified (via git
         # diff against base.sha from the pull_request event payload). The scope
         # depends on the PR base commit, which only exists once the PR event
