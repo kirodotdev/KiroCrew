@@ -91,11 +91,13 @@ const cosmos = vi.hoisted(() => {
     oneFrames = 0
     renderOneFrame() { this.oneFrames++ }
     setConfigPartial(c: Config) { Object.assign(this.config, c) }
-    render(_alpha?: number, duration?: number) { this.renders.push(duration) }
+    /** cosmos.gl draws after each change; the patched draw then calls kcAfterDraw. */
+    drew() { (this.config.kcAfterDraw as (() => void) | undefined)?.() }
+    render(_alpha?: number, duration?: number) { this.renders.push(duration); this.drew() }
     transforms = 0
     view = { k: 0, x: 0, y: 0 }
     ks: number[] = []
-    setViewTransform(t: { k: number; x: number; y: number }) { this.transforms++; this.view = t; this.ks.push(t.k) }
+    setViewTransform(t: { k: number; x: number; y: number }) { this.transforms++; this.view = t; this.ks.push(t.k); this.drew() }
     /** cosmos.gl's own d3-zoom; `accept` is the filter the tab left on it. */
     zoomInstance = { behavior: { accept: null as null | (() => boolean), filter(f: () => boolean) { this.accept = f } } }
     destroy() {}
@@ -1274,6 +1276,8 @@ describe('the memory graph over every memory', () => {
     fireEvent.click(screen.getByRole('radio', { name: /Lessons/ }))
     await drawn(0)
     expect(g.links).toHaveLength(0)
+    // The fake canvas draws on each render too: count this draw alone.
+    layer.clear.mockClear()
     act(afterDraw)
     expect(layer.clear).toHaveBeenCalledOnce()
     expect(layer.capture).toHaveBeenCalledTimes(1)
@@ -1574,6 +1578,40 @@ describe('the memory graph over every memory', () => {
     }
     expect(Math.hypot(g.view.x - start.x, g.view.y - start.y)).toBeGreaterThan(40)
     finger('pointerup', window, 228, 232)
+  })
+
+  it('holds every name on its mark while a finger rests mid-pan, and places them again once it lifts', async () => {
+    renderTab()
+    const g = await drawn()
+    await zoomIn(g, 3)
+    const layer = screen.getByTestId('memory-graph-labels')
+    await waitFor(() => expect(layer.children.length).toBeGreaterThan(0), LAZY_INIT)
+    const clock = cameraClock()
+    for (let i = 0; i < 60; i++) await clock.frame(16)
+    await clock.settle()
+    for (let i = 0; i < 10; i++) await clock.frame(16)
+    const names = [...layer.children] as HTMLElement[]
+    const start = { ...g.view }
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    finger('pointerdown', canvas, 300, 200)
+    for (let i = 1; i <= 4; i++) { finger('pointermove', window, 300 - 30 * i, 200); await clock.frame(16) }
+    // The finger rests far longer than a settle: nothing is placed again.
+    for (let i = 0; i < 40; i++) await clock.frame(16)
+    await clock.settle()
+    expect([...layer.children]).toEqual(names)
+    for (const el of names) {
+      const [x, y] = el.style.translate.split(' ').map(parseFloat)
+      expect(x).toBeCloseTo(g.view.x - start.x, 5)
+      expect(y).toBeCloseTo(g.view.y - start.y, 5)
+    }
+    finger('pointerup', window, 180, 200)
+    await clock.frame(16)
+    await clock.settle()
+    for (let i = 0; i < 10; i++) await clock.frame(16)
+    // Placed again from where they are: every name that shows sits on its new place.
+    const placed = ([...layer.children] as HTMLElement[]).filter(el => el.style.filter !== 'opacity(0)')
+    expect(placed.length).toBeGreaterThan(0)
+    for (const el of placed) for (const v of el.style.translate.split(' ').map(parseFloat)) expect(v).toBeCloseTo(0, 5)
   })
 
   it('shows only the names of the latest placement after a zoom, each where it was placed', async () => {

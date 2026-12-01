@@ -70,6 +70,13 @@ const REWRITES = [
   // Both a drawn frame and an empty clear replace the breath layer's image.
   ['x.end(), this.device.submit();', 'x.end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw();'],
   ['}).end(), this.device.submit()));', '}).end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw()));'],
+  // A finger, or a press that is not the primary mouse button, starts a pan far more
+  // often than it taps a mark: the blocking pick waits for the click it would serve.
+  ['this.updateMousePosition(i), this.findHoveredItem(!0), this.requestRender(), i.pointerType !== "mouse"', 'this.updateMousePosition(i), this._kcPickOnClick = i.pointerType !== "mouse" || i.button !== 0, this._kcPickOnClick || this.findHoveredItem(!0), this.requestRender(), i.pointerType !== "mouse"'],
+  // A finger resting mid-pan fires the long press: with no context-menu handler its
+  // blocking pick serves nothing.
+  ['this._longPressTimerId = void 0, !this._isDestroyed && (this.findHoveredItem(!0),', 'this._longPressTimerId = void 0, !this._isDestroyed && ((this.config.onContextMenu || this.config.onPointContextMenu || this.config.onLinkContextMenu || this.config.onBackgroundContextMenu) && this.findHoveredItem(!0),'],
+  ['      return;\n    }\n    (o = (n = this.config).onClick) == null', '      return;\n    }\n    this._kcPickOnClick && (this._kcPickOnClick = !1, this.findHoveredItem(!0));\n    (o = (n = this.config).onClick) == null'],
   ['  float animateStrokeWidths;\n} drawVertex;', '  float animateStrokeWidths;\n  vec4 kcClock;\n  vec4 kcCentre;\n  vec4 kcLight;\n} drawVertex;'],
   ['#define animateStrokeWidths drawVertex.animateStrokeWidths\n', '#define animateStrokeWidths drawVertex.animateStrokeWidths\n#define kcClock drawVertex.kcClock\n#define kcCentre drawVertex.kcCentre\n#define kcLight drawVertex.kcLight\n'],
   ['uniform float animateStrokeWidths;\n', 'uniform float animateStrokeWidths;\nuniform vec4 kcClock;\nuniform vec4 kcCentre;\nuniform vec4 kcLight;\n'],
