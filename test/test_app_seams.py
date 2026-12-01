@@ -380,9 +380,7 @@ def adopted_tree(unloaded_registry, monkeypatch, tmp_path):
 
         return _decide
 
-    monkeypatch.setattr(
-        "kiro_crew.apps.manager_activation._app_activation_denied", _answer("governance")
-    )
+    monkeypatch.setattr("kiro_crew.apps.manager._app_activation_denied", _answer("governance"))
     monkeypatch.setattr("kiro_crew.apps.admission.app_admission_denied", _answer("admission"))
     monkeypatch.setattr("kiro_crew.apps.manager.get_app_manifest", lambda name: None)
 

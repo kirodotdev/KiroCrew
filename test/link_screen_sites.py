@@ -187,6 +187,7 @@ DECLARED_SITES = frozenset(
         ("dashboard/side_readonly_spec.py", "_is_published_readonly_spec"),
         ("dashboard/theme_validate.py", "_check_theme_dir"),
         ("deploy/__init__.py", "_register_core_skills"),
+        ("deploy/transfer_staging.py", "staging_root"),
         ("diagnostics.py", "_usable_dir"),
         ("embeddings_model.py", "_model_file_stamp_unaliased"),
         ("feature_videos_cache.py", "_remove_release_held"),

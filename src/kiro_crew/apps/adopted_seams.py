@@ -131,8 +131,7 @@ def _activation_refusal(name: str) -> str:
     policy files.
     """
     from kiro_crew.apps.admission import app_admission_denied
-    from kiro_crew.apps.manager import get_app_manifest
-    from kiro_crew.apps.manager_activation import _app_activation_denied
+    from kiro_crew.apps.manager import _app_activation_denied, get_app_manifest
 
     try:
         denied = _app_activation_denied(name, fail_closed=True)
