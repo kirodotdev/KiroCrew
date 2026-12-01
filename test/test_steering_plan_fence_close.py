@@ -48,7 +48,16 @@ def test_a_line_that_does_not_close_the_fence_keeps_its_import_inside_the_block(
         pytest.param("```\n@AGENTS.md\n`````\n", False, id="fence-closed-by-a-longer-run"),
         pytest.param("```\n@AGENTS.md\n", False, id="unclosed-fence"),
         pytest.param("`@AGENTS.md`\n", False, id="inline-code-span"),
+        pytest.param(
+            "- step\n    ```\n    @AGENTS.md\n    ```\n", False, id="indented-fence-in-a-list-item"
+        ),
     ],
 )
 def test_the_other_fence_and_import_readings_are_unchanged(tmp_path, memory, expected):
     assert _imports_agents_md(tmp_path, memory) is expected
+
+
+def test_a_backtick_line_whose_info_string_holds_a_backtick_opens_no_fence(tmp_path):
+    # The shared fence machine's Markdown rule: a backtick fence's info string holds
+    # no backtick, so this line is text and the import after it counts.
+    assert _imports_agents_md(tmp_path, "``` `x`\n@AGENTS.md\n") is True

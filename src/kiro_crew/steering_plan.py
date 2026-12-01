@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from kiro_crew.hooks import safe_read_prefix, validate_file_path
+from kiro_crew.messaging.split import FENCE_OUTSIDE, iter_fence_lines
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
 #: Values of ``reaches``. ``harness`` and ``briefing`` mean another loader decides
@@ -397,19 +398,12 @@ def _claude_imports(holders: Iterable[Path]) -> Iterator[Path]:
         if head is None:
             continue
         text = head.decode("utf-8", errors="replace")
-        fence = ""
-        for line in text.splitlines():
-            opened = line.lstrip()
-            if fence:
-                # A block closes on a line of the opener's character, at least as long
-                # as the opener's run, with nothing else on it: a shorter run or a
-                # line with an info string is block content.
-                bare = line.strip()
-                if len(bare) >= len(fence) and bare == fence[0] * len(bare):
-                    fence = ""
-                continue
-            if opened[:3] in ("```", "~~~"):
-                fence = opened[0] * (len(opened) - len(opened.lstrip(opened[0])))
+        # The shared fence machine decides what is inside a block. Lines reach it with
+        # their indentation removed, as this reader has always read them, so a fence
+        # nested in a list item still counts as one.
+        dedented = "\n".join(line.lstrip() for line in text.splitlines())
+        for line, role in iter_fence_lines(dedented):
+            if role != FENCE_OUTSIDE:
                 continue
             for match in _CLAUDE_IMPORT.finditer(_without_code_spans(line)):
                 path = match.group(1).replace("\\ ", " ")
