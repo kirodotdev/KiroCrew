@@ -33,7 +33,14 @@ from kiro_crew.auth.login.endpoints import (
     oidc_scopes,
     social_service_url,
 )
-from kiro_crew.auth.refresh import HTTP_TIMEOUT
+from kiro_crew.auth.refresh import (
+    HTTP_TIMEOUT,
+    IdentitySignedOut,
+    RefreshBlocked,
+    RefreshError,
+    RefreshRejected,
+    ensure_fresh,
+)
 from kiro_crew.auth.shape import Transport, select_transport
 from kiro_crew.auth.store import (
     KNOWN_IDENTITIES,
@@ -42,7 +49,7 @@ from kiro_crew.auth.store import (
     TokenStore,
     TokenStoreError,
 )
-from kiro_crew.auth.whoami import START_URL_EXTRA_KEY
+from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, recorded_start_url
 from kiro_crew.http_proxy import resolve_proxy
 
 logger = logging.getLogger(__name__)
@@ -126,6 +133,14 @@ class UnknownLoginError(Exception):
 
 class UnknownProfileError(Exception):
     """A profile pick named an ARN the waiting sign-in did not offer."""
+
+
+class ProfileChoiceUnavailable(Exception):
+    """The stored sign-in cannot be offered its Kiro profiles again; ``code`` says why."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class SignedOutDuringLoginError(Exception):
@@ -265,7 +280,41 @@ class _PendingOidcLogin:
     signin_gen: str = ""
 
 
-def _choice_answer(pending: _PendingOidcLogin) -> dict[str, Any]:
+@dataclass
+class _PendingProfileChoice:
+    """A stored company sign-in offered its Kiro profiles again, waiting for a pick.
+
+    No device code exists: the profiles were listed with the stored sign-in's own
+    token. ``signin_gen`` is the store's sign-in generation at that read; a pick is
+    stored only while it still is (``_save_token``).
+    """
+
+    # Out of the repr: KasToken's own repr prints the token.
+    held_token: KasToken = field(repr=False)
+    profiles: list[control_plane.KiroProfile]
+    selected: str
+    choice_deadline: datetime
+    signin_gen: str
+
+
+def _profile_changeable(token: KasToken | None) -> bool:
+    """Whether *token*'s Kiro profile can be changed without a new sign-in.
+
+    Only an IAM Identity Center sign-in lists profiles to choose from. Not one whose
+    start URL an edition pins a profile for, and not on an LTS build, where the
+    account lock holds the profile the gateway started with. Blocking (reads config).
+    """
+    if token is None or token.identity != "identity_center":
+        return False
+    from kiro_crew import edition
+
+    if edition.is_lts():
+        return False
+    pinned = idc_profile(recorded_start_url(token))
+    return pinned is None or not pinned.profile_arn
+
+
+def _choice_answer(pending: _PendingOidcLogin | _PendingProfileChoice) -> dict[str, Any]:
     """The ``choose_profile`` poll answer: the profiles offered, token-free."""
     return {
         "status": "choose_profile",
@@ -344,7 +393,7 @@ def _validate_replaces(replaces: str) -> str:
     return cleaned
 
 
-_PendingKind = _PendingLogin | _PendingOidcLogin | _PendingLoopbackLogin
+_PendingKind = _PendingLogin | _PendingOidcLogin | _PendingLoopbackLogin | _PendingProfileChoice
 
 
 def _social_from_login_option(login_option: str) -> SocialProvider | None:
@@ -362,6 +411,8 @@ def _social_from_login_option(login_option: str) -> SocialProvider | None:
 def _expires_at(entry: _PendingKind) -> datetime:
     if isinstance(entry, _PendingLoopbackLogin):
         return entry.expires_at
+    if isinstance(entry, _PendingProfileChoice):
+        return entry.choice_deadline
     if isinstance(entry, _PendingOidcLogin) and entry.choice_deadline is not None:
         return entry.choice_deadline
     return entry.auth.expires_at
@@ -459,17 +510,19 @@ class KasLoginService:
         ARN, so the card can say where the company configured Kiro. ``None`` for
         every other sign-in: a social or Builder ID profile belongs to Kiro, not
         to the user, so its account says nothing about where they set Kiro up.
+        ``can_change_profile`` says whether :meth:`begin_profile_choice` would
+        offer this sign-in its profiles (:func:`_profile_changeable`).
         """
 
-        def _read() -> tuple[KasToken | None, datetime | None, Transport]:
+        def _read() -> tuple[KasToken | None, datetime | None, Transport, bool]:
             token = self._store.resolve()
             rejected = self._store.refresh_rejected(token.identity) if token else None
-            return token, rejected, select_transport()
+            return token, rejected, select_transport(), _profile_changeable(token)
 
         # File reads happen off-loop: the store is tiny but sits on whatever disk the
         # data home lives on, and status is polled by the dashboard. The transport
         # too: its Session Manager check reads the process ancestry from /proc.
-        token, rejected, transport = await asyncio.to_thread(_read)
+        token, rejected, transport, changeable = await asyncio.to_thread(_read)
         return {
             "authenticated": token is not None,
             "provider": token.provider if token else "",
@@ -485,6 +538,7 @@ class KasLoginService:
                 if token and token.identity in _COMPANY_IDENTITIES
                 else None
             ),
+            "can_change_profile": changeable,
         }
 
     async def begin_device(
@@ -674,7 +728,9 @@ class KasLoginService:
         A company sign-in that lists several profiles answers ``choose_profile``
         and waits; a poll naming one of them as *profile_arn* stores it, and one
         naming any other raises UnknownProfileError. *profile_arn* is ignored for
-        a login that is not waiting for a pick.
+        a login that is not waiting for a pick. A profile choice of the stored
+        sign-in (:meth:`begin_profile_choice`) waits the same way, with no device
+        code to poll.
         """
         async with self._lock:
             pending = self._pending.get(login_id)
@@ -687,6 +743,9 @@ class KasLoginService:
         if datetime.now(timezone.utc) >= _expires_at(pending):
             await self._forget(login_id)
             return {"status": "expired"}
+
+        if isinstance(pending, _PendingProfileChoice):
+            return await self._pick_profile(login_id, pending, pending.held_token, profile_arn)
 
         if isinstance(pending, _PendingOidcLogin):
             held = pending.held_token
@@ -917,7 +976,11 @@ class KasLoginService:
         return (stored.profile_arn if stored else None) or ""
 
     async def _pick_profile(
-        self, login_id: str, pending: _PendingOidcLogin, held: KasToken, profile_arn: str | None
+        self,
+        login_id: str,
+        pending: _PendingOidcLogin | _PendingProfileChoice,
+        held: KasToken,
+        profile_arn: str | None,
     ) -> dict[str, Any]:
         """Answer a poll of a login waiting for a profile pick; store the pick if named."""
         if not profile_arn:
@@ -927,6 +990,112 @@ class KasLoginService:
         return await self._persist_and_finish(
             login_id, replace(held, profile_arn=profile_arn), signin_gen=pending.signin_gen
         )
+
+    def is_profile_change(self, login_id: str) -> bool:
+        """Whether *login_id* is a waiting profile change of the stored sign-in."""
+        return isinstance(self._pending.get(login_id), _PendingProfileChoice)
+
+    async def begin_profile_choice(self) -> dict[str, Any]:
+        """Offer the stored company sign-in its Kiro profiles again, with no new approval.
+
+        Lists the profiles with the stored sign-in's own token, refreshed if due,
+        and registers a login that waits for a pick as a sign-in that listed
+        several does. The answer is that ``choose_profile`` answer plus its
+        ``login_id`` and ``current``, the profile in use. :meth:`poll_device`
+        naming one of the profiles stores it through ``_persist_and_finish``, and
+        ``cancel`` drops it. Nothing is stored here, and no device code exists to
+        poll.
+
+        Raises ProfileChoiceUnavailable when the sign-in's profile cannot be changed
+        (:func:`_profile_changeable`), it cannot be renewed, the lookup is refused
+        or it lists fewer than two profiles; SignedOutDuringLoginError when a
+        sign-out landed meanwhile; and a transport error as a begin does.
+        """
+        epoch = self._epoch  # before the first await; see _register_pending
+        stored, signout_gen, signin_gen = await asyncio.to_thread(self._stored_sign_in)
+        if stored is None or not await asyncio.to_thread(_profile_changeable, stored):
+            raise ProfileChoiceUnavailable(
+                "profile_not_changeable", "This sign-in's Kiro profile cannot be changed here."
+            )
+        session = await self._http()
+        try:
+            token = await ensure_fresh(self._store, stored, session=session)
+        except (RefreshRejected, RefreshBlocked, IdentitySignedOut):
+            raise ProfileChoiceUnavailable(
+                "sign_in_expired", "This sign-in has expired. Sign in again."
+            ) from None
+        except RefreshError as err:
+            # The type only: the message quotes the issuer's answer.
+            logger.warning("could not renew the stored sign-in (%s)", type(err).__name__)
+            raise ProfileChoiceUnavailable(
+                "profile_lookup_failed", "Could not look up your Kiro profiles. Try again."
+            ) from None
+        try:
+            listing = await control_plane.list_available_profiles(
+                token.access_token,
+                region=token.region or BUILDER_ID_REGION,
+                session=session,
+                viewer_cps_url=await _relay_viewer_cps_url(),
+            )
+        except control_plane.ControlPlaneError as err:
+            logger.warning("could not list the stored sign-in's Kiro profiles: %s", err)
+            raise ProfileChoiceUnavailable(
+                "profile_lookup_failed", "Could not look up your Kiro profiles. Try again."
+            ) from None
+        profiles = listing.profiles
+        if len(profiles) < 2 and listing.incomplete:
+            # A control plane failed, so the other profile may only be unlisted.
+            raise ProfileChoiceUnavailable(
+                "profile_lookup_failed", "Could not look up your Kiro profiles. Try again."
+            )
+        if len(profiles) < 2:
+            raise ProfileChoiceUnavailable(
+                "no_other_profile", "This sign-in has no other Kiro profile to change to."
+            )
+        arns = [profile.arn for profile in profiles]
+        current = token.profile_arn or ""
+        pending = _PendingProfileChoice(
+            held_token=token,
+            profiles=profiles,
+            selected=current if current in arns else arns[0],
+            choice_deadline=datetime.now(timezone.utc) + PROFILE_CHOICE_WAIT,
+            signin_gen=signin_gen,
+        )
+        begun = await self._register_pending(
+            pending,
+            user_code="",
+            verification_uri_complete="",
+            expires_at=pending.choice_deadline,
+            epoch=epoch,
+            signout_gen=signout_gen,
+        )
+        return {
+            **_choice_answer(pending),
+            "login_id": begun["login_id"],
+            # The profile in use, "" when it is not one of those listed: ``selected``
+            # is then only the first, which can still be picked.
+            "current": current if current in arns else "",
+        }
+
+    def _stored_sign_in(self) -> tuple[KasToken | None, str, str]:
+        """The resolved stored token with the sign-out and sign-in generations it was read under.
+
+        Read under the sign-out lock a sign-in holds from its marker bump to its
+        save, so the token and the markers describe one sign-in. Blocking.
+        """
+        read: list[tuple[KasToken | None, str, str]] = []
+
+        def _read() -> None:
+            read.append(
+                (
+                    self._store.resolve(),
+                    self._store.signout_generation(),
+                    self._store.signin_generation(),
+                )
+            )
+
+        self._store.with_signout_lock(_read)
+        return read[0]
 
     async def _persist_and_finish(
         self, login_id: str, token: KasToken, *, signin_gen: str | None = None
@@ -942,7 +1111,8 @@ class KasLoginService:
         file, so other logins wait milliseconds.
         """
         async with self._lock:
-            if login_id not in self._pending:
+            pending = self._pending.get(login_id)
+            if pending is None:
                 raise UnknownLoginError(login_id)
             # A sign-out in ANOTHER process (`kirocrew kas logout`, or a second
             # gateway on this data home) cannot bump this process's epoch, so the
@@ -959,6 +1129,7 @@ class KasLoginService:
                 begun_gen=self._signout_gen.get(login_id, ""),
                 replaces=self._replaces.get(login_id, ""),
                 signin_gen=signin_gen,
+                profile_only=isinstance(pending, _PendingProfileChoice),
             )
             if result.get("code") == "signed_out_during_login":
                 entry = self._drop_records(login_id)
@@ -978,6 +1149,7 @@ class KasLoginService:
         begun_gen: str | None = None,
         replaces: str = "",
         signin_gen: str | None = None,
+        profile_only: bool = False,
     ) -> dict[str, Any]:
         """Write an approved token to the store and shape the poll's terminal answer.
 
@@ -1006,6 +1178,13 @@ class KasLoginService:
         transiently is exactly the one that would otherwise survive and resolve
         later. A removal that fails is reported, not hidden: the re-read status
         will still show the account that won, and Sign out clears it by hand.
+
+        *profile_only* (a profile choice of the stored sign-in,
+        :meth:`begin_profile_choice`) makes this a change to that sign-in, not a new
+        credential: only *token*'s profile ARN is written, onto whatever token the
+        slot holds now, so a refresh that landed during the choice is kept. A moved
+        *signin_gen* then answers ``sign_in_changed``: another sign-in, or another
+        profile choice, landed first, and the profiles offered were not listed for it.
         """
 
         def _locked_save() -> tuple[str, list[str], bool]:
@@ -1019,7 +1198,14 @@ class KasLoginService:
                     refused = "signed_out_during_login"
                     return
                 if signin_gen is not None and self._store.signin_generation() != signin_gen:
-                    refused = "signed_in_during_login"
+                    refused = "sign_in_changed" if profile_only else "signed_in_during_login"
+                    return
+                if profile_only:
+                    # The marker moves first, as below: the fingerprint must read
+                    # the new profile as an account change.
+                    self._store.bump_signin_generation()
+                    if not self._store.set_profile_arn(token.identity, token.profile_arn or ""):
+                        refused = "signed_out_during_login"
                     return
                 # A new sign-in is an account change to the fingerprint even when
                 # every claim matches (two same-kind accounts, one profileArn), so

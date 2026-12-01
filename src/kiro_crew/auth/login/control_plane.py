@@ -83,12 +83,14 @@ class ProfileListing:
     """Every profile one listing returned, plus where and how it was read.
 
     ``url`` and ``pages`` exist for diagnostics: an empty listing is reported with
-    the host that answered and how many pages it took to say so.
+    the host that answered and how many pages it took to say so. ``incomplete``
+    says a host failed or stopped early, so a profile may be missing.
     """
 
     profiles: list[KiroProfile]
     url: str
     pages: int
+    incomplete: bool = False
 
 
 def control_plane_url(region: str) -> str:
@@ -210,10 +212,11 @@ async def list_available_profiles(
     (:func:`_list_profiles_at`). Before any profile has been read, a host that
     refuses or answers malformed is logged and skipped, and a transport error
     raises; once one has, any failure only ends that host's listing. A non-empty
-    result is returned whatever failed. An empty one raises the first refusal, since
-    the refusing host may hold the profile and an empty list would wrongly say there
-    is none; when every host answered and listed none, the empty result names those
-    hosts and the pages they took, for the diagnostic log.
+    result is returned whatever failed, marked ``incomplete`` when a host did. An
+    empty one raises the first refusal, since the refusing host may hold the
+    profile and an empty list would wrongly say there is none; when every host
+    answered and listed none, the empty result names those hosts and the pages
+    they took, for the diagnostic log.
 
     *viewer_cps_url* is the relay viewer's own control plane
     (``tunnel.relay_viewer_cps_url``, held to https:// or a loopback http:// when the
@@ -254,7 +257,8 @@ async def list_available_profiles(
         else:
             empty.append(listing)
     if found:
-        return _deduped(found, listed)
+        failed = bool(errors) or any(listing.incomplete for listing in empty)
+        return _deduped(found, listed, incomplete=failed)
     if errors:
         raise errors[0]
     return ProfileListing(
@@ -264,7 +268,9 @@ async def list_available_profiles(
     )
 
 
-def _deduped(profiles: list[KiroProfile], listings: list[ProfileListing]) -> ProfileListing:
+def _deduped(
+    profiles: list[KiroProfile], listings: list[ProfileListing], *, incomplete: bool = False
+) -> ProfileListing:
     """*profiles* with each ARN once, first-seen order, read from *listings*' hosts."""
     by_arn: dict[str, KiroProfile] = {}
     for profile in profiles:
@@ -273,6 +279,7 @@ def _deduped(profiles: list[KiroProfile], listings: list[ProfileListing]) -> Pro
         profiles=list(by_arn.values()),
         url=", ".join(listing.url for listing in listings),
         pages=sum(listing.pages for listing in listings),
+        incomplete=incomplete or any(listing.incomplete for listing in listings),
     )
 
 
@@ -323,4 +330,4 @@ async def _list_profiles_at(
             len(profiles),
             _failure_detail(err),
         )
-        return ProfileListing(profiles=profiles, url=url, pages=page)
+        return ProfileListing(profiles=profiles, url=url, pages=page, incomplete=True)
