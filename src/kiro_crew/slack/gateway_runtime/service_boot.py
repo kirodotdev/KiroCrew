@@ -927,6 +927,15 @@ async def run(self: GatewayOrchestrator) -> None:
     # No-op on Windows (no per-process descriptor rlimit).
     platform_compat.raise_nofile_soft_limit(10240)
 
+    # A saved workspace root on a volume that mounts a few seconds after login is
+    # waited for (bounded) while the steps below run; the task runner's folder is
+    # fixed from it, before the bind, at ``_init_task_runner``, which awaits it.
+    from kiro_crew.workspace_boot_wait import wait_for_saved_workspace
+
+    _workspace_wait_task = asyncio.create_task(wait_for_saved_workspace())
+    self._background_tasks.add(_workspace_wait_task)
+    _workspace_wait_task.add_done_callback(self._background_tasks.discard)
+
     # ── Keystone content-provenance host probe ──
     # Probe once, in a tracked background worker thread, whether this host can build the
     # namespace sandbox, so later config reads (on the loop included) get the cached
@@ -1131,6 +1140,7 @@ async def run(self: GatewayOrchestrator) -> None:
     await self._init_cron(arm=False)
     self._init_mcp_discovery()
     self._init_subagents()
+    await _workspace_wait_task
     self._init_task_runner()
 
     async def _release_orphan_notices_once_rebuilt(tabs_rebuilt: asyncio.Event) -> None:
