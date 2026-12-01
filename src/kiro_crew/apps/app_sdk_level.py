@@ -175,6 +175,13 @@ own ``gh`` commands with the person's ``gh`` login, only the shapes of the froze
 the app declares (shown at install, an added one held for the owner), each call matched
 whole, checked against the live declaration, the approved set and the owner's enable,
 audited, and answered with redacted output. The token never reaches the app.
+
+Level 33 adds ``permissions.members`` and ``ctx.members``: an app creates Bots of its own,
+made as the dashboard makes a Bot, runs their turns on each Bot's own thread through
+``ctx.turns``'s gate and admission, and retires them through the dashboard's delete, never
+a Bot a person or another app made. A Bot is the app's while its roster record names the
+app as its source, the grant is read with the owner's enable on every call, and it is
+shown at install.
 """
 
-APP_SDK_LEVEL = 32
+APP_SDK_LEVEL = 33

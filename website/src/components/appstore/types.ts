@@ -119,7 +119,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[] }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; members?: boolean }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
@@ -299,6 +299,8 @@ export type InstalledApp = {
       sandboxedChildren?: boolean
       /** The gh commands the gateway runs for it (apps/github_cli_commands.py). */
       githubCli?: string[]
+      /** Bots of its own it creates, runs and retires (apps/app_members_sdk.py). */
+      members?: boolean
       /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */
       bots?: string[]
     }

@@ -34,6 +34,7 @@ from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.host_exec_grants import revoke_host_exec
 from kiro_crew.apps.manifest import AppManifest, Permissions
 from kiro_crew.apps.manifest_sections import BOT_GRANT_FAMILY
+from kiro_crew.apps.members_grant import MEMBERS_GRANT_FAMILIES
 from kiro_crew.apps.point_grants import (
     explicit_only_grant_families,
     grant_source,
@@ -1526,10 +1527,15 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     manifest = app_info.get("manifest") or {}
     permissions = dict(manifest.get("permissions") or {})
     for family in STAGED_GRANT_FAMILIES:
-        if family not in permissions or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES:
-            # ``permissions.workerAutoApprove`` is a flag, not an entry list: it stays
-            # as declared, because every grant re-reads the owner's approval itself
-            # (``worker_auto_approve.app_holds_worker_auto_approve``).
+        if (
+            family not in permissions
+            or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES
+            or family in MEMBERS_GRANT_FAMILIES
+        ):
+            # ``permissions.workerAutoApprove`` and ``permissions.members`` are flags,
+            # not entry lists: they stay as declared, because every use re-reads the
+            # owner's approval itself (``worker_auto_approve.app_holds_worker_auto_approve``,
+            # ``app_members_sdk.grant_refusal``).
             continue
 
         if family == browser_recipes.GRANT_FAMILY:

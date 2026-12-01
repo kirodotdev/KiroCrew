@@ -802,6 +802,10 @@ class Permissions:
     #: family: an install approves them, an update that adds one waits for the owner.
     #: Shown at the trust prompt.
     githubCli: list[str] = field(default_factory=list)  # noqa: N815
+    #: May create Bots of its own, run their turns through ``ctx.turns`` and retire
+    #: them, never another Bot, through ``ctx.members`` (``apps/app_members_sdk.py``).
+    #: Read on every call; shown at the trust prompt.
+    members: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -865,6 +869,8 @@ class Permissions:
             d["mcpInventory"] = True
         if self.githubCli:
             d["githubCli"] = list(self.githubCli)
+        if self.members:
+            d["members"] = True
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -937,6 +943,7 @@ class Permissions:
             bots=_bot_scopes(data.get("bots")),
             mcpInventory=data.get("mcpInventory") is True,  # noqa: N815
             githubCli=github_cli_commands(data.get("githubCli")),  # noqa: N815
+            members=data.get("members") is True,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 

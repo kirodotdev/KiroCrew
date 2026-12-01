@@ -461,6 +461,9 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  GitHub:    the gateway runs these gh commands for it with your gh login;")
         lines.append("             the app gets their redacted output, never your token:")
         lines.extend(f"             {command}" for command in perms.githubCli)
+    if perms.members:
+        lines.append("  Bots:      adds Bots of its own to your crew, runs them and removes them;")
+        lines.append("             never changes or removes a Bot you made or another app's")
 
     if not lines:
         return "  No special permissions required"

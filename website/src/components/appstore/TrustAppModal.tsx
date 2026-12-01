@@ -20,7 +20,7 @@
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Code2, Cpu, EyeOff, GitBranch, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook, Wrench } from 'lucide-react'
+import { Bot, Code2, Cpu, EyeOff, GitBranch, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook, Wrench } from 'lucide-react'
 import { recipeLines } from './browserRecipes'
 import { BrowserRecipeList } from './BrowserRecipeList'
 
@@ -103,6 +103,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   sandboxedChildren?: boolean
   /** The `permissions.githubCli` commands: the `gh` commands the gateway runs for it with your gh login. */
   githubCli?: string[]
+  /** The app declares `permissions.members`: it creates, runs and retires Bots of its own. */
+  members?: boolean
   /**
    * The manifest's `permissions.api` entries. The dialog lists the ones outside
    * the app's own namespace (`hostApiPaths`): the Kiro Crew endpoints it calls.
@@ -1074,6 +1076,18 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.mcp_inventory_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: Bots the app adds to the crew, runs and removes, only its own. */}
+          {app.members && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-members">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Bot size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.members_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.members_desc')}
               </p>
             </div>
           )}

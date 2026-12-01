@@ -8598,7 +8598,9 @@ level 31 adds `ctx.is_local_internal_caller`, the token middleware's own verdict
 in-process route's request is a local Kiro Crew process, and one JSON document from each of
 the pod CLI's read verbs (§40);
 level 32 adds `permissions.githubCli` with `ctx.github_cli`, the gateway running an app's
-own `gh` commands from a frozen catalog with the person's `gh` login (§50).
+own `gh` commands from a frozen catalog with the person's `gh` login (§50);
+level 33 adds `permissions.members` with `ctx.members`, Bots of the app's own that it creates,
+runs through `ctx.turns` and retires (§51).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -9260,7 +9262,7 @@ for the seams above level 1 it uses (`_seam_level_uses`): `agentTools`,
 shortcut's `platformAccelerators` and `contributes.memoryProviders` (level 8),
 `permissions.chatLaunch` and any `credentialMasks` again (level 10), a `ui.pages[]`
 `opensPathParam` (level 21), a `permissions.api` entry with a `*` part before its last part
-(level 23), `permissions.sandboxedChildren` (level 29), and `ctx.turns`,
+(level 23), `permissions.sandboxedChildren` (level 29), `permissions.members` (level 33), and `ctx.turns`,
 `ctx.untrusted`, `ctx.lifecycle` or
 `ctx.auto_approve` in any `.py` file outside a `tests/` or `test/` directory, a `test_*.py` or a
 `conftest.py` (level 2), `ctx.app_token` or `ctx.gateway_origin` there (level 5), and
@@ -11859,7 +11861,10 @@ to the app-owned chat slot seam of ruling item 4),
 `link_unfurl.pinned_connector` and `PinnedResolver`, the downloader's own staging and
 install steps (`asset_downloader.open_staging_nofollow` and `install_verified`; the
 verified download is the public form of `download_to`), `executors.subprocess_executor`,
-`KiroCrewConfig` beyond the UI language (`ui_language`, level 26) and `config_dir` beyond
+`KiroCrewConfig` beyond the UI language (`ui_language`, level 26) and the app's own Bots
+(`ctx.members`, level 33, § 51, which replaces the `KiroCrewConfig`, `KiroCrewAgentConfig`,
+`member_workspace`, `memory_stores` and `execution_context` reaches a Bot-making app took
+to create its Bots and run their turns) and `config_dir` beyond
 the data home itself (`ctx.data_home` in-process, `KIROCREW_HOME` in a spawned backend,
 level 26), `platform.boot_platform`,
 and the domain modules
@@ -13281,6 +13286,147 @@ the two apps' `tests/test_github_cli_catalog.py`,
 `website/src/test/TrustAppModalGithubCli.test.tsx`. App authors:
 `docs/app-kit/api-reference.md` § GitHub CLI, `docs/app-kit/manifest-reference.md`
 (`permissions.githubCli`).
+
+## 51. An app creates, runs and retires Bots of its own, never anyone else's (seam level 33)
+
+An app that keeps a standing team of agents (Auto-Improvement's Scout and Engineer) made
+them ordinary Bots: it wrote the roster record, provisioned each Bot's private memory
+store and workspace, ran their turns on the session manager and kept the role-to-id map
+in its own data directory, all by private name (`KiroCrewConfig`, `KiroCrewAgentConfig`,
+`member_workspace`, `memory_stores`, `execution_context`). The owner's ruling on that reach
+(D6, option A, "write only its own share") is: the app creates and retires only the Bots it
+made, declared and shown at install. `ctx.members` (`apps/app_members_sdk.py`) is that shape
+and nothing more, built on the owners the dashboard's Bots already run through, so an app's
+Bot is an ordinary Bot in every respect but who may drive it.
+
+**Declared, approved, and checked on every call.** The capability is `permissions.members`
+as the literal `true` (`Permissions.members`). `ctx.members` is `None` without it and on a
+context no gateway Application was wired into (`turn_host`, as for `ctx.turns`). It is also
+the `members` family of the app's approved-grants set (entry `ownBots`,
+`apps/members_grant.py`), registered explicit-only in `apps/point_grants.py`: an install
+approves it with the rest of what its trust prompt showed, while an update or a
+re-registration that adds it holds it back until the owner approves it on the app's page
+(`membersGrant` on the app row, the page's held-back grants and their Approve), and a set
+stored before the family existed approves none of it. Every call reads the grant again
+(`grant_refusal`): the live manifest must still declare it (`not_declared`), the approved
+set must hold it (`staged_app_grants`, `not_approved`), and the owner's enable must stand,
+read from the sandbox-sealed marker `host_exec_grants.host_exec_granted`, never from
+`installed.json` (`not_enabled`). A grant that cannot be read is `not_enabled`.
+
+**Shown at install.** The trust prompt names it in its own box (`TrustAppModal`,
+`trust-members`, read through `trustGrants`), a store entry discloses it before install
+(`official_catalog._DISCLOSED_PERMISSIONS`), and the CLI's install summary prints a `Bots:`
+line (`permissions.format_permissions_summary`). An adopted former built-in may declare it
+only where the wheel copy it replaces does (E9, `builtin_adoption_checks.widening_refusal`),
+so the Auto-Improvement wheel copy declares it, and the frozen `deletedCopy` carries it with
+the copy's `permissions`.
+
+**What makes a Bot the app's own.** Its roster record names the app as its `source`. The
+host writes that value when the app creates the Bot, under the name the gateway gave the
+app's context, and nowhere else an app reaches: `config.json` is read-only in every sandbox
+mode (`sandbox_leaves`), and the dashboard and CLI doors that write a `source` are the
+owner's. Every other Bot, a person's or another app's, is `not_owned`, and so is a member
+id more than one record carries. A roster the loader marked degraded (the whole file,
+`agents`, `memory_stores` or `memory`) refuses every call as `roster_unreadable`, since a
+config that does not parse loads an empty roster. An app named like a `source` core writes
+on a person's Bot (the roster's `kirocrew`, `builtin` and `package`, and the legacy `aim`)
+holds no grant at all (`reserved_name`), or every Bot a person made would read as its own.
+One app owns at most `MAX_OWNED_MEMBERS` (64, a proposal) Bots, counted from the roster, so
+a Bot the owner deleted holds no place. An uninstall leaves the app's Bots in the crew under
+its name, and a later install under that name owns them again; handing them to the owner
+is deferred (#45557).
+
+**Create.** `create(name, *, description="")` makes the Bot as the dashboard's create
+(`POST /api/agents`) makes one, under that create's config lock (`_get_config_lock`), with
+the grant read again inside it: the create route's name rules (the credential shape the
+roster would mask, `_name_would_be_masked`, and `members.validate_member_name`), its keying
+(`members.key_new_crew`: an id-shaped name is the key, any other the label of a derived key),
+the description rule every Bot description follows (`members.clean_description`), the Bot's
+own file written before the binding is published (`mate_config.capture_mate_config`,
+`write_mate_config(unbound=True)`) and the binding's `kiro_agent` named after the Bot, a
+private V2 memory store and a workspace of its own (`provision_member_memory`,
+`provision_member_workspace`), and the one locked publish
+(`persist_member_config(create=True)`), with the file restored and the unpublished
+allocation retired on any failure (`write_failed`). So the Bot runs the conductor and its
+worker as every Bot does, and the startup crewmate move (decision 2026-10-28) finds nothing
+to move for it, as for any Bot already on its own file. The create reads no template, as the
+dashboard's reads none beyond the built-in one (`start_template_refusal`); a Bot on one of
+the app's own agents is deferred (#45557). A Windows device name is allowed as on every
+door: the member id the allocation derives keeps off the device names. A name another Bot
+has or shows is `name_taken` and that Bot is untouched. A key that names an agent, a
+user-level agent's (`mate_config.user_agent_named`) or the built-in template's, is
+`name_is_an_agent`, as the create route refuses it. The session defaults are rebuilt
+afterwards, as after the route.
+
+**Retire.** `retire(member_id)` deletes the app's own Bot through the dashboard delete's own
+steps (`crew_removal._delete_crew_member`, which `DELETE /api/agents/{name}` runs too): the
+record, its team membership, crew log and page offer under the namespace lock, then its
+avatar, goal check-ins, thread sessions, worktrees and private template copy, with its memory
+store kept as every delete keeps one. Its thread session is the one `run` uses, so the
+teardown ends a turn the app is running on the Bot. It is armed with the Bot's `member_id`,
+the Card-Undo identity guard, and with the Bot's `source` and `memory_store`
+(`expected_source`, `expected_store`), all re-read from the raw record under the delete's own
+lock, so neither a Bot re-made under the same name nor a person's Bot made meanwhile on the
+retired one's kept store (which carries the same id) is erased (`member_changed`). The Bot
+is found by its id, so a rename by the owner is followed. The default agent is refused
+(`member_is_default`). A member id no roster record carries (the owner deleted the Bot)
+answers `False`.
+
+**Turns.** `run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` is
+`ctx.turns.run`'s turn (`AgentTurnSDK._run_turn`, the one turn path both run), so the manifest
+declares `permissions.agentTurns` too (`turns_not_declared`). The session is the Bot's own
+thread: the key the dashboard's thread for that Bot uses
+(`members_thread._member_thread_slot` through `session_key_for`,
+`dashboard:member-<member id>.memory-<store>`), which `ctx.turns.run`'s key check never
+admits. The spawn ceiling is asked about the agent the Bot runs (its conductor), every tool
+goes through the hook gate under the app's identity, a call the gate does not settle asks the
+owner (the conductor is not one of the app's own agents, so `auto` mode never approves for
+it), and the turn is admitted as Crew automation. The session is opened as the Bot
+(`get_or_create(crew_agent=<name>)`), its execution bound to the key without vouching once
+the ceiling permits and before the session is acquired. That execution is the Bot's own
+(`resolve_member_execution` with no app), the one the dashboard pins on the same thread when
+the person opens it, so a thread the person opened first binds as a no-op; the app's
+attribution is the turn's (`owning_app`, the gate's `app`, the admission and audit rows).
+The thread's own-store authority is re-established from its key and the config at its
+gate-verified admission (`revouch_at_verified_admission`), as for any Bot thread. Once the
+session is held the manager must record it as that Bot's (`get_agent_selection` answers
+`("member", <name>)`) and the Bot must still be the app's own, or it is released unused
+(`session_not_member`, `not_owned`), as it is when the key's live session has no execution
+or its record names another. The hook gate judges each call under both the Bot's own name
+and the agent it runs (`agent_turn_sdk._BotAndAgentGate`, the gateway's gate asked twice): a
+deny under either denies, and a call is approved without asking only when both approve it,
+so a profile bound to the agent holds whatever the app names its Bot, and one bound to the
+Bot's name holds too. No method takes an app name, an agent, a session key, an approval
+policy or an admission class. The app's message is the prompt: the turn assembles no member
+context, as no `ctx.turns` turn does, and writes no row to the thread's transcript
+(deferred, #45557).
+
+**Every call is recorded.** One Security Event Log row per call, caller `app:<name>`, source
+`app_context`, operation `app_member_list`, `app_member_create`, `app_member_retire` or
+`app_member_turn`: `denied` with the refusal code for every refusal, `allowed` with the member
+id once the call completed (a turn once its session is bound), and `failed` for a create or
+retire that broke part way. A refusal raises `AppMemberRefused` (a `PermissionError`) with its
+`code`. Each row is best effort, as the host's admission audit is: the decision stands whether
+or not it was written.
+
+**Not here.** The Bots a wheel copy made before this level name the app as their `source`,
+so `ctx.members` reaches them as the app's own once the crewmate move has put them on their
+own files. No backend SDK spelling ships: the app that needs it runs in-process. The pin tool
+counts `permissions.members` and `ctx.members` at level 33 (`_seam_level_uses`,
+`_CONTEXT_SEAMS`), so a host below it keeps the wheel copy.
+
+Writers: `apps/app_members_sdk.py`, `apps/members_grant.py`, `apps/point_grants.py` (the
+`members` family), `apps/manager_lookup.py` (`membersGrant`), `apps/agent_turn_sdk.py`
+(`_run_turn`, `_BotAndAgentGate`), `apps/context.py`, `apps/manifest_sections.py` (`Permissions.members`),
+`apps/permissions.py` (`format_permissions_summary`), `apps/official_catalog.py`
+(`_DISCLOSED_PERMISSIONS`), `apps/builtin_adoption_checks.py` (`widening_refusal`),
+`dashboard/agent_admin/crew_removal.py` (`_delete_crew_member`), `scripts/adoption_pin.py`,
+`website/src/components/appstore/TrustAppModal.tsx`,
+`website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx` and
+`appDetailPageStagedGrants.ts` (the held-back grant and its approval). Tests:
+`test/test_app_members_sdk.py`, `website/src/test/TrustAppModalMembers.test.tsx`. App authors:
+`docs/app-kit/api-reference.md` § Bots of your own, `docs/app-kit/manifest-reference.md`
+(`permissions.members`).
 
 ## Windows stale-backend cleanup capacity
 

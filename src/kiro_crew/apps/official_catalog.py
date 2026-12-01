@@ -557,6 +557,7 @@ _DISCLOSED_PERMISSIONS = (
     "webhookSource",
     "mcpInventory",
     "sandboxedChildren",
+    "members",
 )
 
 

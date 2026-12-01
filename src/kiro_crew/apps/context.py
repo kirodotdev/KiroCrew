@@ -41,6 +41,7 @@ from kiro_crew.apps.webhook_source_sdk import WebhookSourceSDK
 from kiro_crew.apps.worker_auto_approve import WorkerAutoApprove
 
 if TYPE_CHECKING:
+    from kiro_crew.apps.app_members_sdk import AppMembersSDK
     from kiro_crew.apps.backend_sdk.children import SandboxedChild
     from kiro_crew.apps.github_cli_sdk import GithubCliSDK
 
@@ -172,6 +173,11 @@ class AppContext:
     # ``permissions.githubCli`` command; every call re-reads that declaration, the
     # approved set and the owner's enable.
     github_cli: GithubCliSDK | None = None
+    # The Bots this app creates, runs and retires, only its own (seam level 33,
+    # ``app_members_sdk``). None unless the manifest declares ``permissions.members``
+    # and the gateway's Application was wired in; every call re-reads that declaration
+    # and the owner's enable, and its turns go through ``turns``.
+    members: AppMembersSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -527,7 +533,8 @@ def build_app_context(
         crewmate_host: The gateway's Application for ``ctx.crewmate``, built
             only when the manifest declares ``proposeCrewmate``.
         turn_host: The gateway's Application for ``ctx.turns``, built only
-            when the manifest declares ``agentTurns``.
+            when the manifest declares ``agentTurns``, and for ``ctx.members``,
+            built only when it declares ``members``.
 
     Returns:
         AppContext with services populated based on permissions.
@@ -612,6 +619,13 @@ def build_app_context(
         if declared_commands(perms.get("githubCli")):
             github_cli = GithubCliSDK(app_name)
 
+    members = None
+    if perms.get("members") is True and turn_host is not None:
+        # Deferred: only an app that declares the grant imports the members seam.
+        from kiro_crew.apps.app_members_sdk import AppMembersSDK
+
+        members = AppMembersSDK(app_name, turn_host, turns=turns)
+
     return AppContext(
         name=app_name,
         data_dir=data_dir,
@@ -635,4 +649,5 @@ def build_app_context(
         browser_sdk=browser_sdk_for(app_name, perms, http_app=http_app),
         mcp_inventory=mcp_inventory,
         github_cli=github_cli,
+        members=members,
     )

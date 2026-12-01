@@ -1460,7 +1460,10 @@ boot step creates under the data home. A create that fails afterwards calls
 `retire_unpublished_workspace`, which restores the snapshot; a directory the locked
 step already made is left in place by the same rule as every other workspace
 create. Every create path takes these steps: the dashboard, the CLI, the first
-Bot and an app's `ensure_team`. Crews created before this rule keep the
+Bot, an app's `ensure_team` and an app's `ctx.members.create`
+([app-kit-platform](app-kit-platform.md) §51), which also writes the Bot's own file
+before the binding that names it, as the dashboard's create does. Crews created before
+this rule keep the
 binding they have; deleting a crew leaves its workspace, like its memory store,
 on disk and in `workspaces`. The workspace is the crew's own data directory; it
 does not become the `project` of the crew's sessions. Its pinned thread's
@@ -3775,7 +3778,10 @@ never replaces another's real text with redaction placeholders. Deleting a Bot r
 the slug; the goal record stays, like the rules file. Every removal of a Bot
 runs it through `crew_removal._remove_member_leftovers`: the route,
 `kirocrew agent delete`, the `POST /api/agents/sync` prune of a package Bot
-whose spec is gone, and the startup prune of never-chatted generated mates.
+whose spec is gone, the startup prune of never-chatted generated mates, and an
+app retiring a Bot of its own (`ctx.members.retire`), which runs the route's own
+delete (`crew_removal._delete_crew_member`) armed with the Bot's `member_id`, so the
+thread-session step also ends the app's turns, which run on the Bot's thread.
 
 Since such a Bot has a goal and no description, the Profile card's About
 shows its first goal, marked **From the goal**, while the description is

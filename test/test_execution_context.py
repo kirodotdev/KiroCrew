@@ -564,6 +564,10 @@ def test_every_binder_declares_whether_it_vouches():
     # record, which the session can write, so it must not vouch: the thread's next
     # gate-verified admission re-vouches from its DM key and config instead.
     expected = {
+        # ``ctx.members.run`` binds an app's own Bot to its ``<app>-bot.<id>.<thread>``
+        # key, which is never a dashboard slot, so it is never the caller of an
+        # own-store admission.
+        ("apps/app_members_sdk.py", "_bind_member_session"): "False",
         ("cron_service/identity.py", "rebind_cron_session_template"): "False",
         ("cron_service/identity.py", "_move_member_named_session"): "False",
         ("mate_config_migration.py", "_repoint_member_threads"): "False",

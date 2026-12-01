@@ -403,6 +403,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.apps.manifest_sections import (  # noqa: F401
         BOT_GRANT_FAMILY,
     )
+    from kiro_crew.apps.members_grant import (  # noqa: F401
+        MEMBERS_GRANT_FAMILIES,
+    )
     from kiro_crew.apps.message_action_grants import (  # noqa: F401
         message_action_grant_row,
     )
