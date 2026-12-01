@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
-import { Clock, FolderX } from 'lucide-react'
+import { Clock, FolderX, XCircle } from 'lucide-react'
 import { api } from '../../api/client'
 import { cronJobsQuery } from '../../api/cronJobsQuery'
 import { invalidateFoldersWhenIdle } from '../../api/chatFoldersWrite'
@@ -187,7 +187,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
   })
   return (
     <div className="mx-2 mb-2 p-3 rounded-lg bg-bg border border-border shadow-md text-sm animate-rise" data-testid="folder-cleanup-panel">
-      <div className="font-medium text-text-strong mb-2"><FolderX size={14} className="lucide-inline" /> {root ? i18nT(closeOnly ? 'pages.chatSidebar.close_all_sessions_in_title' : rootKept ? 'pages.chatSidebar.close_sessions_in_title' : 'pages.chatSidebar.close_sessions_and_delete_title', { name: root.name }) : i18nT('pages.chatSidebar.clean_up_empty_folders')}</div>
+      <div className="font-medium text-text-strong mb-2">{closeOnly ? <XCircle size={14} className="lucide-inline" /> : <FolderX size={14} className="lucide-inline" />} {root ? i18nT(closeOnly ? 'pages.chatSidebar.close_all_sessions_in_title' : rootKept ? 'pages.chatSidebar.close_sessions_in_title' : 'pages.chatSidebar.close_sessions_and_delete_title', { name: root.name }) : i18nT('pages.chatSidebar.clean_up_empty_folders')}</div>
       <div className="text-muted text-[12px] mb-2">{i18nT(root ? (closeOnly ? 'pages.chatSidebar.close_all_sessions_explainer' : rootKept ? 'pages.chatSidebar.close_sessions_explainer' : 'pages.chatSidebar.close_sessions_and_delete_explainer') : 'pages.chatSidebar.empty_folders_explainer')}</div>
       {root && rootKept && !closeOnly && (
         <div className="text-[12px] text-text mb-2" data-testid="folder-cleanup-root-kept">
