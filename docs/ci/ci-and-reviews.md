@@ -2997,10 +2997,16 @@ Details worth knowing:
     read by the top-up is classified from that same read, so it gets a verdict like
     a run inside the bound. Every tick also prints one line counting, and naming up
     to 20 of, the listed runs in status `queued` whose attempt started past the
-    orphan threshold and that got no verdict. It is read from the listing rows, costs
-    no call, and carries no outcome: the row cannot say whether the waiting job is
-    CodeBuild-routed or lost rather than slow, so the line means "not judged", and it
-    is there to be read across ticks before any rule is hung on it.
+    orphan threshold and that got no verdict. It is read from the listing rows and
+    costs no call. The row cannot say whether the waiting job is CodeBuild-routed or
+    lost rather than slow, so the line means "not judged" and carries no outcome,
+    with one exception: a run on it, not a fork's, whose attempt started 60 minutes or
+    more ago fails the tick (`unjudged-queued-past-saturation-cap`, named in an
+    `::error::` line and the step summary), since nothing in the row tells it from a
+    lost run; 60 minutes is the age past which saturation no longer holds a judged
+    heal-exempt orphan as a warning. Over three weekdays of readings every younger
+    unjudged run started on its own, so those stay a log line (#42674). A tick whose
+    gathering a rate limit stopped adds no such outcome; it already says it stopped.
     The unread runs are retained
     with their creation times and re-judged on age at each cancel, not counted once:
     the cancel phase re-reads the listing once and then judges several cancels
