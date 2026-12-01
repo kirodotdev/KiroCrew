@@ -43,6 +43,13 @@ _SECOND_LINE_TO_SELF = [
     'echo "$(echo "it\'s")" \\\nscp -P 22 f localhost:/tmp/f',
     'echo "$(echo "$(echo "it\'s")")" \\\nssh -p 22 localhost id',
     'bash <<\'EOF\'\necho "$(echo "it\'s")" \\\nssh -p 22 localhost id\nEOF',
+    # A continuation INSIDE a ``$( )`` or backtick command substitution is a new statement on
+    # PowerShell, where a newline ends a statement inside the subexpression, so the line after
+    # it runs. Split and refuse it even though the whole construct sits in double quotes; a
+    # plain double-quoted operand (no substitution) stays allowed, in the list below.
+    'echo "$(echo a \\\nssh -p 22 localhost id)"',
+    'Write-Output "$(echo a \\\nssh -p 22 localhost id)"',
+    'echo "`echo a \\\nssh -p 22 localhost id`"',
 ]
 
 

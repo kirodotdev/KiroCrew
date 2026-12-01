@@ -159,11 +159,17 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for each server: the manifest's ``l10n`` block lives in its own
 #: ``kiro_crew.apps.manifest_l10n``, which ``manifest_sections`` imports back (that file
 #: stood at the 1,600-line split threshold); that one file is the whole rise.
+#: Raised by 3 for every server: the ssh-to-self floor adds
+#: ``shell_normalizer_quote_pairs`` (the empty-quote collapse) and
+#: ``shell_normalizer_protected`` (the protected-substitution reader), which load through
+#: ``_OWNERS`` when the floor is imported, before tool listing, and ``argv_floor_ssh_case``,
+#: which holds the ``case`` statement reading that lives apart from ``argv_floor_ssh`` to stay
+#: under the line cap.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 510,
-    "mcp-cron": 375,
-    "mcp-guide": 369,
-    "mcp-mate": 372,
+    "mcp-core": 513,
+    "mcp-cron": 378,
+    "mcp-guide": 372,
+    "mcp-mate": 375,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

@@ -537,19 +537,43 @@ def _windows_line_ends(text: str) -> str:
     for start, end in spans:  # a nested body lies in its outer one
         outside[start:end] = [c if c == "\n" else " " for c in text[start:end]]
     parts = [(0, "".join(outside))] + [(start, text[start:end]) for start, end in spans]
-    walk, ends = _submodule("shell_normalizer")._iter_shell_chars, set()
-    # A continuation genuinely inside double quotes is folded by bash on every OS, and
-    # PowerShell and cmd keep it as string content, not a new statement, so it is never a
-    # split. Read that from a straight walk of the whole text, which carries the real quote
-    # parity across ``$( )`` (the per-part walk below spaces those bodies out and can read a
-    # top-level continuation after a nested ``$( )`` as still quoted).
-    double_quoted = {s.offset for s in walk(view) if s.text == "\\\n" and s.state == 2}
-    for a, p in parts:  # appended to: bash reads a double-quoted ``$( )`` body in new quotes
+    walk = _submodule("shell_normalizer")._iter_shell_chars
+    close_backtick = _submodule("shell_normalizer_walk")._matching_close_backtick
+    ends: "set[int]" = set()
+    # Split a continuation only where it is UNQUOTED, so bash's fold and PowerShell/cmd's
+    # statement break agree the line after it can be a command. Judge that PER quote-isolated
+    # part, after each part's ``$( )`` and backtick command-substitution bodies are spaced out
+    # and re-walked in their own quotes: a continuation inside such a body is then judged at
+    # the body's level (a newline there is a new statement, so it splits), while a continuation
+    # in a plain double-quoted OPERAND stays joined (bash folds it on every OS and the line
+    # after it is a command on none). The straight walk of the whole text adds back ONLY the
+    # nested-``$( )`` parity case, where spacing a body out leaves a genuinely unquoted
+    # top-level continuation misread as quoted; it can only ADD a split, so an un-isolable part
+    # falls to the refuse side.
+    straight_unquoted = {s.offset for s in walk(view) if s.text == "\\\n" and s.state == 0}
+    for a, p in parts:  # appended to: a substitution body is read in its own new quotes
         for at, end, proven in _double_quoted_substitution_spans(p):
             parts.append((a + at + 2, p[at + 2 : end - proven]))
             p = p[: at + 2] + " " * len(parts[-1][1]) + p[end - proven :]
-        ends |= {a + s.offset for s in walk(p) if s.text == "\\\n" and s.state != 1}
-    ends -= double_quoted
+        scanned = 0
+        while True:
+            opener = next(
+                (
+                    s.offset
+                    for s in walk(p)
+                    if s.offset >= scanned and s.char == "`" and s.state == 2 and len(s.text) == 1
+                ),
+                None,
+            )
+            if opener is None:
+                break
+            close, proven = close_backtick(p, opener + 1)
+            body_end = close - 1 if proven else len(p)
+            parts.append((a + opener + 1, p[opener + 1 : body_end]))
+            p = p[: opener + 1] + " " * (body_end - opener - 1) + p[body_end:]
+            scanned = opener + 1
+        ends |= {a + s.offset for s in walk(p) if s.text == "\\\n" and s.state == 0}
+    ends |= straight_unquoted
     return "".join(c + "\n" * (c == "\\" and i in ends) for i, c in enumerate(view))
 
 
