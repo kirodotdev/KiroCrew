@@ -3156,8 +3156,47 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   units or spenders reads **At least**; a slot fold that is not warm reads
   **Still counting** and asks one background prime; an unreadable fold hides
   the card. The Bot's own chat turns are not in the number;
+- **Usage**, a card right after **Credits used**: what the Bot used over a
+  period, **Today** (since local midnight, the day the usage shards are cut
+  by), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
+  a choice held in the section's own state and never stored. Read by
+  `GET /api/members/{slug}/usage?member=<name>&days=<1|7|30>`
+  (`handlers.member_usage`), behind the goals GET's own gate
+  (`member_goals._owner_member`, audited as `members.goals.usage`): the owner or
+  an admitted Shared Crew teammate; an app token is refused 404 and any other
+  `days` 400 `invalid_days`. It sums the per-turn usage rows
+  (`<data home>/usage/tokens`) whose `slot` is the Bot's CURRENT thread slot
+  (its typed turns and its heartbeat and check-in wakes, which run there) or a
+  worker session named by the `worker_session_key` of an item on that slot's
+  `workstreams` fold STATE (`projection.read_slot_state`, never the render,
+  whose `spender` aliases exist so no reader sees a session key); both sides are
+  compared without the `dashboard_` / `dashboard:` layer prefix
+  (`members._slot_part`), since a token row carries the bare slot key and a bind
+  may carry the prefixed one. Only rows inside the period AND at or after the
+  thread binding's `created_ts` count, and only while the binding names this
+  Bot and this slot (otherwise the answer has no figures and the card is
+  hidden), so a memory-store change (a new slot key, a rewritten binding)
+  starts the count again. Each figure is decided on the period sums as a Daily
+  History cell is (`usage_series._report_cell`): credits when they are
+  positive or no dollar cost was reported, the dollar cost when positive, model
+  calls (`turns`) and input and output tokens when positive; a figure not
+  shown reads **Not reported**, never 0, and units are never converted or
+  estimated. A fold that dropped units, boards or tasks (`omitted`,
+  `units_omitted`, a board's `tasks_omitted`) reads **At least**, since a
+  worker may be missing; a fold that is not warm reads **Still counting** for
+  the whole card and asks one background prime. A failed read keeps the
+  period control and shows an `ErrorNotice` with the ask-an-agent hand-off in
+  place of the figures, so another period can be tried; an answer with no
+  figures (an unreadable fold, a binding that does not match) hides the card,
+  as does the first read until it answers. While another period is read the
+  card reads **Still counting**, never the last period's figures. The credits
+  row is labelled **Chat and task credits**, since unlike **Credits used** it
+  counts the Bot's own chat too. Worker session keys never leave the server.
+  Not counted yet: scheduled job runs (`cron:<job id>` slots), the Bot's
+  channel threads and sub-agent turns; a muted line under the figures says so.
+  The card reads again on each open of the tab and each period change;
 - the tab has **two pages**. The first only shows state, in four sections
-  (five with **Credits used**),
+  (six with **Credits used** and **Usage**),
   each card opening with its header as the FIRST row, a hairline under it
   (`SectionHeader`: the icon on a tinted tile at the Profile tab's `Tile`
   size, 36px, then the title in sentence case; a count or an action rides at
