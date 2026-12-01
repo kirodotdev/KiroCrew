@@ -87,6 +87,13 @@ type ChannelRow = {
   connected: boolean
   /** A mutation for THIS row is in flight. Transient, not a third state. */
   pending: boolean
+  /**
+   * Another offer on this row's channel is connecting, and the toggle refuses
+   * every offer on a channel until that connect settles (a session holds one
+   * binding per channel). Shown as a row that cannot be clicked, dimmed and
+   * `aria-disabled`, so it does not look clickable while its click is dropped.
+   */
+  waiting: boolean
   disabledReason: string
   toggle: () => void
   /**
@@ -269,6 +276,18 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       return next
     })
   }
+  // A connect that went through ends every notice on its channel: the channel's
+  // own and each offer's (`<channel>:<target>`). Left in place, an offer's old
+  // failure would come back under it the next time the channel is offered.
+  const clearChannel = (channel: string) => {
+    const keep = (key: string) => key !== channel && !key.startsWith(`${channel}:`)
+    setRowErrors(prev => (Object.keys(prev).every(keep)
+      ? prev
+      : Object.fromEntries(Object.entries(prev).filter(([key]) => keep(key)))))
+    setStaleRows(prev => (Object.keys(prev).every(keep)
+      ? prev
+      : Object.fromEntries(Object.entries(prev).filter(([key]) => keep(key)))))
+  }
   const failure = (e: unknown) => (
     e instanceof Error && e.message
       ? e.message
@@ -347,6 +366,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
         slack_thread_ts: r.thread_ts,
       }))
       dispatch(patchSlotLink({ key: slotKey, channel: 'slack', patch: { paused: false } }))
+      clearChannel('slack')
     },
     onError: (e, target) => failRow(offerKey(target), i18nT('components.linkedSurfacesSection.connect_failed', {
       label: target.label || labelFor('slack', 'Slack'), reason: failure(e),
@@ -356,6 +376,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
     mutationFn: (target: ConfiguredChannelTarget) => (
       api.linkMirror(slotKey, target.channel_type, target.target_id)
     ),
+    onSuccess: (_r, target) => clearChannel(target.channel_type),
     onError: (e, target) => {
       // 409 conversation_occupied: another session holds this conversation. Only
       // Discord can hit it — a Slack session gets its own thread, so many sessions
@@ -513,6 +534,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       label: labelFor(channel, primary.label),
       connected,
       pending: pendingChannel === channel,
+      waiting: false,
       disabledReason: '',
       // Every BOUND row that is paused says the middle state out loud, the
       // born-in row included: its verb reads `Resume replies` and its tag says
@@ -581,11 +603,16 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       driven: false,
       bornIn: false,
       pending: pendingOffer === offerKey(target),
+      waiting: pendingChannel === target.channel_type && pendingOffer !== offerKey(target),
       disabledReason: target.available
         ? ''
         : target.unavailable_reason || i18nT('components.linkedSurfacesSection.unavailable'),
       toggle: () => {
         if (pendingChannel === target.channel_type) return
+        // The channel's own notice as well: a bound row's failure (an Unlink
+        // refused as stale) outlives that row, and must not come back on the row
+        // this click binds.
+        clearRow(target.channel_type)
         clearRow(offerKey(target))
         if (target.channel_type === 'slack') connectSlack.mutate(target)
         else connectMirror.mutate(target)
@@ -628,9 +655,9 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       {rows.map(row => (
         <Fragment key={row.key}>
         <Item
-          aria-disabled={row.disabledReason ? true : undefined}
+          aria-disabled={row.disabledReason || row.waiting ? true : undefined}
           aria-busy={row.pending ? true : undefined}
-          className={row.disabledReason ? 'opacity-60' : undefined}
+          className={row.disabledReason || row.waiting ? 'opacity-60' : undefined}
           // The row's ONLY tooltip, and only when the channel cannot be connected
           // at all: a broken config is a fact the user cannot otherwise see. The
           // retained-binding behaviour is deliberately never explained.
