@@ -1044,7 +1044,7 @@ class TestUncProbeGate:
 
         class _LexicalPath:
             @staticmethod
-            def realpath(p):
+            def realpath(p, *, strict=False):
                 return p
 
             def __getattr__(self, attr):
