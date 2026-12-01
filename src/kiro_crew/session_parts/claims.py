@@ -675,7 +675,9 @@ def seed_conversation_if_unmapped(
 ) -> tuple[str, dict[str, Any] | None]:
     """Seed a conversation mapping only while *key* holds none, in one step.
 
-    ``(the id *key* holds after, the undo of this seed or None)``; await :meth:`aflush`
+    Nothing is seeded while a turn is live under *key* or mid-start with its allocation
+    reservation held: ``("", None)``. Otherwise ``(the id *key* holds after, the undo of
+    this seed or None)``; await :meth:`aflush`
     for the write to be durable, and pass the undo to :meth:`undo_seeded_conversation`
     to withdraw a seed whose write failed.
     """

@@ -530,6 +530,48 @@ def test_a_chat_with_only_a_discarded_id_is_seeded_and_resumes_the_record(
     assert [r[0] for r in rows] == ["allowed"]
 
 
+class _AllocationSessions(_MapSessions):
+    """The manager's seed through ``SessionAllocationService`` itself, over a real map."""
+
+    def __init__(self, smap: Any) -> None:
+        super().__init__(smap)
+        self._owner = SimpleNamespace(_fold_key=lambda key: key, _session_map=smap)
+        self._sessions: dict[str, Any] = {}
+        self._allocation_reservations: dict[str, set[object]] = {}
+
+    def seed_conversation_if_unmapped(self, key: str, sid: str, **kw: Any) -> Any:
+        from kiro_crew.session_allocation import SessionAllocationService
+
+        return SessionAllocationService.seed_conversation_if_unmapped(
+            self, key, sid, **kw  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize("owner", ["reservation", "live"])
+def test_a_turn_already_running_or_starting_keeps_the_chat(home, rows, declared, tmp_path, owner):
+    smap = _real_map(tmp_path)
+    sessions = _AllocationSessions(smap)
+    key = "dashboard:resume-probe-followup-x"
+    if owner == "reservation":
+        # A first turn mid-start: it read no resume and will register its own sid.
+        sessions._allocation_reservations[key] = {object()}
+    else:
+        sessions._sessions[key] = object()
+    prepared = _prepare(_State(sessions), resume=_record(sid="sid-app"))  # type: ignore[arg-type]
+    assert prepared.resume_armed is False
+    assert not smap.has_hint(key)
+    assert rows == []
+
+
+def test_an_unowned_key_is_seeded_through_the_allocation_boundary(home, rows, declared, tmp_path):
+    smap = _real_map(tmp_path)
+    sessions = _AllocationSessions(smap)
+    sessions._allocation_reservations["dashboard:another-key"] = {object()}
+    prepared = _prepare(_State(sessions), resume=_record(sid="sid-app"))  # type: ignore[arg-type]
+    assert prepared.resume_armed is True
+    assert smap.mapped_sid("dashboard:resume-probe-followup-x") == "sid-app"
+
+
 def test_seed_if_unmapped_is_one_step_and_keeps_a_binding(tmp_path):
     smap = _real_map(tmp_path)
     sid, undo = smap.seed_if_unmapped("k", "sid-1")

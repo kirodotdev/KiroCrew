@@ -12766,7 +12766,9 @@ then one step under the session map's own lock: `SessionManager.seed_conversatio
 `session_map_store`) reads the in-memory entry of `dashboard:<key>`, its live `sid` only and
 never `mapped_sid`'s `discarded_sid` fallback, and, only when it holds no live conversation and
 no pending native fork (a rewind's fork stands in for an emptied `sid` and `set` would drop
-it), sets the record's id, provider and directory, so no binding (another prepare, or the
+it), and no turn is live under the key or mid-start with its allocation reservation held (an
+eager start's included; checked by `SessionAllocationService` in the same synchronous step,
+since that turn registers its own sid over any seed), sets the record's id, provider and directory, so no binding (another prepare, or the
 person's first turn through an ordinary `set`) lands between the check and the seed, and a
 conversation the chat already maps is never replaced. On the loop that `set` defers its
 write, so no disk write is made under the lock; the prepare then awaits `sessions.aflush()`

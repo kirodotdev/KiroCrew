@@ -260,11 +260,10 @@ class ChatLaunchSDK:
             session_key, recorded.sid, provider=recorded.provider, cwd=recorded.cwd
         )
         if undo is None:
-            if not armed:
-                raise self._refuse(KEY_TAKEN, resource, "the chat's mapping could not be read")
-            # The chat holds a live conversation and keeps it: armed only when that is the
-            # recorded transcript already, never reported armed for another one.
-            return recorded.agent, armed == recorded.sid
+            # The chat holds a conversation and keeps it (a live or pending one in the
+            # map, or a turn already running or starting, which answers no id): armed only
+            # when that is the recorded transcript already, never for another one.
+            return recorded.agent, bool(armed) and armed == recorded.sid
         # Published to the other prepares of this chat in the same loop step as the seed,
         # so none reads the unsaved mapping as armed; settled on every path below.
         outcome: asyncio.Future[str] = asyncio.get_running_loop().create_future()
