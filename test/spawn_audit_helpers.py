@@ -439,6 +439,15 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # agent can write to names the executable; a resource ceiling / sandbox
         # adds nothing to a `--version` call.
         "diagnostics.py::_kiro_cli_version",
+        # The Windows agent launcher's proof run: fixed argv ``[<staged
+        # kirocrew.exe>, "--version"]`` with a 60s timeout, no shell, stdin
+        # DEVNULL, output to a temporary file, not a pipe. The gateway wrote the
+        # staged launcher itself a moment before, under a random name in the crew
+        # home's ``kirocrew-bin`` (write-protected at the file-edit tool; Windows
+        # has no OS sandbox), from pip's stub in this interpreter's prefix;
+        # nothing an agent sets names the executable or an argument, and stdout
+        # is only compared with this install's version line.
+        "env_own_kirocrew.py::_prints_this_version",
         # Tailnet origin derivation + forwarded-peer whois (RFC:
         # rfc-tailnet-dashboard-access): one fixed argv — ``["<tailscale>",
         # "status", "--json"]`` or ``["<tailscale>", "whois", "--json",
