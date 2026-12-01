@@ -1152,14 +1152,15 @@ def supersession_gate(argv, environ):
     (--marker-bindings / --marker-authors and their env forms apply as usual.)
 
     Prints ``{"ok", "blocking_dropped", "superseded", "lanes_seen", "lanes",
-    "error"}``. ``superseded`` is the total count of replaced same-head samples,
+    "error", "cause"}``. ``superseded`` is the total count of replaced same-head samples,
     ``lanes_seen`` is how many lanes were examined, and ``blocking_dropped``
     names the lanes where a replaced sample BLOCKED this head and the presented
     body does not -- the only direction that can turn a judged block into a clean
     board. A sample blocks in either spelling the lanes use, ``[BLOCK-MERGE]
     <head>`` or a whole-design ``<Lane>-Verdict: BLOCK`` line. A presented body
     whose workflow-authored heading says adjudication downgraded this head is a
-    SANCTIONED clear and is not named.
+    SANCTIONED clear and is not named. ``cause`` is the evaluator's ``no-lanes``
+    or ``unreadable`` for an ``ok`` False it reached, else empty.
 
     ``ok`` False means UNKNOWN and must be treated as pending, never as "nothing
     was superseded". It covers an unreadable history, a head where NO lane was
@@ -1179,6 +1180,7 @@ def supersession_gate(argv, environ):
         "lanes_seen": 0,
         "lanes": [],
         "error": "",
+        "cause": "",
     }
     try:
         if not repo or not number or not head_sha:
@@ -1195,6 +1197,7 @@ def supersession_gate(argv, environ):
                 found = superseded_verdicts(comments, head_sha, bindings, reader, authors, deadline)
                 result["ok"] = bool(found["ok"])
                 result["error"] = found["error"]
+                result["cause"] = found["cause"]
                 result["blocking_dropped"] = found["blocking_dropped"]
                 result["lanes"] = found["lanes"]
                 result["lanes_seen"] = found["lanes_seen"]
