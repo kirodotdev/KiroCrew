@@ -38,6 +38,11 @@ _SCRIPT = _ROOT / ".github" / "scripts" / "backend_lint_scope.py"
 _REPO = "kirodotdev/KiroCrew"
 _GUARD = "steps.scope.outputs.lint == 'true'"
 
+#: The scope script is a step of a job that runs on Linux runners only, so the
+#: tests that run it on a real repository run where it runs.
+needs_linux = pytest.mark.skipif(
+    sys.platform != "linux", reason="runs a workflow step that only ever runs on Linux"
+)
 needs_bash = pytest.mark.skipif(
     os.name == "nt" or shutil.which("bash") is None,
     reason="runs the resolver step's script under a POSIX bash",
@@ -393,17 +398,22 @@ def _run(repo: Path, tmp_path: Path, event: str = "pull_request", full_run: str 
         # Never let git find a repository above the test's own directory.
         "GIT_CEILING_DIRECTORIES": str(tmp_path),
     }
-    subprocess.run(
+    proc = subprocess.run(
         [sys.executable, "-I", str(_SCRIPT)],
         cwd=repo,
         env=env,
         check=True,
         timeout=FALLBACK_TIMEOUT_SECS,
         capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
+    # Shown with a failing test: the script's reason and any git error.
+    print(proc.stdout, proc.stderr)
     return out.read_text(encoding="utf-8")
 
 
+@needs_linux
 @pytest.mark.parametrize(
     ("pr_paths", "lint"),
     [
@@ -427,6 +437,7 @@ def test_the_scope_step_on_a_pull_request(tmp_path: Path, pr_paths: list[str], l
     assert _run(_merge_repo(tmp_path, pr_paths), tmp_path) == f"lint={lint}\n"
 
 
+@needs_linux
 def test_any_other_event_or_a_full_run_always_lints(tmp_path: Path) -> None:
     repo = _merge_repo(tmp_path, ["website/src/b.tsx"])
     for event in ("push", "merge_group", "workflow_dispatch", ""):
@@ -434,6 +445,7 @@ def test_any_other_event_or_a_full_run_always_lints(tmp_path: Path) -> None:
     assert _run(repo, tmp_path, full_run="true") == "lint=true\n"
 
 
+@needs_linux
 def test_a_checkout_that_is_not_a_merge_commit_lints(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -450,6 +462,7 @@ def test_a_checkout_that_is_not_a_merge_commit_lints(tmp_path: Path) -> None:
     assert _run(empty, tmp_path) == "lint=true\n"
 
 
+@needs_linux
 def test_a_push_whose_last_commit_is_docs_only_lints(tmp_path: Path) -> None:
     # A push or a merge group is never diffed: its last commit can be
     # docs-only while an earlier one in the same push changed the backend.
@@ -469,6 +482,7 @@ def test_a_push_whose_last_commit_is_docs_only_lints(tmp_path: Path) -> None:
         assert _run(repo, tmp_path, event=event) == "lint=true\n", event
 
 
+@needs_linux
 def test_the_diff_is_against_the_base_the_merge_was_computed_on(tmp_path: Path) -> None:
     # The base gained a backend commit after the branch point: the merge's own
     # change against HEAD^1 is still frontend-only, and HEAD^1's push run linted
@@ -491,6 +505,7 @@ def test_decide_reads_every_doubt_as_lint(scope: Any) -> None:
     assert scope.decide("pull_request", False, ["docs/a.md"]) == (False, "docs-only diff")
 
 
+@needs_linux
 def test_a_docs_only_diff_runs_no_lint_step(ci: dict, tmp_path: Path) -> None:
     output = _run(_merge_repo(tmp_path, ["docs/guides/b.md"]), tmp_path)
     assert output == "lint=false\n"

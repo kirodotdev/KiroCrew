@@ -80,6 +80,10 @@ def changed_paths() -> list[str] | None:
                 check=False,
             )
             if known.returncode != 0:
+                print(
+                    f"{parent} is not in this checkout: HEAD is not a merge commit.",
+                    file=sys.stderr,
+                )
                 return None
         out = subprocess.run(
             ["git", "diff", "--no-renames", "--name-only", "HEAD^1", "HEAD"],
@@ -89,7 +93,11 @@ def changed_paths() -> list[str] | None:
             timeout=60,
             check=True,
         ).stdout
-    except (OSError, subprocess.SubprocessError):
+    except subprocess.CalledProcessError as exc:
+        print(f"git diff failed: {(exc.stderr or '').strip()}", file=sys.stderr)
+        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"git could not be run: {exc}", file=sys.stderr)
         return None
     return [line for line in out.splitlines() if line]
 
