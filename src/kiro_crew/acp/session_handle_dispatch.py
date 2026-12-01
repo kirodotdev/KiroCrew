@@ -12,7 +12,7 @@ Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
 ``_codex_compaction_pending``, ``_compaction_failed_at``, ``_drained_child_events``,
 ``_input_wait_emitted``, ``_last_stop_reason``, ``_mcp_sign_in_completed``,
 ``_oauth_emitted_servers``, ``_prompt_or_tool_seen``, ``_stale_eligible``, ``_stale_probe``,
-``_tool_dispatched``, ``active_agent``, ``last_compaction_transient``.
+``_stalled_prompt_id``, ``_tool_dispatched``, ``active_agent``, ``last_compaction_transient``.
 
 Instance fields read: ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
@@ -323,6 +323,7 @@ async def _dispatch_events(
                             _silent.silence,
                             window="silence",
                         )
+                        self._stalled_prompt_id = req_id
                         async for ev in self._end_stalled_tool(
                             VERDICT_UNKNOWN,
                             _silence_evidence,
@@ -600,6 +601,7 @@ async def _dispatch_events(
                         _tool_idle,
                         window=_cancel_window,
                     )
+                    self._stalled_prompt_id = req_id
                     async for ev in self._end_stalled_tool(
                         verdict, evidence, _tool_idle, status=_input_wait
                     ):

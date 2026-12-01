@@ -182,6 +182,7 @@ class _Turn:
         backend: str = ACP_BACKEND_KIRO,
         routes: bool | None = None,
         keepalive_routed: bool | None = True,
+        answers_cancel: bool = True,
     ) -> None:
         rt = MagicMock()
         rt._last_activity = clock.now
@@ -194,10 +195,20 @@ class _Turn:
             rt.routes_roster_children_to = MagicMock(side_effect=lambda _sid: self.routes)
             rt.unrouted_child_frames = MagicMock(side_effect=lambda: self.unrouted)
         self.cancelled_at: float | None = None
+        #: Whether the engine answers a ``session/cancel`` by closing the open
+        #: prompt (``stopReason: cancelled``), as kiro-cli and KAS do.
+        self.answers_cancel = answers_cancel
+        # The open ``session/prompt``; ``run()`` drives request id 1 directly.
+        self._open_request = 1
 
         async def _note(method, *args, **kwargs):
-            if method == "session/cancel" and self.cancelled_at is None:
-                self.cancelled_at = clock.now - _START
+            if method == "session/cancel":
+                if self.cancelled_at is None:
+                    self.cancelled_at = clock.now - _START
+                if self.answers_cancel:
+                    self.queue.put_nowait(
+                        JsonRpcMessage(id=self._open_request, result={"stopReason": "cancelled"})
+                    )
 
         rt.send_notification = AsyncMock(side_effect=_note)
         rt.send_error = AsyncMock()
@@ -205,7 +216,12 @@ class _Turn:
         rt.send_response = AsyncMock()
         # Each prompt() turn's ``session/prompt``: request ids 1, 2, ...
         request_ids = itertools.count(1)
-        rt.send_request = AsyncMock(side_effect=lambda *_a, **_k: next(request_ids))
+
+        def _send_request(*_a, **_k) -> int:
+            self._open_request = next(request_ids)
+            return self._open_request
+
+        rt.send_request = AsyncMock(side_effect=_send_request)
         ref: list = [None]
         self.queue = _TickQueue(clock, ref, script)
         handle = AcpSessionHandle("sA", asyncio.Queue(), rt, watchdog=_settings())

@@ -24,6 +24,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from acp_cancel_answer_helpers import answer_cancels
 
 from kiro_crew.acp import session_handle_dispatch, session_handle_turn
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
@@ -276,6 +277,7 @@ async def test_backend_silence_without_a_park_still_trips_the_arm(monkeypatch):
     monkeypatch.setattr(session_handle_dispatch, "QUEUE_POLL_SECS", _FAST_WD.check_after_secs)
     handle = _make_handle()
     handle._queue.put_nowait(_tool_call_frame())
+    answer_cancels(handle._runtime, handle._queue, 1)
 
     # Drive the generator directly: no consumer park is recorded, so the idle
     # interval is pure backend silence.

@@ -18,6 +18,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from acp_cancel_answer_helpers import answer_cancels
 from acp_runtime_helpers import _answering_send_for_answer
 from test_acp_liveness import FakeProc, _Clock
 from test_acp_stale_recovery import _SilentQueue
@@ -835,6 +836,7 @@ def _handle(wd: WatchdogSettings, verdicts, clock: ManualClock | None = None) ->
 
 
 async def _drain(handle: AcpSessionHandle, timeout: float) -> list:
+    answer_cancels(handle._runtime, handle._queue, 1)
     return [ev async for ev in handle._dispatch_events(1, timeout)]
 
 

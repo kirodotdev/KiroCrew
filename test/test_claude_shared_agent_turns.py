@@ -124,6 +124,34 @@ def test_a_prompt_that_starts_first_reads_the_agents_frames_as_its_own(tmp_path,
     asyncio.run(rt.terminate_session("s-1"))
 
 
+def test_a_tool_stalls_tail_is_never_handed_off_as_an_agent_turn(tmp_path, monkeypatch):
+    """The stall's cancel wait puts back the frames it read before the answer;
+    the rearm after the turn must not read that tail as a turn the agent began."""
+    rt, handle = _session(tmp_path)
+    queue = rt._session_queues["s-1"]
+    owed = JsonRpcMessage.from_dict({"jsonrpc": "2.0", "id": 9, "result": {}})
+    state = _update("s-1", {"sessionUpdate": "available_commands_update"})
+    answer = JsonRpcMessage.from_dict({"jsonrpc": "2.0", "id": 3, "result": {}})
+    new = _chunk("s-1", "a cycle the agent began after the answer")
+    monkeypatch.setattr(handle, "cancel", lambda: asyncio.sleep(0))
+
+    async def scenario() -> list[Any]:
+        handle.watch_agent_turns(lambda: None)
+        handle._turn_done.clear()
+        for frame in (_chunk("s-1", "LATE TEXT FROM THE STALLED TURN"), owed, state, answer, new):
+            queue.put_nowait(frame)
+        handle._stalled_prompt_id = 3
+        events = [ev async for ev in handle._end_stalled_tool("unknown", "evidence", 1.0)]
+        handle._rearm_agent_turn()
+        return events
+
+    events = asyncio.run(scenario())
+    assert events[-1].stop_reason == "error: tool stall"
+    assert handle._agent_turn_start is new
+    assert [queue.get_nowait() for _ in range(queue.qsize())] == [new, owed, state]
+    asyncio.run(rt.terminate_session("s-1"))
+
+
 def _record_stale_eligible_at_dispatch(handle: Any) -> list[bool]:
     """Whether the model-wait watchdog may judge the turn when its dispatch loop starts."""
     seen: list[bool] = []

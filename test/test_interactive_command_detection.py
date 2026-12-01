@@ -16,6 +16,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from acp_cancel_answer_helpers import answer_cancels
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import session_handle_dispatch
@@ -435,8 +436,11 @@ class _SilentQueue:
     def __init__(self, tick: float = 0.02, clock: ManualClock | None = None) -> None:
         self._tick = tick
         self._clock = clock
+        self._items: list = []
 
     async def get(self):
+        if self._items:
+            return self._items.pop(0)
         if self._clock is None:
             await asyncio.sleep(self._tick)
         else:
@@ -444,8 +448,12 @@ class _SilentQueue:
             await asyncio.sleep(0)
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item) -> None:
+        """The engine's answer to the stall's cancel (``answer_cancels``)."""
+        self._items.append(item)
+
     def qsize(self) -> int:
-        return 0
+        return len(self._items)
 
 
 def _stalling(
@@ -460,6 +468,7 @@ def _stalling(
     handle._stale_eligible = False
     handle._handle_update(_tool_call_msg(command))  # real dispatch path → classification
     handle._queue = _SilentQueue(clock=clock)  # type: ignore[assignment]
+    answer_cancels(handle._runtime, handle._queue, 1)
     handle._oracle.check_tool = lambda pid, tool: (verdict, evidence)  # type: ignore[method-assign]
     return handle
 
@@ -615,6 +624,8 @@ async def test_no_auto_answer_on_the_cancel_policy_either():
     wd = WatchdogSettings(tool_stall_suspect_secs=999.0, stale_window_secs=999.0, **_FAST)
     handle = _stalling(wd, "apt-get install jq", VERDICT_STUCK_INPUT, _STUCK)
     handle.cancel = AsyncMock()  # type: ignore[method-assign]
+    # The stubbed cancel reaches no engine, so nothing answers it.
+    handle._cancel_grace_secs = 0.05
     await _drain(handle, timeout=5.0)
     handle.cancel.assert_awaited_once()
     handle._runtime.send_notification.assert_not_called()

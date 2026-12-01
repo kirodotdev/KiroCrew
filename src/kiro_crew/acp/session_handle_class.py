@@ -666,6 +666,9 @@ class AcpSessionHandle:
         # the next turn cancels it and waits for its answer before sending
         # (``_close_abandoned_turn``).
         self._abandoned_prompt_id: int | None = None
+        # The request id of the prompt a tool stall is ending, set by the
+        # dispatch loop for ``_end_stalled_tool``, which waits for its answer.
+        self._stalled_prompt_id: int | None = None
         # Retryability of the LAST failed compaction, read by the dashboard's
         # STOP_REASON_COMPACTION_FAILED branch to decide between re-queuing the
         # abandoned message and giving up. Public (no leading underscore)

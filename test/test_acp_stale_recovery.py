@@ -13,6 +13,7 @@ from concurrent.futures import Future as ThreadFuture
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from acp_cancel_answer_helpers import answer_cancels
 
 from kiro_crew.acp import session_handle_dispatch
 from kiro_crew.acp.liveness import (
@@ -106,6 +107,10 @@ def _make_handle(
 
 
 async def _drain(handle: AcpSessionHandle, req_id: int, timeout: float) -> list:
+    if handle._tool_dispatched:
+        # A tool stall's cancel is answered, as the engine answers it; a stale
+        # probe's is left to each test.
+        answer_cancels(handle._runtime, handle._queue, req_id)
     return [ev async for ev in handle._dispatch_events(req_id, timeout)]
 
 
@@ -323,8 +328,11 @@ class _SilentQueue:
     def __init__(self, tick: float = 0.02, clock: ManualClock | None = None) -> None:
         self._tick = tick
         self._clock = clock
+        self._items: list = []
 
     async def get(self):
+        if self._items:
+            return self._items.pop(0)
         if self._clock is None:
             await asyncio.sleep(self._tick)
         else:
@@ -332,9 +340,12 @@ class _SilentQueue:
             await asyncio.sleep(0)
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item) -> None:
+        """The engine's answer to a tool stall's cancel (``answer_cancels``)."""
+        self._items.append(item)
+
     def qsize(self) -> int:
-        """Always empty — no frames accumulate in the silent queue."""
-        return 0
+        return len(self._items)
 
 
 class _SilentQueueWithBacklog:

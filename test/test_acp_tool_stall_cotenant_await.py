@@ -25,6 +25,7 @@ from collections.abc import Awaitable, Callable
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from acp_cancel_answer_helpers import answer_cancels
 
 from kiro_crew.acp import session_handle
 from kiro_crew.acp.liveness import EVIDENCE_SHELL_CHILD_ABSENT, VERDICT_UNKNOWN, ToolCallState
@@ -161,6 +162,7 @@ class _Turn:
         self.queue = _SharedQueue(clock)
         handle = AcpSessionHandle("sA", asyncio.Queue(), rt, watchdog=_settings())
         handle._queue = self.queue  # type: ignore[assignment]
+        answer_cancels(rt, self.queue, 1)
         handle._turn_done.clear()
         handle._stale_eligible = False
         handle._tool_dispatched = True

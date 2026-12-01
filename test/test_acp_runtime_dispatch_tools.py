@@ -9,6 +9,7 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from acp_cancel_answer_helpers import answer_cancels
 from acp_runtime_helpers import _fast_no_report_ceiling  # noqa: F401
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
@@ -412,14 +413,23 @@ async def test_tool_stall_cancels_session_not_runtime(monkeypatch):
     clock.install(monkeypatch, session_handle_dispatch)
 
     class _SilentQueue:
+        def __init__(self) -> None:
+            self.items: list = []
+
         async def get(self):
+            if self.items:
+                return self.items.pop(0)
             clock.advance(0.06)
             raise asyncio.TimeoutError
 
+        def put_nowait(self, item) -> None:
+            self.items.append(item)
+
         def qsize(self) -> int:
-            return 0  # always empty; TOCTOU guard sees no new frames
+            return len(self.items)  # empty but for the cancel's answer
 
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    answer_cancels(rt, handle._queue, 1)
 
     events = []
     async for ev in handle._dispatch_events(req_id=1, timeout=30.0):
@@ -439,7 +449,9 @@ async def test_tool_stall_cancels_session_not_runtime(monkeypatch):
 async def test_tool_stall_recovery_completes_even_if_cancel_fails(monkeypatch):
     """If session/cancel raises or times out (an unresponsive runtime is likely
     right after a stall), the watchdog must still complete the turn — the
-    bounded wait_for + except must not let recovery hang or bubble."""
+    bounded wait_for + except must not let recovery hang or bubble. A cancel
+    that never went out leaves the prompt open, so the turn ends on the
+    stale-recover route once the cancel grace runs out."""
     from kiro_crew.acp.session_handle import WatchdogSettings
     from kiro_crew.acp.types import EVENT_COMPLETE
 
@@ -456,6 +468,7 @@ async def test_tool_stall_recovery_completes_even_if_cancel_fails(monkeypatch):
     # cancel() fails (stands in for the wait_for timeout path — both raise into
     # the same except Exception).
     handle.cancel = AsyncMock(side_effect=RuntimeError("runtime unresponsive"))  # type: ignore[method-assign]
+    handle._cancel_grace_secs = 0.05
 
     clock = ManualClock()
     clock.install(monkeypatch, session_handle_dispatch)
@@ -476,7 +489,7 @@ async def test_tool_stall_recovery_completes_even_if_cancel_fails(monkeypatch):
 
     handle.cancel.assert_awaited_once()
     assert events and events[-1].kind == EVENT_COMPLETE
-    assert events[-1].stop_reason == "error: tool stall"
+    assert events[-1].stop_reason == "stale_recover"
 
 
 @pytest.mark.asyncio

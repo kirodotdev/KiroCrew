@@ -19,6 +19,7 @@ from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from acp_cancel_answer_helpers import answer_cancels
 
 from kiro_crew.acp import session_handle
 from kiro_crew.acp.liveness import VERDICT_DEAD, VERDICT_UNKNOWN, ToolCallState
@@ -63,9 +64,12 @@ class _TickingQueue:
         self._touch = touch
         self._left = touches
         self.touched_at: list[float] = []
+        self._items: list = []
 
     async def get(self):
         await asyncio.sleep(0)
+        if self._items:
+            return self._items.pop(0)
         self._clock.now += _TICK
         if self._touch is not None and (self._left is None or self._left > 0):
             self._touch()
@@ -74,8 +78,11 @@ class _TickingQueue:
                 self._left -= 1
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item) -> None:
+        self._items.append(item)
+
     def qsize(self) -> int:
-        return 0
+        return len(self._items)
 
 
 def _settings() -> WatchdogSettings:
@@ -121,6 +128,7 @@ def _record_cancel(rt: MagicMock, clock: _Clock) -> dict[str, float]:
 
 async def _drain(handle: AcpSessionHandle, queue: _TickingQueue, timeout: float) -> list:
     handle._queue = queue  # type: ignore[assignment]
+    answer_cancels(handle._runtime, queue, 1)
     return [ev async for ev in handle._dispatch_events(1, timeout)]
 
 
@@ -227,6 +235,8 @@ class _ScriptedQueue(_TickingQueue):
 
     async def get(self):
         await asyncio.sleep(0)
+        if self._items:
+            return self._items.pop(0)
         self._clock.now += _TICK
         self._polls += 1
         action = self._script.get(self._polls)

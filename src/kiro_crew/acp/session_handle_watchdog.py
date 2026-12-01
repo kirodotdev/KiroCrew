@@ -10,10 +10,10 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_awaiting_permission``, ``_consult_future``, ``_crew_agent``,
 ``_keepalive_parked``, ``_keepalive_ts``, ``_oracle``, ``_parked_since``,
-``_parked_total``, ``_watchdog``, ``_working_logged_ts``.
+``_parked_total``, ``_stalled_prompt_id``, ``_watchdog``, ``_working_logged_ts``.
 
-Instance fields read: ``_runtime``, ``_session_id``, ``_tool_output_seen``,
-``_turn_done``, ``last_prompt_stats``.
+Instance fields read: ``_cancel_grace_secs``, ``_ingress_seq``, ``_runtime``, ``_session_id``,
+``_tool_output_seen``, ``_turn_done``, ``last_prompt_stats``.
 """
 
 from __future__ import annotations
@@ -26,7 +26,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp.client import prompt_timeout_for_ceiling
+from kiro_crew.acp.client import (
+    AcpError,
+    AcpProcessDied,
+    AcpTimeoutError,
+    prompt_timeout_for_ceiling,
+)
+from kiro_crew.acp.client_transport import _starts_agent_turn
 from kiro_crew.acp.liveness import (
     EVIDENCE_ESTABLISHED_FLAT,
     EVIDENCE_MCP_SUBTREE_ACTIVE,
@@ -43,12 +49,15 @@ from kiro_crew.acp.liveness import (
     _consume_future_exception,
     consult_offloaded,
 )
+from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
+from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.tool_silence import EVIDENCE_SILENCE_TIMER
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     PROGRESS_SOURCE_PROCESS_EVIDENCE,
     STATUS_ORIGIN_LIVENESS_ORACLE,
     STATUS_PHASE_WAITING,
+    STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
     WAIT_REASON_INPUT,
     AcpEvent,
@@ -654,6 +663,18 @@ async def _end_stalled_tool(
     stall was one (RFC §14.6). ``stalled`` is the call that ran out when it is
     not the judged one (a per-call silence timer names its own call); the event
     then names it, and a shell tree is cleaned only when that call is a shell.
+
+    ``_stalled_prompt_id`` is the stalled ``session/prompt``, set by the
+    dispatch loop. Its answer is the only boundary between this turn's late
+    frames and the next turn's, so the end waits the cancel grace for it, as a
+    Stop does; the frames read on the way
+    go back on the queue for the next turn's pre-turn drain, less the turn's
+    activity on a host that reads agent-started turns
+    (``_drop_stalled_activity``). A prompt the
+    engine leaves unanswered still holds the session, so the turn then ends on
+    ``STOP_REASON_STALE_RECOVER``, whose recovery resets the session instead
+    of continuing on it. An agent-started cycle has no prompt whose answer
+    could mark its end, so its stall ends on that stop reason at once.
     """
     tool = stalled if stalled is not None else self._inflight_tool
     logger.warning(
@@ -702,10 +723,34 @@ async def _end_stalled_tool(
             runtime_pid,
         )
 
+    req_id, self._stalled_prompt_id = self._stalled_prompt_id, None
+    answered = req_id != AGENT_STARTED_REQUEST_ID
+    if req_id is not None and answered:
+        seen = self._ingress_seq
+        try:
+            await self._wait_for_response(req_id, timeout=self._cancel_grace_secs)
+        except AcpTimeoutError:
+            answered = False
+        except AcpProcessDied:
+            raise
+        except AcpError:
+            # An error answer closes the prompt as well as a stopReason does.
+            pass
+        if host_checks_sessions(self._runtime):
+            _drop_stalled_activity(self, self._ingress_seq - seen)
     self._turn_done.set()
+    if not answered:
+        logger.warning(
+            "Tool stall on session %s: no answer closed the turn (grace %.1fs) — "
+            "signalling auto-recovery",
+            self._session_id,
+            self._cancel_grace_secs,
+        )
+    # Both terminals carry the stalled call's facts: a sub-agent builds its
+    # recovery nudge from them whichever stop reason ends the turn.
     yield AcpEvent(
         kind=EVENT_COMPLETE,
-        stop_reason=STOP_REASON_TOOL_STALL,
+        stop_reason=STOP_REASON_TOOL_STALL if answered else STOP_REASON_STALE_RECOVER,
         title=(tool.title if tool else ""),
         tool_input=(tool.command if tool else ""),
         text=(
@@ -715,6 +760,19 @@ async def _end_stalled_tool(
         usage=self.last_prompt_stats.to_turn_usage(),
         status=status,
     )
+
+
+def _drop_stalled_activity(handle: AcpSessionHandle, buffered: int) -> None:
+    """Drop activity among the *buffered* frames the cancel wait put back at the tail,
+    which the rearm would read as an agent turn; all else stays, in order."""
+    queue = handle._queue
+    backend = str(getattr(handle._runtime, "acp_backend", "") or "")
+    held = [queue.get_nowait() for _ in range(queue.qsize())]
+    for i, frame in enumerate(held):
+        if frame is None or frame.id is not None or i < len(held) - buffered:
+            queue.put_nowait(frame)
+        elif not _starts_agent_turn(frame, backend):
+            queue.put_nowait(frame)
 
 
 def _input_wait_status(

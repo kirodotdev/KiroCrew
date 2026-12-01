@@ -71,6 +71,7 @@ from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from acp_cancel_answer_helpers import answer_cancels
 
 from kiro_crew.acp import runtime as rt_mod
 from kiro_crew.acp import session_handle as sh_mod
@@ -211,14 +212,23 @@ def _feed_children(handle: AcpSessionHandle, n: int, prefix: str = "sub") -> lis
 class _SilentQueue:
     """A queue that never yields a frame: the tool the parent dispatched has
     gone silent. Each poll advances wall time a little so the (tiny) stall
-    window is crossed deterministically."""
+    window is crossed deterministically. The engine's answer to the stall's
+    cancel (``answer_cancels``) is the one frame it delivers."""
+
+    def __init__(self) -> None:
+        self._items: list = []
 
     async def get(self):
+        if self._items:
+            return self._items.pop(0)
         await asyncio.sleep(0.06)
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item) -> None:
+        self._items.append(item)
+
     def qsize(self) -> int:
-        return 0
+        return len(self._items)
 
 
 _FAST_WD = WatchdogSettings(check_after_secs=0.01, tool_stall_suspect_secs=0.05)
@@ -546,6 +556,7 @@ async def test_parent_stall_is_bounded_with_two_hundred_children():
     assert handle._tool_dispatched is True
     handle._stale_eligible = False
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    answer_cancels(rt, handle._queue, 1)
 
     events = [ev async for ev in handle._dispatch_events(req_id=1, timeout=30.0)]
 
@@ -650,6 +661,7 @@ async def test_claude_backend_counts_no_children_but_oracle_still_bounds_the_par
 
     handle._stale_eligible = False
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    answer_cancels(rt, handle._queue, 1)
     events = [ev async for ev in handle._dispatch_events(req_id=1, timeout=30.0)]
     rt.send_notification.assert_awaited_once()
     assert rt.send_notification.call_args.args[0] == "session/cancel"
