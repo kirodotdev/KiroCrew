@@ -44,7 +44,8 @@
     try {
       var bootKeys = ['mc-theme', 'mc-color-theme', 'mc-lang', 'mc-onboarded', 'mc-import-onboarded', 'mc-liquid-glass-seeded']
       if (bootKeys.some(function (k) { return localStorage.getItem(k) === null })) {
-        window.__mcThemeBoot = fetch('/api/theme/boot')
+        // %BASE_URL%: this runs before the app rebases fetch onto a sub-path mount.
+        window.__mcThemeBoot = fetch('%BASE_URL%api/theme/boot')
         window.__mcThemeBoot.then(function (r) { return r.ok ? r.clone().json() : null }).then(function (d) {
           var root = document.getElementById('root')
           if (!d || (root && root.firstChild)) return

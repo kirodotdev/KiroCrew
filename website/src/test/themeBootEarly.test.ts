@@ -7,8 +7,10 @@ import type { ClientTransport } from '../api/client/transport'
 // The head script in index.html that asks for the workspace's display settings
 // before the app loads, and seeds the keys the app's first render reads.
 const html = readFileSync(path.resolve(__dirname, '..', '..', 'index.html'), 'utf8')
-const start = html.lastIndexOf('<script>', html.indexOf('__mcThemeBoot'))
-const script = html.slice(start + '<script>'.length, html.indexOf('</script>', start))
+const shell = new DOMParser().parseFromString(html, 'text/html')
+// Vite writes the build's mount path over %BASE_URL% when it builds the shell.
+const raw = Array.from(shell.scripts).find(s => s.textContent?.includes('__mcThemeBoot'))?.textContent ?? ''
+const script = raw.replaceAll('%BASE_URL%', '/proxy/kc/')
 
 const KEYS = ['mc-theme', 'mc-color-theme', 'mc-lang', 'mc-onboarded', 'mc-import-onboarded', 'mc-liquid-glass', 'mc-liquid-glass-seeded']
 const BOOT = {
@@ -43,7 +45,8 @@ describe('index.html early theme boot', () => {
   it('seeds a fresh browser with the workspace look before the app reads it', async () => {
     run()
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(fetchMock).toHaveBeenCalledWith('/api/theme/boot')
+    // Under the build's mount path: the app's own fetch rebasing is not installed yet.
+    expect(fetchMock).toHaveBeenCalledWith('/proxy/kc/api/theme/boot')
     await settle()
     expect(localStorage.getItem('mc-theme')).toBe('dark')
     expect(localStorage.getItem('mc-color-theme')).toBe('amber')
@@ -105,6 +108,13 @@ describe('api.themeBoot', () => {
     await expect(api.themeBoot()).resolves.toMatchObject({ mode: 'dark' })
     expect(send).not.toHaveBeenCalled()
     await expect(api.themeBoot()).resolves.toMatchObject({ mode: 'light' })
+    expect(send).toHaveBeenCalledWith('/api/theme/boot')
+  })
+
+  it('asks again when the head script answer was not ok', async () => {
+    const send = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ mode: 'light' }))))
+    ;(window as W).__mcThemeBoot = Promise.resolve(new Response('Not Found', { status: 404 }))
+    await expect(endpoints(send).themeBoot()).resolves.toMatchObject({ mode: 'light' })
     expect(send).toHaveBeenCalledWith('/api/theme/boot')
   })
 
