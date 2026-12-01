@@ -976,7 +976,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     liveFns.current.syncActivity()
     // The WebGL device starts after the constructor returns, so a browser without
     // WebGL fails here rather than in the try above.
-    g.ready.catch(err => {
+    // What was lit before the device was up was refused: send it again once it is.
+    g.ready.then(() => { if (!disposed && activityRef.current === activity) activity.refit() }, err => {
       if (disposed) return
       activity.dispose(); activityRef.current = null
       layer?.dispose(); layer = null; breathRef.current = null

@@ -50,7 +50,7 @@ type Config = Record<string, unknown> & {
 }
 const cosmos = vi.hoisted(() => {
   const instances: FakeGraph[] = []
-  const state = { failNext: false, deviceFails: false }
+  const state = { failNext: false, deviceFails: false, slowDevice: false }
   class FakeGraph {
     config: Config
     positions = new Float32Array()
@@ -60,8 +60,14 @@ const cosmos = vi.hoisted(() => {
     constructor(_el: HTMLElement, config: Config) {
       if (state.failNext) { state.failNext = false; throw new Error('no WebGL') }
       this.config = { ...config }; instances.push(this)
-      this.ready = state.deviceFails ? Promise.reject(new Error('no WebGL device')) : Promise.resolve()
+      this.ready = state.deviceFails ? Promise.reject(new Error('no WebGL device'))
+        : state.slowDevice ? new Promise(resolve => { this.startDevice = () => { this.started = true; resolve() } })
+        : Promise.resolve()
+      this.started = !state.slowDevice
     }
+    /** A slow device's WebGL comes up only when the test says so. */
+    started = true
+    startDevice = () => {}
     drawnCounts: number[] = []
     positionHistory: Float32Array[] = []
     setPointPositions(p: Float32Array) { this.positions = p; this.drawnCounts.push(p.length / 2); this.positionHistory.push(p) }
@@ -82,8 +88,8 @@ const cosmos = vi.hoisted(() => {
     imageSizes = new Float32Array()
     activityUploads = 0
     setPointActivity(at: Float32Array, strength: Float32Array) {
-      // The patched cosmos setter refuses activity for a different point count.
-      if (at.length !== this.positions.length / 2) return
+      // The patched cosmos setter refuses activity before its device is up or for a different point count.
+      if (!this.started || at.length !== this.positions.length / 2) return false
       this.imageIndices = at; this.imageSizes = strength; this.activityUploads++
     }
     setPointImageIndices(a: Float32Array) { this.imageIndices = a }
@@ -102,7 +108,7 @@ const cosmos = vi.hoisted(() => {
     zoomInstance = { behavior: { accept: null as null | (() => boolean), filter(f: () => boolean) { this.accept = f } } }
     destroy() {}
   }
-  return { instances, FakeGraph, set failNext(v: boolean) { state.failNext = v }, set deviceFails(v: boolean) { state.deviceFails = v } }
+  return { instances, FakeGraph, set failNext(v: boolean) { state.failNext = v }, set deviceFails(v: boolean) { state.deviceFails = v }, set slowDevice(v: boolean) { state.slowDevice = v } }
 })
 type FakeGraph = InstanceType<typeof cosmos.FakeGraph>
 vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
@@ -937,6 +943,23 @@ describe('the memory graph over every memory', () => {
     onTestFinished(() => { document.documentElement.style.removeProperty('--bg-elevated') })
     act(() => { document.documentElement.setAttribute('data-theme', 'light') })
     await waitFor(() => expect(light[3]).toBe(0))
+  })
+
+  it('lights a search that answered while the canvas device was still starting', async () => {
+    cosmos.slowDevice = true
+    onTestFinished(() => { cosmos.slowDevice = false })
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 1 }], total: 1 } as never)
+    renderTab()
+    const g = await drawn()
+    const clock = cameraClock()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
+    // Far past the frames the runner retries a refused upload.
+    for (let step = 0; step < 20; step++) await clock.frame(100)
+    expect(api.memoryGraphSearch).toHaveBeenCalled()
+    expect(g.activityUploads).toBe(0)
+    await act(async () => { g.startDevice() })
+    await clock.frame(16)
+    expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0)
   })
 
   it('counts a box selection on the server and hands the box itself to the Memories tab', async () => {
