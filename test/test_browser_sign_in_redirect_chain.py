@@ -1,0 +1,208 @@
+"""``browser_harness.sign_in_guard``: the hosts an agent ``navigate``'s own redirects add.
+
+A host joins the op's signable hosts only through a main-frame HTTP redirect, answered
+by a listed host the op may sign, to another listed host; the first main-frame answer
+that is not one ends the chain. Faked as in ``test_browser_sign_in_guard``: no
+browser, no network, no sleeps.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from test_browser_sign_in_guard import (
+    _HANG,
+    PAGE,
+    SID,
+    SIGN_IN_URL,
+    TAB,
+    Provider,
+    Relay,
+    _guard,
+    _redirect,
+    _request,
+)
+
+from kiro_crew.browser_harness import credentials, sign_in_guard
+
+
+def _loaded(url: str, *, frame: str = TAB) -> dict[str, Any]:
+    """A document response that is no redirect (a page that may move on by script)."""
+    return {
+        "method": "Fetch.requestPaused",
+        "params": {
+            "requestId": "R3",
+            "frameId": frame,
+            "resourceType": "Document",
+            "request": {"url": url},
+            "responseStatusCode": 200,
+            "responseHeaders": [],
+        },
+    }
+
+
+def _hop(url: str, to: str, *, frame: str = TAB) -> dict[str, Any]:
+    """A main-frame (or *frame*) 302 that *url* answers, to *to*."""
+    event = _redirect(to, frame=frame)
+    event["params"]["request"]["url"] = url
+    return event
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_the_navigation_itself_followed_is_signed_for_its_host() -> None:
+    # The agent opened example.com; it 302s to app.example.com (listed), which bounces
+    # to sign-in. That host is the navigation's own, so it is signed, for itself only.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, "https://example.com/")
+    hop = _redirect("https://app.example.com/x")
+    hop["params"]["request"]["url"] = "https://example.com/"
+    await guard.on_event(TAB, SID, hop)
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
+    await guard.on_event(TAB, SID, _redirect())
+    assert [asked[1] for asked in provider.asked] == ["https://app.example.com"]
+    (cookie,) = relay.methods("Storage.setCookies")[0]["cookies"]
+    assert cookie["url"] == "https://app.example.com"
+    assert guard.take(TAB)[-1]["outcome"] == "signed_in"
+
+
+@pytest.mark.asyncio
+async def test_a_listed_redirect_chain_signs_the_host_it_ends_on_for_itself() -> None:
+    # example.com 302s to www.example.com, which 302s to app.example.com, which bounces
+    # to sign-in: every hop is a listed host's own redirect, so the last one is signed.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, "https://example.com/")
+    await guard.on_event(TAB, SID, _hop("https://example.com/", "https://www.example.com/"))
+    await guard.on_event(TAB, SID, _hop("https://www.example.com/", PAGE))
+    await guard.on_event(TAB, SID, _redirect())
+    assert guard._requested[TAB] == {"example.com", "www.example.com", "app.example.com"}
+    assert [asked[1] for asked in provider.asked] == ["https://app.example.com"]
+    (cookie,) = relay.methods("Storage.setCookies")[0]["cookies"]
+    assert cookie["url"] == "https://app.example.com"
+    assert guard.take(TAB)[-1]["outcome"] == "signed_in"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("opened", "chain"),
+    [
+        # The agent opened a site off the lists, which redirects to a listed one.
+        ("https://example.org/", [_hop("https://example.org/", PAGE)]),
+        # A listed site redirects off the lists, and that site redirects to a listed one.
+        (
+            "https://example.com/",
+            [
+                _hop("https://example.com/", "https://example.org/"),
+                _hop("https://example.org/", PAGE),
+            ],
+        ),
+        # The listed site the agent opened answered over plain http.
+        ("http://example.com/", [_hop("http://example.com/", PAGE)]),
+    ],
+    ids=["off-list-start", "off-list-hop", "plain-http-start"],
+)
+async def test_a_redirect_from_a_host_off_the_lists_gets_no_cookies(
+    opened: str, chain: list[dict[str, Any]]
+) -> None:
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, opened)
+    for event in chain:
+        await guard.on_event(TAB, SID, event)
+    await guard.on_event(TAB, SID, _redirect())
+    assert guard._requested[TAB] == {sign_in_guard.host_of(opened)}
+    assert provider.asked == [] and relay.methods("Storage.setCookies") == []
+    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_from_a_host_dropped_from_the_settings_gets_no_cookies() -> None:
+    # browser.credentials.domains as they read at the redirect lack example.com, so its
+    # redirect is judged as one from a host off the lists.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.settings_of = lambda _p: credentials.CredentialSettings(True, ("app.example.com",))
+    guard.begin(TAB, "https://example.com/")
+    await guard.on_event(TAB, SID, _hop("https://example.com/", PAGE))
+    await guard.on_event(TAB, SID, _redirect())
+    assert guard._requested[TAB] == {"example.com"} and provider.asked == []
+    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "moved",
+    [
+        # The opened page moves the tab to a listed site, whose page bounces to sign-in.
+        [_loaded(PAGE), _request(SIGN_IN_URL, "Document")],
+        # The opened page moves the tab to a listed site that redirects to sign-in.
+        [_redirect()],
+        # The opened page moves the tab to its own host, which redirects to a listed site.
+        [_hop("https://example.com/go", PAGE), _redirect()],
+    ],
+    ids=["then-page-bounce", "then-redirect", "then-own-host-redirect"],
+)
+async def test_a_page_that_moves_itself_by_script_gets_no_cookies(
+    moved: list[dict[str, Any]],
+) -> None:
+    # example.com answers a page (a 200, no redirect): what its script does next is
+    # the page's choice, not the navigation's, so no other site is signed.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, "https://example.com/")
+    await guard.on_event(TAB, SID, _loaded("https://example.com/"))
+    for event in moved:
+        await guard.on_event(TAB, SID, event)
+    assert guard._requested[TAB] == {"example.com"}
+    assert provider.asked == [] and relay.methods("Storage.setCookies") == []
+    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_outside_the_agents_navigate_gets_no_cookies() -> None:
+    # A frame's redirect adds nothing, nor does a redirect once the op has ended or one
+    # in an op that is not a navigate (a click), so app.example.com is never signed.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, "https://example.com/")
+    await guard.on_event(TAB, SID, _hop("https://example.com/", PAGE, frame="F-child"))
+    await guard.on_event(TAB, SID, _redirect())
+    guard.end(TAB)
+    await guard.on_event(TAB, SID, _hop("https://example.com/", PAGE))
+    await guard.on_event(TAB, SID, _redirect())
+    guard.allow(TAB, "https://example.com/")
+    await guard.on_event(TAB, SID, _hop("https://example.com/", PAGE))
+    await guard.on_event(TAB, SID, _redirect())
+    assert provider.asked == [] and relay.methods("Storage.setCookies") == []
+    reasons = [o["reason"] for o in guard.take(TAB)]
+    assert reasons == ["origin_not_requested"] * 3
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_judged_as_its_op_ends_leaves_the_next_op_alone() -> None:
+    # The op ends, and the next navigate starts, while a redirect off the lists is still
+    # being judged: that answer neither adds to nor ends the next op's chain.
+    import asyncio
+
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    asked, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_ceiling(_keys: list[str]) -> bool:
+        asked.set()
+        await release.wait()
+        return False
+
+    guard.browse_denied = slow_ceiling
+    guard.begin(TAB, "https://example.com/")
+    off_list = _hop("https://example.com/", "https://example.org/")
+    judged = asyncio.ensure_future(guard.on_event(TAB, SID, off_list))
+    await asyncio.wait_for(asked.wait(), _HANG)
+    guard.end(TAB)
+    guard.begin(TAB, "https://example.com/")
+    release.set()
+    await asyncio.wait_for(judged, _HANG)
+    assert guard._requested[TAB] == {"example.com"} and TAB in guard._redirecting
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]

@@ -588,13 +588,22 @@ whose response redirected (or of the page the tab is on, for a script that went 
 the sign-in host itself), never the sign-in URL, and it must be `https`, in both
 domain lists, not a sign-in host, and either a host the agent asked for in the
 op now running (its `navigate` URL, or a `tabs new` URL for the tab it opens; a
-`tabs new` that reuses a blank current tab counts for that tab), a host that
-`navigate`'s main frame loaded or was redirected to while that op ran, after it
-had loaded the host the op asked for (a site moved to a new domain by a redirect
-or by its own page, a signer hop on the way to the site), or a host already signed
-in that browser context (`origin_not_requested` otherwise). A frame's load adds
-nothing, a sign-in host is never added, and nothing carries over to the next op.
-A page's own `fetch` or XHR to a sign-in host is failed and signs nothing. The sign is
+`tabs new` that reuses a blank current tab counts for that tab), a host an HTTP
+redirect of that `navigate` led to, or a host already signed in that browser
+context (`origin_not_requested` otherwise). A redirect adds the host it leads to
+only while it is part of the navigation the agent started: a main-frame
+`Document` answer of 301, 302, 303, 307 or 308 with a `Location` (the redirect
+signal `Fetch.requestPaused` carries), answered by the host the op asked for or a
+host an earlier redirect in it added, where both hosts are `https` and each passes
+the same check a sign makes now (both domain lists, not a sign-in host, the live
+settings, the governance ceiling). So only a listed host picks which listed host
+is signed. The first main-frame answer that does not extend that chain ends it for
+the rest of the op: a page that loads (whatever its script does next), a redirect
+from or to a host off the lists, or one over plain `http`. The redirect to a
+sign-in host leaves the chain as it is, since it is failed and the navigation goes
+nowhere, so the op's re-open of the same URL follows the same chain. A page that
+moves itself by script, a frame, a `tabs new`, any other op, and the next op add
+nothing. A page's own `fetch` or XHR to a sign-in host is failed and signs nothing. The sign is
 registered before its request is answered, so the op that waits for it
 (`settle`) always sees it. One sign runs per context and host; a host
 signed under 30 s ago that bounces again is not signed again
