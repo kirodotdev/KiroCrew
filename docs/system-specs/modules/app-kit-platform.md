@@ -8692,8 +8692,13 @@ A refusal is
 SEL-audited as `agent_turn` (`spawn_sdk._audit_spawn_denied`) and raises
 `AgentTurnRefused`, a `PermissionError`. With no policy and no profile both
 questions permit, so an ungoverned host runs as before. Every tool the agent calls
-is still gated. An app turn is not a person's, and no session applier reads its
-stream, so `run` streams with `person_only_directive_refuser`
+is still gated. On a backend where Crew fires the agent spec's own `hooks` (KAS,
+goose, opencode, strands), `run` also hands `stream_and_collect` the session's
+`channel_spec_hooks.SessionSpecGate`, so the running agent's spec PreToolUse hooks
+are asked before the hook gate and the approval prompt, as on the other unattended
+turns: an exit 2 refuses the call, and a spec that cannot be read refuses every
+call. An app turn is not a person's, and no session
+applier reads its stream, so `run` streams with `person_only_directive_refuser`
 (`dashboard/session_directive_apply.py`, as a cron turn and a workflow step do): a
 completed `set_project`, `reset_conversation`, `chat_tag` or `suggest_followup`
 call is refused with `refuse_user_origin_directive` (its wording, and a SEL `denied`
@@ -8734,7 +8739,8 @@ Writers: `apps/agent_turn_sdk.py`, `apps/untrusted_text_sdk.py`, `apps/context.p
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
-`test/test_app_agent_turn_approval.py`, `test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_approval.py`, `test/test_app_agent_turn_spec_gate.py`,
+`test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 

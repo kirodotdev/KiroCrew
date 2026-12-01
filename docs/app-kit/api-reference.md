@@ -2650,8 +2650,12 @@ nobody answers). When the owner runs the gateway in the `auto` approval mode
 (Settings, `agent.approval_mode`), that call runs without a prompt, as a channel
 chat's does, but only when the turn runs one of your app's own agents (the ones
 your manifest declares); a turn on the host's default agent or another app's
-agent still asks, and so does a host policy that denies `trust`. `run_oneshot`
-rejects every tool. The operator's `capabilities.spawn` row for your app bounds
+agent still asks, and so does a host policy that denies `trust`. Before all of that,
+on a backend where the host runs the agent spec's own `hooks` (KAS, goose, opencode,
+strands), the running agent's `preToolUse` hooks (on KAS also the owner's own
+`preToolUse` hook files) are asked first: one that exits 2 refuses the call, and an
+agent spec the host cannot read refuses every call.
+`run_oneshot` rejects every tool. The operator's `capabilities.spawn` row for your app bounds
 which agents you may run, as it does for `ctx.spawn`: when spawning is off for your
 app, or the agent (for `agent=""`, the default agent; for `run_oneshot`,
 `kirocrew-lite`) is outside its `agents` scope, the call raises `AgentTurnRefused`
