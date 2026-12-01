@@ -81,8 +81,6 @@ apps/builtins/issue_radar/backend/crew_runtime_prompt.py::_brief_cache
 apps/builtins/issue_radar/backend/gitlab_client.py::_glab_bin_cache
 apps/builtins/issue_radar/backend/routes.py::_probe_memo
 apps/builtins/issue_radar/backend/watch.py::_watch_task
-apps/builtins/mochi/hooks.py::_runtime
-apps/builtins/mochi/hooks.py::_spawn_fn
 apps/builtins/ops_mission_control/backend/providers/incidentio.py::_roster_cache
 apps/builtins/ops_mission_control/backend/providers/schedule_file.py::_login_cache
 apps/builtins/ops_mission_control/backend/registry.py::_registry

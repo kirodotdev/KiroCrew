@@ -11,7 +11,6 @@ BUILTIN_NAMES: list[str] = [
     "dev_fleet",
     "issue_radar",
     "ops_mission_control",
-    "mochi",
 ]
 
 # Deploy-web lives in the core deploy module, not as a separate builtin.

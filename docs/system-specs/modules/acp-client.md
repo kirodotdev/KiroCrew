@@ -3331,8 +3331,8 @@ Resolving that invocation probes the filesystem and `PATH` for the `kirocrew`
 launcher, so the KAS harness does it in its `session_extras` thread
 (`kas_agents.resolve_managed_entries`) and carries the result on
 `SessionExtras.managed_entries`; the hoist itself does no I/O on the event loop.
-The builtin app servers that run Kiro Crew's own code (`mochi:mochi`)
-are hoisted and tokened the same way, because KAS never reaches
+The builtin app servers that run Kiro Crew's own code (none ships one
+today; `mochi:mochi` was the shape) are hoisted and tokened the same way, because KAS never reaches
 `kiro_control_plane_servers` and without the element every call refuses as
 `identity_unattestable` (on kiro-cli and on KAS alike). The same
 thread resolves them (`kas_app_identity.resolve_app_identity_launches`, carried

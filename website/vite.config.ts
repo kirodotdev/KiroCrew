@@ -728,6 +728,15 @@ const APP_WINDOWS_ROOT = fileURLToPath(new URL('./src/apps', import.meta.url))
 /** Keep in sync with `APP_WINDOW_URL_PREFIX` in `dashboard/server.py`. */
 const APP_WINDOW_URL_PREFIX = 'app-windows'
 
+/** Art an app window imports as text (`?raw`) from `src/apps/<app>/assets/`. */
+const APP_WINDOW_RAW_ASSET = /[\\/]src[\\/]apps[\\/]([a-z0-9_-]+)[\\/]assets[\\/][^?]+\?raw$/
+
+/** The `codeSplitting` chunk name for such art, `<app>-assets`, or `null`. */
+function appWindowAssetChunk(id: string): string | null {
+  const match = APP_WINDOW_RAW_ASSET.exec(id)
+  return match ? `${match[1]}-assets` : null
+}
+
 function appWindowEntries(): Record<string, string> {
   const entries: Record<string, string> = {}
   if (!existsSync(APP_WINDOWS_ROOT)) return entries
@@ -1200,6 +1209,18 @@ export default defineConfig({
               name: 'vendor-graph',
               priority: 20,
               test: /[\\/]node_modules[\\/](vis-network|vis-data|vis-util|sigma|graphology|graphology-[^\\/]+|cytoscape)[\\/]/,
+            },
+            {
+              // The art an app window imports as text from its app's assets folder
+              // (SVG and Lottie JSON), in one chunk per app, `<app>-assets`. It is
+              // most of a window bundle's bytes and changes apart from the window
+              // code, so it caches apart, and the chunk an app's windows share keeps
+              // to the default budget in scripts/check-bundle-size.mjs instead of
+              // carrying the art inside it. Not a lazy boundary: every window that
+              // imports the art loads this chunk with it.
+              name: appWindowAssetChunk,
+              priority: 10,
+              test: (id) => appWindowAssetChunk(id) !== null,
             },
             // The first load in a handful of chunks instead of ~345. Left to
             // automatic chunking, every set of lazy pages that shares a module got
