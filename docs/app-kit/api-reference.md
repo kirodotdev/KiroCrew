@@ -2813,8 +2813,7 @@ print(done.reply, done.resume)
 
 It returns a `PooledTurn(reply, resume)`. A malformed `label`, `model` or `effort`
 raises `ValueError`, and a refused `work_dir` or agent `AgentTurnRefused`; each refusal
-leaves a Security Event Log row. `pool.max_concurrent` and `pool.in_flight` read the
-bound and the tasks holding a place.
+leaves a Security Event Log row.
 
 ### Chat launch preparation (`ctx.chat_launch`, level 33)
 

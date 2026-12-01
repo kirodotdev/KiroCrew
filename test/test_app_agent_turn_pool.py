@@ -312,12 +312,12 @@ def test_a_malformed_value_is_refused_before_a_session_opens(tmp_path, denials, 
 
 def test_the_bound_is_shared_lowered_and_never_past_the_ceiling(tmp_path):
     sdk = _sdk(_Manager(), tmp_path)
-    assert sdk.pool().max_concurrent == DEFAULT_MAX_CONCURRENT
-    assert sdk.pool(max_concurrent=2).max_concurrent == 2
+    assert sdk.pool()._bound.width == DEFAULT_MAX_CONCURRENT
+    assert sdk.pool(max_concurrent=2)._bound.width == 2
     # Another pool of the same app, and one from a rebuilt SDK, share that bound.
-    assert sdk.pool().max_concurrent == 2
-    assert _sdk(_Manager(), tmp_path).pool().max_concurrent == 2
-    assert sdk.pool(max_concurrent=10_000).max_concurrent == MAX_CONCURRENT_CEILING
+    assert sdk.pool()._bound.width == 2
+    assert _sdk(_Manager(), tmp_path).pool()._bound.width == 2
+    assert sdk.pool(max_concurrent=10_000)._bound.width == MAX_CONCURRENT_CEILING
     for bad in ("3", 2.5, True, None):
         with pytest.raises(TypeError):
             sdk.pool(max_concurrent=bad)  # type: ignore[arg-type]
@@ -350,7 +350,7 @@ def test_no_more_tasks_run_at_once_than_the_bound(tmp_path, monkeypatch, admitte
         await full.wait()
         # Each task asks for its place before any other await, so the three past the
         # bound are already waiting by the time two have reached the stream.
-        assert pool.in_flight == width
+        assert pool._bound.active == width
         assert len(pool._bound._waiters) == 3
         release.set()
         return [t.reply for t in await asyncio.gather(*tasks)]
@@ -381,7 +381,7 @@ def test_a_waiting_task_that_is_cancelled_gives_up_nothing(tmp_path, monkeypatch
         gate.set()
         done = await first
         after = await pool.run("third", agent="a1")
-        return pool.in_flight, done.reply, after.reply
+        return pool._bound.active, done.reply, after.reply
 
     assert _run(_main()) == (0, "first", "third")
 

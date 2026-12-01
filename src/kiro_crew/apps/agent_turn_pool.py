@@ -272,16 +272,6 @@ class AgentTurnPool:
         if max_concurrent:
             self._bound.set_width(min(max_concurrent, MAX_CONCURRENT_CEILING))
 
-    @property
-    def max_concurrent(self) -> int:
-        """How many of this app's pooled tasks may run at once."""
-        return self._bound.width
-
-    @property
-    def in_flight(self) -> int:
-        """How many of this app's pooled tasks hold a place now."""
-        return self._bound.active
-
     async def run(
         self,
         text: str,
