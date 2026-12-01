@@ -158,9 +158,11 @@ function layerLabel(layer: UsageSeriesLayer, by: UsageSeriesDimension, oldest: s
 export function TokenStackedAreaChart({ metric = 'credits' }: { metric?: UsageSeriesMetric } = {}) {
   const fmtValue = metric === 'cost' ? formatCost : fmtCredits
   // Axis ticks: compact, and in dollars (`$3K`) when the chart stacks dollars.
+  // The zero minimum is explicit because some engines (Node 22's V8) otherwise
+  // pad a compact currency to cents: `$3.00K`, `$0.00`.
   const fmtTick = (value: number) =>
     metric === 'cost'
-      ? fmtCurrency(value, 'USD', { notation: 'compact', maximumFractionDigits: 2 })
+      ? fmtCurrency(value, 'USD', { notation: 'compact', minimumFractionDigits: 0, maximumFractionDigits: 2 })
       : value === 0 ? fmtNumber(0) : fmtCompact(value)
   const [prefs, setPrefs] = useState<Prefs>(readPrefs)
   const [hover, setHover] = useState<number | null>(null)
