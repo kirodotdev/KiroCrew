@@ -26,7 +26,9 @@ beforeEach(() => {
   for (const k of KEYS) localStorage.removeItem(k)
   delete (window as W).__mcThemeBoot
   delete document.documentElement.dataset.reduceTransparency
-  document.body.innerHTML = '<div id="root"></div>'
+  const root = document.createElement('div')
+  root.id = 'root'
+  document.body.replaceChildren(root)
   fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify(BOOT), { status: 200 })))
   vi.stubGlobal('fetch', fetchMock)
 })
@@ -34,7 +36,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   for (const k of KEYS) localStorage.removeItem(k)
   delete (window as W).__mcThemeBoot
-  document.body.innerHTML = ''
+  document.body.replaceChildren()
 })
 
 describe('index.html early theme boot', () => {
@@ -72,7 +74,7 @@ describe('index.html early theme boot', () => {
 
   it('leaves an answer that lands after the app rendered to the app', async () => {
     run()
-    document.getElementById('root')!.innerHTML = '<div></div>'
+    document.getElementById('root')!.append(document.createElement('div'))
     await settle()
     for (const k of KEYS) expect(localStorage.getItem(k)).toBeNull()
     expect(document.documentElement.dataset.reduceTransparency).toBeUndefined()
