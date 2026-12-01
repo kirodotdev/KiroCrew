@@ -65,13 +65,15 @@ def _config(
     return cfg
 
 
-def _grant_researcher(cfg: KiroCrewConfig, slot_key: str = "chat-cov-1") -> None:
+async def _grant_researcher(cfg: KiroCrewConfig, slot_key: str = "chat-cov-1") -> None:
     """Write the member's private session grant, as an owner-gated route would.
 
     A turn only confirms a grant that already exists; these turns exercise
-    model selection, not admission, so the grant is written up front.
+    model selection, not admission, so the grant is written up front, off the
+    loop so the metadata rename keeps its Windows retry.
     """
-    bind_private_session_store(f"dashboard:{slot_key}", cfg.agents["researcher"].memory_store)
+    store = cfg.agents["researcher"].memory_store
+    await asyncio.to_thread(bind_private_session_store, f"dashboard:{slot_key}", store)
 
 
 def _pin_sync_accessors(client) -> None:
@@ -209,7 +211,7 @@ class TestRunChatDefaultModel:
     async def test_crew_pin_outranks_the_global_default(self, tmp_path, _runner_config):
         cfg = _config(tmp_path, crew_model=CREW_PIN)
         _runner_config(cfg)
-        _grant_researcher(cfg)
+        await _grant_researcher(cfg)
         state, _client = _turn_state(tmp_path)
         slot = _slot()
         slot.agent = "researcher"
@@ -224,7 +226,7 @@ class TestRunChatDefaultModel:
     async def test_explicit_slot_pin_is_untouched(self, tmp_path, _runner_config):
         cfg = _config(tmp_path, crew_model=CREW_PIN)
         _runner_config(cfg)
-        _grant_researcher(cfg)
+        await _grant_researcher(cfg)
         state, _client = _turn_state(tmp_path)
         slot = _slot()
         slot.agent = "researcher"
@@ -406,7 +408,7 @@ class TestLiveSessionFollowsDefaultChange:
     async def test_a_session_already_on_the_bot_model_is_kept(self, tmp_path, _runner_config):
         cfg = _config(tmp_path, crew_model=CREW_PIN)
         _runner_config(cfg)
-        _grant_researcher(cfg)
+        await _grant_researcher(cfg)
         state = self._live_state(tmp_path, CREW_PIN)
         slot = _slot()
         slot.agent = "researcher"
@@ -643,7 +645,7 @@ class TestInheritingSlotStaysUnpinned:
         cfg = _config(tmp_path, crew_model=CREW_PIN, default="auto")
         _runner_config(cfg)
         if agent:
-            _grant_researcher(cfg)
+            await _grant_researcher(cfg)
         state, client = _turn_state(tmp_path)
         client.client._model = self.SERVED
         slot = _slot()
@@ -662,7 +664,7 @@ class TestInheritingSlotStaysUnpinned:
         """A Bot thread with no pick of its own keeps following the Bot's model."""
         cfg = _config(tmp_path, crew_model=CREW_PIN, default="auto")
         _runner_config(cfg)
-        _grant_researcher(cfg)
+        await _grant_researcher(cfg)
         state, client = _turn_state(tmp_path)
         if mid_turn:
             self._learns_mid_turn(client, self.SERVED)
