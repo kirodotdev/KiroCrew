@@ -287,9 +287,28 @@ export function ComputerUsePanel() {
     )
   }
 
+  // A re-read that failed while the page holds the last answer: whichever view that
+  // answer shows stays, with this notice and Retry at the top of its section. The
+  // notice says the shown values are the last ones read, not that nothing loaded.
+  // Each view says whether it may hand off: only the form holds drafts.
+  const rereadFailed = (askAgent: boolean) =>
+    cfgQ.isError ? (
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <ErrorNotice
+          className="flex-1 min-w-[16rem]"
+          message={i18nT('pages.sessionsTab.could_not_refresh')}
+          askAgent={askAgent}
+          testId="cu-reread-error"
+        />
+        <Btn onClick={() => cfgQ.refetch()}>{i18nT('pages.settings.computerUsePanel.retry')}</Btn>
+      </div>
+    ) : null
+
   if (!cfg.supported) {
     return (
       <SettingsSection title={i18nT('pages.settings.computerUsePanel.computer_use')} badge={platformBadge}>
+        {/* This view has no field to type in, so the notice offers the hand-off. */}
+        {rereadFailed(true)}
         <SettingsCard>
           <div className="text-[13px] text-muted">
             {cfg.reason || i18nT('pages.settings.computerUsePanel.computer_use_not_available', { platform: cfg.platform })}
@@ -333,6 +352,9 @@ export function ComputerUsePanel() {
       {/* One card, like Settings > Browser: the switch, the status in a few
           words and ONE primary action for the current state. */}
       <SettingsSection title={i18nT('pages.settings.computerUsePanel.computer_use')} badge={platformBadge}>
+        {/* No hand-off: the `draftNodes` / `draftWidth` fields in this section are
+            live numeric drafts; the navigation would unmount a half-typed limit. */}
+        {rereadFailed(false)}
         <SettingsCard>
           <div data-testid="cu-main-card">
             <SettingsToggle

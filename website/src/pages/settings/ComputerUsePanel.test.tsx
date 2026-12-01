@@ -505,11 +505,14 @@ describe('ComputerUsePanel when the config read fails', () => {
   beforeEach(() => vi.clearAllMocks())
 
   const LOAD_ERROR = /could not load computer-use settings/i
+  // The re-read notice says the values on screen are the last ones read; the
+  // first-load string would say nothing loaded while the form is up.
+  const REREAD_FAILED = /showing the last values we read/i
 
-  it('keeps the form and the restart note when only the re-read after a save fails', async () => {
+  it('keeps the form and the restart note when only the re-read after a save fails, and says so beside it', async () => {
     // A save that flips the switch restarts sessions, so the read that follows it
-    // can fail while the gateway is busy. The panel already holds the answer it
-    // showed a moment ago, and a good save must not be followed by a load error.
+    // can fail while the gateway is busy. The panel keeps the answer it showed a
+    // moment ago, says the re-read failed, and offers Retry beside the form.
     const { queryClient } = await renderPanel()
     const get = api.getComputerUseConfig as ReturnType<typeof vi.fn>
     get.mockRejectedValue(new Error('gateway restarting'))
@@ -520,9 +523,35 @@ describe('ComputerUsePanel when the config read fails', () => {
     await waitFor(() => expect(api.saveComputerUseConfig).toHaveBeenCalled())
     await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(1))
     await waitFor(() => expect(queryClient.getQueryState(['computer-use-config'])?.status).toBe('error'))
-    expect(screen.queryByText(LOAD_ERROR)).not.toBeInTheDocument()
     expect(screen.getByRole('switch', { name: ENABLE_LABEL })).toBeInTheDocument()
     expect(await screen.findByText(/chat sessions were restarted/i)).toBeInTheDocument()
+    expect(screen.getByText(REREAD_FAILED)).toBeInTheDocument()
+    expect(screen.queryByText(LOAD_ERROR)).not.toBeInTheDocument()
+    // No hand-off beside the form's numeric drafts.
+    expect(within(screen.getByTestId('cu-reread-error')).queryByRole('button', { name: /ask the agent/i })).toBeNull()
+    get.mockResolvedValue(snapshot({ enabled: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByText(REREAD_FAILED)).not.toBeInTheDocument())
+    expect(screen.getByRole('switch', { name: ENABLE_LABEL })).toBeInTheDocument()
+  })
+
+  it('keeps an unsupported answer on screen when a later read fails, and says so with Retry', async () => {
+    const unsupported = snapshot({ supported: false, platform: 'windows', reason: 'the Windows UI Automation driver could not be loaded on this host' })
+    const { queryClient } = await renderPanel(unsupported)
+    expect(await screen.findByText(/could not be loaded on this host/i)).toBeInTheDocument()
+    const get = api.getComputerUseConfig as ReturnType<typeof vi.fn>
+    get.mockRejectedValue(new Error('gateway restarting'))
+    void queryClient.invalidateQueries({ queryKey: ['computer-use-config'] })
+    await waitFor(() => expect(queryClient.getQueryState(['computer-use-config'])?.status).toBe('error'))
+    expect(screen.getByText(/could not be loaded on this host/i)).toBeInTheDocument()
+    expect(await screen.findByText(REREAD_FAILED)).toBeInTheDocument()
+    expect(screen.queryByText(LOAD_ERROR)).not.toBeInTheDocument()
+    // Nothing to type in this view, so the notice offers the hand-off.
+    expect(within(screen.getByTestId('cu-reread-error')).getByRole('button', { name: /ask the agent/i })).toBeInTheDocument()
+    get.mockResolvedValue(unsupported)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByText(REREAD_FAILED)).not.toBeInTheDocument())
+    expect(screen.getByText(/could not be loaded on this host/i)).toBeInTheDocument()
   })
 
   it('still shows the error card and Retry when the first read fails', async () => {
