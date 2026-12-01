@@ -281,4 +281,25 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # The owner or a teammate, as the Discord config read
     # (messaging_api/discord_settings.py); one read-only call to Discord, writes nothing.
     ("GET", "/api/discord/intents"): RouteAccess("discord.intents.read", UNSTABLE),
+    # The machine owner alone (handlers/gateway_cutover.py): the shared owner gate, with
+    # this path among teammate_access's owner-only routes, so a teammate, an app token
+    # and an internal caller are refused. Writes the live-target pointer and restarts
+    # the gateway into the checkout it names.
+    ("POST", "/api/gateway/live-target/cutover"): RouteAccess(
+        "gateway.live_target.cutover", UNSTABLE
+    ),
+    # Only an app token whose app holds the route's exact permissions.api entry
+    # (handlers/gateway_cutover.py). Reads the pointer state; writes nothing.
+    ("GET", "/api/gateway/live-target"): RouteAccess("gateway.live_target.read", UNSTABLE),
+    # The same gate: take, renew and release a removal lease, which holds a cutover off
+    # while it lives.
+    ("POST", "/api/gateway/live-target/removal-lease"): RouteAccess(
+        "gateway.live_target.removal_lease.take", UNSTABLE
+    ),
+    ("PUT", "/api/gateway/live-target/removal-lease"): RouteAccess(
+        "gateway.live_target.removal_lease.renew", UNSTABLE
+    ),
+    ("DELETE", "/api/gateway/live-target/removal-lease"): RouteAccess(
+        "gateway.live_target.removal_lease.release", UNSTABLE
+    ),
 }

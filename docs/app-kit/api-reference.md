@@ -3079,6 +3079,36 @@ the same `source_path` to save a new version of the artifact made from that file
 list with `?source_path=` to find it again. The workflow routes refuse every app token,
 and every cron job or subagent an app owns, whatever the manifest declares.
 
+#### Live-target routes
+
+Level 34. The Gateway runs from one checkout of its repository, and can be pointed at
+another of that repository's worktrees and restarted into it: the cutover. Three routes
+expose it, and only through exact entries (an entry that starts with `=`): a broader
+entry that matches the path admits your token past the scope check and is refused by the
+route all the same.
+
+- `GET /api/gateway/live-target`, declared as `=/api/gateway/live-target`, answers
+  `{ok, live, staged, staged_cancel_available, previous, live_verified}`: the checkout
+  the Gateway runs from, the one a cutover has staged for its next start, whether that
+  stage can be cancelled without a restart, the one-level undo target, and `false` in
+  `live_verified` when the Gateway cannot confirm the checkout it runs. Add `?fresh=1` to
+  skip the caches. Paths only.
+- `/api/gateway/live-target/removal-lease`, declared as
+  `=/api/gateway/live-target/removal-lease`, holds a cutover off while you remove a
+  worktree: `POST {path}` answers `{ok, granted, token}`, `PUT {token}` renews it
+  (`{ok, renewed}`; renew every 10 seconds, it lapses 30 seconds after the last), and
+  `DELETE {token}` releases it. `granted: false` is a normal answer: a cutover is in
+  flight or has committed, or a start from that checkout runs. A lease only delays a
+  cutover; keep the token to yourself, since it is what renews and releases the lease.
+- `POST /api/gateway/live-target/cutover` is the cutover itself, with
+  `{path, dry_run?, expected_staged?, undo?}`. It is the machine owner's alone: your
+  page calls it with the person's session through a declared
+  `=/api/gateway/live-target/cutover`, and your app's token, a Shared Crew teammate and
+  every other caller are refused `403 owner_only`. The Gateway checks the target itself:
+  a worktree its own `git worktree list` names for the repository it runs from, a real
+  directory the operator owns, holding the package. Refusals come back as `ok: false`
+  with a `code`; `dry_run` answers the `plan` without changing anything.
+
 ### Verified download (`ctx.verified_download`)
 
 Level 20. One file your app installs from the internet (a compiler, an engine archive),
@@ -3341,8 +3371,10 @@ the chat slots' crew log (`append_log_entry` and `read_log`), and level 31 adds
 [`ctx.is_local_internal_caller`](#local-internal-caller-ctxis_local_internal_caller) and one
 JSON document from each of the `kirocrew pod` read verbs (`pod url --json` and
 `pod logs --json`, and the service unit and home in `pod status --json`), level 32 adds
-`permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli), and level 33 adds
-the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`); each level
+`permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli), level 33 adds
+the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`), and level
+34 adds the [live-target routes](#live-target-routes) under `/api/gateway/live-target`;
+each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one

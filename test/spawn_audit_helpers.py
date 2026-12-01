@@ -856,6 +856,15 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "doctor_checks/resources.py::_tmpfiles_ages",
         "cli_server.py::_logs_cmd",
         "cli_server_restart.py::_spawn_detached_gateway",
+        # Foreground last-resort restart (a cutover on a host with no drivable
+        # service manager): a detached `kirocrew restart --port <marker port>`,
+        # fixed argv whose binary is validated (basenamed kirocrew, absolute,
+        # executable) from the gateway's own keystone-fenced run-marker — never
+        # agent input. Deliberately NOT sandboxed for the same reason as
+        # cli_server_restart.py::_spawn_detached_gateway above: the child must
+        # outlive and REPLACE the gateway (kill + respawn + own session), which a
+        # scoped/sandboxed child cannot do.
+        "service/gateway_backends.py::default_detached_spawn",
         "cli_server_update.py::_update",
         # `git ls-remote` for a checkout on no branch, split out of _update: the
         # same `git` the fetch runs, under the same env, after the same source-pin

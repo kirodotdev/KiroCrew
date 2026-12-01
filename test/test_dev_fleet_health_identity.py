@@ -23,6 +23,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 
 from kiro_crew.apps.builtins.dev_fleet import http_api, live, runtime, server
+from kiro_crew.gateway_cutover import host_tools
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
 
@@ -143,7 +144,7 @@ async def test_a_read_that_raises_answers_null_and_is_reused_for_the_ttl(monkeyp
     monkeypatch.setattr(live, "_gateway_start_id", start_id)
     callers = _Callers()
 
-    with caplog.at_level(logging.DEBUG, logger=runtime.logger.name):
+    with caplog.at_level(logging.DEBUG, logger=host_tools.logger.name):
         assert await callers.health() == (200, {"status": "ok", "start_id": None})
     assert "start identity read failed" in caplog.text
     assert await callers.health() == (200, {"status": "ok", "start_id": None})

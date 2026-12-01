@@ -316,7 +316,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_usage_account,
     _fresh_aws_bin_dir_trust,
     _fresh_config_load_debug_memories,
-    _fresh_dev_fleet_service_reads,
     _fresh_hardlink_spec_warnings,
     _fresh_harness_floor_warnings,
     _fresh_orphan_scan_skip_warning,
@@ -437,6 +436,10 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
 # MCP-gateway per-test resets, split from conftest_resets for the file-line cap.
 from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stub_agent_bindings,
+)
+from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for pytest and importers
+    _cutover_spawns_through_dev_fleet_seam,
+    _fresh_dev_fleet_service_reads,
 )
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
