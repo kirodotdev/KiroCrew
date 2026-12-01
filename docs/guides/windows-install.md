@@ -396,6 +396,8 @@ while the other 503s. Concretely:
 
 ## Per-feature status on Windows
 
+<!-- docs-lint: wrong-on-purpose compiler_sandbox_unavailable, git_sandbox_unavailable -->
+
 | Feature | Status on Windows |
 |---------|-------------------|
 | Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); the Kiro CLI harness delegates to Kiro CLI's built-in sandbox only while the installed kiro-cli runs its v2 engine, and once kiro-cli offers v3 a Kiro CLI pick runs on KAS, unconfined or refused like any KAS chat (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |

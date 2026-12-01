@@ -5215,7 +5215,7 @@ between `on` and `shadow` reuses the instance. Builds use `StoreIndex.child_time
 An older stored format reads `stale` and rebuilds with format 2's `ascii` term
 tokenizer, which keeps each normalized Python term whole, including non-ASCII marks.
 The log has a hard bound that every writer enforces as it appends: the
-`memory_index_log_bound` trigger, once a new row is `changelog.MAX_ROWS` (4,096)
+`bound` trigger (named with `changelog._TRIGGER_PREFIX`), once a new row is `changelog.MAX_ROWS` (4,096)
 seqs past the oldest one, deletes every row and leaves one `overflow` row. The
 counter keeps growing, so an index that had not applied the dropped rows sees a gap
 (`oldest_seq > applied_seq + 1`) and rebuilds. Whoever owns the index, and whatever

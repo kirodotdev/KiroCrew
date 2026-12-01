@@ -2219,6 +2219,7 @@ did not ask cannot start an agent even by importing the SDK. Declared rather tha
 inferred so "which apps can start an agent" is answerable from the manifest
 instead of from an app's import graph.
 
+<!-- docs-lint: wrong-on-purpose activity_budget -->
 Spawns run through the HOST's subagent manager, which means they inherit the
 host's spawn accounting and approval mode rather than getting a private path.
 Cost is the app's to bound: an app that spawns on a timer needs its own budget
