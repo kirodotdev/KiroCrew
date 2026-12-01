@@ -125,7 +125,7 @@ async def _consolidate(
     against one instance. A changed source remains pending rather than consuming
     the failure/abandon budget of a different span.
 
-    *prefs_window* is the preference-only caller's in-memory window: the pass
+    *prefs_window* is the preference-only caller's window: the pass
     prompts from its ``start`` and records the absolute count it covered in its
     ``end`` (see :class:`PrefsWindow`). Ignored by a history pass.
 
@@ -339,8 +339,8 @@ async def _consolidate(
         # loss the bound exists to prevent, just moved.
         #
         # A prefs-only pass is bounded the same way, against its own window:
-        # it has no durable marker, only the threshold caller's in-memory
-        # offset, so it starts there (``prefs_window.start``), prompts the
+        # it does not move the history marker, only the threshold caller's
+        # own offset, so it starts there (``prefs_window.start``), prompts the
         # OLDEST budget-sized chunk, and reports the count it covered back
         # through ``prefs_window.end``. The caller advances to that count,
         # never to the snapshot total, so the rest of the window is prompted
@@ -1459,7 +1459,7 @@ async def _consolidate(
                 self._logger.debug("Periodic skill lifecycle pass failed", exc_info=True)
 
         # Only advance the consolidated offset for history consolidation.
-        # Prefs-only consolidation uses a separate in-memory offset.
+        # Prefs-only consolidation uses a separate offset (``prefs_consolidated``).
         #
         # The marker lands at the end of the PROMPTED prefix, not at the
         # snapshot total: when the budget split the tail, everything past
@@ -1615,7 +1615,9 @@ async def _call_llm(
     background session could not be acquired because kiro-cli is missing, not
     logged in, or failing to start — or the provider sent back no text and
     billed nothing, as a throttled provider does once its own retries run out,
-    or the turn failed with ``AcpAuthRequired`` because the login lapsed.
+    or the turn failed with ``AcpAuthRequired`` because the login lapsed, or
+    the provider refused it for a spent allowance or a rate limit (the error's
+    ``usage_limit`` or ``throttle`` tag) before any text streamed.
     Billing that reads zero counts as nothing only on a provider whose
     ``reports_turn_usage`` is True; elsewhere an empty reply is charged.
     That case is signalled separately rather than folded into ``None``
@@ -1719,6 +1721,21 @@ async def _call_llm(
             # the provider answered with is still charged.
             signed_out = type(exc).__name__ == "AcpAuthRequired"
             unreachable = getattr(exc, "connection_failure", None) is True
+            # A spent allowance (an overage or usage limit) or a rate limit is the
+            # provider refusing the request, not the span failing: the same span
+            # succeeds once the limit lifts. Backed off without charging the
+            # attempt cap, so a long quota outage abandons no span. Read from the
+            # tags ``acp.transport_errors._raise_acp_error`` sets from the frame.
+            refused_for_quota = (
+                getattr(exc, "usage_limit", None) is True or getattr(exc, "throttle", None) is True
+            )
+            if refused_for_quota and not reply:
+                self._logger.warning(
+                    "LLM consolidation turn refused by the provider's quota or rate "
+                    "limit after %.1fs",
+                    _time.monotonic() - t_start,
+                )
+                raise _ConsolidationNotDispatched("provider quota or rate limit") from exc
             if (
                 (signed_out or unreachable)
                 and not reply

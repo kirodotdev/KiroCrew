@@ -641,7 +641,7 @@ Two separate consolidation paths with independent triggers:
 
 | Path | Trigger | What it updates | Offset tracking |
 |------|---------|-----------------|-----------------|
-| Preferences/projects | 30 messages (per session, `_CONSOLIDATION_THRESHOLD`) | Semantic entries; V1 legacy mode also updates `preferences.md` and `projects.md` | In-memory `_prefs_offset` dict |
+| Preferences/projects | 30 messages (per session, `_CONSOLIDATION_THRESHOLD`) | Semantic entries; V1 legacy mode also updates `preferences.md` and `projects.md` | `_prefs_offset` dict, recorded on the metadata line as `prefs_consolidated` and read back after a restart ([history](history.md)) |
 | Daily history + lessons | 3h idle (per session, `history_idle_hours` = 3.0) | V1: daily Markdown and vector/JSONL lessons. V2: history, episodes and lessons in one SQLite transaction | Transcript `last_consolidated`; V2 also retains an atomic source-span receipt |
 
 **Waiting for a message from the person** (`memory.defer_unattended_consolidation`,

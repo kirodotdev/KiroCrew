@@ -70,6 +70,9 @@ class TestConsolidationOffset:
         log._count_messages.return_value = msg_count
         # A fresh span is eligible; maybe_consolidate's pre-check reads this.
         log.consolidation_retry_state.return_value = (0, 0.0)
+        # No recorded prefs position, so the first count starts at the marker.
+        log.prefs_position.return_value = None
+        log.consolidated_offset.return_value = 0
         return HistoryConsolidator(log=log, memory=MagicMock(), sessions=None)
 
     def test_offset_advances_on_success(self):
