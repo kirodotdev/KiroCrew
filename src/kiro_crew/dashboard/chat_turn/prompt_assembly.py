@@ -66,6 +66,7 @@ if TYPE_CHECKING:
         injection_receipts,
         is_sensitive_path,
         logger,
+        memory_usage,
         prefetch_session_memory,
         sel,
         session_skill_globs,
@@ -1124,9 +1125,11 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # it, and the worker thread sees it through the context the pool copies.
         # The lesson tiers record WHICH rows they kept the same way, for the
         # injection receipt _turn_dispatch_gates writes beside it.
+        # The memories the build used are kept only for a session that may keep them.
         with (
             context_omissions.collect() as _ctx_omitted,
             injection_receipts.collect() as _ctx_receipts,
+            memory_usage.collect() as _ctx_uses,
         ):
             full_message, _ = await run_in_embed_pool(
                 state.context_builder.build_message,
@@ -1179,6 +1182,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         turn.slot_ctx_omitted = slot_ctx_omitted
         slot_ctx_receipts = dict(_ctx_receipts)
         turn.slot_ctx_receipts = slot_ctx_receipts
+        # Kept by _turn_dispatch_gates once the turn is admitted, like the receipts.
+        turn.slot_ctx_uses = dict(_ctx_uses)
         # The reported span is valid for the message as build_message
         # returned it. Several later steps PREPEND to the finished prompt
         # (incognito/temporary notice, re-injected history, hook context, a

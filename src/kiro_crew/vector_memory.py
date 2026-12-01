@@ -1415,7 +1415,16 @@ class VectorMemoryStore:
     _memory_version: int
 
     def _touch_last_accessed(self, mem_ids: list[str]) -> None:
-        """Record an access timestamp for episodic rows, debounced per row."""
+        """Record that recall returned *mem_ids*.
+
+        V1: an access timestamp on episodic rows, debounced per row. V2: any
+        ``memory_items`` ids, noted in the caller's ``memory_usage`` collection.
+        """
+        if self.algorithm_version == "v2":
+            from kiro_crew import memory_usage
+
+            memory_usage.note(self, mem_ids)
+            return None
         return _episodic_search.touch_last_accessed(self, mem_ids)
 
     # ── Lessons ──

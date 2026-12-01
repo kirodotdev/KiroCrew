@@ -26,6 +26,7 @@ from kiro_crew import memory_lesson_fold as _lesson_fold
 from kiro_crew import memory_lesson_topic_index as _topic_index
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_rule_authority as _rule_authority
+from kiro_crew import memory_usage
 from kiro_crew.config.memory_sections import (
     lesson_fold_mode_from,
     lesson_topic_index_mode_from,
@@ -1179,6 +1180,7 @@ def get_lessons_context(
             and relevance_mode != _relevance_rule.MODE_OFF
             and not store._any_lesson_overlap(experiences, query_text, significant=True)
         )
+        kept_experiences: list[tuple[object, str]] = []
         if withheld or withheld_by_rule:
             # Nothing here is about this request, so spend none of the allowance
             # on it. A finding is DEFINED as material worth having when the task
@@ -1208,6 +1210,7 @@ def get_lessons_context(
                 experiences,
                 experience_room,
                 omission_kind=context_omissions.LESSON_FINDINGS,
+                kept_out=kept_experiences,
                 header=(
                     "[Learned experience — past findings, relevant ones first.\n"
                     "Reference material, not standing rules; call memory_recall for more.]"
@@ -1237,6 +1240,7 @@ def get_lessons_context(
             len(experiences),
             len(experience_block),
         )
+        memory_usage.note_lessons(store, [*kept_directives, *kept_experiences])
         return directive_block + experience_block
     total = len(entries)
     ranked = (
@@ -1258,10 +1262,12 @@ def get_lessons_context(
 
     if not cap:
         injection_receipts.note_recalled_lessons(ranked)
+        memory_usage.note_lessons(store, ranked)
         return render(ranked)
     whole = render(ranked)
     if len(whole) <= cap:
         injection_receipts.note_recalled_lessons(ranked)
+        memory_usage.note_lessons(store, ranked)
         return whole
 
     # Each entry is judged against the RENDERED block, frame included, so an
@@ -1279,6 +1285,7 @@ def get_lessons_context(
         # for a caller that needs the block to fit.
         selected = ranked[:1]
     injection_receipts.note_recalled_lessons(selected)
+    memory_usage.note_lessons(store, selected)
     return render(selected)
 
 
