@@ -556,6 +556,18 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
         # probing would find it taken and move a running pod out from under every
         # reader. Only a pod that is not running is choosing a port at all.
         was_active = rt.is_active(cfg, name)
+        if not was_active and rt.IS_WINDOWS and rt.win_backend.pid_record_present(cfg, name):
+            # A record that reads as no process may still be a running pod's (held
+            # by another program, or mid-rewrite), and `start` refuses it anyway.
+            _audit("pod.up", "denied", f"name={name}", error="pid record unproven")
+            _die(
+                f"refusing: pod {name!r} may be running, but its pid record "
+                f"{rt.win_backend.pid_record_path(cfg, name)} cannot be read, is empty "
+                f"or names no live gateway, so :{port} was left as it is. If the pod "
+                "still answers there, another program may be holding that file: retry "
+                f"`kirocrew pod up {name}`. If nothing answers, retiring the pod deletes "
+                f"its home. {_retire_hint(name)}"
+            )
         home_was_populated = _home_holds_state(cfg, name)
         # Empty on the already-active path and set only where a gateway is really
         # started (see the capture beside `start_pod`). An already-active pod is not
