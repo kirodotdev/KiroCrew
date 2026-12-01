@@ -4850,6 +4850,11 @@
       "unavailable": "Claude can't use Fast mode in this chat: {{reason}}.",
       "unavailable_no_reason": "Claude can't use Fast mode in this chat right now."
     },
+    "autoModeToggle": {
+      "hint": "On: Claude Code approves tool calls by itself. Turn it off to approve them here. You can't turn it back on in this chat.",
+      "hint_off": "Off: you approve tool calls here, unless your Claude Code settings already allow or deny them. It stays off until this chat's session restarts.",
+      "label": "Auto mode"
+    },
     "updateFoundModal": {
       "cancel_update": "Cancel the update",
       "cancel_update_failed": "Could not cancel the update. Try again.",

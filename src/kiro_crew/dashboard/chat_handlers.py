@@ -350,6 +350,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     _restart_for_approve_for_me,
     _write_session_switch,
     api_chat_slot_approve_for_me,
+    api_chat_slot_auto_mode,
     api_chat_slot_fast_mode,
     api_chat_slot_reasoning_effort,
     api_chat_slot_selection_capabilities,

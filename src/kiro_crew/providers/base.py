@@ -1254,6 +1254,20 @@ class LLMProvider(ABC):
         back. Default ``None``: no switch, nothing sent."""
         return None
 
+    def auto_mode_enabled(self) -> bool | None:
+        """``True`` while the session runs in its harness's auto mode, in which the
+        harness approves calls without asking Crew; ``False`` once the user turned it
+        off in this session, until the session starts again; ``None`` (the default)
+        otherwise."""
+        return None
+
+    async def leave_auto_mode(self) -> bool | None:
+        """Move the session out of its harness's auto mode into the mode that asks
+        Crew, and return :meth:`auto_mode_enabled` read back (``False`` once moved,
+        with nothing sent again for a session already turned off). Default ``None``:
+        no such mode, nothing sent."""
+        return None
+
     async def change_effort(self, level: str) -> bool:
         """Change reasoning effort live for the current model. Returns True on success,
         False when effort is unsupported. Default False."""

@@ -8846,6 +8846,11 @@
       "unavailable": "O Claude não pode usar o modo rápido neste chat: {{reason}}.",
       "unavailable_no_reason": "O Claude não pode usar o modo rápido neste chat agora."
     },
+    "autoModeToggle": {
+      "hint": "Ativado: o Claude Code aprova sozinho as chamadas de ferramentas. Desative para aprová-las aqui. Não dá para ativar de novo neste chat.",
+      "hint_off": "Desativado: você aprova aqui as chamadas de ferramentas, a menos que suas configurações do Claude Code já as permitam ou neguem. Fica desativado até a sessão deste chat reiniciar.",
+      "label": "Modo automático"
+    },
     "updateFoundModal": {
       "cancel_update": "Cancelar a atualização",
       "cancel_update_failed": "Não foi possível cancelar a atualização. Tente novamente.",

@@ -132,6 +132,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # A ``set_mode`` ``auto`` this session left unanswered and undone: an ``auto``
         # reported after that is moved back as well (_apply_claude_requested_mode).
         self._claude_auto_withdrawn = False
+        # The user turned this session's Auto mode off from the dashboard; cleared when
+        # the session starts again (leave_claude_auto_mode, _track_claude_starting_mode).
+        self._claude_auto_mode_turned_off = False
         # The exact bytes this session last wrote to that path, held as the str
         # whose utf-8 encoding IS those bytes -- the writer emits binary so no
         # newline translation can come between the two on any platform. Creating
@@ -407,6 +410,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _leave_claude_approving_mode_for_model_switch = (
         _client_claude_mode._leave_claude_approving_mode_for_model_switch
     )
+    claude_auto_mode_confirmed = _client_claude_mode.claude_auto_mode_confirmed
+    claude_auto_mode_turned_off = _client_claude_mode.claude_auto_mode_turned_off
+    leave_claude_auto_mode = _client_claude_mode.leave_claude_auto_mode
 
     # The ``AcpClient`` seams this class overrides with Claude-owned behavior.
     _pins_starting_mode = True

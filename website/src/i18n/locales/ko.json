@@ -8422,6 +8422,11 @@
       "unavailable": "이 채팅에서는 Claude가 빠른 모드를 사용할 수 없습니다: {{reason}}.",
       "unavailable_no_reason": "지금은 이 채팅에서 Claude가 빠른 모드를 사용할 수 없습니다."
     },
+    "autoModeToggle": {
+      "hint": "켜짐: Claude Code가 도구 호출을 스스로 승인합니다. 여기에서 직접 승인하려면 끄세요. 이 채팅에서는 다시 켤 수 없습니다.",
+      "hint_off": "꺼짐: Claude Code 설정에서 이미 허용하거나 거부한 호출이 아니면 여기에서 도구 호출을 직접 승인합니다. 이 채팅의 세션이 다시 시작될 때까지 꺼진 상태로 유지됩니다.",
+      "label": "자동 모드"
+    },
     "updateFoundModal": {
       "cancel_update": "업데이트 취소",
       "cancel_update_failed": "업데이트를 취소하지 못했습니다. 다시 시도해 주세요.",
