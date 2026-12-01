@@ -62,7 +62,7 @@ function renderBoard() {
  */
 function makeMockBackend() {
   const state = {
-    tags: [...seedTags] as typeof seedTags,
+    tags: seedTags.map(tag => ({ ...tag })),
     columns: [] as Array<{ id: string; name: string; tag_ids: string[]; mode: string; order: number; include_untagged: boolean }>,
     folders: [] as Array<{ id: string; name: string; order: number; collapsed: boolean; parent_id?: string }>,
     slotTagsCalls: [] as Array<{ slot: string; tags: string[] }>,
