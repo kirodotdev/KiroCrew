@@ -478,10 +478,51 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     # next command's payload.
     submitted = raw_text if raw_text is not None else text_lower
     decoded_literals = _decoded_b64_literal_sources(submitted)
-    readings = _self_token_frames(text_lower)
+    # An inline interpreter program that NAMES the mint surface is a mint even when its
+    # body is one the data view below treats as "only stores or prints": a ``python -``
+    # stdin body of ``import kiro_crew.cli`` imports the dispatch surface. So this check
+    # reads every frame AS WRITTEN, before any body is blanked -- the bash frames and,
+    # beside them, PowerShell's reading of each source (where ``$p = '<import>'; python
+    # -c $p`` binds the payload), the same pair the verb scan below walks.
+    real_readings = _self_token_frames(text_lower)
+    for source, _tokens in _self_frames(text_lower):
+        spoken = _powershell_tokens(source)
+        if spoken is not None:
+            real_readings.append(spoken)
+    if any(
+        _has_self_importing_inline_program(frame, i, decoded_literals)
+        for frame in real_readings
+        for i in range(len(frame))
+    ):
+        return True
+    # The CLI program plus the ``token`` verb in one argv. A here-document body no
+    # program runs -- ``cat``/``tee``, or a bare ``python [-]`` whose every statement
+    # only stores or prints -- is data, so a mention of the name and the verb in such a
+    # body (commonly a comment line fed over stdin) must not read as a command. Blank
+    # those bodies with the same ``_heredoc_data_view`` the ssh-to-self and
+    # self-subcommand floors take, so such a body reads as data here as it does for
+    # them. A body a shell runs (``bash
+    # <<'EOF'``) is kept, so a real mint in a body stays refused, and because the view
+    # blanks the WHOLE body rather than editing it, a ``#`` bash does not treat as a
+    # comment -- an unquoted body still expands ``$(...)``, a non-shell body keeps its
+    # own quoting -- cannot hide a mint behind a dropped span. The view is taken on the
+    # command AS WRITTEN then lowered, as the ssh floor does, because bash matches a
+    # closing tag case-sensitively; and the view is declined, under the same two
+    # conditions the ssh floor applies at its own call site, when the text holds a
+    # ``\r`` (the view drops one from a tag but not from the closing line, so a CRLF
+    # body can look unclosed and blank a mint bash runs after it) or when a ``<<`` line
+    # ends in a backslash (bash joins the next line onto it first). This guard stays at
+    # the mint floor's call site, not inside ``_heredoc_data_view``, so the other
+    # callers of that view keep reading a CRLF inert body as data.
+    cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
+    guarded = "\r" in text_lower or any(
+        "<<" in line and line.endswith("\\") for line in text_lower.split("\n")
+    )
+    view = text_lower if cased is None or guarded else _heredoc_data_view(cased).lower()
+    readings = _self_token_frames(view)
     # PowerShell's reading of each source is judged BESIDE the bash one, never in its
     # place: bash runs ``$T = v`` as a command and ``[ $T = v ]`` as a test.
-    for source, _tokens in _self_frames(text_lower):
+    for source, _tokens in _self_frames(view):
         spoken = _powershell_tokens(source)
         if spoken is not None:
             readings.append(spoken)
@@ -496,17 +537,10 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
         disqualified: "bool | None" = None
         dir_globs: "frozenset[int] | None" = None
         for i, token in enumerate(tokens):
-            # AN INLINE PROGRAM THAT NAMES THE MINT SURFACE IS DENIED WITHOUT NEEDING THE VERB
-            # AS AN ARGV WORD, and it is checked FIRST because it does not depend on the
-            # self-program/module gate below. Elsewhere the verb is the trigger, since
-            # ``kirocrew doctor`` is legitimate and only ``kirocrew token`` mints -- reasoning
-            # an inline program does not survive: ``-c`` and stdin both run arbitrary Python
-            # with the interpreter's authority, so the payload can BUILD the verb rather than
-            # pass it (``sys.argv.append('token')`` names no ``token`` word) or keep the whole
-            # program off argv on stdin. So the gate is what the payload NAMES, and a payload
-            # that only mentions the package as a path is untouched.
-            if _has_self_importing_inline_program(tokens, i, decoded_literals):
-                return True
+            # The inline-program mint (a payload NAMING the mint surface) is caught above,
+            # before this loop, because it reads the body as written rather than the data
+            # view this loop walks. Here the verb is the trigger: ``kirocrew doctor`` is
+            # legitimate and only ``kirocrew token`` mints.
             # Either the console script IS the program, or an interpreter runs the product as
             # a MODULE (`python -m kiro_crew ... token`). The module form mints the identical
             # token, and its argv program is the interpreter, so `_is_self_program` alone
@@ -521,8 +555,8 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
             if _data_consumer_exempt(i, token, programs, tokens, command_disqualified=disqualified):
                 continue
             if dir_globs is None:
-                root = any(s == text_lower and t == tokens for s, t in _self_frames(text_lower))
-                dir_globs = _for_list_directory_globs(tokens, text_lower, root)
+                root = any(s == view and t == tokens for s, t in _self_frames(view))
+                dir_globs = _for_list_directory_globs(tokens, view, root)
             if i in dir_globs:
                 continue
             # A program token ending with an operator (``kirocrew;``) is NOT skipped: the
