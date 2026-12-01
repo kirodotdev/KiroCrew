@@ -216,6 +216,12 @@ loops, optionally marked ``app:<name>:<marker>``, and revives one only from a pl
 pause or the host's app-disable stop, on the app's own live slot, never as a fresh run;
 and ``ctx.auto_approve.holds``, which reads whether the app's worker grant is still live
 on its slot, so a grant a person took away is not minted again.
+
+Level 38 adds ``ctx.turns.pool()``, an app's bounded pool of one-session-per-task
+turns: each task gated, admitted and asked of ``capabilities.spawn`` as ``ctx.turns.run``
+is, in a work dir inside the app's own data directory, at its own model and reasoning
+effort, with a redacted tool-event callback, under one per-app bound the app may lower
+but never raise past the host's ceiling; it runs only one of the app's own agents.
 """
 
 APP_SDK_LEVEL = 37

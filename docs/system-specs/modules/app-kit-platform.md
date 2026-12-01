@@ -8645,6 +8645,8 @@ Workflows it ships as itself and reading and cancelling only its own runs (§53)
 level 37 adds `update` on `ctx.chat_slots.nudges()`, the pause and the narrowed revival of
 an app's own AutoNudge loop (§41), and `ctx.auto_approve.holds`, the read of whether the
 app's worker grant is still live on its slot (§36).
+level 38 adds `ctx.turns.pool()`, the bounded one-session-per-task turn pool with a work
+dir, model, effort and tool feed (§32a).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -8916,6 +8918,42 @@ unredacted, and the lease is released as on every failure. This is the app-facin
 boundary only: the dashboard, CLI and channel replies have their own redaction and are
 unchanged.
 
+**The turn pool (level 36).** `ctx.turns.pool(max_concurrent=0)`
+(`apps/agent_turn_pool.AgentTurnPool`) is the public form of what a former built-in's
+review pool reached by private name (its own `AcpRuntime`, `build_acp_provider`, the
+effort overlay under `workspace_cli_settings_lock`, `register_protected_pid` and its own
+auto-approval). `pool.run(text, *, agent, label, work_dir, model, effort, on_event,
+timeout_secs, cancel_ack_secs)` runs one task on its own session
+`<app>-<label>-<uuid hex>` through `AgentTurnSDK._gated_turn`, the body `run()` now calls,
+so the spawn ceiling, the own-agents-only refusal (`_not_own_denial` through
+`_require_spawn_permit`, asked of the named agent before the session opens and of a reused
+session's recorded agent, so a pooled turn never runs a person's Bot, another app's agent
+or the host default), the template namespace (`crew_agent=""`), the recorded-agent check,
+the own-agent verdict, `HOOK_BASED` with the gateway's approver, admission as
+`OperationKind.BACKGROUND` and the person-only directive refuser are the level-2 turn's
+own; the only additions are session-open options handed to `get_or_create`: `cwd`,
+`model` and `reasoning_effort_override`. The session is
+released and destroyed on every path, and its `_own_agent_by_session` entry dropped. The
+checks come first, before a place is taken or a session opens, each refusal writing one
+`agent_turn` denial row through `spawn_sdk._audit_spawn_denied`: `label` against the
+one-shot label grammar; `model` empty (the session's own default) or a
+`validation_parts.input_bounds._MODEL_NAME_RE` id, the shape the spawn surfaces accept, as
+the caller's explicit pick, never a value this module chooses; `effort` empty or
+`effort.is_valid_effort`; `work_dir` through `agent_turn_pool.work_dir_refusal`, off the
+loop: the app's `data_dir` itself, or a directory under it (relative is taken under it),
+with the data directory and every component below it tested root-first by
+`platform_compat.is_link_or_junction`, then resolved strictly and required inside the
+resolved data directory; any OS error refuses. `AgentTurnSDK` takes the context's
+`data_dir` for this (`for_http_app(..., data_dir=)`), and without one a work dir is
+refused. The bound is one `_AppBound` per app name in a module map, shared by every pool
+and every rebuilt context of the app: its width is `DEFAULT_MAX_CONCURRENT` (5) until the
+app sets one, never above `MAX_CONCURRENT_CEILING` (30); a task waits on a loop future for
+a place, and a waiter cancelled after its wake hands the place on. `on_event` receives one
+frozen `TurnEvent(kind="tool", title, step)` per new tool call id of `CONTEXT_EVENT_TOOL`,
+the title through `redact_via_context` under `always_scan` and only then cut to 200
+characters (registered in `security_posture_sinks_gateway`); an awaitable result is
+awaited for at most five seconds, and any failure is logged and ignored.
+
 **Untrusted text** (`apps/untrusted_text_sdk.UntrustedTextSDK`, `ctx.untrusted`).
 Always present, built in `AppContext.__post_init__` from `name`, because it adds no
 reach and an app refused it would ship its own patterns. `flagged` is
@@ -8945,15 +8983,16 @@ manifest-declared HIDDEN leaf under the app's own data directory is the credenti
 seam and the adopted Meetings does not declare one. Its `notes/` and Spec Builder's
 decision record under `trust/` are `agentReadOnlyDirs` declarations (§ 39).
 
-Writers: `apps/agent_turn_sdk.py`, `apps/app_redaction.py` (the reply's credential pass),
-`session_map_selection.py` (the `owning_app` field),
+Writers: `apps/agent_turn_sdk.py`, `apps/agent_turn_pool.py`, `apps/app_redaction.py` (the reply's
+credential pass), `session_map_selection.py` (the `owning_app` field),
 `apps/untrusted_text_sdk.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
 `test/test_app_agent_turn_approval.py`, `test/test_app_agent_turn_spec_gate.py`,
 `test/test_app_agent_turn_own_agents.py`, `test/test_app_agent_turn_key_owner.py`,
-`test/test_app_agent_turn_reply_redaction.py`, `test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_reply_redaction.py`, `test/test_app_agent_turn_pool.py`,
+`test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 

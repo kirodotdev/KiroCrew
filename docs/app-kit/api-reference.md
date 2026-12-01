@@ -2907,6 +2907,42 @@ redaction setting, so an agent that repeats a secret it read hands your app the
 placeholder, never the value. Other text comes back as the model wrote it. A host that
 cannot run its redactor raises instead of returning the reply.
 
+#### A bounded pool of tasks (`ctx.turns.pool`, level 36)
+
+`ctx.turns.pool(max_concurrent=0)` returns your app's pool of one-session-per-task
+turns; read it with `getattr(ctx.turns, "pool", None)`, since an older host has none.
+Each task runs on a session of its own, `<app>-<label>-<hex>`, ended when the task
+ends, and passes the same spawn ceiling, own-agent rule, tool gate and admission as
+`run`:
+
+```python
+pool = ctx.turns.pool(max_concurrent=4)
+done = await pool.run(
+    prompt,
+    agent="reviewer",
+    label="review",
+    work_dir=ctx.data_dir / "runs" / run_id,
+    model=settings.get("model", ""),
+    effort=settings.get("effort", ""),
+    on_event=lambda event: progress.note(event.title, event.step),
+)
+print(done.reply)
+```
+
+| Argument | What it does |
+|----------|--------------|
+| `max_concurrent` | How many of your app's tasks may run at once, across every pool and context of your app: at most 30, whatever you ask; `0` keeps what you last set (5 at first). A task waits for a place before it does anything else |
+| `agent`, `timeout_secs`, `cancel_ack_secs` | As for `run`: `agent` is one of your app's own agents, and a person's Bot, another app's agent or the host's default raises `AgentTurnRefused` before the task's session opens |
+| `label` | 1-32 of `a-z 0-9 _ -`, the middle of the session key |
+| `work_dir` | The session's directory: your `ctx.data_dir` or a directory under it (a relative path is taken under it), existing, and reached through no link or junction from `ctx.data_dir` down. Anything else raises `AgentTurnRefused`. `None` keeps the session's default |
+| `model` | `""` (the session's default) or a model id the person chose, in the shape every spawn surface accepts; never pick a model id yourself |
+| `effort` | `""` (the default) or one of `low`, `medium`, `high`, `xhigh`, `max` |
+| `on_event` | Called with a `TurnEvent(kind="tool", title, step)` for each tool the agent calls: the title through the credential redactor and cut to 200 characters, never the tool's input or output. An awaitable it returns is awaited for at most 5 seconds; an exception it raises is ignored |
+
+It returns a `PooledTurn(reply)`. A malformed `label`, `model` or `effort`
+raises `ValueError`, and a refused `work_dir` or agent `AgentTurnRefused`; each refusal
+leaves a Security Event Log row.
+
 ### Chat slots (`ctx.chat_slots`)
 
 Present when the manifest declares `permissions.chatSlots` and `None` otherwise. A
@@ -3497,7 +3533,8 @@ level 35 adds `permissions.workflows` with your app's own
 [workflows](#workflows-ctxworkflows), and level 36 adds `permissions.members` with
 [Bots of your own](#bots-of-your-own-ctxmembers) (`ctx.members`), and level 37 adds the pause and revival of your own
 loops (`update` on the [chat slots'](#chat-slots-ctxchat_slots) `nudges()` view) and
-[`ctx.auto_approve.holds`](#worker-auto-approve-ctxauto_approve); each level
+[`ctx.auto_approve.holds`](#worker-auto-approve-ctxauto_approve), and level 38 adds
+[`ctx.turns.pool`](#a-bounded-pool-of-tasks-ctxturnspool-level-38); each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one

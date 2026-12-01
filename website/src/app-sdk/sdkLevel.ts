@@ -130,5 +130,8 @@
  * on the app's page when an update adds it; a page gains nothing at that level.
  * Level 37 adds the backend's pause and revival of its own AutoNudge loops and the read
  * of its worker's auto-approve grant. The dashboard gains nothing at that level.
+ * Level 38 adds the backend's bounded turn pool (`ctx.turns.pool()`): one session per
+ * task, in a work dir inside the app's data, at its own model and effort, with a
+ * redacted tool feed. The dashboard gains nothing at that level.
  */
 export const APP_SDK_LEVEL = 37

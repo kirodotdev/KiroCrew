@@ -156,6 +156,45 @@ def test_an_app_naming_a_persons_bot_is_refused_before_a_session_opens(agents_di
     _the_denial(denials, BOT)
 
 
+def test_a_pooled_turn_naming_a_persons_bot_is_refused_before_a_session_opens(
+    agents_dir, denials, tmp_path
+):
+    """``ctx.turns.pool`` runs through the same refusal: never a Bot, never its session."""
+    _ship(agents_dir, APP, OWN)
+    cfg = KiroCrewConfig.load()
+    cfg.agents[BOT] = KiroCrewAgentConfig(kiro_agent="kirocrew")
+    assert resolve_crew_identity(cfg, BOT, None) == BOT
+    manager = _Manager()
+    data = tmp_path / "data"
+    data.mkdir()
+    pool = AgentTurnSDK(APP, lambda: manager, lambda: None, data_dir=data).pool()
+
+    with pytest.raises(AgentTurnRefused, match="not one of this app's own agents") as caught:
+        asyncio.run(asyncio.wait_for(pool.run("a line", agent=BOT), _BOUND))
+
+    assert repr(BOT) in str(caught.value)
+    assert manager.opened == [] and manager.released == []
+    _the_denial(denials, BOT)
+    # Its own agent runs, in the template namespace like any turn.
+    assert asyncio.run(asyncio.wait_for(pool.run("a line", agent=OWN), _BOUND)).reply == "reply"
+    ((_key, agent, kwargs),) = manager.opened
+    assert (agent, kwargs["crew_agent"], kwargs["owning_app"]) == (OWN, "", APP)
+
+
+def test_a_pooled_session_recorded_as_a_bot_is_refused_and_released(agents_dir, denials, tmp_path):
+    """The recorded agent is asked again under the same rule, for a pooled turn as for ``run``."""
+    _ship(agents_dir, APP, OWN)
+    manager = _Manager(reuse_as=BOT)
+    pool = AgentTurnSDK(APP, lambda: manager, lambda: None, data_dir=tmp_path).pool()
+
+    with pytest.raises(AgentTurnRefused, match="not one of this app's own agents"):
+        asyncio.run(asyncio.wait_for(pool.run("a line", agent=OWN), _BOUND))
+
+    ((key, _agent, _kwargs),) = manager.opened
+    assert manager.released == [key]
+    _the_denial(denials, BOT)
+
+
 def test_an_app_naming_another_apps_agent_is_refused(agents_dir, denials):
     _ship(agents_dir, OTHER_APP, "worker")
     manager = _Manager()

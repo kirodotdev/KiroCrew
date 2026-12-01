@@ -189,7 +189,14 @@ def test_a_turn_carries_the_contexts_identity_and_the_hook_gate(streamed, admitt
 
 
 def test_no_method_lets_the_app_choose_its_identity_or_approval():
-    for method in (AgentTurnSDK.run, AgentTurnSDK.run_oneshot):
+    from kiro_crew.apps.agent_turn_pool import AgentTurnPool
+
+    for method in (
+        AgentTurnSDK.run,
+        AgentTurnSDK.run_oneshot,
+        AgentTurnSDK.pool,
+        AgentTurnPool.run,
+    ):
         params = set(inspect.signature(method).parameters)
         assert not params & {"app", "approval_policy", "hooks", "automation", "operation"}
 
@@ -297,7 +304,8 @@ def test_no_session_open_names_a_start_priority_of_its_own():
     ``run`` and ``run_member_turn`` (``ctx.members.run``'s turn) open with none.
     ``run_oneshot`` spreads ``_charge_for``'s keywords, which carry
     ``owner_start_priority`` of the request it is made for and nothing without one
-    (``test_app_agent_turn_sdk_on_behalf_of.py`` pins both answers).
+    (``test_app_agent_turn_sdk_on_behalf_of.py`` pins both answers). The shared
+    turn spreads a pooled turn's options, which hold only ``_POOL_OPEN_KEYS``.
     """
     tree = ast.parse(Path(agent_turn_sdk.__file__).read_text(encoding="utf-8"))
     opens = [
@@ -315,7 +323,16 @@ def test_no_session_open_names_a_start_priority_of_its_own():
         for kw in call.keywords
         if kw.arg is None and isinstance(kw.value, ast.Name)
     ]
-    assert spread == ["open_kwargs"]
+    assert sorted(spread) == ["open_kwargs", "pool_options"]
+    # Both state the template namespace, so neither a turn nor a pooled one runs a Bot.
+    stated = [
+        kw.value.value
+        for call in opens
+        for kw in call.keywords
+        if kw.arg == "crew_agent" and isinstance(kw.value, ast.Constant)
+    ]
+    assert stated == ["", ""]
+    assert not {"start_priority", "crew_agent"} & agent_turn_sdk._POOL_OPEN_KEYS
     assert agent_turn_sdk._charge_for(None) == ("", {})
 
 

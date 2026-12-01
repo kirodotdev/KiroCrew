@@ -79,7 +79,11 @@ import logging
 import re
 import uuid
 from collections.abc import Awaitable
-from typing import Any, Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.agent_turn_pool import AgentTurnPool
 
 from kiro_crew.apps.app_redaction import redacted_for_app_off_loop
 
@@ -95,6 +99,9 @@ _KEY_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,400}")
 _ONESHOT_LABEL_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 #: The tool-less, cheaper agent a one-shot turn runs on (``tools: []``).
 _ONESHOT_AGENT = "kirocrew-lite"
+#: The session-open options a pooled turn may name (``agent_turn_pool``): its model, its
+#: work dir and its reasoning effort. Never a start priority, an approval or an app.
+_POOL_OPEN_KEYS = frozenset({"model", "cwd", "reasoning_effort_override"})
 
 
 class AgentTurnRefused(PermissionError):
@@ -333,33 +340,40 @@ def _hooks_of(http_app: Any) -> Any:
 class AgentTurnSDK:
     """Run agent turns for one app, on sessions under that app's own key prefix."""
 
-    __slots__ = ("_app", "_sessions", "_hooks")
+    __slots__ = ("_app", "_sessions", "_hooks", "_data_dir")
 
     def __init__(
         self,
         app_name: str,
         sessions: Callable[[], Any],
         hooks: Callable[[], Any] = lambda: None,
+        data_dir: Path | None = None,
     ) -> None:
         """*sessions* and *hooks* return the gateway's session manager and hook manager.
 
         The hook manager may be ``None`` (a bare test application); the turn then
         keeps the always-enforced deny checks of ``stream_and_collect``, and every
-        other call goes to the approver.
+        other call goes to the approver. *data_dir* is the app's own data directory,
+        the only tree a pooled turn's work dir may sit in (:meth:`pool`); without it a
+        pooled turn takes no work dir.
         """
         if not isinstance(app_name, str) or not app_name:
             raise ValueError("an agent turn SDK needs the app's name")
         self._app = app_name
         self._sessions = sessions
         self._hooks = hooks
+        self._data_dir = data_dir
 
     @classmethod
-    def for_http_app(cls, app_name: str, http_app: Any) -> AgentTurnSDK:
+    def for_http_app(
+        cls, app_name: str, http_app: Any, *, data_dir: Path | None = None
+    ) -> AgentTurnSDK:
         """An SDK that reads the managers off the gateway Application's state."""
         return cls(
             app_name,
             lambda: _state_attr(http_app, "sessions"),
             lambda: _hooks_of(http_app),
+            data_dir=data_dir,
         )
 
     @property
@@ -470,6 +484,21 @@ class AgentTurnSDK:
         sessions = self._sessions()
         return bool(sessions is not None and sessions.has_session(self.check_key(key)))
 
+    def pool(self, max_concurrent: int = 0) -> AgentTurnPool:
+        """This app's bounded pool of one-session-per-task turns (seam level 36).
+
+        ``agent_turn_pool.AgentTurnPool``: each task runs on its own session, gated,
+        admitted and asked of ``capabilities.spawn`` exactly as :meth:`run`, with a
+        work dir inside the app's own data directory, its own model and reasoning
+        effort and a tool-event callback, and the session is ended when the task
+        does. Every pool of one app shares one bound: *max_concurrent* sets it, at
+        most ``agent_turn_pool.MAX_CONCURRENT_CEILING``; ``0`` keeps the bound the
+        app last set (``agent_turn_pool.DEFAULT_MAX_CONCURRENT`` at first).
+        """
+        from kiro_crew.apps.agent_turn_pool import AgentTurnPool
+
+        return AgentTurnPool(self, max_concurrent)
+
     async def run(
         self,
         key: str,
@@ -500,7 +529,37 @@ class AgentTurnSDK:
         app's own or a key whose conversation is another app's,
         ``asyncio.TimeoutError`` for the budget and ``TurnRefused`` for admission.
         """
-        key = self.check_key(key)
+        return await self._gated_turn(
+            self.check_key(key),
+            text,
+            agent=agent,
+            timeout_secs=timeout_secs,
+            cancel_ack_secs=cancel_ack_secs,
+        )
+
+    async def _gated_turn(
+        self,
+        key: str,
+        text: str,
+        *,
+        agent: str,
+        timeout_secs: float | None,
+        cancel_ack_secs: float,
+        open_kwargs: dict[str, Any] | None = None,
+        observer: Callable[[Any], Awaitable[None]] | None = None,
+    ) -> str:
+        """One gated, admitted turn on the checked key *key*; its reply.
+
+        :meth:`run`'s whole path, shared with the pool (``agent_turn_pool``):
+        *open_kwargs* adds the session-open options a pooled turn names (its model,
+        work dir and reasoning effort, :data:`_POOL_OPEN_KEYS` and nothing else) to
+        ``get_or_create``, and *observer* is awaited
+        with every raw provider event after the person-only directive refuser. The
+        turn lease is released on every path; the session is kept.
+        """
+        pool_options = dict(open_kwargs or {})
+        if set(pool_options) - _POOL_OPEN_KEYS:
+            raise ValueError(f"not a pooled turn's session option: {sorted(pool_options)}")
         sessions = self._manager()
         asked = await self._require_spawn_permit(key, agent)
         await self._require_key_owner(sessions, key, agent)
@@ -513,7 +572,7 @@ class AgentTurnSDK:
 
         try:
             provider, is_new, _resumed = await sessions.get_or_create(
-                key, agent=asked, crew_agent="", owning_app=self._app
+                key, agent=asked, crew_agent="", owning_app=self._app, **pool_options
             )
         except AppConversationRefused as exc:
             # The allocation's own check: another app's session took the key after
@@ -661,6 +720,13 @@ class AgentTurnSDK:
             # An app turn is not a person's, and no session applier reads its
             # stream: a person-only directive it calls is refused out loud.
             refusals: list[str] = []
+            refuser = person_only_directive_refuser(key, refusals)
+
+            async def _on_event(event: Any) -> None:
+                await refuser(event)
+                if observer is not None:
+                    await observer(event)
+
             reply = await stream_and_collect(
                 provider,
                 text,
@@ -672,7 +738,7 @@ class AgentTurnSDK:
                 also_agent=also_agent,
                 app=app,
                 on_tool_approval=approver,
-                on_event=person_only_directive_refuser(key, refusals),
+                on_event=_on_event,
                 # The session agent's own spec PreToolUse hooks, asked first.
                 spec_hooks=SessionSpecGate(provider, key),
             )

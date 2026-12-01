@@ -611,7 +611,7 @@ def build_app_context(
 
     turns = None
     if perms.get("agentTurns") is True and turn_host is not None:
-        turns = AgentTurnSDK.for_http_app(app_name, turn_host)
+        turns = AgentTurnSDK.for_http_app(app_name, turn_host, data_dir=data_dir)
 
     chat_slots = (
         ChatSlotSDK(app_name, http_app=http_app) if perms.get("chatSlots") is True else None
