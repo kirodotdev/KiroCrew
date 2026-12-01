@@ -297,6 +297,8 @@ HEAD /api/workflows/runs api_workflow_runs
 GET /api/workflows/runs api_workflow_runs
 HEAD /api/workflows/runs/{run_id} api_workflow_run_get
 GET /api/workflows/runs/{run_id} api_workflow_run_get
+HEAD /api/workflows/runs/{run_id}/agents/{agent_id}/transcript api_workflow_step_transcript
+GET /api/workflows/runs/{run_id}/agents/{agent_id}/transcript api_workflow_step_transcript
 POST /api/workflows/runs/{run_id}/promote api_workflow_run_promote
 HEAD /api/workflows/runs/{run_id}/update-definition api_workflow_run_update_preview
 GET /api/workflows/runs/{run_id}/update-definition api_workflow_run_update_preview

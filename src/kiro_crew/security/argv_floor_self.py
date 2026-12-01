@@ -25,7 +25,7 @@ from __future__ import annotations
 import ast
 import re
 import shlex
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 # The reader names a test instruments on the facade are reached as attributes of
 # the reader module rather than bound here at import: the facade mirrors a patch
@@ -64,6 +64,9 @@ from .shell_normalizer import (
     _substitution_depth_delta,
 )
 from .vocabulary import _KILL_BY_NAME_PROGRAMS, _SELF_NAME_RE
+
+if TYPE_CHECKING:
+    from .shell_commands import ShellCommand
 
 # ── Self-protection floor (argv-structural, not a regex) ──
 # The two self-protection rules below are enforced by TOKENIZING the command
@@ -1653,7 +1656,8 @@ def _heredoc_data_view(text_lower: str) -> str:
     ``python [-]`` (options only from :data:`_PYTHON_INERT_OPTIONS`) whose every
     statement only stores or prints
     (:func:`_python_body_is_data`), spelled as a bare word and the only command in
-    the text. Every other body is kept, so ``bash <<'EOF'``, ``perl <<'EOF'`` and
+    the text, or the one command after a plain ``cd <path> &&`` (:func:`_is_plain_cd`).
+    Every other body is kept, so ``bash <<'EOF'``, ``perl <<'EOF'`` and
     ``python3 script.py <<'EOF'`` are read as before. Nothing is blanked when the
     text outside the bodies has a pipe, a group, a substitution or a lone ``&``,
     because each can carry the body to a shell (``cat <<'EOF' | sh``,
@@ -1679,7 +1683,10 @@ def _heredoc_data_view(text_lower: str) -> str:
     if any(ch in rest for ch in "|(){}`") or "&" in rest.replace("&&", ""):
         return text_lower
     argvs = [[word.raw for word in cmd.argv] for cmd in commands]
-    if sum(1 for argv in argvs if argv) != 1:
+    live = [cmd for cmd, argv in zip(commands, argvs) if argv]
+    if len(live) == 2 and _is_plain_cd(live[0], text_lower):
+        live = live[1:]
+    if len(live) != 1:
         return text_lower  # another command can rebind the name (alias, hash -p, PATH)
     # The reader matches a heredoc's closing tag literally, but bash decodes a tag
     # spelled with ``$'…'`` / quotes / a backslash before matching it. So such a tag
@@ -1707,6 +1714,30 @@ def _heredoc_data_view(text_lower: str) -> str:
             blank = "".join(ch if ch == "\n" else " " for ch in doc.body)
             view = view[: doc.start] + blank + view[doc.end :]
     return view
+
+
+def _is_plain_cd(cmd: "ShellCommand", text_lower: str) -> bool:
+    """True if *cmd* is ``cd <path> &&`` whose path is one plain word.
+
+    Such a ``cd`` only moves the directory the next command runs in and rebinds no
+    name, so that command is read as if it stood alone. The words are read as the
+    view gets them (lowered on the self floors): the path holds only ASCII letters,
+    digits and ``/ . _ -`` and does not start with ``-``; the ``cd`` has no
+    redirection or heredoc of its own. No ``cd`` is read past on a text holding a
+    ``\\r`` or a ``<<`` line that ends in a backslash.
+    """
+    argv = [word.raw for word in cmd.argv]
+    return (
+        len(argv) == 2
+        and argv[0] == "cd"
+        and not argv[1].startswith("-")
+        and all((c.isascii() and c.isalnum()) or c in "/._-" for c in argv[1])
+        and cmd.separator == "&&"
+        and not cmd.heredocs
+        and not cmd.redirects
+        and "\r" not in text_lower
+        and not any("<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n"))
+    )
 
 
 #: A ``<<`` / ``<<-`` opener and the tag word after it, with optional blanks.
@@ -1807,6 +1838,11 @@ def _is_self_cloud_destructive(text_lower: str) -> bool:
 def _is_self_skills_authority_retire(text_lower: str) -> bool:
     """``kirocrew skills authority-retire`` behind interposed shell dressing."""
     return _matches_self_subcommand(text_lower, ("skills", "authority-retire"))
+
+
+def _is_self_cron_remove(text_lower: str) -> bool:
+    """``kirocrew cron remove`` behind interposed shell dressing."""
+    return _matches_self_subcommand(text_lower, ("cron", "remove"))
 
 
 _DEV_MODE_CONFIRM_FLAG = "--confirm-out-of-install-root"

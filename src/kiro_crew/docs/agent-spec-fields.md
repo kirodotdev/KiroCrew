@@ -1162,7 +1162,11 @@ list's one copy in the docs. The two Bot specs (`kirocrew-mate-conductor.json`,
 recognised, but Crew writes and reads them in `~/.kiro/mates/agents/`.
 The MCP gateway's overlay pass reads that folder too: each Bot's own file
 there gets a broker overlay under `<overlay_dir>/mates/`, so a server routed
-through the gateway reaches the Bot's worker as it reaches a chat. The Bot
+through the gateway reaches the Bot's worker as it reaches a chat. A Bot's own
+file is `<id>.json`, except that a Bot whose name starts with a Windows device
+name (`Nul`, `Con`, `Aux`, `Prn`, `Com1` to `Com9`, `Lpt1` to `Lpt9`, any case)
+has it as `_<id>.json` (`_Nul.json`) on every platform, since Windows cannot
+create the bare name; its overlay takes the same name. The Bot
 conductor and worker specs themselves get none (architecture/mcp.md, "Bot
 overlays").
 

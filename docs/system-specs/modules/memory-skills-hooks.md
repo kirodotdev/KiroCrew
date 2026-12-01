@@ -644,6 +644,52 @@ Two separate consolidation paths with independent triggers:
 | Preferences/projects | 30 messages (per session, `_CONSOLIDATION_THRESHOLD`) | Semantic entries; V1 legacy mode also updates `preferences.md` and `projects.md` | In-memory `_prefs_offset` dict |
 | Daily history + lessons | 3h idle (per session, `history_idle_hours` = 3.0) | V1: daily Markdown and vector/JSONL lessons. V2: history, episodes and lessons in one SQLite transaction | Transcript `last_consolidated`; V2 also retains an atomic source-span receipt |
 
+**Waiting for a message from the person** (`memory.defer_unattended_consolidation`,
+default `false`). With it on, an AUTOMATIC pass over a span no person sent a row of
+makes no model call. The automatic entry points are the per-turn threshold pass
+(`maybe_consolidate` -> `_threshold_pass`), the idle sweep (`check_idle_sessions` ->
+`_idle_pass`, and the restart-seed task it starts) and the session-end pass
+(`consolidate_session` -> `_session_end_pass`); each passes `defer_unattended=True`
+to `_consolidate`. There, after the leased snapshot and every existing early return
+(persistence off, non-persistent execution, incognito, withheld transcript, empty
+span, display-only span, a prefs window with nothing to prompt, the retry backoff)
+and before anything that can bill a turn, `defer_unattended_span`
+(`consolidation_defer.py`) reads the setting live once per pass (`configured`; it
+reads as off while `memory.fact_origin_gate` or `memory.lesson_origin_gate` is
+`enforce`, because those gates judge a span by `has_human_turn` and a span that
+waited would reach them beside the person's next row and escape them), then the rows
+the pass would prompt: the whole durable unconsolidated span for a history pass, the
+prefs window (`unconsolidated[prefs_skip:]`) for a prefs-only one, never just the
+first budget-sized chunk. The pass waits when no row is a person's
+(`memory_origin_gate.has_human_turn`, the allowlist the origin gates read; no second
+detector), the span holds fewer than `DEFER_MAX_ROWS` = 120 message rows (counted as
+the threshold counts them: every message row, display-only rows included) and its
+first row's `ts` (`history_schema.transcript_sort_key`) is under
+`DEFER_MAX_AGE_SECS` = 24 h old; a `ts` that does not parse counts as past the age
+cap. It returns `_CONSOLIDATION_DEFERRED` (`history_consolidation_span.py`), a refusal sentinel (`_no_pass_ran` is
+true), and logs one info line with the key and row count: no prompt, no durable
+marker or sub-offset move, no prefs-offset move, no failure or attempt charge, no
+backoff. Bookkeeping: `_idle_pass` (and the seed task's `_on_idle_done`) sets the
+`_history_consolidated` throttle, so the heartbeat does not snapshot the span every
+tick, and never `_idle_clean`, so a span that stops growing is checked again after
+`history_idle_hours` and the age cap fires with no new row; `_threshold_pass` sets
+the `_CONSOLIDATION_STALE` wait (failure count kept, `_CONSOLIDATION_STALE_RETRY_SECS`);
+`_session_end_pass` leaves the throttle unset as for any refusal, since it fires once
+per session end, and adds the key to `_last_activity` when it is not there (an expiry
+can reach a key no turn or seed tracked), so the idle sweep checks it again. The next automatic pass
+whose rows hold a person-sent turn reads the waiting rows with it, through the
+existing marker and prefs-offset semantics; a merged span longer than one prompt
+budget is still chunked oldest-first, so its first billed chunk may hold only
+automation rows. Never deferred: `consolidate_now` (`kirocrew consolidate`),
+`api_memory_consolidate` and `eval/runner.py` (both call `_consolidate` directly
+without the keyword), and every session whose key `is_channel_session_key` accepts,
+because most channel transports write the person's row without `meta.human`. With it
+on, a worker chat driven only by other sessions' messages (`session_send` rows count
+as agent, not person) is consolidated only at the caps, its project facts included.
+Off, nothing new is read and prompts and bookkeeping are byte-for-byte as before;
+there is no shadow mode and no counter. Pinned by
+`test_history_consolidation_defer_unattended.py`.
+
 The history prompt lets the model answer `"history_entry": ""` when a span holds no
 decision, outcome or fact, and tells it never to write a "No substantive
 conversation" placeholder; a scheduled or automated run that did real work still
@@ -8098,7 +8144,7 @@ supplies them, so a hook reads them with a default:
 | `subagent_id` | present **only** on an event fired by a spawned subagent; its id |
 | `parent_session_key` | present only on a subagent's event: the session that spawned it (it is that session's governance scope) |
 | `agent_role` | the agent template the firing session runs |
-| `session_id` | on an `extra_hooks` (agent spec) hook only: the firing session's ACP session id, under the stdin key kiro-cli's own hook payload uses, on every event Crew fires them on for a dashboard chat turn, a subagent run, the task runner's PreToolUse gate (`tool_permission.SpecHooks`), or the PreToolUse gate an agent-channel member, a native Slack turn, `kirocrew chat`, a sub-agent report turn in its parent's session, a plain Slack auto-nudge, a workflow agent step, a task run's planning, review or lesson turn or a webhook agent turn asks before any approval (`channel_spec_hooks.pre_tool_refusal`). A subagent's hooks get the child's own id, read from its client when they fire; a call a harness-native nested child makes carries the id of the session it ran under. Also set as `KIRO_SESSION_ID` in that hook's env, the env name kiro-cli uses. Absent (and the env var unset) before `session/new` and on stored hooks |
+| `session_id` | on an `extra_hooks` (agent spec) hook only: the firing session's ACP session id, under the stdin key kiro-cli's own hook payload uses, on every event Crew fires them on for a dashboard chat turn, a subagent run, the task runner's PreToolUse gate (`tool_permission.SpecHooks`), or the PreToolUse gate an agent-channel member, a native Slack turn, `kirocrew chat`, a sub-agent report turn in its parent's session, a plain Slack auto-nudge, a workflow agent step, a task run's planning, review or lesson turn, a webhook agent turn or an eval scenario turn asks before any approval (`channel_spec_hooks.pre_tool_refusal`). A subagent's hooks get the child's own id, read from its client when they fire; a call a harness-native nested child makes carries the id of the session it ran under. Also set as `KIRO_SESSION_ID` in that hook's env, the env name kiro-cli uses. Absent (and the env var unset) before `session/new` and on stored hooks |
 | `acp_session_id` | the same value as `session_id`, present exactly when it is; the key the first KAS release of this field used, kept for hooks written against it |
 | `replay` | on a dashboard chat's `UserPromptSubmit` only: `true` when Kiro Crew sends the prompt again, unchanged, after the prompt hooks already ran for an earlier attempt of it; absent otherwise. When it is set and when not: [injected-messages](../common/injected-messages.md) |
 

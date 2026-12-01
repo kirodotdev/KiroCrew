@@ -1882,8 +1882,9 @@ A `canvas` artifact is a whiteboard: one [JSON Canvas 1.0](https://jsoncanvas.or
 document with Kiro's own fields added, `{"kirocanvas": 1, "nodes": [...], "edges": [...]}`,
 saved with the `.canvas` extension, drawn and edited on its detail page by the
 dashboard's canvas editor (`website/src/components/canvas/`). Shapes are
-stickies, rectangles, ellipses, diamonds, text and sections; connectors join
-two shapes by id. `jsonCanvas.ts` reads and writes the format:
+stickies, rectangles, ellipses, diamonds, text and sections. A connector is a
+line whose each end is on a shape, by id, or free at a point; a line with two
+free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 
 - Every shape is a JSON Canvas `text` node, and a section a `group` with its
   title in `label`, carrying the standard id, position, size (whole numbers),
@@ -1909,6 +1910,20 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   **Reset default style** removes that group. Each is one undo step and never
   restyles objects already drawn. An imported file's field is written back
   unchanged until its defaults change.
+- A line with a free end (an end on no shape) is not a valid JSON Canvas edge,
+  so it is written to an added top-level `freeLines` list rather than `edges`.
+  Each entry has an edge's fields; a free end carries `fromPoint` / `toPoint`
+  (`{x, y}`, whole numbers) in place of its node id, with no side. When both ends
+  are on shapes the line is written to `edges`, and an end freed again moves it
+  back; the entry's unknown fields go with it, and a changed end is written whole
+  (node, point and side). A canvas with no free line has no `freeLines` field, so
+  every existing board saves as before. An edge without both node ids, or a
+  `freeLines` entry with an end that is neither a drawn node nor a valid point,
+  is dropped on read; a `freeLines` value that is not a list makes the document
+  unreadable. The editor draws a free line from any point with the line tool,
+  leaves an end where it is dropped on empty canvas (an attached end dragged off
+  its shape included), attaches an end dropped on a shape, and snaps free ends
+  to the grid unless Ctrl is held. A line with both ends free moves by its body.
 - A document written elsewhere reads too: `color` wins over a stale `swatch`,
   presets `"1"`-`"6"` become red, orange, yellow, green, teal and violet, a
   text node without `shape` is a rectangle, a missing `toEnd` is an arrow, and a
@@ -1925,7 +1940,8 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
 - Source order supplies slots: foreign nodes (`file`, `link`) stay in their
   slots, surviving drawable slots take the current drawable sequence, deleted
   slots disappear, and new ids append after the last source slot. Edges use
-  the same rule; a deleted node also removes its edges, including foreign ones.
+  the same rule, and so do `freeLines` entries; a deleted node also removes its
+  edges and free lines, including foreign ones.
   Duplicate ids are the exception to exact preservation: each repeat gets a
   fresh id. Pasted shapes and connectors also receive fresh ids and are written
   from their model, not from the copied object's source.

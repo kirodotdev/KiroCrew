@@ -30,7 +30,7 @@
  * false so the scroll-to-bottom affordance renders. Nothing else about the page
  * is faked: grouping, the render dispatch and the handlers run for real.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
 import { render, screen, act, waitFor, fireEvent, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
@@ -391,7 +391,7 @@ const rows = () => document.body.querySelectorAll('[data-display-index]')
 
 /** Records sessionStorage writes so a hand-off that is consumed (and deleted)
  *  in the same tick is still observable. */
-const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+let setItemSpy: MockInstance<Storage['setItem']>
 
 beforeEach(() => {
   queueProps = null
@@ -403,7 +403,7 @@ beforeEach(() => {
   defaultAgentRowProps = null
   modelDropdownProps = null
   sessionStorage.clear()
-  setItemSpy.mockClear()
+  setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
   window.history.replaceState({}, '', '/chat')
   for (const k of Object.keys(apiMocks)) delete apiMocks[k]
   pinsListMock.mockReset().mockResolvedValue({ pins: [] })

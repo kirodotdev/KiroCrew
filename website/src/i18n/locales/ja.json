@@ -190,6 +190,7 @@
       "stale_owner_session_sign_in_again": "このセッションはオーナー設定前のものです（KIROCREW_OWNER_ID の設定前にサインインされました）。ターミナルで kirocrew token を実行し、このページ上部のバナーにサインイン URL を貼り付けて再度サインインしてください。",
       "stream_ended_without_completion": "ストリームが完了せずに終了しました",
       "token_not_accepted": "このサインイン URL は受け付けられませんでした。kirocrew token を再実行し、新しいサインイン URL を下に貼り付けてください。",
+      "sign_in_url_not_verified_here": "この {{productName}} はそのサインイン URL を検証できませんでした。このアドレスは、転送されたポートを経由するなどして、意図したものとは別の {{productName}} につながっている可能性があります。または、URL が完全にコピーされていない可能性があります。このアドレスが意図した {{productName}} につながっていることを確認し、そこで kirocrew token を実行して、新しいサインイン URL を下に貼り付けてください。",
       "token_exchange_unreachable": "ゲートウェイに接続できなかったため、サインイン URL は検証されていません。起動していることを確認して、もう一度 Enter を押してください。",
       "unexpected_server_response": "予期しないサーバーレスポンス"
     }
@@ -2917,18 +2918,6 @@
       }
     },
     "mochi": {
-      "activity": {
-        "type": {
-          "budget": "予算",
-          "memory": "メモリ",
-          "notification": "通知",
-          "plan": "計画",
-          "presence": "プレゼンス",
-          "sleep": "スリープ",
-          "spawn": "エージェント",
-          "system": "システム"
-        }
-      },
       "approval": {
         "approve": "承認",
         "approved": "承認済み",
@@ -3105,19 +3094,6 @@
         "switch_note": "切り替えると外観とチャット履歴も切り替わります — 各インスタンスが独自に保持されます。保存されたインスタンスが失われた場合はこのコンピューターにフォールバックします。",
         "this_computer": "このコンピューター"
       },
-      "manifest": {
-        "use_case_1": "静かなデスクトップペットとチャットし、リマインダーや公開ページの変更を監視し、接続済みカレンダーの予定に合わせて動作を調整します。",
-        "configuration_1": "Kiro Crew Desktop で Mochi を有効にし、外観と動作を選びます。その後、チャットまたはダッシュボードで監視対象を追加します。予定を考慮した計画には、接続済みのカレンダー MCP ツールが必要です。",
-        "description": "あなたの画面に住んでいるデスクトップコンパニオン。Mochi は独自のパネルでチャットし、ページとフィードを監視し、あなたのスケジュールの周りで独自の日を計画し、一緒に過ごした時間を覚えており、実際に変わったときだけあなたに肩をたたきます。",
-        "display_name": "Mochi",
-        "highlight_1": "デスクトップに浮かぶペットウィンドウ — 透明、クリックスルー、常に相手がいます",
-        "highlight_2": "信頼性保証付きウォッチリスト: 期限スケジューリング、障害バックオフ、少なくとも1回の通知",
-        "highlight_3": "独自のタスクキューを計画・再計画; 決定論的な動きと気分はゼロトークンの費用です",
-        "highlight_4": "あなたとの関係を覚えています — ストリーク、最も忙しい日、マイルストーンは正確に1回祝われます",
-        "highlight_5": "デザインが静か: 通知が統合され、サイレントモードはそれらを保持し、ミーティングは尊重されます",
-        "highlight_6": "自律コアは完全にインプロセス — 追加アプリなし、追加ランタイムなし",
-        "page_label": "Mochi"
-      },
       "menu": {
         "clear_screen": "画面をクリア",
         "dashboard": "{{productName}} ダッシュボード",
@@ -3131,59 +3107,7 @@
         "show": "表示"
       },
       "mochiPage": {
-        "add_failed": "追加できませんでした — 入力はまだここにあります。もう一度試してください。",
-        "add_something_above_or_ask_mochi_to_keep_an_eye": "上に何かを追加するか、Mochi にページを監視するよう頼んでください",
-        "category_name": "カテゴリー名",
-        "changed": "変更されました",
-        "check_again": "もう一度確認",
-        "created": "作成されました",
-        "desktop_pet_companion": "デスクトップペットコンパニオン",
-        "enable_mochi": "Mochi を有効にする",
-        "enabling": "有効化中…",
-        "feat_briefing": "毎日のブリーフィングと休憩リマインダー",
-        "feat_chat": "Markdown、コードブロック、ツール承認でチャット",
-        "feat_pet": "ウォーク、ピーク、気分アニメーション付きデスクトップペット",
-        "feat_screenshot": "スクリーンショットキャプチャとページコンテキスト",
-        "feat_subagent": "重いタスク用のサブエージェント作業",
-        "feat_watch": "ウォッチリスト — ページとフィードの変更を追跡",
-        "field_category": "カテゴリー",
-        "field_name": "名前",
-        "field_target": "監視対象",
-        "landing_enable_hint": "Mochi を有効にしてライブステータス、ウォッチリスト、本日の計画を表示します。ペット自体は {{productName}} デスクトップアプリが必要です。",
-        "landing_starting": "Mochi が有効になり起動しています — ライブステータス、ウォッチリスト、本日の計画が間もなく表示されます。",
-        "mark_seen": "既読にする",
-        "mochi_is_sleeping": "Mochi は寝ています",
-        "mochi_logs_events_here_as_they_happen": "Mochiはイベントをリアルタイムでここに記録します",
-        "mochi_pins_files_here_when_you_ask_it_to_watch_o": "監視するようにリクエストすると、Mochiはファイルをここにピン留めします",
-        "mochi_s_plan": "Mochiの計画",
-        "mochi_writes_a_plan_when_it_next_wakes_up": "Mochiは次に起動する時に計画を作成します",
-        "mood": "気分",
-        "mood_change": "気分 → {{value}}",
-        "new_category": "新しいカテゴリー…",
-        "next": "次へ",
-        "next_check": "次: {{when}}",
-        "no_activity_yet": "まだアクティビティがありません",
-        "no_memories_yet": "まだ思い出がありません",
-        "no_pinned_files": "ピン留めされたファイルはありません",
-        "no_plan_yet": "まだ計画がありません",
-        "notes": "メモ",
-        "nothing_being_watched": "監視中のものはありません",
-        "page_range": "{{from}}–{{to}} / {{total}}",
-        "pinned_files": "ピン留めされたファイル",
-        "prev": "前へ",
-        "recent_activity": "最近のアクティビティ",
-        "refresh": "更新",
-        "spend_time_with_mochi_to_build_memories": "Mochiと時間を過ごして思い出を作りましょう",
-        "status": "ステータス",
-        "stop_watching": "監視を停止",
-        "this_is_the_browser_view_everything_here_is_live": "これはブラウザー表示です。ここに表示される内容はすべてリアルタイムですが、ペットウィンドウ自体は {{productName}} デスクトップアプリにのみ表示されます。",
-        "top_moods": "トップの気分",
-        "trigger": "トリガー",
-        "url_or_what_to_watch": "URLまたは監視対象",
-        "version": "バージョン",
-        "watch": "監視",
-        "what_mochi_can_do": "Mochiができること",
-        "what_to_call_it": "名前"
+        "stop_watching": "監視を停止"
       },
       "mood": {
         "busy": "忙しい",
@@ -3936,7 +3860,10 @@
         "failed_with_error": "失敗：{{error}}",
         "result": "結果",
         "unknown_error": "不明なエラー",
-        "waiting_for_events": "イベント待機中…"
+        "waiting_for_events": "イベント待機中…",
+        "no_transcript": "このステップのトランスクリプトは保持されていません。",
+        "transcript_dropped": "短く保つため、このトランスクリプトの前半部分は削除されました。",
+        "transcript_load_failed": "このステップのトランスクリプトを読み込めませんでした。"
       },
       "workflowSourcePanel": {
         "cancel": "キャンセル",
@@ -5009,6 +4936,8 @@
         "desktop_shortcuts": "アプリがオンの間、どのプログラムでも使えるキーボードショートカットです。",
         "chat_slots_heading": "このアプリは独自のチャットセッションも実行します",
         "chat_slots_desc": "サイドバーのアプリの下に表示される独自のチャットを開始し、作業を送り、停止またはアーカイブし、タイマーで継続させることができます。あなたのチャットは対象外です。そのツール呼び出しは、このアプリに対するあなたの承認ルールに従います。",
+        "sandboxed_children_heading": "このアプリは独自の長時間実行プログラムも実行します",
+        "sandboxed_children_desc": "ビルドなどのプログラムを起動でき、それらはリソース制限付きでサンドボックス内で実行され続けます。アプリはその出力を読み取って停止でき、アプリをオフにするか削除するとプログラムも終了します。",
         "hidden_sessions_heading": "このアプリのチャットはセッション一覧に表示されません",
         "hidden_sessions_desc": "アプリが自分専用として作成したチャットは、サイドバーや「以前のセッション」に表示されません。アプリのページから開いてください。その他のチャットは引き続きアプリの下に表示されます。非表示のチャットの承認や質問は引き続き届きます。",
         "chat_launch_heading": "このアプリはあなたのためにチャットを開くこともできます",
@@ -5043,6 +4972,8 @@
         "host_api_one_segment": "パスの途中にある * は、その中の任意の 1 つの部分（たとえば 1 つのジョブの ID）を表します。",
         "webhook_source_heading": "このアプリは外部サービスからのリクエストも受け付けます",
         "webhook_source_desc": "他のサービスがこのアプリにリクエストを送信でき、リクエストによって作業が開始されることがあります。セキュリティポリシーを設定すると、このアプリは {{source}} という名前で管理されます。",
+        "mcp_inventory_heading": "このアプリは MCP サーバーも参照できます",
+        "mcp_inventory_desc": "MCP サーバーとそのツールの名前を参照できますが、コマンド、設定、認証情報は参照しません。オンにしたサーバーを起動してツールを一覧表示できますが、オフにしたサーバーは起動しません。",
         "session_approval_desc": "あなたのチャットでメッセージを送信するか返信オプションを選び、ツール要求を承認または拒否し、チャットの承認モードを切り替えること。",
         "session_approval_member_threads": "あなたの Bot のチャットも含まれます。このアプリはあなたの名前で Bot にメッセージを送れます。",
         "session_approval_modes": "設定できるチャットの承認モード",
@@ -5542,6 +5473,8 @@
       "compacting_context_stop_unavailable": "コンテキストを圧縮中 — 完了するまで停止できません",
       "click_again_to_force_stop_resets_session": "もう一度クリックして強制停止（セッションを再起動します。メッセージは残り、エージェントは最近の抜粋を保持します）",
       "model_inherited_default": "このセッションはデフォルトモデル（{{name}}）で動作します。独自のモデルを持たないため、デフォルトが変わると変わります。固定するにはクリックしてください。",
+      "model_set_by_agent": "このセッションはエージェントが指定したモデル（{{name}}）で動作します。デフォルトモデルではありません。クリックしてこのチャットのモデルを選べます。",
+      "model_set_by_agent_mark": "エージェント",
       "harness_mark": "{{harness}} で実行",
       "model_switch_applies_next_turn": "次のメッセージは選んだモデルで実行されます。この返答は開始時のモデルのまま完了します。",
       "terminal_attachments": "ターミナルコマンドを実行する前に添付ファイルを削除してください。",
@@ -12403,6 +12336,13 @@
         "untracked": "一部のサーバーは追跡されていません",
         "list_label": "このセッションの MCP サーバー"
       },
+      "turnClock": {
+        "running_for": "{{elapsed}} 実行中",
+        "notify_offer": "完了したら通知",
+        "notify_offer_hint": "このウィンドウから離れている間にチャットが完了すると、デスクトップ通知を表示します。",
+        "dismiss_offer": "今後表示しない",
+        "load_failed": "実行時間を読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。"
+      },
       "taskProgressBar": {
         "all_tasks_complete": "すべてのタスクが完了しました",
         "aria_collapse_task_list": "{{total}} 件中 {{done}} 件のタスクが完了。タスク一覧を折りたたむ",
@@ -15964,8 +15904,8 @@
       "details_runs_failed": "実行内容を読み込めませんでした。",
       "details_runs_cut": "一部が長すぎて表示できません。",
       "handoff_hint_staged_edits": "エージェントに質問するには、MCP サーバーの変更を適用するか破棄してください。",
-      "why_direct": "チャットごとに MCP サーバーを個別に起動します。すべてのチャットで 1 つを使うには共有をオンにしてください。",
-      "why_stub_off": "共有はオンです。MCP 共有をオンにすると有効になります。",
+      "why_direct": "チャットごとに MCP サーバーを個別に起動します。すべてのチャットで 1 つを使うには共有をオンにしてください。共有がオンになるまで、MCP アプリがあってもプレーンテキストで表示されます。",
+      "why_stub_off": "共有がオンなので、MCP アプリに必要なゲートウェイ経由で動作します。すべてのチャットで 1 つのコピーを使うのは、MCP 共有をオンにしてからです。",
       "why_private_backend": "env がボールトのシークレットを参照するため、チャットごとに MCP サーバーを個別に起動します。",
       "why_shared": "新しいチャットはすべて 1 つのコピーを使います。",
       "why_credentials": "認証情報を渡すため、チャットごとに MCP サーバーを個別に起動します。",
@@ -16388,6 +16328,10 @@
         "scope_switch_pending_off": "{{label}}: 「適用」を押すとオフになります（クリックで取り消し）",
         "all_off": "すべてオフ",
         "all_off_help": "一覧の各サーバーの {{productName}} スイッチをオフにし、「適用」を押します。{{productName}} に組み込みのサーバーはオンのままです。",
+        "all_on": "すべてオン",
+        "all_on_none": "ここには「すべてオン」で再びオンにできるサーバーはありません。",
+        "all_on_help": "ここでオフにしたサーバーを再びオンにし、まだ適用していない「すべてオフ」を取り消します。新しくインストールしたサーバーはオフのままです。",
+        "switch_all": "一括切り替え",
         "disabled_count_other": "{{count}} 件が無効",
         "sign_in": "サインイン",
         "sign_in_authorize": "{{name}} を承認",

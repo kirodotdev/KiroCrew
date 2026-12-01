@@ -210,6 +210,7 @@
       "stale_owner_session_sign_in_again": "Esta sessão é anterior ao proprietário configurado (o login ocorreu antes de KIROCREW_OWNER_ID ser definido). Execute kirocrew token em um terminal e cole a URL de início de sessão no banner no topo desta página para entrar novamente.",
       "stream_ended_without_completion": "Stream encerrado sem conclusão",
       "token_not_accepted": "Essa URL de início de sessão não foi aceita. Execute kirocrew token de novo e cole abaixo a nova URL de início de sessão.",
+      "sign_in_url_not_verified_here": "Este {{productName}} não conseguiu verificar essa URL de início de sessão. Talvez este endereço chegue a um {{productName}} diferente daquele que você queria, por exemplo por uma porta encaminhada, ou a URL pode não ter sido copiada por inteiro. Confirme que este endereço chega ao {{productName}} que você queria, execute kirocrew token lá e cole abaixo a nova URL de início de sessão.",
       "token_exchange_unreachable": "Não foi possível contactar o gateway, por isso a URL de início de sessão não foi verificada. Confirme que está em execução e pressione Enter novamente.",
       "unexpected_server_response": "Resposta inesperada do servidor"
     }
@@ -3051,18 +3052,6 @@
       }
     },
     "mochi": {
-      "activity": {
-        "type": {
-          "budget": "Orçamento",
-          "memory": "Memória",
-          "notification": "Aviso",
-          "plan": "Plano",
-          "presence": "Presença",
-          "sleep": "Sono",
-          "spawn": "Agente",
-          "system": "Sistema"
-        }
-      },
       "approval": {
         "approve": "Aprovar",
         "approved": "Aprovado",
@@ -3239,19 +3228,6 @@
         "switch_note": "Trocar também troca a aparência e o histórico do chat — cada instância mantém os seus. Uma instância salva que desaparece recorre a este computador.",
         "this_computer": "Este computador"
       },
-      "manifest": {
-        "description": "Um companheiro de desktop que vive na sua tela. O Mochi conversa pelo painel dele, acompanha páginas e feeds para você, planeja o próprio dia em torno da sua agenda, lembra o tempo que vocês passaram juntos e só toca no seu ombro quando algo realmente mudou.",
-        "display_name": "Mochi",
-        "highlight_1": "Uma janela de bichinho que flutua na sua área de trabalho — transparente, deixa passar os cliques, sempre por perto",
-        "highlight_2": "Lista de observação com garantias de confiabilidade: agendamento por horário, recuo em caso de falha, notificação pelo menos uma vez",
-        "highlight_3": "Planeja e replaneja a própria fila de tarefas; movimentos e humores determinísticos custam zero tokens",
-        "highlight_4": "Lembra a relação de vocês — sequências, dias mais movimentados, marcos celebrados exatamente uma vez",
-        "highlight_5": "Discreto por princípio: as notificações se agrupam, o modo silencioso as retém e as reuniões são respeitadas",
-        "highlight_6": "O núcleo autônomo roda inteiramente no processo — sem um segundo aplicativo, sem runtime extra",
-        "page_label": "Mochi",
-        "use_case_1": "Mantenha um pet de desktop discreto que conversa, acompanha lembretes e mudanças em páginas públicas e se adapta aos eventos do calendário conectado.",
-        "configuration_1": "Use o Kiro Crew Desktop, ative o Mochi, escolha a aparência e o comportamento e adicione alvos de acompanhamento no chat ou no painel; o planejamento conforme a agenda exige uma ferramenta MCP de calendário conectada."
-      },
       "menu": {
         "clear_screen": "Limpar tela",
         "dashboard": "Painel do {{productName}}",
@@ -3265,59 +3241,7 @@
         "show": "Mostrar"
       },
       "mochiPage": {
-        "add_failed": "Não foi possível adicionar — seu texto continua aqui, tente de novo.",
-        "add_something_above_or_ask_mochi_to_keep_an_eye": "Adicione algo acima ou peça ao Mochi para ficar de olho em uma página",
-        "category_name": "Nome da categoria",
-        "changed": "alterado",
-        "check_again": "Verificar novamente",
-        "created": "Criado",
-        "desktop_pet_companion": "Companheiro de desktop",
-        "enable_mochi": "Ativar o Mochi",
-        "enabling": "Ativando…",
-        "feat_briefing": "Resumos diários e lembretes de pausa",
-        "feat_chat": "Chat com markdown, blocos de código e aprovação de ferramentas",
-        "feat_pet": "Bichinho de desktop com animações de andar, espiar e humor",
-        "feat_screenshot": "Captura de tela e contexto da página",
-        "feat_subagent": "Envio de subagentes para tarefas pesadas",
-        "feat_watch": "Lista de observação — acompanhe mudanças em páginas e feeds",
-        "field_category": "Categoria",
-        "field_name": "Nome",
-        "field_target": "O que observar",
-        "landing_enable_hint": "Ative o Mochi para ver status ao vivo, lista de observação e o plano de hoje. O bichinho em si precisa do app de desktop do {{productName}}.",
-        "landing_starting": "O Mochi está ativado e iniciando — status ao vivo, lista de observação e o plano de hoje aparecem em instantes.",
-        "mark_seen": "Marcar como visto",
-        "mochi_is_sleeping": "Mochi está dormindo",
-        "mochi_logs_events_here_as_they_happen": "O Mochi registra os eventos aqui conforme acontecem",
-        "mochi_pins_files_here_when_you_ask_it_to_watch_o": "O Mochi fixa os arquivos aqui quando você pede para ele acompanhar um",
-        "mochi_s_plan": "Plano do Mochi",
-        "mochi_writes_a_plan_when_it_next_wakes_up": "O Mochi escreve um plano no próximo despertar",
-        "mood": "Humor",
-        "mood_change": "Humor → {{value}}",
-        "new_category": "Nova categoria…",
-        "next": "Próximo",
-        "next_check": "Próxima: {{when}}",
-        "no_activity_yet": "Ainda sem atividade",
-        "no_memories_yet": "Ainda sem memórias",
-        "no_pinned_files": "Nenhum arquivo fixado",
-        "no_plan_yet": "Ainda sem plano",
-        "notes": "Notas",
-        "nothing_being_watched": "Nada sendo acompanhado",
-        "page_range": "{{from}}–{{to}} de {{total}}",
-        "pinned_files": "Arquivos fixados",
-        "prev": "Anterior",
-        "recent_activity": "Atividade recente",
-        "refresh": "Atualizar",
-        "spend_time_with_mochi_to_build_memories": "Passe tempo com o Mochi para criar memórias",
-        "status": "Status",
-        "stop_watching": "Parar de acompanhar",
-        "this_is_the_browser_view_everything_here_is_live": "Esta é a visualização do navegador. Tudo aqui é ao vivo, mas a janela do pet\n            em si só aparece no aplicativo de desktop do {{productName}}.",
-        "top_moods": "Principais humores",
-        "trigger": "Gatilho",
-        "url_or_what_to_watch": "URL ou o que acompanhar",
-        "version": "Versão",
-        "watch": "Acompanhar",
-        "what_mochi_can_do": "O que o Mochi pode fazer",
-        "what_to_call_it": "Como chamá-lo"
+        "stop_watching": "Parar de acompanhar"
       },
       "mood": {
         "busy": "Ocupado",
@@ -4114,7 +4038,10 @@
         "failed_with_error": "Falhou: {{error}}",
         "result": "Resultado",
         "unknown_error": "erro desconhecido",
-        "waiting_for_events": "Aguardando eventos…"
+        "waiting_for_events": "Aguardando eventos…",
+        "no_transcript": "Nenhuma transcrição foi guardada para esta etapa.",
+        "transcript_dropped": "As partes anteriores desta transcrição foram removidas para mantê-la curta.",
+        "transcript_load_failed": "Não foi possível carregar a transcrição desta etapa."
       },
       "workflowSourcePanel": {
         "cancel": "Cancelar",
@@ -5359,6 +5286,8 @@
         "desktop_shortcuts": "Atalhos de teclado que funcionam em qualquer programa enquanto o aplicativo está ativado.",
         "chat_slots_heading": "Este app também executa as próprias sessões de chat",
         "chat_slots_desc": "Ele pode iniciar chats próprios, listados sob o app na barra lateral, enviar trabalho a eles, pará-los ou arquivá-los e mantê-los ativos com um temporizador. Nunca os seus chats. As chamadas de ferramentas deles seguem as suas regras de aprovação para este app.",
+        "sandboxed_children_heading": "Este app também executa os próprios programas de longa duração",
+        "sandboxed_children_desc": "Ele pode iniciar programas, como um build, que continuam em execução no sandbox com limites de recursos. Ele lê a saída deles e pode interrompê-los, e eles terminam quando o app é desativado ou removido.",
         "hidden_sessions_heading": "Os chats dele não aparecem na sua lista de sessões",
         "hidden_sessions_desc": "Os chats que ele cria como chats privados próprios não aparecem na sua barra lateral nem em Sessões anteriores; abra-os pela página do app. Os outros chats dele continuam listados sob o app. Aprovações e perguntas dos chats ocultos continuam chegando até você.",
         "chat_launch_heading": "Este app também pode abrir chats para você",
@@ -5393,6 +5322,8 @@
         "host_api_one_segment": "Um * no meio de um caminho representa uma única parte dele, como o ID de uma tarefa.",
         "webhook_source_heading": "Este app também aceita solicitações de serviços externos",
         "webhook_source_desc": "Outros serviços podem enviar solicitações a ele, e uma solicitação pode iniciar trabalho. Se você configurar uma política de segurança, ela controla este app com o nome {{source}}.",
+        "mcp_inventory_heading": "Este app também vê seus servidores MCP",
+        "mcp_inventory_desc": "Ele vê os nomes dos seus servidores MCP e das ferramentas deles, nunca os comandos, as configurações ou as credenciais. Ele pode iniciar um servidor que você ativou para listar as ferramentas dele, mas nunca um que você desativou.",
         "session_approval_desc": "Enviar mensagens ou escolher opções de resposta nos seus chats, aprovar ou negar solicitações de ferramentas e trocar o modo de aprovação de um chat.",
         "session_approval_member_threads": "Isso inclui também os chats dos seus Bots. O app pode enviar mensagens aos seus Bots em seu nome.",
         "session_approval_modes": "Modos de aprovação do chat que ele pode definir",
@@ -5868,6 +5799,8 @@
       "compacting_context_stop_unavailable": "Compactando o contexto — não é possível parar até terminar",
       "click_again_to_force_stop_resets_session": "Clique novamente para forçar a parada (reinicia a sessão; suas mensagens ficam, o agente mantém um trecho recente)",
       "model_inherited_default": "Esta sessão usa o modelo padrão ({{name}}). Não tem um modelo próprio, então muda se o padrão mudar. Clique para fixar um.",
+      "model_set_by_agent": "Esta sessão usa o modelo definido pelo seu agente ({{name}}), não o modelo padrão. Clique para escolher um para este chat.",
+      "model_set_by_agent_mark": "agente",
       "harness_mark": "Executa no {{harness}}",
       "model_switch_applies_next_turn": "Sua próxima mensagem usará o modelo que você escolher. Esta resposta termina com o modelo com que começou.",
       "terminal_attachments": "Remova os anexos antes de executar um comando de terminal.",
@@ -13041,6 +12974,13 @@
         "untracked": "Alguns servidores não são acompanhados",
         "list_label": "Servidores MCP desta sessão"
       },
+      "turnClock": {
+        "running_for": "Em andamento há {{elapsed}}",
+        "notify_offer": "Avisar-me quando terminar",
+        "notify_offer_hint": "Mostra uma notificação na área de trabalho quando um chat termina enquanto você está fora desta janela.",
+        "dismiss_offer": "Não oferecer de novo",
+        "load_failed": "Não foi possível carregar o tempo de execução. Verifique a conexão com o gateway e tente novamente."
+      },
       "taskProgressBar": {
         "all_tasks_complete": "Todas as tarefas concluídas",
         "aria_collapse_task_list": "{{done}} de {{total}} tarefas concluídas. Recolher a lista de tarefas",
@@ -16856,8 +16796,8 @@
       "details_runs_failed": "Não foi possível ler o que ele executa.",
       "details_runs_cut": "Uma parte é longa demais para mostrar.",
       "handoff_hint_staged_edits": "Aplique ou descarte suas alterações nos servidores MCP para perguntar ao agente.",
-      "why_direct": "Cada chat inicia o próprio servidor MCP. Ative Compartilhar para usar um só em todos os chats.",
-      "why_stub_off": "Compartilhar está ativado. Vale quando o compartilhamento de MCP estiver ativado.",
+      "why_direct": "Cada chat inicia o próprio servidor MCP. Ative Compartilhar para usar um só em todos os chats. Os apps MCP dele, se houver, aparecem como texto simples até Compartilhar ser ativado.",
+      "why_stub_off": "Compartilhar está ativado, então ele roda pelo gateway, que é o que os apps MCP precisam. Usar uma só cópia em todos os chats espera o compartilhamento de MCP ser ativado.",
       "why_private_backend": "O ambiente dele cita um segredo do vault, então cada chat inicia o próprio servidor MCP.",
       "why_shared": "Todos os chats novos usam uma só cópia.",
       "why_credentials": "Entrega credenciais, então cada chat inicia o próprio servidor MCP.",
@@ -17304,6 +17244,10 @@
         "scope_switch_pending_off": "{{label}}: será desligado ao pressionar Aplicar (clique para reverter)",
         "all_off": "Desligar todos",
         "all_off_help": "Desligue a chave do {{productName}} de cada servidor da lista e depois clique em Aplicar. Os servidores integrados ao {{productName}} continuam ligados.",
+        "all_on": "Ligar todos",
+        "all_on_none": "Não há nada aqui que “Ligar todos” possa religar.",
+        "all_on_help": "Religa os servidores que você desligou aqui e desfaz um “Desligar todos” que você ainda não aplicou. Servidores recém-instalados continuam desligados.",
+        "switch_all": "Alternar todos",
         "disabled_count_one": "{{count}} desativado",
         "disabled_count_many": "{{count}} desativados",
         "disabled_count_other": "{{count}} desativados",

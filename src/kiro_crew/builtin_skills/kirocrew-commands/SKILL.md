@@ -176,7 +176,7 @@ Browsing is not a `kirocrew` subcommand.
 | `kirocrew cron update JOB_ID --agent myagent` | Update job agent |
 | `kirocrew cron update JOB_ID --approval-mode auto` | Set auto-approval |
 | `kirocrew cron update JOB_ID --approval-mode default` | Reset approval to default |
-| `kirocrew cron remove JOB_ID` | Remove a cron job |
+| `kirocrew cron remove JOB_ID` | Remove a cron job; an agent uses `cron_remove`, as its shell is refused |
 | `kirocrew cron pause JOB_ID` | Pause a cron job |
 | `kirocrew cron resume JOB_ID` | Resume a paused job |
 | `kirocrew cron adopt JOB_ID --session-of SESSION` | Give the job an owning chat session, so that session manages it and receives its results |

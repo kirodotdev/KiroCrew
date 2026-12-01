@@ -878,7 +878,15 @@ class GatewayManager:
         # backend it forks would otherwise inherit AWS secrets, SSH agent
         # sockets, etc.  See ``_scrub_sensitive_env`` docstring for why the
         # sandbox's per-session env scrub is not enough on its own here.
-        base_env = _scrub_sensitive_env(dict(os.environ))
+        # ``agent.env`` goes over the inherited env first, as the agent launch lays
+        # it over a kiro-cli child's env, so a shared backend sees the operator's
+        # variables a per-chat server would. The scrub still drops credential names.
+        # shortcut: read at spawn only, so a changed agent.env reaches shared
+        # backends at the next daemon start; upgrade if it must apply live.
+        from kiro_crew.mcp_gateway.rewriter_env import _configured_agent_env
+
+        agent_env = await asyncio.to_thread(_configured_agent_env)
+        base_env = _scrub_sensitive_env({**os.environ, **agent_env})
         env = {**base_env, **self._spec.mcp_target_env}
         # The backend cwd is this spec's, never one inherited from this process.
         env.pop(BACKEND_WORK_DIR_ENV, None)

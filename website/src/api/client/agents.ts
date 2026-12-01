@@ -196,6 +196,8 @@ export interface AgentResolvedModel {
   agent: string
   kiro_agent: string
   pinned: boolean
+  /** `model` is the agent's own: its crew pin, its template setting or its template file's `model`. */
+  agent_model?: boolean
   reasoning_effort: string
   effort_pinned: boolean
   /** The stored pin in the config spelling (`kiro`, `kas`, ...); `''` inherits. */

@@ -542,9 +542,14 @@ async def _deliver_script_result(
     if message and not job.silent:
         # The creating app is read off the stored job, so this runs before a removal.
         # No origin key: a script's result never went to the chat channel that made it.
+        # The job's own caption, when set, replaces the default one ("" = none).
+        caption = job.header if isinstance(job.header, str) else f"⏰ Cron: {job.name}"
         try:
             await self._deliver_cron_to_channel(
-                "", f"⏰ Cron: {job.name}\n\n{message}", actor_key=f"cron:{job.id}", pin=pin
+                "",
+                f"{caption}\n\n{message}" if caption else message,
+                actor_key=f"cron:{job.id}",
+                pin=pin,
             )
         except Exception as pin_exc:
             logger.warning("Cron '%s' pinned delivery failed: %s", job.name, pin_exc)

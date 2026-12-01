@@ -126,21 +126,43 @@ def workspace_root(*, create: bool = True) -> Path:
     The chosen root is realpath-normalized (see ``_resolve_workspace_root``) so
     sessions resume correctly on hosts with a symlinked home/workspace path. It is
     created unless ``create=False``, which only resolves the configured path.
+    A saved root that cannot be used is replaced by (3) with a warning; when (3)
+    fails too, the error names both roots.
     """
     override = os.environ.get("KIROCREW_WORKSPACE")
     if override:
         return _resolve_workspace_root(normalize_workspace_path(override), create=create)
     saved = _read_saved_workspace_dir(_workspace_dir_file())
-    if saved:
-        try:
-            return _resolve_workspace_root(normalize_workspace_path(saved), create=create)
-        except OSError:
-            # A saved root that cannot be resolved or created (a component is a
-            # file, a permission refusal) falls back to the default, so a bad
-            # saved path never stops the gateway from starting.
-            pass
-    base = _default_workspace_base()
-    return _resolve_workspace_root(base / _WORKSPACE_DIR_NAME, create=create)
+    if not saved:
+        return _resolve_workspace_root(
+            _default_workspace_base() / _WORKSPACE_DIR_NAME, create=create
+        )
+    saved_root = normalize_workspace_path(saved)
+    try:
+        return _resolve_workspace_root(saved_root, create=create)
+    except OSError as exc:
+        # A saved root that cannot be resolved or created (a component is a
+        # file, a permission refusal, a volume not mounted yet) falls back to
+        # the default, so a bad saved path alone never stops the gateway.
+        saved_error = exc
+    default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+    try:
+        root = _resolve_workspace_root(default, create=create)
+    except OSError as exc:
+        # Neither root leaves a workspace to run in, so this stays an error. It
+        # keeps the default's own type, so a caller's ``except`` still matches.
+        raise type(exc)(
+            exc.errno,
+            f"cannot use the saved workspace root {saved_root} ({saved_error}) or the "
+            f"default {default} ({exc})",
+        ) from exc
+    logger.warning(
+        "the saved workspace root %s cannot be used (%s); using the default %s",
+        saved_root,
+        saved_error,
+        root,
+    )
+    return root
 
 
 def _read_saved_workspace_dir(path: Path) -> str:
@@ -148,11 +170,10 @@ def _read_saved_workspace_dir(path: Path) -> str:
 
     The file is one hand-editable line, so a leading UTF-8 BOM (an editor's "UTF-8
     with BOM") is dropped: left in, ``str.strip`` keeps it and the path reads as
-    relative, which moves the workspace. A file that is not UTF-8 reads as no saved
-    path, with a warning, as an unreadable one does, rather than raising out of
-    every caller of :func:`workspace_root`. Each caller passes its own
-    ``_workspace_dir_file()``, so a test patching that name where it is used still
-    reaches the read.
+    relative, which moves the workspace. A file that is not UTF-8 or cannot be read
+    reads as no saved path, with a warning, rather than raising out of every caller
+    of :func:`workspace_root`. Each caller passes its own ``_workspace_dir_file()``,
+    so a test patching that name where it is used still reaches the read.
     """
     if not path.is_file():
         return ""
@@ -160,8 +181,8 @@ def _read_saved_workspace_dir(path: Path) -> str:
         return strip_utf8_bom(path.read_text(encoding="utf-8")).strip()
     except UnicodeDecodeError:
         logger.warning("%s is not UTF-8; using the default workspace", path)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.warning("%s cannot be read (%s); using the default workspace", path, exc)
     return ""
 
 

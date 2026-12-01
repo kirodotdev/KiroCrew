@@ -200,6 +200,7 @@
       "stale_owner_session_sign_in_again": "This session predates the configured owner (it was signed in before KIROCREW_OWNER_ID was set). Run kirocrew token in a terminal, then paste the sign-in URL into the banner at the top of this page to sign back in.",
       "stream_ended_without_completion": "Stream ended without completion",
       "token_not_accepted": "That sign-in URL was not accepted. Run kirocrew token again and paste the new sign-in URL below.",
+      "sign_in_url_not_verified_here": "This {{productName}} could not verify that sign-in URL. This address may reach a different {{productName}} than the one you meant, for example through a forwarded port, or the URL may not have been copied in full. Make sure this address reaches the {{productName}} you meant, run kirocrew token there, and paste the new sign-in URL below.",
       "token_exchange_unreachable": "Could not reach the gateway, so the sign-in URL was not checked. Make sure it is running, then press Enter again.",
       "unexpected_server_response": "Unexpected server response"
     }
@@ -977,7 +978,10 @@
         "cancelled": "Cancelled",
         "result": "Result",
         "failed_with_error": "Failed: {{error}}",
-        "unknown_error": "unknown error"
+        "unknown_error": "unknown error",
+        "no_transcript": "No transcript is kept for this step.",
+        "transcript_dropped": "Earlier parts of this transcript were dropped to keep it short.",
+        "transcript_load_failed": "Couldn't load this step's transcript."
       },
       "workflowSourcePanel": {
         "invalid_script": "Invalid script",
@@ -1908,6 +1912,8 @@
         "desktop_shortcuts": "Keyboard shortcuts that work in every program while the app is on.",
         "chat_slots_heading": "This app also runs its own chat sessions",
         "chat_slots_desc": "It can start chats it owns, listed under the app in the sidebar, send them work, stop or archive them, and keep them going on a timer. Never your chats. Their tool calls follow your approval rules for this app.",
+        "sandboxed_children_heading": "This app also runs long-running programs of its own",
+        "sandboxed_children_desc": "It can start programs, such as a build, that keep running in the sandbox under resource limits. It reads their output and can stop them, and they end when the app is turned off or removed.",
         "hidden_sessions_heading": "Its chats stay out of your session list",
         "hidden_sessions_desc": "Chats it creates as its own private chats do not appear in your sidebar or Older sessions; open them from the app's page. Its other chats stay listed under the app. Approvals and questions from hidden chats still reach you.",
         "chat_launch_heading": "This app can also open chats for you",
@@ -1942,6 +1948,8 @@
         "host_api_one_segment": "A * in the middle of a path stands for any one part of it, such as one job's ID.",
         "webhook_source_heading": "This app also accepts requests from outside services",
         "webhook_source_desc": "Other services can send it requests, and a request can start work. If you set up a security policy, it controls this app under the name {{source}}.",
+        "mcp_inventory_heading": "This app can also see your MCP servers",
+        "mcp_inventory_desc": "It sees the names of your MCP servers and of their tools, never their commands, settings or credentials. It may start a server you turned on to list its tools, and never one you turned off.",
         "session_approval_desc": "Sending messages or choosing response options in your chats, approving or denying tool prompts, and switching a chat's approval mode.",
         "session_approval_member_threads": "This includes your own chats with your Bots. The app can send your Bots messages in your name.",
         "session_approval_modes": "Chat approval modes it can set",
@@ -2130,6 +2138,8 @@
       "agent_cycle_hint": "Next agent: Alt+Shift+A · Previous: Alt+Shift+Z",
       "agent_cycle_hint_mac": "Next agent: ⌥⇧A · Previous: ⌥⇧Z",
       "model_inherited_default": "This session runs on the default model ({{name}}). It has no model of its own, so it changes if the default does. Click to pin one.",
+      "model_set_by_agent": "This session runs on the model its agent sets ({{name}}), not on the Default Model. Click to pick one for this chat.",
+      "model_set_by_agent_mark": "agent",
       "harness_mark": "Runs on {{harness}}",
       "model_switch_applies_next_turn": "Your next message runs on the model you pick. This reply finishes on the model it started with.",
       "approve_sub_agent": "Approve sub-agent: {{name}}",
@@ -6232,6 +6242,13 @@
         "untracked": "Some servers are not tracked",
         "list_label": "MCP servers in this session"
       },
+      "turnClock": {
+        "running_for": "Running for {{elapsed}}",
+        "notify_offer": "Notify me when done",
+        "notify_offer_hint": "Shows a desktop notification when a chat finishes while you are away from this window.",
+        "dismiss_offer": "Don't offer again",
+        "load_failed": "The running time couldn't load. Check the connection to the gateway, then try again."
+      },
       "taskProgressBar": {
         "all_tasks_complete": "All tasks complete",
         "current_task": "Current task",
@@ -8208,8 +8225,8 @@
       "details_runs_failed": "Could not read what it runs.",
       "details_runs_cut": "Part of it is too long to show.",
       "handoff_hint_staged_edits": "Apply or discard your MCP server edits to ask the agent.",
-      "why_direct": "Each chat launches its own MCP server. Turn on Share to use one for all chats.",
-      "why_stub_off": "Share is on. It takes effect when MCP sharing is on.",
+      "why_direct": "Each chat launches its own MCP server. Turn on Share to use one for all chats. Any MCP Apps it has show as plain text until Share is on.",
+      "why_stub_off": "Share is on, so it runs through the gateway, which MCP Apps need. Using one copy for all chats waits for MCP sharing to be turned on.",
       "why_private_backend": "Its env names a vault secret, so each chat launches its own MCP server.",
       "why_shared": "All new chats use one copy.",
       "why_credentials": "Hands out credentials, so each chat launches its own MCP server.",
@@ -8486,6 +8503,10 @@
         "scope_switch_pending_off": "{{label}}: turns off when you press Apply (click to revert)",
         "all_off": "All off",
         "all_off_help": "Turn off the {{productName}} switch of every server listed, then Apply. Servers built into {{productName}} stay on.",
+        "all_on": "All on",
+        "all_on_none": "Nothing here for All on to turn back on.",
+        "all_on_help": "Turns back on servers you switched off here, and undoes an All off you haven't applied yet. New installs stay off.",
+        "switch_all": "Switch all",
         "disabled_count_one": "{{count}} disabled",
         "disabled_count_other": "{{count}} disabled",
         "temp_refusal_sealed": "Declared {{key}}={{path}} was ignored because it is inside the read-only runtime folder. The probe used the managed temp folder instead.",

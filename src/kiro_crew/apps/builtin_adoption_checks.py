@@ -226,9 +226,15 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     old = baseline.permissions
     if manifest.permissions.sessionApproval and not (old and old.sessionApproval):
         return "permission_widening"
-    # Declared at the trust prompt, so an adopted copy declares it only where the
-    # wheel copy the owner already runs does.
+    # Each declared at the trust prompt, so an adopted copy declares it only where
+    # the wheel copy the owner already runs does.
     if manifest.permissions.chatSlots and not (old and old.chatSlots):
+        return "permission_widening"
+    # The same for the operator's MCP inventory, also declared at the trust prompt.
+    if manifest.permissions.mcpInventory and not (old and old.mcpInventory):
+        return "permission_widening"
+    # The same for its long-lived sandboxed children, also declared at the trust prompt.
+    if manifest.permissions.sandboxedChildren and not (old and old.sandboxedChildren):
         return "permission_widening"
     # The same for the chats its page may open: no prefix, folder, agent or memory
     # mode the wheel copy does not declare.

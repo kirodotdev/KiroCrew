@@ -1494,7 +1494,7 @@ export default function ChatPane({
           // names the level in force.
           hasEffort={effortSupported}
           modelIsInheritedDefault={modelMarker === 'default'}
-          modelIsAutoChosen={modelMarker === 'auto'}
+          modelIsAutoChosen={modelMarker === 'auto'} modelIsAgentSet={modelMarker === 'agent'}
           // See ComposerDockView: the slot's RAW model, because `shownModel` substitutes
           // the served id and would hide every routed turn.
           modelIsJevRouted={jevRouteOn && isUnpinnedModel(paneSlot?.model)}

@@ -1561,11 +1561,13 @@ fi
 # what an install would lay down and the backend reads it with the same reader.
 #
 # One root, backend-dist/kas/, on every build. It holds
-# <version>/{bundle,node,install.json} plus a BUNDLED-VERSION provenance file
-# beside it, which the Electron shell reads to know which version directory's
-# record to check (gateway-env.js, bundledKasEnvironment) before it exports
-# KIROCREW_BUNDLED_KAS_DIR. The backend ranks the data home's own install ahead
-# of this root, so `kirocrew kas install` keeps working in the app.
+# <version>/{bundle,node,install.json} and the engine's notices
+# (<version>/THIRD-PARTY-NOTICES.txt, packaging/kas_notices.py), plus a
+# BUNDLED-VERSION provenance file beside them, which the Electron shell reads to
+# know which version directory's record to check (gateway-env.js,
+# bundledKasEnvironment) before it exports KIROCREW_BUNDLED_KAS_DIR. The backend
+# ranks the data home's own install ahead of this root, so `kirocrew kas install`
+# keeps working in the app.
 #
 # A universal macOS build stages the engine ONCE: the engine tarball is already
 # darwin-universal, and make_universal_node `lipo -create`s the arm64 and x64
@@ -1586,7 +1588,7 @@ fi
 #   $3 = platform.system() name   $4 = platform.machine() name
 #   $5 = "universal" to lipo both Mac Node builds into one binary (Darwin only)
 stage_kas_bundle() {
-  local tree="$1" dest="$2" system="$3" machine="$4" universal="${5:-}" py links
+  local tree="$1" dest="$2" system="$3" machine="$4" universal="${5:-}" py links kas_version
   if [ -x "$tree/bin/python3.12" ]; then
     py="$tree/bin/python3.12"
   elif [ -x "$tree/python.exe" ]; then
@@ -1631,6 +1633,14 @@ assert again.node_bin == installed.node_bin, "staged Node does not read back"
 print(f"    engine: {installed.acp_server.relative_to(dest)}")
 print(f"    node:   {installed.node_bin.relative_to(dest)} (v{installed.node_version})")
 PY
+  # After the staging (and a universal build's trim), so the notices name only
+  # files that ship: Node's license and every npm package's license files. A
+  # package with no license text fails the build.
+  kas_version="$(cat "$dest/BUNDLED-VERSION")"
+  # Native Windows Python writes CRLF; command substitution removes only LF.
+  kas_version="${kas_version%$'\r'}"
+  "$py" -B -I "$ROOT/packaging/kas_notices.py" --extra-licenses "$ROOT/packaging/kas-licenses" \
+    --output "$dest/$kas_version/THIRD-PARTY-NOTICES.txt"
   kiro_cli_layout_gate "$dest"
   if [ "$universal" = "universal" ]; then
     # Only regular files and directories: a symlink or a hardlinked file inside

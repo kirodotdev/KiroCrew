@@ -57,7 +57,7 @@ Two type aliases carry meaning:
 intra-package imports per module, so the direction cannot drift:
 
 ```
-__init__, validate, dsl, schema, events, registry, store,
+__init__, validate, dsl, schema, events, registry, store, step_transcripts,
 agent_exec, agent_pool, preview, budget_watch   (leaves: no sibling imports, or __init__ only)
 library                         (definition persistence; may import store, validate)
 update_from_run                 (run-to-revision update; may import library, validate, registry;
@@ -65,7 +65,8 @@ update_from_run                 (run-to-revision update; may import library, val
     ↑
 context      (may import: __init__, validate)
     ↑
-runner       (may import: __init__, validate, dsl, events, context, schema, registry, budget_watch)
+runner       (may import: __init__, validate, dsl, events, context, schema, registry, budget_watch,
+              step_transcripts)
     ↑
 service      (may import: validate, registry, runner, agent_exec, agent_pool, store, library, events,
               update_from_run)
@@ -1871,6 +1872,7 @@ launch a script under a trusted chat's identity.
 | `POST /api/workflows/run_intent` | `{intent, args?, name?, budget_total?, timeout_secs?}` | `{run_id}` immediately |
 | `GET /api/workflows/runs` | | `{runs: [...]}` compact, newest first |
 | `GET /api/workflows/runs/{run_id}` | | full snapshot incl. `events`; adds `plan` under `?plan=1` when one is readable (404 if the run is absent) |
+| `GET /api/workflows/runs/{run_id}/agents/{agent_id}/transcript` | | `{entries: [{kind, text, status?}], dropped}`, one step's kept transcript ([A step's transcript](#a-steps-transcript)); the owner's or a teammate's dashboard only (403 for an app token and an internal caller), then the run's scope gate; 404 `workflow_step_transcript_missing` when the run is absent or nothing was kept |
 | `POST /api/workflows/runs/{run_id}/promote` | `{name?, description?, slug?}` | save exact source from a finished run or paused TaskRunner plan; 404 when unknown, 409 when not promotable or only a restored redacted source remains |
 | `GET /api/workflows/runs/{run_id}/update-definition` | `?workflow=` id or slug, optional | `{target, diff, unchanged, format_mismatch, run_source_sha256}`: the definition an update would revise (`id`, `slug`, `name`, `revision`, `format` only), the uncapped diff from its current source to the run's (empty when they are equal or their formats differ), and the digest the POST sends back; without `workflow` the target is suggested and may be `null`; refused as the POST is |
 | `POST /api/workflows/runs/{run_id}/update-definition` | `{workflow, expected_revision, expected_source_sha256}` | append the run's exact source as the definition's next revision; 404 `workflow_run_not_found` / `workflow_definition_not_found`, 409 for a saved invocation, an unfinished run, a restored redacted source, a run source that changed since the preview or a stale revision, 400 on an unchanged source, a format mismatch or an invalid script |
@@ -1943,7 +1945,10 @@ under the same two checks, both read by `inject_bound_workflow_result` before it
 creates the slot. The default title and unfiled placement apply only when the
 line has none or could not be read, and a usable argument always wins over the stored
 value. From the same read
-the slot takes the line's workspace and Crew Mode conductor; its agent namespace
+the slot takes the line's workspace and Crew Mode conductor, and its pin, tags
+and colour (`tab_marks.seed_tab_marks`, through the codec's own readers),
+which the line holds as the tab's own, so its first save does not write the chat
+unpinned, untagged and uncoloured; its agent namespace
 (`agent_kind`) is the one of the agent it gets from the run's record (`member`
 for a member's name, else `template`). Only the delivery that creates
 the fallback slot titles and files it: a re-fire into an existing one leaves its
@@ -2000,6 +2005,51 @@ run's current phase is ok and a `failed` run's is failed. The tree
 the rule so one run cannot read two ways; pinned by
 `website/src/test/WorkflowRunTree.cancelledAgents.test.tsx`,
 `WorkflowRunGraph.test.tsx` and `workflowPlanModel.test.ts`.
+
+### A step's transcript
+
+Nothing else keeps a `ctx.agent()` step's turn: its session and the harness's own
+record end with the step. So the runner gives each live call a
+`step_transcripts.StepTranscript` in its opts (`_transcript`, added after the replay
+fingerprint like `_on_progress`), and `agent_exec.step_on_event`, on every executor
+path, adds to it what the step streams: reply text and reasoning, each through its own
+`StreamRedactor` (a chunk opens its entry when it arrives, a sentence's last plain word
+released with it; what the redactor held is released at any other frame into the
+newest entry of its kind, and flushed at the turn's end, as the sub-agent card's
+reasoning is, or by the transcript's `settle()` in the runner's `finally` when the step
+settles without one), and each tool call as one
+entry, kept under a digest of its id, with its latest status and the same redacted,
+cut title `agent_progress` shows, the status cut the same way. Every pass runs in full
+under `redaction_switch.always_scan()`, whatever the owner's redaction setting: a run
+started from the chat turn streams inside its seam, and a teammate reads the
+transcript. A tool's output is not kept.
+Every attempt the stream carries stays, in order (a `schema=` re-ask, a transient
+retry, a dependency re-run). Memory only, in one table keyed by (run id, call id): a
+transcript joins at its first entry, so a call still queued for a slot holds no room;
+the table keeps `MAX_STEPS` (100) across all runs, each to its latest
+`MAX_CHARS` (50,000, a sub-agent's `STREAMING_TEXT_MAX_CHARS`; each entry counts one
+character beyond its text), dropping its oldest entries and cutting only redacted
+text, and marks it `dropped`. Past `MAX_STEPS` the table lets a settled transcript go
+before a running one: the oldest whose call settled (`settle()`, only in the runner's
+`finally`, never an earlier attempt's `close()`), or the oldest when none has. It keeps
+the keys of the newest `MAX_STEPS` it let go, so such a step reads back with no entries
+and marked `dropped` (the view says earlier parts were dropped) instead of the 404 a
+step that never streamed answers. A text or reasoning entry still empty is left out of
+the read. Every step of a run that left the registry answers 404; what the table still
+holds of it stays in memory, unread, until the table lets it go. A
+replayed call, a step that failed before its first event, and a TaskRunner step
+(`taskrunner:<i>`, run through `execute_single_task`) have none; nothing survives a
+gateway restart.
+
+On the Runs list (`WorkflowsRuns.tsx`) the tree gets the run id, and each `a<N>` row
+becomes a button that opens the step's transcript read-only beneath it
+(`WorkflowStepTranscript.tsx`): reasoning collapsed, reply text as markdown, each tool
+call with its status, re-read every few seconds while the step runs, once more when it
+ends, and on every open. A running step
+with nothing kept yet shows "Waiting for events…"; a settled one says no transcript is
+kept. The chat's progress bar and session-sidebar trees take no run id and stay
+unclickable. Pinned by `test/test_workflows_step_transcripts.py` and
+`website/src/components/workflows/WorkflowRunTree.transcript.test.tsx`.
 
 ### Plan preview and the graph view
 

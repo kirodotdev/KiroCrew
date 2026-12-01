@@ -189,21 +189,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.issueRadar.manifest.use_case_1'],
     configuration: ['apps.issueRadar.manifest.configuration_1'],
   },
-  'mochi': {
-    displayName: 'apps.mochi.manifest.display_name',
-    description: 'apps.mochi.manifest.description',
-    pageLabel: 'apps.mochi.manifest.page_label',
-    highlights: [
-      'apps.mochi.manifest.highlight_1',
-      'apps.mochi.manifest.highlight_2',
-      'apps.mochi.manifest.highlight_3',
-      'apps.mochi.manifest.highlight_4',
-      'apps.mochi.manifest.highlight_5',
-      'apps.mochi.manifest.highlight_6',
-    ],
-    useCases: ['apps.mochi.manifest.use_case_1'],
-    configuration: ['apps.mochi.manifest.configuration_1'],
-  },
   'ops-mission-control': {
     displayName: 'apps.opsMissionControl.manifest.display_name',
     description: 'apps.opsMissionControl.manifest.description',

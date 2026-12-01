@@ -14,6 +14,5 @@ crew-companion
 dev-fleet
 file-explorer
 issue-radar
-mochi
 ops-mission-control
 workflows

@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 import yaml
+from test_crew_api_approvals import _decision, _native
 from test_crew_api_conversations import (
     NOT_IDS,
     UNKNOWN,
@@ -26,6 +27,7 @@ from test_crew_api_conversations import (
 from test_crew_api_responses import AS_OWNER, ASK, CALLERS, SPEC_DIR, _ask, _valid
 from test_crew_api_responses import client as _responses_client
 
+from kiro_crew.dashboard import crew_api_approval_records as approval_records
 from kiro_crew.dashboard import crew_api_conversations as conversations
 from kiro_crew.dashboard import crew_api_event_records as event_records
 from kiro_crew.dashboard import crew_api_events as events
@@ -80,15 +82,17 @@ def _documented(response) -> None:
 
 
 def _fail_writes_of(monkeypatch, log: EventLog, suffixes: tuple[str, ...]) -> None:
-    """Make every write of a file whose name ends in one of *suffixes* fail."""
-    write = log._write
+    """Make every write of a file whose name ends in one of *suffixes* fail, whether
+    the file is written whole or added to."""
+    for name in ("_write", "_add"):
+        write = getattr(log, name)
 
-    def _write(path: Path, text: str) -> None:
-        if path.name.endswith(suffixes):
-            raise OSError("disk full")
-        write(path, text)
+        def _fails(path: Path, text: str, write: Any = write) -> None:
+            if path.name.endswith(suffixes):
+                raise OSError("disk full")
+            write(path, text)
 
-    monkeypatch.setattr(log, "_write", _write)
+        monkeypatch.setattr(log, name, _fails)
 
 
 # ── the stream's record ──────────────────────────────────────────────────────
@@ -308,14 +312,13 @@ def _foreign_line() -> str:
     "damage",
     [
         lambda kept: kept + "not json\n",
-        lambda kept: kept + "{",
         lambda kept: "not json\n" + kept,
         lambda kept: kept + json.dumps({"seq": 4}) + "\n",
         lambda kept: kept + kept,
         lambda kept: kept + json.dumps({"gap": 3}) + "\n",
         lambda kept: kept + "\n",
     ],
-    ids=["garbage-last", "cut-line", "garbage-first", "bare-seq", "repeated", "low-gap", "blank"],
+    ids=["garbage-last", "garbage-first", "bare-seq", "repeated", "low-gap", "blank"],
 )
 def test_a_stream_that_cannot_be_believed_becomes_one_gap_above_what_it_names(log, damage) -> None:
     for _ in range(3):
@@ -518,22 +521,27 @@ def test_a_full_stream_drops_its_oldest_lines_and_keeps_taking_events(log, monke
     path = log.directory / (CONV + ".jsonl")
     full = path.stat().st_size  # three lines of one length
     monkeypatch.setattr(event_records, "MAX_FILE_BYTES", full)
+    seen = _watch_the_disk(monkeypatch)
+    log.append(CONV, event_records.TURN_COMPLETED, RESP)
+    # Written whole once, down to half the limit: the oldest lines went, no new one.
+    assert [line["seq"] for line in _lines(log)] == [4]
     for _ in range(2):
         log.append(CONV, event_records.TURN_COMPLETED, RESP)
-    # Never more than a reader reads back: the two oldest lines went, no new one.
-    assert [line["seq"] for line in _lines(log)] == [3, 4, 5]
+    # The next events are added in place until the file is full again.
+    assert [line["seq"] for line in _lines(log)] == [4, 5, 6]
+    assert seen.count("write .jsonl") == 1
     assert path.stat().st_size <= full
     assert not (log.directory / (CONV + ".gap")).exists()
     for reader in (log, EventLog(directory=log.directory)):
-        page = reader.events_after(CONV, 2, 100)
-        assert (_seqs(page), page["oldest_seq"], page["latest_seq"]) == ([3, 4, 5], 3, 5)
+        page = reader.events_after(CONV, 3, 100)
+        assert (_seqs(page), page["oldest_seq"], page["latest_seq"]) == ([4, 5, 6], 4, 6)
         # A cursor that would pass over a dropped event is told to resync.
-        for cursor in (0, 1):
-            assert _resync(reader, cursor) == (3, 5)
-    # A loss at the limit is mended too: its gap line is written with an old line dropped.
+        for cursor in (0, 1, 2):
+            assert _resync(reader, cursor) == (4, 6)
+    # A loss at the limit is mended too: its gap line is written with old lines dropped.
     _lose_an_event(log, monkeypatch)
-    assert _resync(EventLog(directory=log.directory), 5) == (6, 6)
-    assert [line.get("gap", line.get("seq")) for line in _lines(log)] == [4, 5, 6]
+    assert _resync(EventLog(directory=log.directory), 6) == (7, 7)
+    assert [line.get("gap", line.get("seq")) for line in _lines(log)] == [6, 7]
     assert path.stat().st_size <= full
     assert not (log.directory / (CONV + ".gap")).exists()
 
@@ -710,6 +718,158 @@ async def test_a_turns_end_is_written_after_its_start_though_the_handler_is_canc
     await await_until(ended, what="the end to be written")
     assert _types(log.events_after(CONV, 0, 100)) == [
         "turn.started",
+        "message.created",
+        "turn.completed",
+    ]
+
+
+async def _turn_waiting_on_a_prompt(client, conversation_id: str) -> tuple[Any, asyncio.Future]:
+    """A turn running in *conversation_id* whose own tool prompt waits; the turn ends
+    when ``client.turn.release`` is set."""
+    client.turn.release = asyncio.Event()
+    asking = asyncio.ensure_future(_ask(client, {**ASK, "conversation": conversation_id}))
+    await await_until(client.turn.started, what="the turn to start")
+    return asking, _native(client.state, "rid", slot_key=client.turn.entered[0]["slot"].key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ending", "decided"),
+    [
+        ("allow", {"state": "allowed"}),
+        ("unanswered", {"state": "expired", "expired_reason": "timeout"}),
+    ],
+)
+async def test_a_tool_prompt_of_the_turn_is_announced_and_its_ending_too(
+    client, ending, decided
+) -> None:
+    _response, made = await _create(client)
+    asking, future = await _turn_waiting_on_a_prompt(client, made["id"])
+    try:
+
+        async def _announced() -> bool:
+            page = (await _get(client, conversation=made["id"], since=0))[1]
+            return _types(page) == ["turn.started", "approval.requested"]
+
+        # Before any Owner approval route ran: the prompt got its id when it was raised.
+        await async_wait_until(_announced)
+        _response, page = await _get(client, conversation=made["id"], since=0)
+        _valid("EventPage", page)
+        requested = page["events"][1]
+        approval_id = requested["data"]["approval_id"]
+        assert requested["data"] == {"approval_id": approval_id}
+        assert approval_id.startswith("apr_")
+        read = await client.get(f"/v1/crew/owner/approvals/{approval_id}", headers=AS_OWNER)
+        assert (await read.json())["state"] == "pending"
+        if ending == "allow":
+            answered = await client.post(
+                _decision(approval_id), json={"decision": "allow"}, headers=AS_OWNER
+            )
+            assert answered.status == 200
+        else:
+            future.cancel()  # the wait ran out with no answer
+
+        async def _decided() -> bool:
+            page = (await _get(client, conversation=made["id"], since=2))[1]
+            return _types(page) == ["approval.decided"]
+
+        await async_wait_until(_decided)
+    finally:
+        future.cancel()
+        client.turn.release.set()
+    _response, turn = await await_until(asking, what="the turn's answer")
+    _response, page = await _get(client, conversation=made["id"], since=0)
+    assert _types(page) == [
+        "turn.started",
+        "approval.requested",
+        "approval.decided",
+        "message.created",
+        "message.created",
+        "turn.completed",
+    ]
+    assert page["events"][2]["data"] == {"approval_id": approval_id, **decided}
+    assert {event["response"] for event in page["events"]} == {turn["id"]}
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_whose_record_cannot_be_written_is_not_announced(
+    client, monkeypatch
+) -> None:
+    _response, made = await _create(client)
+
+    def _unwritable(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(errno.EIO, "the disk failed")
+
+    monkeypatch.setattr(approval_records, "save", _unwritable)
+    asking, future = await _turn_waiting_on_a_prompt(client, made["id"])
+    try:
+
+        async def _broken() -> bool:
+            response = (await _get(client, conversation=made["id"], since=1))[0]
+            return response.status == 410
+
+        # No id that was never stored is announced, and the reader is told it missed one.
+        await async_wait_until(_broken)
+    finally:
+        future.cancel()
+        client.turn.release.set()
+    response, turn = await await_until(asking, what="the turn's answer")
+    assert (response.status, turn["status"]) == (200, "completed")
+    stored = _conversations(client).events._lines(made["id"])
+    assert [line.get("type", "gap") for line in stored] == [
+        "turn.started",
+        "gap",
+        "message.created",
+        "message.created",
+        "turn.completed",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_ending_whose_record_cannot_be_written_is_not_announced(
+    client, monkeypatch
+) -> None:
+    _response, made = await _create(client)
+    asking, future = await _turn_waiting_on_a_prompt(client, made["id"])
+    try:
+
+        async def _announced() -> bool:
+            page = (await _get(client, conversation=made["id"], since=0))[1]
+            return _types(page) == ["turn.started", "approval.requested"]
+
+        await async_wait_until(_announced)
+        page = (await _get(client, conversation=made["id"], since=0))[1]
+        approval_id = page["events"][1]["data"]["approval_id"]
+
+        def _unwritable(*_args: Any, **_kwargs: Any) -> None:
+            raise OSError(errno.EIO, "the disk failed")
+
+        monkeypatch.setattr(approval_records, "save", _unwritable)
+        answered = await client.post(
+            _decision(approval_id), json={"decision": "allow"}, headers=AS_OWNER
+        )
+        # The answer reached the prompt, so the failed write changes no response.
+        assert (answered.status, (await answered.json())["state"]) == (200, "allowed")
+
+        async def _told() -> bool:
+            response, page = await _get(client, conversation=made["id"], since=2)
+            return response.status == 410 or bool(page.get("events"))
+
+        await async_wait_until(_told)
+        response, page = await _get(client, conversation=made["id"], since=2)
+        # No ending that was never stored is announced, and the reader is told it missed one.
+        assert response.status == 410, page
+    finally:
+        future.cancel()
+        client.turn.release.set()
+    response, turn = await await_until(asking, what="the turn's answer")
+    assert (response.status, turn["status"]) == (200, "completed")
+    stored = _conversations(client).events._lines(made["id"])
+    assert [line.get("type", "gap") for line in stored] == [
+        "turn.started",
+        "approval.requested",
+        "gap",
+        "message.created",
         "message.created",
         "turn.completed",
     ]
@@ -1068,21 +1228,33 @@ def _watch_the_disk(monkeypatch) -> list[str]:
     return seen
 
 
-def test_a_turn_costs_one_open_marker_and_each_write_is_synced_to_its_directories(
+def test_a_turn_costs_one_open_marker_and_its_other_events_are_added_in_place(
     log, monkeypatch
 ) -> None:
     seen = _watch_the_disk(monkeypatch)
     synced = ["sync events", "sync " + log.directory.parent.name]
     log.append(CONV, event_records.TURN_STARTED, RESP)
-    # The marker is on disk, directory and all, before the turn's first event.
+    # The marker is on disk, directory and all, before the turn's first event; so is
+    # the new stream file.
     assert seen == ["write .open", *synced, "write .jsonl", *synced]
     assert _names(log) == [CONV + ".jsonl", CONV + ".open"]
     del seen[:]
+    stream = log.directory / (CONV + ".jsonl")
+    fsync = os.fsync
+
+    def _fsync(fd: int) -> None:
+        # os is the whole worker's: count only the syncs of this stream's file.
+        if os.path.samestat(os.fstat(fd), os.stat(stream)):
+            seen.append("sync file")
+        fsync(fd)
+
+    monkeypatch.setattr(event_records.os, "fsync", _fsync)
     log.append(CONV, event_records.MESSAGE_CREATED, RESP, item_id="msg_1")
     log.append(CONV, event_records.MESSAGE_CREATED, RESP, item_id="msg_2")
     log.append(CONV, event_records.TURN_COMPLETED, RESP, result="completed")
-    # No marker for the turn's other events, and none left when it ended.
-    assert seen == ["write .jsonl", *synced] * 3
+    # Each is added to the end of the file and synced: no file is written whole and no
+    # directory changes. No marker for them, and none left when the turn ended.
+    assert seen == ["sync file"] * 3
     assert _names(log) == [CONV + ".jsonl"]
     assert _seqs(EventLog(directory=log.directory).events_after(CONV, 0, 100)) == [1, 2, 3, 4]
 
@@ -1096,6 +1268,23 @@ def test_a_process_that_dies_with_a_turn_open_leaves_the_stream_broken(log) -> N
     assert _lines(log)[-1] == {"gap": 2}
     assert _names(log) == [CONV + ".jsonl"]
     assert restarted.events_after(CONV, 2, 100)["events"] == []
+
+
+def test_a_line_cut_short_by_a_process_that_died_is_left_out_and_the_rest_is_kept(log) -> None:
+    log.append(CONV, event_records.TURN_STARTED, RESP)
+    log.append(CONV, event_records.MESSAGE_CREATED, RESP, item_id="msg_1")
+    path = log.directory / (CONV + ".jsonl")
+    whole = path.read_bytes()
+    # The process dies while it adds the third event: only the start of its line is there.
+    with open(path, "ab") as stream:
+        stream.write(b'{"seq": 3, "event_id": "evt_')
+    restarted = EventLog(directory=log.directory)
+    restarted.append(CONV, event_records.TURN_COMPLETED, RESP, result="failed")
+    # Not a stream that cannot be believed: its events stay, and the cut line is gone.
+    assert path.read_bytes().startswith(whole)
+    assert [line.get("gap", line.get("seq")) for line in _lines(log)] == [1, 2, 3, 4]
+    assert _seqs(restarted.events_after(CONV, 3, 100)) == [4]
+    assert _resync(restarted, 2) == (4, 4)
 
 
 @pytest.mark.parametrize("read_first", [True, False], ids=["read", "write"])
@@ -1162,11 +1351,15 @@ def test_a_directory_that_cannot_be_synced_leaves_the_stream_broken(log, monkeyp
 
     with monkeypatch.context() as patched:
         patched.setattr(event_records, "fsync_dir", _device_error)
-        log.append(CONV, event_records.MESSAGE_CREATED, RESP, item_id="msg_1")  # never raises
-        # The second event may not survive a power loss: no cursor is continued
-        # from, and the mending is not taken as done while it cannot be synced.
+        # Added in place: the file's name is in its directory already.
+        log.append(CONV, event_records.MESSAGE_CREATED, RESP, item_id="msg_1")
+        assert _seqs(log.events_after(CONV, 1, 100)) == [2]
+        _lose_an_event(log, monkeypatch)
+        # The gap line is written whole, a new name in the directory that may not
+        # survive a power loss: no cursor is continued from, and the mending is not
+        # taken as done while it cannot be synced.
         with pytest.raises(Resync):
-            log.events_after(CONV, 1, 100)
+            log.events_after(CONV, 2, 100)
     # Synced again: a reader that was given the second event is told of the gap.
     assert _resync(log, 2) == (4, 4)
     assert [line.get("gap", line.get("seq")) for line in _lines(log)] == [1, 2, 3, 4]

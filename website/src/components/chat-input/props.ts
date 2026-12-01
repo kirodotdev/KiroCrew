@@ -227,6 +227,12 @@ export interface ChatInputProps {
    * Yields to `modelIsJevRouted` and `modelIsInheritedDefault`. */
   modelIsAutoChosen?: boolean
   /**
+   * True when `modelName` is the model the chat's agent sets (its crew pin,
+   * template setting or template file) and the chat has no model of its own.
+   * The chip then carries an ` · agent` marker, so it never reads as a pick or
+   * as the Default Model. Yields to `modelIsJevRouted`. */
+  modelIsAgentSet?: boolean
+  /**
    * True when THIS turn's model is Jev's to pick: the slot names no model
    * (`auto`, or the empty string a freshly dispatched slot carries) and the Jev
    * preview is on, so `model.route` puts the turn in a tier and runs it on that

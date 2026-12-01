@@ -762,6 +762,20 @@ describe('the launch a share approves', () => {
     }
   })
 
+  it.each([
+    ['a row with Share on while sharing is off', server({ stub: true, in_allowlist: true }), false, 'runs through the gateway, which MCP Apps need'],
+    ['a row with Share off', server(), true, 'Any MCP Apps it has show as plain text until Share is on'],
+  ])('says in Details what %s does with its MCP Apps', async (_label, row, enabled, phrase) => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled }) as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [row] } as never)
+    vi.spyOn(api, 'mcpGatewayLaunchPreview').mockResolvedValue(launch({ name: row.name }) as never)
+
+    mount()
+    const details = await openDetails(row.name as string)
+    await waitFor(() => expect(pres(details)).toEqual(['/opt/alpha --one']), { timeout: 5000 })
+    expect(details.textContent).toContain(phrase)
+  })
+
   it('says it could not read the launch when the read fails, and turns nothing on', async () => {
     vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled: true }) as never)
     vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)

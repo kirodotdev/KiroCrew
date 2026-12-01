@@ -115,6 +115,42 @@ holds and creates none; ``set_model`` switches the model between turns through t
 deferred session reset; ``revoke_trust`` only removes the slot's trust;
 ``set_close_hooks`` and ``clear_close_hooks`` register the slot-close pair under the
 app's own name; and ``nudge_stop_reasons`` names the gateway's AutoNudge stop reasons.
+
+Level 25 adds ``permissions.mcpInventory`` and ``ctx.mcp_inventory``: the operator's MCP
+server and tool names, never a server's command, environment or headers, and a probe of a
+server no MCP scope switches off, both checked against the live declaration and the
+owner's enable on every call and shown at install.
+
+Level 26 adds the reads and the one-shot the remaining former built-ins took by private
+name: ``on_behalf_of`` on ``ctx.turns.run_oneshot``, which charges the one-shot to the
+person whose request it answers and starts its session at the priority the dashboard
+gives that request; ``ctx.lifecycle.host_exec_granted``, the owner's enable read from the
+sandbox-sealed marker; ``ctx.data_home``; ``ctx.model_list`` and ``ctx.agent_roster``,
+the dashboard's own model list and agent roster answered for the app's route;
+``ctx.entry_point_admission``, the fleet's read-only, fail-closed plugin admission answer
+for a package in the app's own entry-point group; and the backend SDK's ``ui_language``,
+``normalize_ui_language_tag`` and ``is_model_picker_id``.
+
+Level 27 adds the file, process and cron helpers the remaining former built-ins took by
+private name: the backend SDK's ``parent_dir_fd`` on ``atomic_write`` with
+``pinned_parent_replace_supported``, the atomic write through a pinned parent;
+``current_process_identity`` and ``pid_identity_alive``, the liveness of the process a
+record names, keyed on its start identity; and, on ``ctx.cron``, ``list_jobs_async``, the
+app's own jobs read fresh from the store, and ``raise_if_store_unreadable``, the store's
+unreadable latch, whose class the backend SDK names as ``CronStoreUnreadable``.
+
+Level 28 adds the backend SDK's ``serve_mcp_tools``: an app's own stdio MCP server on the
+gateway's loop, each call's arguments checked against the schema it lists and audited
+as ``app:<name>``; and ``neutralizeAmbient`` in an agent's ``agent_mcp_policy.json``
+entry, which neutralizes every ambient MCP server the entry does not grant.
+
+Level 29 adds the long-lived sandboxed child: ``ctx.start_sandboxed_child`` in-process
+and the backend SDK's ``start_sandboxed_child``, ``SandboxedChild`` and
+``SandboxedChildRefused`` in a spawned backend, granted by
+``permissions.sandboxedChildren`` (shown at install, read with the owner's enable on
+every start). The child runs in the ``standard`` or ``strict`` sandbox under the host's
+fixed resource ceiling; the handle reads its redacted output in bounded lines, and its
+stop ends only the child's own process tree. It has no pid, no signal and no port.
 """
 
-APP_SDK_LEVEL = 24
+APP_SDK_LEVEL = 29

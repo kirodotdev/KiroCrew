@@ -312,6 +312,11 @@ class CronJob:
     # and make the next manifest change skip the job.
     app_manifest_digest: str = ""
     silent: bool = False  # suppress auto-delivery; agent sends via send_message
+    # The caption a result post in Slack or a chat channel starts with, used as
+    # written in place of the default ``Cron: <name>`` line: ``None`` keeps that
+    # default, ``""`` posts no caption. Failure messages, reminders and the
+    # dashboard notification keep their own titles.
+    header: str | None = None
     session_key: str = ""  # session that created this job (for scoped removal)
     person_owner_key: str = ""  # session_key MCP cron_add saw as a live person's tab
     # The Bot that made this job through ``cron_add`` and the Profile approval mode

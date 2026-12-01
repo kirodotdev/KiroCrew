@@ -193,6 +193,11 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # legitimate body.
     # One app view: a short app name and three closed fields.
     "handlers/telemetry_app_view.py::api_app_view": ("_MAX_BODY_BYTES", _BOUNDED_BY_DEFAULT),
+    # One first-run step: two short closed names.
+    "handlers/telemetry_onboarding_step.py::api_onboarding_step": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_BY_DEFAULT,
+    ),
     "handlers/telemetry_ui_control.py::api_ui_control_clicked": (
         "_MAX_BODY_BYTES",
         _BOUNDED_BY_DEFAULT,

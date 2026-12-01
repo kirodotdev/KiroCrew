@@ -871,10 +871,13 @@ class DiscordDispatcher:
                 # press-specific remedy instead of the typed-message one.
                 await self.client.send_message(channel_id, _BUSY_OPTIONS_REFUSAL)
                 return monitor_result
-            if monitor_completion is not None:
+            from kiro_crew.messaging.turn_ceiling import refuse_generated_turn
+
+            if monitor_completion is not None or refuse_generated_turn():
                 # This is the dispatcher's concurrency boundary. A synthetic
-                # monitor wake must retry its durable claim, never steer or
-                # queue itself into an unrelated in-flight turn.
+                # monitor wake must retry its durable claim, and a plain nudge
+                # skips its cycle: neither steers or queues itself into an
+                # unrelated in-flight turn.
                 return MonitorDispatchResult.BUSY
             if resumed_key is not None:
                 # NOT `_handle_busy`: that queues into THIS dispatcher's queue,

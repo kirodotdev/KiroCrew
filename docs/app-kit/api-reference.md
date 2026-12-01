@@ -2405,6 +2405,124 @@ rewrite that is still running at 30 seconds is not cut short: it finishes on its
 disable of your app waits for it, so nothing it writes outlives the disable. Only your own
 declared agents are rewritten. No permission gates it.
 
+### MCP inventory (`ctx.mcp_inventory`)
+
+Level 25. The person's MCP servers, as names, and a way to list one server's tools, for
+an app that lets the person choose which servers its own agents may use. Declare
+[`permissions.mcpInventory`](manifest-reference.md) as `true`; the trust prompt and the
+CLI's install summary show it, and `ctx.mcp_inventory` is `None` without it. Every call
+checks the declaration and the owner's enable again, so a disabled app or a manifest that
+dropped it gets a refusal, never data.
+
+```python
+async def list_servers(request, ctx):
+    inventory = getattr(ctx, "mcp_inventory", None)
+    if inventory is None:
+        return web.json_response({"servers": []})  # an older host, or not declared
+    result = await inventory.servers()
+    if result.refused:
+        return web.json_response({"error": result.refused}, status=403)
+    return web.json_response(
+        {"servers": [{"name": s.name, "tools": list(s.tools)} for s in result.servers]}
+    )
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await servers()` | `McpInventory` | `servers`: one `McpServerNames` per MCP server the person configured, switched-off ones included, each with its `name` and the `tools` names the Gateway's last check of it found (none for a server never checked). A server's command, arguments, environment, URL and headers are never part of the answer. `refused`: `""`, or `"not_declared"`, `"not_enabled"` or `"inventory_unreadable"` with no servers |
+| `await probe(name)` | `McpProbe` | Starts the server *name* to list its tools: `tools` (names) and `status` (`"ok"`, `"error"`, `"needs_auth"` and the Gateway's other probe words), never the server's own error text. Only a server the person turned on is started: `refused` is `"server_not_found"`, `"server_disabled"` (switched off anywhere), `"consent_unknown"` (an MCP config file that cannot be read, which may hold the switch), `"invalid_name"`, `"probe_in_progress"` (the same server is being checked), `"server_changed"` (its command changed while the probe waited its turn) or a grant refusal, and then nothing is started. Every check is made again right before the server starts. A probe also refreshes the tools `servers()` reports |
+
+Every call writes one Security Event Log row under your app, a refusal as a denial. Call
+both from a route the owner gate protects (`ctx.require_owner`), since the names are the
+person's own configuration. On a host without the seam, show no MCP section rather than
+read the Gateway's MCP files yourself.
+
+### Data home (`ctx.data_home`)
+
+Level 26. The absolute path of the Gateway's data home (`~/.kiro/crew`, or the
+`KIROCREW_HOME` it runs under), the folder your `ctx.data_dir` sits in: the in-process
+spelling of the `KIROCREW_HOME` a spawned backend gets. Reading it creates nothing and
+grants nothing. On a host without it, `getattr(ctx, "data_home", None)` is `None`.
+
+### Model list and agent roster (`ctx.model_list`, `ctx.agent_roster`)
+
+Level 26. Coroutines that answer your own route with what the dashboard's pickers show:
+`model_list(request)` is the Gateway's `GET /api/models` (the configured harness's
+models, narrowed to what the signed-in account is served, `auto` first), and
+`agent_roster(request)` its `GET /api/agents/catalog` (the Bots and the agent templates,
+in their separate namespaces). *request* is the aiohttp request your route is answering,
+handed to the Gateway's handler unchanged, query included (`?backend=` picks another
+harness's list); anything else raises `TypeError`. The answer is that handler's
+`web.Response`, a 503 with a `code` for a signed-out or still-starting harness included,
+so return it as is:
+
+```python
+async def models(request, ctx):
+    model_list = getattr(ctx, "model_list", None)
+    if model_list is None:  # an older host
+        return web.json_response([{"name": "auto", "description": ""}])
+    return await model_list(request)
+```
+
+No model id is named by your app or by the call: the list is the one the dashboard
+builds. To check the shape of an id a person picked from it before you store it, use the
+backend SDK's `is_model_picker_id`. No permission gates either call.
+
+### Plugin admission (`ctx.entry_point_admission`)
+
+Level 26. Whether the fleet admits a separately installed package that plugs into your
+app through an entry-point group of your own, before you load any of its code. Pass the
+`importlib.metadata.EntryPoint` you found; the answer is an
+`EntryPointAdmission(admitted, reason)` from the Gateway's plugin admission policy (its
+ban list, allowlist, signature rule and capability ceiling), the same decision the
+Gateway makes for its own platform plugins.
+
+```python
+for ep in importlib.metadata.entry_points(group="my-app.providers"):
+    answer = await asyncio.to_thread(ctx.entry_point_admission, ep)
+    if not answer.admitted:
+        log.warning("skipping %s: %s", ep.name, answer.reason)
+        continue
+    ep.load()(registry)
+```
+
+It only reads: the policy is never created or changed by the call (the Gateway seeds
+it on its first run), and the entry point is never loaded. It fails closed: with no
+policy file, an unreadable one, a check that fails, or a decision the security event log
+cannot record, the answer is not admitted, and so is any entry point in the Gateway's
+own platform group (`kirocrew.plugins`). Every answer is recorded as
+`<app>.entry_point_admission`. **Blocking**: call it through `asyncio.to_thread`. Anything
+but an `EntryPoint` raises `TypeError`. No permission gates it.
+
+### Agent MCP policy (`agent_mcp_policy.json`)
+
+Which MCP servers each of your agents may reach, written by your backend as
+`agent_mcp_policy.json` in your data directory and applied each time the Gateway writes
+your agents (enable, update, start, or [`ctx.refresh_agents`](#agent-refresh-ctxrefresh_agents)):
+
+```json
+{"agents": {"my-agent": {
+  "servers": {"some-server": {"autoApprove": ["read"], "disabledTools": []}},
+  "neutralize": {"other-server": ["write"]},
+  "neutralizeAmbient": true
+}}}
+```
+
+`servers` gives the agent a server the person configured, `neutralize` declares a server
+switched off for it, and `neutralizeAmbient` (level 28) switches off every server of the
+person's global MCP config that `servers` does not name, so you need no list of their
+servers; a list under `neutralize` is still used for its server. It never takes away a
+server you grant or one your agent declares itself, and any value but `false` turns it
+on. A file that is there but cannot be read, or an `agents`, entry, `servers` or
+`neutralize` value, or a grant under `servers`, that is present and not an object (`null` and `[]` included), gives the
+agent no server and switches off every one it could inherit; leave a key out to declare
+nothing. When the person's global MCP config is there but cannot be read,
+`neutralizeAmbient` cannot name the servers it covers, so the Gateway does not write that
+agent: it keeps the version written last, or stays unwritten, until a later write of your
+agents can read that file. A Gateway below level 28
+ignores `neutralizeAmbient`, so check `ctx.sdk_level` and list the servers under
+`neutralize` there.
+
 ### Skills folder (`ctx.skills_dir`)
 
 Level 22. The absolute path of the folder your app's skills are registered in, under the
@@ -2489,6 +2607,7 @@ async def start_run(request, ctx):
 | Member | Returns |
 |---|---|
 | `is_enabled()` | `True` when this app is installed and switched on. A **blocking** file read: call it through `asyncio.to_thread` from the event loop. No install record reads as `False`. |
+| `host_exec_granted()` | Level 26. `True` while the owner's enable of this app stands, read from the marker only the Gateway writes (on the owner's enable or registration, removed on every disable and on uninstall), in a folder the sandbox seals, so code inside the sandbox cannot forge it the way it can rewrite the install record `is_enabled` reads. Check it before host-side work the owner must have switched on. **Blocking** (a stat): call it through `asyncio.to_thread`. A missing marker and any error read as `False`. |
 | `await admit(check=None, *, timeout=10.0)` | An `Admission(admitted, value, timed_out)`. Under this app's lifecycle lock it reads the switch and, when the app is on, runs `check()` on a worker thread; `value` is what `check` returned. An exception `check` raises propagates. |
 
 It answers for your app only: the name comes from the context, and no member takes
@@ -2518,7 +2637,7 @@ line = await ctx.turns.run_oneshot(prompt, label="translate")
 | Call | Returns | What it does |
 |------|---------|--------------|
 | `run(key, text, *, agent="", timeout_secs=None, cancel_ack_secs=5.0)` | reply text | Send *text* to the session *key*, created on first use as *agent* (`""` is the default agent) and kept for the next call. Past `timeout_secs` the turn is cancelled (the session is reset if the agent does not acknowledge within `cancel_ack_secs`) and `asyncio.TimeoutError` is raised; the budget starts after the session is acquired |
-| `run_oneshot(prompt, *, label="oneshot")` | reply text | One call on a throwaway `<app>-<label>-<hex>` session running the tool-less `kirocrew-lite` agent, destroyed afterwards. `label` is 1-32 of `a-z 0-9 _ -`, starting with a letter or digit |
+| `run_oneshot(prompt, *, label="oneshot", on_behalf_of=None)` | reply text | One call on a throwaway `<app>-<label>-<hex>` session running the tool-less `kirocrew-lite` agent, destroyed afterwards. `label` is 1-32 of `a-z 0-9 _ -`, starting with a letter or digit. `on_behalf_of` (level 26) is the aiohttp request your route is answering, for a call a person's click waits on: the turn is then charged to the person who made that request, and its session starts at the priority the dashboard gives that request (ahead of background work for the owner's own request, never for an app token). Anything else raises `TypeError`; an older host raises `TypeError` for the keyword |
 | `has_session(key)` | bool | Whether a live session exists for *key* |
 
 A key is `<app>-<id>`, where *id* is 1 to 400 of `A-Z a-z 0-9 . _ -`; any other key
@@ -2823,6 +2942,15 @@ source `app_context`. Do not read an `.app_secret` file in your app's folder: an
 version left it there, the Gateway never accepts it, and the first load of your hooks
 removes it. Both methods need `ctx.sdk_level >= 5`.
 
+The token reaches a Gateway route outside your namespace only through an entry your
+manifest declares, so declare the narrowest one. To add a document to the person's
+Knowledge Library, declare `=/api/knowledge/ingest` and post it as the multipart field
+`file`; the route checks its type, content and size and answers `429` while the import
+budget is spent. To save an artifact, declare `=/api/artifacts` and post it there; send
+the same `source_path` to save a new version of the artifact made from that file, and
+list with `?source_path=` to find it again. The workflow routes refuse every app token,
+and every cron job or subagent an app owns, whatever the manifest declares.
+
 ### Verified download (`ctx.verified_download`)
 
 Level 20. One file your app installs from the internet (a compiler, an engine archive),
@@ -2881,6 +3009,74 @@ and `VerifiedDownloadError` (an `OSError`, from `kiro_crew.apps.backend_sdk`) wh
 was installed; its message names hosts and local folders, never the url's path. It blocks
 for the whole transfer and raises `RuntimeError` when called on the event loop, so run it
 through `asyncio.to_thread`.
+
+### Sandboxed children (`ctx.start_sandboxed_child`)
+
+Level 29. A program your app keeps running while it reads the output, such as a build
+or an agent runner: started in the Gateway's sandbox under the Gateway's own resource
+limits, read a line at a time, and stopped with its whole process tree. Declare
+`permissions.sandboxedChildren` (the trust prompt names it); the declaration and your
+app's enable are checked on every start. Feature-detect it with
+`getattr(ctx, "start_sandboxed_child", None)`. A spawned backend makes the same call
+through the [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s
+`start_sandboxed_child`.
+
+```python
+async def build(ctx, worktree: str) -> int | None:
+    start = getattr(ctx, "start_sandboxed_child", None)
+    if start is None:
+        return None  # an older host: refuse rather than run it unsandboxed
+    child = await start(["make", "build"], cwd=worktree, merge_stderr=True, timeout=1800)
+    async for line in child:
+        ctx.logger.info("build: %s", line.text)
+    return await child.wait()
+```
+
+`await ctx.start_sandboxed_child(argv, **options)` returns a `SandboxedChild`:
+
+- `argv` is a list of strings. Its first item is a name looked up on the program's
+  `PATH`, or a path; a relative path (`./build.sh`) is taken from `cwd`, as
+  `run_sandboxed_async` takes it. `mode` is `"standard"` (the default) or `"strict"`; no
+  option lifts a mask. `extra_hidden_dirs` and `hide_data_home_secrets` hide more, as
+  for `run_sandboxed_async`. `env` is the environment the sandbox scrubs, and defaults to
+  `minimal_env()`, never your process's whole environment. `cwd` is the working folder.
+  `input` (bytes) is written to the program's input, which is then closed; without it
+  the input is empty.
+- The resource limits are the ones your app's own backend runs under; you choose none.
+- `await child.read_line()` returns the next `ChildLine` (`stream` is `"stdout"` or
+  `"stderr"`, `text` the line without its line break, `truncated` when it was longer
+  than `max_line_chars` and was cut), or `None` once the output has ended;
+  `async for line in child` reads them all. Every line is redacted as tool output is;
+  output that cannot be redacted is dropped and the program stopped (`stop_reason`
+  `"redaction_failed"`). `merge_stderr=True` sends stderr into stdout.
+- Up to `max_buffered_lines` lines wait for you; past that the program is held back
+  until you read, so read while it runs. Past `max_output_bytes` in all, it is stopped
+  (`stop_reason` `"output_limit"`). `max_line_chars` is at most 1,048,576,
+  `max_buffered_lines` at most 4,096 and their product at most 16,777,216;
+  `max_output_bytes` (64 MiB by default) at most 1 GiB.
+- `await child.wait()` returns the exit code once the program has exited and its output
+  has ended. `await child.stop()` ends its whole tree and returns the code, or `None`
+  when the tree did not confirm it was gone; on Linux every process in the program's
+  group gets SIGTERM, then SIGKILL after `stop_grace` seconds (5 by default, at most 30),
+  and on Windows the program's Job is terminated. `timeout` (seconds) stops it for you
+  (`stop_reason` `"timeout"`). `child.returncode` is `None` while it runs, and
+  `child.stop_reason` says why the handle ended it (`""` when it exited on its own).
+- When the program exits, whatever it left running is ended. When your app is disabled
+  or removed, or the process that started the program exits for any reason, the program
+  is ended too.
+- The handle has no process id, no signal, no listening port and no port forward. A
+  process the program moves out of its own process group with `setsid()` is not ended by
+  a stop, so do not rely on that.
+
+It raises `SandboxedChildRefused` (a `PermissionError`, from `kiro_crew.apps.backend_sdk`)
+when the manifest does not declare the grant (`reason` `"not_declared"`), the owner has
+not enabled your app (`"not_enabled"`), the grant cannot be read (`"grant_unreadable"`),
+or the host cannot stop a program's tree safely (`"unsupported_host"`: macOS, a Linux
+host that refuses `pidfd_open`, or a Windows host where no Job could hold it); each
+refusal is in the Security Event Log, and so is each start, by your app's name and
+never by the program, its arguments or its input. A host that cannot sandbox the program raises
+`SandboxUnavailableError`, and a refused argument `ValueError` or `TypeError`, before
+anything starts.
 
 ### Appearance packs (`ctx.appearance_packs`)
 
@@ -2997,10 +3193,25 @@ pre-publish credential verdict, JSON sanitizer and context errors, with
 entry whose inner `*` part stands for one path segment (see the path matcher above), and
 level 24 extends the [chat slots](#chat-slots-ctxchat_slots) with
 `open(..., agent=, workspace=)`, `slots`, `status`, a former built-in's legacy slot keys,
-`set_model`, `revoke_trust`, `set_close_hooks` and `nudge_stop_reasons`; each level includes
+`set_model`, `revoke_trust`, `set_close_hooks` and `nudge_stop_reasons`, and level 25 adds
+`permissions.mcpInventory` with the [MCP inventory](#mcp-inventory-ctxmcp_inventory), and level 26 adds
+`on_behalf_of` on [`ctx.turns.run_oneshot`](#agent-turns-ctxturns),
+[`ctx.lifecycle.host_exec_granted`](#app-lifecycle-ctxlifecycle),
+[`ctx.data_home`](#data-home-ctxdata_home),
+[`ctx.model_list` and `ctx.agent_roster`](#model-list-and-agent-roster-ctxmodel_list-ctxagent_roster),
+[`ctx.entry_point_admission`](#plugin-admission-ctxentry_point_admission) and the backend
+SDK's `ui_language`, `normalize_ui_language_tag` and `is_model_picker_id`, and level 27 adds
+the backend SDK's `parent_dir_fd` on `atomic_write` with `pinned_parent_replace_supported`,
+`current_process_identity`, `pid_identity_alive` and `CronStoreUnreadable`, and
+`ctx.cron`'s `list_jobs_async` and `raise_if_store_unreadable`, and level 28 adds
+the backend SDK's `serve_mcp_tools` and `neutralizeAmbient` in your
+[agent MCP policy](#agent-mcp-policy-agent_mcp_policyjson), and level 29 adds
+the [sandboxed children](#sandboxed-children-ctxstart_sandboxed_child)
+(`ctx.start_sandboxed_child` and the backend SDK's `start_sandboxed_child`,
+`SandboxedChild` and `SandboxedChildRefused`, behind `permissions.sandboxedChildren`); each level includes
 every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
-opens, and levels 14, 17, 18, 21, 22 and 24 by the backend SDK names of their batches, so an app that needs one
+opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it
 with `getattr(ctx, "sdk_level", 0)`. When it is lower than your app needs, call
 `ctx.health.mark_degraded(...)` with the consequence and keep serving what you can.
@@ -3021,7 +3232,8 @@ retries and an owner-only lockdown, the trusted location of a host tool, the
 public-address check for a URL your backend fetches, a publish verdict, a verified
 download, a media-type sniff, a descriptor-pinned path walk and copy with a no-reparse
 open and a no-replace rename, a local-path redaction for an error body, a fenced-code
-scan, and the exceptions `ctx.job` and `ctx.spawn` raise. Each name calls the control the
+scan, the exceptions `ctx.job` and `ctx.spawn` raise, and the stdio server for your
+app's own MCP tools. Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
 the upgrade. Use these instead of a private `kiro_crew` name: a private name moves
 between releases, and these do not.
@@ -3056,10 +3268,10 @@ def read_attachment(path: str, root: str) -> bytes | None:
 A name added after level 7 is feature-detected by name as well, since the level alone
 does not say which batch member a host has: `getattr(sdk, "copy_file_pinned", None)`
 is `None` on a Gateway older than level 14. Keep your own refusal when it is. A keyword
-added later, such as `max_output_bytes` (level 17), `extra_hidden_dirs` (level 18) or
-`hide_data_home_secrets` (level 21), is
+added later, such as `max_output_bytes` (level 17), `extra_hidden_dirs` (level 18),
+`hide_data_home_secrets` (level 21) or `parent_dir_fd` on `atomic_write` (level 27), is
 detected by the level: pass it only when `sdk.SDK_LEVEL` is at least that level, since an
-older spawn raises `TypeError` for it.
+older name raises `TypeError` for it.
 
 To copy a file a person named by path, refuse when `supports_pinned_walk()` is
 `False`, resolve the path once (`os.path.realpath`), check it with
@@ -3106,7 +3318,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `DENIED_ROOT_PARTS` | Level 17. The credential directory names (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` today) the Gateway refuses as a component at any depth of a folder a person picks, as a `frozenset`. Check it on top of `is_sensitive_path`, which anchors these under the home directory, never instead of it. |
 | `read_bytes_nofollow(path, *, within_root=None, max_bytes=None, within_root_is_canonical=False)` | The file's bytes, or `None` when refused: a link at the last component, a hardlinked or non-regular file, a sensitive path, or a file whose opened descriptor resolves outside `within_root`. Raises `FileTooLargeError` past `max_bytes`. |
 | `canonical_file_path(path)` | Level 14. The canonical path of `path`, every link followed, or `None` when the Gateway's file path gate refuses it: an empty path, a Windows UNC path outside the trusted roots, a Windows link the Gateway refuses, or a path whose real target is sensitive. It judges the name, not the file, so read the bytes with `read_bytes_nofollow` or through a descriptor you opened and checked, never a plain `open()` of the answer. It blocks: call it off the event loop. A host below level 14 has the package without this name, so look it up with `getattr(sdk, "canonical_file_path", None)` and refuse the path when it is `None`. |
-| `atomic_write(path, content, *, fsync=False, mode=None, newline=None, restrict_to_owner=False)` | Writes through a temp file and one rename, so a reader never sees a torn file. `restrict_to_owner=True` makes the file owner-only on every platform. |
+| `atomic_write(path, content, *, fsync=False, mode=None, newline=None, restrict_to_owner=False, parent_dir_fd=None)` | Writes through a temp file and one rename, so a reader never sees a torn file. `restrict_to_owner=True` makes the file owner-only on every platform. `parent_dir_fd` (level 27) is a descriptor for `path`'s folder you pinned (`pin_parent`): the temp file is created and renamed relative to it, so a folder swapped in at the name after your check cannot redirect the write. Where `pinned_parent_replace_supported()` is `False`, or with `restrict_to_owner`, it raises `ValueError` instead of writing unpinned. |
 | `ensure_owner_only_dir(path)` | `mkdir -p`, owner-only (`0700`) inside the data home and a plain `mkdir -p` elsewhere. |
 | `restrict_to_owner(path)` | Level 21. Makes an existing file owner-only: `chmod 0600` on POSIX, an owner-only access list without inheritance on Windows. Raises `OSError` when that cannot be applied (on Windows, before anything is changed). For a new file, use `atomic_write(..., restrict_to_owner=True)`. On Windows a network path can block, so call it off the event loop. |
 | `read_bytes_with_retry(path, *, max_bytes=None)` | Level 21. `Path.read_bytes()` that retries the Windows window where another program holds the file open for writing (`PermissionError`), off the event loop only. Any other error, `FileNotFoundError` included, is raised at once. At most `max_bytes` bytes are read, so pass your cap plus one and refuse a longer answer. It is a plain read of your own file and asks no gate: read a path a person named with `read_bytes_nofollow`. |
@@ -3166,14 +3378,25 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `agent_template_host_values()` | Level 18. `{"{UV_BIN}": ..., "{HOST_PATH}": ..., "{PATH_SEP}": ...}`: what the Gateway renders for the agent-template placeholders that name no app, from the same function its renderer calls, with a value it cannot compute left out. `{APP_ROOT}` and `{APP_DATA}` are your own checkout and `ctx.data_dir`. |
 | `verified_download(url, dest, *, sha256, size)` | Level 20. In a spawned backend, the same call as [`ctx.verified_download`](#verified-download-ctxverified_download), into the data directory of the app the Gateway spawned (`KIROCREW_APP_NAME`). It takes no app name, and raises `LookupError` outside a spawned backend. |
 | `VerifiedDownloadError` | Level 20. Raised by the verified download when nothing was installed. An `OSError`. |
+| `start_sandboxed_child(argv, **options)` | Level 29. In a spawned backend, the same call as [`ctx.start_sandboxed_child`](#sandboxed-children-ctxstart_sandboxed_child), for the app the Gateway spawned (`KIROCREW_APP_NAME`): a long-lived program in the sandbox whose output you read a line at a time and whose `stop()` ends only its own tree. It takes no app name, and raises `LookupError` outside a spawned backend. |
+| `SandboxedChild` | Level 29. What `start_sandboxed_child` returns: `read_line()`, `wait()`, `stop()`, `returncode`, `stop_reason` and `dropped_lines`, and nothing that names a process or a port. |
+| `SandboxedChildRefused` | Level 29. Raised when the grant, your app's enable or the host refuses a start; `.reason` says which. A `PermissionError`. |
 | `JobError`, `UnknownJobKind` | Level 22. The classes [`ctx.job`](#durable-jobs-ctxjob) raises: `JobError` for a refused start, `UnknownJobKind` (a `JobError`) for a kind with no runner. |
 | `SpawnError` | Level 22. The class [`ctx.spawn`](#background-agents-ctxspawn) raises. Back off when `.declined` is `True`; any other refusal is a fault that waiting does not fix. |
 | `publish_denied_reason(request, provider_name)` | Level 22. Why publishing to your own destination `provider_name` is denied for this request, or `None`: the same decision the Gateway's own publish routes take (the policy ceiling for the request's session, then the operator's allowed destinations). It fails closed, and a refusal is always a non-empty string, so stop on any answer that is not `None`. It reads the policy from disk, so call it off the event loop. |
 | `gitlab_hosts()` | Level 22. The self-managed GitLab hosts the operator listed (`dashboard.gitlab_hosts`), as written (`host` or `host:port`), as a `frozenset`; empty when there are none. `gitlab.com` is never in it. Use it to recognise a link or word a refusal, never to admit a host. Call it off the event loop. |
 | `gitlab_ambient_token_allowed(host)` | Level 22. `True` only when the Gateway would let the unscoped GitLab token variables (`GITLAB_TOKEN` and its siblings) reach `host`, which today means `gitlab.com`: they carry no host binding, so a self-managed host authenticates through `glab`'s own per-host config. Drop those variables from a `glab` environment whenever it is `False`. It answers from the host name alone, as a `bool`, and never reads or logs a token. |
+| `ui_language()` | Level 26. The dashboard's UI language as a BCP-47 tag the dashboard ships (`"de"`, `"zh-CN"`), read from the operator's setting by the same resolver the Gateway's own prompts use, or `""` when it is not known: the "follow the browser" default, an unshipped language, or a config that cannot be read. `""` is never English: add no language instruction then. It reads the config file, so call it off the event loop. |
+| `normalize_ui_language_tag(value)` | Level 26. `value` when it is a language tag the dashboard ships, else `""`: the gate `ui_language` applies to the setting, for a tag a request hands you (the language the browser resolved). Check every such tag with it before it reaches a prompt. |
+| `is_model_picker_id(value)` | Level 26. `True` when `value` has the shape of a model id the dashboard's model picker accepts (an alphanumeric first character, then the punctuation provider ids carry, no whitespace). A shape check for an id a person picked from [`ctx.model_list`](#model-list-and-agent-roster-ctxmodel_list-ctxagent_roster): whether the account can run it is a question only a session answers. |
+| `pinned_parent_replace_supported()` | Level 27. `True` when `atomic_write` can write through a pinned parent here: the platform has `O_NOFOLLOW` and a descriptor-relative open and rename (not Windows). Ask it before you pin a folder for `parent_dir_fd`, and on `False` keep the folder chain open by name yourself. |
+| `current_process_identity()` | Level 27. `(pid_domain, start_id)` of your process, the key the Gateway records beside a PID in its own run markers: the domain the PID is meaningful in (host name, plus the PID namespace on Linux) and the process's start identity, or `None` where the platform cannot read one. Store both with `os.getpid()` in a record your app writes. |
+| `pid_identity_alive(pid, pid_domain, start_id)` | Level 27. Whether the process such a record names is still running: `True` for your own process or a live one whose start identity matches (or cannot be compared), `False` when the PID is gone or was reused by another process, and `None` when it belongs to a domain your process cannot see, another host or PID namespace. It reads and answers, and signals no process. A PID that is not a positive `int`, or a key part that is not a `str` or `None`, raises before anything is probed. |
+| `CronStoreUnreadable` | Level 27. The class `ctx.cron` raises when the cron store could not be read (`raise_if_store_unreadable`, or a write it refused so the store's records are not overwritten), a `ValueError`. |
 | `vet_public_url(url)` | Level 14. The Gateway's check for a URL your backend is about to fetch: `http` or `https`, no user name or password, port 80 or 443, a host that is not a `.onion` or `.local` name, and every address the name resolves to public (an alternate or tunnel spelling of an address is unwrapped first). Returns the vetted URL, whose attributes are `url` (normalized, fragment stripped), `scheme`, `host` (for TLS and the `Host` header), `wire_host` (the name your HTTP client hands its resolver), `port`, `ip` (the first address), `addresses` (every approved address, in resolver order, without repeats) and `domain` (`host` without a leading `www.`); its class is not an SDK name, so read the attributes and never import it. Raises `UrlRejectedError` otherwise, and when the name does not resolve. It performs one DNS lookup and opens no connection, so call it from a worker thread, never on the event loop. It pins nothing: connect only to `.addresses`, through a resolver keyed on `.wire_host` that answers with them, because resolving the name again at connect time would dial an address the check never saw. A host below level 14 has the package without this name, so look it up with `getattr(sdk, "vet_public_url", None)` and refuse the URL when it is `None`. |
 | `UrlRejectedError` | Level 14. Raised by `vet_public_url`. `.code` is `"invalid_url"` (not an absolute `http(s)` URL, or one carrying credentials) or `"blocked_url"` (a well-formed URL the address, port or host rule refused, or one that did not resolve). |
 | `address_is_not_public(address)` | Level 14. `True` when an address you resolved yourself (a redirect hop, say) must be refused: anything that is not a globally reachable unicast address, an IPv4-mapped or 6to4 spelling included. A value that is not an IP literal also answers `True`. |
+| `serve_mcp_tools(server_name, version, tools, call_tool, *, app_name)` | Level 28. Runs your app's own stdio MCP server, the one your manifest's `mcpServers` entry starts, until the client closes the stream: the Gateway's own loop, with `tools` as the `tools/list` answer and `call_tool(name, arguments)` returning each call's text. `tools` is copied once, and every call is checked against that copy's `inputSchema` before `call_tool` runs: a tool you do not list, an unknown argument (unless the schema allows extra ones), a missing required one or a wrong type is answered `Error: ...` and never reaches your handler, and a tool with no `inputSchema` takes only empty arguments. A string argument a client sent as a number is turned back into its string first. An exception from `call_tool`, or an answer that is not a string, becomes `Error: <tool> failed: ...`. Every call is one row in the Security Event Log under `app:<name>`, with the shape of its arguments and none of their string values; an answer that starts with `Error:` is recorded as failed. `app_name` is required: your app's own name, the one in your manifest, which the rows name; one that is not a valid app name raises `LookupError`. It raises `TypeError` or `ValueError` for a tool list it cannot serve (a tool with no name, a name listed twice, a schema that is not JSON), all before it reads anything. Run it as the process's main loop, and keep stdout for the protocol. |
 | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | Level 14. The raster type a file's leading bytes start with (`"image/png"`, `"image/jpeg"`, `"image/gif"`, `"image/webp"` or `"image/bmp"` today), or `None`. It decides from the bytes, never from a filename or a declared type: SVG is never an answer, and a RIFF file that is not WebP (a WAVE, say) is `None`. Pass at least `RASTER_SNIFF_BYTES` leading bytes; a longer buffer answers the same. The answer says what the bytes are, not what to accept: check it against your own allowlist, so a type the Gateway learns to sniff later does not widen what your app takes. On a gateway without it, refuse the file rather than trust its name. |
 
 The sandbox has no option to show a hidden directory or open a sealed one for

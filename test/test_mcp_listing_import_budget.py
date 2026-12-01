@@ -156,17 +156,14 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``security`` import reads for its static rows loads the same loader
 #: (``credential_masks.pin_table_may_freeze``) on every server; that one file is the whole
 #: rise, and ``mcp-core``, which already loads it for ``agentTools``, does not move.
-#: Raised by 3 for EVERY server: the ssh-to-self floor adds
-#: ``shell_normalizer_quote_pairs`` (the empty-quote collapse) and
-#: ``shell_normalizer_protected`` (the moved substitution reader), which load through
-#: ``_OWNERS`` when the floor is imported, before tool listing, and ``argv_floor_ssh_case``,
-#: which holds the ``case`` statement reading split from ``argv_floor_ssh`` to stay under the
-#: line cap.
+#: Raised by 1 for each server: the manifest's ``l10n`` block lives in its own
+#: ``kiro_crew.apps.manifest_l10n``, which ``manifest_sections`` imports back (that file
+#: stood at the 1,600-line split threshold); that one file is the whole rise.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 512,
-    "mcp-cron": 377,
-    "mcp-guide": 371,
-    "mcp-mate": 374,
+    "mcp-core": 510,
+    "mcp-cron": 375,
+    "mcp-guide": 369,
+    "mcp-mate": 372,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

@@ -378,6 +378,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         managed_by=_guard_str("managed_by"),
         app_manifest_digest=_guard_str("app_manifest_digest"),
         silent=j.get("silent", False),
+        header=_guard_opt_str("header"),
         session_key=_guard_str("session_key"),
         person_owner_key=_guard_str("person_owner_key"),
         owner_member_id=_guard_str("owner_member_id"),
@@ -636,6 +637,9 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["secret_env_resurfaced_pin"] = j.secret_env_resurfaced_pin
     if j.on_tab_close == "fresh":
         record["on_tab_close"] = "fresh"
+    # ``""`` (no caption) is a setting, unlike ``None`` (the default caption).
+    if j.header is not None:
+        record["header"] = j.header
     # The pinned channel destination, as a pair, by the same rule.
     if j.channel_type or j.target_id:
         record["channel_type"] = j.channel_type
@@ -653,8 +657,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: ``person_owner_key``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
-#: ``on_tab_close``, ``channel_type`` with ``target_id``, ``last_error_kind``, and a non-default
-#: ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
+#: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``, and a
+#: non-default ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
 #: at the default). A record key outside this set came from a newer build. A key
 #: inside it is this build's to write or to omit, so a value this build cleared
 #: stays cleared.
@@ -676,6 +680,7 @@ _KNOWN_JOB_KEYS = frozenset(
             notify_only=True,
             secret_env_resurfaced_pin="-",
             on_tab_close="fresh",
+            header="-",
             channel_type="-",
             target_id="-",
             last_error_kind="-",

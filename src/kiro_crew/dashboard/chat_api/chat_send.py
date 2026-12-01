@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         RESERVED_ROW_META_KEYS,
         STEER_REQUEUED,
         STEER_STEERED,
+        TEXT_INJECTED_META_KEY,
         TURN_ACTOR_META_KEY,
         TURN_END_WIRE_CLS,
         DashboardState,
@@ -1666,6 +1667,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # when the person last spoke or name the session. This marks which
             # kind it is instead (a reserved key a caller's meta cannot write).
             _user_row_meta[card_send.CARD_ORIGIN_META_KEY] = True
+            # The page's text is context, not the person's words, on a Regenerate too.
+            _user_row_meta[TEXT_INJECTED_META_KEY] = True
         # Shared Crew attribution: the server names the author from the actor the
         # auth middleware published, never from the body, and the first accepted
         # message of a never-stamped slot records its creator. Function-local
@@ -1827,6 +1830,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # Nor do they inherit an auto-approval: the turn's tool calls prompt
             # as untrusted even in a thread that trusts (RFC section 3.6).
             _turn_kwargs["_card_origin"] = True
+            # And they go out as context, so a picture the page's text names stays a path.
+            _turn_kwargs["_text_injected"] = True
         if request_app:
             _turn_kwargs["_turn_actor"] = "app"
         elif cron_creator:

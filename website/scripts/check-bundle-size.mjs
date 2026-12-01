@@ -187,7 +187,10 @@ export const CHUNK_BUDGETS = {
   // `first-load-0` re-measured on an analyze build of main @ 25d043f993, same
   // 5% rule (#41880): it was 232 B over its 1053 KB ceiling, its headroom spent
   // by first-load growth across many features since 666d93c742.
-  'first-load-0': 1106 * KB, // measured 1,078,504 B
+  // Re-measured over main @ 3e6036b8c1 with 2% headroom, not 5%: opening a workflow step's
+  // transcript from its run-tree row shifted the size cut, +6,453 B here while the four
+  // parts grew 767 B together.
+  'first-load-0': 1129 * KB, // measured 1,132,670 B
   //
   // `first-load-2` re-measured on an analyze build of main @ c71731b56d, same
   // 5% rule (#39726): it was 1,940 B over its 1179 KB ceiling after first-load

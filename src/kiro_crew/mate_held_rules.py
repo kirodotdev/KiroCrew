@@ -420,8 +420,7 @@ def _drop_hold_asks(name: str, source: str, released: list[Any]) -> None:
     An ask its old agent *source* states stays. When that agent cannot be read the
     file is left as it is, so it only asks more.
     """
-    from kiro_crew.config import paths as paths_mod
-    from kiro_crew.mate_config import write_mate_spec
+    from kiro_crew.mate_config import mate_config_path, write_mate_spec
     from kiro_crew.mate_mount_repair import _old_agent
     from kiro_crew.mate_policy_repair import _without_bare_asks
 
@@ -432,7 +431,7 @@ def _drop_hold_asks(name: str, source: str, released: list[Any]) -> None:
     if not asks:
         return
     try:
-        path = paths_mod.mate_agents_dir() / f"{name}.json"
+        path = mate_config_path(name)
         try:
             mate_file = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):

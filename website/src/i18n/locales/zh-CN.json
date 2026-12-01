@@ -190,6 +190,7 @@
       "stale_owner_session_sign_in_again": "此会话早于已配置的所有者（登录发生在设置 KIROCREW_OWNER_ID 之前）。请在终端运行 kirocrew token，然后将登录 URL 粘贴到本页顶部的横幅中重新登录。",
       "stream_ended_without_completion": "流在完成前结束",
       "token_not_accepted": "该登录 URL 未被接受。请重新运行 kirocrew token，然后将新的登录 URL 粘贴到下方。",
+      "sign_in_url_not_verified_here": "此 {{productName}} 无法验证该登录 URL。此地址可能连到了另一个 {{productName}}，而非你想要的那个（例如经由转发端口），也可能该 URL 未完整复制。请确认此地址连到你想要的那个 {{productName}}，在那里运行 kirocrew token，然后将新的登录 URL 粘贴到下方。",
       "token_exchange_unreachable": "无法连接到网关，因此没有校验登录 URL。请确认它正在运行，然后再按一次 Enter。",
       "unexpected_server_response": "服务器响应异常"
     }
@@ -2835,18 +2836,6 @@
       }
     },
     "mochi": {
-      "activity": {
-        "type": {
-          "budget": "预算",
-          "memory": "记忆",
-          "notification": "通知",
-          "plan": "计划",
-          "presence": "在场",
-          "sleep": "睡眠",
-          "spawn": "代理",
-          "system": "系统"
-        }
-      },
       "approval": {
         "approve": "批准",
         "approved": "已批准",
@@ -3023,19 +3012,6 @@
         "switch_failed": "暂时无法切换实例 —— 你的选择已保存，等该实例响应后就会生效。",
         "desktop_only": "选择宠物显示哪个实例需要桌面应用。"
       },
-      "manifest": {
-        "use_case_1": "使用安静的桌面宠物进行聊天、跟踪提醒和公共页面变化，并根据已连接的日历事件调整安排。",
-        "configuration_1": "使用 Kiro Crew 桌面端并启用 Mochi，选择外观和行为，然后通过聊天或仪表板添加监视目标；感知日程的规划需要已连接的日历 MCP 工具。",
-        "description": "一个住在你屏幕上的桌面伙伴。Mochi 在自己的面板里聊天，替你盯着网页和信息源，按你的日程规划一天。它记得你们相处的点滴，只在确实有变化时才拍你肩膀。",
-        "display_name": "Mochi",
-        "highlight_1": "浮在桌面上的宠物窗口 — 透明、可穿透点击、始终陪着你",
-        "highlight_2": "监视列表带可靠性保证：到点调度、失败退避、至少一次通知",
-        "highlight_3": "自行规划和重排任务队列；确定性的动作和情绪不消耗任何令牌",
-        "highlight_4": "记得你们的关系 — 连续天数、最忙的日子、里程碑只庆祝一次",
-        "highlight_5": "天生安静：通知会合并，静音模式会先扣住，开会时不打扰",
-        "highlight_6": "自主内核完全在进程内 — 没有第二个应用，也没有额外运行时",
-        "page_label": "Mochi"
-      },
       "menu": {
         "clear_screen": "清空聊天界面",
         "dashboard": "{{productName}} Dashboard",
@@ -3049,59 +3025,7 @@
         "show": "显示"
       },
       "mochiPage": {
-        "add_failed": "添加失败——你的输入还在，请重试。",
-        "add_something_above_or_ask_mochi_to_keep_an_eye": "在上方添加内容，或让 Mochi 帮你留意某个页面",
-        "category_name": "分类名称",
-        "changed": "已更改",
-        "check_again": "再次检查",
-        "created": "已创建",
-        "desktop_pet_companion": "桌面宠物伙伴",
-        "enable_mochi": "启用 Mochi",
-        "enabling": "正在启用…",
-        "feat_briefing": "每日简报与休息提醒",
-        "feat_chat": "聊天支持 Markdown、代码块和工具审批",
-        "feat_pet": "桌面宠物，带走动、张望和情绪动画",
-        "feat_screenshot": "截图捕捉与页面上下文",
-        "feat_subagent": "把重活派给子 agent",
-        "feat_watch": "监视列表——追踪网页和信息源的变化",
-        "field_category": "分类",
-        "field_name": "名称",
-        "field_target": "监视对象",
-        "landing_enable_hint": "启用 Mochi 即可查看实况状态、监视列表和今天的计划。宠物本体需要 {{productName}} 桌面端。",
-        "landing_starting": "Mochi 已启用，正在启动——实况状态、监视列表和今天的计划稍后出现。",
-        "mark_seen": "标为已读",
-        "mochi_is_sleeping": "Mochi 正在睡觉",
-        "mochi_logs_events_here_as_they_happen": "Mochi 会在事件发生时记录在这里",
-        "mochi_pins_files_here_when_you_ask_it_to_watch_o": "当你让 Mochi 监视某个文件时，它会把文件置顶在这里",
-        "mochi_s_plan": "Mochi 的计划",
-        "mochi_writes_a_plan_when_it_next_wakes_up": "Mochi 下次醒来时会写一份计划",
-        "mood": "心情",
-        "mood_change": "心情 → {{value}}",
-        "new_category": "新建分类…",
-        "next": "下一页",
-        "next_check": "下次：{{when}}",
-        "no_activity_yet": "暂无活动",
-        "no_memories_yet": "暂无回忆",
-        "no_pinned_files": "没有已置顶文件",
-        "no_plan_yet": "暂无计划",
-        "notes": "备注",
-        "nothing_being_watched": "没有正在监视的内容",
-        "page_range": "第 {{from}}–{{to}} 项，共 {{total}} 项",
-        "pinned_files": "已置顶文件",
-        "prev": "上一页",
-        "recent_activity": "近期活动",
-        "refresh": "刷新",
-        "spend_time_with_mochi_to_build_memories": "多陪陪 Mochi 来积累回忆",
-        "status": "状态",
-        "stop_watching": "停止监视",
-        "this_is_the_browser_view_everything_here_is_live": "这是浏览器视图。这里的一切都是实时的，但宠物窗口本身只出现在 {{productName}} 桌面应用中。",
-        "top_moods": "常见心情",
-        "trigger": "触发",
-        "url_or_what_to_watch": "URL 或要监视的内容",
-        "version": "版本",
-        "watch": "监视",
-        "what_mochi_can_do": "Mochi 能做什么",
-        "what_to_call_it": "给它起个名字"
+        "stop_watching": "停止监视"
       },
       "mood": {
         "busy": "忙碌",
@@ -3854,7 +3778,10 @@
         "failed_with_error": "失败：{{error}}",
         "result": "结果",
         "unknown_error": "未知错误",
-        "waiting_for_events": "等待事件…"
+        "waiting_for_events": "等待事件…",
+        "no_transcript": "此步骤没有保留记录。",
+        "transcript_dropped": "为保持简短，此记录的较早部分已被删除。",
+        "transcript_load_failed": "无法加载此步骤的记录。"
       },
       "workflowSourcePanel": {
         "cancel": "取消",
@@ -5053,6 +4980,8 @@
         "desktop_shortcuts": "应用开启期间在所有程序中都有效的键盘快捷键。",
         "chat_slots_heading": "此应用还会运行自己的对话会话",
         "chat_slots_desc": "它可以启动显示在侧边栏该应用下的自有对话，向其发送任务，停止或归档它们，并通过定时器让它们持续运行。绝不包括你的对话。其中的工具调用遵循你为此应用设置的审批规则。",
+        "sandboxed_children_heading": "此应用还会运行自己的长时间程序",
+        "sandboxed_children_desc": "它可以启动程序（例如一次构建），这些程序会在沙箱中带着资源限制持续运行。应用会读取它们的输出并可以停止它们，应用被关闭或移除时它们也会结束。",
         "hidden_sessions_heading": "它的对话不显示在你的会话列表中",
         "hidden_sessions_desc": "它作为自身私有对话创建的对话不会出现在侧边栏和“较早的会话”中，请在应用页面里打开。它的其他对话仍显示在该应用下。隐藏对话中的审批和提问仍会通知你。",
         "chat_launch_heading": "此应用还可以为你打开对话",
@@ -5087,6 +5016,8 @@
         "host_api_one_segment": "路径中间的 * 代表其中任意一段，例如一个任务的 ID。",
         "webhook_source_heading": "此应用还会接收外部服务的请求",
         "webhook_source_desc": "其他服务可以向它发送请求，请求可能会启动工作。如果你设置了安全策略，策略会以名称 {{source}} 管理此应用。",
+        "mcp_inventory_heading": "此应用还能看到你的 MCP 服务器",
+        "mcp_inventory_desc": "它只能看到 MCP 服务器及其工具名称，绝不会看到命令、设置或凭据。它可以启动你已开启的服务器以列出工具，但绝不会启动你已关闭的服务器。",
         "session_approval_desc": "在你的对话中发送消息或选择回复选项，批准或拒绝工具请求，以及切换对话的审批模式。",
         "session_approval_member_threads": "这也包括你的 Bot 自己的对话。该应用能以你的名义给你的 Bot 发消息。",
         "session_approval_modes": "它可以设置的对话审批模式",
@@ -5542,6 +5473,8 @@
       "compacting_context_stop_unavailable": "正在压缩上下文，完成前无法停止",
       "click_again_to_force_stop_resets_session": "再次点击强制停止（会重启会话；你的消息会保留，助手保留最近的一段摘录）",
       "model_inherited_default": "此会话运行在默认模型（{{name}}）上。它没有自己的模型，因此默认模型变化时它也会变化。点击可固定一个。",
+      "model_set_by_agent": "此会话运行在其代理设定的模型（{{name}}）上，而非默认模型。点击可为此聊天选择一个模型。",
+      "model_set_by_agent_mark": "代理",
       "harness_mark": "运行于 {{harness}}",
       "model_switch_applies_next_turn": "你下一条消息会用你选的模型。这条回复会用开始时的模型完成。",
       "terminal_attachments": "运行终端命令前，请移除附件。",
@@ -12403,6 +12336,13 @@
         "untracked": "部分服务器未跟踪",
         "list_label": "本会话的 MCP 服务器"
       },
+      "turnClock": {
+        "running_for": "已运行 {{elapsed}}",
+        "notify_offer": "完成时通知我",
+        "notify_offer_hint": "当你不在此窗口时，聊天一完成就显示桌面通知。",
+        "dismiss_offer": "不再提示",
+        "load_failed": "运行时长加载失败。请检查与网关的连接，然后重试。"
+      },
       "taskProgressBar": {
         "all_tasks_complete": "所有任务已完成",
         "aria_collapse_task_list": "已完成 {{done}}/{{total}} 个任务。折叠任务列表",
@@ -15964,8 +15904,8 @@
       "details_runs_failed": "无法读取它运行的内容。",
       "details_runs_cut": "部分内容太长，无法显示。",
       "handoff_hint_staged_edits": "应用或放弃 MCP 服务器的更改后，才能询问代理。",
-      "why_direct": "每个聊天都会启动自己的 MCP 服务器。打开共享即可让所有聊天共用一个。",
-      "why_stub_off": "共享已打开。MCP 共享打开后生效。",
+      "why_direct": "每个聊天都会启动自己的 MCP 服务器。打开共享即可让所有聊天共用一个。在共享打开之前，它的 MCP 应用（如有）只显示为纯文本。",
+      "why_stub_off": "共享已打开，所以它经由网关运行，MCP 应用需要这一点。所有聊天共用一份要等 MCP 共享打开后才生效。",
       "why_private_backend": "它的 env 引用了密钥库条目，所以每个聊天都会启动自己的 MCP 服务器。",
       "why_shared": "所有新聊天共用一份。",
       "why_credentials": "它会发放凭证，所以每个聊天都会启动自己的 MCP 服务器。",
@@ -16388,6 +16328,10 @@
         "scope_switch_pending_off": "{{label}}：点“应用更改”后关闭（点击撤销）",
         "all_off": "全部关闭",
         "all_off_help": "关闭列表中每个服务器的 {{productName}} 开关，然后点“应用更改”。{{productName}} 内置的服务器保持开启。",
+        "all_on": "全部开启",
+        "all_on_none": "此处没有可由“全部开启”重新开启的服务器。",
+        "all_on_help": "重新开启你在此关闭的服务器，并撤销尚未应用的“全部关闭”。新安装的服务器保持关闭。",
+        "switch_all": "批量开关",
         "disabled_count_other": "{{count}} 个已禁用",
         "sign_in": "登录",
         "sign_in_authorize": "授权 {{name}}",

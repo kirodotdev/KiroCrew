@@ -157,6 +157,9 @@ describe('storage reads at boot with site data blocked', () => {
   })
 
   it('skips the git panel auto-open for a chat in a git project', async () => {
+    // The pane layout takes only the fill-width rule from the side panel, whose whole
+    // module graph is most of a fresh load's cost; its sizing owner holds that rule.
+    mockModule('../pages/chat/SidePanel', () => import('../pages/chat/useSidePanelSize'))
     const { usePaneLayoutState } = await import('../pages/chat/page/paneLayout')
     const openView = vi.fn()
     const noop = vi.fn()

@@ -625,12 +625,91 @@ _SHIPPED_PINS = [
     {
         "name": "mochi",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-mochi",
-        "commit": "5db17b967894c411621ea6dcfba294da262d4173",
-        "version": "0.1.1",
-        "treeSha256": "86986e6822b953c9fa77b0427f4e899b536233863d935474fcf2aff3881af76f",
-        "archiveSha256": "4e1fd8798ca469d02f698ecedf79c56d5352a4a2b96d95686e0847d5efa99b63",
-        "minAppSdkLevel": 7,
+        "commit": "692a8053cd06914ba5bb0266647e3d4a6945721e",
+        "version": "0.1.2",
+        "treeSha256": "9b928161b5c78f006a14caadcd01299fba3b6b96c17b1b8df51a26440c4b4f43",
+        "archiveSha256": "4077abff58161922013cedd3bd590d001edba4bdb35cca45cdf9b79c06412c00",
+        "minAppSdkLevel": 28,
         "legacyNav": {"route": "/mochi", "icon": "Cat"},
+        # ``adoption_pin.py freeze mochi``: the copy at the parent of the commit
+        # that deleted it, its stdio server and agent names included.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/mochi",
+                    "/api/apps/mochi/*",
+                ],
+                "storage": True,
+                "events": [
+                    "mochi:move",
+                    "mochi:mood",
+                    "mochi:notify",
+                    "mochi:chat-push",
+                    "mochi:quiet",
+                    "mochi:peeking",
+                    "mochi:idle",
+                    "mochi:force-replan",
+                    "mochi:watchlist-changed",
+                    "mochi:gallery-packs-changed",
+                    "mochi:color-map-changed",
+                    "pet:state-change",
+                    "pinned:files-changed",
+                    "pinned:file-updated",
+                    "pinned:file-deleted",
+                ],
+                "cron": True,
+                "spawn": True,
+                "mcpInventory": True,
+                "desktopCapabilities": [
+                    "screenCapture",
+                    "localFiles",
+                    "gatewayChoice",
+                ],
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/mochi",
+                    "/api/apps/mochi/*",
+                ],
+                "events": [
+                    "mochi:move",
+                    "mochi:mood",
+                    "mochi:notify",
+                    "mochi:chat-push",
+                    "mochi:quiet",
+                    "mochi:peeking",
+                    "mochi:idle",
+                    "mochi:force-replan",
+                    "mochi:watchlist-changed",
+                    "mochi:gallery-packs-changed",
+                    "mochi:color-map-changed",
+                    "pet:state-change",
+                    "pinned:files-changed",
+                    "pinned:file-updated",
+                    "pinned:file-deleted",
+                ],
+                "desktopCapabilities": [
+                    "screenCapture",
+                    "localFiles",
+                    "gatewayChoice",
+                ],
+            },
+            "mcpServers": {
+                "mochi": {
+                    "command": "kirocrew",
+                    "args": [
+                        "app",
+                        "mcp",
+                        "mochi",
+                    ],
+                    "disabled": False,
+                },
+            },
+            "agentNames": [
+                "mochi",
+                "mochi-bg",
+            ],
+        },
     },
 ]
 
@@ -1163,6 +1242,11 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"app.json ui.pages opensPathParam": 21},
         ),
         (
+            {"permissions": {"sandboxedChildren": True}},
+            {},
+            {"app.json permissions.sandboxedChildren": 29},
+        ),
+        (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},
             {"ctx.webhook_source": 7},
@@ -1196,6 +1280,13 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {},
             {"backend/policy.py": "async def f(ctx):\n    return await ctx.refresh_agents()\n"},
             {"ctx.refresh_agents": 22},
+        ),
+        (
+            {},
+            {
+                "backend/runner.py": "async def f(ctx):\n    return await ctx.start_sandboxed_child([])\n"
+            },
+            {"ctx.start_sandboxed_child": 29},
         ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),

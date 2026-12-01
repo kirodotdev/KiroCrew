@@ -138,12 +138,19 @@ def run_mcp_stdio_loop(
     error_prefix_is_error: bool = False,
     reports_inflight: bool = False,
     instructions: str = "",
+    tools_owner: Callable[..., Any] | None = None,
 ) -> None:
     """Generic MCP stdio server loop — reads JSON-RPC from stdin, writes to stdout.
 
     *instructions* is the server's MCP ``instructions``: returned in the
     ``initialize`` result when non-empty, so every harness that mounts the server
     gets its usage text (``kiro_crew.mcp_instructions``).
+
+    *tools_owner* is the handler whose code location decides whether the managed
+    tool policy applies (:func:`kiro_crew.mcp_shared_policy.serves_managed_tools`),
+    *call_tool_fn* when omitted. A wrapper that checks and audits calls for another
+    module's handler names that handler, so the answer is the one the handler gets
+    when it is passed to this loop itself (``backend_sdk.serve_mcp_tools``).
 
     Tool calls run in a worker thread so the main read loop stays responsive to
     ``notifications/cancelled`` messages from the gateway. A cancel for a call
@@ -212,6 +219,7 @@ def run_mcp_stdio_loop(
             error_prefix_is_error=error_prefix_is_error,
             reports_inflight=reports_inflight,
             instructions=instructions,
+            tools_owner=tools_owner,
         )
     finally:
         set_internal_caller(_prior_caller)

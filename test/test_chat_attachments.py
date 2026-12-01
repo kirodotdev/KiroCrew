@@ -285,6 +285,25 @@ def test_a_title_repeating_the_path_does_not_hide_the_destination(sessions, tmp_
     assert out == f'![x]({md_image_dest(copied)} "{source}")'
 
 
+def test_a_reference_inside_another_ones_title_leaves_both_pictures_stored(sessions, tmp_path):
+    """The scan reports the inner reference as well as the outer one. Each
+    destination is rewritten at its own offsets, so the outer picture is kept
+    too and the text around both stays as written."""
+    outer = _write_png(tmp_path / "scratch" / "outer.png")
+    inner = _write_png(tmp_path / "scratch" / "inner.png", OTHER_PNG_BYTES)
+    text = f'see ![a]({md_image_dest(outer)} "next to ![b]({md_image_dest(inner)}) here") done'
+
+    out = persist_inline_images(text, sessions_dir=sessions, stem=STEM)
+
+    target = attachments_dir(sessions, STEM)
+    (outer_copy,) = target.glob("*-outer.png")
+    (inner_copy,) = target.glob("*-inner.png")
+    assert out == (
+        f'see ![a]({md_image_dest(outer_copy)} "next to '
+        f'![b]({md_image_dest(inner_copy)}) here") done'
+    )
+
+
 def test_a_destination_that_cannot_be_stored_still_counts_against_the_cap(
     sessions, tmp_path, monkeypatch
 ):
@@ -711,6 +730,24 @@ def test_same_text_modulo_images_pairs_a_copy_stored_on_a_unc_data_home(monkeypa
     assert not same_text_modulo_images(
         left, f"see ![s]({foreign}) done", sessions_dir=Path(unc_sessions), stem=STEM
     )
+
+
+def test_same_text_modulo_images_pairs_a_nested_reference_with_its_stored_form(sessions, tmp_path):
+    """A reference inside another's title: every destination is compared by its
+    stored name, the outer one included, so the row pairs with its stored form
+    and with a form whose outer destination was left as written."""
+    target = attachments_dir(sessions, STEM)
+    outer, inner = tmp_path / "scratch" / "outer.png", tmp_path / "scratch" / "inner.png"
+    outer_copy = target / "0123456789abcdef-outer.png"
+    inner_copy = target / "fedcba9876543210-inner.png"
+
+    def row(outer_dest, inner_dest):
+        return f'see ![a]({md_image_dest(outer_dest)} "next to ![b]({md_image_dest(inner_dest)}) here") done'
+
+    written = row(outer, inner)
+    for stored in (row(outer_copy, inner_copy), row(outer, inner_copy)):
+        assert same_text_modulo_images(written, stored, sessions_dir=sessions, stem=STEM)
+        assert same_text_modulo_images(stored, written, sessions_dir=sessions, stem=STEM)
 
 
 def test_same_text_modulo_images_does_not_pair_different_text_or_unstored_paths(sessions, tmp_path):

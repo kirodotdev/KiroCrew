@@ -42,6 +42,7 @@ import { textBoxType, useFittedCanvas } from './textFit'
 import {
   SIDES, connectorRoute, movedSegment, pointBox, segmentDrag, sideAnchor, sideNear, type SegmentDrag, type Side,
 } from './connectorGeometry'
+import { attach, collapsed, detach, endBox, freePoints, isFree, routeBetween, sameLine, shifted, touches, type End } from './connectorEnds'
 
 type Tool = 'select' | 'hand' | 'connector' | ShapeKind
 
@@ -72,10 +73,14 @@ type Drag =
   | { kind: 'move'; start: Pt; origin: Map<string, Pt>; snapshot: Canvas; moved: boolean; copy: boolean; sel: Set<string> }
   | { kind: 'resize'; id: string; corner: Corner; start: Pt; box0: Shape; snapshot: Canvas }
   | { kind: 'marquee'; sx: number; sy: number; cx: number; cy: number; base: Set<string> }
-  // A new connector from a shape; `fromSide` is the connect dot it was dragged from.
-  | { kind: 'connect'; from: string; fromSide?: Side; at: Pt }
-  // One end of the selected connector, dragged to another side or shape.
-  | { kind: 'reattach'; id: string; end: 'from' | 'to'; at: Pt }
+  // A new connector from a shape (`fromSide` is the connect dot it was dragged
+  // from), or, with no `from`, a free line from the point `start`.
+  // `free` is Ctrl held, which places a free end off the grid.
+  | { kind: 'connect'; from?: string; fromSide?: Side; start: Pt; at: Pt; free?: boolean }
+  // One end of the selected connector, dragged to another side or shape, or off onto the canvas.
+  | { kind: 'reattach'; id: string; end: End; start: Pt; at: Pt; free?: boolean }
+  // The selected line by its body, when both its ends are free: the whole line moves.
+  | { kind: 'line'; id: string; start: Pt; snapshot: Canvas; moved: boolean }
   // One segment of the selected elbow, slid sideways to reshape its route.
   | { kind: 'segment'; id: string; seg: SegmentDrag; start: Pt; snapshot: Canvas }
   // A press with a shape tool: a click drops a default-sized shape, a drag sizes
@@ -92,6 +97,8 @@ const HISTORY_CAP = 100
 const HOVER_MARGIN = 24
 /** Screen px within which a dragged connector end snaps onto a side's midpoint. */
 const SIDE_REACH = 28
+/** Screen px a line end must travel before a release on empty canvas leaves it there: shorter is a slip. */
+const FREE_REACH = 8
 const DOT_OFFSET = 18
 /** How long the pointer rests on a dock tool before its tooltip shows. */
 const TIP_DELAY_MS = 500
@@ -125,6 +132,9 @@ function dropOn(shapes: Shape[], p: Pt, zoom: number, not?: string): { shape: Sh
   const hit = shapeAt(shapes, p, { zoom })
   return hit && hit.id !== not && hit.kind !== 'section' ? { shape: hit } : null
 }
+
+/** Whether *p* is on shape *id*, the shape `dropOn` leaves out as a target, locked or not. */
+const releasedOn = (shapes: Shape[], p: Pt, zoom: number, id: string) => shapeAt(shapes, p, { zoom, locked: true })?.id === id
 
 const connColor = (c: Pick<Connector, 'color'>) => (c.color ? SWATCH_STYLE[c.color].stroke : CONN_INK)
 /** Connector width in canvas units, so it scales with zoom like FigJam's. */
@@ -172,6 +182,8 @@ export function dotSpacing(zoom: number): number {
 
 /** Snap a world coordinate to the snap grid; Ctrl held during a drag turns it off. */
 const snap = (v: number, on: boolean) => (on ? Math.round(v / SNAP) * SNAP : Math.round(v))
+/** A free line end on the grid, as a moved shape lands; off it while Ctrl is held. */
+const snapPt = (p: Pt, on: boolean): Pt => ({ x: snap(p.x, on), y: snap(p.y, on) })
 
 const TOOL_KEYS: { tool: Tool; key: string }[] = [
   { tool: 'select', key: 'V' },
@@ -319,7 +331,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   }, [zoomAt])
 
   const fit = () => {
-    const b = boundsOf(canvas.shapes)
+    // Free line ends count too, so a line drawn away from every shape stays in view.
+    const b = pointBounds([...canvas.shapes.flatMap(s => [{ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h }]), ...freePoints(canvas.connectors)])
     const r = root.current?.getBoundingClientRect()
     if (!b || !r) { setView({ x: 120, y: 100, zoom: 1 }); return }
     const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min((r.width - 160) / b.w, (r.height - 200) / b.h, 1.4)))
@@ -426,7 +439,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const removeShapes = (b: Canvas, ids: Set<string>): Canvas => ({
     ...b,
     shapes: b.shapes.filter(s => !ids.has(s.id)),
-    connectors: b.connectors.filter(c => !ids.has(c.from) && !ids.has(c.to)),
+    connectors: b.connectors.filter(c => !touches(c, ids)),
   })
 
   const deleteSelection = () => {
@@ -439,17 +452,17 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
 
   /** A connector's route; the end being dragged follows the pointer and snaps to sides. */
   const routeOf = (c: Connector) => {
-    const from = byId.get(c.from)
-    const to = byId.get(c.to)
-    if (!from || !to) return null
     if (drag?.kind === 'reattach' && drag.id === c.id) {
+      const from = endBox(c, 'from', byId)
+      const to = endBox(c, 'to', byId)
+      if (!from || !to) return null
       const drop = dropOn(canvas.shapes, drag.at, view.zoom, drag.end === 'from' ? c.to : c.from)
-      const box = drop?.shape ?? pointBox(drag.at)
+      const box = drop?.shape ?? pointBox(snapPt(drag.at, !drag.free))
       return drag.end === 'from'
         ? connectorRoute(box, to, { ...c, fromSide: drop?.side, route: undefined })
         : connectorRoute(from, box, { ...c, toSide: drop?.side, route: undefined })
     }
-    return connectorRoute(from, to, c)
+    return routeBetween(c, byId)
   }
 
   const updateConn = (id: string, patch: Partial<Connector>) => {
@@ -636,9 +649,9 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       return
     }
     const dot = target.closest('[data-connect]') as HTMLElement | null
-    if (dot) { setDrag({ kind: 'connect', from: dot.dataset.connect!, fromSide: dot.dataset.side as Side, at: world }); return }
+    if (dot) { setDrag({ kind: 'connect', from: dot.dataset.connect!, fromSide: dot.dataset.side as Side, start: world, at: world }); return }
     const connEnd = target.closest('[data-conn-end]') as HTMLElement | null
-    if (connEnd && selectedConn) { setDrag({ kind: 'reattach', id: selectedConn, end: connEnd.dataset.connEnd as 'from' | 'to', at: world }); return }
+    if (connEnd && selectedConn) { setDrag({ kind: 'reattach', id: selectedConn, end: connEnd.dataset.connEnd as End, start: world, at: world }); return }
     const segEl = target.closest('[data-conn-seg]') as HTMLElement | null
     const segConn = segEl && doc.connectors.find(c => c.id === selectedConn)
     const segRoute = segConn && routeOf(segConn)
@@ -648,7 +661,15 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       return
     }
     const conn = target.closest('[data-conn-id]') as HTMLElement | null
-    if (conn && tool === 'select') { setSelected(new Set()); setSelectedConn(conn.dataset.connId!); return }
+    if (conn && tool === 'select') {
+      const id = conn.dataset.connId!
+      setSelected(new Set())
+      setSelectedConn(id)
+      // A free line is carried by its body; a line on a shape moves with that shape instead.
+      const c = doc.connectors.find(k => k.id === id)
+      if (c && isFree(c, 'from') && isFree(c, 'to')) setDrag({ kind: 'line', id, start: world, snapshot: doc, moved: false })
+      return
+    }
 
     if (tool !== 'select' && tool !== 'connector') {
       // The press creates a shape and focuses its text editor. Left to its
@@ -660,7 +681,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     }
     const hit = shapeAt(doc.shapes, world, { zoom: view.zoom })
     if (tool === 'connector') {
-      if (hit && hit.kind !== 'section') setDrag({ kind: 'connect', from: hit.id, at: world })
+      // From a shape, a connector; from anywhere else, a free line from that point.
+      setDrag(hit && hit.kind !== 'section' ? { kind: 'connect', from: hit.id, start: world, at: world } : { kind: 'connect', start: world, at: world })
       return
     }
     setSelectedConn(null)
@@ -750,7 +772,20 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
           : s.x < x1 && s.x + s.w > x0 && s.y < y1 && s.y + s.h > y0)).map(s => s.id)
         setSelected(new Set([...drag.base, ...hit]))
       } else if (drag.kind === 'connect' || drag.kind === 'reattach') {
-        setDrag({ ...drag, at: world })
+        setDrag({ ...drag, at: world, free: e.ctrlKey })
+      } else if (drag.kind === 'line') {
+        const dx = world.x - drag.start.x
+        const dy = world.y - drag.start.y
+        if (!drag.moved && Math.hypot(dx, dy) * viewRef.current.zoom < 3) return
+        drag.moved = true
+        const c0 = drag.snapshot.connectors.find(c => c.id === drag.id)
+        // The start point lands on the grid and the line keeps its shape, as a moved group does.
+        const lead = c0?.fromPt
+        if (c0 && lead) {
+          const sdx = snap(lead.x + dx, !e.ctrlKey) - lead.x
+          const sdy = snap(lead.y + dy, !e.ctrlKey) - lead.y
+          onChange({ ...b, connectors: b.connectors.map(c => (c.id === drag.id ? shifted(c0, sdx, sdy) : c)) })
+        }
       } else if (drag.kind === 'segment') {
         const { seg } = drag
         const value = snap(seg.points[seg.seg][seg.axis] + world[seg.axis] - drag.start[seg.axis], !e.ctrlKey)
@@ -778,28 +813,41 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       else if (drag.kind === 'create') {
         if (drag.id) { commit(b, drag.snapshot); finishCreate(drag.id) } else createRef.current(drag.shape, drag.start)
       }
+      else if (drag.kind === 'line' && drag.moved) commit(b, drag.snapshot)
       else if (drag.kind === 'connect') {
-        const drop = dropOn(b.shapes, toWorld(e.clientX, e.clientY), viewRef.current.zoom, drag.from)
-        if (drop && !b.connectors.some(c => c.from === drag.from && c.to === drop.shape.id)) {
-          const conn: Connector = { id: newId('c'), from: drag.from, to: drop.shape.id }
-          if (drag.fromSide) conn.fromSide = drag.fromSide
-          if (drop.side) conn.toSide = drop.side
-          commit({ ...b, connectors: [...b.connectors, conn] })
+        const at = toWorld(e.clientX, e.clientY)
+        const drop = dropOn(b.shapes, at, viewRef.current.zoom, drag.from)
+        const travelled = Math.hypot(at.x - drag.start.x, at.y - drag.start.y) * viewRef.current.zoom >= FREE_REACH
+        const repeat = drop && drag.from !== undefined && b.connectors.some(c => c.from === drag.from && c.to === drop.shape.id)
+        // From a shape's dot, landing on another shape is the gesture. From a free point,
+        // only travel is: a click beside a shape would otherwise snap a line onto it.
+        // A release back inside the starting shape is no target at all, not a free end in it.
+        const inOwn = drag.from !== undefined && releasedOn(b.shapes, at, viewRef.current.zoom, drag.from)
+        if ((drag.from !== undefined && drop ? true : travelled) && !repeat && !inOwn) {
+          const base: Connector = { id: newId('c') }
+          const grid = !e.ctrlKey
+          const started = drag.from !== undefined ? attach(base, 'from', drag.from, drag.fromSide) : detach(base, 'from', snapPt(drag.start, grid))
+          const conn = drop ? attach(started, 'to', drop.shape.id, drop.side) : detach(started, 'to', snapPt(at, grid))
+          // An elbow suits two shapes' sides; between two loose points a straight line is what was drawn.
+          if (!drop && drag.from === undefined) conn.line = 'straight'
+          // Two ends snapped onto one point leave nothing to draw or grab.
+          if (!collapsed(conn, new Map(b.shapes.map(s => [s.id, s])))) commit({ ...b, connectors: [...b.connectors, conn] })
         }
         if (tool === 'connector') setTool('select')
       }
       else if (drag.kind === 'reattach') {
         const c = b.connectors.find(k => k.id === drag.id)
-        const drop = c && dropOn(b.shapes, toWorld(e.clientX, e.clientY), viewRef.current.zoom, drag.end === 'from' ? c.to : c.from)
-        if (c && drop) {
-          // Dropped on a side's dot: pinned there. On a shape's body: that side faces the other end.
-          // A hand-shaped route was for the old ends, so it goes and the elbow routes itself.
-          const patch: Partial<Connector> = drag.end === 'from'
-            ? { from: drop.shape.id, fromSide: drop.side, route: undefined }
-            : { to: drop.shape.id, toSide: drop.side, route: undefined }
-          const next = { ...c, ...patch }
-          if (JSON.stringify(next) !== JSON.stringify(c)) commit({ ...b, connectors: b.connectors.map(k => (k.id === c.id ? next : k)) })
-        }
+        const at = toWorld(e.clientX, e.clientY)
+        const drop = c && dropOn(b.shapes, at, viewRef.current.zoom, drag.end === 'from' ? c.to : c.from)
+        const travelled = Math.hypot(at.x - drag.start.x, at.y - drag.start.y) * viewRef.current.zoom >= FREE_REACH
+        // Dropped on a side's dot: pinned there. On a shape's body: that side faces the other end.
+        // On empty canvas: free at that point. Either way only after more than a slip, so a
+        // click on a free end's handle beside a shape does not snap it on. Inside the shape
+        // the other end is on, it is neither: the line keeps its end where it was.
+        const other = c && (drag.end === 'from' ? c.to : c.from)
+        const inOther = other !== undefined && releasedOn(b.shapes, at, viewRef.current.zoom, other)
+        const next = !c || !travelled || inOther ? null : drop ? attach(c, drag.end, drop.shape.id, drop.side) : detach(c, drag.end, snapPt(at, !e.ctrlKey))
+        if (c && next && !sameLine(next, c) && !collapsed(next, new Map(b.shapes.map(s => [s.id, s])))) commit({ ...b, connectors: b.connectors.map(k => (k.id === c.id ? next : k)) })
       }
       setDrag(null)
     }
@@ -992,9 +1040,11 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               </g>
             )
           })}
-          {drag?.kind === 'connect' && byId.get(drag.from) && (() => {
+          {drag?.kind === 'connect' && (drag.from === undefined || byId.get(drag.from)) && (() => {
             const drop = dropOn(canvas.shapes, drag.at, view.zoom, drag.from)
-            const route = connectorRoute(byId.get(drag.from)!, drop?.shape ?? pointBox(drag.at), { fromSide: drag.fromSide, toSide: drop?.side })
+            const start = drag.from !== undefined ? byId.get(drag.from)! : pointBox(snapPt(drag.start, !drag.free))
+            const line = !drop && drag.from === undefined ? 'straight' : undefined
+            const route = connectorRoute(start, drop?.shape ?? pointBox(snapPt(drag.at, !drag.free)), { fromSide: drag.fromSide, toSide: drop?.side, line })
             return <path d={route.d} fill="none" stroke="var(--accent)" strokeWidth={CONNECTOR_STROKE} strokeDasharray="8 6" strokeLinecap="round" strokeLinejoin="round" markerEnd="url(#canvas-arrow)" />
           })()}
         </svg>
@@ -1123,7 +1173,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       })()}
 
       {/* Empty canvas. */}
-      {canvas.shapes.length === 0 && (
+      {canvas.shapes.length === 0 && canvas.connectors.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="text-center text-muted">
             <div className="text-base font-medium text-text">{t('components.canvas.empty_title')}</div>

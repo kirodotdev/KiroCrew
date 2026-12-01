@@ -139,6 +139,8 @@ interface AppPermissions {
   /** `permissions.browser` verbs, `"view"`, `"read"` and `"act"`. */
   browser?: string[]
   webhookSource?: boolean
+  /** `permissions.mcpInventory`: the person's MCP server and tool names, and a probe. */
+  mcpInventory?: boolean
   /** Bot scopes, `"read"` and `"wake"`. */
   bots?: string[]
   [key: string]: unknown

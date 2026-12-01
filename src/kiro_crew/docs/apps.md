@@ -2,8 +2,8 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Eleven apps ship inside the Kiro Crew package (Mochi,
-Dev Fleet, Files and the rest), and almost all of them are **off
+backend process. Ten apps ship inside the Kiro Crew package (Dev Fleet,
+Files and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
 
@@ -90,17 +90,16 @@ Each line below is drawn from the app's own manifest description.
 
 | App | What it does |
 |---|---|
-| **Mochi** (`mochi`) | A desktop companion that lives on your screen, watches pages and feeds for you, and taps you on the shoulder only when something changed. |
 | **Crew Companion** (`crew-companion`) | Paces your day: break nudges, plain-language reminders, a short breathing exercise, and session-finished alerts. Reminders are understood in English, Chinese and Korean (picked from the text's script, not the UI language); an unclear time gets a "when?" prompt instead of a guess. |
 
-Mochi and Crew Companion need the Kiro Crew **desktop app** for their own windows;
-enabling them from a browser works, but the window does not appear. Workflows is
+Crew Companion needs the Kiro Crew **desktop app** for its own windows;
+enabling it from a browser works, but the window does not appear. Workflows is
 deliberately hidden from Discover and Library while disabled; reach it through the
 features that use it, or enable it from the CLI.
 
 ## Where an app's pages live
 
-A shipped app's page is at the route its manifest declares — Mochi's is `/mochi` —
+A shipped app's page is at the route its manifest declares — Dev Fleet's is `/dev-fleet` —
 and an app you installed yourself is hosted at `/apps/:name`. Either way the sidebar
 entry is created for you; you do not need to know the route.
 
@@ -109,14 +108,14 @@ entry is created for you; you do not need to know the route.
 Enabling an app can add to your **agent picker** and your skill list, because an app
 may ship its own. Registration happens on enable and is undone on disable.
 
-- **Agents.** Mochi ships two and Auto-Improvement four. They are
+- **Agents.** Auto-Improvement ships four. They are
   registered under the app's own namespace, so two apps can ship an agent with the
   same name without colliding.
-- **Skills.** Code Review Sage, Auto-Improvement, Dev Fleet and
-  Mochi each add one or more. They behave exactly
+- **Skills.** Code Review Sage, Auto-Improvement and Dev Fleet each add one or
+  more. They behave exactly
   like the skills in [skills.md](skills.md).
-- **MCP tools.** Mochi and Auto-Improvement each run their own MCP server, and its
-  tools are merged into the agents that are allowed them.
+- **MCP tools.** Auto-Improvement runs its own MCP server, and its tools are merged
+  into the agents that are allowed them.
 - **Scheduled jobs.** Ops Mission Control declares crons, which are registered on
   enable and removed on disable.
 
@@ -180,7 +179,8 @@ uninstalled it stays uninstalled.
 
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
 From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
-Notes, Papyrus and Spec Builder no longer ship one.
+Notes, Papyrus, Spec Builder and Mochi no longer ship one. Mochi's desktop pet,
+chat panel and their windows are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro
@@ -192,9 +192,9 @@ without the app until it can fetch.
 
 ```bash
 kirocrew app list                      # installed apps
-kirocrew app info mochi                # one app's details
-kirocrew app enable mochi
-kirocrew app disable mochi
+kirocrew app info dev-fleet            # one app's details
+kirocrew app enable dev-fleet
+kirocrew app disable dev-fleet
 kirocrew app install /path/to/my-app   # install a local app directory
 kirocrew app install git@github.com:you/my-app.git   # ...or clone a GitHub or GitLab repository
 kirocrew app update my-app             # re-copy it from that directory, keeping its data

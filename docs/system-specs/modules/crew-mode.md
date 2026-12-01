@@ -3678,7 +3678,9 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   a channel opened. A hidden turn's text is not folded or held: text the model
   writes before a tool call is an ordinary reply row, shown in the chat like on
   any other turn, so the prompt carries the silent end (session.md, "Who may
-  end quietly"). The hidden turns are exactly
+  end quietly"). A hidden turn's prompt goes out as injected context
+  (`_text_injected`), so a picture it names reaches the model as its path, never
+  as an attached image. The hidden turns are exactly
   `dispatch_hidden_turn`'s callers: the first welcome
   (`mate_welcome._dispatch_greeting`), goal setup's kickoff and
   `[Milestones confirmed]` turns (`goal_setup`), and the four check-ins
@@ -4530,11 +4532,16 @@ author line — no avatar, no name, no time row — and no avatar gutter: the ch
 is a 1:1 thread with one speaker besides the user, and the DM header's identity
 chip already names that speaker, so a per-run author line would be redundant; for assistive tech each message row is a `group`
 labelled with the Bot's name, which draws nothing. Every message is its
-own FILLED gray bubble (`.crewmate-bubble`, no border, `max-w-full`) in the full
-text column, left-aligned; in the transcript the bubble spans that column, which
-the transcript row clamps to `--mc-content-width`, so Settings → Chat → Content
-Width sets its maximum width as it sets the user's bubble's (#30200), and a
-Bot's change card or guide offer takes the same width (the reply-thread panel
+own FILLED gray bubble (`.crewmate-bubble`, no border, `w-fit max-w-full`) in
+the full text column, left-aligned; like the user's bubble it fits its content,
+so a short reply hugs its text and a long paragraph, a wide table or a long code
+block grows to that column and stops there. The transcript row clamps the column
+to `--mc-content-width`, so Settings → Chat → Content Width sets the bubble's
+maximum width as it sets the user's bubble's (#30200). A bubble holding a block
+marked `data-fills-bubble` (a widget frame or its placeholder, a mermaid or
+excalidraw diagram or its streaming placeholder, a `[GRILL:]` card) spans the
+column, and a Bot's change card or guide offer takes the same width (the
+reply-thread panel
 has no Content Width clamp, so its Bot column holds a 72ch reading measure at
 the bubble's 13px, and a long thread reply stops there); the user's bubble
 opposite is filled with the theme
@@ -4712,9 +4719,24 @@ agent-SDK boundary gate holds none of them), which adds it to that
 set in the same call (`loader.publish_mate_agents`): the create route and the
 `agent create` command share the copy-and-repoint `mate_config.adopt_own_file`,
 and the startup migration (which also gives the first Bot its file) writes
-through it too. Instances with separate data homes can share one Kiro home, so
-the writer records which data home wrote each file (`~/.kiro/mates/owners.json`)
-and never replaces one another instance wrote. The owner check and both writes
+through it too. The file is `~/.kiro/mates/agents/<id>.json`
+(`mate_config.mate_config_path`), except for an id that, less any leading `_`,
+starts with a Windows device name (`constants.WINDOWS_DEVICE_STEMS` before the
+first dot, any case: `CON`, `NUL`, `COM1`...). Windows opens the device for
+such a name in every folder, so a Bot called `Nul` could not be created there
+(`409 bot_config_unwritable`); its file takes one more leading `_` (`Nul` is
+`_Nul.json`, `_nul` is `__nul.json`). The rule is the same on every platform,
+so a Bot folder copied between machines keeps working, and no two ids share a
+file; a file an earlier build wrote under the bare device name (possible off
+Windows only) keeps that name while it exists. A reader that resolves a Bot by
+its id finds the file through `mate_config_path` or by the `name` the file
+declares (the KAS projection, the worker merge). A reader that lists the folder
+maps each file name back to its id (`mate_config.mate_id_of_file`: the overlay
+pass, the platform-server repair) and skips an escaped name while a bare file
+holds its id (`test/test_mate_file_device_names.py`). Instances with separate
+data homes can share one Kiro home, so the writer records which data home wrote
+each file (`~/.kiro/mates/owners.json`) and never replaces one another instance
+wrote. The owner check and both writes
 run under one cross-process lock (`mates/owners.lock`), so two instances
 writing one name at once cannot both pass the check
 (`test/test_mate_owned_config.py`). A file with no entry at all was written
@@ -4726,10 +4748,12 @@ names, or one checked while the config cannot be read, stays unowned
 already on the conductor. A name the set does not know at all (a file another
 process wrote) is rescanned before the answer off the loop. On the loop a rescan
 is scheduled and the answer is two file stats, never a directory scan
-(`mate_worker._mate_file_on_disk`): mate-owned when `~/.kiro/mates/agents/<name>.json`
-exists and `~/.kiro/agents/<name>.json` does not, so a Bot created a moment
-ago chats on the conductor, never on its own file, and a user-level agent of that
-name stays itself. A `member` record whose `template_id` names the Bot's
+(`mate_worker._mate_file_on_disk`): mate-owned when the Bot's file
+(`mate_config.mate_config_path(<name>)`) is a regular file and
+`~/.kiro/agents/<name>.json` is not (on Windows the user-level `Nul.json` stats as the NUL
+device, which is no file), so a Bot created a moment ago chats on the
+conductor, never on its own file, and a user-level agent of that name stays
+itself. A `member` record whose `template_id` names the Bot's
 own file is read as the conductor (`mate_worker.member_chat_template`) by the
 chat, the hand-off (`_dispatching_crewmate`) and `is_conductor_execution` alike
 (`test/test_mate_conductor_every_create_path.py`). With the config at hand, the

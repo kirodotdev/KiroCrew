@@ -12,6 +12,8 @@ Routes (registered in dashboard/server.py):
   GET  /api/workflows/runs                          → [{run_id, name, status, ...}]
   GET  /api/workflows/runs/{id}                     → {…, events:[…], plan?}  (full)
                                                       ``?plan=1`` adds ``plan``
+  GET  /api/workflows/runs/{id}/agents/{agent_id}/transcript
+                                                    → {entries:[…], dropped}  (one step's)
   POST /api/workflows/runs/{id}/cancel              → {cancelled: bool}
   POST /api/workflows/runs/{id}/promote             → save the original completed source
   GET/POST /api/workflows/runs/{id}/update-definition
@@ -38,6 +40,7 @@ from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.workflows.preview import plan_from_source
+from kiro_crew.workflows.step_transcripts import get as step_transcript
 
 logger = logging.getLogger(__name__)
 
@@ -1020,6 +1023,33 @@ async def api_workflow_run_get(request: web.Request) -> web.Response:
     if request.query.get("plan") in ("1", "true", "yes"):
         snap = await _with_plan(snap)
     return await _json_response_off_loop(snap)
+
+
+async def api_workflow_step_transcript(request: web.Request) -> web.Response:
+    """GET /api/workflows/runs/{id}/agents/{agent_id}/transcript — one step's kept transcript.
+
+    The run page's read-only step view (``workflows.step_transcripts``). The owner's
+    or a teammate's dashboard only: a step's reasoning is for the person, never an
+    agent or an app (as a sub-agent card's thinking is). 404 once the run left the
+    registry or when nothing was kept for the step; a step the table let go reads back
+    empty and marked ``dropped``.
+    """
+    svc = _svc(request)
+    if svc is None:
+        return _error("workflows not available", "workflows_unavailable", 503)
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    owner_denied = await require_owner_dashboard_request(request, "workflow.step_transcript")
+    if owner_denied is not None:
+        return owner_denied
+    run_id = request.match_info.get("run_id", "")
+    refusal = await _run_scope_refusal(request, run_id)
+    if refusal is not None:
+        return refusal
+    kept = step_transcript(run_id, request.match_info.get("agent_id", ""))
+    if svc.registry.get(run_id) is None or kept is None:
+        return _error("no transcript kept for this step", "workflow_step_transcript_missing", 404)
+    return await _json_response_off_loop(kept.snapshot())
 
 
 async def _with_plan(snap: dict[str, Any]) -> dict[str, Any]:

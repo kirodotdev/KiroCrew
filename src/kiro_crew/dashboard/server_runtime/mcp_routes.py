@@ -833,6 +833,7 @@ def _register_mcp_routes(app: web.Application) -> None:
         api_workflow_run_update_definition,
         api_workflow_run_update_preview,
         api_workflow_runs,
+        api_workflow_step_transcript,
     )
 
     app.router.add_post("/api/workflows/author", api_workflow_author)
@@ -852,6 +853,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_get("/api/workflows/runs", api_workflow_runs)
     app.router.add_get("/api/workflows/runs/{run_id}", api_workflow_run_get)
+    app.router.add_get(
+        "/api/workflows/runs/{run_id}/agents/{agent_id}/transcript", api_workflow_step_transcript
+    )
     app.router.add_post("/api/workflows/runs/{run_id}/promote", api_workflow_run_promote)
     app.router.add_get(
         "/api/workflows/runs/{run_id}/update-definition", api_workflow_run_update_preview

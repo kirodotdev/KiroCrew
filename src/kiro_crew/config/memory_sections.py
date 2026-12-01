@@ -637,6 +637,19 @@ class MemoryConfig:
             enum=list(FACT_ORIGIN_GATE_MODES),
         ),
     )
+    defer_unattended_consolidation: bool = field(
+        default=False,
+        metadata=_meta(
+            "Wait for Your Message to Consolidate",
+            "On: an automatic consolidation pass over turns with no message from you "
+            "(only automation, cron or heartbeat runs, or another session's messages) "
+            "waits until a pass that includes one of your messages, and runs anyway "
+            "once 120 rows are waiting or the oldest waiting row is 24 hours old. Off "
+            "(default) consolidates as before. A manual consolidate and "
+            "messaging-channel sessions are never deferred. Nothing waits while "
+            "memory.fact_origin_gate or memory.lesson_origin_gate is enforce.",
+        ),
+    )
     lesson_tier_policy: str = field(
         default="off",
         metadata=_meta(

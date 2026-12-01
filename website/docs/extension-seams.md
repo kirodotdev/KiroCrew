@@ -840,14 +840,20 @@ the shared `X-Session-Key` header, the session-expiry hooks a
 method that reads its own response calls, and `withJournaledDeadline` (a
 deadline that also records a timed-out read in the error journal). The
 route-specific parsers (`jInstancesDisabled`, `jCrewBoard`, `jSlotEnvironment`,
-`jSharedCrewPreview`, `jMembers`, `jApps`, `jRelayViewer`, `jConfigPending` and `jKasLoginRead`)
+`jRemoteBrowse`, `jSharedCrewPreview`, `jMembers`, `jApps`, `jRelayViewer`, `jConfigPending`,
+`jKasLoginRead` and `jCrewPeerFolders`)
 are core-only and deliberately absent from `ApiTransport` above: each opts one
 specific benign denial on one core route out of the error journal (a disabled
-instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, and
+instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, a
+remote-artifact provider's 400 `scope_unsupported` for a browse scope it does not list, and
 the slot-environment, Shared Crew preview, members roster, config-pending and Kiro sign-in reads' 403 `owner_only`
 for a caller that is not the dashboard owner, the app list's 403
-`relay_apps_teammate` for a teammate reaching the Crew through the relay, and the
-relay viewer's routine refusals of `GET /api/relay-viewer/crews`), which is not an edition's decision to make. None of them imports a
+`relay_apps_teammate` for a teammate reaching the Crew through the relay, the
+relay viewer's routine refusals of `GET /api/relay-viewer/crews`, and the 503
+`proxy_peer_not_connected` the sidebar's folder poll of a remote crew
+(`crewPeerFolders`) gets while the hub still calls an offline crew connected),
+which is not an edition's decision to make. The reads a person starts on a remote
+crew (`crewPeerGet`) keep `j`. None of them imports a
 runtime value
 from `client.ts` (the telemetry module takes the Kiro usage types defined there
 as types only), so the transport and its recovery keep one definition.

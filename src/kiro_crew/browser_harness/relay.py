@@ -452,10 +452,13 @@ class CdpRelay:
     async def attach(self, target_id: str, on_event: EventCallback) -> str:
         """Attach a relay-owned flat session to *target_id*; events go to *on_event*.
 
-        The session id is returned. Nothing on it ever reaches a daemon client.
+        The session id is returned. Nothing on it ever reaches a daemon client. A
+        reply that names no session raises :class:`CdpError` and registers nothing.
         """
         res = await self.send("Target.attachToTarget", {"targetId": target_id, "flatten": True})
-        sid = str(res["sessionId"])
+        sid = res.get("sessionId")
+        if not isinstance(sid, str) or not sid:
+            raise CdpError("Target.attachToTarget", {"message": "the reply named no session"})
         self._own_sessions[sid] = on_event
         return sid
 
@@ -728,7 +731,11 @@ class CdpRelay:
         if self._up is None or self._up_lock is None:
             raise RelayClosed("relay is not connected")
         async with self._up_lock:
-            await self._up.send(raw)
+            try:
+                await self._up.send(raw)
+            except OSError as exc:
+                # A browser that hung up mid-send, before the reader saw it go.
+                raise RelayClosed("browser connection closed") from exc
 
     async def _read_upstream(self) -> None:
         assert self._up is not None
