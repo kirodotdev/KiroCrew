@@ -4114,7 +4114,10 @@
         "failed_with_error": "Falhou: {{error}}",
         "result": "Resultado",
         "unknown_error": "erro desconhecido",
-        "waiting_for_events": "Aguardando eventos…"
+        "waiting_for_events": "Aguardando eventos…",
+        "no_transcript": "Nenhuma transcrição foi guardada para esta etapa.",
+        "transcript_dropped": "As partes anteriores desta transcrição foram removidas para mantê-la curta.",
+        "transcript_load_failed": "Não foi possível carregar a transcrição desta etapa."
       },
       "workflowSourcePanel": {
         "cancel": "Cancelar",

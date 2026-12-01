@@ -4198,7 +4198,10 @@
         "failed_with_error": "Échec : {{error}}",
         "result": "Résultat",
         "unknown_error": "erreur inconnue",
-        "waiting_for_events": "En attente d’événements…"
+        "waiting_for_events": "En attente d’événements…",
+        "no_transcript": "Aucune transcription n’est conservée pour cette étape.",
+        "transcript_dropped": "Les parties précédentes de cette transcription ont été retirées pour la garder courte.",
+        "transcript_load_failed": "Impossible de charger la transcription de cette étape."
       },
       "workflowSourcePanel": {
         "cancel": "Annuler",

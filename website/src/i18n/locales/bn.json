@@ -3984,7 +3984,10 @@
         "failed_with_error": "ব্যর্থ: {{error}}",
         "result": "ফলাফল",
         "unknown_error": "অজানা ত্রুটি",
-        "waiting_for_events": "ইভেন্টের অপেক্ষায়…"
+        "waiting_for_events": "ইভেন্টের অপেক্ষায়…",
+        "no_transcript": "এই ধাপের কোনো ট্রান্সক্রিপ্ট রাখা হয়নি।",
+        "transcript_dropped": "ছোট রাখতে এই ট্রান্সক্রিপ্টের আগের অংশ বাদ দেওয়া হয়েছে।",
+        "transcript_load_failed": "এই ধাপের ট্রান্সক্রিপ্ট লোড করা যায়নি।"
       },
       "workflowSourcePanel": {
         "cancel": "বাতিল",

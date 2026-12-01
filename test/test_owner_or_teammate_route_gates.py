@@ -1080,6 +1080,7 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     ("POST", "/api/workflows/runs/{run_id}/promote"): "stricter owner check",
     ("GET", "/api/workflows/runs/{run_id}/update-definition"): "stricter owner check",
     ("POST", "/api/workflows/runs/{run_id}/update-definition"): "stricter owner check",
+    ("GET", "/api/workflows/runs/{run_id}/agents/{agent_id}/transcript"): "stricter owner check",
     ("POST", "/api/notifications/push/subscribe"): "stricter owner check",
     ("POST", "/api/notifications/push/unsubscribe"): "stricter owner check",
     ("POST", "/api/notifications/own/ack"): "stricter owner check on its dashboard leg; an "

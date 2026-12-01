@@ -3936,7 +3936,10 @@
         "failed_with_error": "실패: {{error}}",
         "result": "결과",
         "unknown_error": "알 수 없는 오류",
-        "waiting_for_events": "이벤트 대기 중…"
+        "waiting_for_events": "이벤트 대기 중…",
+        "no_transcript": "이 단계의 기록은 보관되지 않았습니다.",
+        "transcript_dropped": "짧게 유지하기 위해 이 기록의 앞부분은 삭제되었습니다.",
+        "transcript_load_failed": "이 단계의 기록을 불러오지 못했습니다."
       },
       "workflowSourcePanel": {
         "cancel": "취소",

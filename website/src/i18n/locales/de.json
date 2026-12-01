@@ -4067,7 +4067,10 @@
         "failed_with_error": "Fehlgeschlagen: {{error}}",
         "result": "Ergebnis",
         "unknown_error": "unbekannter Fehler",
-        "waiting_for_events": "Warten auf Ereignisse…"
+        "waiting_for_events": "Warten auf Ereignisse…",
+        "no_transcript": "Für diesen Schritt ist kein Transkript gespeichert.",
+        "transcript_dropped": "Frühere Teile dieses Transkripts wurden entfernt, damit es kurz bleibt.",
+        "transcript_load_failed": "Das Transkript dieses Schritts konnte nicht geladen werden."
       },
       "workflowSourcePanel": {
         "cancel": "Abbrechen",

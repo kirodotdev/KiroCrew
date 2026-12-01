@@ -4244,7 +4244,10 @@
         "failed_with_error": "Сбой: {{error}}",
         "result": "Результат",
         "unknown_error": "неизвестная ошибка",
-        "waiting_for_events": "Ожидание событий…"
+        "waiting_for_events": "Ожидание событий…",
+        "no_transcript": "Для этого шага расшифровка не сохранена.",
+        "transcript_dropped": "Начало этой расшифровки удалено, чтобы она оставалась короткой.",
+        "transcript_load_failed": "Не удалось загрузить расшифровку этого шага."
       },
       "workflowSourcePanel": {
         "cancel": "Отмена",

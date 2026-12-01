@@ -3984,7 +3984,10 @@
         "failed_with_error": "विफल: {{error}}",
         "result": "परिणाम",
         "unknown_error": "अज्ञात त्रुटि",
-        "waiting_for_events": "इवेंट की प्रतीक्षा…"
+        "waiting_for_events": "इवेंट की प्रतीक्षा…",
+        "no_transcript": "इस चरण का कोई ट्रांसक्रिप्ट नहीं रखा गया है।",
+        "transcript_dropped": "इसे छोटा रखने के लिए इस ट्रांसक्रिप्ट के पहले के हिस्से हटा दिए गए।",
+        "transcript_load_failed": "इस चरण का ट्रांसक्रिप्ट लोड नहीं हो सका।"
       },
       "workflowSourcePanel": {
         "cancel": "रद्द करें",

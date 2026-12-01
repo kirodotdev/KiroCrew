@@ -3854,7 +3854,10 @@
         "failed_with_error": "失败：{{error}}",
         "result": "结果",
         "unknown_error": "未知错误",
-        "waiting_for_events": "等待事件…"
+        "waiting_for_events": "等待事件…",
+        "no_transcript": "此步骤没有保留记录。",
+        "transcript_dropped": "为保持简短，此记录的较早部分已被删除。",
+        "transcript_load_failed": "无法加载此步骤的记录。"
       },
       "workflowSourcePanel": {
         "cancel": "取消",

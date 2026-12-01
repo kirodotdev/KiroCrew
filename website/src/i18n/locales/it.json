@@ -4114,7 +4114,10 @@
         "failed_with_error": "Non riuscito: {{error}}",
         "result": "Risultato",
         "unknown_error": "errore sconosciuto",
-        "waiting_for_events": "In attesa di eventi…"
+        "waiting_for_events": "In attesa di eventi…",
+        "no_transcript": "Per questo passaggio non è conservata alcuna trascrizione.",
+        "transcript_dropped": "Le parti precedenti di questa trascrizione sono state rimosse per mantenerla breve.",
+        "transcript_load_failed": "Impossibile caricare la trascrizione di questo passaggio."
       },
       "workflowSourcePanel": {
         "cancel": "Annulla",
