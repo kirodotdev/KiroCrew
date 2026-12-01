@@ -3,9 +3,10 @@
 A thin call to the gateway. The handler resolves nothing and holds nothing: it
 sends the two arguments, for the strictly verified calling session, to
 ``/api/aws-access``. The gateway answers only when its own permission gate
-recorded a person's approval for this very call (``aws_vend.state``); a call that
-was pre-approved, or approved by anything that never asked a person, is refused
-there, so no spec and no approval mode can turn this tool into a yes.
+recorded an approval for this very call (``aws_vend.state``), and the gate lets
+nothing but a person approve the first call for an account and role
+(``aws_vend.hold``). A call that never reached the gate is refused there, so no
+spec and no approval mode can turn this tool into the first yes.
 
 The reply holds the account, the role or user, and a command prefix. It never
 holds a credential.

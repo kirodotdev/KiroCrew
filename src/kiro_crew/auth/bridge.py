@@ -122,20 +122,48 @@ def api_key_sign_in_applies(environ: Mapping[str, str], *, warn: bool = True) ->
     timer (the dashboard's status poll), as in :func:`vault_holds_identity`.
     """
     try:
-        from kiro_crew.agent_sdk.kas_bundle import kiro_cli_api_key_set
-        from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        if (
-            not KiroCrewConfig.load().agent.kas_api_key_sign_in
-            or configured_machine_auth() is not None
-            or vault_holds_identity(warn=warn)
-        ):
-            return False
-        return kiro_cli_api_key_set(environ)
+        return _api_key_sign_in_offered(environ) and not vault_holds_identity(warn=warn)
     except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
         logger.warning("KAS opt-in sign-in check failed (%s)", type(exc).__name__)
         return False
+
+
+def api_key_waits_on_sign_out(environ: Mapping[str, str], *, warn: bool = True) -> bool:
+    """True when ``KIRO_API_KEY`` would sign the engine in, but a stored sign-in wins.
+
+    The other half of :func:`api_key_sign_in_applies`: the same opt-in, machine
+    mode and key, with a sign-in stored in the vault, usable or lapsed. The spawn
+    is then Crew-owned and the key is not handed over until that sign-in is
+    removed (``kirocrew kas logout``), so a sign-in message for that engine names
+    the sign-out. False on a workload-identity host, where no sign-out lets the
+    key in. Blocking file IO -- call off the loop. Never raises: a failed read is
+    ``False``, which adds nothing to a message.
+    """
+    try:
+        from kiro_crew import workload_identity
+
+        return (
+            _api_key_sign_in_offered(environ)
+            and not workload_identity.active()
+            and vault_holds_identity(warn=warn)
+        )
+    except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
+        logger.warning("KAS opt-in sign-in check failed (%s)", type(exc).__name__)
+        return False
+
+
+def _api_key_sign_in_offered(environ: Mapping[str, str]) -> bool:
+    """The opt-in is on, KAS machine mode is off and the key is set: what
+    :func:`api_key_sign_in_applies` and :func:`api_key_waits_on_sign_out` share."""
+    from kiro_crew.agent_sdk.kas_bundle import kiro_cli_api_key_set
+    from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    return (
+        bool(KiroCrewConfig.load().agent.kas_api_key_sign_in)
+        and configured_machine_auth() is None
+        and kiro_cli_api_key_set(environ)
+    )
 
 
 #: The stored-identity fields that name WHICH account the vault is signed in as.

@@ -143,6 +143,17 @@ can reorder strictness or redefine matching):
   spellings stay as written, as they do in the keystone; off Windows nothing is
   folded.
 
+  **Path matcher — Windows `%VAR%` readings.** kiro-cli expands `~`, `$VAR`
+  and `${VAR}` only, so it writes a `%VAR%` segment as literal text, while this
+  host's `ntpath.expandvars` expands it. On Windows `_norm_items` therefore
+  gives two normalized items for such a path: the host's reading and the tool's
+  (`paths_resolver._expanded_spellings`). A deny refuses when it meets either.
+  An allow list (`_path_allowed`, used by `ScopedRuleset.permits` and by
+  enterprise-policy translation's `_admits`) admits only when every reading is
+  met by some entry, so separate entries may cover separate readings. The
+  sensitive-path keystone's `_candidate_forms` takes both readings' candidates.
+  Off Windows the two readings are the same string and nothing changes.
+
   **Path matcher — remote-workspace targets.** A remote workspace's file tools
   act on a Linux guest, so their targets are matched as the guest's POSIX paths
   on every gateway OS, a Windows one included. The flavour is chosen per call,
@@ -481,7 +492,13 @@ redirect that fetch nor dress up an unapproved origin for it. `kirocrew update`
 and the dashboard update pass `None`: their fetch inherits the process
 environment and so applies the operator's own rewrite, and the pin judges that
 rewritten URL, as before (a pin written for the `ssh` spelling of an `https`→`ssh`
-rewrite still passes there). A URL the fetch will not use is never judged. **A pin blocks; an unresolvable pin does not:** if governance cannot be read
+rewrite still passes there). The owner's dashboard click that runs the update
+check is the one fetch that resolves its URL isolated but connects under the
+operator's config (cli.md, "Whose git config the check's fetch reads"), so the
+operator's rewrite applies at that fetch and no pin judges it; that holds only
+because `manual_check_operator_transport()` keeps that click isolated on every
+governed install, the only place an update source pin can be in force. A URL the
+fetch will not use is never judged. **A pin blocks; an unresolvable pin does not:** if governance cannot be read
 at all the update proceeds, because refusing one would strand a host on a build
 that may need a patch. `unattended_apply` is the exception and then reads `false`
 (`unattended_apply_allowed`): reading it as on would install unattended on a host
@@ -1587,7 +1604,7 @@ app, which counts no `app` bind, so the projection answers for the gate only whe
 `owning_app` is the app the gate judges the session's calls under: a caller that hands its
 gate an app names the same app at allocation. A dashboard app slot passes it as `app_name`; a
 subagent spawn and an in-process app runner that hands its gate its own app (an app's
-`AgentTurnSDK.run`, which the meetings `dispatch_to_agent` is, and the auto-improvement
+`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the auto-improvement
 `MemberSessionRunner`) pass it as `owning_app`.
 Any other session on that process (a subagent on its parent's runtime, a session a pooled
 process starts after its claim) and every session of a runtime no provider built (the
@@ -4639,7 +4656,8 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   `require_policy_signature` / `trust_keys` / `trust_public_keys`, and
   `read_policy_trust_root` (the side-effect-free trust-root reader).
 - `platform/update_governance.py` — the shared update seam (`resolve_remote_url`,
-  `git_command_env`, `update_blocked_reason`, `update_required`, `min_version`) called by
+  `git_command_env`, `update_blocked_reason`, `update_required`, `min_version`,
+  `manual_check_operator_transport`) called by
   the update handler owners (`dashboard/handlers/updates_verdict.py`, `updates_check.py`,
   `updates_apply.py`), `cli_server_update.py` and the gateway's update owners
   (`slack/gateway_runtime/update_schedule.py`, `slack/gateway_runtime/update_apply.py`).
@@ -4714,7 +4732,17 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   every other playwright tool ask on each call. The probe cache is in memory and the
   spec is built at boot, before the first probe, so a server found with no list is
   remembered and `ensure_agent_materialized` rebuilds the spec at the next start
-  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. For a
+  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. Until
+  then the user-server sync (`add_sibling_grants`, the only caller passing
+  `remembered=True`) reads the tool names the server's last successful probe listed,
+  kept in `mcp-tool-names.json` under the data home (`mcp_tool_names_store`, written
+  for `_cache_probe` on a worker when it runs on an event loop, bounded on write and
+  on read, a damaged file read as empty), and asks the
+  predicate about each name again. Without it the boot rebuild wrote the spec with no grant for
+  the server, so every chat started before the probe asked for approval on each call
+  to its other tools, on both backends, also on the first restart after the rule was
+  added. A server never probed successfully still gets none. A name read there grants
+  nothing the `@server` grant would not, and the denied tool stays refused. For a
   third-party server, or one of Kiro Crew's own servers mounted under another name,
   a `@server` grant the spec held only in its own `allowedTools` is gone from the
   list that rebuild reads, so its other tools still ask after a cold boot: a stated

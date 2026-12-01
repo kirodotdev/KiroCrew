@@ -581,37 +581,49 @@ async def api_chat_slot_fork(
             status=400,
         )
 
-    result = await fork_slot(
-        state,
-        source,
-        at_index=at_index,
-        at_message_id=at_message_id,
-        direction=direction,
-        prompt=prompt,
-        mode_override=mode_override,
-        memory_mode=body.get("memory_mode"),
-        request_app=request_app,
-        origin=request_slot_origin(request_app),
-        # Human request-layer path: a person forking a conversation. The
-        # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
-        count_user_session=True,
-        # Inheriting is arming a SECOND routed session, so it answers to the
-        # same owner predicate as the arm itself: this route is gated on app
-        # ownership, which an allow-listed non-owner passes for a slot the
-        # owner armed.
-        jev_route_allowed=is_owner_dashboard_request(request),
-        folder_principal=folder_principal(state, request),
-        audit_caller=request_app or "dashboard",
-        # A person forking a pinned session gets a pinned fork, so it stays
-        # beside its parent in the pinned group, unless
-        # ``dashboard.fork_inherits_pin`` is off. Set through ``stamp`` so the
-        # pin rides the child's birth save. Agent ``session_fork`` children
-        # never get it: pinned marks a session as human-owned.
-        stamp=_inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None,
-        audit_operation=_operation,
-        to_template=await conductor_root_fork_template(source.slot, source.execution),
-        _promote_from_ephemeral=_promote_from_ephemeral,
-    )
+    from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
+
+    def _still_own_session(_child: object) -> None:
+        # A sandboxed caller admitted on its own session: re-checked at the act.
+        if _sandboxed.rebound_refusal(request, effective_session_key(slot)) is not None:
+            raise _sandboxed.SessionRebound
+
+    to_template = await conductor_root_fork_template(source.slot, source.execution)
+    try:
+        result = await fork_slot(
+            state,
+            source,
+            recheck=_still_own_session if request.get(_sandboxed.OWN_SESSION_KEY) else None,
+            at_index=at_index,
+            at_message_id=at_message_id,
+            direction=direction,
+            prompt=prompt,
+            mode_override=mode_override,
+            memory_mode=body.get("memory_mode"),
+            request_app=request_app,
+            origin=request_slot_origin(request_app),
+            # Human request-layer path: a person forking a conversation. The
+            # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
+            count_user_session=True,
+            # Inheriting is arming a SECOND routed session, so it answers to the
+            # same owner predicate as the arm itself: this route is gated on app
+            # ownership, which an allow-listed non-owner passes for a slot the
+            # owner armed.
+            jev_route_allowed=is_owner_dashboard_request(request),
+            folder_principal=folder_principal(state, request),
+            audit_caller=request_app or "dashboard",
+            # A person forking a pinned session gets a pinned fork, so it stays
+            # beside its parent in the pinned group, unless
+            # ``dashboard.fork_inherits_pin`` is off. Set through ``stamp`` so the
+            # pin rides the child's birth save. Agent ``session_fork`` children
+            # never get it: pinned marks a session as human-owned.
+            stamp=_inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None,
+            audit_operation=_operation,
+            to_template=to_template,
+            _promote_from_ephemeral=_promote_from_ephemeral,
+        )
+    except _sandboxed.SessionRebound:
+        return _sandboxed.not_own_session()
     if isinstance(result, web.Response):
         return result
     return web.json_response(

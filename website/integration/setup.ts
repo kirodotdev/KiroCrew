@@ -11,6 +11,7 @@ import { clearSideChatDrafts } from '../src/chat-core/composer/sideChatDrafts'
 import { __resetSharedUnreadQueueForTests } from '../src/store/dashboard/unread'
 import { __setFeaturePreviewLockKnownForTests } from '../src/utils/editionLocks'
 import { __resetUploadQueueForTests } from '../src/utils/uploadQueue'
+import { __resetReadGateForTests } from '../src/api/readGate'
 
 // The Pierre mount queue is MODULE state — in a browser that is per-page, but a
 // vitest worker runs many test files in one process, so without this a file that
@@ -36,6 +37,11 @@ beforeEach(() => { __setFeaturePreviewLockKnownForTests(true) })
 // previous test left on the wire would hold one of its places, and the next
 // test's files would wait behind it. One test is one "page".
 beforeEach(() => { __resetUploadQueueForTests() })
+// The read gate is MODULE state (api/readGate): a read a previous test left
+// unanswered keeps its place, and once every place is held the next test's
+// reads wait behind it and reach fetch after its own requests. One test is one
+// "page".
+beforeEach(() => { __resetReadGateForTests() })
 
 // lottie-web registers a module-scoped `setInterval(checkReady, 100)` purely by
 // being IMPORTED (`readyStateCheckInterval` in the prebuilt player bundles). That
@@ -540,6 +546,26 @@ export const STORAGE_CARRYOVER_FILES: ReadonlySet<string> = new Set([
   'src/test/ChatSidebar.sourceLinkChip.test.tsx',
 ])
 type PolyfilledStorage = Storage & { _m: Map<string, string> }
+
+// vite.config.ts's `restoreMocks` restores every vi.spyOn spy before each test, and a
+// spy's restore stays registered after its own mockRestore(). A spy put on a FAKE
+// setTimeout is therefore restored again after the test's vi.useRealTimers(), and that
+// puts the uninstalled fake back on window, where it never fires. A fake-timer
+// function carries its clock, and the clock keeps the real function as `_<name>`.
+const FAKEABLE_TIMERS = [
+  'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate',
+  'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback',
+  'queueMicrotask',
+] as const
+beforeEach(() => {
+  if (vi.isFakeTimers()) return
+  const timers = globalThis as unknown as Record<string, { clock?: Record<string, unknown> } | undefined>
+  for (const name of FAKEABLE_TIMERS) {
+    const clock = timers[name]?.clock
+    if (clock && `_${name}` in clock) timers[name] = clock[`_${name}`] as never
+  }
+})
+
 beforeEach(({ onTestFinished }) => {
   const fakeAtStart = vi.isFakeTimers()
   const stores: [PolyfilledStorage, Map<string, string>][] = STORAGE_CARRYOVER_FILES.has(testFile)

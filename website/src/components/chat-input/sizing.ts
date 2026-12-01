@@ -301,7 +301,7 @@ export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessions
     onMove: ({ y }) => {
       if (!dragging.current || !wrapperRef.current) return
       // Account for CSS zoom/scale on #root
-      const scale = parseInt(localStorage.getItem('mc-zoom') || '100', 10) / 100
+      const scale = parseInt(safeGetItem('mc-zoom') || '100', 10) / 100
       const maxH = effectiveVh() * INPUT_DRAG_MAX_RATIO
       const delta = (dragStartY.current - y) / scale
       const h = Math.min(maxH, Math.max(dragMinHRef.current, dragStartH.current + delta))

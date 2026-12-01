@@ -29,6 +29,13 @@ placeholders alone (``builtin_adoption_pins.PLACEHOLDER_SPELLINGS_KEY``), and wi
 wheel copy :func:`no_copy_placeholder_values` renders them for a record adopted under pin
 trust, so its agents keep registering.
 
+Of the seams a copy's ``seams`` module registers, one is data rather than code: the worker
+slot mode its page creates throwaway slots under. The freeze carries it
+(``builtin_adoption_pins.WORKER_SLOT_MODES_KEY``, read by
+:func:`copy_worker_slot_modes`), and with no wheel copy the seam registry registers it
+from the row, so a host whose adopted page still sends that mode keeps creating its
+worker slots. A provider seam is code and is never frozen.
+
 Owning spec: ``docs/system-specs/modules/app-kit-platform.md`` § Former built-in
 adoption, "A pin row with no wheel copy".
 """
@@ -46,11 +53,14 @@ from kiro_crew.apps.builtin_adoption_pins import (
     PLACEHOLDER_RE,
     PLACEHOLDER_SPELLINGS_KEY,
     SPELLING_SEGMENT_SEP,
+    WORKER_SLOT_MODES_KEY,
     AdoptionPin,
     adoption_pin,
     frozen_limit_input,
     placeholder_spellings_error,
+    worker_slot_modes_error,
 )
+from kiro_crew.apps.seams import BUILTIN_SEAMS_MODULE
 
 #: The frozen input of the gate's agent-to-app map: the names the copy's agents declare.
 AGENT_NAMES_KEY = "agentNames"
@@ -58,6 +68,8 @@ AGENT_NAMES_KEY = "agentNames"
 #: ``bridges_agents._placeholder_values`` imports, and the table in it that the freeze reads.
 PLACEHOLDERS_MODULE = "agent_placeholders.py"
 HOST_SPELLINGS = "HOST_SPELLINGS"
+#: The ``seams`` call a copy registers its worker slot mode with, which the freeze reads.
+WORKER_SLOT_MODE_CALL = "register_worker_slot_mode"
 
 
 @dataclass(frozen=True)
@@ -114,7 +126,9 @@ def freeze_deleted_copy(copy_root: Path) -> dict[str, Any]:
       package (``credential_masks.builtin_package_entries``, which takes the app's name
       from the directory, as that leg does);
     - ``placeholderSpellings``: the ``agent_placeholders`` module's spellings
-      (:func:`host_spellings`), no limit but what an adopted tree's agents may still name.
+      (:func:`host_spellings`), no limit but what an adopted tree's agents may still name;
+    - ``workerSlotModes``: the worker slot mode the ``seams`` module registers
+      (:func:`copy_worker_slot_modes`), the one built-in seam a row can carry.
 
     *copy_root* is made absolute once, here, so every reader reads the same directory
     whatever the working directory; only the agent reader then resolves it, as
@@ -139,8 +153,56 @@ def freeze_deleted_copy(copy_root: Path) -> dict[str, Any]:
     for kind in (credential_masks.CREDENTIAL_MASKS, agent_readonly_dirs.KIND):
         inputs[kind.key] = list(credential_masks.builtin_package_entries(package, kind))
     inputs[PLACEHOLDER_SPELLINGS_KEY] = host_spellings(package)
+    inputs[WORKER_SLOT_MODES_KEY] = copy_worker_slot_modes(package, raw.get("name"))
     frozen.update({key: value for key, value in inputs.items() if value})
     return frozen
+
+
+def copy_worker_slot_modes(copy_root: Path, name: Any) -> list[str]:
+    """The worker slot modes the copy's ``seams`` module registers, or ``[]``.
+
+    Read from the source and never imported, as :func:`host_spellings` reads its table:
+    each :data:`WORKER_SLOT_MODE_CALL` call's one argument is a string literal or a name
+    the module binds to one at its top level. A call this cannot resolve, or a mode that
+    is not the copy's own manifest *name* (``builtin_adoption_pins.worker_slot_modes_error``),
+    raises, so a copy whose mode a pin row could not carry is never frozen without it.
+    The provider seams the module may also register are code, and are not read here.
+    """
+    path = copy_root / f"{BUILTIN_SEAMS_MODULE}.py"
+    if not path.is_file():
+        return []
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    bound: dict[str, str] = {}
+    for stmt in tree.body:
+        if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            continue
+        value = stmt.value.value if isinstance(stmt.value, ast.Constant) else None
+        targets = list(stmt.targets) if isinstance(stmt, ast.Assign) else [stmt.target]
+        for target in targets:
+            if isinstance(target, ast.Name) and isinstance(value, str):
+                bound[target.id] = value
+    modes: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if called != WORKER_SLOT_MODE_CALL:
+            continue
+        arg = node.args[0] if len(node.args) == 1 and not node.keywords else None
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            mode = arg.value
+        elif isinstance(arg, ast.Name) and arg.id in bound:
+            mode = bound[arg.id]
+        else:
+            raise ValueError(f"{path}:{node.lineno}: a worker slot mode this cannot resolve")
+        if mode not in modes:
+            modes.append(mode)
+    if modes:
+        error = worker_slot_modes_error(modes, name)
+        if error:
+            raise ValueError(f"{path}: {WORKER_SLOT_MODE_CALL}: {error}")
+    return modes
 
 
 def host_spellings(copy_root: Path) -> dict[str, str]:

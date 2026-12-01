@@ -44,8 +44,10 @@ from kiro_crew.agent_sdk.spec_hooks import (
     spec_keys_notice,
     turn_spec_hooks,
 )
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.context_assembly import inclusion
 from kiro_crew.context_assembly.budget import window_for_provider_client
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.hooks import (
@@ -649,7 +651,7 @@ class _StepPrompt:
     def opened(self, ask: tool_permission.Ask) -> None:
         self._run.last_task_time = _time.time()
 
-    def closed(self, token: object, decision: str, by: str) -> None:
+    def closed(self, token: object, decision: str, by: str, cause: str) -> None:
         return None
 
 
@@ -919,6 +921,10 @@ async def execute_task(
                 # re-injects that context exactly once; the finally re-arms it
                 # if the turn never lands.
                 _needs_reinjection = consume_reinjection(sessions, session_key)
+                # A run the model's task_run started without asking for memory
+                # follows agent.subagent_memory; any other run keeps it.
+                _groups, _shadow = inclusion.run_scope(run.include_memory, run.memory_default)
+                _span: list[int] = []
                 # Off-loop: build_message embeds the episodic query (blocking urllib).
                 full_prompt, _ = await run_in_embed_pool(
                     ctx.build_message,
@@ -944,7 +950,11 @@ async def execute_task(
                     # text, the plan's other steps, the spec or the instructions
                     # build_task_prompt wraps it in.
                     skill_trigger_text=task_trigger_text(task),
+                    context_groups=_groups,
+                    **inclusion.shadow_span_kwargs(task_prompt, _span, _shadow),
                 )
+                if _shadow and is_new:
+                    inclusion.log_memory_shadow("task step", session_key, full_prompt, _span)
             else:
                 full_prompt = task_prompt
 
@@ -1787,8 +1797,12 @@ async def self_review(
         # the JSON text is left as it is, so the refusal lives in its SEL row.
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
+        # The agent spec's own PreToolUse hooks first, as on the step's own turn.
         result = await stream_and_collect_json(
-            client, prompt, on_event=person_only_directive_refuser(review_key, [])
+            client,
+            prompt,
+            on_event=person_only_directive_refuser(review_key, []),
+            spec_hooks=SessionSpecGate(client, review_key),
         )
 
         # ── Per-turn usage row: self-review is a separate model turn. ──

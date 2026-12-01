@@ -70,8 +70,6 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
             "kiro_crew/apps/builtins/auto_improvement/tests/test_auto_improvement_members.py",
             "recent",
         ),
-        # An app reading its own slot's conversation for the user.
-        ("kiro_crew/apps/builtins/spec_builder/backend/runtime.py", "read_messages"),
         # The same read through the App Kit seam: an app's own saved slot rows
         # (ChatSlotSDK.transcript), only when the transcript records that app as owner.
         ("kiro_crew/apps/chat_slot_sdk.py", "read_messages"),
@@ -105,6 +103,9 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/dashboard/chat_turn/decisions_hooks.py", "recent"),
         ("kiro_crew/dashboard/chat_threads.py", "read_messages_chained"),
         ("kiro_crew/dashboard/cron_inject.py", "read_messages"),
+        # A job tab's fresh reopen copying the rows it hides to their History chat,
+        # as a fork copies them, under the same memory mode.
+        ("kiro_crew/dashboard/cron_inject.py", "read_messages_chained_full"),
         # Counting the rows a tab's display floor hides; no row leaves.
         ("kiro_crew/dashboard/display_floor.py", "read_messages"),
         # Rendering the transcript's own artifacts / rows to its user.

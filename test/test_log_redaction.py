@@ -126,8 +126,8 @@ class TestSecretRedactionFilter:
     def test_token_url_parameter_value_redacted(self) -> None:
         """A URL's ``?token=`` / ``&token=`` value is masked and the parameter name kept.
 
-        Once the credential plan is loaded, a path's, with no URL around it, stays visible
-        (a known gap of the rule table); the floor before the plan loads masks it.
+        Once the credential plan is loaded, a path's, with no URL around it, is masked
+        too: the rule table reads ``token=`` after ``&`` as the ``token`` key's value.
         """
         filt = SecretRedactionFilter([])
         result = filt.redact(
@@ -140,7 +140,7 @@ class TestSecretRedactionFilter:
 
         assert compat.credential_plan
         path = "then /y?a=1&token=zzzopaque987&b=2"
-        assert filt.redact(path) == path
+        assert filt.redact(path) == "then /y?a=1&token=[REDACTED: credential]&b=2"
 
 
 class TestBearerFloor:

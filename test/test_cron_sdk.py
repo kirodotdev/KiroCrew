@@ -13,6 +13,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -746,7 +747,7 @@ class TestCronApprovalAndTimeoutFieldsAgainstRealService:
             # re-measure the gate.
             with patch("kiro_crew.slack.gateway.stream_and_collect", fake_stream), patch(
                 "kiro_crew.slack.gateway.vet_job_at_fire_time", lambda _job: None
-            ), patch(
+            ), inline_cron_gate_pool(), patch(
                 "kiro_crew.slack.gateway.CronService"
             ) as mock_cron_cls:
 

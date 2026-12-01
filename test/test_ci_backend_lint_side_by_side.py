@@ -24,6 +24,7 @@ from ai_review_workflows_helpers import (
     _workflow,
     _write_stub,
 )
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -303,15 +304,17 @@ class TestBehaviour:
     ) -> None:
         bash, script, env = _prepare(tmp_path, flake8=("exit", 0), mypy=("hang", 0))
         stub = tmp_path / "stub"
-        with subprocess.Popen(
-            [bash, "-e", str(script)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            cwd=tmp_path,
-            env=env,
-        ) as proc:
+        with unblocked_signals():
+            proc = subprocess.Popen(
+                [bash, "-e", str(script)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                cwd=tmp_path,
+                env=env,
+            )
+        with proc:
             try:
                 # The step has recorded that flake8 finished (the last thing it
                 # does for a tool), and mypy is parked mid-run.

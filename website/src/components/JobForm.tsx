@@ -100,7 +100,7 @@ export function unroundedRunLimit(secs: number): string | null {
 
 /** Parse a CronJob into initial form state */
 function parseJobDefaults(job?: CronJob) {
-  if (!job) return { name: '', message: '', agent: '', model: '', channel: '', telegramTarget: '', savedTelegramTarget: '', approvalMode: '', silent: false, strictSchedule: false, hideInChat: false, minimalContext: false, chatFolderId: '', newChatPerRun: false, jobKind: 'message' as JobKind, schedMode: 'interval' as const, intVal: 1, intUnit: 'hours' as const, weekDays: [] as number[], weekTime: '09:00', cronExpr: '', onceAt: '', savedTimeoutSecs: DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(DEFAULT_RUN_LIMIT_SECS) }
+  if (!job) return { name: '', message: '', agent: '', model: '', channel: '', telegramTarget: '', savedTelegramTarget: '', approvalMode: '', silent: false, strictSchedule: false, hideInChat: false, minimalContext: false, chatFolderId: '', newChatPerRun: false, freshTab: false, jobKind: 'message' as JobKind, schedMode: 'interval' as const, intVal: 1, intUnit: 'hours' as const, weekDays: [] as number[], weekTime: '09:00', cronExpr: '', onceAt: '', savedTimeoutSecs: DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(DEFAULT_RUN_LIMIT_SECS) }
   const isInterval = !!(job.every_secs || (job.schedule || '').match(/^every\s+\d+/))
   const secs = job.every_secs || (() => { const m = (job.schedule || '').match(/^every\s+(\d+)\s*([smh])/); if (!m) return 3600; return parseInt(m[1]) * (m[2] === 'h' ? 3600 : m[2] === 'm' ? 60 : 1) })()
   // Largest unit that divides `secs` EVENLY, not the largest unit that is merely
@@ -153,8 +153,11 @@ function parseJobDefaults(job?: CronJob) {
   }
   // Only a Telegram pin is shown; a pin on another channel is left as it is.
   const telegramTarget = job.channel_type === TELEGRAM_CHANNEL ? job.target_id || '' : ''
-  return { name: job.name, message: job.message, agent: job.agent || '', model: job.model || '', channel: job.channel || '', telegramTarget, savedTelegramTarget: telegramTarget, approvalMode: job.approval_mode || '', silent: job.silent || false, strictSchedule: job.strict_schedule || false, hideInChat: job.hide_in_chat || false, minimalContext: job.minimal_context || false, chatFolderId: job.chat_folder_id || '', newChatPerRun: job.new_chat_per_run || false, jobKind: jobKindOf(job), schedMode, intVal, intUnit, weekDays, weekTime, cronExpr: cronRaw, onceAt: '', savedTimeoutSecs: job.timeout_secs || DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(job.timeout_secs || DEFAULT_RUN_LIMIT_SECS) }
+  return { name: job.name, message: job.message, agent: job.agent || '', model: job.model || '', channel: job.channel || '', telegramTarget, savedTelegramTarget: telegramTarget, approvalMode: job.approval_mode || '', silent: job.silent || false, strictSchedule: job.strict_schedule || false, hideInChat: job.hide_in_chat || false, minimalContext: job.minimal_context || false, chatFolderId: job.chat_folder_id || '', newChatPerRun: job.new_chat_per_run || false, freshTab: job.on_tab_close === 'fresh', jobKind: jobKindOf(job), schedMode, intVal, intUnit, weekDays, weekTime, cronExpr: cronRaw, onceAt: '', savedTimeoutSecs: job.timeout_secs || DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(job.timeout_secs || DEFAULT_RUN_LIMIT_SECS) }
 }
+
+/** True when the typed cron text has the five fields the save check asks for. */
+const hasFiveCronFields = (text: string) => text.trim().split(/\s+/).length === 5
 
 /** Build the API body from form state. Returns null if validation fails (sets error). */
 function buildBody(
@@ -187,6 +190,7 @@ function buildBody(
     // Sent as false too, so turning it off persists. Only an agent job opens a
     // chat tab, which is why a script or command job never carries it.
     body.new_chat_per_run = f.newChatPerRun
+    body.on_tab_close = f.freshTab ? 'fresh' : 'resume'
   }
   if (isEdit || f.channel) body.channel = f.channel
   // Sent only when the pick moved, so an unrelated edit never re-vets a
@@ -237,7 +241,7 @@ function buildBody(
     if (tz !== null) body.timezone = tz
   } else {
     const expr = f.cronExpr.trim()
-    if (expr.split(/\s+/).length !== 5) { setError(i18nT('components.jobForm.enter_a_valid_5_field_cron_expression')); return null }
+    if (!hasFiveCronFields(expr)) { setError(i18nT('components.jobForm.enter_a_valid_5_field_cron_expression')); return null }
     body.cron = expr
     if (tz !== null) body.timezone = tz
   }
@@ -420,6 +424,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   const [minimalContext, setMinimalContext] = useState(defaults.minimalContext)
   const [chatFolderId, setChatFolderId] = useState(defaults.chatFolderId)
   const [newChatPerRun, setNewChatPerRun] = useState(defaults.newChatPerRun)
+  const [freshTab, setFreshTab] = useState(defaults.freshTab)
   // Edit-only, and only when the gateway reports the job's limit: without the
   // stored value the field would show a guess, and saving it would write that
   // guess back. Held as the typed text so the input can be emptied mid-edit.
@@ -491,6 +496,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
     hideInChat !== defaults.hideInChat || schedMode !== init.schedMode ||
     minimalContext !== defaults.minimalContext ||
     chatFolderId !== defaults.chatFolderId || newChatPerRun !== defaults.newChatPerRun ||
+    freshTab !== defaults.freshTab ||
     autoPause !== initialAutoPause || alertAfter !== initialAlertAfter || tz !== initialTz ||
     timeLimitMin !== runLimitMinutes(timeLimitBase) ||
     intVal !== init.intVal || intUnit !== init.intUnit ||
@@ -518,6 +524,15 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   const editRequired = (set: (v: string) => void, key: string) => (value: string) => {
     set(value)
     if (value && error === i18nT(key)) setError('')
+  }
+  // A schedule refusal is stale once the schedule is fixed, or once the mode it
+  // was about is no longer shown.
+  const clearScheduleError = (key: string) => {
+    if (error === i18nT(key)) setError('')
+  }
+  const clearModeErrors = () => {
+    clearScheduleError('components.jobForm.select_at_least_one_day')
+    clearScheduleError('components.jobForm.enter_a_valid_5_field_cron_expression')
   }
   const editName = editRequired(setName, 'components.jobForm.name_is_required')
   const editMsg = editRequired(setMsg, 'components.jobForm.message_is_required')
@@ -605,18 +620,22 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
    *  ignores it, so suspending the setting costs nothing, and the hint says
    *  "turn off Hide in chat to use this" -- which would be a lie if unchecking
    *  came back to an empty picker. */
-  const chatFolderUnavailable = hideInChat || newChatPerRun || job?.persistent_session === false
-  /** Which of the three reasons the picker is refusing input. A stateless job
-   *  (`persistent_session=false`, chosen when a job is created -- this form never
-   *  edits it) has no job-wide tab to file, so the backend refuses the pair at
-   *  save time; saying so here is cheaper than a 400 under Save. A new chat per
-   *  run is such a job, so it files nothing either. */
-  const chatFolderHint = hideInChat
-    ? i18nT('components.jobForm.chat_folder_hidden_in_chat')
-    : newChatPerRun
-      ? i18nT('components.jobForm.chat_folder_new_chat_per_run')
-      : job?.persistent_session === false
-        ? i18nT('components.jobForm.chat_folder_needs_persistent_session')
+  /** A job has a tab to file when it keeps one session or starts each run in a
+   *  new chat (each run's newly opened tab is filed). An existing stateless job
+   *  with the switch off (`persistent_session=false`, chosen when a job is
+   *  created -- this form never edits it) opens no tab, so the backend refuses a
+   *  folder on it at save time; saying so here is cheaper than a 400 under Save. */
+  const plainStateless = job?.persistent_session === false && !newChatPerRun
+  const chatFolderUnavailable = hideInChat || plainStateless
+  /** Which reason the picker is refusing input, or what filing does for this job.
+   *  A job with no tab to file is named first: its save drops the folder, so the
+   *  Hide in chat hint's "the folder you pick is kept" would not hold for it. */
+  const chatFolderHint = plainStateless
+    ? i18nT('components.jobForm.chat_folder_needs_persistent_session')
+    : hideInChat
+      ? i18nT('components.jobForm.chat_folder_hidden_in_chat')
+      : newChatPerRun
+        ? i18nT('components.jobForm.chat_folder_new_chat_per_run')
         : i18nT('components.jobForm.chat_folder_description')
   /** `new_chat_per_run` needs a fresh session per run. The form picks that only
    *  when it creates a job (checking the switch makes the new job stateless), so
@@ -629,6 +648,16 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
     : keepsOneSession
       ? i18nT('components.jobForm.new_chat_per_run_keeps_one_session')
       : i18nT('components.jobForm.new_chat_per_run_description')
+  /** `on_tab_close` acts on the job's own tab: a job hidden in chat, starting
+   *  a new chat per run, or on a fresh session every run has none to reopen.
+   *  The no-tab cause is named first: turning Hide in chat off would not lift it. */
+  const freshTabNoTab = newChatPerRun || job?.persistent_session === false
+  const freshTabUnavailable = hideInChat || freshTabNoTab
+  const freshTabHint = freshTabNoTab
+    ? i18nT('components.jobForm.fresh_tab_after_close_no_tab')
+    : hideInChat
+      ? i18nT('components.jobForm.fresh_tab_after_close_hidden_in_chat')
+      : i18nT('components.jobForm.fresh_tab_after_close_description')
   /** The job's saved folder has been DELETED since it was saved (the list loaded,
    *  and does not offer that id).
    *
@@ -642,10 +671,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
    *  missing, and clearing on that would unfile a job for being offline. */
   const savedFolderIsGone =
     !!chatFolderId && chatFoldersLoaded && !folderOptions.values.includes(chatFolderId)
-  // A run's own tab is never filed, and the store refuses a folder on the
-  // stateless job the switch makes. The picked folder stays in state, so
-  // turning the switch back off shows it again.
-  const submittedChatFolderId = savedFolderIsGone || newChatPerRun ? '' : chatFolderId
+  // The store refuses a folder on a job left with no tab to file, and clears it
+  // when a filed job's new chat per run goes off. The picked folder stays in
+  // state, so turning the switch back on shows it again.
+  const submittedChatFolderId = savedFolderIsGone || plainStateless ? '' : chatFolderId
 
   /** Model-override rows as the two parallel arrays `SimpleSelect` takes.
    *
@@ -700,7 +729,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       setSaving(false)
       return
     }
-    const f = { name, message: msg, agent: locked ?? agent, model, channel, telegramTarget, savedTelegramTarget: initialTelegramTarget, approvalMode, silent, strictSchedule, hideInChat, minimalContext, chatFolderId: submittedChatFolderId, newChatPerRun, jobKind, schedMode, intVal, intUnit, weekDays, weekTime, cronExpr, onceAt, savedTimeoutSecs: timeLimitBase, timeLimitMin }
+    const f = { name, message: msg, agent: locked ?? agent, model, channel, telegramTarget, savedTelegramTarget: initialTelegramTarget, approvalMode, silent, strictSchedule, hideInChat, minimalContext, chatFolderId: submittedChatFolderId, newChatPerRun, freshTab, jobKind, schedMode, intVal, intUnit, weekDays, weekTime, cronExpr, onceAt, savedTimeoutSecs: timeLimitBase, timeLimitMin }
     const body = buildBody(f, tz, setError, !!job, job ? undefined : prefill)
     if (!body) { setSaving(false); return }
     // Sent only when changed, so an unrelated edit never rewrites the limit
@@ -756,7 +785,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         setSaving(false)
         return
       }
-      if (!job) { setName(''); setMsg(''); setWeekDays([]); setIntVal(1); setChannel(''); setTelegramTarget(''); setModel(''); setApprovalMode(''); setSilent(false); setStrictSchedule(false); setHideInChat(false); setMinimalContext(false); setChatFolderId(''); setNewChatPerRun(false) }
+      if (!job) { setName(''); setMsg(''); setWeekDays([]); setIntVal(1); setChannel(''); setTelegramTarget(''); setModel(''); setApprovalMode(''); setSilent(false); setStrictSchedule(false); setHideInChat(false); setMinimalContext(false); setChatFolderId(''); setNewChatPerRun(false); setFreshTab(false) }
       // Cleared BEFORE onSaved, so `onSavingChange` is symmetric: it reports
       // false on EVERY outcome, not only on failure. An asymmetric version made
       // the flag a host's problem to unlearn — a host that lifts it out of its
@@ -776,7 +805,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
     }
   }
 
-  const toggleDay = (d: number) => setWeekDays(prev => prev.includes(d) ? prev.filter(x => x !== d) : [...prev, d].sort())
+  const toggleDay = (d: number) => {
+    setWeekDays(prev => prev.includes(d) ? prev.filter(x => x !== d) : [...prev, d].sort())
+    if (!weekDays.includes(d)) clearScheduleError('components.jobForm.select_at_least_one_day')
+  }
 
   // Expose submit to parent via ref
   if (submitRef) submitRef.current = submit
@@ -910,6 +942,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           <label htmlFor="jobform-strict-schedule" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-strict-schedule" aria-label={i18nT('components.jobForm.strict_schedule')} type="checkbox" checked={strictSchedule} onChange={e => setStrictSchedule(e.target.checked)} /> {i18nT('components.jobForm.strict_schedule')}</label>
           <label htmlFor="jobform-hide-in-chat" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-hide-in-chat" aria-label={i18nT('components.jobForm.hide_in_chat')} type="checkbox" checked={hideInChat} onChange={e => setHideInChat(e.target.checked)} /> {i18nT('components.jobForm.hide_in_chat')}</label>
           <label htmlFor="jobform-new-chat-per-run" title={newChatPerRunHint} className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-new-chat-per-run" aria-label={i18nT('components.jobForm.new_chat_per_run')} type="checkbox" checked={newChatPerRun} disabled={newChatPerRunUnavailable} onChange={e => setNewChatPerRun(e.target.checked)} /> {i18nT('components.jobForm.new_chat_per_run')}</label>
+          <label htmlFor="jobform-fresh-tab" title={freshTabHint} className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-fresh-tab" aria-label={i18nT('components.jobForm.fresh_tab_after_close')} type="checkbox" checked={freshTab} disabled={freshTabUnavailable} onChange={e => setFreshTab(e.target.checked)} /> {i18nT('components.jobForm.fresh_tab_after_close')}</label>
           <label htmlFor="jobform-minimal-context" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-minimal-context" aria-label={i18nT('components.jobForm.minimal_context')} type="checkbox" checked={minimalContext} onChange={e => setMinimalContext(e.target.checked)} /> {i18nT('components.jobForm.minimal_context')}</label>
           {timeLimitInput(70, true)}
           <SimpleSelect
@@ -957,7 +990,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           options={['interval', 'weekly', 'cron', ...(job ? [] : ['once'])]}
           optionLabels={[i18nT('components.jobForm.every_interval'), i18nT('components.jobForm.weekly_schedule'), i18nT('components.jobForm.cron_expression'), ...(job ? [] : [i18nT('components.jobForm.once')])]}
           value={schedMode}
-          onChange={v => setSchedMode(v as 'interval' | 'weekly' | 'cron' | 'once')}
+          onChange={v => { setSchedMode(v as 'interval' | 'weekly' | 'cron' | 'once'); clearModeErrors() }}
           aria-label={i18nT('components.jobForm.schedule')}
           {...uiLocation('schedule.edit-when')}
         />
@@ -997,7 +1030,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           {/* Plain text, not an ErrorNotice: see `onceHint`. */}
           {onceHint && <span id="jobform-once-hint" className="text-[11px] text-text">{onceHint}</span>}
         </>) : (<>
-          <Input aria-label={i18nT('components.jobForm.cron_expression')} value={cronExpr} onChange={e => setCronExpr(e.target.value)} placeholder="0 9 * * 1-5" />
+          <Input aria-label={i18nT('components.jobForm.cron_expression')} value={cronExpr} onChange={e => { setCronExpr(e.target.value); if (hasFiveCronFields(e.target.value)) clearScheduleError('components.jobForm.enter_a_valid_5_field_cron_expression') }} placeholder="0 9 * * 1-5" />
           {tzSelect}
         </>)}
         </>)}
@@ -1092,6 +1125,15 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             checked={newChatPerRun}
             onChange={setNewChatPerRun}
             disabled={newChatPerRunUnavailable}
+          />
+        )}
+        {!isLlmless && (
+          <SettingsToggle
+            label={i18nT('components.jobForm.fresh_tab_after_close')}
+            description={freshTabHint}
+            checked={freshTab}
+            onChange={setFreshTab}
+            disabled={freshTabUnavailable}
           />
         )}
         {!isLlmless && (

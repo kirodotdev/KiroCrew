@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 from kiro_crew import pinned_fs
+from kiro_crew.inherited_signal_ignores import kept_across_exec
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.pod import env_overrides, launchd
 from kiro_crew.pod import provision as prov
@@ -339,7 +340,8 @@ def exec_in_pod(cfg: PodConfig, name: str, argv: list[str]) -> int:
         # caller, so the command's exit code never reaches it (see boot).
         return _run_in_pod_as_child(bin_path, argv, env)
     try:
-        os.execve(str(bin_path), [str(bin_path), *argv], env)
+        with kept_across_exec():
+            os.execve(str(bin_path), [str(bin_path), *argv], env)
     except OSError as exc:  # pragma: no cover - exec failure is environmental
         print(f"FATAL: could not exec {bin_path}: {exc}")
         return 70
@@ -794,5 +796,6 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             pod_env,
             gateway_pid_record=runtime_attestation._pod_pid_record_path(cfg, name, port),
         )
-    os.execve(str(bin_path), [str(bin_path), *argv], pod_env)
+    with kept_across_exec():
+        os.execve(str(bin_path), [str(bin_path), *argv], pod_env)
     return 0  # unreachable on success

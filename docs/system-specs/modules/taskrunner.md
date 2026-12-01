@@ -110,7 +110,7 @@ member inventory, the binding and the reach.
 
 | TaskRunner owner | Owns |
 |---|---|
-| `taskrunner_parts/run_inputs.py` | what a run is started from: the `workspace_dir` gate, the spec read gate (`_read_spec_text`, `_read_spec_prefix`), audited YAML decomposition and the unattended sources that may not fall back from it, and the live `taskrunner.*` config each run entry adopts (`_refresh_from_config`, `_clamp_parallel_steps`) |
+| `taskrunner_parts/run_inputs.py` | what a run is started from: the `workspace_dir` gate, the spec read gate (`_read_spec_text`, `_read_spec_prefix`), audited YAML decomposition and the unattended sources that may not fall back from it, and the live `taskrunner.*` config each run entry adopts (`_refresh_from_config`, `_clamp_parallel_steps`, `_live_config_with_cap`) |
 | `taskrunner_parts/run_scope.py` | what belongs to one run: its session namespace, execution identity and history key, the per-run auto-approve grant, and teardown of its sessions and runtime |
 | `taskrunner_parts/workflow_port.py` | the shared workflow-history port: `WorkflowRunPublisher`, `WorkflowInitializing`, the attach/defer gate, and begin, plan, rebind, finalize and delete publication |
 | `taskrunner_parts/taskq_bridge.py` | the durable task queue: attaching admission, adopting orphaned rows, the run's container row and each step's admission |
@@ -778,7 +778,26 @@ runs) to the workspace. So a write from any writer takes effect on the NEXT run
 without a restart. Before the watcher has primed there is no snapshot and the
 refresh is skipped -- a `load()` there would parse and validate the file on the
 event loop these entry points run on -- so the constructor's values stand until
-the first run after priming. Three rules keep this predictable:
+the first run after priming.
+
+Sizing the ceiling reads the host's available memory and the sub-agent cost log
+(`cost_samples.jsonl`), and those three entries run on the gateway's event loop,
+where a read that an on-access scanner or a saturated disk holds stalls every
+session. So an entry does not let the refresh size it: it awaits
+`_live_config_with_cap()`, which reads the snapshot and sizes the ceiling for it
+on a worker thread, and hands both to `_refresh_from_config(cfg, auto_cap)` with
+no await in between. When a reload lands during the hop the helper sizes the
+ceiling again for the new snapshot, so the pair it returns is always the live
+snapshot and that snapshot's own ceiling: the entry adopts what a refresh reading
+the snapshot itself would, and an entry whose read was slow never puts an older
+config back over the one a later entry adopted. With no config baseline or no
+snapshot the helper returns `None` without reading anything and the entry skips
+the refresh. `execute_plan()` awaits it directly after reserving the start, ahead
+of the checks it makes under that reservation, so the hop adds no yield between
+one of those checks and the refresh. The synchronous form
+(`_refresh_from_config()` with no arguments, and the constructor's clamp, which
+runs once per gateway start) still sizes the ceiling
+on the calling thread. Three rules keep this predictable:
 
 - **A running execution keeps its values.** `_execute_tasks` binds the cap into a
   local before its first group and every group of that run uses it; the work dir
@@ -876,7 +895,8 @@ The `/api/projects` alias (list, get, rename, delete) answers only the owner and
 | POST | `/api/taskrunner/refine/answer` | Legacy answer hook; current refine never enters a question wait, so ordinary calls return 409 |
 | POST | `/api/reveal` | Reveal a path in the host file manager for a direct-local caller; remote or launcher-less cases return a clipboard-copy fallback |
 
-The mutating task-runner routes pass `require_owner_for_dashboard_caller`: a dashboard-user
+The mutating task-runner routes, and its reads (the status, `plan-context`, `plan.yaml` and the
+refine status), pass `require_owner_for_dashboard_caller`: a dashboard-user
 request (`app == ""`) must be the dashboard owner (`require_owner_dashboard_request`,
 403 `owner_only`); an internal-secret loopback caller (the `task_run` MCP tool) and an
 app token keep the controls that already govern them (the app is confined to its
@@ -1307,6 +1327,8 @@ when a mode switch changes whose spec hooks gate the turn). In order:
 4. When nothing grants the request, `on_tool_approval` decides it if the runner has a callback; otherwise the headless path rejects the tool with `headless_no_authorization`.
 
 A mid-step agent switch (`EVENT_AGENT_SWITCHED`) rebuilds the ladder for the new agent's spec hooks and calls `spec_hooks.refuse_stale_switch`: when the switched-to agent auto-approves a capability a PreToolUse hook covers, those calls would never reach the permission request, so the turn is cancelled (`StaleProjectionError`) and the next claim resets the stale session.
+
+The run's planning (`task_planner.decompose`), self-review (`task_executor.self_review`) and lesson (`run_reporting._call_llm_for_lesson`) turns have no step ladder. Each asks its session's `channel_spec_hooks.SessionSpecGate` first on every permission request, so on a backend that never receives the spec's hooks the agent's own PreToolUse hooks refuse a call before the turn's other checks and its approval, through an empty store (a Hooks-page hook does not refuse there). The planning turn writes the step's refusal row (`outcome=rejected`, `metadata.reason=spec_hook_deny`) and steers the deny notice; the review and lesson turns refuse through `stream_and_collect`'s `spec_hooks` (`outcome=denied`, the hook's reason in `error`, `mechanism=spec_hook`, or `spec_hook_refused` when a policy refused to run the hook). A lesson turn with no runtime key runs on the background session's own agent, so that agent's spec is the one asked.
 
 The SEL row is written before any wire I/O for a refusal, and a refusal row that cannot be written is raised before the wire rather than delivered unaudited, as is an exception from the interactive handler; an approval is audited after the wire answered (`approved`, or `rejected_transport_floor` when the transport floor turned it into a rejection). A HOST refusal steers the in-band deny notice before the reject; the interactive handler's no and the compaction reject stay bare. The ladder's stages, the shared adapters and this surface's SEL rows (`TaskrunnerRows`) live in `tool_permission.py`; what reads or moves the run's own state (its trust grant `_RunTrust`, its log lines, the watchdog's activity stamp) stays in `task_executor.py`.
 

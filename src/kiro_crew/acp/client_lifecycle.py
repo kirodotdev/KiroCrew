@@ -28,7 +28,7 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_spec_zero_tools``, ``_stderr_lines``, ``_stderr_task``, ``_stdin_stalled``,
 ``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``.
 
-Instance fields read: ``_entitlement_probe_inflight``, ``_mcp_gateway_socket``,
+Instance fields read: ``_acp_backend``, ``_entitlement_probe_inflight``, ``_mcp_gateway_socket``,
 ``_native_skill_projection``, ``_sandbox_hidden_dirs``, ``_sandbox_mode``,
 ``_sandbox_wrapped_by_crew``, ``_start_time``, ``_stub_session_token``, ``_work_dir``,
 ``last_prompt_stats``, ``memory_mode``.
@@ -70,6 +70,7 @@ from kiro_crew.acp.transport_errors import (
 from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway.claim import forget_agent_binding, schedule_claim
+from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.sandbox import (
     BoundWorkspaceMismatch,
     release_bound_agent_workspace,
@@ -185,6 +186,8 @@ def rekey(
         channel_id,
         self._stub_session_token,
         self._spawn_work_dir,
+        acp_backend=getattr(self, "_acp_backend", ""),
+        sandbox_mode=confinement_mode(self),
     )
     # The token deliberately SURVIVES a rekey (see __init__: a fresh one would
     # leave the live MCP children carrying a name no claim will ever mention
@@ -220,6 +223,8 @@ def reclaim(self: AcpClient) -> None:
         self._channel_id,
         self._stub_session_token,
         self._spawn_work_dir,
+        acp_backend=getattr(self, "_acp_backend", ""),
+        sandbox_mode=confinement_mode(self),
     )
 
 

@@ -111,7 +111,11 @@ class TestWarnUnreadableTrackedChannels:
             )
         assert result == {}
         assert not notes
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.slack.scope_probe" and r.levelname == "WARNING"
+        ]
 
     @pytest.mark.asyncio
     async def test_non_definitive_error_codes_do_not_warn(self, caplog):
@@ -120,7 +124,11 @@ class TestWarnUnreadableTrackedChannels:
         with caplog.at_level("WARNING", logger="kiro_crew.slack.scope_probe"):
             result = await warn_unreadable_tracked_channels(slack, {"C_RATE", "C_MEM"})
         assert result == {}
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.slack.scope_probe" and r.levelname == "WARNING"
+        ]
 
     @pytest.mark.asyncio
     async def test_mixed_set_probes_all_and_aggregates_one_note(self):

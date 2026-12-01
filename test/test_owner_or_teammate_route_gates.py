@@ -226,15 +226,6 @@ def test_the_walk_finds_every_family() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("method", "path", "handler", "match_info"), GATED)
-async def test_a_session_that_is_neither_owner_nor_teammate_is_refused(
-    method: str, path: str, handler, match_info: dict
-) -> None:
-    request = _request(_app(), "other", method, path, match_info)
-    assert await _refused(handler, request)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), GATED)
 async def test_the_owner_passes(method: str, path: str, handler, match_info: dict) -> None:
     request = _request(_app(), "owner", method, path, match_info)
     assert await _admitted(handler, request)
@@ -338,6 +329,7 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
         ("PATCH", "/api/cron-folders/{folder_id}"),
         ("DELETE", "/api/cron-folders/{folder_id}"),
         # sub-agent runs
+        ("POST", "/api/spawn"),
         ("GET", "/api/spawn"),
         ("POST", "/api/spawn/stop-all"),
         ("POST", "/api/spawn/lost"),
@@ -345,6 +337,7 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/spawn/{agent_id}"),
         ("DELETE", "/api/spawn/{agent_id}"),
         ("POST", "/api/spawn/{agent_id}/retry"),
+        ("POST", "/api/spawn/{agent_id}/continue"),
         ("POST", "/api/spawn/{agent_id}/steer"),
         ("POST", "/api/spawn/{agent_id}/release"),
     }
@@ -391,6 +384,8 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/taskrunner"),
         ("GET", "/api/tasks"),
         ("GET", "/api/tasks/{task_id}"),
+        ("GET", "/api/tasks/summary"),
+        ("GET", "/api/taskrunner/refine"),
         ("GET", "/api/taskrunner/{task_id}/plan-context"),
         ("GET", "/api/taskrunner/{task_id}/plan.yaml"),
     }
@@ -409,6 +404,7 @@ def _route_table() -> dict[tuple[str, str], Any]:
         for name in (
             "agent_config",
             "chat",
+            "connections",
             "memory",
             "messaging",
             "sessions",
@@ -464,25 +460,6 @@ async def _past_gate(handler, request) -> bool:
     except Exception:  # noqa: BLE001 - the stub state ran out after the gate
         return True
     return not _is_owner_refusal(resp)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), FOLLOWUP_ROWS)
-async def test_followup_refuses_a_session_that_is_neither_owner_nor_teammate(
-    method: str, path: str, handler, match_info: dict
-) -> None:
-    request = _request(_app(), "other", method, path, match_info)
-    assert await _refused(handler, request)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("who", ("owner", *TEAMMATES))
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), FOLLOWUP_ROWS)
-async def test_followup_admits_the_owner_and_each_teammate(
-    who: str, method: str, path: str, handler, match_info: dict
-) -> None:
-    request = _request(_app(), who, method, path, match_info)
-    assert await _past_gate(handler, request)
 
 
 @pytest.mark.asyncio
@@ -666,8 +643,10 @@ def test_every_named_route_is_registered() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_host_untouched")
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), NAMED_ROWS)
-async def test_named_route_refuses_a_session_that_is_neither_owner_nor_teammate(
+@pytest.mark.parametrize(
+    ("method", "path", "handler", "match_info"), GATED + FOLLOWUP_ROWS + NAMED_ROWS
+)
+async def test_a_session_that_is_neither_owner_nor_teammate_is_refused(
     method: str, path: str, handler, match_info: dict
 ) -> None:
     request = _request(_app(), "other", method, path, match_info)
@@ -677,8 +656,8 @@ async def test_named_route_refuses_a_session_that_is_neither_owner_nor_teammate(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_host_untouched")
 @pytest.mark.parametrize("who", ("owner", *TEAMMATES))
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), NAMED_ROWS)
-async def test_named_route_admits_the_owner_and_each_teammate(
+@pytest.mark.parametrize(("method", "path", "handler", "match_info"), FOLLOWUP_ROWS + NAMED_ROWS)
+async def test_followup_and_named_routes_admit_the_owner_and_each_teammate(
     who: str, method: str, path: str, handler, match_info: dict
 ) -> None:
     request = _request(_app(), who, method, path, match_info)
@@ -738,10 +717,11 @@ REMAINING_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # speech status reads
         ("GET", "/api/stt/status"),
         ("GET", "/api/stt/vocabularies"),
-        # workflow runs: the list, the snapshot and the cancel share the run scope
+        # workflow runs: the list, the snapshot, the cancel and the rerun share the run scope
         ("GET", "/api/workflows/runs"),
         ("GET", "/api/workflows/runs/{run_id}"),
         ("POST", "/api/workflows/runs/{run_id}/cancel"),
+        ("POST", "/api/workflows/runs/{run_id}/rerun"),
         # the milestones table
         ("GET", "/api/milestones"),
         ("POST", "/api/milestones/event"),
@@ -863,3 +843,289 @@ async def test_an_admitted_session_still_reads_the_run_snapshot() -> None:
     resp = await _answer(handler, request)
     assert resp.status == 200
     assert json.loads(resp.body)["run_id"] == "run1"
+
+
+# ── The owner's spec editors, steering, agent hooks and security counts ──────
+#
+# Rows from the real route table, judged like the families above. A read that
+# would walk the host's steering roots is stopped where it starts, which is past
+# the gate.
+
+#: Refused to a session that is neither the owner nor a teammate.
+SPEC_READ_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/agents/detail/{name}"),
+        ("GET", "/api/agent/config"),
+        ("GET", "/api/mcp/custom/{name}"),
+        ("GET", "/api/steering"),
+        ("GET", "/api/steering/{key}"),
+        ("GET", "/api/kiro-hooks"),
+        ("GET", "/api/security/stats"),
+        ("GET", "/api/sel/verify"),
+    }
+)
+
+
+def _spec_read_table() -> dict[tuple[str, str], Any]:
+    from kiro_crew.dashboard import routes as routes_pkg
+
+    table = dict(_route_table())
+    for name in ("agents", "skills"):
+        app = web.Application()
+        getattr(routes_pkg, name).register(app)
+        for route in app.router.routes():
+            canonical = route.resource.canonical if route.resource else ""
+            table.setdefault((route.method, canonical), route.handler)
+    return table
+
+
+SPEC_READ_TABLE = _spec_read_table()
+
+
+def _spec_read_rows() -> list[tuple[str, str, Any, dict]]:
+    rows = []
+    for method, canonical in sorted(SPEC_READ_ROUTES):
+        names = [part[1:-1] for part in canonical.split("/") if part.startswith("{")]
+        values = {"name": "tester", "key": "user/notes.md"}
+        match_info = {name: values[name] for name in names}
+        path = canonical
+        for name, value in match_info.items():
+            path = path.replace("{" + name + "}", value)
+        rows.append((method, path, SPEC_READ_TABLE.get((method, canonical)), match_info))
+    return rows
+
+
+SPEC_READ_ROWS = _spec_read_rows()
+
+
+@pytest.fixture
+def _steering_stopped(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.dashboard.handlers import steering
+
+    async def _stopped(*_args, **_kwargs):
+        raise _Reached
+
+    _floor_monkeypatch.setattr(steering, "_offload", _stopped)
+
+
+def test_every_spec_read_route_is_registered() -> None:
+    missing = [f"{m} {p}" for m, p, handler, _ in SPEC_READ_ROWS if handler is None]
+    assert missing == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_steering_stopped")
+@pytest.mark.parametrize(("method", "path", "handler", "match_info"), SPEC_READ_ROWS)
+async def test_spec_read_refuses_a_session_that_is_neither_owner_nor_teammate(
+    method: str, path: str, handler, match_info: dict
+) -> None:
+    request = _request(_app(), "other", method, path, match_info)
+    assert await _refused(handler, request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_steering_stopped")
+@pytest.mark.parametrize("who", ("owner", *TEAMMATES))
+@pytest.mark.parametrize(("method", "path", "handler", "match_info"), SPEC_READ_ROWS)
+async def test_spec_read_admits_the_owner_and_each_teammate(
+    who: str, method: str, path: str, handler, match_info: dict
+) -> None:
+    request = _request(_app(), who, method, path, match_info)
+    assert await _past_gate(handler, request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_steering_stopped")
+@pytest.mark.parametrize(("method", "path", "handler", "match_info"), SPEC_READ_ROWS)
+async def test_spec_read_leaves_app_tokens_and_internal_callers_to_their_own_controls(
+    method: str, path: str, handler, match_info: dict
+) -> None:
+    app_request = _request(_app(), "owner", method, path, match_info)
+    app_request["app"] = "notes"
+    app_request["is_dashboard_user"] = False
+    internal = make_mocked_request(method, path, app=_app(), match_info=match_info)
+    internal["internal_auth"] = True
+    for request in (app_request, internal):
+        assert await _past_gate(handler, request)
+
+
+_TOKEN = "ghp_0123456789abcdefABCDEF0123456789abcd"
+
+_SPEC_WITH_SECRETS = {
+    "name": "tester",
+    "mcpServers": {
+        "issues": {"command": "issues-mcp", "env": {"ISSUES_TOKEN": _TOKEN}},
+        "remote": {"url": "https://mcp.example.test", "headers": {"Authorization": _TOKEN}},
+    },
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ("other", "owner", "relay"))
+async def test_the_agent_detail_read_hides_mcp_env_and_header_values(
+    who: str, tmp_path, _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stdio server's env token and a remote server's header never leave the read.
+
+    A chat-link session (an empty app claim, neither owner nor teammate) is refused
+    before the spec is read; the owner and a teammate get names, not values.
+    """
+    from kiro_crew.dashboard.handlers import agents
+
+    spec_file = tmp_path / "tester.json"
+    spec_file.write_text(json.dumps(_SPEC_WITH_SECRETS), encoding="utf-8")
+    _floor_monkeypatch.setattr(
+        agents, "_agent_detail_candidates", lambda _name: [(spec_file, _SPEC_WITH_SECRETS)]
+    )
+    _floor_monkeypatch.setattr(agents, "agent_skill_views", lambda *_a: ([], []))
+    handler = SPEC_READ_TABLE[("GET", "/api/agents/detail/{name}")]
+    request = _request(_app(), who, "GET", "/api/agents/detail/tester", {"name": "tester"})
+
+    resp = await _answer(handler, request)
+
+    assert _TOKEN not in resp.body.decode()
+    if who == "other":
+        assert _is_owner_refusal(resp)
+        return
+    assert resp.status == 200
+    servers = json.loads(resp.body)["mcpServers"]
+    assert set(servers["issues"]["env"]) == {"ISSUES_TOKEN"}
+    assert set(servers["remote"]["headers"]) == {"Authorization"}
+    assert servers["issues"]["command"] == "issues-mcp"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ("other", "relay"))
+async def test_a_non_owner_reads_a_stdio_mcp_server_without_its_env_token(who: str) -> None:
+    """A chat-link session is refused; a teammate gets the env names, not the token."""
+    from kiro_crew.dashboard.handlers import mcp_custom
+
+    entry = {"command": "issues-mcp", "env": {"ISSUES_TOKEN": _TOKEN}}
+    handler = SPEC_READ_TABLE[("GET", "/api/mcp/custom/{name}")]
+    request = _request(_app(), who, "GET", "/api/mcp/custom/issues", {"name": "issues"})
+    with patch.object(mcp_custom, "_get_kirocrew_entry", lambda _name: dict(entry)):
+        resp = await _answer(handler, request)
+
+    assert _TOKEN not in resp.body.decode()
+    if who == "other":
+        assert _is_owner_refusal(resp)
+        return
+    assert resp.status == 200
+    assert set(json.loads(resp.body)["spec"]["env"]) == {"ISSUES_TOKEN"}
+
+
+# ── Every route of these families, walked ─────────────────────────────────────
+#
+# The sections above list their rows by hand. This walk reads the gateway's whole
+# route table and holds every route of the families they name to one of two
+# places: a row above, judged by that section's cases, or ``ELSEWHERE`` below,
+# with the control that governs it instead. A route added to one of these
+# families later fails here until it is placed.
+
+
+def _in_walked_family(method: str, canonical: str) -> bool:
+    """The families the sections above name, read the way their headings do."""
+
+    def under(*prefixes: str) -> bool:
+        return any(canonical == p or canonical.startswith(p + "/") for p in prefixes)
+
+    if under(
+        "/api/approvals",
+        "/api/lessons",
+        "/api/cron-folders",
+        "/api/spawn",
+        "/api/upload",
+        "/api/voice",
+        "/api/config/stt",
+        "/api/stt",
+        "/api/ws",
+        "/api/workflows/runs",
+        "/api/milestones",
+    ):
+        return True
+    if under("/api/notifications", "/api/themes"):
+        return method != "GET"  # the writes: the feed and the themes stay readable
+    return method == "GET" and under(
+        "/api/crons",
+        "/api/hooks",
+        "/api/webhooks",
+        "/api/security",
+        "/api/governance",
+        "/api/config/schema",
+        "/api/logs",
+        "/api/workflows/definitions",
+        "/api/tasks",
+        "/api/taskrunner",
+        "/api/agents/detail",
+        "/api/agent/config",
+        "/api/mcp/custom",
+        "/api/steering",
+        "/api/kiro-hooks",
+        "/api/sel",
+    )
+
+
+#: Routes of the walked families that this file does not judge, with the control
+#: that governs each instead.
+ELSEWHERE: dict[tuple[str, str], str] = {
+    # The stricter owner check (is_owner_dashboard_request, asked through
+    # require_owner_dashboard_request or a module's own wrapper), which refuses
+    # app tokens and internal callers too.
+    ("GET", "/api/tasks/{task_id}/timeline"): "stricter owner check",
+    ("GET", "/api/security/config-pending"): "stricter owner check",
+    ("GET", "/api/security/safety-switches"): "stricter owner check",
+    ("GET", "/api/security/mcp-body-fields"): "stricter owner check",
+    ("GET", "/api/sel/events"): "stricter owner check",
+    ("GET", "/api/sel/recurring-failures"): "stricter owner check",
+    ("POST", "/api/workflows/runs/{run_id}/promote"): "stricter owner check",
+    ("GET", "/api/workflows/runs/{run_id}/update-definition"): "stricter owner check",
+    ("POST", "/api/workflows/runs/{run_id}/update-definition"): "stricter owner check",
+    ("POST", "/api/notifications/push/subscribe"): "stricter owner check",
+    ("POST", "/api/notifications/push/unsubscribe"): "stricter owner check",
+    ("POST", "/api/notifications/own/ack"): "stricter owner check on its dashboard leg; an "
+    "app acks only its own notes",
+    # The machine owner alone: teammates are refused too.
+    ("GET", "/api/security/credential-redaction"): "the machine owner alone",
+    ("GET", "/api/ws/terminal/{session_id}"): "the machine owner alone",
+    # Callers that are not a dashboard session.
+    ("GET", "/api/spawn/session-memory"): "internal callers only",
+    ("POST", "/api/notifications/agent"): "internal callers only",
+    ("POST", "/api/notifications/agent/dismiss"): "internal callers only",
+    ("POST", "/api/notifications/push"): "app tokens only",
+    ("POST", "/api/spawn/{agent_id}/release-deferred"): "the run's own session only",
+    ("GET", "/api/hooks/agent/status"): "the webhook source's bearer only",
+    # Reads every dashboard renders from, open on purpose.
+    ("GET", "/api/spawn/adaptive"): "open: the chat page's load reading",
+    ("GET", "/api/logs/level"): "open: the Logs view's level chips",
+    ("GET", "/api/voice/voices"): "open: a voice list",
+    ("GET", "/api/voice/system-voices"): "open: a voice list",
+    ("GET", "/api/governance/channels"): "open: the Settings channel tabs' on/off flags",
+    ("GET", "/api/security/trusted-apps"): "open: test_r6_owner_gate_regression keeps it so",
+    ("GET", "/api/security/trusted-registries"): "open: test_r6_owner_gate_regression keeps it so",
+    ("POST", "/api/voice/cancel"): "stops one synthesis its caller names; reads nothing",
+}
+
+
+def _walked_routes() -> set[tuple[str, str]]:
+    """Every walked-family route of the gateway's table, registered as the server does."""
+    from kiro_crew.dashboard.routes import register_all
+    from kiro_crew.dashboard.server import _register_mcp_routes
+
+    app = web.Application()
+    _register_mcp_routes(app)
+    register_all(app)
+    walked = set()
+    for route in app.router.routes():
+        canonical = route.resource.canonical if route.resource else ""
+        if route.method != "HEAD" and _in_walked_family(route.method, canonical):
+            walked.add((route.method, canonical))
+    return walked
+
+
+def test_every_route_of_the_walked_families_is_judged_or_placed() -> None:
+    rows = FOLLOWUP | NAMED_ROUTES | REMAINING_ROUTES | SPEC_READ_ROUTES
+    walked = _walked_routes()
+    assert len(walked) >= 100, "the walk found too little to prove anything"
+    assert sorted(walked - rows - ELSEWHERE.keys()) == []
+    assert sorted(ELSEWHERE.keys() - walked) == []
+    assert sorted(ELSEWHERE.keys() & rows) == []

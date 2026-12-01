@@ -184,6 +184,7 @@ def _floor_monkeypatch():
             "KIROCREW_SANDBOX_LEVEL",
             "PYTHONUTF8",
             "PYTHONIOENCODING",
+            "NoDefaultCurrentDirectoryInExePath",
         )
     }
     try:
@@ -193,6 +194,9 @@ def _floor_monkeypatch():
         for name, value in cli_process_environment.items():
             if value is None:
                 os.environ.pop(name, None)
+                if name == "NoDefaultCurrentDirectoryInExePath":
+                    # ensure_utf8_console() sets it with putenv, which os.environ cannot see.
+                    os.unsetenv(name)
             elif os.environ.get(name) != value:
                 os.environ[name] = value
 
@@ -236,6 +240,7 @@ _FLOOR_PARTS = (
     "conftest_floor_reporting",
     "conftest_floor_git",
     "conftest_floor_read_budget",
+    "conftest_floor_facades",
 )
 
 
@@ -385,6 +390,7 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _EXECUTOR_JOIN_SECS,
     _TELEMETRY_CONSENT_THREAD,
     _cancel_session_tree_checkpoints,
+    _clear_adoption_pin_caches,
     _close_skills_loaders_the_test_opened,
     _drain_windows_proactor_finalizers,
     _forget_crew_log_slot_index,
@@ -472,6 +478,11 @@ from conftest_floor_read_budget import (  # noqa: E402,F401 -- bound for pytest 
 
 if _READ_BUDGET_RAISE:
     from conftest_floor_read_budget import _crew_log_read_budget_check  # noqa: E402,F401
+
+# Every mirrored facade imported once per worker, before any test can patch a source name.
+from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
+    _preimport_mirrored_facades,
+)
 
 
 @floor_guard

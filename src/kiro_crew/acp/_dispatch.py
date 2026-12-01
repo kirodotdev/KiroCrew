@@ -685,6 +685,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _envelope_mcp_owner,
         _is_kas_remote_builtin,
         _pi_connection_identity,
+        _shell_words,
         _workspace_call_arguments,
         asks_allow_always,
         bridged_title_identity,
@@ -819,6 +820,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import os  # noqa: F401
     import posixpath  # noqa: F401
     import re  # noqa: F401
+    import shlex  # noqa: F401
     import unicodedata  # noqa: F401
     from collections.abc import (  # noqa: F401
         Iterable,

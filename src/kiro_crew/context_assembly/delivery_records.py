@@ -15,7 +15,8 @@ The sub-agent notices a channel turn's build reads from its conversation's dashb
 tab ride the same per-turn settle, but their settle call goes to the turn that built,
 never into a record here: another turn on the session cannot take it.
 
-The ``[AWS ACCESS]`` note's record (``aws_access``) is settled by the same two calls.
+The ``[AWS ACCESS]`` note's record (``aws_access``) and the ``[WORKER MCP]`` block's
+record (``worker_mcp``) are settled by the same two calls.
 
 Builder state read and written: ``_lessons_shown``, ``_lessons_shadow_shown`` (the
 ``shadow`` mode's own shown-lesson record) and ``_lessons_shown_lock``;
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.context_assembly import aws_access as _aws_access
 from kiro_crew.context_assembly import store_admission as _store_admission
+from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 
 if TYPE_CHECKING:
     from collections import OrderedDict
@@ -277,6 +279,7 @@ def rollback_skill_bodies(self, session_key: str | None) -> None:
     if not session_key:
         return
     _aws_access.settle(self, session_key, landed=False)
+    _worker_mcp.settle(self, session_key, landed=False)
     key = self._cap_memo_key(session_key)
     with self._sent_skill_bodies_lock:
         undo = self._sent_skill_bodies_undo.pop(key, None)
@@ -311,6 +314,7 @@ def commit_skill_bodies(self, session_key: str | None) -> None:
     if not session_key:
         return
     _aws_access.settle(self, session_key, landed=True)
+    _worker_mcp.settle(self, session_key, landed=True)
     key = self._cap_memo_key(session_key)
     with self._sent_skill_bodies_lock:
         self._sent_skill_bodies_undo.pop(key, None)

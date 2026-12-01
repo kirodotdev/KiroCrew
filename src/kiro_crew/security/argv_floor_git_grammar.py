@@ -28,6 +28,7 @@ from typing import Any
 
 from .argv_floor_git_tar_parallel import _unmasked
 from .argv_floor_ssh import (
+    _bind_positional_parameters,
     _decode_scp_host,
     _decode_url_authority,
     _git_config_override,
@@ -40,11 +41,11 @@ from .shell_normalizer import _ends_argv, _strip_redirect
 
 # Subcommands (git 2.50 ``git help -a`` and ``git --exec-path``) that never open
 # a network transport themselves.  Every other verb -- a transport verb, an
-# unknown one, an alias from a config file, ``request-pull``, ``maintenance`` --
-# has its operands, config and transport environment read (fail closed).  ``archive``,
-# ``submodule`` and ``remote`` need a second-level classification below.
-# shortcut: a partial clone can lazily fetch a missing object under a local verb;
-# such a verb is still not read here.
+# unknown one, an alias from a config file, ``request-pull``, ``maintenance``,
+# ``rebase`` (its ``-x`` runs a command line) -- has its operands and config read
+# (fail closed).  ``archive``, ``submodule`` and ``remote`` need a second-level
+# classification below.  Every verb has ``GIT_SSH_COMMAND`` read: a partial
+# clone can lazily fetch a missing object under a local verb.
 _GIT_LOCAL_ONLY_VERBS: frozenset[str] = frozenset(
     {
         *("add", "am", "annotate", "apply", "bisect", "blame", "branch", "bugreport"),
@@ -59,7 +60,7 @@ _GIT_LOCAL_ONLY_VERBS: frozenset[str] = frozenset(
         *("merge-index", "merge-one-file", "merge-tree", "mktag", "mktree"),
         *("multi-pack-index", "mv", "name-rev", "notes", "pack-objects", "pack-redundant"),
         *("pack-refs", "patch-id", "prune", "prune-packed", "range-diff", "read-tree"),
-        *("rebase", "reflog", "refs", "repack", "replace", "replay", "rerere", "reset"),
+        *("reflog", "refs", "repack", "replace", "replay", "rerere", "reset"),
         *("restore", "rev-list", "rev-parse", "revert", "rm", "shortlog", "show"),
         *("show-branch", "show-index", "show-ref", "stage", "stash", "status"),
         *("stripspace", "switch", "symbolic-ref", "tag", "unpack-file", "unpack-objects"),
@@ -67,7 +68,8 @@ _GIT_LOCAL_ONLY_VERBS: frozenset[str] = frozenset(
         *("verify-pack", "verify-tag", "version", "whatchanged", "worktree", "write-tree"),
     }
 )
-# The other commands git ships (and ``lfs``), which can open a transport.  git
+# The other commands git ships (and ``lfs``), which can open a transport or run
+# a command line (``rebase -x``, ``difftool -x``) that can.  git
 # ignores an alias that would hide one of them, so its own argv is read even
 # when the invocation defines that alias; an unknown verb with an
 # invocation-local alias is read both as the alias it becomes and as typed.
@@ -83,8 +85,8 @@ _GIT_NON_LOCAL_COMMANDS: frozenset[str] = frozenset(
         *("hook", "http-backend", "http-fetch", "http-push", "imap-send", "instaweb"),
         *("lfs", "ls-remote", "maintenance", "merge-octopus", "merge-ours"),
         *("merge-recursive", "merge-resolve", "merge-subtree", "mergetool"),
-        *("mergetool--lib", "p4", "pull", "push", "quiltimport", "receive-pack", "remote"),
-        *("remote-ext", "remote-fd", "remote-ftp", "remote-ftps", "remote-http"),
+        *("mergetool--lib", "p4", "pull", "push", "quiltimport", "rebase", "receive-pack"),
+        *("remote", "remote-ext", "remote-fd", "remote-ftp", "remote-ftps", "remote-http"),
         *("remote-https", "request-pull", "scalar", "send-email", "send-pack"),
         *("sh-i18n", "sh-i18n--envsubst", "sh-setup", "shell", "sparse-checkout"),
         *("submodule", "submodule--helper", "svn", "upload-archive", "upload-pack"),
@@ -116,9 +118,10 @@ _GIT_NON_ESCAPE_SCHEMES: tuple[str, ...] = (
 )
 
 
-# git ssh-transport scheme aliases normalized to ``ssh://`` so the ssh floor's
-# operand resolver reads their authority (it models ``ssh://`` but not these).
-_GIT_SSH_SCHEME_ALIASES: tuple[str, ...] = ("git+ssh://", "ssh+git://")
+# git ssh-transport scheme aliases (and ``git svn``'s ``svn+ssh://``) normalized to
+# ``ssh://`` so the ssh floor's operand resolver reads their authority (it models
+# ``ssh://`` but not these).
+_GIT_SSH_SCHEME_ALIASES: tuple[str, ...] = ("git+ssh://", "ssh+git://", "svn+ssh://")
 
 
 def _git_remote_targets_self(operand: str, *, remote_word: bool = False) -> bool:
@@ -234,7 +237,8 @@ def _git_remote_candidates(token: str) -> "tuple[str, ...]":
     post-verb token is a candidate, so ``--opt value`` has its value read
     whatever the option.  The attached ``--opt=value`` therefore has its value
     read for every long option too (``--repo=``, ``--remote=``,
-    ``--upload-pack=``), and fetch's glued short ``-u<program>``.  Config
+    ``--upload-pack=``), and fetch's glued short ``-u<program>`` (one glued
+    behind other short options is ``_git_glued_short_values``).  Config
     options are also classified separately with their key intact.
     """
     t = token.strip().strip("\"'")
@@ -249,6 +253,19 @@ def _git_remote_candidates(token: str) -> "tuple[str, ...]":
     return tuple(candidate for candidate in candidates if candidate)
 
 
+def _git_glued_short_values(token: str) -> "tuple[str, ...]":
+    """The glued value of a short ``-u`` / ``-x`` anywhere in a single-dash *token*
+    (``-x<command>``, ``-ix<command>``, ``-qu<program>``)."""
+    t = token.strip().strip("\"'")
+    if t.startswith("--") or not t.startswith("-"):
+        return ()
+    values = []
+    for letter in "ux":
+        short_tail = t[t.find(letter, 1) + 1 :] if letter in t[1:] else ""
+        values.append(short_tail[1:] if short_tail.startswith("=") else short_tail)
+    return tuple(value for value in values if value)
+
+
 def _git_nested_subcommand(tokens: "list[str]") -> "str | None":
     """First non-option word below ``git remote`` or ``git submodule``."""
     options_ended = False
@@ -261,6 +278,31 @@ def _git_nested_subcommand(tokens: "list[str]") -> "str | None":
         if options_ended or not tok.startswith("-"):
             return tok.lower()
     return None
+
+
+def _git_shell_lines(verb: str, tokens: "list[str]") -> "tuple[str, ...]":
+    """The command lines ``bisect run`` / ``submodule foreach`` hands a shell, else ().
+
+    git runs the first word as shell text and the rest as its arguments
+    (``run_command``'s ``use_shell``), so foreach's first word has its ``$1``, ``${N}``,
+    ``$@`` and ``$*`` bound to them, a quoted one to the word and an unquoted one to the
+    word's fields, as the shell splits an unquoted expansion; ``bisect run`` quotes all and
+    binds none, a narrower case. The line is read as written too, so binding only adds refusals.
+    """
+    nested = _git_nested_subcommand(tokens)
+    if nested is None or (verb, nested) not in (("bisect", "run"), ("submodule", "foreach")):
+        return ()
+    start = [t.lower() for t in tokens].index(nested) + 1
+    words = [_unmask_separators(t) for t in tokens[start:]]
+    while words and words[0].startswith("-"):  # foreach's --recursive, --quiet, --
+        words.pop(0)
+    args = [shlex.quote(word) for word in words[1:]]
+    line = " ".join(words[:1] + args)
+    if verb == "submodule" and words:
+        fields = [" ".join(shlex.quote(f) for f in word.split()) for word in words[1:]]
+        words[0] = _bind_positional_parameters(words[0], args, fields)
+    bound = " ".join(words[:1] + args)
+    return (line,) if bound == line else (line, bound)
 
 
 def _git_options_before_terminator(tokens: "list[str]") -> "tuple[str, ...]":
@@ -284,6 +326,8 @@ def _git_transport_modes(verb: str, tokens: "list[str]") -> "tuple[bool, bool]":
     """
     if verb in _GIT_LOCAL_ONLY_VERBS:
         return False, False
+    if verb == "rebase":
+        return False, True  # opens no transport, but its ``-x`` runs a command line
     options = _git_options_before_terminator(tokens)
     if verb == "archive":
         opens = any(tok == "--remote" or tok.startswith("--remote=") for tok in options)

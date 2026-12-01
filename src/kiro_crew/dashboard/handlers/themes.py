@@ -87,7 +87,7 @@ from kiro_crew.sandbox import (
     sandboxed_spawn_argv,
 )
 from kiro_crew.security import (
-    is_sensitive_path,
+    is_sensitive_canonical_path,
     redact_and_truncate,
 )
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -289,7 +289,7 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
         # connection this screen exists to prevent. Windows-only on purpose:
         # the harm here is that the PROBE is the attack, which is a UNC
         # property. On POSIX, stat-ing through a symlink is harmless and the
-        # real guard is `is_sensitive_path` on the RESOLVED path below -- so
+        # real guard is the sensitive-path gate on the RESOLVED path below -- so
         # gating this keeps macOS installs from `/tmp` and `/var` (symlinks to
         # `/private/*`) working, which an unconditional walk would refuse.
         # The shared screen rewrites a local linked prefix to its vetted target
@@ -313,8 +313,9 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     # path expression", agents.py). Block credential / trust-root locations at
     # the source so a theme install can never read them — defense-in-depth on
     # top of the downstream allowlist, which already drops non-theme files.
-    # Same guard used for the other user-path surfaces in this module.
-    if is_sensitive_path(str(resolved)):
+    # The canonical gate, as this runs on the discovery pool on a path it just
+    # resolved: a resolver stall cooldown cannot refuse a healthy folder.
+    if is_sensitive_canonical_path(str(resolved)):
         return None, "local path is not an allowed location"
     return resolved, None
 
@@ -424,7 +425,7 @@ def _copy_installed_theme(src: Path, dst: Path) -> None:
                 raise ValueError(
                     f"theme exceeds the maximum install size ({budget} bytes) at: {rel}"
                 )
-            data = safe_read_file_bytes_nolink(spath, within_root=src_root)
+            data = safe_read_file_bytes_nolink(spath, within_root=src_root, canonical_gate=True)
             if data is None:
                 raise ValueError(f"refusing to install unreadable/unsafe file: {rel}")
             # Post-read bound: the file may have been swapped for a bigger

@@ -619,13 +619,13 @@ def test_a_head_that_moves_during_the_run_does_not_change_what_was_proven(
     real_run_pytest = prove.run_pytest
     moved: list[str] = []
 
-    def commit_then_run(worktree: Path, test_files: list[str], report: Path):
+    def commit_then_run(worktree: Path, test_files: list[str], report: Path, *watched):
         if not moved:  # during the first (baseline) run
             (repo / "later.py").write_text("x = 1\n")
             _git(repo, "add", "later.py")
             _git(repo, "commit", "-qm", "work done while the proof ran")
             moved.append(_git(repo, "rev-parse", "HEAD"))
-        return real_run_pytest(worktree, test_files, report)
+        return real_run_pytest(worktree, test_files, report, *watched)
 
     monkeypatch.setattr(prove, "run_pytest", commit_then_run)
     monkeypatch.setattr(sys, "argv", ["prove.py", "--base", "main"])
@@ -666,7 +666,7 @@ def test_the_proof_runs_on_the_pinned_commit_not_on_head(tmp_path: Path, monkeyp
     real_run_pytest = prove.run_pytest
     pruned: list[Path] = []
 
-    def prune_out_of_sight_then_run(worktree: Path, test_files: list[str], report: Path):
+    def prune_out_of_sight_then_run(worktree: Path, test_files: list[str], report: Path, *watched):
         if not pruned:  # during the baseline run
             aside = worktree.with_name(worktree.name + "-out-of-sight")
             worktree.rename(aside)
@@ -675,7 +675,7 @@ def test_the_proof_runs_on_the_pinned_commit_not_on_head(tmp_path: Path, monkeyp
             finally:
                 aside.rename(worktree)
             pruned.append(worktree)
-        return real_run_pytest(worktree, test_files, report)
+        return real_run_pytest(worktree, test_files, report, *watched)
 
     monkeypatch.setattr(prove, "run_pytest", prune_out_of_sight_then_run)
     try:

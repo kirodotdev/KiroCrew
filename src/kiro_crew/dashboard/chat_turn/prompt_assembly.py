@@ -47,7 +47,7 @@ from kiro_crew.messaging.dispatch import (
     rearm_reinjection,
     rollback_skill_bodies,
 )
-from kiro_crew.prompt_segments import segments_of
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt, segments_of
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -1105,6 +1105,19 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             _trigger_text = _jev_route_text
         else:
             _trigger_text = turn._skill_trigger_text
+        # On a Crew several people use, memory is everyone's. Who sent the
+        # message is already said by the ``[from: ...]`` line above; this adds
+        # the note that a remembered fact about a person may be another's. A
+        # turn no person sent (a wake, or one an app, a cron job, a subagent or
+        # the gateway drives) says nothing. "Shared" is the answer memory
+        # notices use. No writer is passed: a stored row's author is the public
+        # label with no provenance, which would read the owner as a network person.
+        _shared_crew = False
+        if turn._directive_user_origin and not _is_synthetic and not turn._turn_actor:
+            from kiro_crew.shared_crew.contracts import Principal
+            from kiro_crew.shared_crew.memory_changes import crew_is_shared
+
+            _shared_crew = crew_is_shared(state, Principal.unknown())
         # The budgets that cut a block record the cut as they write its notice;
         # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
         # It opens around the build alone, so only THIS turn's composition lands in
@@ -1157,6 +1170,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **_thread_parent_kwargs,
                 # A chat option tap's leading ``/token`` stays the label it is.
                 quick_prompts=not turn._expansions_off,
+                # Passed only when set, so a Crew one person uses builds its
+                # message with exactly the arguments it always did.
+                **({"shared_crew": True} if _shared_crew else {}),
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)
@@ -1177,6 +1193,12 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             turn._span_probe = _span_probe
             _span_base_len = len(full_message)
             turn._span_base_len = _span_base_len
+        if _synthetic_recovery_turn and turn._synthetic_payload:
+            # The runner wrote this turn's text (a tool-stall or refusal recovery
+            # naming the call's model-written title, a Stop hook's reason), so none
+            # of it is the person's: a picture it names stays a path.
+            full_message = SegmentedPrompt([(SOURCE_INJECTED, full_message)])
+            turn.full_message = full_message
         # The prompt's provenance as build_message marked it; the runner
         # re-applies it under the prefixes added below (chat_runner).
         _prompt_segments = segments_of(full_message)

@@ -74,7 +74,7 @@ class TestUnrequestedModePin:
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
         client = self._seeded(tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
         seeded = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
-        assert "permissions" not in seeded
+        assert "defaultMode" not in seeded["permissions"]
         if path == "load":
             client._resume_session_id = "s-old"
         sent, killed = self._adapter_transport(client, monkeypatch, started_mode=started_mode)
@@ -392,9 +392,8 @@ class TestUnrequestedModeKeptByDefault:
         work.mkdir()
         client = self._seeded(work, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
         assert client._permission_mode is None
-        assert "permissions" not in json.loads(
-            (work / ".claude" / "settings.local.json").read_text()
-        )
+        seed = json.loads((work / ".claude" / "settings.local.json").read_text())
+        assert "defaultMode" not in seed["permissions"]
         if path == "load":
             client._resume_session_id = "s-old"
         sent, killed = self._adapter_transport(client, monkeypatch, started_mode="auto")
@@ -442,7 +441,7 @@ class TestResolveCcPinInheritedMode:
     def test_unset_is_off_and_quiet(self, caplog):
         with caplog.at_level("WARNING"):
             assert backends.resolve_cc_pin_inherited_mode() is False
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.backends"] == []
 
     @pytest.mark.parametrize(
         "value", ["1", "true", "TRUE", "yes", "on", pytest.param(" 1\n", id="spaced-1")]
@@ -456,7 +455,7 @@ class TestResolveCcPinInheritedMode:
         monkeypatch.setenv(_PIN_SETTING_ENV, value)
         with caplog.at_level("WARNING"):
             assert backends.resolve_cc_pin_inherited_mode() is False
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.backends"] == []
 
     @pytest.mark.parametrize("value", ["2", "enabled", "auto", "default"])
     def test_an_unrecognised_value_is_off_and_reported(self, monkeypatch, caplog, value):

@@ -720,7 +720,7 @@ def test_a_lineage_failure_says_so_once_at_warning(monkeypatch, caplog):
         for _ in range(3):
             _attach_slot_parents(_rows("chat-1", "chat-2"))
 
-    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    warnings = [r for r in caplog.records if r.name == st.logger.name and r.levelname == "WARNING"]
     assert len(warnings) == 1
     assert "conductor lane" in warnings[0].getMessage()
     # The traceback is the payload of the report: without it the line says only that
@@ -761,7 +761,7 @@ def test_a_broken_alias_read_degrades_the_nesting_and_says_so(tmp_path, monkeypa
     assert all("parent" in p for p in payloads)
     assert by_key["chat-2-child"]["parent"] is None
 
-    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    warnings = [r for r in caplog.records if r.name == st.logger.name and r.levelname == "WARNING"]
     assert len(warnings) == 1
     assert warnings[0].exc_info is not None
 
@@ -801,7 +801,9 @@ def test_a_healthy_read_says_nothing(caplog):
     with caplog.at_level("WARNING", logger=st.logger.name):
         _attach_slot_parents(_rows("chat-1", "chat-2"))
 
-    assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+    assert [
+        r for r in caplog.records if r.name == st.logger.name and r.levelname == "WARNING"
+    ] == []
 
 
 # ── the wire ───────────────────────────────────────────────────────────────

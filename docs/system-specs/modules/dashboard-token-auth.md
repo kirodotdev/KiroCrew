@@ -133,7 +133,9 @@ graph LR
    `/api/chat/slots/{slot}/*` route before its handler runs. It reads the `app`
    claim token auth published, and a refusal it answers is inside the SEL audit
    record. It is not an auth layer: a request with no app claim passes it
-   untouched. Contract: [App Kit platform §13](app-kit-platform.md).
+   untouched, except that an internal caller off the host acts only on its own
+   slot on a few routes ([below](#session-less-internal-calls-from-a-sandboxed-process)).
+   Contract: [App Kit platform §13](app-kit-platform.md).
    Just outer to it, `card_turn_delegation_middleware` (`dashboard/card_send.py`,
    dashboard only) answers 403 `card_turn_delegation_refused` on a delegation route
    called from a session running a Dashboard card's turn; the matching
@@ -1641,6 +1643,35 @@ staged plan in #42971, inside
 goal 1; the default moves to `"enforce"` in a later change once the log shows no
 Kiro Crew caller of this shape.
 
+Whatever that mode says, the chat routes that act as the person already hold such
+a caller to an agent's reach (`dashboard/sandboxed_internal_caller.py`). The rule
+covers an internal-secret call with no app claim that the same host check does not
+place on the host, whether it names a session or not, and is skipped on Windows:
+
+- `POST /api/chat` is never a person's send from it. With an attested session
+  (`member_request_scope` verified) it runs as an agent-origin send: the
+  agent-origin redaction, no human-turn mark, the `crew` actor. With none it is
+  refused 403 `session_required`. An attested `cron:` caller keeps its own
+  `cron_creator` path and is not judged here.
+- On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
+  `…/fork` and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
+  only when its attested key equals `effective_session_key(slot)`. A caller naming
+  no attested session gets 403 `session_required`; any other slot, a missing one
+  included, gets 403 `owner_only`. Both write an
+  `internal_auth.sandboxed_chat_caller` `denied` row. An admitted caller is held
+  to that key at the point of use too (`rebound_refusal`): the project, workspace
+  and agent handlers check the session they act on through `_app_cancel_denied`
+  under their lock, the fork handler through `fork_slot`'s synchronous `recheck`,
+  and the close through `close_slot`'s `pre_pop_check`, so a slot rebound to
+  another session while the handler awaits is refused 403 `owner_only`.
+
+Windows has no OS sandbox to tell such a caller apart, so this rule does not apply
+there.
+
+The owner's browser, `kirocrew chat --headless` (an owner cookie), host callers and
+app callers are untouched. The approval and mode routes refuse every internal
+caller but a `cron:` key on `chat_mode` (`deny_session_approval_caller`), as before.
+
 ### 6. `gateway.py` Integration
 
 `_init_dashboard()` (in `slack/gateway_runtime/service_boot.py`) resolves config and passes to `start_dashboard()` (abbreviated):
@@ -1907,7 +1938,7 @@ already names where to sign in.
 | Messaging link generated | `slack.dashboard_token`, `telegram.dashboard_token`, `teams.dashboard_token`, or `webex.dashboard_token` | `ok` | `ttl=<seconds>` |
 | Request accepted | `dashboard.token_auth` | `ok` | request path |
 | Request denied | `dashboard.token_auth` | `denied` | rejection reason |
-| `?token=` refused, session cookie beside it authenticated instead | `dashboard.token_auth` | `query_token_rejected` | the link's refusal reason (`token expired`, `invalid signature`, `token superseded`, ...); the token itself is never logged. The request proceeds on the cookie, which grants nothing a cookie-only request would not: no exchange, no new cookie, and no `on_token_consumed` call, so a Slack challenge link refused this way opens no window. Written by the main flow and by both internal-path cookie branches (`_log_query_token_refused`); `_extract_and_validate_token` only returns the refusal reason, so each caller names the caller through `_audit_uid`, the verified peer login when a tailnet peer resolved, like the request's other rows. The request's own row follows it: `ok`, or `denied` when the cookie's peer pin does not match. |
+| `?token=` refused, session cookie beside it authenticated instead | `dashboard.token_auth` | `query_token_rejected` | the link's refusal reason (`token expired`, `invalid signature`, `token superseded`, ...); the token itself is never logged. The request proceeds on the cookie, which grants nothing a cookie-only request would not: no exchange, no new cookie, and no `on_token_consumed` call, so a Slack challenge link refused this way opens no window. Written by the main flow and by both internal-path cookie branches (`_log_query_token_refused`); `_extract_and_validate_token` only returns the refusal reason, so each caller names the caller through `_audit_uid`, the verified peer login when a tailnet peer resolved, like the request's other rows. The request's own row follows it: `ok`, or `denied` when the cookie's peer pin does not match. The matching `gateway.log` line writes the decoded request path with `%r`, so a `%0D%0A` or `%E2%80%A8` in the link cannot start a second line. |
 | Internal-route request granted (loopback `X-Internal-Secret`, or an agent-socket capability) | `internal_auth`, `source=token_auth` | `granted` | request path; caller is the peer address (empty on a unix socket, the dashboard's or the agent socket), or the verified tailnet login; `error` is `agent socket capability` for an agent-socket grant. The grant branch writes no `dashboard.token_auth` row with caller `internal` beside it, because that row would carry no fact this one lacks. An agent-socket request also carries the agent-socket gate's own `dashboard.token_auth` `granted` row (caller `agent-ipc`), which the same middleware writes earlier. The internal arm's secret refusals (no secret configured, a wrong or empty secret, a delegated caller whose record is gone) each write both an `internal_auth` and a `dashboard.token_auth` `denied` row. |
 | Internal call that names no session, from a caller not placed on the host | `internal_auth.sessionless_caller`, `source=token_auth` | `would_deny` (log mode, at most one per caller and path per 600 s) / `denied` (enforce mode, every refusal) | request path; caller is `X-Internal-Caller` when in `KNOWN_INTERNAL_CALLERS`, otherwise `other` (including when absent). Enforce mode also writes a `dashboard.token_auth` `denied` row. |
 | SPA shell served on cold-start nav | `dashboard.token_auth` | `shell_unauth` (no token) / `shell_unauth_invalid_token` (expired/forged token) | request path. **These replace `denied`/403 for non-API `GET`/`HEAD` navigations** — any volume-based scanning/brute-force alert keyed on `denied` or 403 counts for nav paths MUST also watch these two outcomes, or credential-less probing of a remote-exposed dashboard goes invisible. A forged token on a nav serves the secret-free shell but keeps the distinct `shell_unauth_invalid_token` signal (not `ok`). |

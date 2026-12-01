@@ -3,17 +3,17 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 164,
+    "nightly": 159,
     "native-only": 13,
-    "needs-secret": 27,
-    "excluded": 24,
-    "total": 270
+    "needs-secret": 25,
+    "excluded": 23,
+    "total": 262
   },
   "priorities": {
     "P0": 10,
-    "P1": 35,
-    "P2": 159,
-    "P3": 64
+    "P1": 37,
+    "P2": 154,
+    "P3": 61
   },
   "per_feature": {
     "chat": {
@@ -67,7 +67,7 @@
     },
     "members": {
       "smoke": 0,
-      "nightly": 3,
+      "nightly": 4,
       "native-only": 0,
       "needs-secret": 0,
       "excluded": 0
@@ -81,7 +81,7 @@
     },
     "connections": {
       "smoke": 1,
-      "nightly": 0,
+      "nightly": 1,
       "native-only": 0,
       "needs-secret": 1,
       "excluded": 0
@@ -123,21 +123,14 @@
     },
     "apps": {
       "smoke": 3,
-      "nightly": 10,
+      "nightly": 6,
       "native-only": 2,
-      "needs-secret": 7,
-      "excluded": 2
+      "needs-secret": 5,
+      "excluded": 1
     },
     "task-runner": {
       "smoke": 1,
       "nightly": 0,
-      "native-only": 0,
-      "needs-secret": 0,
-      "excluded": 0
-    },
-    "worlds": {
-      "smoke": 0,
-      "nightly": 1,
       "native-only": 0,
       "needs-secret": 0,
       "excluded": 0
@@ -256,7 +249,7 @@
     },
     "developer": {
       "smoke": 0,
-      "nightly": 12,
+      "nightly": 11,
       "native-only": 0,
       "needs-secret": 0,
       "excluded": 0
@@ -3412,61 +3405,6 @@
       "component": "website/src/apps/auto-research/ResearchLabPage.tsx"
     },
     {
-      "id": "app-design-critique-screenshot",
-      "feature": "apps",
-      "title": "Design Critique: upload a screenshot and read the critique report",
-      "user_story": "As a designer, I want to drop in a screenshot and receive heuristic-backed findings, so that I get a critique before asking a colleague.",
-      "start_url": "/design-critique",
-      "entry_path": "Enable Design Critique > Rail > Design Critique > Upload screenshot > Critique > read report",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Screenshot path uses /api/upload/file and a chat slot; the fake ACP backend must return report-shaped JSON for the report view. Repo/URL sources download a headless browser on first use (network) and are out of scope."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 5,
-      "rationale": "Screenshot flow is fully local (upload + chat slot); runs headless with a fake backend that emits a report, but depends on agent output so not smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/design_critique/app.json",
-        "website/src/apps/design-critique/DesignCritiquePage.tsx",
-        "website/src/apps/design-critique/Composer.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-design-critique-screenshot"
-      ],
-      "component": "website/src/apps/design-critique/DesignCritiquePage.tsx"
-    },
-    {
-      "id": "app-design-tweak-annotate",
-      "feature": "apps",
-      "title": "Design Tweak: load a web project, preview it, and send an edit request",
-      "user_story": "As a frontend developer, I want to preview my local web app, right-click elements in Edit mode, and send a batch of visual comments, so that the agent makes source-mapped edits.",
-      "start_url": "/design-tweak",
-      "entry_path": "Enable Design Tweak > Rail > Design Tweak > add project path > enter preview URL or start dev server > Edit mode > right-click element > Send",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Native folder picker is macOS-only (osascript); on Linux the manual path field registers a project. Needs a loopback URL to preview (a lane-started static server suffices). Sending creates a chat slot."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 7,
-      "rationale": "Works headless on Linux via the manual path field and a loopback preview server; too many steps and needs a served project, so nightly rather than smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/design_tweak/app.json",
-        "src/kiro_crew/apps/builtins/design_tweak/backend/server.py",
-        "website/src/apps/design-tweak/DesignTweakPage.tsx",
-        "website/src/apps/design-tweak/api.ts"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-design-tweak-annotate"
-      ],
-      "component": "website/src/apps/design-tweak/DesignTweakPage.tsx"
-    },
-    {
       "id": "app-file-explorer-browse",
       "feature": "apps",
       "title": "Files: open a folder, browse the tree, and read a file",
@@ -3493,62 +3431,6 @@
         "app-file-explorer-browse"
       ],
       "component": "website/src/apps/file-explorer/FileExplorerPage.tsx"
-    },
-    {
-      "id": "app-md-notebook-attach-edit",
-      "feature": "apps",
-      "title": "Notes: enable the app, attach a local vault and edit a note",
-      "user_story": "As a writer, I want to attach an existing markdown folder as a vault and edit a note in place, so that my notes stay versioned and portable beside the agent.",
-      "start_url": "/md-notebook",
-      "entry_path": "Apps > Library > Notes > Enable > Rail > Notes (/md-notebook) > Connect vault > Attach existing folder > open note > click block to edit",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Attach-folder path needs no credentials; use a scratch git repo created by the lane. Backend is a managed subprocess on an auto port proxied at /apps/md-notebook/api. Cloning a private repo or sync needs a PAT/gh and a remote and is not asserted."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 6,
-      "rationale": "Local folder attach + in-place edit is fully offline and headless-capable, spawning only the app backend and git on a local tree; git clone/push variants would be needs-secret.",
-      "source": [
-        "src/kiro_crew/apps/builtins/md_notebook/app.json",
-        "src/kiro_crew/apps/builtins/md_notebook/server.py",
-        "website/src/apps/md-notebook/MdNotebookPage.tsx",
-        "website/src/apps/md-notebook/ConnectVault.tsx",
-        "docs/system-specs/modules/md-notebook.md"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-md-notebook-attach-edit",
-        "apps-notes-enable-and-attach-local-vault"
-      ],
-      "component": "website/src/apps/md-notebook/MdNotebookPage.tsx"
-    },
-    {
-      "id": "app-spec-builder-requirements",
-      "feature": "apps",
-      "title": "Spec Builder: pick a project, generate requirements, and approve",
-      "user_story": "As an engineer, I want to turn a feature idea into Requirements -> Design -> Tasks with an embedded agent and approve each stage, so that an execution session builds the approved plan.",
-      "start_url": "/spec-builder",
-      "entry_path": "Enable Spec Builder > Rail > Spec Builder > New spec > choose project folder and mode > chat idea > review docs card > Approve",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Embeds ChatEmbed scoped to /api/chat; optional fresh worktree creation touches git in the chosen project. Generated markdown comes from the agent over the ACP backend."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 7,
-      "rationale": "Local project + embedded chat run headless with a fake backend that returns markdown; multi-stage approval flow is too long for smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/spec_builder/app.json",
-        "website/src/apps/spec-builder/SpecBuilderPage.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-spec-builder-requirements"
-      ],
-      "component": "website/src/apps/spec-builder/SpecBuilderPage.tsx"
     },
     {
       "id": "app-workflows-validate-run",
@@ -3614,7 +3496,7 @@
         "seed": "apps-installed",
         "members": [],
         "feature_flags": [],
-        "notes": "The seed gives fixture-notes a ui.pages route, so it has an Apps rail row and /apps/fixture-notes opens; it shows the 'Agent-only app' notice because a seed ships no UI bundle. For an app-owned page body, stage the fixture-notes-ui app described in chat-app-contributed-panel-tabs and open /apps/fixture-notes-ui, which renders its page.mjs text. Sample two or three builtin routes (e.g. /worlds, /channels). Installed apps do not highlight Discover or Library; orphaned apps tint warn."
+        "notes": "The seed gives fixture-notes a ui.pages route, so it has an Apps rail row and /apps/fixture-notes opens; it shows the 'Agent-only app' notice because a seed ships no UI bundle. For an app-owned page body, stage the fixture-notes-ui app described in chat-app-contributed-panel-tabs and open /apps/fixture-notes-ui, which renders its page.mjs text. Sample two or three builtin routes (e.g. /channels, /projects). Installed apps do not highlight Discover or Library; orphaned apps tint warn."
       },
       "runnable": "nightly",
       "estimated_steps": 2,
@@ -3801,35 +3683,6 @@
       "component": "website/src/apps/issue-radar/IssueRadarPage.tsx"
     },
     {
-      "id": "app-meetings-live-transcribe",
-      "feature": "apps",
-      "title": "Meetings: start a meeting and capture live transcript with notes",
-      "user_story": "As an attendee, I want to start a meeting and have it transcribed with notes and action items, so that I can review tasks before filing them.",
-      "start_url": "/meetings",
-      "entry_path": "Enable Meetings > Rail > Meetings > New/upcoming meeting > Start > allow microphone > End > Task review",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Needs browser microphone permission and Kiro Crew's speech-to-text over /api/ws/stt (STT backend dependencies like faster-whisper are optional heavy installs not present in the target image). Calendar via optional .ics path; agents via ACP backend."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 7,
-      "rationale": "The primary flow needs a working STT backend (an optional heavy install the no-network target cannot fetch) and a calendar/audio source; only the empty meeting list and settings views render from fixtures, and that is not the primary flow.",
-      "source": [
-        "src/kiro_crew/apps/builtins/meetings/app.json",
-        "website/src/apps/meetings/MeetingsPage.tsx",
-        "website/src/apps/meetings/api.ts",
-        "src/kiro_crew/apps/builtins/meetings/backend/routes/settings.py",
-        "src/kiro_crew/apps/builtins/meetings/backend/routes/audio_import.py"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-meetings-live-transcribe"
-      ],
-      "component": "website/src/apps/meetings/MeetingsPage.tsx"
-    },
-    {
       "id": "app-mochi-dashboard",
       "feature": "apps",
       "title": "Mochi: enable the desktop pet and view activity, watchlist, and plan",
@@ -3883,60 +3736,6 @@
         "app-ops-mission-control-board"
       ],
       "component": "website/src/apps/ops-mission-control/OpsMissionControlPage.tsx"
-    },
-    {
-      "id": "app-papyrus-create-compile",
-      "feature": "apps",
-      "title": "Papyrus: create a paper, edit LaTeX, and compile to PDF",
-      "user_story": "As an author, I want to write LaTeX beside a live PDF preview and compile on save, so that errors jump to the offending line.",
-      "start_url": "/papyrus",
-      "entry_path": "Enable Papyrus > Rail > Papyrus > New paper > edit source > Cmd/Ctrl+S to compile > view PDF",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Compile needs tectonic or pdflatex preinstalled on PATH in the nightly image (the one-click managed Tectonic install needs network and is unavailable). Clone/push needs non-interactive git credentials and is out of scope."
-      },
-      "runnable": "excluded",
-      "estimated_steps": 5,
-      "rationale": "Excluded: compiling to PDF needs a TeX toolchain the lane's runner image does not install, so the asserted end state is unreachable; a create-and-edit-only scenario without compile could be nightly. Paper creation and editing are local; compile needs a TeX toolchain preinstalled in the nightly image, and git remote flows would be needs-secret.",
-      "source": [
-        "src/kiro_crew/apps/builtins/papyrus/app.json",
-        "website/src/apps/papyrus/PapyrusPage.tsx",
-        "website/src/apps/papyrus/ProjectList.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-papyrus-create-compile"
-      ],
-      "component": "website/src/apps/papyrus/PapyrusPage.tsx"
-    },
-    {
-      "id": "app-pptx-maker-studio",
-      "feature": "apps",
-      "title": "PPTX Maker: open the studio, browse the library, and start a deck chat",
-      "user_story": "As a presenter, I want to describe a deck in chat and watch slides appear in a live preview, so that I get a real .pptx without a design tool.",
-      "start_url": "/pptx-maker",
-      "entry_path": "Enable PPTX Maker > Rail > PPTX Maker > Decks view > New deck (choose Spec/Vibe agent) > chat > watch preview",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "First use installs the sha256-pinned spec-driven-presentation-maker engine from the network; @sdpm MCP tools and optional soffice/pdftoppm needed for full previews. Generation happens in a chat session on a shipped agent."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 6,
-      "rationale": "The primary flow (start a deck chat, watch preview) requires the engine download and MCP tools that need network, which the target does not have; the Decks/Library/Settings views render headless but are not the primary flow.",
-      "source": [
-        "src/kiro_crew/apps/builtins/pptx_maker/app.json",
-        "website/src/apps/pptx-maker/PptxMakerPage.tsx",
-        "website/src/apps/pptx-maker/LibraryPanel.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-pptx-maker-studio"
-      ],
-      "component": "website/src/apps/pptx-maker/PptxMakerPage.tsx"
     },
     {
       "id": "apps-migration",
@@ -4003,37 +3802,6 @@
         "app-task-runner-compose-plan"
       ],
       "component": "website/src/pages/ProjectsPage.tsx"
-    },
-    {
-      "id": "app-agent-worlds-scene",
-      "feature": "worlds",
-      "title": "Agent Worlds: open the 3D scene page, switch scene, pop out",
-      "user_story": "As a user running several agents, I want an ambient 3D scene of my crew with switchable themes, so that I can see at a glance how busy Kiro Crew is.",
-      "start_url": "/worlds",
-      "entry_path": "Enable Agent Worlds in App Store > Rail > Worlds (/worlds via BuiltinAppRoute) > scene picker (office, ghost, panda, underwater, wizard tower, watering hole, neural constellation, mission control) > popout",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "App is defaultEnabled=false; enable via App Store or fixture. WebGL via three.js; scene choice persists in localStorage; pop-out uses window.open (WorldsPopout.tsx)."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 3,
-      "rationale": "Pure visualization over the live agent list, no external service. WebGL renders under SwiftShader in headless Chromium but pixels are nondeterministic; assert canvas presence and picker state only.",
-      "source": [
-        "website/src/pages/WorldsPage.tsx",
-        "website/src/pages/WorldsPopout.tsx",
-        "website/src/pages/scenes/config.tsx",
-        "website/src/App.tsx",
-        "src/kiro_crew/apps/builtins/agent_worlds/app.json",
-        "website/src/apps/builtinRegistry.ts"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "worlds-3d-scenes-page",
-        "app-agent-worlds-scene"
-      ],
-      "component": "website/src/pages/WorldsPage.tsx"
     },
     {
       "id": "dev-fleet-page",

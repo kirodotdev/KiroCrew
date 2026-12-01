@@ -155,7 +155,8 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   if (done) return null
   // A gone request no longer asks for a decision, so the card drops its warn tone.
   const tone = gone ? { border: 'border-border', icon: 'text-muted' } : { border: 'border-warn', icon: 'text-warn' }
-  if (compact) {
+  // A first-use AWS card takes the full form: the compact one folds the input away.
+  if (compact && approval.aws_first_use !== '1') {
     const busy = mutation.isPending || gone
     // An MCP tool ("@server/tool_name") reads as its tool's own name: its raw
     // arguments can carry session keys, which belong behind Details.

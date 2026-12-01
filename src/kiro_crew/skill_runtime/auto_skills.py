@@ -1054,6 +1054,10 @@ def prune_pending(loader: SkillsLoader, ttl_days: int, *, now: float | None = No
     the queue writes it), NOT the LLM-supplied ``created_at`` metadata: a
     ``crystallize`` direct-write could stamp an arbitrarily old ``created_at``
     and trick pruning into ``rmtree``-ing fresh, unreviewed work.
+
+    A candidate whose removal raises :class:`OSError` (for example a tree the
+    process may not delete) stays queued with a warning naming its slug, and the
+    pass goes on, so it cannot keep the expired candidates after it past the TTL.
     """
     if now is None:
         now = time.time()
@@ -1066,6 +1070,11 @@ def prune_pending(loader: SkillsLoader, ttl_days: int, *, now: float | None = No
             ts = pdir.stat().st_mtime
         except OSError:
             continue
-        if ts <= cutoff and loader.dismiss_pending_skill(entry["slug"]):
-            pruned += 1
+        try:
+            if ts <= cutoff and loader.dismiss_pending_skill(entry["slug"]):
+                pruned += 1
+        except OSError as exc:
+            logger.warning(
+                "Could not prune expired pending skill %s: %s", entry["slug"], type(exc).__name__
+            )
     return pruned

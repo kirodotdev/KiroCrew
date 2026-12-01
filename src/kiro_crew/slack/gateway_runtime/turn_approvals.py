@@ -218,7 +218,9 @@ def _interactive_approval(
 
         _web_ask = await person_ask.needs_person(event)
         # Passed only when set, so every other request is made exactly as before.
-        _person_only: dict[str, Any] = {"person_only": True} if _web_ask else {}
+        _person_only: dict[str, Any] = (
+            {"person_only": True, **person_ask.aws_card_mark(_web_ask)} if _web_ask else {}
+        )
         _held_call = _held_call or bool(_web_ask)
         if _held_call:
             _child_grant_eligible = False

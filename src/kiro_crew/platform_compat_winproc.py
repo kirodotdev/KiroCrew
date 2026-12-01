@@ -850,6 +850,94 @@ def apply_job_limits(
                     logger.debug("CloseHandle failed", exc_info=True)
 
 
+#: Lets a member that asks for ``CREATE_BREAKAWAY_FROM_JOB`` leave the job, as it
+#: could before it was in one; nothing leaves silently.
+_JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
+
+
+def assign_windows_tree_job(pid: int) -> bool:
+    """Put *pid* in a Job that sets no ceiling, kept by its admitted cleanup tree.
+
+    For a tree whose teardown must reach members the parent-PID walk cannot (a
+    child whose own parent exited first) and that has no ceiling to apply. The
+    Job is handed to the tree :func:`platform_compat.pin_windows_process_tree`
+    admitted for *pid*, which ends it after its exact-handle drain; with no such
+    tree the Job would end nothing, so it is closed and False returned. The only
+    limit set is ``BREAKAWAY_OK``, so a member that asks to leave still can.
+    ``KILL_ON_JOB_CLOSE`` stays unset, as for :func:`apply_job_limits`, and the
+    same ``CREATE_SUSPENDED`` pairing makes it race-free. Returns False, never
+    raises, on POSIX or any Win32 failure.
+    """
+    if IS_POSIX:
+        return False
+    job = None
+    proc_handle = None
+    kernel32 = None
+    try:  # pragma: no cover -- Windows-only ctypes plumbing, see apply_job_limits
+        _PROCESS_SET_QUOTA = 0x0100  # noqa: N806 — Windows API constant
+        _PROCESS_TERMINATE = 0x0001  # noqa: N806 — AssignProcessToJobObject needs it
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            logger.warning("CreateJobObject failed for pid %d (err=%s)", pid, _windows_last_error())
+            return False
+        info = _JobObjectExtendedLimitInformation()
+        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        if not kernel32.SetInformationJobObject(
+            job,
+            _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        ):
+            logger.warning(
+                "SetInformationJobObject failed for pid %d (err=%s)", pid, _windows_last_error()
+            )
+            return False
+        proc_handle = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+        if not proc_handle:
+            logger.warning(
+                "OpenProcess(SET_QUOTA|TERMINATE) failed for pid %d (err=%s)",
+                pid,
+                _windows_last_error(),
+            )
+            return False
+        if not kernel32.AssignProcessToJobObject(job, proc_handle):
+            logger.warning(
+                "AssignProcessToJobObject failed for pid %d (err=%s)", pid, _windows_last_error()
+            )
+            return False
+        if _adopt_job is not None and _adopt_job(pid, job):
+            job = None
+            return True
+        return False
+    except Exception:
+        logger.warning("assign_windows_tree_job failed for pid %s", pid, exc_info=True)
+        return False
+    finally:
+        for handle in (proc_handle, job):
+            if handle and kernel32 is not None:
+                try:
+                    kernel32.CloseHandle(handle)
+                except Exception:
+                    logger.debug("CloseHandle failed", exc_info=True)
+
+
 _TH32CS_SNAPTHREAD = 0x00000004
 _THREAD_SUSPEND_RESUME = 0x0002
 _INVALID_HANDLE_VALUE = -1

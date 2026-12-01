@@ -566,6 +566,14 @@ ACP_BACKENDS_ADVERTISED_MODEL_SELECTION = frozenset(
     }
 )
 
+# Advertised-selection backends whose list, read by the shared-runtime feed
+# (``AcpSessionHandle._feed_advertised_model_cache``), replaces the saved
+# cross-session model list at once even when it drops ids, instead of being held
+# until a second read confirms it (``refresh_advertised_models(confirm_shrink=...)``).
+# Codex is the member: the hold keeps its picker offering models the account's list
+# has dropped (the accepted cost is in docs/system-specs/common/model-selection.md).
+ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE = frozenset({ACP_BACKEND_CODEX})
+
 # Backends whose ``configOptions`` ``model`` select is the canonical model
 # vocabulary even when the same session response also carries a ``models``
 # object. Most advertised-selection hosts advertise one list or the other; this

@@ -88,9 +88,11 @@ answer names no next step, this chat has no AWS access.
 
 Three things about it routinely mislead:
 
-- **A person answers, every time.** No approval mode answers for them, so a
-  chat nobody is watching gets no AWS access. Do not look for another way to
-  get the call approved.
+- **A person answers the first ask for each account and role.** No approval
+  mode answers for them, so until a person has said yes a chat nobody is
+  watching gets no AWS access. That yes covers every chat until Kiro Crew
+  restarts: a later ask for the same account and role is an ordinary tool
+  call. Do not look for another way to get the call approved.
 - **The answer holds names, never a credential.** Credentials are handed to
   each `aws` command as it runs. Do not run the hand-out helper yourself, and
   do not print or copy what it returns.

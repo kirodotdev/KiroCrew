@@ -597,6 +597,39 @@ async def test_upload_eml_is_accepted_as_text(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "payload",
+    [
+        # An Outlook message: an OLE compound file.
+        b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 504,
+        # A ROS message definition, which is plain text.
+        b"std_msgs/Header header\ngeometry_msgs/Pose pose\n",
+    ],
+    ids=["outlook", "ros-text"],
+)
+async def test_upload_msg_is_accepted_in_either_form(
+    upload_dir: Path,
+    mock_sel,
+    payload: bytes,
+) -> None:
+    """A ``.msg`` uploads whether it is an Outlook message or a text file."""
+    form = aiohttp.FormData()
+    form.add_field(
+        "file",
+        payload,
+        filename="message.msg",
+        content_type="application/vnd.ms-outlook",
+    )
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.post("/api/upload/file", data=form)
+        assert resp.status == 200, await resp.text()
+        body = await resp.json()
+    saved = Path(body["paths"][0])
+    assert saved.name.endswith("_message.msg")
+    assert saved.read_bytes() == payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("extension", "payload"),
     [
         (".php", b"<?php echo '<script>alert(1)</script>'; ?>\n"),

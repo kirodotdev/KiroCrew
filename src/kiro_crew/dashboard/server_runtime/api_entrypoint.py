@@ -406,8 +406,16 @@ async def start_api_server(
     # The headless gateway serves the ``browser`` tool too, so its browser plane
     # stops with it and a stray daemon is reclaimed at its start, as on the dashboard.
     _register_browser_harness_lifecycle(app, state)
+    # The computer-use driver child stops with the gateway and before a restart.
+    from kiro_crew.computer_use.driver_runtime import lifecycle as _cu_driver_lifecycle
+
+    _cu_driver_lifecycle.register(app)
     _register_connections_warm_lifecycle(app, state)
     _register_workflow_lifecycle(app, state)
+    # Slack KAS sessions reach the registry loopback site too, as on the dashboard.
+    from kiro_crew.dashboard import registry_loopback_boot as registry_loopback
+
+    registry_loopback.register_shutdown(app)
 
     # Unix-socket cleanup hook — same holder pattern as start_dashboard,
     # registered before runner.setup freezes the signal lists.
@@ -433,6 +441,7 @@ async def start_api_server(
     from kiro_crew.dashboard.handlers.cron_board import wire_app_cron_folder_creator
 
     wire_app_cron_folder_creator(state)
+    await registry_loopback.start_if_declared(_cfg)
     # Same listener guard as start_dashboard: a headless gateway loses its
     # listener to a failed accept() exactly the same way.
     _arm_listener_guard(state, runner, site)

@@ -6,11 +6,15 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import dataclasses
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from image_destination_helpers import md_image_dest
+from tapped_option_helpers import quick_prompt_cr  # noqa: F401
+from tapped_option_helpers import BODY, LABEL, recording_builder
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.messaging.session_resume import RoutingDecision
@@ -355,7 +359,7 @@ class TestTurn:
         assert store.is_dir(), user_text
         (stored,) = store.iterdir()
         stored_dest = str(stored).replace(os.sep, "/")
-        assert user_text.splitlines() == ["look", f"![image]({stored_dest})"]
+        assert user_text.splitlines() == ["look", f"![image]({md_image_dest(stored_dest)})"]
         assert downloaded and not os.path.exists(downloaded[0])
 
     @pytest.mark.asyncio
@@ -458,6 +462,40 @@ class TestTurn:
         await d.handle_message(_inbound("hello"))
 
         assert not any("/compact" in content for (_, content, _) in client.sent)
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("quick_prompt_cr")
+    async def test_an_option_chip_sends_its_quick_prompt_label_as_written(self, tmp_path) -> None:
+        """A chip label the model wrote never loads a quick prompt; typed, it does."""
+        from kiro_crew.teams.cards import KIND_OPTION
+        from kiro_crew.teams.renderer import TeamsRenderer
+        from kiro_crew.teams.transport import TEAMS_CAPABILITIES
+
+        class _CardClient(FakeClient):
+            async def send_card(self, conversation_id, card, service_url) -> str:
+                return "card-1"
+
+            async def update_card(self, conversation_id, activity_id, card, service_url) -> bool:
+                return True
+
+        provider = FakeProvider(
+            [AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"), AcpEvent(kind=EVENT_COMPLETE)]
+        )
+        client = _CardClient()
+        builder = recording_builder(tmp_path)
+        d = _dispatcher(FakeSessions(provider), builder, client)
+        key = d._session_key(_EMAIL)
+        renderer = TeamsRenderer(client, "CONV", _SVC, TEAMS_CAPABILITIES, session_key=key)
+        renderer._option_nonce = "n9"
+        renderer._option_labels = [LABEL, "no"]
+        d._active_renderers[key] = renderer
+        chip = {"kc": KIND_OPTION, "nonce": "n9", "index": 0, "label": "x"}
+
+        await d._handle_card_action(dataclasses.replace(_inbound(""), card_value=chip))
+        assert builder.requests() == [LABEL]
+
+        await d.handle_message(_inbound(LABEL))
+        assert BODY in builder.built[-1]
 
 
 class TestCommands:

@@ -52,17 +52,13 @@ BASELINE: dict[str, tuple[int, str]] = {
     "dashboard/chat_compaction_notice.py": (1, "fixed compaction notice into the linked thread"),
     "dashboard/chat_slack.py": (
         6,
-        "link, unlink and disconnect notices, and the backfill send helper",
+        "link, unlink and disconnect notices, and the backfill's gap marker",
     ),
     "dashboard/chat_turn/recipient.py": (1, "notice into the session's linked thread"),
     "dashboard/chat_turn/turn_dispatch_gates.py": (
         2,
         "skips the renderer on purpose: the prompt echo is a quoted, escaped user "
         "prompt (mirror_prompt_echo) and the other post is the fixed Thinking placeholder",
-    ),
-    "dashboard/chat_turn/turn_spec_hooks.py": (
-        1,
-        "posts parts already produced by render_for_slack",
     ),
     "dashboard/handlers/hooks.py": (1, "webhook agent result sent to the owner DM"),
     "dashboard/messaging_api/proactive_send.py": (
@@ -108,16 +104,8 @@ BASELINE: dict[str, tuple[int, str]] = {
         1,
         "cron failure alert to the job channel or owner DM",
     ),
-    "slack/gateway_runtime/nudge_channel_fire.py": (
-        1,
-        "posts parts already produced by render_for_slack",
-    ),
-    "slack/gateway_runtime/result_egress.py": (5, "unattended result parts and heartbeat delivery"),
+    "slack/gateway_runtime/result_egress.py": (4, "unattended result parts and heartbeat delivery"),
     "slack/gateway_runtime/service_boot.py": (1, "owner DM with a boot notice"),
-    "slack/gateway_runtime/subagent_injection.py": (
-        1,
-        "posts parts already produced by render_for_slack",
-    ),
     "slack/gateway_runtime/subagent_wiring.py": (1, "owner DM with a subagent notice"),
     "slack/handler_runtime/commands.py": (
         93,
@@ -176,6 +164,7 @@ BASELINE: dict[str, tuple[int, str]] = {
         2,
         "fixed notices: the hint for a bare !queue / !steer, and a linked hand-off refusal",
     ),
+    "slack/no_stream_reply.py": (1, "posts parts already produced by render_for_slack"),
     "slack/owner_claim.py": (1, "fixed welcome DM to a newly confirmed owner"),
     "slack/renderer.py": (
         2,

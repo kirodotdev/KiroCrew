@@ -1037,8 +1037,8 @@ test("the update runtime loads without Electron and without load-time effects", 
   const owners = nodeFs.readdirSync(runtimeDir).filter((name) => name.endsWith(".js")).sort();
   assert.deepStrictEqual(owners, [
     "armed-apply.js", "feed-lane.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
-    "install-splash.js", "managed-exec.js", "managed-lane.js", "policy-channel.js", "policy-source.js", "startup-apply.js",
-    "state-reporter.js", "update-arm.js",
+    "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "policy-channel.js", "policy-source.js",
+    "startup-apply.js", "state-reporter.js", "update-arm.js",
   ]);
   // Who composes whom: the facade composes the two lanes and the reporter; the
   // feed lane composes its own freshness gate, which the facade never sees; the
@@ -1048,6 +1048,8 @@ test("the update runtime loads without Electron and without load-time effects", 
     "managed-lane.js": { file: updateFiles[0], path: "./runtime/update/managed-lane" },
     "state-reporter.js": { file: updateFiles[0], path: "./runtime/update/state-reporter" },
     "freshness-gate.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./freshness-gate" },
+    // The feed lane composes the Linux signed-manifest check.
+    "linux-manifest.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./linux-manifest" },
     // The managed lane composes its executor, its arm record and the apply it
     // shares with the start-time path; the facade composes the start-time apply;
     // the IPC registrar composes the gateway client.

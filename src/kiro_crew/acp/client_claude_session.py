@@ -127,12 +127,24 @@ _CLAUDE_WITHHELD_PROJECT_FILE = (
     "folder, then start a new session.",
 )
 
+#: The ``permissions.ask`` rules every seed, and every claude session envelope but a
+#: zero-tool or Side Chat one (``_claude_session_meta``), carries for Claude Code's own
+#: scheduler tools. The seed keeps its copy because an adapter too old to take the
+#: session options reads only the seed. In ``default`` and ``auto`` mode these calls
+#: run without asking the host, so Crew's approval path would never see them.
+#: ``CronCreate`` and
+#: ``ScheduleWakeup`` start work later that Crew's cron service has no record of (a
+#: ``durable`` cron can be written to ``<work dir>/.claude/scheduled_tasks.json`` and
+#: later fire in another Claude Code session in that project); ``CronDelete``
+#: removes such work. ``CronList`` only reads Claude's own job list, so it is left out.
+_CLAUDE_SCHEDULER_ASK_RULES: tuple[str, ...] = ("CronCreate", "CronDelete", "ScheduleWakeup")
+
 #: The ``permissions.ask`` rules a claude Side Chat session carries inline: one per
 #: read built-in it keeps. They send every call to the host gate even where an
 #: allow would pre-approve it, so each gets a READ_ONLY decision and an SEL row.
 #: Without the file-read rules, ``default`` mode runs Read, Grep and Glob inside
 #: the session's cwd with no ``session/request_permission`` at all (captured on
-#: claude-agent-acp 0.94.0, ``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl``).
+#: claude-agent-acp 0.107.0, ``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl``).
 _CLAUDE_SIDE_READ_ONLY_ASK_RULES: tuple[str, ...] = (
     "Read",
     "Grep",
@@ -211,9 +223,9 @@ CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION = (0, 84, 0)
 
 #: The claude-agent-acp release the Real Adapter Contract lane pins in
 #: ``test/real_adapters/package.json``, which the live claude captures report. Its
-#: releases are 0.x, where each minor line can break, so the tested range is 0.94.x.
-CLAUDE_ACP_TESTED_VERSION = "0.94.0"
-CLAUDE_ACP_TESTED_RANGE = ((0, 94, 0), (0, 95, 0))
+#: releases are 0.x, where each minor line can break, so the tested range is 0.107.x.
+CLAUDE_ACP_TESTED_VERSION = "0.107.0"
+CLAUDE_ACP_TESTED_RANGE = ((0, 107, 0), (0, 108, 0))
 #: The command that installs it, which the tested-version notice and the withheld
 #: tools' remedy both name, so a chat never shows two upgrade commands.
 CLAUDE_ACP_TESTED_INSTALL = f"npm i -g {claude_mod.CLAUDE_ACP_NPM_PKG}@{CLAUDE_ACP_TESTED_VERSION}"
@@ -665,9 +677,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     """The ``_meta`` envelope for a claude ``session/new`` or ``session/load``.
 
     Held project servers ride ``settings.disabledMcpjsonServers`` independently
-    of the seed's ownership and the session's setting sources.
+    of the seed's ownership and the session's setting sources, and so do the
+    scheduler ask rules (:data:`_CLAUDE_SCHEDULER_ASK_RULES`) on every session but a
+    zero-tool or Side Chat one, which mounts no scheduler tool.
 
-    Empty options, unless this session leaves a project-owned
+    Otherwise empty options, unless this session leaves a project-owned
     ``settings.local.json`` out: then ``settingSources`` is ``user`` alone,
     Crew's payload rides ``settings``, and ``allowDangerouslySkipPermissions``
     is off so no settings file can start the session in
@@ -690,7 +704,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     of the native tools it keeps (``SessionProjection.builtin_tools``).
 
     A ``spawn_run`` sub-agent (session key ``subagent:<id>``) gets ``strictMcpConfig``
-    too, for the same reason.
+    too, for the same reason, and so do a Bot's own chat (its conductor agent with a
+    session key) and a conductor's chat, which run only Crew's servers.
 
     A Side Chat session (``side_read_only``) also gets the read-only shape:
     ``tools`` limited to the read built-ins, ``strictMcpConfig``, bypass off,
@@ -750,16 +765,21 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     # The spec's shell and write allowlists' ask rules ride the envelope whether or
     # not ``settings.local.json`` is Crew's: a declined project file still loads,
     # and its allow rules would otherwise approve those calls without a request.
-    # Built from the allowlists this session's requests are stamped with.
-    allowlist_asks = claude_ask_rules_for_allowlists(
+    # Built from the allowlists this session's requests are stamped with. The
+    # scheduler rules ride it as well: those tools run unasked by default, so a
+    # session whose seed Crew could not write or share would otherwise run them
+    # with no request.
+    carried_asks = claude_ask_rules_for_allowlists(
         getattr(self, "_spec_shell_allowlist", None),
         getattr(self, "_spec_write_allowlist", None),
     )
-    if allowlist_asks:
+    if not getattr(self, "_spec_zero_tools", False) and not getattr(self, "_side_read_only", False):
+        carried_asks = [*carried_asks, *_CLAUDE_SCHEDULER_ASK_RULES]
+    if carried_asks:
         carried_settings = dict(options.get("settings") or {})
         carried_permissions = dict(carried_settings.get("permissions") or {})
         ask = list(carried_permissions.get("ask") or [])
-        ask.extend(rule for rule in allowlist_asks if rule not in ask)
+        ask.extend(rule for rule in carried_asks if rule not in ask)
         carried_permissions["ask"] = ask
         carried_settings["permissions"] = carried_permissions
         options["settings"] = carried_settings
@@ -786,6 +806,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         options["tools"] = []
         options["strictMcpConfig"] = True
         options["allowDangerouslySkipPermissions"] = False
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
     from kiro_crew.members import is_crewmate_worker_session
 
     if is_crewmate_worker_session(getattr(self, "_session_key", None)):
@@ -800,14 +821,21 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # the harness also adds the user's, the project's and plugins' servers,
         # including ones the spec leaves out.
         options["strictMcpConfig"] = True
+    from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
+
+    conductor = getattr(self, "_agent", None) in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES)
+    if conductor and getattr(self, "_session_key", None):
+        # A Bot's own chat and a conductor run only Crew's servers, their spec's and
+        # the ones mounted for this session, which the wire array already carries.
+        options["strictMcpConfig"] = True
     if getattr(self, "_claude_held_mcp", False):
         # The held ``mcp__<server>`` asks name only the servers Crew sends: a
         # server from the user's own config, the project's or a plugin's, which
         # an allow rule there may pre-approve, would run unasked beside them.
         options["strictMcpConfig"] = True
     if getattr(self, "_claude_project_mcp_unreadable", False):
-        # The folder's ``.mcp.json`` cannot be read, so no server in it can be
-        # checked: the whole file is held.
+        # A ``.mcp.json`` Claude Code reads for the folder cannot be read or names
+        # a server Crew cannot hold by name: the whole file is held.
         options["strictMcpConfig"] = True
     # Read off the loop before the envelope is built (_prepare_claude_held_asks).
     held_asks = getattr(self, "_claude_held_asks", ())

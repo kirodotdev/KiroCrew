@@ -17,10 +17,14 @@ vi.mock('../api/client', async importOriginal => {
 import { api } from '../api/client'
 import { AccountAvatar } from '../components/AccountAvatar'
 import { emailInitials } from '../lib/emailInitials'
-import type { KiroAccountUsage } from '../components/KiroAccountModal'
+import { CrewAccountNote, type KiroAccountUsage } from '../components/KiroAccountModal'
 import { renderWithProviders } from './helpers'
+import { namedCeiling } from './namedCeiling'
 
 const reading = (email: string) => ({ used: 250, limit: 1000, email }) as unknown as KiroAccountUsage
+
+/** The owner check answers, which enables the principal query, whose failure then draws. */
+const PRINCIPAL_FAILED_DRAWS = () => namedCeiling('PRINCIPAL_FAILED_DRAWS', 5000)
 
 beforeEach(() => {
   // React Query hands results over on a scheduler; as microtasks, one awaited act settles a read.
@@ -73,6 +77,34 @@ describe('AccountAvatar', () => {
     renderWithProviders(<AccountAvatar usage={reading('priya.host@example.com')} size={26} />)
     expect(await screen.findByTestId('account-avatar-empty')).toBeInTheDocument()
     expect(screen.queryByTestId('account-avatar-initials')).toBeNull()
+  })
+
+  it("keeps an empty person circle while a teammate's principal read has failed", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.sharedCrewViewer).mockRejectedValue(new Error('HTTP 502'))
+    // The circle draws the same before and after the failure, so the account note
+    // on the same cache is the witness: only the failed read draws its notice.
+    renderWithProviders(
+      <>
+        <AccountAvatar usage={reading('priya.host@example.com')} size={26} />
+        <CrewAccountNote />
+      </>,
+    )
+    // Waits through the owner check (false), then the principal query it enables.
+    await screen.findByTestId(
+      'kiro-account-teammate-name-error', undefined, PRINCIPAL_FAILED_DRAWS(),
+    )
+    expect(screen.getByTestId('account-avatar-empty')).toBeInTheDocument()
+    expect(screen.queryByTestId('account-avatar-initials')).toBeNull()
+  })
+
+  it("draws the owner's account initials without reading a principal", async () => {
+    vi.mocked(api.sharedCrewViewer).mockRejectedValue(new Error('HTTP 502'))
+    renderWithProviders(<AccountAvatar usage={reading('zezhen.xu@example.com')} size={26} />)
+    await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled())
+    await act(async () => { await vi.mocked(api.viewerOwnerOk).mock.results.at(-1)?.value })
+    expect(screen.getByTestId('account-avatar-initials')).toHaveTextContent('ZX')
+    expect(api.sharedCrewViewer).not.toHaveBeenCalled()
   })
 
   it('draws an empty person circle for a teammate the gateway names no one for', async () => {

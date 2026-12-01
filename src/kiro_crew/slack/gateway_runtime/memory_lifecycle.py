@@ -431,7 +431,16 @@ def _repair_store_once(self: GatewayOrchestrator, name: str, store: Any, *, fres
 
         rollback_if_off(store)
         return False
-    with timed_step("reconcile_store_repair"):
+    import logging
+
+    # A store's first reconcile in this process keeps its INFO line, the startup
+    # measurement; the standing loop's later visits, every 30 s or so, log at DEBUG.
+    timed = getattr(self, "_memory_repair_timed", None)
+    if timed is None:
+        timed = self._memory_repair_timed = set()
+    level = logging.DEBUG if name in timed else logging.INFO
+    timed.add(name)
+    with timed_step("reconcile_store_repair", level=level):
         reconcile_store_embedding_space(store)
     if not store.has_pending_embeddings() and not store_embedding_space_is_stale(store):
         return False

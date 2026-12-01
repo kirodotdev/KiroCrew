@@ -20,6 +20,7 @@ from typing import Any
 
 from kiro_crew import autonudge, mcp_core
 from kiro_crew.autonudge_judge import screen_phrase
+from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mcp_tools._limits import _MONITOR_DEFAULT_MAX_CYCLES
 from kiro_crew.mcp_tools.control_parts.directive import _emit_directive
@@ -265,7 +266,9 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
                 if max_runtime_secs
                 else ""
             )
-            + ". Reply with one line saying the watch was requested, then end your "
+            + "."
+            + ("" if gated is not None else " " + ungated_cost_phrase())
+            + " Reply with one line saying the watch was requested, then end your "
             "turn. Arming happens when this turn's result is "
             "processed, so this ack cannot confirm it; the outcome is reported "
             'as a transcript notice on this session — "Automation loop armed: '

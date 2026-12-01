@@ -180,18 +180,18 @@ describe('the chat-folder picker', () => {
   })
 
   it('refuses input and says why on a stateless job', async () => {
-    // A job that runs on a fresh session every fire has no job-wide tab to file,
-    // and the backend refuses the pair at save time. Saying so here beats a 400
-    // under Save. The form never edits persistent_session; it only reads it.
+    // A job that runs on a fresh session every fire and does not start each run
+    // in a new chat opens no tab to file, and the backend refuses the pair at
+    // save time. Saying so here beats a 400 under Save.
     renderWithProviders(
       <JobForm layout="vertical" agents={[]} onSaved={() => {}} job={makeJob({ persistent_session: false })} />,
     )
     expect(await screen.findByLabelText('Chat folder')).toBeDisabled()
-    const hint = screen.getByText(/needs a persistent session/)
+    const hint = screen.getByText(/opens no chat tab, so there is nothing to file/)
     expect(hint).toBeVisible()
-    // The form has no persistence switch, so the hint has to say where the
-    // choice lives instead of sending the reader hunting for one.
-    expect(hint).toHaveTextContent(/created|creation/)
+    // It names what a job needs to be filed, without promising this job can get it.
+    expect(hint).toHaveTextContent(/keeps one conversation, or starts each run in a new chat/)
+    expect(hint).not.toHaveTextContent(/needs a persistent session/)
     expect(screen.queryByText(/Group this job|Put this job/)).toBeNull()
   })
 

@@ -736,15 +736,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "target process — so it is an egress boundary, redacted on the way out.",
     ),
     (
-        "md-notebook error middleware",
-        "apps/builtins/md_notebook/server_http.py",
-        "Every md-notebook API error body. Handlers drive git and filesystem work "
-        "over caller-supplied vault URLs, ids and note paths, so an unmodeled "
-        "exception carries absolute paths and git stderr; `_safe_error` scrubs "
-        "credentials (inside URLs too) and host paths before the JSON reaches the "
-        "browser — the same output-boundary reason as the dashboard error sinks.",
-    ),
-    (
         "Issue Radar provider CLI stderr",
         "apps/builtins/issue_radar/backend/errors.py",
         "`gh`/`glab` stderr quoted into provider exception messages, which the "
@@ -1133,6 +1124,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "error for the caller to show. A 401 or 403 keeps no message; any other has "
         "the bearer the call sent replaced first, then passes the credential scanner, "
         "cut to 200 characters.",
+    ),
+    (
+        "Managed-environment failed step output",
+        "managed_env/engine.py",
+        "What a managed environment printed in a launch step that failed, kept before "
+        "the environment is deleted: its last 20 lines go to the gateway log, and the "
+        "first and last line that names a cause, each cut to 120 characters, to the "
+        "launch error the dashboard shows. Both pass the exfiltration-URL and "
+        "credential redactors first.",
     ),
     (
         "Browser page text handed to an app",

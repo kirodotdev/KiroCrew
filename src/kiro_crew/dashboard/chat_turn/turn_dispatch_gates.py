@@ -998,9 +998,14 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             # (a loop switched off, a failed activity probe, a cancelled child)
             # leaves no stamp this run is measured from. Every other turn
             # continues the open run, or starts one (the ``task`` setter).
-            started = slot._task_started_at
-            slot._run_started_at = started if started is not None else _run_clock.now()
-            slot._run_started_turns = slot._turns_started
+            started, started_wall = slot._task_started_at, slot._task_started_wall
+            if started is None or started_wall is None:
+                started, started_wall = _run_clock.now(), _run_clock.wall_now()
+            restamped = started_wall != slot._run_started_wall
+            slot.stamp_run_start(started, started_wall)
+            if restamped:
+                # The row went out before this restamp, with no stamp or an older one.
+                turn.state.push_slots_update()
         slot._turns_started += 1
     crew_log_emit.on_turn_started(
         _crew_log_sid,

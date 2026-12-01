@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
-import { ExternalLink } from 'lucide-react'
+import { AlertTriangle, ExternalLink } from 'lucide-react'
 
 import { DiscordIcon } from '../../components/DiscordIcon'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -106,10 +106,87 @@ function discordSpec(): BotChannelSpec {
       footerDescription: i18nT('pages.settings.discordPanel.footer_description'),
       footerConfigKey: 'discord.show_timing_footer',
     },
-    guideExtra: <InviteLinks />,
+    guideExtra: <><MessageContentStatus /><InviteLinks /></>,
     getConfig: api.getDiscordConfig,
     saveConfig: api.saveDiscordConfig,
   }
+}
+
+const DEVELOPER_PORTAL = 'https://discord.com/developers/applications'
+
+/** An application id, as the backend vets it (`discord/intent_probe.py`). */
+const SNOWFLAKE = /^[0-9]{15,25}$/
+
+/**
+ * Whether the bot's privileged Message Content intent is on, as Discord reports it
+ * (`GET /api/discord/intents`). Without it, messages in server threads and
+ * channels arrive empty and nothing else says why. Whether that matters follows
+ * the SAVED allow-lists: DMs carry content without the intent.
+ *
+ * `staleTime: 0` makes the check run again when the tab regains focus, so turning
+ * the switch on in the Developer Portal shows on return. The token preview is in
+ * the key so a new token is checked at once.
+ */
+function MessageContentStatus() {
+  const { data: config } = useQuery({ queryKey: ['discord-config'], queryFn: api.getDiscordConfig, retry: false, refetchOnWindowFocus: false })
+  const tokenSet = !!config?.bot_token_set
+  const { data, error } = useQuery({
+    queryKey: ['discord-intents', config?.bot_token_preview ?? ''],
+    queryFn: api.getDiscordIntents,
+    enabled: tokenSet,
+    retry: false,
+    staleTime: 0,
+  })
+  if (!config || !tokenSet || (!data && !error)) return null
+  const appId = data?.application_id ?? ''
+  const botPage = SNOWFLAKE.test(appId) ? `${DEVELOPER_PORTAL}/${appId}/bot` : DEVELOPER_PORTAL
+  const botPageLink = (
+    <a href={botPage} target="_blank" rel="noopener noreferrer"
+      className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent hover:underline mt-1">
+      {i18nT('pages.settings.discordPanel.message_content_open_bot_page')} <ExternalLink size={13} />
+    </a>
+  )
+  const mono = { mono: <span className="font-mono" /> }
+  // A failed re-check wins over the answer an earlier check left in `data`:
+  // that answer may be the very thing the user just changed in the portal.
+  const state = error ? 'unknown' : (data?.message_content ?? 'unknown')
+  if (state === 'enabled' || state === 'limited') {
+    return (
+      <p className="text-[12px] text-muted mt-3 mb-0" data-testid="discord-message-content">
+        <Trans i18nKey="pages.settings.discordPanel.message_content_on" components={mono} />
+      </p>
+    )
+  }
+  if (state !== 'disabled') {
+    // The check itself failed: the request (`error`) or Discord's answer
+    // (`data.error`, a status code or an error type). `partial`: the rest of the
+    // panel works.
+    const reason = error instanceof Error ? error.message : data?.error
+    return (
+      <div className="mt-3" data-testid="discord-message-content">
+        {/* No hand-off: the panel's fields below can hold edits not yet saved. */}
+        <ErrorNotice
+          message={i18nT('pages.settings.discordPanel.message_content_unknown', { error: reason || '?' })}
+          impact="partial"
+        />
+        {botPageLink}
+      </div>
+    )
+  }
+  const needed = config.allowed_thread_ids.length + config.allowed_channel_ids.length > 0
+  return (
+    <div className="mt-3" data-testid="discord-message-content">
+      <p className={`text-[12px] ${needed ? 'text-warn' : 'text-muted'} m-0 flex items-start gap-1.5`}>
+        {needed && <AlertTriangle size={13} className="flex-none mt-0.5" />}
+        <span>
+          {needed
+            ? <Trans i18nKey="pages.settings.discordPanel.message_content_off_needed" components={mono} />
+            : <Trans i18nKey="pages.settings.discordPanel.message_content_off_dm_only" components={mono} />}
+        </span>
+      </p>
+      {botPageLink}
+    </div>
+  )
 }
 
 /** What the backend's install-URL builder emits; anything else is not rendered as a link. */

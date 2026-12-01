@@ -294,6 +294,11 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     card_refusal = card_turn_cron_tool_refusal(request, actual, name)
     if card_refusal is not None:
         return card_refusal
+    from kiro_crew.dashboard.shared_turn import shared_turn_cron_tool_refusal
+
+    shared_refusal = shared_turn_cron_tool_refusal(request, actual, name)
+    if shared_refusal is not None:
+        return shared_refusal
     # The same rule as ``POST /api/crons``, for an agent that runs in an app's
     # session, scheduled run or background run and names a Bot in ``cron_add``,
     # or moves a job onto one with ``cron_update`` (whose only such argument is
@@ -1342,9 +1347,10 @@ async def api_cron_update(request: web.Request) -> web.Response:
             )
             if refused is not None:
                 return refused
-    if "chat_folder_id" in kwargs or "persistent_session" in kwargs:
-        # Turning persistence off clears a filed job's folder in the store, so
-        # that edit moves the tab through the same path an explicit clear does.
+    if "chat_folder_id" in kwargs or "persistent_session" in kwargs or "new_chat_per_run" in kwargs:
+        # Turning persistence off, or a new chat per run off, clears a filed job's
+        # folder in the store, so that edit moves the tab through the same path an
+        # explicit clear does.
         kwargs["chat_folder_transition_out"] = chat_folder_transition
     # UI sends "agent"; internal kwarg is "agent_id". Accept "agent_id" for scripted callers.
     if "member_id" in body:

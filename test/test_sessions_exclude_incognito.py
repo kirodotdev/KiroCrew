@@ -13,6 +13,7 @@ dashboard's own reads (no parameter) are unchanged.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -83,7 +84,7 @@ class TestListExcludesIncognito:
         log = ConversationLog(base_dir=tmp_path)
         log.append("shown", "user", "hello")
         log.append("hidden", "user", "hello")
-        log.update_metadata("hidden", {"memory_mode": "Incognito"})
+        await asyncio.to_thread(log.update_metadata, "hidden", {"memory_mode": "Incognito"})
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get("/api/sessions?exclude_incognito=1")
             assert [s["key"] for s in (await resp.json())["sessions"]] == ["shown"]
@@ -141,7 +142,7 @@ class TestSearchExcludesIncognito:
             key = f"hidden{i:02d}"
             # More repetitions rank these above ``shown`` on term frequency.
             log.append(key, "user", " ".join(["needle"] * 5))
-            log.update_metadata(key, {"memory_mode": "incognito"})
+            await asyncio.to_thread(log.update_metadata, key, {"memory_mode": "incognito"})
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get("/api/sessions/search?q=needle&limit=1&exclude_incognito=1")
             assert resp.status == 200

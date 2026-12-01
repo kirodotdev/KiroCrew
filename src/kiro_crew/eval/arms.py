@@ -64,6 +64,9 @@ class ArmOutcome:
     #: Tool calls the harness refused on the spot (Claude Code ``dontAsk``): nobody
     #: was asked, so they are not asks; kept apart so a run record still shows them.
     denials: list[dict[str, Any]] = field(default_factory=list)
+    #: Every model the harness reported serving, sorted: what ``auto`` (or a pin)
+    #: resolved to, as opposed to the ``--model`` the run asked for.
+    models: list[str] = field(default_factory=list)
 
 
 class Arm:
@@ -209,26 +212,34 @@ class ClaudeCodeArm(Arm):
     def parse(self, returncode: int, stdout: str) -> ArmOutcome:
         events: list[dict[str, Any]] = []
         result: dict[str, Any] | None = None
+        models: set[str] = set()
         for line in stdout.splitlines():
             obj = _json_line(line)
             if obj is None:
                 continue
             if obj.get("type") == "result":
                 result = obj
+            elif obj.get("type") == "system":
+                models.add(str(obj.get("model") or ""))
             elif obj.get("type") == "assistant":
-                for block in (obj.get("message") or {}).get("content") or []:
+                message = obj.get("message") or {}
+                models.add(str(message.get("model") or ""))
+                for block in message.get("content") or []:
                     if (
                         isinstance(block, dict)
                         and block.get("type") == "tool_use"
                         and block.get("name") in _CLAUDE_ASK_TOOLS
                     ):
                         events.append({"kind": "question", "text": str(block.get("name"))})
+        # "<synthetic>" marks a message Claude Code wrote itself (an error notice).
+        served = sorted(models - {"", "<synthetic>"})
         if result is None:
             return ArmOutcome(
                 "error",
                 ask_events=events,
                 asks=len(events),
                 note=f"no result line (exit {returncode})",
+                models=served,
             )
         # In dontAsk mode a tool outside the allowed set is refused at once and the
         # agent carries on; no person is waited on, so a denial is not an ask.
@@ -252,6 +263,7 @@ class ClaudeCodeArm(Arm):
             cost_unit=self.cost_unit,
             note="" if status == "done" else subtype,
             denials=refused,
+            models=served,
         )
 
 

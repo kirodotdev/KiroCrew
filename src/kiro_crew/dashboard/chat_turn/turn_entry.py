@@ -310,6 +310,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         ):
             _current_replay_message = None
             turn._current_replay_message = _current_replay_message
+    if _prompt_depth == 0:
+        # Who started this turn, for the approvals, questions and lesson writes
+        # it raises (``decisions.running_turn_initiator``).
+        slot._turn_row = _current_replay_message
 
     session_key = effective_session_key(slot)
     turn.session_key = session_key

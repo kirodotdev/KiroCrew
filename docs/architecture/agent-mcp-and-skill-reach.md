@@ -27,7 +27,15 @@ to custom agents, needs an explicit owner decision.
   so a server installed on the MCP page does not reach it. The one way to add
   a server is an approved per-template addition, kept outside the spec file in
   `src/kiro_crew/template_mcp_additions.py` and merged ADD-only by
-  `_merge_template_additions` in the same installer.
+  `_merge_template_additions` in the same installer. On claude, codex and pi a
+  chat on one of these conductors (`INSTALLER_MERGED_TEMPLATES`: the pipeline and
+  security conductors too) also starts none of the servers in that harness's own
+  user or project config, as a Bot's own chat does (below).
+- **Told its worker's servers.** Each turn's context can carry a `[WORKER MCP]`
+  block naming the worker's MCP servers with one short description each
+  (`src/kiro_crew/context_assembly/worker_mcp.py`). That is text only: no
+  mount, grant or tool schema reaches the conductor. A Bot's own chat gets the
+  same block for its worker.
 - **Skills.** `_conductor_spec` maps the skills its prompt names
   (`goal-conductor`, `dashboard`, `widgets`, `living-ui`, `artifacts`) with
   `skill_resources.map_prompt_skills`. A mapped agent loads only its mapped
@@ -56,7 +64,12 @@ to custom agents, needs an explicit owner decision.
   servers `mate_worker.conductor_mcp_servers` names (the gateway's own
   `agent._MANAGED_MCP_SERVERS`, in `src/kiro_crew/mate_worker.py`), turns
   `includeMcpJson` off and never reads the mate's own file. A user server
-  reaches the mate's worker only.
+  reaches the mate's worker only. On claude, codex and pi a Bot's own chat also
+  starts none of the servers in that harness's own user or project config, as its
+  worker does: claude runs it with `strictMcpConfig`
+  (`acp/client_claude_session.py`), codex turns the `config.toml` servers off for
+  it from codex-acp 2.8.0 (`acp/harness/codex.py`), and pi leaves its built-in MCP
+  support out (`acp/harness/pi.py`).
 - **Which servers, by name.** `agent._MANAGED_MCP_SERVERS`
   (`src/kiro_crew/agent.py`) lists `kirocrew-core`, `kirocrew-cron`,
   `kirocrew-computer`, `kirocrew-dashboard`, `kirocrew-work`,

@@ -126,6 +126,7 @@ _CANONICAL_DISPATCH_MERGE_GROUP_EXPR = (
 # fleet's actor admission leaves any tagger outside CODEBUILD_ACTOR_IDS on the
 # shared standard pool and the tagger rotates with the on-call.
 _PERMANENT_EXCEPTIONS = {
+    ("security-scope-review.yml", "diff"),
     ("security-scope-review.yml", "generate"),
     ("security-scope-review.yml", "validate"),
     ("security-scope-review.yml", "publish"),
@@ -136,8 +137,6 @@ _PERMANENT_EXCEPTIONS = {
     ("nightly.yml", "version"),
     ("connections-l0.yml", "probe"),
     ("memory-benchmark.yml", "accept"),
-    ("fix-loop-analysis.yml", "metrics"),
-    ("fix-loop-analysis.yml", "analyze"),
     ("deferred-findings-audit.yml", "audit"),
     ("add-contributor.yml", "add"),
     ("ship-report.yml", "report"),
@@ -248,12 +247,6 @@ _HOSTED_EXCEPTION_RUNNERS: dict[tuple[str, str], object] = {
     ("deferred-findings-audit.yml", "audit"): (
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),
-    ("fix-loop-analysis.yml", "metrics"): (
-        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
-    ),
-    ("fix-loop-analysis.yml", "analyze"): (
-        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
-    ),
     ("ship-report.yml", "report"): (
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),
@@ -278,9 +271,12 @@ _HOSTED_EXCEPTION_RUNNERS: dict[tuple[str, str], object] = {
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
         "|| 'ubuntu-latest' }}"
     ),
-    # The same-repo scope lane's three non-matrix jobs: a group label is not a fleet
+    # The same-repo scope lane's four non-matrix jobs: a group label is not a fleet
     # route. The label form, not `group:`, because the workflow fires on `pull_request`
     # and a contributor's fork cannot reach an org group.
+    ("security-scope-review.yml", "diff"): (
+        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
+    ),
     ("security-scope-review.yml", "generate"): (
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),

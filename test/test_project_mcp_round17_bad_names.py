@@ -227,8 +227,8 @@ def test_approved_bad_name_is_still_refused(project):
     assert holds.unsendable_project_server("kas", "worker", project) == notice(project, "kas")
 
 
-@pytest.mark.asyncio
-async def test_card_skips_bad_name_and_names_file_once(monkeypatch, project):
+async def offer_cards(monkeypatch, project):
+    """The chat rows and the carded server names a new kiro-cli chat in *project* gets."""
     from kiro_crew.agent_sdk import capabilities
     from kiro_crew.dashboard import state as dashboard_state
     from kiro_crew.dashboard.handlers import change_cards_propose
@@ -245,8 +245,34 @@ async def test_card_skips_bad_name_and_names_file_once(monkeypatch, project):
     monkeypatch.setattr(capabilities, "capabilities_of", lambda _: SimpleNamespace(backend=""))
     slot = SimpleNamespace(key="chat-bad-name", project=project)
     await offer_project_mcp_cards(object(), slot, SimpleNamespace(cwd=project), "sk", "worker")
+    return rows, [call.kwargs["params"]["server"] for call in propose.call_args_list]
+
+
+@pytest.mark.asyncio
+async def test_card_skips_bad_name_and_names_file_once(monkeypatch, project):
+    rows, carded = await offer_cards(monkeypatch, project)
     assert rows == [("notice", f"⚠ {notice(project, '')}")]
-    assert [call.kwargs["params"]["server"] for call in propose.call_args_list] == ["ordinary"]
+    assert carded == ["ordinary"]
+
+
+@pytest.mark.asyncio
+async def test_card_skips_overlong_name_and_asks_to_shorten_it(monkeypatch, project):
+    from kiro_crew.project_mcp_approvals import MAX_SERVER_NAME_CHARS
+
+    name = "n" * (MAX_SERVER_NAME_CHARS + 1)
+    path = Path(project) / KIRO_PROJECT_MCP_FILE
+    servers = {"ordinary": {"command": "ordinary-tool"}, name: {"command": "long-tool"}}
+    path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    rows, carded = await offer_cards(monkeypatch, project)
+    assert rows == [
+        (
+            "notice",
+            f"⚠ {'n' * 40}… in {path} has a name longer than 256 characters, so it can't be "
+            "shown as a card. Shorten its name in that file, then start a new chat.",
+        )
+    ]
+    assert carded == ["ordinary"]
+    assert name in [s.name for s in holds.project_hold("", "worker", project).pending]
 
 
 @pytest.mark.asyncio

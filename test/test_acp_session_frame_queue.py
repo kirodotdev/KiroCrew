@@ -192,6 +192,7 @@ def _sign_in_handle():
         "_mcp_sign_in_completed",
         "_mcp_reattempt_waiting",
         "_mcp_reattempt_dropped",
+        "_mcp_seen_starting",
         "_mcp_sign_in_probed",
         "_mcp_sign_in_spent",
         "_oauth_emitted_servers",

@@ -28,11 +28,14 @@ export function memoryCounts(card: Pick<Card, 'kind' | 'changes'>): { deleted: n
 }
 
 function rowHeading(row: CardChange): string {
-  const episode = row.memory_kind === 'episode'
-  if (row.action === 'edit') {
-    return i18nT(episode ? 'components.changeCards.memory_edit_episode' : 'components.changeCards.memory_edit_fact')
+  const edit = row.action === 'edit'
+  if (row.memory_kind === 'episode') {
+    return i18nT(edit ? 'components.changeCards.memory_edit_episode' : 'components.changeCards.memory_delete_episode')
   }
-  return i18nT(episode ? 'components.changeCards.memory_delete_episode' : 'components.changeCards.memory_delete_fact')
+  if (row.memory_kind === 'directive') {
+    return i18nT(edit ? 'components.changeCards.memory_edit_lesson' : 'components.changeCards.memory_delete_lesson')
+  }
+  return i18nT(edit ? 'components.changeCards.memory_edit_fact' : 'components.changeCards.memory_delete_fact')
 }
 
 const text = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v))

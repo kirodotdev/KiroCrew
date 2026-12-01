@@ -476,6 +476,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_attachments",
         "_attachment_meta",
         "_synthetic_payload",
+        "_text_injected",
         "_replay",
         "_synthetic_recovery_turn",
         "_replays_completion",
@@ -1323,6 +1324,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"ensure_future\(": (
         "dashboard/chat_turn/file_changes.py",
+        "dashboard/chat_turn/mirror_stream_renewal.py",
         "dashboard/chat_turn/queue_cycle.py",
         "dashboard/chat_turn/queue_drain.py",
     ),

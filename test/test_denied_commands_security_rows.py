@@ -651,6 +651,27 @@ class TestRecursiveForceRmFloor:
     def test_descendants_and_partial_flags_stay_allowed(self, command):
         assert is_denied(command.replace("RM", "rm")) is None
 
+    @pytest.mark.parametrize(
+        ("command", "on_windows"),
+        [
+            ("rm -fr /c/", True),
+            ("rm -r -f /c", True),
+            ("rm -fr /c/*", True),
+            ("rm --recursive --force /D/", True),
+            ("bash -c 'rm -fr /c/'", True),
+            ("rm -fr /c/Users/u/work/build", False),
+            ("rm -fr /cc/", False),
+        ],
+    )
+    def test_a_git_bash_drive_root_is_a_root_only_on_windows(
+        self, command, on_windows, monkeypatch
+    ):
+        """Git Bash spells the C: drive root ``/c/``; on Linux and macOS ``/c`` is a folder."""
+        monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
+        assert (is_denied(command) is not None) is on_windows
+        monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", False)
+        assert is_denied(command) is None
+
     def test_nested_open_expansions_are_read_a_bounded_number_of_times(self, monkeypatch):
         """Twenty ``"$( ${`` levels cost a linear number of walks, not 2**20."""
         from kiro_crew.security import rm_floor

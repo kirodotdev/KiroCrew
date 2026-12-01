@@ -1190,7 +1190,7 @@ class TestTheQueryTravelsInTheBody:
     @pytest.mark.asyncio
     async def test_a_get_with_the_query_in_the_url_is_not_a_route(self, tree):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-grep?root={tree}&q=needle")
+            resp = await client.get("/api/file-grep", params={"root": str(tree), "q": "needle"})
             assert resp.status == 405
 
     @pytest.mark.asyncio

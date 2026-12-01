@@ -70,6 +70,8 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'remoteCrewTunnelError.tsx': "a Remote Crew row's connect-failure text (one sentence, the raw error folded under it); zero controls, no setting",
   'BrowserEngineSection.tsx': "the Browser tab's Engine row under More (Harness and Chromium versions) with a Redownload action; status and one action, no setting of its own",
   'BrowserStatusCard.tsx': "the Browser tab's main card (browser, status dot, one state-dependent Install / Retry / Allow / Connect / Disconnect action); it reports the engine and holds no setting",
+  'ComputerUseSetupDialog.tsx': "the Computer Use setup dialog that walks the install and macOS permission steps; it runs setup actions and holds no setting",
+  'ComputerUseSetupStatus.tsx': "the Computer Use tab's setup summary and the setup details under More (status, one primary action, Restart driver / Run check, diagnostics); it reports and acts on the driver and holds no setting",
   'KiroHarnessFallbackNote.tsx': 'informational note ChatPanel mounts above the fallback pickers on a Kiro harness, zero controls',
   'ChannelDisabledPanel.tsx': 'informational placeholder (locked/loading/error states), zero controls',
   'ChannelFolderBackfill.tsx': 'one action button shared by the channel panels; files existing conversations into the folder the OWNING panel configures, and holds no setting of its own',
@@ -364,12 +366,6 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     reason:
       'the Review dialog\'s per-server "Always trust changes to this server" box: part of one ' +
       'approval press, stored with that server\'s launch approval, not a config path',
-  },
-  'McpManagementLaunchReview.tsx': {
-    counts: { input: 1 },
-    reason:
-      'a shared row\'s "Always trust changes to this server" box, shown only to take the ' +
-      'choice off: it lives in the launch approval store, not a config path',
   },
   'SettingsSearch.tsx': {
     counts: { input: 1 },

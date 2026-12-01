@@ -63,6 +63,7 @@ beforeToolCall
 cliCommands
 definePluginEntry
 diffDeclaredSurfaceWidening
+enabledByDefault
 onCapabilities
 onCommands
 onStartup
@@ -233,9 +234,6 @@ PermissionOption
 # The separate KiroCrewApps repository (app-kit-platform.md)
 EditorialAssets
 
-# Browser File System Access API (md-notebook.md)
-showDirectoryPicker
-
 # neonize, the WhatsApp client library (messaging.md)
 build_audio_message
 build_poll_vote_creation
@@ -277,9 +275,6 @@ userSettings
 
 # Prometheus Alertmanager config (ops-mission-control.md)
 webhook_config
-
-# macOS dyld `@loader_path` (pptx-maker.md)
-loader_path
 
 # electron-updater (build/release.md)
 DebUpdater

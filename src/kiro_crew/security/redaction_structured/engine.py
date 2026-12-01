@@ -91,7 +91,7 @@ def scan(
     value_hits, value_opens = detect_identifier_values(text, table.structures, final, low)
     hits += value_hits
 
-    found, op = detect_formats(text, table.formats, final)
+    found, op = detect_formats(text, table.formats, final, origin)
     hits += found
     opens += op
     key_ids = [(h.start, h.end) for h in found if h.rule_id == "aws.access_key_id"]

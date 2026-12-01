@@ -116,6 +116,22 @@ const xt = vi.hoisted(() => {
       this.scrollListeners.push(cb)
       return { dispose: () => { this.scrollListeners = this.scrollListeners.filter(c => c !== cb) } }
     }
+    /** The active buffer's rows: the printed text, how many cells after it
+     *  nothing was printed in, and whether the row continues the one above. */
+    rows: { text: string; empty?: number; wrapped?: boolean }[] = []
+    get buffer() {
+      const rows = this.rows
+      return {
+        active: {
+          length: rows.length,
+          getLine: (i: number) => rows[i] && {
+            isWrapped: rows[i].wrapped === true,
+            // Like xterm: trimming drops the never-printed cells, never a printed space.
+            translateToString: (trimRight?: boolean) => rows[i].text + (trimRight ? '' : ' '.repeat(rows[i].empty ?? 0)),
+          },
+        },
+      }
+    }
   }
   class FakeFitAddon {
     static instances: FakeFitAddon[] = []
@@ -193,7 +209,7 @@ vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => touch.valu
 
 import { skipFocusOnNextShow } from '../utils/terminalQuietShow'
 import LazyCliPanel from '../components/LazyCliPanel'
-import { __forgetTerminalModuleForTests } from '../components/terminalSessions'
+import { __forgetTerminalModuleForTests, copyTerminalOutput } from '../components/terminalSessions'
 import CliPanel, {
   prewarmTerminal,
   __resetTerminalThemeSyncForTests,
@@ -1087,6 +1103,66 @@ describe('CliPanel selection toolbar', () => {
     expect(screen.getByRole('button', { name: COPY_LABEL })).toBeInTheDocument()
   })
 
+  it('stays put and shows Copied when its own Copy is clicked', async () => {
+    // Only the timer is faked: the deferred selection read needs the
+    // synchronous requestAnimationFrame stub.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const { term, container } = mount()
+    term.selection = 'kept'
+    endDrag(container, { x: 200, y: 100 })
+    const copy = screen.getByRole('button', { name: COPY_LABEL })
+    await act(async () => {
+      fireEvent.mouseDown(copy, { clientX: 20, clientY: 250 })
+      fireEvent.mouseUp(copy, { clientX: 20, clientY: 250 })
+      fireEvent.click(copy)
+    })
+    const bar = screen.getByRole('button', { name: COPIED_LABEL }).parentElement as HTMLElement
+    expect(bar.style.left).toBe('140px')
+    expect(bar.style.top).toBe('60px')
+  })
+
+  it('takes the new selection of a drag that ends over it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const writeText = vi.fn(() => Promise.resolve())
+    setClipboard({ writeText })
+    const { term, container } = mount()
+    term.selection = 'first'
+    endDrag(container, { x: 200, y: 100 })
+    const copy = screen.getByRole('button', { name: COPY_LABEL })
+    term.selection = 'second'
+    act(() => {
+      fireEvent.mouseDown(term.element!, { button: 0 })
+      fireEvent.mouseUp(copy, { clientX: 60, clientY: 200 })
+    })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: COPY_LABEL })) })
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('second')
+  })
+
+  it('does not move for a right or middle release', () => {
+    const { term, container } = mount()
+    term.selection = 'kept'
+    const wrap = endDrag(container, { x: 200, y: 100 })
+    for (const button of [2, 1]) {
+      act(() => {
+        fireEvent.mouseDown(term.element!, { button })
+        fireEvent.mouseUp(wrap, { button, clientX: 20, clientY: 250 })
+      })
+    }
+    const bar = screen.getByRole('button', { name: COPY_LABEL }).parentElement as HTMLElement
+    expect(bar.style.left).toBe('140px')
+    expect(bar.style.top).toBe('60px')
+  })
+
+  it('steps aside when the browser menu opens, so it is the only one up', () => {
+    const { term, container } = mount()
+    term.selection = 'kept'
+    endDrag(container, { x: 200, y: 100 })
+    act(() => { fireEvent.contextMenu(term.element!) })
+    expect(screen.queryByRole('button', { name: COPY_LABEL })).toBeNull()
+  })
+
   it('re-measures the toolbar position for a second selection', () => {
     const { term, container } = mount()
     term.selection = 'first'
@@ -1382,6 +1458,28 @@ describe('CliPanel copy on select', () => {
       if (origExecCommand) Object.defineProperty(document, 'execCommand', origExecCommand)
       else delete (document as unknown as Record<string, unknown>).execCommand
     }
+  })
+})
+
+describe('CliPanel Copy all output', () => {
+  it('copies the whole scrollback with wrapped rows rejoined, and confirms in the pane', async () => {
+    const writeText = vi.fn(() => Promise.resolve())
+    setClipboard({ writeText })
+    const { term, sessionId } = mount()
+    term.rows = [
+      { text: '$ ls', empty: 3 },
+      { text: 'a long line that wraps on a ' },
+      { text: 'space', wrapped: true, empty: 2 },
+      // A wide character that did not fit the last column left it empty.
+      { text: 'a中中', empty: 1 },
+      { text: '中', wrapped: true },
+      { text: '$ ' },
+      { text: '', empty: 8 },
+    ]
+    term.selection = 'not this'
+    await act(async () => { copyTerminalOutput(sessionId) })
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('$ ls\na long line that wraps on a space\na中中中\n$')
+    expect(screen.getByTestId('cli-panel-osc52-copied')).toBeInTheDocument()
   })
 })
 

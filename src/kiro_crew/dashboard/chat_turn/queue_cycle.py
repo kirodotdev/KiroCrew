@@ -550,6 +550,7 @@ def _report_run_seconds(slot: _ChatSlot, payload: dict[str, Any]) -> None:
         return
     started = slot._run_started_at
     slot._run_started_at = None
+    slot._run_started_wall = None
     if started is not None and slot._run_started_turns != slot._turns_started:
         payload["run_seconds"] = _run_clock.seconds_since(started)
 
@@ -818,6 +819,7 @@ async def _end_turn_tail(
         slot._turn_channel_narrowed = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
+        slot._turn_row = None
         # The live browser card's turn ends with the agent's: the screencast
         # stops, the input lock opens and the card folds to its done line. The
         # turn was opened by the first ``browser`` op (``handlers/browser_ops``),

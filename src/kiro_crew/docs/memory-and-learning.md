@@ -194,6 +194,18 @@ its rate is no lower than the control's. A line under the table counts the
 would-add lessons by tier and source, including `legacy` rows labelled
 `user_explicit`.
 
+`memory.lesson_topic_index` is read the same way round. Seen is the sampled
+session starts whose rule block left rules out, and changed is the rules the
+index would name. Its miss is a rule in an indexed topic that the same session
+later recalled or re-taught; its control is a hashed sample of the session-start
+lessons. Under `shadow` the model sees no index, so these recalls are the
+baseline `enforce` should beat. A line under the table gives the sampled topics,
+rules and characters, and splits the misses into recalls and re-teaches.
+
+To try the index locally: `kirocrew config set memory.lesson_topic_index shadow`,
+then `kirocrew memory shadow report --stage lesson_topic_index` after some
+sessions. `enforce` shows it; `off` turns it off again.
+
 ## Memory Modes
 
 Each session can operate in one of three memory modes:

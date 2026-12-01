@@ -989,6 +989,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         windows_background_qos=section.read("windows_background_qos", _safe_bool),
         subagent_light_tier=section.read("subagent_light_tier", _safe_bool),
         subagent_light_lean_context=section.read("subagent_light_lean_context", _safe_bool),
+        subagent_memory=section.get("subagent_memory"),
         spawn_min_memory_gb=section.read("spawn_min_memory_gb", _safe_float),
         resource_pressure_gb=section.read("resource_pressure_gb", _safe_float),
         resource_critical_gb=section.read("resource_critical_gb", _safe_float),
@@ -1209,6 +1210,13 @@ def _build_session_config(session_data: dict) -> SessionConfig:
             _safe_float,
             lo=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN,
             hi=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX,
+        ),
+        # An unknown tier loads as the declared default.
+        claude_prompt_cache_ttl=(
+            ttl
+            if (ttl := str(section.get("claude_prompt_cache_ttl")).strip().lower())
+            in _sections.CLAUDE_PROMPT_CACHE_TTL_CHOICES
+            else section.default("claude_prompt_cache_ttl")
         ),
         worker_context_cap=bool(section.get("worker_context_cap")),
         # Clamped on the read, like the sibling floats: 0 is the sentinel for

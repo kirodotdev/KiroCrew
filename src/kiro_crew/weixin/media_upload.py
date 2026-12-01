@@ -1,11 +1,12 @@
 """iLink CDN media upload for the Weixin channel: the outbound half of ``media.py``.
 
-A picture on iLink is never carried in ``sendmessage``. The bytes are encrypted
-under a fresh per-file key, ``getuploadurl`` hands back an upload ticket, the
-ciphertext is POSTed to the WeChat CDN, and the CDN answers with the
-``encrypt_query_param`` the image item then references. This module owns that
-protocol work and nothing about which files may go out, which stays in
-:mod:`kiro_crew.messaging.outbound_files`.
+A picture or file on iLink is never carried in ``sendmessage``. The bytes are
+encrypted under a fresh per-file key, ``getuploadurl`` hands back an upload
+ticket, the ciphertext is POSTed to the WeChat CDN, and the CDN answers with the
+``encrypt_query_param`` the image or file item then references. This module owns
+that protocol work and nothing about which files may go out, which stays with
+the callers (:mod:`kiro_crew.messaging.outbound_files` for a reply's pictures,
+the ``file_send`` gates for a sent file).
 
 AES-128-ECB with PKCS7 is dictated by the remote protocol, exactly as on the
 download side: the CDN stores every object that way and the recipient's client
@@ -24,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from kiro_crew.http_proxy import resolve_proxy
-from kiro_crew.weixin.client import ITEM_IMAGE
+from kiro_crew.weixin.client import ITEM_FILE, ITEM_IMAGE
 from kiro_crew.weixin.media import CDN_BASE_URL, WeixinMediaError
 
 if TYPE_CHECKING:
@@ -32,6 +33,10 @@ if TYPE_CHECKING:
 
 #: ``getuploadurl``'s ``media_type`` for a picture.
 UPLOAD_MEDIA_TYPE_IMAGE = 1
+
+#: ``getuploadurl``'s ``media_type`` for any other file (the iLink reference
+#: clients' value; 2 is video and 4 voice there).
+UPLOAD_MEDIA_TYPE_FILE = 3
 
 #: ``CDNMedia.encrypt_type`` for an AES-128-ECB object.
 ENCRYPT_TYPE_AES_ECB = 1
@@ -88,17 +93,18 @@ def upload_url_from_ticket(
     return build_upload_url(upload_param, filekey, cdn_base_url)
 
 
-async def upload_image(
+async def _upload(
     client: "WeixinClient",
     *,
     to_user_id: str,
     data: bytes,
-    cdn_base_url: str = CDN_BASE_URL,
-) -> dict[str, Any]:
-    """Encrypt and upload one picture; return the ``item_list`` entry that shows it.
+    media_type: int,
+    cdn_base_url: str,
+) -> tuple[dict[str, Any], int]:
+    """Encrypt and upload *data*; return the item's ``media`` reference and the ciphertext size.
 
-    Raises on any failed step, so a caller can name the picture that did not go
-    out instead of reporting it delivered.
+    Raises on any failed step, so a caller can name the file that did not go out
+    instead of reporting it delivered.
     """
     key = secrets.token_bytes(16)
     filekey = secrets.token_hex(16)
@@ -108,7 +114,7 @@ async def upload_image(
     ticket = await client.get_upload_url(
         to_user_id=to_user_id,
         filekey=filekey,
-        media_type=UPLOAD_MEDIA_TYPE_IMAGE,
+        media_type=media_type,
         rawsize=len(data),
         rawfilemd5=rawfilemd5,
         filesize=len(ciphertext),
@@ -119,15 +125,51 @@ async def upload_image(
     # choice as the download in media.fetch_cdn_bytes.
     proxy = await asyncio.to_thread(resolve_proxy, url)
     download_param = await client.upload_cdn_object(url, ciphertext, proxy=proxy)
+    media = {
+        "encrypt_query_param": download_param,
+        # base64 of the hex key: the encoding media.parse_aes_key reads back.
+        "aes_key": base64.b64encode(key.hex().encode("ascii")).decode("ascii"),
+        "encrypt_type": ENCRYPT_TYPE_AES_ECB,
+    }
+    return media, len(ciphertext)
+
+
+async def upload_image(
+    client: "WeixinClient",
+    *,
+    to_user_id: str,
+    data: bytes,
+    cdn_base_url: str = CDN_BASE_URL,
+) -> dict[str, Any]:
+    """Encrypt and upload one picture; return the ``item_list`` entry that shows it."""
+    media, size = await _upload(
+        client,
+        to_user_id=to_user_id,
+        data=data,
+        media_type=UPLOAD_MEDIA_TYPE_IMAGE,
+        cdn_base_url=cdn_base_url,
+    )
+    return {"type": ITEM_IMAGE, "image_item": {"media": media, "mid_size": size}}
+
+
+async def upload_file(
+    client: "WeixinClient",
+    *,
+    to_user_id: str,
+    data: bytes,
+    file_name: str,
+    cdn_base_url: str = CDN_BASE_URL,
+) -> dict[str, Any]:
+    """Encrypt and upload one file; return the ``item_list`` entry that sends it as *file_name*."""
+    media, _ = await _upload(
+        client,
+        to_user_id=to_user_id,
+        data=data,
+        media_type=UPLOAD_MEDIA_TYPE_FILE,
+        cdn_base_url=cdn_base_url,
+    )
+    # ``len`` is the plaintext size, as a string: the shape weixin/attachments.py reads.
     return {
-        "type": ITEM_IMAGE,
-        "image_item": {
-            "media": {
-                "encrypt_query_param": download_param,
-                # base64 of the hex key: the encoding media.parse_aes_key reads back.
-                "aes_key": base64.b64encode(key.hex().encode("ascii")).decode("ascii"),
-                "encrypt_type": ENCRYPT_TYPE_AES_ECB,
-            },
-            "mid_size": len(ciphertext),
-        },
+        "type": ITEM_FILE,
+        "file_item": {"media": media, "file_name": file_name, "len": str(len(data))},
     }

@@ -782,6 +782,11 @@ def _lessons_renderer(
     relevance = _relevance_rule.configured_mode()
     if relevance != _relevance_rule.MODE_OFF:
         order["relevance_rule"] = relevance
+    from kiro_crew import memory_lesson_topic_index as _topic_index
+
+    topic_mode = _topic_index.configured_mode()
+    if topic_mode != _topic_index.MODE_OFF:
+        order["lesson_topic_index"] = topic_mode
     if member_vectors is not None:
         member_store = member_vectors
 

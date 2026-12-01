@@ -185,7 +185,7 @@ class TestRowShape:
             )
         assert [r["model_name"] for r in rows] == ["a"]
         # The over-long id is refused and SAID: a duplicate and a blank are not.
-        assert [r.getMessage() for r in caplog.records] == [
+        assert [r.getMessage() for r in caplog.records if r.name == catalog.logger.name] == [
             f"KAS model select refused 1 option(s): over {model_registry.ADVERTISED_MODELS_MAX_IDS} "
             f"ids or over {model_registry.ADVERTISED_MODEL_ID_MAX_CHARS} chars"
         ]
@@ -200,7 +200,7 @@ class TestRowShape:
     def test_a_clean_select_logs_nothing(self, caplog):
         with caplog.at_level(logging.WARNING, logger=catalog.logger.name):
             catalog.catalog_rows_from_session(_select([_option("auto"), _option("a")]))
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == catalog.logger.name] == []
 
     def test_text_fields_are_clamped(self):
         wide = "d" * (model_registry.ADVERTISED_MODEL_ID_MAX_CHARS * 2)

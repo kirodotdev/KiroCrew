@@ -178,7 +178,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
 from kiro_crew.atomic_write import read_bytes_with_retry
-from kiro_crew.mate_worker import MATE_WORKER_AGENT
+from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 from kiro_crew.providers.mirrors.codex import drop_unadvertised_transports
 from kiro_crew.sandbox import detect_backend, wrap_argv, wrap_argv_async
 
@@ -427,11 +427,13 @@ def _parse_codex_version(text: str) -> tuple[int, int, int] | None:
 
     Upstream prints ``codex-cli 0.147.0`` and a vendor build ``0.165.0.810
     (stable)``; both carry the triple this compares. A whitespace token counts
-    when its first three dot-separated parts are all ASCII digits.
+    when its first three dot-separated parts are all ASCII digits and at most
+    nine characters long, so a longer run is skipped as unreadable rather than
+    raising out of ``int``.
     """
     for token in (text or "").split():
         parts = token.split(".")
-        if len(parts) >= 3 and all(p.isascii() and p.isdigit() for p in parts[:3]):
+        if len(parts) >= 3 and all(p.isascii() and p.isdigit() and len(p) <= 9 for p in parts[:3]):
             return int(parts[0]), int(parts[1]), int(parts[2])
     return None
 
@@ -703,9 +705,9 @@ class CodexHarness(MembershipHarness):
     #: spawn, or empty string when no override was computed.  Consumed by
     #: :meth:`apply_spawn_env` which runs on the spawn worker after the full env
     #: (including ``agent.env``) is assembled.
-    #: ``(home, work_dir)`` of a helper spawn (background agent, tool-less spec or
-    #: Bot worker), whose MCP servers :meth:`apply_spawn_env` disables; ``None``
-    #: otherwise.
+    #: ``(home, work_dir)`` of a helper spawn (background agent, tool-less spec,
+    #: Bot worker, Bot's own chat or conductor), whose MCP servers :meth:`apply_spawn_env`
+    #: disables; ``None`` otherwise.
     _helper_spawn: tuple[Path, str | Path | None] | None = None
 
     backend = ACP_BACKEND_CODEX
@@ -809,12 +811,15 @@ class CodexHarness(MembershipHarness):
         is_background = ctx.agent == _bg_agent
         # A tool-less helper (a spec that mounts nothing) gets the same override:
         # it can call no MCP tool, so the operator's servers would start for
-        # nothing. So does a Bot's worker, so from codex-acp 2.8.0 it starts none
-        # of the config.toml servers beside its grant. codex keys agent and
-        # spec_generation per process, so no chat shares it.
+        # nothing. So do a Bot's worker, a Bot's own chat and a conductor, so from
+        # codex-acp 2.8.0 none starts any of the config.toml servers beside the
+        # servers Crew mounts. codex keys agent and spec_generation per process, so
+        # no other chat shares it.
+        from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
+
         is_helper = (
             is_background
-            or ctx.agent == MATE_WORKER_AGENT
+            or ctx.agent in (MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES)
             or await asyncio.to_thread(_spawn_spec_is_toolless, ctx.agent, ctx.work_dir)
         )
 
@@ -1113,7 +1118,8 @@ class CodexHarness(MembershipHarness):
         reaches only the session's own thread, so codex starts every server in
         the user's ``config.toml`` for that title thread. The generator skips a
         session whose title is explicit, and codex-acp's ``/rename`` command,
-        handled without a Codex turn, sets one. A chat keeps its generated title.
+        handled without a Codex turn, sets one. A Bot's own chat and a conductor's
+        are helpers here too; any other chat keeps its generated title.
 
         codex-acp below :data:`TITLE_GENERATOR_SINCE` has no title generator, and
         would run ``/rename`` as a model turn, so it is sent nothing. An adapter

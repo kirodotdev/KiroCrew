@@ -136,6 +136,7 @@ run_id`.
 async def agent(
     self, prompt: str, *, label=None, phase=None, schema=None, model=None,
     agent=None, effort=None, cwd=None, session=None, nudge=None, backend=None,
+    memory=False,
 ) -> AgentResult
 ```
 
@@ -190,7 +191,14 @@ and attributes their usage rows, as that agent, and the spawn gate vets that
 agent. The `kirocrew` floor, a carrier bound to a member and an app's own agent
 (its chat runs a launch copy no step session carries) and a template with no
 user-level spec (one only a checkout declares) give no default, so those steps run
-the configured pool agent.
+the configured pool agent. Such a step starts as the pool's agent when it claims
+a queued warm-pool process and as the literal `kirocrew` when it cold-starts, so
+`agent_exec.vet_step_spawn` asks `capabilities.spawn` about each of those names
+(`agent_exec.unnamed_step_agents`; the pool's agent only while the warm pool is
+sized or still holds a process, and never on the pooled `wf-pool:` leg or a
+`backend=` step, which always cold-start) and refuses the step when the `agents` scope
+leaves out either one. An unnamed step is never asked about as `""`, which the
+scope does not read.
 
 `effort` is the step's reasoning effort. Both shipped adapters
 (`agent_exec.build_agent_fn`, `agent_pool.build_pooled_agent_fn`) hand it to
@@ -229,6 +237,15 @@ backend (`<name>@<backend>`), because a live session cannot change harness. With
 `model=`, the session's model comes from the default-model ladder scoped to that
 backend, which is auto when nothing is pinned for it. The spawn and cwd gates and
 the run's memory scope apply as to any other step.
+
+`memory=True` makes the step load the memory group (preferences, stored facts,
+history, episodes, memory index) whatever `agent.subagent_memory` says. Unset, the
+setting decides in `WorkflowMemoryScope.prompt` (`inclusion.child_groups`): `full`
+(default) loads it, `shadow` loads it and logs each memory block's size on the step's
+first turn, `withhold` builds with `CHILD_GROUPS_WITHOUT_MEMORY`. Only a `True` adds
+`memory` to the call's options, so a call that does not ask keeps its replay
+fingerprint. Memory is injected when a session starts, so a named `session=` is scoped
+to it (`<name>#memory`, after any `@<backend>`). The author turn always loads memory.
 
 > Open question: the per-call `nudge` dict is part of the frozen signature and
 > reaches `opts`, but neither shipped `agent_fn` reads it, so today it has no
@@ -1290,7 +1307,9 @@ PATCH and DELETE routes answer 409 `workflow_definition_builtin`, and a
 `workflow.update` card is refused as `builtin`. A folder record's own `builtin`
 field is dropped on read, so only the package tier is built in. The first
 built-in, `ci-red-triage`, is read-only by instruction (every node prompt
-carries the read-only charter and marks CI text as untrusted data; the nodes run
+carries the read-only charter and marks CI text as untrusted data, inside a
+`<check>` fence whose `<` and `>` in the data are escaped so the data cannot close
+it; the nodes run
 with the default agent's tools under the usual sandbox and permission gate): a collect node lists the red checks, a
 pipeline classifies each (`pr`, `main`, `flake`, `infra`, `timeout`) and looks
 for an open fix PR when the cause is `main`, and the script maps each cause to an
@@ -1710,6 +1729,7 @@ never spawns `kiro-cli` in tests. Two production adapters:
   A `session=<key>` call bypasses the pool entirely, since it needs a stable named
   session rather than a reset-between-uses worker. So does a `backend=` call: every
   warm worker runs the default harness, so it runs on a one-shot unpooled session.
+  A `memory=True` call does too: warm workers follow the setting.
 
   Per-call `agent` / `model` / `cwd` / `effort` overrides each get their **own** warm
   sub-pool, so a multi-specialist fan-out still gets warm reuse per specialist and
@@ -1815,9 +1835,15 @@ caller class:
   `/run_intent`, `/definitions/{ref}/run`, `/runs/{run_id}/rerun`): a dashboard-user request (no
   `internal_auth`, `app == ""`) must be the dashboard owner
   (`require_owner_dashboard_request`, 403 `owner_only`). An `X-Internal-Secret`
-  loopback caller (the chat `workflow_*` MCP tools) and a manifest-scoped app token
-  keep the controls that already govern them. `POST /api/spawn` and
-  `POST /api/crons` gate the dashboard-user class the same way.
+  loopback caller (the chat `workflow_*` MCP tools) keeps the controls that already
+  govern it. `POST /api/spawn` and `POST /api/crons` gate the dashboard-user class
+  the same way.
+- **App-owned callers** are refused on every workflow route that runs
+  `_private_memory_refusal` (launch, author, list, detail, cancel, rerun) with 403
+  `dashboard_user_required` and an error that says why: an app token, and an
+  internal caller whose session an app owns, such as a script cron the app
+  registered with `ctx.cron.add_job` (`derive_caller_app` reads the job's
+  `created_by="app:<name>"`). Pinned by `test/test_workflow_definition_handlers.py`.
 - **Definition create and update, run promotion, and update from a run** (its
   preview included) are owner-only for every caller.
 - **Run list, detail, cancel and rerun** go through `workflow_memory.authorize_run`
@@ -1917,7 +1943,10 @@ under the same two checks, both read by `inject_bound_workflow_result` before it
 creates the slot. The default title and unfiled placement apply only when the
 line has none or could not be read, and a usable argument always wins over the stored
 value. From the same read
-the slot takes the line's workspace and Crew Mode conductor; its agent namespace
+the slot takes the line's workspace and Crew Mode conductor, and its pin, tags
+and colour (`tab_marks.seed_tab_marks`, through the codec's own readers),
+which the line holds as the tab's own, so its first save does not write the chat
+unpinned, untagged and uncoloured; its agent namespace
 (`agent_kind`) is the one of the agent it gets from the run's record (`member`
 for a member's name, else `template`). Only the delivery that creates
 the fallback slot titles and files it: a re-fire into an existing one leaves its

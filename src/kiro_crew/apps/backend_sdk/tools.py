@@ -5,15 +5,22 @@ own children, looked up at call time so a lookup tightened later reaches the app
 the wheel. They run in the caller's process and read only what that process can
 already read (a few ``stat`` calls on fixed directories, the caller's own ``PATH`` and
 home directory), so none of them adds reach; they only stop an app from running a
-tool that a planted ``PATH`` entry chose.
+tool that a planted ``PATH`` entry chose. The Node lookups and the argv for a Python
+child of the gateway's own interpreter are here too (seam level 22); the argv is a list
+the caller runs, and building it starts nothing.
 """
 
 from __future__ import annotations
+
+import os
 
 from kiro_crew import env, platform_compat
 
 __all__ = [
     "agent_template_host_values",
+    "find_node_tool",
+    "isolated_python_argv",
+    "node_bin_dirs",
     "nvm_version_bin_dirs",
     "trusted_git_bin",
     "trusted_system_bin",
@@ -66,6 +73,55 @@ def nvm_version_bin_dirs() -> tuple[str, ...]:
     Node search list.
     """
     return tuple(env.nvm_version_bin_dirs())
+
+
+def node_bin_dirs() -> tuple[str, ...]:
+    """Every folder holding a version-manager-installed ``node``, best first (level 22).
+
+    ``kiro_crew.env.node_bin_dirs``, looked up at call time: the operator's
+    ``KIROCREW_NODE_BIN_DIR`` override, then the folder the gateway's own Node setup
+    recorded in the data home, then the newest version under each version manager (mise,
+    asdf, nvm, fnm, and Volta and the nodejs.org installer on Windows), then the
+    standalone Node trees. It walks the filesystem once per process and keeps the
+    answer, so call it off the event loop.
+    """
+    return tuple(env.node_bin_dirs())
+
+
+def find_node_tool(name: str, base_path: str | None = None) -> str | None:
+    """The absolute path of a Node tool (``node``, ``npm``, ``npx``), or ``None`` (level 22).
+
+    ``kiro_crew.env.find_node_tool``, looked up at call time: :func:`node_bin_dirs`
+    first, then *base_path* (the caller's ``PATH`` when ``None``). Absolute because
+    on Windows ``npm`` is ``npm.CMD``, which a child cannot be started from by its
+    bare name. Treat ``None`` as "Node is not installed" and say so.
+    """
+    found = env.find_node_tool(name, base_path)
+    return found if isinstance(found, str) and found else None
+
+
+def isolated_python_argv(
+    *args: str,
+    executable: str | os.PathLike[str] | None = None,
+    force_isolation: bool = False,
+) -> list[str]:
+    """The argv for a Python child of the gateway's own interpreter, user site off (level 22).
+
+    ``kiro_crew.platform_compat.isolated_python_argv``, looked up at call time:
+    ``[sys.executable, "-s", *args]`` (or *executable*), so a package in the
+    user's own site directory cannot shadow one the child imports. ``-s`` keeps
+    ``PYTHONPATH`` and the working-directory import path; an argv that already
+    carries ``-s`` or ``-I`` is kept as it is. On an interpreter that is not the
+    bundled one and that allows the user site, ``-s`` is added only with
+    ``force_isolation``, since the gateway itself may be installed there; pass it
+    only when the child's import path comes from ``PYTHONPATH`` or a script path.
+    It builds a list and starts nothing.
+    """
+    return list(
+        platform_compat.isolated_python_argv(
+            *args, executable=executable, force_isolation=force_isolation
+        )
+    )
 
 
 def agent_template_host_values() -> dict[str, str]:

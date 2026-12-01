@@ -326,6 +326,8 @@ def _skill_scope(
     spec_dir: Path,
     work_dir: str | Path | None,
     notices: list[str] | None = None,
+    *,
+    session_dir: str | Path | None = None,
 ) -> tuple[tuple[dict[str, Any], ...], tuple[str, ...]]:
     """The ``skill`` deny rules and the extra ``skill://`` resources that give this
     KAS session its kiro-cli skill set.
@@ -337,19 +339,30 @@ def _skill_scope(
     here never costs the session, but it never widens the skill set either: when
     the scope or its rules cannot be worked out, every skill is denied except the
     copies already made, the error is logged, and *notices* gets one line.
+    *session_dir* is the session's own ``cwd``, whose workspace skills KAS loads
+    (``skill_scope_rules``); the scope itself is still read against *work_dir*.
     """
     from kiro_crew.acp import kas_skill_scope
 
-    def _failed(copy_names: list[str]) -> tuple[dict[str, Any], ...]:
+    def _failed(
+        copy_names: list[str], cause: Exception | None = None
+    ) -> tuple[dict[str, Any], ...]:
         logger.warning(
             "KAS skill scope for %r failed; the session gets no skill but its copies",
             agent,
             exc_info=True,
         )
         if notices is not None:
+            if str(cause) == kas_skill_scope._NO_SAFE_WALK:
+                advice = (
+                    "This platform cannot check this project's skills safely, "
+                    "so starting a new chat will not change that."
+                )
+            else:
+                advice = "Start a new chat to try again."
             notices.append(
                 f"⚠ Crew could not work out which skills agent {agent} may use, "
-                "so its skills are off for this session. Start a new chat to try again."
+                f"so its skills are off for this session. {advice}"
             )
         rule: dict[str, Any] = {"capability": kas_skill_scope.SKILL_CAPABILITY, "effect": "deny"}
         # Only literal names can be ``exclude`` entries, and one rule holds a bounded
@@ -372,10 +385,13 @@ def _skill_scope(
         copies = []
     try:
         rules = kas_skill_scope.skill_scope_rules(
-            globs, work_dir=work_dir, also_allowed=frozenset(c.name for c in copies)
+            globs,
+            work_dir=work_dir,
+            also_allowed=frozenset(c.name for c in copies),
+            session_dir=session_dir,
         )
-    except Exception:  # see the docstring: only the copies stay usable
-        return _failed([c.name for c in copies]), tuple(c.uri for c in copies)
+    except Exception as exc:  # see the docstring: only the copies stay usable
+        return _failed([c.name for c in copies], exc), tuple(c.uri for c in copies)
     return tuple(rules), tuple(c.uri for c in copies)
 
 

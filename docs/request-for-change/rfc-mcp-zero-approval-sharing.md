@@ -6,7 +6,7 @@ created: 2026-11-27
 last-audited: 2026-11-27
 audited-at: dcd82d6bbf
 doc-pr: null
-implementation-prs: []
+implementation-prs: [43846, 43776, 44003]
 tracking-issues: [42105, 40319]
 supersedes: []
 superseded-by: []
@@ -14,8 +14,13 @@ superseded-by: []
 
 # RFC: Zero-approval MCP sharing
 
-**Status:** draft. Nothing here is on main. The code is written on three pushed
-branches with no pull request yet (§9). Every reference to main was read at
+**Status:** draft. PR 1 of §9 (auto-share, no approval, global sandbox, live
+watcher) is on main as [#43846](https://github.com/kirodotdev/KiroCrew/pull/43846):
+`mcp_gateway.enabled` defaults to true and a shared backend starts with no
+approval card. PR 3 (folder and roots scoping, stateful servers) is on main as
+[#43776](https://github.com/kirodotdev/KiroCrew/pull/43776), from `feat/mcp-folder-scope`
+(`mcp_gateway/backend_caller_scope.py`). PRs 2 and 4 are not on main. Follow-up 4 (§13) is on main as
+[#44003](https://github.com/kirodotdev/KiroCrew/pull/44003). Every reference to main was read at
 `origin/main` `dcd82d6bbf`. A citation names the file and the symbol, not a line
 number. Paths that start with `src/`, `docs/` or `test/` are from the repository
 root; every other path is under `src/kiro_crew/`. Branch heads are named by the
@@ -233,6 +238,11 @@ Branch `feat/mcp-auto-share-approve`, tested heads `643f8ecaa11c` and
   `mcp_gateway/mate_overlays.py`) are auto-shared like any other declaration.
   That folder has no OS seal in sessions, and the maintainer accepts the risk
   this leaves (§6 item 5) rather than add a sandbox seal in this design.
+  One exception (maintainer, 2026-11-28): a crewmate-declared server whose env
+  holds a `secret://` reference is neither auto-shared nor auto-admitted. Only
+  the gateway resolves that reference, so sharing it would hand a launch a
+  session wrote a vault secret. It stays per chat, where the reference refuses
+  to start (follow-up 5).
 - **Agent add card.** An add card that keeps a new local server per chat records
   `stub_overrides[name] = false`, so auto-share does not share what the person
   just chose to keep per chat.
@@ -286,15 +296,18 @@ implement this yet; PR 1 adds it.
   wrapped process. `e0e784ea821f` still exempts browsers on macOS, and
   `fb0e016bdec1` drops the exemption but does not add `--no-sandbox` yet, so
   shared playwright fails there; auto-share `467e7f360c9c` carries this
-  decision. puppeteer gets no such flag
-  (decision C, §5.4).
+  decision. A shared puppeteer server gets the same through its env
+  (decision C, as reversed, §5.4).
 - The wrap is refused, and the server falls back to one copy per chat inside the
   chat's sandbox, when no sandbox can be built, when a declared loader variable
   (`LD_*`, `DYLD_*`) differs from the daemon's own, or when the launcher would
   scrub a declared env key. A refused wrap never falls back to an unwrapped run.
-  The one unwrapped case is the operator's own no-isolation opt-in, where
-  `wrap_argv` applies no confinement and per-chat copies are unsandboxed too.
-- Windows is unchanged.
+  A wrap that confined nothing (`wrap_argv` returned the argv as it was: the
+  operator's no-isolation opt-in, or an in-sandbox marker the daemon
+  inherited) is refused the same way, so a shared backend is never wider than
+  a per-chat copy; the daemon drops an inherited marker at start.
+- Windows is unchanged: there is no OS sandbox to wrap with, and shared
+  backends start as they do today.
 
 What the sandbox gives a shared backend, checked inside the profile: the
 credential homes the profile masks stay masked, the Kiro Crew `.env` is an empty
@@ -399,14 +412,19 @@ Same branch.
   recorded as the new hazard `single_page_browser`. A backend already shared by
   two or more chats is recycled, and each chat gets a private copy through the
   existing hazard retreat.
-- **Decision C (maintainer, 2026-11-27): shared puppeteer does not get
-  `allowDangerous` by default.** server-puppeteer refuses launch options that
-  weaken Chrome unless the caller passes `allowDangerous: true`. The gateway
-  does not add it. Reason: on main puppeteer already fails inside the Linux chat
-  sandbox ("no usable sandbox", §8.1), and on the hosted dev box it refused its
-  launch options without `allowDangerous` (§8.2). Leaving it off is therefore
-  no regression, and turning it on by default would weaken the browser for
-  every chat that shares it.
+- **Decision C (maintainer, 2026-11-27; reversed by the owner on 2026-11-28):
+  a shared puppeteer server gets Chrome's sandbox turned off the way shared
+  playwright does.** server-puppeteer reads `PUPPETEER_LAUNCH_OPTIONS` (JSON
+  launch options) and refuses a dangerous argument such as `--no-sandbox`
+  unless `ALLOW_DANGEROUS` is `true`. For a shared backend that runs inside our
+  OS sandbox (Linux, macOS; not Windows), the gateway sets
+  `PUPPETEER_LAUNCH_OPTIONS={"args": ["--no-sandbox"]}` and
+  `ALLOW_DANGEROUS=true`, and nothing else. It sets neither when the server's
+  own declaration already sets either key. Our sandbox stays on and still holds
+  the whole process tree. The first decision left puppeteer failing inside the
+  sandbox, as it does per chat on main (§8.1, §8.2); the owner reversed it so a
+  shared puppeteer server works. The cost: with `ALLOW_DANGEROUS` on, a tool
+  call may also pass other dangerous launch options to that browser.
 - sequential-thinking is not serialized: its shared history has no read-modify-write
   step, so concurrent calls do not change the fields a chat uses (§2.4).
 
@@ -544,8 +562,9 @@ code, not read from an editable file.
   `.kiro/settings/mcp.json`. A changed project server still needs the owner's
   approval card (`dashboard/handlers/project_mcp_approve.py`) before it starts.
 - A server whose env puts a `secret://` value under a name the sandbox launcher
-  scrubs (keys starting `AWS_SECRET`, `AWS_SESSION`, `GNUPGHOME`,
-  `GIT_ASKPASS`, and `SSH_AUTH_SOCK` unless the operator named it) does not
+  scrubs (keys starting `AWS_ACCESS_KEY_ID`, `AWS_SECRET`, `AWS_SESSION`,
+  `AWS_SECURITY_TOKEN`, `GNUPGHOME`, `GIT_ASKPASS`, and `SSH_AUTH_SOCK` unless
+  the operator named it) does not
   start, shared or per chat. This fails closed; the daemon log names the keys and
   says to declare the secret under another env name.
 - The launch store still records every launch, so what ran stays auditable even
@@ -583,7 +602,8 @@ not show it. The tables below come from the earlier heads named in their
 columns. All four machines then retested auto-share `467e7f360c9c`, folder-scope
 `6891bfcc8ff7` and daemon `05369284137f`. Every failure left on those heads is
 accepted by the maintainer or parked, and is listed in §10 (items 4, 12, 13
-and 14; item 14 is decision C in §5.4). Each code pull request still carries its own results
+and 14; item 14, shared puppeteer, is decision C in §5.4, which the owner reversed on
+2026-11-28 so the code now turns Chrome's own sandbox off for it). Each code pull request still carries its own results
 for its final head.
 
 ### 8.1 Linux cloud VM (external servers)
@@ -720,8 +740,9 @@ Exit criteria, testable on each machine:
 1. **Chrome inside the sandbox.** Decided 2026-11-27 (§5.2, decision B): no
    browser exemption; shared playwright-mcp gets `--no-sandbox` unless its
    declaration chose; no seccomp change. It is in auto-share `467e7f360c9c`,
-   which all four machines retested. puppeteer still fails inside the sandbox,
-   as on main; the maintainer leaves it so (decision C).
+   which all four machines retested. Shared puppeteer gets Chrome's sandbox
+   turned off too (decision C, reversed by the owner on 2026-11-28); not yet
+   retested on the machines.
 2. **Roots on a server with its own folders.** On `7624c9298a58` a
    server-filesystem launched with folder arguments loses them once the gateway
    answers roots; and on macOS roots dropped a folder an open chat still used.
@@ -773,8 +794,10 @@ Exit criteria, testable on each machine:
 13. **A server deleted while the gateway is down lingers** in the agent specs
     after the next start. The maintainer reports main behaves the same; no run
     in §8 checked main for it. Deferred to a follow-up pull request.
-14. **Shared puppeteer fails** in the sandbox (decision C), as it does per chat
-    on main. The maintainer leaves it.
+14. **Shared puppeteer in the sandbox.** Decision C reversed by the owner on
+    2026-11-28: a wrapped puppeteer server gets `--no-sandbox` through
+    `PUPPETEER_LAUNCH_OPTIONS` and `ALLOW_DANGEROUS=true` unless its declaration
+    sets either. Per chat on main it still fails, as before.
 
 ## 11. Backward compatibility
 
@@ -850,4 +873,9 @@ Low-cost changes taken from the survey, each its own later pull request.
 4. **Answer an unroutable server request with `-32601` while the per-chat copy
    starts.** Closes the gap that the old shared process waits on a request no
    chat will answer during a hazard retreat. Low: one error frame back to the
-   backend; the retreat itself is unchanged.
+   backend; the retreat itself is unchanged. On main:
+   `mcp_gateway/backend_routing.py:_reply_to_server_request` answers `-32601`.
+5. **A way to admit a crewmate server that uses a vault secret.** Its cost
+   today: such a server does not run at all, shared or per chat, since the
+   gateway does not admit it by itself and no approval step is left to admit
+   it. Needs a person's look at the launch, or a seal on the crewmate folder.

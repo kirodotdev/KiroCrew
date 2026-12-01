@@ -879,8 +879,10 @@ async def test_owner_member_open_pins_only_its_unambiguous_canonical_session(
         state.conversation_log.append(
             f"dashboard:{legacy_slot_key}", "user", "existing member discussion"
         )
-        state.conversation_log.update_metadata(
-            f"dashboard:{legacy_slot_key}", {"agent": "reviewer"}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            f"dashboard:{legacy_slot_key}",
+            {"agent": "reviewer"},
         )
     elif prior == "private":
         bind_private_session_store(key, writer)
@@ -1419,7 +1421,9 @@ async def test_linked_member_hydrates_provider_template_and_keeps_its_memory(
     log = ConversationLog()
     key = "dashboard:linked-writer"
     bind_private_session_store(key, writer)
-    log.update_metadata(key, {"memory_store": writer, "agent": recorded_agent})
+    await asyncio.to_thread(
+        log.update_metadata, key, {"memory_store": writer, "agent": recorded_agent}
+    )
     expected = "kirocrew"
     assert persisted_session_agent(log, key) == expected
     await handler._hydrate_thread_overrides(key, log)
@@ -1465,7 +1469,11 @@ async def test_linked_channel_refuses_private_memory_before_provider_and_display
     turn = _turn(renderer)
     builder = _CtxBuilder()
     builder.conversation_log = ConversationLog()
-    builder.conversation_log.update_metadata(turn.session_key, {"memory_store": "missing-private"})
+    await asyncio.to_thread(
+        builder.conversation_log.update_metadata,
+        turn.session_key,
+        {"memory_store": "missing-private"},
+    )
 
     await drive_turn(turn, sessions=sessions, ctx_builder=builder)
 

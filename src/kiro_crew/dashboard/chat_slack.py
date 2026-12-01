@@ -48,8 +48,8 @@ from kiro_crew.slack.format import (
     build_options_selected_blocks,
     escape_mrkdwn,
     extract_options,
-    render_for_slack,
 )
+from kiro_crew.slack.no_stream_reply import post_reply_text
 from kiro_crew.slack.outbound import OPTIONS_FALLBACK_TEXT, PostedOptions
 
 logger = logging.getLogger(__name__)
@@ -125,19 +125,6 @@ _USER_ICON = "\U0001f9d1"
 _AGENT_ICON = "\U0001f916"
 
 
-def _format_backfill_parts(content: str, icon: str) -> list[str]:
-    """Render one transcript row into postable Slack parts, icon included.
-
-    Thin delegate to :func:`kiro_crew.slack.format.render_for_slack`, which owns
-    the redact/convert/split ordering. The icon is passed as the prefix rather
-    than prepended afterwards: decorating a maximally-sized part after the split
-    pushes it past ``SLACK_MSG_LIMIT`` by the width of the icon plus its space.
-    """
-    return render_for_slack(
-        strip_control_comments(content), prefix=f"{icon} ", redactor=redact_via_context
-    )
-
-
 async def drain_slack_backfill(
     state: DashboardState,
     slot: Any,
@@ -195,6 +182,27 @@ async def drain_slack_backfill(
             logger.debug("slack backfill: post failed", exc_info=True)
             return False
 
+    async def _post_row(content: str, icon: str) -> bool:
+        """Post one transcript row, the icon naming who spoke starting each post.
+
+        :func:`post_reply_text` owns the redact/convert/split ordering, and
+        charges the icon against each text part's limit. Best-effort, as
+        ``_post`` is.
+        """
+        try:
+            await post_reply_text(
+                client,
+                channel,
+                strip_control_comments(content),
+                thread_ts,
+                prefix=f"{icon} ",
+                redactor=redact_via_context,
+            )
+        except Exception:
+            logger.debug("slack backfill: post failed", exc_info=True)
+            return False
+        return True
+
     async def _post_options(
         choices: list[str], *, interactive: bool, row_ts: str | None = None
     ) -> str | None:
@@ -245,9 +253,8 @@ async def drain_slack_backfill(
     for row in selection.first_turn:
         icon = _USER_ICON if row.get("role") == "user" else _AGENT_ICON
         content, choices = await _backfill_row_parts(row)
-        for part in _format_backfill_parts(content, icon):
-            if not await _post(part):
-                return
+        if not await _post_row(content, icon):
+            return
         if choices:
             # The opening turn is superseded by definition — spent, never live.
             await _post_options(choices, interactive=False)
@@ -278,9 +285,8 @@ async def drain_slack_backfill(
     for idx, row in enumerate(selection.recent_rows):
         icon = _USER_ICON if row.get("role") == "user" else _AGENT_ICON
         content, choices = await _backfill_row_parts(row)
-        for part in _format_backfill_parts(content, icon):
-            if not await _post(part):
-                return
+        if not await _post_row(content, icon):
+            return
         if choices:
             posted_ts = await _post_options(
                 choices, interactive=idx == newest, row_ts=row.get("ts")
@@ -339,7 +345,7 @@ def _split_backfill_options(row: dict[str, Any]) -> tuple[str, list[str]]:
     choice through ``redact_for_display``, which canonicalises the form Slack
     actually shows (ANSI, emphasis and backtick splits, link markup) before
     scanning — strictly stronger than redacting the raw bytes here, and the body
-    is covered by ``_format_backfill_parts``. Duplicating the ordering in this
+    is covered by ``post_reply_text``. Duplicating the ordering in this
     function would let the two copies drift apart.
     """
     content = backfill_content(row)

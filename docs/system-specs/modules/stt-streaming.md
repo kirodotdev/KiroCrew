@@ -33,10 +33,10 @@ The batch endpoint's response contract: a decode that heard nothing
 (`transcribe_audio` returns `""`) is `200 {"text": ""}`; a failed decode
 (`transcribe_audio` returns `None`) or an unexpected error is `500` with
 `code: "stt_transcription_failed"` (`handlers/core_stt_access.py:_CODE_STT_FAILED`). The
-meetings audio import folds both into one failure: any falsy transcript, including
-`""` and a segmented over-cap import where a segment failed or was silent, is a
-`502` with `code: "transcription_failed"`
-(`apps/builtins/meetings/backend/routes/audio_import.py`).
+Meetings app's audio import, which calls `transcribe_audio` from its own repository,
+folds both into one failure: any falsy transcript, including `""` and a segmented over-cap
+import where a segment failed or was silent, is a `502` with
+`code: "transcription_failed"`.
 
 Compressed files are decoded by a minimal audio-only FFmpeg executable
 (`scripts/build-ffmpeg.sh`, published once per bump by
@@ -134,6 +134,12 @@ New work goes to the owner of its responsibility:
 | `transcribe_ffmpeg` | the decoder's execution path: resolving the executable to run (bundled image, fixed system directories, store), the authenticated private snapshot it runs from, the spawn, the exit description, the reap and the temporary-output cleanup |
 | `transcribe_aws` | the `transcribe` provider: its client-library availability, the profile credential resolver, the streaming transcription and the custom-vocabulary listing |
 | `transcribe_local` | the on-device providers: the `local` recogniser's WAV read, transcode and language, and the `apple` lane |
+
+The `local` recogniser's WAV read (`transcribe_local._pcm_from_wav`) folds a
+multichannel 16 kHz int16 file to mono in slices of `_WAV_SLICE_BYTES` (8 MiB) of
+raw int16. The frames per slice shrink as the channel count grows, so one slice's
+memory stays bounded whatever the channel count. Tests patch that constant down to
+kilobytes to cross a slice boundary without holding tens of MiB on an xdist worker.
 
 Legacy provider values and the loader behavior for persisted values are in
 [Legacy provider values](#legacy-provider-values).

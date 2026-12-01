@@ -142,7 +142,16 @@ with one warning and adds them to `dropped_events` once the log builds.
 `critical=True` writes, reads and maintenance calls (`recent`,
 `verify_integrity`, `prune`, `flush`) raise the construction error, and the
 startup warm logs it. The next `sel()` tries to build the log again. A
-construction error that is not an `OSError` still raises from `sel()`.
+trust-root key shorter than 32 bytes raises `SelHmacKeyTooShort` (a
+`RuntimeError`) from construction, and `sel()` answers it with
+`_UnsignableSecurityEventLog`: the same drop-and-raise contract, signing nothing
+with the weak key, with its one warning naming the key file and the repair
+(restore it from backup, or remove it to start a new chain). Its `recent` still
+reads the live log, unverified, and leaves rotated segments out, since admitting
+one needs the key. `sel_key_problem()` returns that repair line, so
+`kirocrew security events` prints it as a warning above the events it lists and
+`kirocrew security verify` prints it and exits 1. Any other construction error
+that is not an `OSError` still raises from `sel()`.
 
 Private-member authorization denials keep their typed 403 responses even when
 SEL initialization or event submission fails. Their shared denial audit resolves
@@ -205,7 +214,7 @@ Every process that writes the log can rotate and trim it, each at its own moment
 |---------|---------------|--------|
 | Slack handler | `tool_invocation` rows (`operation` = tool name; `outcome` invoked / denied / approved / rejected / …) for tool calls and every permission decision | `slack/handler_runtime/permission_ladder.py` |
 | Dashboard chat | `tool_invocation` rows (`operation` = tool name; `outcome` invoked, `refined` and every permission decision). A `tool_call_update` writes `refined` only when it changes the call's title or kind from the values last recorded for that `tool_call_id` in the turn; a field the update omits keeps the recorded value. An id the turn cannot tie to exactly one call (too long, past the turn's id cap, or shared by two calls after redaction) logs every update | `dashboard/chat_turn/tool_rows.py` (invoked, refined), `tool_approval.py` and `permission_prompt.py` (the permission decisions) |
-| Transport permission floor | `tool_invocation` refusals from `permission_floor.audit_refusal` (`source=transport_floor`, `outcome=rejected_transport_floor`) | `permission_floor.py` |
+| Transport permission floor | `tool_invocation` refusals from `permission_floor.audit_refusal` (`source=transport_floor`, `outcome=rejected_transport_floor`); a path the gate could not verify within the resolver budget also records `metadata.resolver_branch` (`<stage>.<cause>`, e.g. `candidate.pool-saturated` or `roots.filesystem-stall`: the `StallStage` and `StallCause` ids of the raise that refused, built from enum ids alone so it is never path-derived) and `metadata.stalled_prefix`, the prefix that stall is charged to: the real prefix for an anchor stall (`$HOME`/`KIROCREW_HOME`-derived) and for a candidate stall whose prefix is a leading portion of the raw path the reason quotes, otherwise a fixed `<expanded-withheld>` marker, so a prefix the gate built by expanding a `$VAR`, `~` or a relative base the agent only named indirectly never reaches `stalled_prefix` (`_loggable_stall_prefix`) | `permission_floor.py` |
 | Batch write guard | `tool_invocation` refusals from `batch_guard.audit_refusal` (`source=batch_guard`, `outcome=rejected_batch_guard`, `metadata.mechanism=batch_write_guard`, `metadata.cause=batch_read_write`, or `batch_write_run` for a KAS shell command batched after an unfinished file write); on by default, a timing refusal, never a security one | `acp/batch_guard.py` |
 | ACP session cancel | `approval_cancel` rows with `outcome=rejected_on_cancel` for approvals pending when the session is cancelled | `acp/client_turn_control.py` |
 | Chat persist seams | `output_anomaly` / `options_footer_glued_text` (`outcome=labelled`, `source` from the turn's session key, `metadata` `{count, chars, preview (redacted, 200 chars), directive_shaped}`) when a persisted turn carried text glued to its own `[OPTIONS:]` footer; skipped while SEL is cold so the first open never runs on the event loop | `dashboard/chat_turn/segment_flush.py` (`_log_glued_footer_text`) |

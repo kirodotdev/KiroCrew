@@ -437,8 +437,10 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   a test that turns such inherited fake timers OFF leaves them off for the tests after
   it, so restore them yourself.
   `unstubEnvs` resets every `vi.stubEnv` before each test, a `beforeAll` one included,
-  so stub env in `beforeEach` or the test. Globals are not restored, so undo your own
-  `vi.stubGlobal`. A test that reads storage an earlier test wrote fails here; the one
+  so stub env in `beforeEach` or the test. `restoreMocks` does the same for every
+  `vi.spyOn` spy, so a spy never carries its calls into the next test: create spies
+  in `beforeEach` or the test, never in `beforeAll` or at module level. Globals are
+  not restored, so undo your own `vi.stubGlobal`. A test that reads storage an earlier test wrote fails here; the one
   file that still does is listed in `STORAGE_CARRYOVER_FILES` until it is fixed.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
@@ -529,10 +531,10 @@ one is a rule:
   (15 of 22 red from one edit). Install fake timers after the last real-timer wait,
   and restore them in an `afterEach` that runs whether or not the test threw.
 - **A synchronous simulation is CPU time, and a file-wide ceiling does not know
-  that.** `MissionControlSceneCoverage`'s errand tests step the scene frame by frame
-  through its own 1800+-frame idle timer with a full canvas draw per frame — ~8s of
-  pure CPU on an idle laptop and past 15s the moment the host is shared. Nothing in
-  them waits on a timer or a promise, so no `waitFor` change helps: give exactly
+  that.** A test that steps a canvas scene frame by frame through an 1800+-frame
+  idle timer, with a full draw per frame, spends ~8s of pure CPU on an idle laptop
+  and past 15s the moment the host is shared. Nothing in such tests waits on a timer
+  or a promise, so no `waitFor` change helps: give exactly
   those tests an explicit `it(name, { timeout }, fn)` ceiling, say in a comment why
   the work is real and how it is bounded (the frame budgets), and leave the file-wide
   `testTimeout` alone for everything else.
@@ -580,8 +582,9 @@ argument configures matching and does not change the wait timeout.
   a row existed, not that it was the row the assertion was about. Wait for the debounced
   key's fetch to have been ISSUED (`toHaveBeenCalledWith`), then for its row.
 - **A one-shot rejection armed after the edit races the autosave debounce.** The
-  notebook test edited, then armed `saveNote.mockRejectedValueOnce`; under load the
-  `SAVE_DEBOUNCE_MS` autosave fired first against the default resolved mock, the buffer
+  notebook test (since moved to the Notes app's repository) edited, then armed the save
+  mock's one-shot rejection; under load the debounced
+  autosave fired first against the default resolved mock, the buffer
   read clean, and the vault was legitimately forgotten. Arm the outcome BEFORE the action
   that starts the timer, and make it persistent when either of two paths may consume it.
 

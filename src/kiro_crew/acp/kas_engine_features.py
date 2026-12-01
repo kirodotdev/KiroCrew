@@ -29,8 +29,12 @@ what it was before the flag existed, so an older engine sees no difference.
   ``customAgents`` and the session ``mcpServers`` array (as ``_meta.kiro.type``).
   Crew then sends a user entry that carries the registry marker as a pointer
   that keeps its ``command`` and ``args`` (never its ``env``) instead of
-  withholding it. Crew's own servers are never pointers: they stay
-  stdio so the session-level hoist still stamps their session token.
+  withholding it. Crew's own servers are not pointers in ``customAgents``: they
+  stay stdio so the session-level hoist still stamps their session token. On a
+  host under an MCP registry the hoisted session-level elements themselves are
+  marked, by engine version and not by this flag, which neither the pinned
+  0.66.117 engine nor 0.66.145 announces though both read the mark
+  (:func:`kiro_crew.kas_registry_loopback.marks_pointers`).
 
 Only a literal ``True`` counts, like ``kas_wire.CAPABILITY_CHECKPOINTS``.
 """

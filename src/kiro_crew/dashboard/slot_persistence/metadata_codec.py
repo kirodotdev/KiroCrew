@@ -1891,18 +1891,35 @@ def apply(
 
     Applies every row whose ``purposes`` include *purpose*, in :data:`FIELDS`
     order, then re-seeds the session's compaction override (after the link, so a
-    channel-born slot seeds the session its turns run on). Synchronous and
+    channel-born slot seeds the session its turns run on). A slot that already
+    shares a live alias's agent unit reads none of the unit's rows, unless it is a
+    member DM tab, and one that shares a chosen model unit reads none of its rows;
+    one that joins only at the link decides at that join
+    (``bind_transcript``). Synchronous and
     loop-affine like the slot it writes. Raises whatever a value check raises; the
     reader's own rollback owns the slot it created.
     """
+    from kiro_crew.dashboard.transcript_binding import (
+        AGENT_UNIT,
+        bind_transcript,
+        live_agent_outranks_disk,
+        live_model_outranks_disk,
+    )
+
     applied = AppliedMeta(state=state, slot=slot, purpose=purpose, meta=meta)
     read = _Read(state=state, slot=slot, meta=meta, purpose=purpose, applied=applied)
+    # Decided once, before the first row: each unit on the line applies whole or not
+    # at all, and not over a live alias's unit, which may be newer than the line.
+    keeps_live_unit = live_agent_outranks_disk(state, slot)
+    keeps_live_model = live_model_outranks_disk(state, slot)
     for row in FIELDS:
         if row.read is not None and purpose.purpose in row.purposes:
-            row.read(read)
+            # The model row reads the whole model unit (``_restore_model_fields``).
+            if not (keeps_live_unit and row.attr in AGENT_UNIT) and not (
+                keeps_live_model and row.attr == "model"
+            ):
+                row.read(read)
     # The link row has run, so the history key is final: join a live alias on it.
-    from kiro_crew.dashboard.transcript_binding import bind_transcript
-
     bind_transcript(state, slot)
     # The line's creator, for display on every purpose. Not ``_created_by``, whose
     # purposes stay as the ``created_by`` row declares: the line is agent-editable,

@@ -105,16 +105,25 @@ STOP_REPLY_IDLE = "🛑 Nothing was running — queue cleared."
 STOP_REPLY_COMPACTING = STOP_DECLINED_COMPACTING_TEXT
 
 
-def note_user_stop(sessions: Any, session_key: str) -> None:
-    """Record a user Stop for *session_key* on the session manager.
+async def note_user_stop(sessions: Any, session_key: str, owner: str) -> None:
+    """Record a user Stop for *session_key*, and end the caller's waiting messages.
 
     Every channel Stop path that cancels the provider directly (rather than
     through ``SessionManager.stop_turn``, which records on its own) calls this
-    FIRST, before checking whether anything is running: a turn that is between
-    its abandoned attempt and its replay (``drive_turn``'s transient-compaction
-    retry) has no live session at that moment, reads as idle, and would
+    BEFORE its busy check: a turn whose attempt was abandoned after a transient
+    compaction failure is between attempts at that moment (no session, nothing
+    running), and the replay reads this record to stay dropped -- it would
     otherwise replay the very prompt this Stop was aimed at. The manager keeps
     the record only for keys that have a session or sit in such a replay gap.
+
+    A message still waiting for Shared Crew fair admission holds no session
+    either, so it is ended here at once, ``cancelled_by_user``
+    (``turn_gate.cancel_waiting_channel_turns``). **That is the CALLER's, not
+    the session's**, like :func:`stop_running_turn`'s queue clear: *owner* is
+    the token :func:`kiro_crew.messaging.queue_drain.owner_token` builds for
+    the person who typed the Stop, the one their channel's queue clear uses,
+    and only waiting messages carrying it end. REQUIRED, with no default; a
+    channel that cannot name its principal passes ``""``, which ends none.
 
     Probed with ``getattr`` like the rest of this seam: ``sessions`` is typed
     ``Any`` and the focused doubles in the channel suites predate the method.
@@ -122,6 +131,10 @@ def note_user_stop(sessions: Any, session_key: str) -> None:
     note = getattr(sessions, "note_stop", None)
     if callable(note):
         note(session_key)
+    # Imported here: the gate module loads the admission service.
+    from kiro_crew.shared_crew.turn_gate import cancel_waiting_channel_turns
+
+    await cancel_waiting_channel_turns(session_key, owner)
 
 
 async def stop_running_turn(
@@ -201,7 +214,7 @@ async def stop_running_turn(
             await decline_stop(session_key, owner, _say_declined)
             return STOP_REPLY_COMPACTING
         force = True
-    note_user_stop(sessions, session_key)
+    await note_user_stop(sessions, session_key, owner)
     cancelled_turn = False
     if force:
         if getattr(sessions, "stop_turn", None) is not None:

@@ -87,11 +87,13 @@ from kiro_crew.context_assembly import store_admission as _store_admission  # no
 from kiro_crew.context_assembly import tool_names as _tool_names  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import turn as _turn  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import turn_message as _turn_message  # noqa: F401 - loaded eagerly
+from kiro_crew.context_assembly import worker_mcp as _worker_mcp  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly.agent_spec import (  # noqa: F401
     _load_steering_resources,
     _read_include_crew_context,
     _read_prompt_file,
     steering_target_admissible,
+    steering_target_refusal,
 )
 from kiro_crew.context_assembly.budget import (  # noqa: F401
     _COMPRESSED_HISTORY_CAP,
@@ -1632,6 +1634,11 @@ class ContextBuilder:
         # settles as landed. In memory and bounded.
         self._aws_access_told: OrderedDict[str, bool] = OrderedDict()
         self._aws_access_lock = threading.Lock()
+        # A digest of the worker MCP rows each conductor session was sent in its
+        # current context window (`context_assembly.worker_mcp`), with whether
+        # the turn that built them landed. In memory and bounded.
+        self._worker_mcp_told: OrderedDict[str, tuple[str, bool]] = OrderedDict()
+        self._worker_mcp_lock = threading.Lock()
         # Lessons each session has already been shown, keyed by the fixed-size
         # digest of its session key: its session-start block plus every per-message
         # block since, so `memory.inject_lessons_per_turn` skips them. In memory

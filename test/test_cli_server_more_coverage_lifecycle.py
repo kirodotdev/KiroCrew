@@ -1122,6 +1122,9 @@ class _Result:
         self.name = "demo"
         self.task_id = "t-1"
         self.tasks = [1, 2, 3]
+        # Project's memory flags at their defaults (a full-memory run).
+        self.include_memory = True
+        self.memory_default = False
 
 
 @pytest.fixture

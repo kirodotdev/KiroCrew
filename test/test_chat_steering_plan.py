@@ -147,6 +147,40 @@ def test_kiro_cli_without_inheritance_still_loads_what_the_agent_declares(
     assert by_name["always.md"] == (plan.REACHES_NO, plan.REASON_INHERITANCE_OFF)
 
 
+def test_a_declared_target_matches_a_listed_file_under_a_prefixed_project(
+    home, tmp_path, monkeypatch
+):
+    """A project directory spelled ``\\\\?\\`` resolves prefixed on both the declared
+    set and the listed file; both are spelled plain, so the file still reads as one
+    the agent spec declares."""
+    from kiro_crew import context as ctx
+
+    monkeypatch.setattr(ctx.acp_driver, "inherits_default_resources", lambda _p: False)
+    project = tmp_path / "project"
+    team = _write(project / ".kiro" / "steering" / "team.md", "# Team\n")
+    real_resolve = Path.resolve
+    target = real_resolve(team)
+
+    def prefixed_team(self, strict=False):
+        out = real_resolve(self, strict=strict)
+        return Path("\\\\?\\" + str(out)) if out == target else out
+
+    listed = list_steering_blocking(project)["files"]
+    monkeypatch.setattr(Path, "resolve", prefixed_team)
+    assert plan.declared_steering_targets("kirocrew", str(project)) >= {target}
+    rows = plan.chat_steering_plan(
+        listed=listed,
+        folder_documents=(),
+        provider_type=PROVIDER_ACP,
+        native_steering=False,
+        project=str(project),
+        agent="kirocrew",
+        is_member=False,
+    )
+    by_name = {row["name"]: (row["reaches"], row["reason"]) for row in rows}
+    assert by_name["team.md"] == (plan.REACHES_HARNESS, plan.REASON_AGENT_RESOURCES)
+
+
 def test_a_file_uri_spelled_absolute_resource_is_a_declared_target(home, tmp_path):
     """``file:///C:/...``, what ``Path.as_uri()`` writes on Windows, names its own folder."""
     rule = _write(tmp_path / "abs-rules" / "abs.md", "# Abs\n")
@@ -630,6 +664,43 @@ def test_only_crew_s_own_claude_code_load_offers_a_switch(home, monkeypatch):
         "codex": plan.SWITCH_NONE,
         PROVIDER_ACP: plan.SWITCH_UNAVAILABLE,
     }
+
+
+def test_a_prefixed_resolve_of_a_listed_file_still_matches_the_load(home, monkeypatch):
+    """A listing entry whose resolve keeps Windows' ``\\\\?\\`` prefix is the same
+    document the load admits and the same switch the chat stored: loaded, and off."""
+    from kiro_crew import context as ctx
+    from kiro_crew.context_assembly.agent_spec import steering_resource_documents
+
+    monkeypatch.setattr(ctx.acp_driver, "inherits_default_resources", lambda _p: True)
+    always = home / ".kiro" / "steering" / "always.md"
+    listed = list_steering_blocking(None)["files"]
+    loader = [(str(p), r, b is not None) for p, r, b in steering_resource_documents(None)]
+    real_resolve = Path.resolve
+    target = real_resolve(always)
+
+    def prefixed_always(self, strict=False):
+        out = real_resolve(self, strict=strict)
+        return Path("\\\\?\\" + str(out)) if out == target else out
+
+    monkeypatch.setattr(Path, "resolve", prefixed_always)
+    rows = plan.chat_steering_plan(
+        listed=listed,
+        folder_documents=(),
+        loader_documents=loader,
+        provider_type=PROVIDER_CLAUDE_CODE,
+        native_steering=False,
+        project=None,
+        agent=None,
+        is_member=False,
+        steering_off=frozenset({str(target)}),
+    )
+    row = next(r for r in rows if r["name"] == "always.md")
+    assert (row["reaches"], row["switch"], row["resolved"]) == (
+        plan.REACHES_NO,
+        plan.SWITCH_OFF,
+        str(target),
+    )
 
 
 def test_a_loader_file_the_folder_also_sends_offers_no_switch(home, tmp_path):

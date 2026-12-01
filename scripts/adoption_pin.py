@@ -74,13 +74,14 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     _PINS_PATH,
     _REPOSITORY_RE,
     DELETED_COPY_KEY,
+    LEGACY_SLOT_KEY_PREFIXES_KEY,
     AdoptionPin,
     parse_adoption_pins,
 )
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
-#: (app-kit-platform.md §32a, §32b, §36, §40). An app reads them as ``ctx.<seam>`` or
+#: (app-kit-platform.md §32a, §32b, §36, §40, §48, §49). An app reads them as ``ctx.<seam>`` or
 #: feature-detects them with ``getattr(<context>, "<seam>", None)``.
 _CONTEXT_SEAMS = {
     "turns": 2,
@@ -92,6 +93,15 @@ _CONTEXT_SEAMS = {
     "chat_slots": 7,
     "webhook_source": 7,
     "verified_download": 20,
+    "appearance_packs": 21,
+    "skills_dir": 22,
+    "is_restricted_session": 22,
+    "refresh_agents": 22,
+    "mcp_inventory": 25,
+    "data_home": 26,
+    "model_list": 26,
+    "agent_roster": 26,
+    "entry_point_admission": 26,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -186,7 +196,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     ``credentialMasks``, a shortcut's ``platformAccelerators`` and
     ``contributes.memoryProviders`` at level 8, and at level 10
     ``permissions.chatLaunch`` and any ``credentialMasks`` again, where the agent tool
-    gate fences an installed app's masks as it fences the built-ins'), the context
+    gate fences an installed app's masks as it fences the built-ins', and a page's
+    ``opensPathParam`` at level 21, and ``permissions.mcpInventory`` at level 25), the context
     seams any non-test ``.py`` file reaches, the backend SDK package (level 7) any of
     them names, and, once one of them names the package, each backend SDK name or
     keyword published above level 7 that any of them mentions, at that name's level,
@@ -213,12 +224,21 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         isinstance(entry, str) and entry.strip().startswith(EXACT_API_ENTRY_MARK) for entry in api
     ):
         uses["app.json permissions.api exact entry"] = 7
+    if isinstance(api, list) and any(
+        isinstance(entry, str)
+        and not entry.strip().startswith(EXACT_API_ENTRY_MARK)
+        and "*" in entry.strip().split("/")[:-1]
+        for entry in api
+    ):
+        uses["app.json permissions.api one-segment wildcard"] = 23
     if permissions.get("chatSlots") is True:
         uses["app.json permissions.chatSlots"] = 7
     if permissions.get("desktopCapabilities"):
         uses["app.json permissions.desktopCapabilities"] = 7
     if permissions.get("webhookSource") is True:
         uses["app.json permissions.webhookSource"] = 7
+    if permissions.get("mcpInventory") is True:
+        uses["app.json permissions.mcpInventory"] = 25
     if isinstance(masks, list) and any(isinstance(m, str) and m.endswith("/") for m in masks):
         uses["app.json credentialMasks directory"] = 8
     desktop = raw.get("desktop")
@@ -237,6 +257,12 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json credentialMasks tool gate"] = 10
     if "chatLaunch" in permissions:
         uses["app.json permissions.chatLaunch"] = 10
+    ui = raw.get("ui")
+    pages = ui.get("pages") if isinstance(ui, dict) else None
+    if isinstance(pages, list) and any(
+        isinstance(p, dict) and "opensPathParam" in p for p in pages
+    ):
+        uses["app.json ui.pages opensPathParam"] = 21
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)
@@ -475,7 +501,24 @@ def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
     }
     if deleted_copy is not None:
         row[DELETED_COPY_KEY] = deleted_copy
+    prefixes = pin.legacy_slot_key_prefixes or _current_legacy_slot_key_prefixes(pin.name)
+    if prefixes:
+        row[LEGACY_SLOT_KEY_PREFIXES_KEY] = list(prefixes)
     return row
+
+
+def _current_legacy_slot_key_prefixes(name: str) -> tuple[str, ...]:
+    """The legacy slot-key prefixes *name*'s current row carries, or ``()``.
+
+    Written by hand, never measured, so a recompute at a new commit carries them from
+    the row it replaces. A name with no row, or no readable table, has none.
+    """
+    try:
+        document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    pin = parse_adoption_pins(document).get(name)
+    return pin.legacy_slot_key_prefixes if pin is not None else ()
 
 
 def _draft_pin(

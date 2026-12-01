@@ -184,6 +184,8 @@ def _shell(command: str) -> AcpEvent:
         'cat <<< "ready"\ngh pr merge 7 --squash',
         "gh pr \\\nmerge 7 --squash",
         "git \\\n  push origin x",
+        # A quote in a heredoc body inside a quoted substitution hides no later command.
+        "echo \"$(cat <<'EOF'\nfix it; it's done\nEOF\n)\" && gh pr merge 5",
         # Real separators still split, with or without spaces around them.
         "cd /w && git push origin x; ls | wc -l",
         "ls;git push origin x",

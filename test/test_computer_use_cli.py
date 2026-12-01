@@ -170,6 +170,13 @@ class TestParseCalls:
             (["--calls", '[{"tool": ""}]'], "non-empty string 'tool'"),
             (["--calls", '[{"tool": "x", "args": 3}]'], "'args' must be a JSON object"),
             (["--calls", '[{"tool": "x", "arg": {}}]'], "unknown key(s): arg"),
+            (["--calls-file"], "--calls-file needs a file path"),
+            (["--calls-file", "a.json", "b.json"], "--calls-file takes exactly one file path"),
+            (
+                ["--calls-file", "a.json", "--calls", "[]"],
+                "--calls-file takes exactly one file path",
+            ),
+            ([TOOL_CLICK, "--calls-file", "a.json"], "unknown flag '--calls-file'"),
         ],
     )
     def test_malformed_input_raises_a_user_facing_sentence(self, argv, fragment):
@@ -276,23 +283,6 @@ class TestCallsFile:
         err = capsys.readouterr().err
         assert f"Error: {fragment}" in err
         assert "Commands:" in err
-
-    @pytest.mark.parametrize(
-        "argv, fragment",
-        [
-            (["--calls-file"], "--calls-file needs a file path"),
-            (["--calls-file", "a.json", "b.json"], "--calls-file takes exactly one file path"),
-            (
-                ["--calls-file", "a.json", "--calls", "[]"],
-                "--calls-file takes exactly one file path",
-            ),
-            ([TOOL_CLICK, "--calls-file", "a.json"], "unknown flag '--calls-file'"),
-        ],
-    )
-    def test_a_malformed_calls_file_argv_is_refused(self, argv, fragment):
-        with pytest.raises(ValueError) as excinfo:
-            cu_cli._parse_calls(argv)
-        assert fragment in str(excinfo.value)
 
 
 # ──────────────────────────────────────────────────────────────────────────

@@ -2,8 +2,8 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Nineteen apps ship inside the Kiro Crew package (Meetings,
-Papyrus, Mochi, Dev Fleet, Notes and the rest), and almost all of them are **off
+backend process. Eleven apps ship inside the Kiro Crew package (Mochi,
+Dev Fleet, Files and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
 
@@ -70,18 +70,6 @@ Each line below is drawn from the app's own manifest description.
 | **Code Review Sage** (`code-review-sage`) | Deep-reviews GitHub pull requests and tells you which changes actually deserve your attention. |
 | **Auto-Improvement** (`auto-improvement`) | Measures a GitHub repository before it changes it, then runs keep-or-revert improvement cycles against that metric. |
 | **Issue Radar** (`issue-radar`) | An issue triage assistant that remembers — GitHub, GitLab and Azure DevOps items with suggested labels and a local findings ledger. |
-| **Spec Builder** (`spec-builder`) | Spec-driven development in-app: a feature idea becomes Requirements → Design → Tasks, then an execution session. |
-| **Design Tweak** (`design-tweak`) | Select elements in your live app preview and turn them into scoped, source-mapped edit requests for the agent. |
-| **Design Critique** (`design-critique`) | A design critique you can run before you ask a colleague, from a screenshot, a flow, a Figma file, a repo or a live URL. |
-
-### Write, present and record
-
-| App | What it does |
-|---|---|
-| **Papyrus** (`papyrus`) | A LaTeX paper editor with live PDF preview and an AI co-author. |
-| **PPTX Maker** (`pptx-maker`) | Describe the deck you want in chat and get a real `.pptx` back. |
-| **Notes** (`md-notebook`) | A markdown notebook that lives in a git repository, so your notes are versioned and readable by any other editor. |
-| **Meetings** (`meetings`) | An AI meeting assistant: live transcription, structured notes, and action items you review before filing. |
 
 ### Run work on its own
 
@@ -104,7 +92,6 @@ Each line below is drawn from the app's own manifest description.
 |---|---|
 | **Mochi** (`mochi`) | A desktop companion that lives on your screen, watches pages and feeds for you, and taps you on the shoulder only when something changed. |
 | **Crew Companion** (`crew-companion`) | Paces your day: break nudges, plain-language reminders, a short breathing exercise, and session-finished alerts. Reminders are understood in English, Chinese and Korean (picked from the text's script, not the UI language); an unclear time gets a "when?" prompt instead of a guess. |
-| **Agent Worlds** (`agent-worlds`) | Turns your running agents into characters in an animated pixel-art scene, so a glance tells you how busy Kiro Crew is. |
 
 Mochi and Crew Companion need the Kiro Crew **desktop app** for their own windows;
 enabling them from a browser works, but the window does not appear. Workflows is
@@ -122,12 +109,11 @@ entry is created for you; you do not need to know the route.
 Enabling an app can add to your **agent picker** and your skill list, because an app
 may ship its own. Registration happens on enable and is undone on disable.
 
-- **Agents.** Meetings ships three (a note taker, a sketch artist, a task
-  extractor), PPTX Maker four, Mochi two and Auto-Improvement four. They are
+- **Agents.** Mochi ships two and Auto-Improvement four. They are
   registered under the app's own namespace, so two apps can ship an agent with the
   same name without colliding.
-- **Skills.** Code Review Sage, Design Critique, Design Tweak, Spec Builder,
-  Auto-Improvement, Dev Fleet and Mochi each add one or more. They behave exactly
+- **Skills.** Code Review Sage, Auto-Improvement, Dev Fleet and
+  Mochi each add one or more. They behave exactly
   like the skills in [skills.md](skills.md).
 - **MCP tools.** Mochi and Auto-Improvement each run their own MCP server, and its
   tools are merged into the agents that are allowed them.
@@ -135,7 +121,7 @@ may ship its own. Registration happens on enable and is undone on disable.
   enable and removed on disable.
 
 An app can also declare command-line tools it wants on your `PATH` — `gh` for Code
-Review Sage, `pdflatex` or `tectonic` for Papyrus, `aws` and `gh` for Ops Mission
+Review Sage, `aws` and `gh` for Ops Mission
 Control, `gh` / `glab` / `az` for Issue Radar. A missing one never blocks the
 install: it is reported so you can see what is unmet, and only the part of the app
 that needs it stops working.
@@ -192,8 +178,9 @@ and the start after that makes it.
 After the switch the app updates and uninstalls like any App Store app, and once
 uninstalled it stays uninstalled.
 
-A later release stops shipping the built-in copy; Personal Shopper and Create
-Folders From Project no longer ship one.
+A later release stops shipping the built-in copy; Personal Shopper, Create Folders
+From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
+Notes, Papyrus and Spec Builder no longer ship one.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro
@@ -205,9 +192,9 @@ without the app until it can fetch.
 
 ```bash
 kirocrew app list                      # installed apps
-kirocrew app info meetings             # one app's details
-kirocrew app enable meetings
-kirocrew app disable meetings
+kirocrew app info mochi                # one app's details
+kirocrew app enable mochi
+kirocrew app disable mochi
 kirocrew app install /path/to/my-app   # install a local app directory
 kirocrew app install git@github.com:you/my-app.git   # ...or clone a GitHub or GitLab repository
 kirocrew app update my-app             # re-copy it from that directory, keeping its data

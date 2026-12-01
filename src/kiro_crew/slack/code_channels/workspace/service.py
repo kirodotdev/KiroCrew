@@ -42,7 +42,7 @@ from kiro_crew.slack.code_channels.models import (  # noqa: F401 - publishing.ca
     CodeChannelApiError,
     CodeChannelError,
 )
-from kiro_crew.slack.code_channels.workspace import folders, git_ops, publishing
+from kiro_crew.slack.code_channels.workspace import checkout_reads, folders, git_ops, publishing
 from kiro_crew.slack.code_channels.workspace.board_cache import BoardCache
 from kiro_crew.slack.code_channels.workspace.code_tab import CodeTab
 from kiro_crew.slack.code_channels.workspace.context_bar import PR_CI_UNREAD, BarState
@@ -1044,7 +1044,11 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 # adopt it as it stands (its HEAD may be off the channel branch).
                 made = await asyncio.to_thread(git_ops.adopt_confirmed_worktree, root, top, branch)
             else:
-                made = await asyncio.to_thread(git_ops.create_or_adopt_worktree, root, branch)
+                # The route's own lock: a create can now delete a recorded leftover
+                # at the derived path, so it must not run beside a dashboard create
+                # for the same repository.
+                async with git_ops.repo_lock(root):
+                    made = await asyncio.to_thread(git_ops.create_or_adopt_worktree, root, branch)
         except git_ops.SandboxUnavailable as exc:
             record.worktree_skipped = "sandbox_unavailable"
             _audit(
@@ -1600,7 +1604,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 return
             token = surface.admit()
             try:
-                await self._refresh(binding, recheck_pr=recheck_pr)
+                with checkout_reads.reading():  # one pass's git answers, asked once
+                    await self._refresh(binding, recheck_pr=recheck_pr)
             finally:
                 surface.release(token)
 
@@ -1920,7 +1925,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 chunks.append(section)
                 remaining -= len(section)
             names_cut = names_cut or len(names) > _MAX_UNTRACKED
-            branch = git_ops.current_branch(cwd) or record.branch
+            branch = checkout_reads.branch_in_thread(cwd) or record.branch
             workers: list[DiffGroup] = []
             if board is not None:
                 workers = worker_groups(

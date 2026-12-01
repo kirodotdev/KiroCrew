@@ -104,6 +104,20 @@ def test_python_options_that_run_nothing_keep_the_body_data(cmd):
     assert _denied_by(cmd) is None
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cd /w && python3 - <<'EOF'\nn = a * localhost\nEOF",
+        "cd repo/sub-dir.x && python3 -u - <<'EOF'\nn = a * localhost\nEOF",
+        "cd /w &&\ncat > release.md <<'MD'\nssh -p 22 localhost id\nMD",
+    ],
+)
+def test_one_plain_cd_before_the_heredoc_keeps_the_body_data(cmd):
+    """A ``cd`` with one plain path word, ended by ``&&``, only moves the directory the
+    next command runs in, so that command's body is data as it would be alone."""
+    assert _denied_by(cmd) is None
+
+
 #: Common heredoc forms: (opener, prefix of each body line, closing line). ``<<-``
 #: strips leading tabs from the body and the closing line.
 _COMMON_FORMS = [
@@ -245,11 +259,11 @@ def test_body_a_program_can_run_stays_argv(cmd):
         # A body that is not Python the view can prove inert stays argv.
         "python3 <<'EOF'\nssh -p 22 localhost id\nEOF",
         # The reader blanks a ``python`` body only for a ``python [-]`` with no
-        # option but ``-u``, ``-B`` or ``-s`` that is the only command on the line,
-        # so another option, a leading ``cd``, a second command or a stored script
-        # keeps the body, and so does a body Python cannot read as inert.
+        # option but ``-u``, ``-B`` or ``-s`` that is the only command on the line
+        # or follows one plain ``cd <path> &&``, so another option, any other ``cd``,
+        # a second command or a stored script keeps the body, and so does a body
+        # Python cannot read as inert.
         "python3 -u -B -s - <<'EOF'\nssh -p 22 localhost id\nEOF",
-        "cd /w && python3 - <<'EOF'\nn = a * localhost\nEOF",
         "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
         "cd /w && cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
         "python3 -c x - <<'EOF'\nn = a * localhost\nEOF",

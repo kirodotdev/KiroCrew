@@ -143,7 +143,7 @@ function PersonLine({ row, usageAvailable, invite, ssmInvite, canManage, fallbac
 }) {
   const name = displayName(row)
   // The machine name stays as the detail line when it is all the owner row has.
-  const login = ownerKnownOnlyByMachine(row) ? principalName(row.principal) : row.principal.display.login
+  const login = ownerKnownOnlyByMachine(row) ? row.principal.display.name.trim() : row.principal.display.login
   const activity = activityText(row, usageAvailable)
   const showLogin = !!login && login !== name
   const source = personSource(row, fallbackSource)

@@ -663,6 +663,14 @@ class ScriptHookStore:
                         f"{str(h.get('event'))[:64]!r}"
                     )
                 hook = ScriptHook.from_dict(h)
+                # Loaded as written, so a save keeps the row; ``fire`` never runs it.
+                if hook.matcher and not isinstance(hook.matcher, str):
+                    logger.warning(
+                        "Script hook %r has a matcher that is not text (%s); it does not "
+                        "run, and as a PreToolUse hook it blocks every tool call",
+                        str(h.get("id", ""))[:64],
+                        type(hook.matcher).__name__,
+                    )
                 # Keep insertion inside the per-entry guard: a hand-edited ID
                 # can be an unhashable list/dict even when from_dict succeeds.
                 self._hooks[hook.id] = hook
@@ -947,6 +955,7 @@ class ScriptHookStore:
         replay: bool = False,
         request_id: str | None = None,
         decision: str | None = None,
+        extra_hooks_tool_response: dict | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
 
@@ -1011,6 +1020,10 @@ class ScriptHookStore:
         ``"replay": true`` on its stdin, so a hook can tell the re-send from a new
         prompt. Off, and on any other event, the key is absent.
 
+        ``extra_hooks_tool_response`` is the ``tool_response`` the ``extra_hooks`` get
+        in place of the cut one (:func:`kiro_crew.hook_output.spec_hook_output`), since
+        kiro-cli hands the hooks it runs the whole result; the stored hooks keep the cut.
+
         For the Stop event, the full ``context`` (the final assistant segment) is
         used for matcher evaluation and echoed to stdin as ``assistant_text``;
         only the ``KIROCREW_HOOK_CONTEXT`` env var is length-capped downstream in
@@ -1068,6 +1081,8 @@ class ScriptHookStore:
             extra_event["cwd"] = extra_hooks_cwd
         if extra_hooks_tool_names:
             extra_event["tool_name"] = extra_hooks_tool_names[0]
+        if extra_hooks_tool_response is not None:
+            extra_event["tool_response"] = extra_hooks_tool_response
         stored_run: dict[str, str] = {}
         if session_model:
             stored_run["session_model"] = session_model
@@ -1118,6 +1133,17 @@ class ScriptHookStore:
                 timing = HookFireTiming(hook.name or hook.id, event)
                 # Matcher filtering: for tool hooks, match tool name; for others, match context
                 if hook.matcher:
+                    if not isinstance(hook.matcher, str):
+                        # A hand-edited list or number cannot be matched, and running the
+                        # hook anyway would widen it to every call. A PreToolUse hook is
+                        # a gate, and a gate with no verdict blocks.
+                        if event == HOOK_EVENT_PRE_TOOL_USE:
+                            error = (
+                                f"hook {str(hook.id)[:64]!r} has a matcher that is not text "
+                                f"({type(hook.matcher).__name__}); fix it in hooks.json"
+                            )
+                            results.append(ScriptHookResult(hook.id, hook.name, event, error=error))
+                        continue
                     tool_events = (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE)
                     if event in tool_events or event in HOOK_EVENTS_APPROVAL:
                         if extra_hooks_tool_names is not None and id(hook) in extra_ids:

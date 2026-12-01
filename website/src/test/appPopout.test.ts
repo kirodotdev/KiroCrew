@@ -18,7 +18,7 @@ import {
  * wiring is shared with the chat and artifact pop-outs via popoutController and
  * covered there.
  */
-const builtins = new Set(['/dev-fleet', '/aws-control', '/worlds'])
+const builtins = new Set(['/dev-fleet', '/aws-control'])
 const hasBuiltin = (route: string) => builtins.has(route)
 
 describe('appRouteOf (main window: is this path an app page?)', () => {

@@ -33,7 +33,7 @@ vi.mock('../api/client', async () => ({
   },
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api } from '../api/client'
 import type { KiroPrerequisiteStatus } from '../api/client'
@@ -264,6 +264,21 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     expect(app).toHaveAttribute('data-held', 'false')
   })
 
+  it('with the built-in engine off, paints the app at once while the first-run answer is still being read', async () => {
+    nextStatus(firstRun)
+    vi.mocked(api.kasBundleStatus).mockReturnValue(new Promise(() => {}) as never)
+    vi.mocked(api.kasBundleStatus).mockResolvedValueOnce({ engine_choice: 'kiro_cli', chat_needs_sign_in: false } as never)
+    renderGate()
+    await waitFor(() => expect(api.kasBundleStatus).toHaveBeenCalledTimes(2), CHAIN)
+    // The early read's "off" has answered; the hold's own read never does.
+    await act(async () => {
+      await vi.mocked(api.kasBundleStatus).mock.results[0].value
+    })
+    const app = screen.getByText('Dashboard loaded')
+    expect(app).toBeVisible()
+    expect(app).toHaveAttribute('data-held', 'false')
+  })
+
   it('with the built-in engine on, shows the harness setup instead, and Set up later admits', async () => {
     nextStatus(firstRun)
     vi.mocked(api.kasBundleStatus).mockResolvedValue(
@@ -302,12 +317,13 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
       { enabled: true, engine_choice: 'engine', chat_needs_sign_in: true } as never,
     )
     vi.mocked(api.patchConfig).mockResolvedValue({} as never)
-    const { clearCachedModels } = await import('../providers/adapters/acp')
+    // The helper drops the saved list and the query (useAvailableModels.savedList.test.tsx).
+    const { rereadModelsAfterSwitch } = await import('../providers/adapters/acp')
     vi.mocked(api.kasLoginStatus).mockResolvedValue(signedIn)
     renderGate()
     await screen.findByRole('heading', { name: 'How do you want to start?' }, CHAIN)
     fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro', {}, CHAIN))
-    await waitFor(() => expect(clearCachedModels).toHaveBeenCalled(), CHAIN)
+    await waitFor(() => expect(rereadModelsAfterSwitch).toHaveBeenCalled(), CHAIN)
     expect(api.patchConfig).toHaveBeenCalledWith('agent.kas_bundle', true)
   })
 

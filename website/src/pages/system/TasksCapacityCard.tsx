@@ -263,8 +263,8 @@ export function fmtAge(seconds: number | null | undefined): string {
 /**
  * "Up to N at once" for a lane whose cap is NOT lowered (`loweredFrom`) — the
  * runs it may hold right now. Not "N of M slots": beside a "0 running now" line
- * that reads as "N of M in use" and contradicts it. Short enough not to wrap in a
- * third of the card, so it is the one unbreakable line; the ceiling and the live
+ * that reads as "N of M in use" and contradicts it. Short enough not to wrap in
+ * half the card, so it is the one unbreakable line; the ceiling and the live
  * count go on the lines beneath (`capLines`).
  */
 function fmtCap(cap: LaneCap): string {
@@ -311,7 +311,7 @@ interface CapLine {
   lead?: boolean
   /**
    * Set on the bare "Up to N at once" phrase alone, which is short enough to hold
-   * one line at a third of the card. Every other line is prose about a number and
+   * one line at half the card. Every other line is prose about a number and
    * must be free to wrap, or it lands on top of the column beside it.
    */
   nowrap?: boolean
@@ -337,9 +337,8 @@ interface CapLine {
  * nor "lowered" is true and the bare ceiling is the only honest line.
  *
  * Every line but the bare cap phrase is a SENTENCE about a number, not the
- * number, so the caller sets it in the UI font and lets it wrap: a third of the
- * card is ~230px and an unbreakable phrase that long overflows into the column
- * beside it.
+ * number, so the caller sets it in the UI font and lets it wrap: an unbreakable
+ * phrase that long overflows into the column beside it.
  */
 function capLines(cap: LaneCap, degradeText: string | null): CapLine[] {
   const lines: CapLine[] = []
@@ -502,16 +501,19 @@ function SectionBlock({ title, rows }: { title: string; rows: Row[] }) {
   return (
     <div className="mb-4" style={{ breakInside: 'avoid' }}>
       <h4 className="text-[11.5px] font-semibold text-muted uppercase tracking-wide mb-2">{title}</h4>
+      {/* `flex-wrap` + `ml-auto min-w-0`: a value too wide to sit beside its
+          label drops under it, right-aligned, and wraps inside its own column
+          rather than printing over the column beside it. */}
       {rows.map(row => (
         <div
           key={row.label}
-          className="flex justify-between gap-3 py-1.5 border-b border-border text-[12.5px] last:border-b-0"
+          className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 py-1.5 border-b border-border text-[12.5px] last:border-b-0"
         >
           <span className="text-muted shrink-0 inline-flex items-center gap-1">
             {row.label}
             {row.tip && <InfoTip text={row.tip} />}
           </span>
-          <span className="text-text-strong font-mono tabular-nums text-right break-words">{row.value}</span>
+          <span className="text-text-strong font-mono tabular-nums text-right break-words ml-auto min-w-0">{row.value}</span>
         </div>
       ))}
     </div>
@@ -586,7 +588,7 @@ export default function TasksCapacityCard() {
       // ceiling states it as the bare "Up to N at once", a lowered one states it
       // in the same line that says what it was lowered from. The muted lines
       // beneath carry the cause and the live count. The lane label can take half
-      // a row a third of the card wide, so only the bare phrase is unbreakable —
+      // a row half the card wide, so only the bare phrase is unbreakable —
       // a wrapped sentence still reads, whereas one that cannot wrap lands on top
       // of the column beside it.
       value: (
@@ -672,10 +674,13 @@ export default function TasksCapacityCard() {
       {d && !d.available && (
         <p className="text-[12.5px] text-muted mb-3">{i18nT('pages.tasksCapacityCard.no_store')}</p>
       )}
-      <div className="columns-3 gap-6 max-[900px]:columns-2 max-[600px]:columns-1">
-        <SectionBlock title={i18nT('pages.tasksCapacityCard.section_queue')} rows={queueRows} />
-        <SectionBlock title={i18nT('pages.tasksCapacityCard.section_capacity')} rows={laneRows} />
-        <SectionBlock title={i18nT('pages.tasksCapacityCard.section_recovery')} rows={recoveryRows} />
+      {/* The column breakpoint reads the card's own width, as ServicesTab's does. */}
+      <div className="@container">
+        <div className="columns-1 gap-6 @min-[480px]:columns-2">
+          <SectionBlock title={i18nT('pages.tasksCapacityCard.section_queue')} rows={queueRows} />
+          <SectionBlock title={i18nT('pages.tasksCapacityCard.section_capacity')} rows={laneRows} />
+          <SectionBlock title={i18nT('pages.tasksCapacityCard.section_recovery')} rows={recoveryRows} />
+        </div>
       </div>
 
       <h4 className="text-[11.5px] font-semibold text-muted uppercase tracking-wide mb-2 mt-1 flex items-center gap-1">

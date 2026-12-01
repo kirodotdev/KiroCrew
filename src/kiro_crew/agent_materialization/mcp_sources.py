@@ -523,7 +523,7 @@ def user_mcp_files() -> list[Path]:
     """
     return [
         agent_mod._user_dir() / "mcp.json",
-        agent_mod._KIRO_MCP_JSON,
+        agent_mod._kiro_mcp_json(),
         *_extra_mcp_scope_globals(),
     ]
 
@@ -743,7 +743,7 @@ def _adopt_stale_alias_rendering(
 def merge_mcp_sources(config: dict) -> McpSources:
     """Merge the app, Kiro-global, provider-global and store MCP servers into *config*.
 
-    A Kiro-global server the config lacks is copied in stamped
+    A Kiro-global or Kiro Crew store server is copied in stamped
     :data:`~kiro_crew.mcp_provenance.COPIED_KEY`, and a stamped entry no source
     launches any more is removed (docs/architecture/mcp.md, "Merge order").
 
@@ -811,7 +811,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
     # raw key (``demo:@playwright/mcp``) claims the alias it renders as.
     _unclaimed = set(_stale) - _app_aliases
 
-    shared_mcp, answered = _load_scope(agent_mod._KIRO_MCP_JSON)
+    shared_mcp, answered = _load_scope(agent_mod._kiro_mcp_json())
     for name, spec in shared_mcp.items():
         if isinstance(spec, dict) and name not in managed_names:
             if _declares_server(spec):
@@ -833,7 +833,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 copied=True,
             )
             if name in edition_names and mcp_entry_names_launch(spec):
-                _claims.setdefault(name, (agent_mod._KIRO_MCP_JSON, spec))
+                _claims.setdefault(name, (agent_mod._kiro_mcp_json(), spec))
 
     # Edition-contributed provider globals (CPP seam) rank BELOW the Kiro global:
     # a name claimed earlier in this pass was retired from ``_stale``, so these only
@@ -928,7 +928,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                     if isinstance(shipped_env, dict):
                         mcps[name]["env"] = {**shipped_env, **store_env}
             else:
-                mcps[name] = dict(spec)
+                mcps[name] = {**spec, COPIED_KEY: True}
     # A stamp a user file carries (a hand copy of a rendered entry) is not
     # app-sourced: only the app loop's own entries keep one.
     for name, entry in config.get("mcpServers", {}).items():

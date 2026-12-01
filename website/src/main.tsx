@@ -200,8 +200,6 @@ if (!isEmbeddedPane()) {
   idle(() => { import('./pierre/PierreImpl').catch(() => { /* warmed on first use instead */ }) })
 }
 
-const WorldsPopout = lazy(() => import('./pages/WorldsPopout'))
-
 // Sample this renderer's memory trajectory so a V8 cage OOM has a before, not
 // just an after. Reports V8 external memory (backing stores + external strings),
 // which is where EVERY ArrayBuffer lands regardless of which API created it --
@@ -247,7 +245,6 @@ const appTree = (
                     <RouteHistoryTracker />
                     <StandaloneRouteRecorder />
                     <Routes>
-                      <Route path="/worlds-popout" element={<BrandingProvider><ProviderProvider><Suspense fallback={null}><WorldsPopout /></Suspense></ProviderProvider></BrandingProvider>} />
                       <Route
                         path="*"
                         element={(

@@ -736,8 +736,8 @@ KINDS: dict[str, KindDef] = {
         ),
         KindDef(
             KIND_CREWMATE_MEMORY,
-            "Delete or edit some of one Bot's own facts and experiences. Raised only by "
-            "that Bot's propose_memory_changes.",
+            "Delete or edit some of one Bot's own facts, experiences and lessons. Raised "
+            "only by that Bot's propose_memory_changes.",
             _memory_kind.params_schema(),
             _memory_kind.EDITABLE,
         ),

@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import time as _time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -153,17 +154,10 @@ def mark_consolidated(
     # the cross-process lock only if the file (and the path for this key) is
     # still exactly what it read; otherwise it runs it again under the lock, so
     # a concurrent append or restore cannot be lost or redirect the write.
-    def build(path: Path, text: str | None) -> bytes | None:
-        if text is None:
+    def build(path: Path, head: str | None, rows: Callable[[], int]) -> bytes | None:
+        if not head:
             return None
-        lines = text.splitlines(keepends=True)
-        if not lines:
-            return None
-        meta = json.loads(lines[0])
-        # Reconcile the caller's absolute *offset* against the messages
-        # actually present now. Line 0 is the metadata line; every other
-        # non-blank line is a message.
-        msg_count = sum(1 for ln in lines[1:] if ln.strip())
+        meta = json.loads(head)
         current_generation = int(meta.get("rotation_generation", 0) or 0)
         if generation is not None and current_generation != generation:
             # Content changed since the snapshot (rotation or rewrite). The
@@ -178,7 +172,9 @@ def mark_consolidated(
                 key,
             )
             safe_offset = 0
-        elif offset > msg_count:
+        elif offset > (msg_count := rows()):
+            # Reconciles the caller's absolute *offset* against the messages
+            # actually present now: every non-blank line after line 0.
             # A rotation truncated the file during the await. Clamping to
             # ``msg_count`` would mark new, unread messages consolidated.
             logger.warning(
@@ -206,12 +202,11 @@ def mark_consolidated(
         # head remains; a stale sub-offset would seek into the next message.
         for _sub_key in _CONSOLIDATION_SUBOFFSET_META_KEYS:
             meta.pop(_sub_key, None)
-        lines[0] = json.dumps(meta) + "\n"
         # The helper fsyncs the whole file (an unsynced rename can come back
         # empty after power loss), keeps the mtime so housekeeping does not
         # reorder list_sessions, and invalidates the cache under the lock.
         # Bytes, so Windows does not turn LF into CRLF.
-        return "".join(lines).encode("utf-8")
+        return (json.dumps(meta) + "\n").encode("utf-8")
 
     rewrite_metadata_line(self, key, build)
 
@@ -233,13 +228,10 @@ def advance_consolidation_sub_offset(
     still equals *generation*, and ``last_consolidated`` still equals *offset*.
     """
 
-    def build(path: Path, text: str | None) -> bytes | None:
-        if text is None:
+    def build(path: Path, head: str | None, _rows: Callable[[], int]) -> bytes | None:
+        if not head:
             return None
-        lines = text.splitlines(keepends=True)
-        if not lines:
-            return None
-        meta = json.loads(lines[0])
+        meta = json.loads(head)
         current_generation = int(meta.get("rotation_generation", 0) or 0)
         if current_generation != generation:
             logger.info(
@@ -274,9 +266,8 @@ def advance_consolidation_sub_offset(
         for _acct_key in _CONSOLIDATION_META_KEYS:
             meta.pop(_acct_key, None)
         meta["updated_at"] = metadata_now_iso()
-        lines[0] = json.dumps(meta) + "\n"
         # Same synced, mtime-preserving bytes write as mark_consolidated.
-        return "".join(lines).encode("utf-8")
+        return (json.dumps(meta) + "\n").encode("utf-8")
 
     rewrite_metadata_line(self, key, build)
 

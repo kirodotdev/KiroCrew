@@ -62,7 +62,7 @@ from kiro_crew.messaging.dispatch import (
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.inbound_spool import InboundRoute
-from kiro_crew.messaging.link import build_dm_session_key, seed_generation
+from kiro_crew.messaging.link import ChannelLink, build_dm_session_key, seed_generation
 from kiro_crew.messaging.queue_drain import entries_queued_by, owner_token
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.messaging.upload_gate import uploads_restricted
@@ -402,6 +402,8 @@ class WeixinDispatcher:
             ChannelTurn(
                 start_priority=person_priority(inbound.person_origin),
                 channel_type="weixin",
+                # The token ``/stop`` names this sender by.
+                owner=owner_token("weixin", (user_id,)),
                 session_key=session_key,
                 # Durable inbound spool: the peer id IS the reply
                 # target on this DM-only channel, and the reply's context_token
@@ -424,6 +426,10 @@ class WeixinDispatcher:
                     session_key=session_key, sessions=self.sessions, dispatcher=self
                 ),
                 conversation_id=conversation_id,
+                # The peer's DM, spelled as the dashboard's ``user:<id>`` target
+                # resolves: this chat becomes its session's origin and mirror, so a
+                # file_send or a dashboard-side turn on the session comes back here.
+                origin_conversation=ChannelLink("weixin", channel_id=user_id),
                 agent=agent,
                 user_text=text,
                 renderer=renderer,
@@ -526,6 +532,7 @@ class WeixinDispatcher:
         the session while its turn is still unwinding.
         """
         session_key = self._session_key(user_id)
+        owner = owner_token("weixin", (user_id,))
         # Before the Stop record and the queue clear: a Stop the session's own
         # automatic compaction declines ends nothing and must destroy nothing.
         if compaction_in_flight(self.sessions, session_key):
@@ -543,7 +550,7 @@ class WeixinDispatcher:
                     lambda: self._say(user_id, STOP_DECLINED_COMPACTING_TEXT),
                 )
                 return
-            note_user_stop(self.sessions, session_key)
+            await note_user_stop(self.sessions, session_key, owner)
             try:
                 # Through the queue-keeping helper: this channel queues nothing
                 # itself, but under a unified ``dm_scope`` the key is shared
@@ -553,7 +560,7 @@ class WeixinDispatcher:
                 forced = await force_stop_keeping_others(
                     self.sessions,
                     session_key,
-                    entries_queued_by(owner_token("weixin", (user_id,))),
+                    entries_queued_by(owner),
                 )
             except Exception:
                 logger.warning("weixin /stop: force stop failed for %s", session_key, exc_info=True)
@@ -563,7 +570,7 @@ class WeixinDispatcher:
         # Recorded before the busy check, so a Stop landing while the session is
         # between an abandoned attempt and its replay still counts (see
         # ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         # Three states. A busy session whose cancel could not run must NOT be told
         # nothing was running -- that is the wedged turn /stop exists for, and the
         # is_busy check one line up already proved otherwise.

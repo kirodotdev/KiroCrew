@@ -178,12 +178,23 @@ _SHIPPED_PINS = [
     {
         "name": "papyrus",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-papyrus",
-        "commit": "36e0bc725796e37240fc854eaf905948ab1c4c7a",
-        "version": "0.2.2",
-        "treeSha256": "86a7e60af8e5b6947fe9d4cc062d35a61908feac17a0cebbbc9cea48d79917ba",
-        "archiveSha256": "022184b4062cf639f0380aa339322fdd7be90a4dfc7228bb6701c5958dd533a6",
-        "minAppSdkLevel": 1,
+        "commit": "ffc0d1c247452018009353b796a78ae0d95b757a",
+        "version": "0.2.3",
+        "treeSha256": "d206cd24769a3a259b8ae45795df11eda9468dd4aacd69897f451a4135a4c8f2",
+        "archiveSha256": "60764a84feec50d500a3365e53f9a05096a1a707ba1e5ffb971ab857e05ba7fd",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/papyrus", "icon": "ScrollText"},
+        # ``adoption_pin.py freeze papyrus``: the copy at the parent of the commit that
+        # deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/papyrus", "/api/apps/papyrus/*"],
+                "storage": True,
+                "network": True,
+                "cron": False,
+            },
+            "grants": {"api": ["/api/apps/papyrus", "/api/apps/papyrus/*"]},
+        },
     },
     {
         "name": "file-explorer",
@@ -198,22 +209,92 @@ _SHIPPED_PINS = [
     {
         "name": "design-critique",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-design-critique",
-        "commit": "092451a698caad5708379bca5437c58d5cf6f1d9",
-        "version": "1.0.3",
-        "treeSha256": "c1314f219392fe4c3d82a3ee48da44af82a7bf6665193621a06c564b17eb0bc7",
-        "archiveSha256": "a373e0137f23375fca5ad85cdbd8279b956696df9e66803c2f125220c9d20e98",
-        "minAppSdkLevel": 1,
+        "commit": "0f54434d28a2fb8515d9b39878eef29bbd07646b",
+        "version": "1.0.4",
+        "treeSha256": "88196fcdb89c719ea9e33a018e8ef00b46cf6c1614f3f3785724cb5efdfee4cc",
+        "archiveSha256": "6b9699f166e0ae1ab77859f902cb41afadeffed8911800594191a9fed4eaae75",
+        "minAppSdkLevel": 18,
         "legacyNav": {"route": "/design-critique", "icon": "PencilRuler"},
+        # ``adoption_pin.py freeze design-critique``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/chat",
+                    "/api/chat/slots",
+                    "/api/upload/file",
+                    "/api/file-raw",
+                    "/api/status",
+                    "/api/apps/design-critique",
+                    "/api/apps/design-critique/*",
+                ],
+                "events": ["chat_chunk", "chat_done", "chat_message", "chat_error", "slots"],
+                "storage": False,
+                "cron": False,
+                "network": False,
+            },
+            "grants": {
+                "api": [
+                    "/api/chat",
+                    "/api/chat/slots",
+                    "/api/upload/file",
+                    "/api/file-raw",
+                    "/api/status",
+                    "/api/apps/design-critique",
+                    "/api/apps/design-critique/*",
+                ],
+                "events": ["chat_chunk", "chat_done", "chat_message", "chat_error", "slots"],
+            },
+            "workerSlotModes": ["design-critique"],
+        },
     },
     {
         "name": "pptx-maker",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-pptx-maker",
-        "commit": "f2b6ed42e1b344b4cad43780c75b8fa05afac00e",
-        "version": "0.3.6",
-        "treeSha256": "34dd003f415949f96d70a697231ed53d22a87152b9d4c8b03ee12271f4291b80",
-        "archiveSha256": "64855155051d5b27a71dbcef864bb6e83ffdb591621e97e4d5e6993d04e58f2d",
-        "minAppSdkLevel": 20,
+        "commit": "1928fde9dd1b7008d1ed8656c0b8898d4b5a3bf0",
+        "version": "0.3.8",
+        "treeSha256": "1f4ef9f5eae637124092f2459587d312b8f0f9775161b70e2bff4b14ea460d2d",
+        "archiveSha256": "92f0d4b15e4ac461e0078f735e1c36c9d7ce5f7b83e81345b2070096cebdd0c6",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/pptx-maker", "icon": "Presentation"},
+        # ``adoption_pin.py freeze pptx-maker``: the copy at the parent of the commit
+        # that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/pptx-maker", "/api/apps/pptx-maker/*"],
+                "mcpTools": [
+                    "@sdpm/analyze_template",
+                    "@sdpm/apply_style",
+                    "@sdpm/code_to_slide",
+                    "@sdpm/generate_pptx",
+                    "@sdpm/grid",
+                    "@sdpm/import_attachment",
+                    "@sdpm/init_presentation",
+                    "@sdpm/list_asset_sources",
+                    "@sdpm/list_guides",
+                    "@sdpm/list_styles",
+                    "@sdpm/list_templates",
+                    "@sdpm/list_workflows",
+                    "@sdpm/measure_slides",
+                    "@sdpm/pptx_to_json",
+                    "@sdpm/read_examples",
+                    "@sdpm/read_guides",
+                    "@sdpm/read_workflows",
+                    "@sdpm/run_python",
+                    "@sdpm/run_style_python",
+                    "@sdpm/search_assets",
+                ],
+                "network": True,
+                "storage": True,
+            },
+            "grants": {"api": ["/api/apps/pptx-maker", "/api/apps/pptx-maker/*"]},
+            "placeholderSpellings": {
+                "{ENGINE_ROOT}": "{APP_DATA}/vendor/sdpm",
+                "{ENGINE_MCP_DIR}": "{APP_DATA}/vendor/sdpm/mcp-local",
+                "{APP_PROMPTS}": "{APP_ROOT}/prompts",
+                "{TOOLS_PATH}": "{HOST_PATH}{PATH_SEP}{APP_DATA}/vendor/preview-tools/bin",
+            },
+        },
     },
     {
         "name": "issue-radar",
@@ -238,22 +319,141 @@ _SHIPPED_PINS = [
     {
         "name": "design-tweak",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-design-tweak",
-        "commit": "deff125f4abf4657575f7c03f289bb25d3e37a8d",
-        "version": "0.10.1",
-        "treeSha256": "23affb46e3dc4db56aedd00f8b6338822507cd98b01eec10e0627da7d446f90c",
-        "archiveSha256": "b6093427ecfff4bea6811f7245567732e92f319baa62307dcf243c0023b16a5b",
-        "minAppSdkLevel": 8,
+        "commit": "03a79a52ab2e670b2e72d658408b15611acae2c2",
+        "version": "0.10.2",
+        "treeSha256": "a059ae1f5d9c478e774728262764f90d820828b56fc6a4ae4fced30b65b83a64",
+        "archiveSha256": "9a89fe334c4be9b84f30da4857d937cdc6e8272cb01a2725937d668bc1dff26e",
+        "minAppSdkLevel": 22,
         "legacyNav": {"route": "/design-tweak", "icon": "Paintbrush"},
+        # ``adoption_pin.py freeze design-tweak``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/apps/design-tweak/api",
+                    "/apps/design-tweak/api/*",
+                    "=/api/chat",
+                    "/api/chat/slots",
+                ],
+                "storage": True,
+            },
+            "grants": {
+                "api": [
+                    "/apps/design-tweak/api",
+                    "/apps/design-tweak/api/*",
+                    "=/api/chat",
+                    "/api/chat/slots",
+                ],
+            },
+            "agentTools": {
+                "route": "agent-tools",
+                "tools": [
+                    {
+                        "name": "design_tweak_update_thread",
+                        "title": "Update design-tweak thread",
+                        "description": (
+                            "Report progress on one Design Tweak comment thread, so its dot in "
+                            "the live preview updates as you apply the batched edits. This is "
+                            "the ONLY way an agent session can update a thread: the raw `POST "
+                            "/thread` the skill once documented needs a dashboard credential the "
+                            "session does not hold (the credential-exfil safety floor blocks "
+                            "minting one), so it 403s and the dots never change. The MCP server "
+                            "process holds the credential and you never see one. Pass "
+                            "`request_id` (the request's id) and usually `comment_id` (the `cid` "
+                            "of the specific comment you are working) so the note lands on that "
+                            "comment's bubble; omit `comment_id` only for a note that spans the "
+                            "whole batch. Post a short `text` note when you start a comment and "
+                            "at each meaningful step; when that comment is finished, send "
+                            "`status='done'` so its dot turns green. `status` accepts only "
+                            "`done` — the tool reports forward progress and exposes no "
+                            "destructive thread action (it cannot clear or dismiss a request). "
+                            "`text` or `status` is required. Never write the request file "
+                            "yourself; progress is reported ONLY through this tool."
+                        ),
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "request_id": {
+                                    "type": "string",
+                                    "description": (
+                                        "The request's id (the `id` the request file is keyed "
+                                        "by). Matches `^[A-Za-z0-9._-]+$`."
+                                    ),
+                                    "maxLength": 200,
+                                },
+                                "comment_id": {
+                                    "type": "string",
+                                    "description": (
+                                        "The `cid` of the specific comment to report against, so "
+                                        "the note lands on that comment's bubble. Omit for a "
+                                        "request-level note that spans the whole batch (e.g. "
+                                        "'rebuilding, one moment'). Matches `^[A-Za-z0-9._-]+$`."
+                                    ),
+                                    "maxLength": 200,
+                                },
+                                "text": {
+                                    "type": "string",
+                                    "description": (
+                                        "A single short progress line, e.g. 'Editing styles.css "
+                                        "— uppercasing .section-title'. Required unless "
+                                        "`status` is given."
+                                    ),
+                                    "maxLength": 2048,
+                                },
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["done"],
+                                    "description": (
+                                        "Set `done` to mark the comment finished so its dot "
+                                        "turns green. Only `done` is accepted. Required unless "
+                                        "`text` is given."
+                                    ),
+                                },
+                            },
+                            "required": ["request_id"],
+                        },
+                        "maxResultChars": 20000,
+                    },
+                ],
+            },
+        },
     },
     {
         "name": "spec-builder",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-        "commit": "efd6cdae32c0dfdc5d68f1adbdf7f438db186f58",
-        "version": "0.1.2",
-        "treeSha256": "bee38b7c4098e38d75253f6d3e2db659085532bf0694051f02cce24a61285065",
-        "archiveSha256": "1026117076b932436e49fcd0527f6e6dd5787788e825fbbfb7fea4317b4765c9",
-        "minAppSdkLevel": 7,
+        "commit": "519b8a6dc49e7d39a23801838ec5ed12ec41781a",
+        "version": "0.1.3",
+        "treeSha256": "b6f8fff28ff0a2a48808becbcbb37086c14d772c9e5993f6a21208b85670c0f4",
+        "archiveSha256": "5c6ca15efd2c3a8f17ae602c030ca3321f4dfd5fab476223ff5497d41536b804",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/spec-builder", "icon": "ClipboardList"},
+        # ``adoption_pin.py freeze spec-builder``: the copy at the parent of the commit
+        # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/spec-builder",
+                    "/api/apps/spec-builder/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "=/api/models",
+                    "=/api/recent-projects",
+                ],
+                "storage": True,
+                "chatSlots": True,
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/spec-builder",
+                    "/api/apps/spec-builder/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "=/api/models",
+                    "=/api/recent-projects",
+                ]
+            },
+            "agentReadOnlyDirs": ["trust"],
+        },
     },
     {
         "name": "auto-research",
@@ -292,8 +492,22 @@ _SHIPPED_PINS = [
         "version": "0.1.4",
         "treeSha256": "8a0ed67bccc9624e874569c90f545189afc1ca83a9e6e9f7792c2ef766af5a9e",
         "archiveSha256": "5082d2fcab5db742973aad3e8c5ecf27db8c69ac74a8e75f50048601a3246ab6",
-        "minAppSdkLevel": 14,
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/meetings", "icon": "CalendarClock"},
+        # ``adoption_pin.py freeze meetings``: the copy at the parent of the commit
+        # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/meetings", "/api/apps/meetings/*", "/api/ws/stt"],
+                "network": True,
+                "storage": True,
+                "agentTurns": True,
+            },
+            "grants": {
+                "api": ["/api/apps/meetings", "/api/apps/meetings/*", "/api/ws/stt"],
+            },
+            "agentReadOnlyDirs": ["notes"],
+        },
     },
     {
         "name": "project-scaffolder",
@@ -328,32 +542,65 @@ _SHIPPED_PINS = [
     {
         "name": "md-notebook",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-md-notebook",
-        "commit": "ad86662fc977fa3c459a4477021d9076d000d650",
-        "version": "1.0.2",
-        "treeSha256": "6cfe9309f1a6fb880d48f583358d9463dadf5151d66a2ed946df2af699cca0a6",
-        "archiveSha256": "43aa5172339927ceb03c1db7e853528c7ee054231d3d015f8a4d08785aad0bb7",
-        "minAppSdkLevel": 10,
+        "commit": "c9bbf17202a15311111a68c6052e3852667d1246",
+        "version": "1.0.3",
+        "treeSha256": "58e9eaee3d25b7f07e5e3b679466c0632de05de9437c4eb4d2258aa3506a85c1",
+        "archiveSha256": "74bfe28fe9e44c1b10c4fa003d469670e25cdf8744caca87cc0d44827ee4acf2",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/md-notebook", "icon": "NotebookPen"},
+        # ``adoption_pin.py freeze md-notebook``: the copy at the parent of the commit
+        # that deleted it, its ``credentialMasks`` included (§ 33 row 9).
+        "deletedCopy": {
+            "permissions": {"api": ["/apps/md-notebook/api", "/api/knowledge"]},
+            "grants": {"api": ["/apps/md-notebook/api", "/api/knowledge"]},
+            "credentialMasks": ["state/"],
+        },
     },
     {
         "name": "code-review-sage",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-code-review-sage",
-        "commit": "711261d196f5ea4fa8027bbaa0e4991b11f3d402",
-        "version": "0.9.5",
-        "treeSha256": "f7ca3019c2768e8a1860a19c3b42f56b2772724611816606701dea06323103bd",
-        "archiveSha256": "10946e4f8263ae64f3a866b76e9fc045feaf2cfdc53c207c77937ee6910dcf32",
+        "commit": "a86efecafdb25e4af99eda28e5d3ba2c560f9a07",
+        "version": "0.9.6",
+        "treeSha256": "38903b6621bd127e6b7879a7234480950da740e016452b12d71f9aadfaec3081",
+        "archiveSha256": "e3c6b1ce46fcf018d5c8dbd400827a88922d7ca8030106d07d5a35d188c0f0c9",
         "minAppSdkLevel": 10,
         "legacyNav": {"route": "/code-review-sage", "icon": "ScanSearch"},
     },
     {
         "name": "agent-worlds",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-agent-worlds",
-        "commit": "433c1e48900b816aa7ff87f400adc6d5dec2eff4",
-        "version": "1.0.2",
-        "treeSha256": "a8302b3b1464d9e9d15390b49b5e559d891f3081766289df11dd7a8273ceef6f",
-        "archiveSha256": "3cbed22f55671500fabc09c07ca8327131992390b3a23dbe506c0fd6ae894150",
+        "commit": "9ba160acbb485894f9a8e7dfbe4cc8da5cd36951",
+        "version": "1.0.3",
+        "treeSha256": "185cf086cb1c53baec7b2675199da95654a3f489f99e0b5bf8a8c7da0f74b7f7",
+        "archiveSha256": "788f0d744fecda3cdbeeb10a4c0e605f31144616c3791d134d9d912152afdc48",
         "minAppSdkLevel": 8,
         "legacyNav": {"route": "/worlds", "icon": "Gamepad2"},
+        # ``adoption_pin.py freeze agent-worlds``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "=/api/chat",
+                    "/api/chat/slots",
+                    "/api/approvals",
+                    "=/api/crons",
+                    "=/api/spawn",
+                    "=/api/config/default-agent",
+                    "=/api/dashboard/config",
+                ],
+            },
+            "grants": {
+                "api": [
+                    "=/api/chat",
+                    "/api/chat/slots",
+                    "/api/approvals",
+                    "=/api/crons",
+                    "=/api/spawn",
+                    "=/api/config/default-agent",
+                    "=/api/dashboard/config",
+                ],
+            },
+        },
     },
     {
         "name": "ops-mission-control",
@@ -853,6 +1100,16 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"app.json permissions.api exact entry": 7},
         ),
         ({"permissions": {"api": ["/api/apps/demo", "/api/a=b"]}}, {}, {}),
+        (
+            {"permissions": {"api": ["/api/crons/*", " /api/crons/*/enable "]}},
+            {},
+            {"app.json permissions.api one-segment wildcard": 23},
+        ),
+        (
+            {"permissions": {"api": ["=/api/crons/*/enable", "/api/crons/j*/run"]}},
+            {},
+            {"app.json permissions.api exact entry": 7},
+        ),
         ({"permissions": {"chatSlots": True}}, {}, {"app.json permissions.chatSlots": 7}),
         ({"permissions": {"chatSlots": "true"}}, {}, {}),
         (
@@ -896,6 +1153,16 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"app.json permissions.chatLaunch": 10},
         ),
         (
+            {
+                "ui": {
+                    "entry": "dist/index.mjs",
+                    "pages": [{"route": "/apps/x", "label": "F", "opensPathParam": "path"}],
+                }
+            },
+            {},
+            {"app.json ui.pages opensPathParam": 21},
+        ),
+        (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},
             {"ctx.webhook_source": 7},
@@ -904,6 +1171,31 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {},
             {"backend/engine.py": "def f(ctx):\n    return ctx.verified_download\n"},
             {"ctx.verified_download": 20},
+        ),
+        (
+            {},
+            {"backend/hooks.py": "def f(ctx):\n    return ctx.appearance_packs.list_packs()\n"},
+            {"ctx.appearance_packs": 21},
+        ),
+        (
+            {},
+            {"backend/_host.py": '_TRANSFER = "kiro_crew.appearance_packs.transfer"\n'},
+            {},
+        ),
+        (
+            {},
+            {"backend/agent.py": "def f(ctx):\n    return ctx.skills_dir / 'notes'\n"},
+            {"ctx.skills_dir": 22},
+        ),
+        (
+            {},
+            {"backend/routes.py": "def f(ctx, r):\n    return ctx.is_restricted_session(r)\n"},
+            {"ctx.is_restricted_session": 22},
+        ),
+        (
+            {},
+            {"backend/policy.py": "async def f(ctx):\n    return await ctx.refresh_agents()\n"},
+            {"ctx.refresh_agents": 22},
         ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),

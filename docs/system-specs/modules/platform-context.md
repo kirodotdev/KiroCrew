@@ -213,6 +213,23 @@ installs the context. `bootstrap_context`:
    names no destination still resolves `DEFAULT_PROVIDER`, which stays unregistered,
    and gets a 503; a companion edition registers its own destination instead).
 
+Steps 1 to 3 are `_composed_and_checked`, which installs nothing. A process that runs
+no boot but reaches the sandbox and redaction chokepoints, a spawned app backend
+calling the backend SDK's spawn, git hook, scrub or audit names
+([app-kit-platform](app-kit-platform.md) §40, seam level 21), resolves its context
+through `resolve_context_unbooted()`: an installed context, or the standalone default
+`current_context()` builds, is returned as it is; where `current_context()` refuses
+(a profile other than standalone with nothing installed), the steps-1-to-3 context is
+composed under `_BOOT_LOCK`, so the companion is exactly one boot accepts, and only its
+`UNBOOTED_POLICY_SLOTS` (`sandbox`, `credentials`, `security`, `denied_rules`,
+`agent_executable`, `governance`) are installed over the public default context: no
+edition identity, token-vending, browser-cookie, model, speech, tunnel or remote-launch
+provider reaches that process.
+Steps 4 and 5 and the STT re-read do not run, so such a process registers no ACP
+backend, narrows nothing and registers no publish provider, and `_BOOTED` stays unset:
+a later `boot_platform` still boots in full. A refused composition raises
+`PlatformCompositionError` and installs nothing.
+
 ## Profile resolution
 
 `resolve_profile(cfg, *, entry_points)` precedence (first match wins):
@@ -1216,7 +1233,13 @@ Wired sites:
   us-east-1 when that is empty, for a crew key and a JWT-SVID lease alike. A value the person did not give (absent, null, empty or
   blank) leases from us-east-1; any value they gave must be a known Region, or the
   relay refuses and sends nothing. A Region outside
-  the table refuses to start the relay, never another Region. With `kiro-sign-in`, or with the
+  the table refuses to start the relay, never another Region. A set
+  `tunnel.relay_lease_url` must name exactly one of that table's hosts, or one of
+  the exact host names in the `KIROCREW_RELAY_LEASE_HOSTS` environment variable
+  (comma-separated, read once when the lease module loads; no setting can add one),
+  on the default https port, or loopback for a local test lease service
+  (`lease.py::lease_service_url_problem`); any other host refuses the start, and
+  every call checks its URL again before the credential goes in a header. With `kiro-sign-in`, or with the
   credential and `tunnel.relay_lease_token_type` both empty while neither
   `KIROCREW_WORKLOAD_IDENTITY` (`kiro_crew/workload_identity.py`) nor the
   `agent_identity` seam names a workload identity (`provider.py::RelaySettings.validate`), a
@@ -1225,7 +1248,13 @@ Wired sites:
   as needed, and sends that sign-in's `profileArn`. Each call's `connectedCount` is `RelayClient.connected_people()`:
   the distinct relayed callers with a WebSocket open on a serving connection, so
   one person on two tabs counts once. It is display-only, so a count that cannot
-  be read is sent as 0 and never fails the renewal. A refusal's status text and
+  be read is sent as 0 and never fails the renewal. Each call's
+  `relay.connectionStatus` is `RelayClient.relay_connected()`; the call before the
+  dial sends `NOT_CONNECTED`, so a connection reaching `ready` calls
+  `HostTokenSource.relay_ready()`, and the lease client renews at once (a hold
+  still applying) when the last call it sent said `NOT_CONNECTED`. Teammates'
+  Crew lists read the control plane's copy, so without it a started host reads
+  as reconnecting until the next renewal, about a minute. A refusal's status text and
   log line end with the service's own `message` (`lease.py::refusal_message`):
   whitespace collapsed, credentials redacted, at most 200 characters, and dropped
   whole when it holds an ARN (`arn:`, spaces allowed before the colon), twelve

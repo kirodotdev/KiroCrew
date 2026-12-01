@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         RESERVED_ROW_META_KEYS,
         STEER_REQUEUED,
         STEER_STEERED,
+        TEXT_INJECTED_META_KEY,
         TURN_ACTOR_META_KEY,
         TURN_END_WIRE_CLS,
         DashboardState,
@@ -338,11 +339,18 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # marked agent-origin (`agent_origin`, the `crew` actor's turn), nor a script
     # cron's `send_to_session`, whose `cron:` key the transport attests. Every
     # person-only grant below reads `_person_send`; app-scope checks read `request_app`.
+    from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
     from kiro_crew.dashboard.agent_origin import note_person_send, send_is_agent_origin
     from kiro_crew.dashboard.headless_marker import apply as _headless
 
     _agent_origin = send_is_agent_origin(body)
     cron_creator = await cron_slot_creator(request)
+    if not cron_creator and await _sandboxed.is_sandboxed_internal_caller(request):
+        # The secret alone does not make a sandboxed process the person.
+        refused = await _sandboxed.chat_send_refusal(request)
+        if refused is not None:
+            return refused
+        _agent_origin = True
     _person_send = not request.get("app", "") and not _agent_origin and not cron_creator
     note_person_send(state, _person_send)
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon as _warm  # no focus frame
@@ -799,7 +807,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     if slot.agent not in (None, ""):
         # Slot already has an agent — only reject explicit mismatches (non-empty different agent).
         # Empty agent in request means "use existing" (e.g. follow-up messages from frontend).
-        if agent and slot.agent != agent:
+        # A tab this send minted holds an agent only by joining a live conversation, whose
+        # agent it keeps: the request's agent neither switches it nor is refused.
+        if agent and slot.agent != agent and not created_in_send:
             # Different NAMES can still be the same BINDING: slots record the
             # resolved default ALIAS at creation, while a client may send the
             # underlying kiro agent name (the E2E smoke tests do exactly this).
@@ -1533,8 +1543,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # A slot created by this send binds to its member's private store BEFORE
         # the user row is appended: a store failure then returns with nothing
         # persisted, and the assignment snapshot (agent, project, workspace,
-        # session, message count) proves no other request rebound the slot while
-        # the store was being resolved.
+        # session, message count, namespace) proves no other request rebound the
+        # slot while the store was being resolved.
         if created_in_send:
             from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 
@@ -1546,12 +1556,23 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                         slot.workspace,
                         effective_session_key(slot),
                         len(slot.messages),
+                        # The namespace of a live conversation this tab joined, which a
+                        # name-only pick would not keep; "" for a tab whose agent the send named.
+                        slot.agent_kind,
                     )
                     selection_change = None
                     try:
                         cfg = await asyncio.to_thread(KiroCrewConfig.load)
-                        assigned_store = await pin_private_agent_store(
-                            state, assignment[3], assignment[0], cfg, memory_mode=slot.memory_mode
+                        assigned_store = (
+                            ""
+                            if assignment[5] == "template"
+                            else await pin_private_agent_store(
+                                state,
+                                assignment[3],
+                                assignment[0],
+                                cfg,
+                                memory_mode=slot.memory_mode,
+                            )
                         )
                         chosen = await asyncio.to_thread(
                             resolve_agent_bindings,
@@ -1559,6 +1580,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                             assignment[0],
                             assignment[1] or None,
                             validate_memory_files=False,
+                            selection_kind=assignment[5],
                         )
                         selection_change = await _record_explicit_agent_selection(
                             assignment[3],
@@ -1582,6 +1604,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                             slot.workspace,
                             effective_session_key(slot),
                             len(slot.messages),
+                            slot.agent_kind,
                         )
                     ):
                         await drained_to_thread(
@@ -1644,6 +1667,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # when the person last spoke or name the session. This marks which
             # kind it is instead (a reserved key a caller's meta cannot write).
             _user_row_meta[card_send.CARD_ORIGIN_META_KEY] = True
+            # The page's text is context, not the person's words, on a Regenerate too.
+            _user_row_meta[TEXT_INJECTED_META_KEY] = True
         # Shared Crew attribution: the server names the author from the actor the
         # auth middleware published, never from the body, and the first accepted
         # message of a never-stamped slot records its creator. Function-local
@@ -1776,8 +1801,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # interactive path is unchanged (no semaphore is even created).
         # The attachment ids this handler just accepted, so the ledger names the file
         # instead of leaving the turn's input unexplained. Passed only when there ARE
-        # some: an ordinary send then calls `_run_chat` with exactly the arguments it
-        # always did, which is what keeps the many test doubles of it valid.
+        # some.
         _accepted_attachment_meta = attachment_meta(user_meta)
         _accepted_attachments = [
             path for paths in _accepted_attachment_meta.values() for path in paths
@@ -1789,6 +1813,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # resolver's fallback is ``user``, so a site that observes an app and stays
         # silent records a person who never typed anything.
         _turn_kwargs: dict = {"_directive_user_origin": _person_send}
+        # ``_current_message`` is the row this send wrote, so the turn answers it
+        # even when another person's row lands before the turn starts (the walk
+        # back to the newest input row would take theirs, or none).
+        _turn_kwargs["_current_message"] = _user_row
         _turn_kwargs.update(channel_prompt.turn_kwargs(body))
         # The owner mark rides this dispatch's own call, so a turn that never
         # starts takes it with it (``turn_entry``).
@@ -1802,6 +1830,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # Nor do they inherit an auto-approval: the turn's tool calls prompt
             # as untrusted even in a thread that trusts (RFC section 3.6).
             _turn_kwargs["_card_origin"] = True
+            # And they go out as context, so a picture the page's text names stays a path.
+            _turn_kwargs["_text_injected"] = True
         if request_app:
             _turn_kwargs["_turn_actor"] = "app"
         elif cron_creator:

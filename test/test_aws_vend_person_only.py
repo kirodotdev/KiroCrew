@@ -10,9 +10,10 @@ Part 2 leaves a first-use card waiting in each of the three card stores (a
 chat, the background registry, a channel) and then switches YOLO on, and Trust
 on for all chats, through the real mode handler. Every card is still waiting.
 
-Both parts bite. Each caller test also runs with the hold removed, and the rung
-then approves the call. Each sweep test also holds an unmarked card, and the
-sweep answers that one.
+Both parts bite. Each caller test also runs with the hold removed, and with the
+real hold after a person said yes to the identity in another chat: the rung then
+approves the call. Each sweep test also holds an unmarked card, and the sweep
+answers that one.
 
 Fakes only: no harness, no AWS call, a data home per test.
 """
@@ -38,7 +39,8 @@ from chat_mode_security_helpers import state_fixture  # noqa: F401 - fixture
 
 import kiro_crew.slack.gateway  # noqa: F401  (binds sel before any patch; see deny_notice)
 from kiro_crew import person_ask, tool_permission
-from kiro_crew.aws_vend import hold
+from kiro_crew.aws_vend import hold, state
+from kiro_crew.aws_vend.identity import IdentityKey
 from kiro_crew.dashboard import chat_handlers, chat_runner
 from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
 
@@ -50,16 +52,27 @@ pytestmark = [
 ]
 
 
-@pytest.fixture(params=[True, False], ids=["held", "hold-removed"])
-def held(request, monkeypatch) -> bool:
-    """Run a caller with the hold, and once more without it: the rung must then approve."""
-    if not request.param:
+#: The identity the fake host setup resolves the default request to.
+KEY = IdentityKey(ACCOUNT, "role", ROLE, "aws")
+EARLIER_CHAT = "dashboard:made-up-earlier-chat"
+
+
+@pytest.fixture(params=["held", "hold-removed", "after-a-yes"])
+def held(request, monkeypatch, temp_data_home) -> bool:
+    """Run a caller with the hold, and twice more with the hold out of the way.
+
+    Once with the hold removed, and once with the real hold after a person said
+    yes to the identity in another chat: the rung must then approve.
+    """
+    if request.param == "hold-removed":
 
         async def _never(event: Any) -> str:
             return ""
 
         monkeypatch.setattr(hold, "first_use", _never)
-    return request.param
+    elif request.param == "after-a-yes":
+        state.confirm(KEY, EARLIER_CHAT)
+    return request.param == "held"
 
 
 def _shows_identity(text: str) -> None:
@@ -201,14 +214,23 @@ async def test_a_scheduled_run_is_refused_at_once(policy_name):
 
 
 @pytest.mark.asyncio
-async def test_an_auto_job_with_nobody_to_ask_approves_once_the_hold_is_removed(monkeypatch):
-    """The bite for the scheduled run: without the hold, ``auto`` answers the call itself."""
+@pytest.mark.parametrize("why", ["hold-removed", "after-a-yes"])
+async def test_an_auto_job_with_nobody_to_ask_approves_once_the_hold_is_out_of_the_way(
+    monkeypatch, why
+):
+    """The bite for the scheduled run: without the hold, ``auto`` answers the call itself.
+
+    So does the real hold once a person said yes to the identity in another chat.
+    """
     from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
 
     async def _never(event: Any) -> str:
         return ""
 
-    monkeypatch.setattr(hold, "first_use", _never)
+    if why == "hold-removed":
+        monkeypatch.setattr(hold, "first_use", _never)
+    else:
+        state.confirm(KEY, EARLIER_CHAT)
     provider = _provider()
 
     with patch("kiro_crew.permission_floor.refusal_for", return_value=None):
@@ -307,6 +329,8 @@ async def test_the_background_card(held):
         card.assert_awaited_once()
         # The mark that keeps a later Trust or YOLO sweep off this card (part 2).
         assert card.await_args.kwargs["person_only"] is True
+        # The mark that keeps the card's text beside its choices on the dashboard.
+        assert card.await_args.kwargs["aws_first_use"] == "1"
         _shows_identity(card.await_args.kwargs["tool_input"])
     else:
         assert approved is True
@@ -440,6 +464,9 @@ async def test_a_dashboard_chat(held, tmp_path, mode):
         # and no offer of a standing grant.
         assert meta.get(person_ask.CARD_META_KEY) == "1"
         assert "trust_grantable" not in meta and "trust_command_grantable" not in meta
+        # The mark that keeps the card's text beside its choices, and the text itself.
+        assert meta.get("aws_first_use") == "1"
+        _shows_identity(meta["tool_input"])
         _shows_identity(json.dumps(cards[0]))
     else:
         client.approve_tool.assert_awaited_once()
@@ -484,8 +511,9 @@ async def test_a_waiting_chat_card_survives_yolo_and_trust_for_all_chats(tmp_pat
     state, client, slot = _chat_turn(tmp_path, "trust", event)
     state._slots[slot.key] = slot
     slot._empty_response_retries = 2
+    audit = MagicMock()
     with (
-        patch.object(chat_runner, "sel", return_value=MagicMock()),
+        patch.object(chat_runner, "sel", return_value=audit),
         patch.object(chat_runner, "tool_approval_timeout_secs", return_value=600.0),
         patch.object(chat_runner, "_name_grant_refusal_off_loop", new=AsyncMock(return_value=None)),
         patch.object(chat_runner, "_name_grant_refusal_for", new=AsyncMock(return_value=None)),
@@ -507,6 +535,11 @@ async def test_a_waiting_chat_card_survives_yolo_and_trust_for_all_chats(tmp_pat
                 turn.cancel()
             await _settle(slot)
     client.approve_tool.assert_not_awaited()
+    # The No is recorded as the person's: the card's text is not read as a shell command.
+    rows = [call.kwargs for call in audit.log_tool_invocation.call_args_list]
+    assert [r["metadata"] for r in rows if r["outcome"] == "rejected"] == [
+        {"reason": "interactive"}
+    ]
 
 
 @pytest.mark.asyncio
@@ -545,7 +578,11 @@ async def test_waiting_background_and_channel_cards_survive_the_switch(state, mo
     """
     registered = asyncio.ensure_future(
         state.request_approval(
-            "bg-first-use", "autonudge", "@kirocrew-core/aws_access", person_only=True
+            "bg-first-use",
+            "autonudge",
+            "@kirocrew-core/aws_access",
+            person_only=True,
+            aws_first_use="1",
         )
     )
     plain = asyncio.ensure_future(state.request_approval("bg-plain", "autonudge", "made-up tool"))
@@ -571,6 +608,8 @@ async def test_waiting_background_and_channel_cards_survive_the_switch(state, mo
         await _switch_on(state, mode)
 
         assert not state._approval_futures["bg-first-use"].done()
+        # The record a browser draws the card from carries the mark.
+        assert state._pending_approvals["bg-first-use"]["aws_first_use"] == "1"
         assert not held_ch.done()
         assert await asyncio.wait_for(plain, timeout=60) is True
         assert plain_ch.result() == "approved"

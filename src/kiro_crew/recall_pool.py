@@ -618,6 +618,7 @@ def lessons_args(
     authority_order: str = "off",
     lesson_fold: str = "off",
     relevance_rule: str = "off",
+    lesson_topic_index: str = "off",
 ) -> dict[str, Any]:
     """Job arguments for a lessons read.
 
@@ -653,6 +654,7 @@ def lessons_args(
         "authority_order": authority_order,
         "lesson_fold": lesson_fold,
         "relevance_rule": relevance_rule,
+        "lesson_topic_index": lesson_topic_index,
     }
 
 
@@ -774,6 +776,7 @@ def _read(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
                 authority_order=args.get("authority_order", "off"),
                 lesson_fold=args.get("lesson_fold", "off"),
                 relevance_rule=args.get("relevance_rule", "off"),
+                lesson_topic_index=args.get("lesson_topic_index", "off"),
             )
         else:
             return {"ok": False, "message": f"unknown job kind {kind!r}"}

@@ -686,8 +686,10 @@ class TestRestoreTrustBoundary:
             "session": "app:some-other-session",
         }
         # A sibling's merge writer committed the whole live list first...
-        state.conversation_log.update_metadata(
-            key, {"deferred_notes": serialize_deferred_notes([note])}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            key,
+            {"deferred_notes": serialize_deferred_notes([note])},
         )
         # ...then the turn-end flush dropped the note at its seam.
         slot._dropped_note_ids.add("dropdurable1")

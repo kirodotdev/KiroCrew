@@ -120,7 +120,6 @@ instead of the row simply disappearing.
 | Process spawn | Backend-specific executable resolver, including trusted-path checks where required; clear error if missing |
 | Sandbox refusal → task run (`kirocrew run`, a dashboard plan) | `task_planner.decompose` lets `SandboxCeilingUnsealable` and `SandboxUnavailableError` through. A run (`run()`, a replan in `run()`, `execute_plan` or `retry_from_task`) reads it as an empty plan through `run_reporting.decompose_recording_refusal`, so `run.error`, its notices and every record built from them carry the text an empty plan always gave; the refusal's own text is stored nowhere. Only two live readers show it: `kirocrew run`'s stderr line (`run_reporting.live_error`, a context value of the task that awaited the run) and the plan route's answer to the machine owner (`PlanSandboxRefused.refusal`, through `host_sandbox_refusal.plan_error_text`); anyone else gets `Could not generate a plan. Try rephrasing.`. The stack trace is logged at DEBUG only |
 | A host that does not answer (`kirocrew kas login`, the KAS engine manifest fetch, `kirocrew update` (its release feed and the manifest and wheel fetch), `kirocrew memory forget`, the policy fetch, a pinned download) | The message names what it was reaching and leads with the cause in plain words. `asset_downloader.network_failure_cause` reads it from the exception types and errno (urllib's `URLError.reason`, aiohttp's `os_error`), never their text: `connection refused`, `the host name could not be resolved`, `timed out`, `the connection was reset`, `the connection was closed`, `the host is unreachable` or `the network is unreachable` (the last four from a socket error's errno, which on Windows is the Winsock number the `errno` names hold there). Any other failure keeps the library's own text, which is then the only clue there is, and so does an aiohttp exception with no `host` (a connect timeout names its host only in its text). A site that already had its own rule keeps it: the policy fetch passes that other text through its sanitizer, `kirocrew update` shows its manifest and wheel failure redacted (`wheel_apply.shown_failure_text`), `kirocrew memory forget` answers a refused or missing dashboard socket at the credential mint with its own sentence pointing at the dashboard Memory page, and a pinned download (`download_to`) reports only the exception's type, because the text can carry a credentialed url |
-| Notes git subprocess (`md_notebook/git_ops.py`) | A non-zero exit reports git's last 3 stderr lines PLUS the first transport-caused line when one sits outside that tail. git ends every fetch/push failure with the same access-rights boilerplate and prints an SSH diagnosis first, so a tail alone reports a permission problem the operator does not have (a host reachable only via `~/.ssh/config` never resolved at all). The extra line widens what the message reports; it does not decide whether the command failed. |
 | Auto-Improvement git step (`auto_improvement/backend/clone_setup.py`) | A failed clone, branch list, checkout or fetch reports git's last 2 stderr lines after dropping blank lines and git's access-rights advisory (`Please make sure you have the correct access rights` / `and the repository exists.`), redacted and then bounded (500 characters for the clone, so a checkout fatal that names a long tracked path fits). When the first `fatal:` line sits outside those last 2 lines, it is reported alone instead: a failed checkout ends on git's recovery hint, not on its cause. The advisory follows every transport or auth fatal, so keeping it reports a repository problem in place of the `Permission denied (publickey).` line above it. |
 | App Store install clone, pinned fetch and pull (`apps/registry_pipeline/checkout.py`) | A credential-free (catalog or `index`-tier registry) fetch of an ssh remote whose output holds ssh's own `ssh: Could not resolve hostname` line returns `git_clone_failed_strict_ssh_route` with a fixed sentence: the fetch ran in the strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the ssh-agent applied, and a host reachable only through an ssh config route is installed from the operator's own clone with `kirocrew app install <dir>`. It carries no proxy hint, because ssh never reads `HTTPS_PROXY`; an owner-credentialed clone and an HTTPS remote keep the network hint. |
 | asyncio loop callback | A Windows Proactor reset repeated by its `connection_lost` close callback is warning-only; task-level connection resets and other exceptions remain ERRORs with crash breadcrumbs |
@@ -320,10 +319,16 @@ Notable terminal (non-retryable) classes:
   lists do not prove the turn shipped no image: a channel turn (and a dashboard
   turn that types a path) carries its image as a bare path inside the message
   text, which `build_prompt_blocks` inlines as a CURRENT-turn image block. So the
-  recovery additionally requires that the raw message match none of
-  `image_refs._PATH_RE` — the builder's own scanner on the builder's own
-  haystack — and otherwise falls through to the terminal guidance rather than
+  recovery additionally requires that the text the turn sent as the person's
+  match none of `image_refs._PATH_RE` — the builder's own scanner on the builder's
+  own haystack — and otherwise falls through to the terminal guidance rather than
   clearing a healthy conversation and re-inlining the same bytes.
+  That text is the `user` segments of the prompt as `_segment_user_span` sent it,
+  each judged alone (`chat_runner._sent_text_names_a_picture`). Injected text (a
+  recovery whose text the runner wrote, which `_turn_build_prompt` marks injected,
+  a cancelled turn's preamble, queued context) attached nothing, so a path it
+  names does not stop the recovery. A command goes out as typed, and a turn that
+  failed before it assembled a prompt sent none, so both are read whole.
   The queued recovery turn is gated at DISPATCH, not only at enqueue: the
   conversation discard and the pending-reset consume are awaited between the two,
   and a soft Stop in that window preserves the queue while `_stopping` snaps back
@@ -364,12 +369,15 @@ Notable terminal (non-retryable) classes:
   covers two vocabularies, because a Claude seat (`claude-agent-acp`) does not go
   through Bedrock and words a spent allowance in Anthropic's terms, not AWS's: the
   window-named limits (`monthly`/`daily`/`weekly`, plus the rolling `session` limit
-  and its `5-hour`/`five-hour` spelling), and the named exceptions
+  and its `5-hour`/`five-hour` spelling), Kiro's `overage limit` (the cap on paid
+  overage; "overage" alone is not a limit), and the named exceptions
   (`MonthlyLimitError`, `FreeTierLimitExceeded`). The window must be one of those
   NAMED spellings, not any word before "limit", so a genuine "hit your rate limit"
   stays a retryable throttle. The formatter quotes the provider's own sentence
   verbatim (`_provider_detail`), so the reset time Anthropic appends ("· resets
-  5:50pm", "It resets Monday at 9am") reaches the user unparaphrased. A bare
+  5:50pm", "It resets Monday at 9am") reaches the user unparaphrased; the
+  sentence's own trailing request id, in any spelling the suffix reader takes
+  (`(request_id: …)`, `(Request ID: …)`), is stripped so the id is shown once. A bare
   `rate_limit_error` / HTTP 429 WITHOUT that limit wording is deliberately NOT a
   usage limit: a short-term rate limit clears on its own, so it stays a retryable
   throttle — it is the named-window wording, not the 429, that marks a spent

@@ -350,13 +350,19 @@ def _is_bots(entry: Any, member_id: str) -> TypeGuard[dict[str, Any]]:
 
 
 def _as_shown(rules: Any) -> list[Any]:
-    """*rules* as the Profile tab shows them: each ``text`` with its credentials redacted."""
+    """*rules* as the Profile tab shows them: each ``text`` and each string in
+    ``paths`` with its credentials redacted."""
     from kiro_crew.security import redact
 
     shown: list[Any] = []
     for rule in rules or []:
         if isinstance(rule, dict) and isinstance(rule.get("text"), str):
             rule = {**rule, "text": redact(rule["text"])}
+        if isinstance(rule, dict) and isinstance(rule.get("paths"), list):
+            rule = {
+                **rule,
+                "paths": [redact(p) if isinstance(p, str) else p for p in rule["paths"]],
+            }
         shown.append(rule)
     return shown
 
