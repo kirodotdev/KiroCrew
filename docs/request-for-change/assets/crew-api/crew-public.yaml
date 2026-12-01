@@ -1412,7 +1412,8 @@ paths:
         deletes its responses and events. When since is older than the oldest retained event, 410 resync_required
         with oldest_seq and latest_seq in the body. The instance stream is numbered separately for each grant.
         Served so far, to the machine owner: the conversation stream as paged JSON, with `since`, `limit` and
-        `wait`, and the events turn.started, message.created and turn.completed. Not served yet: the instance
+        `wait`, and the events turn.started, message.created, approval.requested, approval.decided and
+        turn.completed. Not served yet: the instance
         stream (a request with no `conversation`) and the SSE form (`Accept: text/event-stream`) are 422
         capability_unavailable; the `bot` parameter is not read; the other event types are not sent; the event
         retention setting and the ceilings on concurrent streams are not built. Proposed amendments, 2026-11-27,
@@ -1421,9 +1422,19 @@ paths:
         kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a
         conversation made before the gateway served this operation has no earlier events. (3) message.created is
         sent when its turn ends, for each item of the turn
-        that the history then lists, because a running turn is not in the history. (4) approval.requested carries
-        `approval_id` and no `tool` or `reason`: the gateway keeps neither on disk, and an event is stored before
-        it is sent. That event is not sent yet. (5) An event that cannot be stored never changes its turn. The
+        that the history then lists, because a running turn is not in the history. (4) approval.requested and
+        approval.decided are sent for a tool approval that a turn `POST /v1/responses` runs in the conversation
+        waits on, not for one a background run asks for. approval.requested carries `approval_id` and no `tool`
+        or `reason`: the gateway keeps neither on disk, and an event is stored before it is sent. It is sent
+        once the approval is stored, so the Owner approval routes read the same id; an approval that cannot be
+        stored is not announced and leaves the stream broken, as in (5). approval.decided carries `approval_id`,
+        `state` and, when `state` is expired, `expired_reason`, as the approval reads them: a Stop pressed while
+        it waited reads denied, a turn cancelled while it waited reads expired with timeout, turn_cancelled is
+        never sent, and there is no `decided_by`. It is sent once the ending of the approval is stored; an
+        ending that cannot be stored is not announced and leaves the stream broken, as in (5). No
+        approval.decided is sent after its turn''s turn.completed, nor for an approval the
+        gateway''s stop cut, which also reads expired with reason gateway_restart after the restart.
+        (5) An event that cannot be stored never changes its turn. The
         stream is then broken: every request that names `since` is 410 resync_required, with the newest `seq`
         that is stored as `latest_seq`, until the stream can be read and written whole again. The gateway then
         stores a gap in the stream, numbered one above its newest `seq`, and a `since` below a gap is 410
