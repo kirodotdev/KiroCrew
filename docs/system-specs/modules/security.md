@@ -1551,7 +1551,12 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     any case (the self floors read lowered text). These options change buffering,
     `.pyc` writes, bytes warnings and `sys.path`, not which program reads the body;
     `-U` is a usage error in Python 3. Any other option (`-I`, read lowered as `-i`,
-    among them), a leading `cd`, a second command or a stored script keeps the body.
+    among them), a second command or a stored script keeps the body. One leading
+    `cd <path> &&` is read past (`_is_plain_cd`) when the path is one word of ASCII
+    letters, digits and `/ . _ -` not starting with `-` and the `cd` has no
+    redirection, read in any case on the self floors (they read lowered text): such a
+    `cd` only moves the directory the next command runs in. Any other `cd` keeps the
+    body.
     The view is read on the words as written and
     only then lowered, because bash matches a closing line case-sensitively; when
     the words as written are not at hand, the view is not taken. The view is also
