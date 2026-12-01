@@ -11890,8 +11890,11 @@ sandbox chokepoint; `publish_denied_reason`, the publish ceiling) first call
 after their own argument checks and before the control runs. An installed context
 (the gateway's, an in-process app's, a backend that booted itself) and the standalone
 default are kept as they are; only the context `resolve_context_unbooted` installed
-itself is composed again, on the first call after one of the policy's source files
-changed, and a refused recompose keeps it
+itself, and the standalone default of a cache-only backend (whose governance alone is
+reloaded, with no boot gate), is composed again, on the first call after one of the
+policy's source files changed, and a refused recompose keeps it. A backend spawned while
+its gateway had no central ceiling is not cache-only and keeps its first ceiling until
+it restarts
 ([platform-context](platform-context.md#boot-sequence)). Otherwise the context is composed and checked by boot's
 own steps (`_composed_and_checked`: companion discovery behind the admission gate, the
 contract version, the security floor and every ceiling gate), because the edition's

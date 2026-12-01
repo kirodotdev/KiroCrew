@@ -220,6 +220,39 @@ def _stamp_moved(ctx: PlatformContext) -> bool:
     return _policy_source_stamp(with_meta=record[2]) != record[1]
 
 
+def _unrecorded_cache_only_default(ctx: PlatformContext) -> bool:
+    """Is *ctx* the standalone default of a cache-only process, not yet recorded here?
+
+    Such a process takes its ceiling from the gateway's policy cache, so its default
+    is recorded and recomposed like a context this module installed. The default may
+    have been built before any SDK call, so the first one composes its policy afresh.
+    """
+    # deferred: the policy-distribution facade pulls the fetch engine in behind it.
+    from kiro_crew.platform.context import is_lazy_default
+    from kiro_crew.platform.policy_distribution import cache_only
+
+    record = _UNBOOTED_INSTALL
+    if record is not None and record[0] is ctx:
+        return False
+    return is_lazy_default(ctx) and cache_only()
+
+
+def _needs_recompose(ctx: PlatformContext) -> bool:
+    return _stamp_moved(ctx) or _unrecorded_cache_only_default(ctx)
+
+
+def _recomposed(installed: PlatformContext) -> PlatformContext:
+    """*installed* composed again the way it was first composed.
+
+    The standalone default reloads its governance alone, with the same
+    ``load_security_policy()`` :func:`build_default_context` runs and none of boot's
+    gates, so it accepts what a freshly started process accepts.
+    """
+    if installed.profile == PROFILE_STANDALONE:
+        return dataclasses.replace(installed, governance=load_security_policy())
+    return _compose_unbooted()
+
+
 def _recompose_unbooted(installed: PlatformContext) -> PlatformContext:
     """Recompose after a source file changed; keep *installed* when that fails.
 
@@ -231,7 +264,7 @@ def _recompose_unbooted(installed: PlatformContext) -> PlatformContext:
     global _UNBOOTED_INSTALL
     stamp = _policy_source_stamp(with_meta=True)
     try:
-        fresh = _compose_unbooted()
+        fresh = _recomposed(installed)
     except Exception as exc:
         _UNBOOTED_INSTALL = (installed, stamp, True)
         logger.warning(
@@ -271,20 +304,22 @@ def resolve_context_unbooted() -> PlatformContext:
     moved composes again the same way and installs the result when its governance
     differs, so a central push, a local policy edit or a trust-root change binds the
     process's next call without a restart. A recompose that fails keeps the
-    installed context and logs one warning. A context anything else installed is
-    never recomposed. Blocking (it loads config and may load the companion) on the
-    first call and on the first call after a policy file changed: call it off the
-    event loop.
+    installed context and logs one warning. The standalone default of a cache-only
+    process (an app backend of a gateway whose ceiling is central) is recorded the
+    same way, and only its governance is reloaded (:func:`_recomposed`). A context
+    anything else installed is never recomposed. Blocking (it loads config and may
+    load the companion) on the first call and on the first call after a policy file
+    changed: call it off the event loop.
     """
     global _UNBOOTED_INSTALL
     ctx = _installed_or_none()
-    if ctx is not None and not _stamp_moved(ctx):
+    if ctx is not None and not _needs_recompose(ctx):
         return ctx
     with _BOOT_LOCK:
         # Another thread may have installed or recomposed one while this one waited.
         ctx = _installed_or_none()
         if ctx is not None:
-            return _recompose_unbooted(ctx) if _stamp_moved(ctx) else ctx
+            return _recompose_unbooted(ctx) if _needs_recompose(ctx) else ctx
         stamp = _policy_source_stamp(with_meta=False)
         ctx = _compose_unbooted()
         set_context(ctx)

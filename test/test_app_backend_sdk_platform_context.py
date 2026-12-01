@@ -271,10 +271,13 @@ def test_a_composition_boot_refuses_is_refused_before_anything_is_prepared(monke
     assert installed_context() is None
 
 
-def test_an_installed_context_is_kept(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("cache_only", ["", "1"], ids=["default", "cache-only"])
+def test_an_installed_context_is_kept(monkeypatch, tmp_path, cache_only) -> None:
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
     installed = bootstrap.build_default_context(KiroCrewConfig())
     set_context(installed)
+    monkeypatch.setenv("KIROCREW_POLICY_CACHE_ONLY", cache_only)
+    monkeypatch.setattr(bootstrap, "load_security_policy", _never)
     monkeypatch.setattr(bootstrap, "discover_companion_context", _never)
     seen: list[object] = []
     monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", _recording_spawner(seen))
@@ -294,6 +297,7 @@ def _write_home_policy(tmp_path, floor: str) -> None:
     path = governance._policy_home_path()
     assert path.is_relative_to(tmp_path)
     doc = {"version": 1, "boot": {"fail_closed": True}, "sandbox": {"min_level": floor}}
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc), encoding="utf-8")
 
 
@@ -366,6 +370,112 @@ def test_a_cache_metadata_rewrite_after_a_success_composes_nothing(
     sdk.sandboxed_argv(["true"])
 
     assert composed.discovered == 1
+
+
+class _ServedPolicy:
+    """``bootstrap.load_security_policy`` answering whatever ``ceiling`` holds, counted."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.ceiling: object = None
+        self.loads = 0
+        monkeypatch.setattr(bootstrap, "load_security_policy", self)
+        # The standalone default never takes boot's composition and gates.
+        monkeypatch.setattr(bootstrap, "_compose_unbooted", _never)
+
+    def __call__(self) -> object:
+        self.loads += 1
+        return self.ceiling
+
+
+def _a_ceiling(tmp_path) -> object:
+    from kiro_crew.platform.governance import load_security_policy
+
+    _write_home_policy(tmp_path, "standard")
+    ceiling = load_security_policy()
+    assert ceiling is not None
+    return ceiling
+
+
+def test_a_cache_only_standalone_default_reloads_its_governance_when_a_file_changes(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    tighter = _a_ceiling(tmp_path)
+    served = _ServedPolicy(monkeypatch)
+    monkeypatch.setenv("KIROCREW_POLICY_CACHE_ONLY", "1")
+    default = current_context()
+    seen: list[object] = []
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", _recording_spawner(seen))
+
+    sdk.sandboxed_argv(["true"])
+    served.ceiling = tighter
+    # A different floor changes the file's size, so its stamp moves.
+    _write_home_policy(tmp_path, "strict")
+    sdk.sandboxed_argv(["true"])
+    sdk.sandboxed_argv(["true"])
+
+    assert seen[0] is default
+    assert seen[1] is not default and seen[1].governance is tighter
+    assert seen[2] is seen[1]
+    for field in dataclasses.fields(PlatformContext):
+        if field.name not in ("governance", "capability_manager"):
+            assert getattr(seen[1], field.name) is getattr(default, field.name), field.name
+    assert bootstrap._BOOTED is False
+
+
+def test_the_first_sdk_call_of_a_cache_only_process_reads_the_cache_now(
+    monkeypatch, tmp_path
+) -> None:
+    # The default can be built before any SDK call; a push in between still binds.
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    tighter = _a_ceiling(tmp_path)
+    served = _ServedPolicy(monkeypatch)
+    monkeypatch.setenv("KIROCREW_POLICY_CACHE_ONLY", "1")
+    current_context()
+    served.ceiling = tighter
+    seen: list[object] = []
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", _recording_spawner(seen))
+
+    sdk.sandboxed_argv(["true"])
+    sdk.sandboxed_argv(["true"])
+
+    assert seen[0].governance is tighter and seen[1] is seen[0]
+    assert served.loads == 2
+
+
+def test_a_failed_reload_keeps_the_cache_only_default_in_force(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    served = _ServedPolicy(monkeypatch)
+    monkeypatch.setenv("KIROCREW_POLICY_CACHE_ONLY", "1")
+    default = current_context()
+    seen: list[object] = []
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", _recording_spawner(seen))
+
+    def _unusable() -> object:
+        raise PlatformCompositionError("the cached ceiling is unusable")
+
+    monkeypatch.setattr(bootstrap, "load_security_policy", _unusable)
+    sdk.sandboxed_argv(["true"])
+
+    assert seen == [default] and served.loads == 1
+
+
+def test_a_standalone_default_that_is_not_cache_only_stays_as_it_is(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    tighter = _a_ceiling(tmp_path)
+    served = _ServedPolicy(monkeypatch)
+    monkeypatch.delenv("KIROCREW_POLICY_CACHE_ONLY", raising=False)
+    default = current_context()
+    seen: list[object] = []
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", _recording_spawner(seen))
+
+    sdk.sandboxed_argv(["true"])
+    served.ceiling = tighter
+    _write_home_policy(tmp_path, "strict")
+    sdk.sandboxed_argv(["true"])
+
+    assert seen == [default, default]
+    assert served.loads == 1
 
 
 def test_a_later_boot_still_boots_in_full(composed, monkeypatch) -> None:

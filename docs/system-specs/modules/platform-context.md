@@ -239,7 +239,16 @@ warning with the exception class only, and is retried when a source file moves a
 (while it fails, the cache metadata counts too, so a central source's unchanged poll
 retries it, at most once per refresh interval). Since it runs boot's gates, an
 unrecoverable profile file makes it refuse, while a gateway adopting a central push binds
-the new ceiling (`apply_ceiling` skips that refusal). A context anything else installed is
+the new ceiling (`apply_ceiling` skips that refusal). The standalone default
+`current_context()` built is recorded the same way when the process is cache-only
+(`policy_distribution.cache_only`: an app backend of a gateway whose ceiling is central),
+on its first SDK call, which composes at once because the default may predate it; its
+recompose reloads `governance` alone with `load_security_policy()`, as
+`build_default_context` does, and runs none of boot's gates (`bootstrap._recomposed`).
+`context.is_lazy_default` names that default, and any declared install clears it. A
+standalone default that is not cache-only is kept as it is, and so is a backend spawned
+while its gateway ran on a local tier: it is not cache-only, so it keeps the ceiling its
+first SDK call composed until the app restarts. A context anything else installed is
 never recomposed.
 
 The MCP gateway daemon, which runs no boot and no policy refresh, installs no context
