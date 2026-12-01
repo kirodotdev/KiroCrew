@@ -8385,7 +8385,7 @@
       "conflict_reload": "Recharger le canevas",
       "conflict_title": "Ce canevas a été modifié ailleurs",
       "masked_refused_message": "Ta dernière modification déplace ou copie un identifiant masqué, en rétablit un déjà supprimé, ou modifie ou retire l'un de plusieurs dans la même note, elle n'a donc pas été enregistrée. Annule-la (Ctrl+Z ou ⌘Z) pour continuer, ou recharge le canevas.",
-      "masked_saved_note": "Un identifiant masqué s'affiche comme [REDACTED]. Écrire autour le conserve, et le supprimer retire sa valeur. Quand une note en contient plusieurs, modifie seulement avant le premier ou après le dernier.",
+      "masked_saved_note": "Un identifiant masqué s'affiche comme [REDACTED: credential]. Écrire autour le conserve, et le supprimer retire sa valeur. Quand une note en contient plusieurs, modifie seulement avant le premier ou après le dernier.",
       "masked_stale_message": "Un autre appareil ou onglet a modifié ce canevas, et il contient un identifiant masqué, ta version ne peut donc pas être enregistrée par-dessus. Recharge le canevas pour continuer ; les modifications depuis ton dernier enregistrement seront perdues.",
       "custom_colour": "Couleur personnalisée",
       "default_colour": "Couleur par défaut",
