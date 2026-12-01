@@ -25,6 +25,7 @@ from pin_table_helpers import install_pins
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
 from kiro_crew.apps import builtin_host_grants as seam
 from kiro_crew.apps import builtins
+from kiro_crew.apps.manifest_names import RESERVED_APP_PATH_SEGMENTS, app_name_error
 from kiro_crew.dashboard.kiro_relay import limits
 from kiro_crew.dashboard.kiro_relay.caller import CrewKind, HostBinding
 from kiro_crew.dashboard.kiro_relay.ingress import (
@@ -145,12 +146,18 @@ async def test_a_failing_first_read_still_refuses_the_frozen_mint_over_the_relay
 
 
 def test_the_fallback_refuses_only_paths_a_frozen_row_could_name(monkeypatch, tmp_path: Path):
-    """The own namespace of an app with no wheel copy, below its root: never a core
-    route, a namespace root or a shipped copy's namespace. A Shared Crew teammate is
-    held to the same set."""
+    """The own namespace of an app a pin row may name and that ships no wheel copy, below
+    its root: never a core route, a shared ``/api/apps/<segment>`` route whose segment
+    no pin row may carry, a namespace root or a shipped copy's namespace. A Shared Crew
+    teammate is held to the same set."""
     _pin(monkeypatch, tmp_path)
     shipped = _a_shipped_copy()
+    # No pin row may carry these, so no frozen row can name a path below them.
+    assert all(app_name_error(segment) for segment in (*RESERVED_APP_PATH_SEGMENTS, "-"))
+    shared = [f"/api/apps/{segment}/x" for segment in sorted(RESERVED_APP_PATH_SEGMENTS)]
     with patch.object(pins_mod, "load_adoption_pins", _circular):
+        for path in (*shared, "/apps/-/market/registry/namespace/name"):
+            assert limits.remote_route_limit(path) is None, path
         for path in (MINT, OTHER, f"/api/apps/{NAME}/pod/up", "/apps/never-pinned/api/x"):
             assert limits.remote_route_limit(path) == limits.LOCAL_CREDENTIAL, path
             assert is_owner_only_for_teammates(SimpleNamespace(path=path, method="GET")), path

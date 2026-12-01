@@ -400,8 +400,9 @@ def is_relay_credential_path(path: str) -> bool:
     trimmed. A path of :func:`relay_credential_paths`, read on this call, so the refusal
     never depends on when its reader was imported. While the frozen read fails, every
     path a frozen row could name is refused as well: one in the own namespace of an app
-    this build ships no copy of (:func:`_namespace_app`), since a read that failed
-    cannot say which of them a row froze. A shipped copy's namespace is not, as no
+    a pin row may name and this build ships no copy of (:func:`_namespace_app`,
+    :func:`_could_be_frozen`), since a read that failed cannot say which of them a row
+    froze. A shipped copy's namespace is not, as no
     frozen row is read beside it, unless whether it ships cannot be told either. A path
     outside every app's namespace is in no row, so nothing is read for it.
     """
@@ -420,8 +421,17 @@ def _relay_paths(rows: tuple[HostGrants, ...]) -> frozenset[str]:
 
 
 def _could_be_frozen(app: str) -> bool:
-    """Whether a frozen row could be read for *app*: it ships no copy, or that is unknown."""
+    """Whether a frozen row could be read for *app*.
+
+    *app* must be a name a pin row may carry (``manifest_names.app_name_error``, the rule
+    the pin loader drops a row by, which refuses the segments of the shared
+    ``/api/apps/<segment>`` routes) and ship no copy. When that cannot be told, it could.
+    """
     try:
+        from kiro_crew.apps.manifest_names import app_name_error
+
+        if app_name_error(app) is not None:
+            return False
         return not _ships_copy(app)
-    except Exception:  # noqa: BLE001 - a copy that cannot be told is no exception
+    except Exception:  # noqa: BLE001 - a name that cannot be told is no exception
         return True

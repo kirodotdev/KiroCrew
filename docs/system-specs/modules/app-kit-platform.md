@@ -10046,8 +10046,10 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   refusal whatever the record, since they only refuse, and while the read raises the
   relay refuses every path a frozen row could name instead of none: one below the root
   of `/api/apps/<app>/` or `/apps/<app>/` (`_namespace_app`, the shape `_parse_row` holds
-  every path to) for an app this build ships no copy of, as `relay_local_credential`
-  with the ingress's own denial row. A core route, a namespace root and a shipped copy's
+  every path to) for an app this build ships no copy of, whose `<app>` is a name a pin
+  row may carry (`manifest_names.app_name_error`, the rule the pin loader drops a row by,
+  so the shared `/api/apps/<segment>` routes' segments are never refused for it), as
+  `relay_local_credential` with the ingress's own denial row. A core route, a namespace root and a shipped copy's
   namespace are not refused for it, as no frozen row is read beside a shipped copy,
   unless whether the copy ships cannot be told either; a shipped row's own paths stay
   refused. A Shared Crew teammate is held to the same set, since `teammate_access` reads
