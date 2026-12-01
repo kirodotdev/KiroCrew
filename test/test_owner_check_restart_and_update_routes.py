@@ -71,6 +71,7 @@ def _request(caller: str, body: object = None) -> web.Request:
     state = MagicMock()
     state.owner_id = OWNER
     state._background_tasks = set()
+    state._mcp_gateway_manager = None  # no shared MCP broker unless a test starts one
     app["state"] = state
     request = make_mocked_request("POST", "/x", app=app)
     if user is not None:
@@ -147,7 +148,14 @@ async def test_update_simulate_refuses_every_other_caller(caller: str, _audit: M
 
 # ── POST /api/sessions/restart ───────────────────────────────────────────────
 
-_RESTART_OK = {"ok": True, "sessions_reset": 3, "mcp_synced": 1, "mcp_sync_ok": True}
+_RESTART_OK = {
+    "ok": True,
+    "sessions_reset": 3,
+    "mcp_synced": 1,
+    "mcp_sync_ok": True,
+    "mcp_broker_restarted": None,
+    "mcp_not_restarted": [],
+}
 
 
 @pytest.mark.parametrize("caller", ["owner", "app_token", "internal"])
@@ -161,6 +169,29 @@ async def test_sessions_restart_answers_these_callers_as_before(
     assert _json(resp) == _RESTART_OK
     reset_all.assert_awaited_once()
     _audit.log_api_access.assert_not_called()
+
+
+@pytest.mark.parametrize("caller", ["owner", "app_token", "internal"])
+@pytest.mark.asyncio
+async def test_only_the_owner_restarts_the_shared_mcp_broker(
+    caller: str, reset_all: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the owner's dashboard restarts the broker, as the sharing switch requires."""
+    cfg = MagicMock()
+    cfg.mcp_gateway.enabled = True
+    cfg.mcp_gateway.stub_servers = ["echo"]
+    monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda: cfg)
+    request = _request(caller)
+    apply = AsyncMock(return_value={"running": True, "ping_ok": True})
+    request.app["state"]._mcp_gateway_manager = MagicMock()
+    request.app["state"]._mcp_gateway_apply = apply
+
+    resp = await handlers.api_sessions_restart(request)
+
+    owner = caller == "owner"
+    assert _json(resp)["mcp_broker_restarted"] is (True if owner else None)
+    assert apply.await_count == (1 if owner else 0)
+    reset_all.assert_awaited_once()
 
 
 @pytest.mark.parametrize("caller", ["non_owner_dashboard", "stale_session"])
