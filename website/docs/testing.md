@@ -442,6 +442,15 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   in `beforeEach` or the test, never in `beforeAll` or at module level. Globals are
   not restored, so undo your own `vi.stubGlobal`. A test that reads storage an earlier test wrote fails here; the one
   file that still does is listed in `STORAGE_CARRYOVER_FILES` until it is fixed.
+- **A test waits for the focus moves it scheduled.** A Radix menu, select or dialog
+  hands focus back on a zero-delay timer after it closes, and a menu mock or a
+  composer hand-back does it on an animation frame. A test that ends first lets that
+  move land in the next test. `integration/setup.ts` runs every pending frame and
+  zero-delay timer after each test and fails the test when one it scheduled calls
+  `focus()` or `blur()`; a restore that RTL's cleanup caused by unmounting an open
+  menu just runs there. After a close, wait for the restored focus with `waitFor`, or
+  `await waitForMenuFocusRestore()` from `src/test/focusRestore.ts` when focus goes
+  back to the page body.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
   the host. Assert the work (calls, items, frames) instead.

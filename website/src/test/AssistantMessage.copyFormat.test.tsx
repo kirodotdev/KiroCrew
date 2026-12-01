@@ -11,6 +11,7 @@ vi.mock('../utils/clipboard', () => ({
   copyRichToClipboard: vi.fn().mockResolvedValue(true),
 }))
 import { copyRichToClipboard, copyToClipboard } from '../utils/clipboard'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 const REPLY = '# Plan\n\n- **one**\n- two\n\nSee [docs](https://example.com).'
 
@@ -94,6 +95,7 @@ describe('AssistantMessage copy formats', () => {
     fireEvent.click(screen.getByTestId('message-context-copy-rich'))
     await act(async () => {})
     expect(copyRichToClipboard).toHaveBeenCalledWith(expect.stringContaining('<h1>Plan</h1>'), REPLY)
+    await waitForMenuFocusRestore()
   })
 
   it('a rich copy from the right-click menu confirms on the row Copy icon', async () => {
@@ -103,6 +105,7 @@ describe('AssistantMessage copy formats', () => {
     await act(async () => {})
     // The tick names the format it is for, since the icon's own format is Markdown.
     expect(screen.getByRole('button', { name: 'Copied as rich text' })).toHaveAttribute('title', 'Copied as rich text')
+    await waitForMenuFocusRestore()
   })
 
 
@@ -124,6 +127,7 @@ describe('AssistantMessage copy formats', () => {
     expect(html).toContain('<h1>Plan</h1>')
     expect(html).not.toMatch(/class=|style=/)
     expect(screen.getByRole('button', { name: 'Copied as rich text' })).toBeInTheDocument()
+    await waitForMenuFocusRestore()
   })
 
   it('a right-click on a text selection in a reply without Quote gets the browser menu, so Copy acts on the selection', () => {
@@ -155,6 +159,7 @@ describe('AssistantMessage copy formats', () => {
     openMore()
     expect(screen.getByTestId('copy-message-menu-item')).toHaveTextContent('Copy as Markdown')
     expect(screen.getByTestId('copy-message-menu-item')).not.toHaveTextContent('Copied')
+    await waitForMenuFocusRestore()
   })
 
   it('the two copy items carry different glyphs', () => {
