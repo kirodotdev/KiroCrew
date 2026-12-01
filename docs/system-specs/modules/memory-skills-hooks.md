@@ -2472,23 +2472,10 @@ activation overlay canvas. A repeated hit restarts its cluster's animation.
 The point shader (`scripts/cosmos-graph-activity.mjs`) receives arrival and packed
 hold/strength once per batch; a negative packed hold identifies the instant seed.
 Per-frame JavaScript changes only uniforms and requests one draw, never iterates
-points. Idle brightness breathes ±3.5% over 6 s at 20 fps; activation requests
-every animation frame. The breath is drawn as one image
-(`memoryGraph/graphBreathLayer.ts`): cosmos.gl draws the marks on a clear
-canvas, a WebGL 2 canvas over it copies each frame cosmos.gl draws (the
-`kcAfterDraw` hook) and draws one quad per breath step with the same brightness
-wave per pixel over the page background, so a breath step costs one draw and no
-buffer upload whatever the number of memories, and cosmos.gl draws only when
-marks, lights or the camera change. Between breath steps no animation frame is
-requested. The layer stays hidden until a captured frame is drawn, so an
-unpatched development build leaves cosmos.gl visible. The hook also runs after
-an empty graph clears its canvas; an empty shown set or zero-sized capture
-invalidates and hides the layer. While the view moves the layer is held: it
-stays visible, copies every frame cosmos.gl draws and shows it with the wave at
-zero, so the screen never falls back to cosmos.gl's own canvas mid-move (on
-iPhone Safari that canvas showed no marks under the layer, which blanked every
-pan); the settle releases the breath. Device initialization failure disposes it.
-Without WebGL 2 the point shader breathes as before. Both stop under
+points. An idle graph has no motion of its own and asks for no animation frame;
+activation requests every animation frame until its last light has faded. After
+each frame cosmos.gl draws, and after an empty graph clears its canvas, the
+`kcAfterDraw` hook moves the names with the marks in that same frame. Lights stop under
 reduced motion, while the browser tab is hidden and while the canvas is off
 screen (scrolled away, or its tab hidden), and reads received while stopped are
 dropped. The canvas holds memories whose own position or whose cluster disc

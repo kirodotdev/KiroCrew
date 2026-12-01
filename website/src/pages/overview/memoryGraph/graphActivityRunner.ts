@@ -1,11 +1,7 @@
 /** Mark activation lives entirely in the point shader, without another canvas. */
 import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
-import type { GraphBbox, GraphCluster, GraphNodeRow } from '../../../api/client/memory'
+import type { GraphCluster, GraphNodeRow } from '../../../api/client/memory'
 import { HitQueue, byCluster, flash, lightEnd, spread, RISE_MS, FADE_MS, type Light } from './graphActivity'
-export const BREATH_MS = 6000
-export const BREATH_AMP = 0.035
-export const BREATH_SPREAD = Math.PI
-export const BREATH_FPS = 20
 export const LIT_GROWTH = 0.12
 export const LINK_BOW = 0.15
 export const MEMORY_ACTIVITY_EVENT = 'mc:memory-activity'
@@ -15,10 +11,7 @@ export type RunnerDeps = {
   graph: () => CosmosGraph | null
   shown: () => { mode: 'clusters' | 'nodes'; items: readonly (GraphCluster | GraphNodeRow)[] }
   layout: () => string | undefined
-  bounds: () => GraphBbox | undefined
   dark: () => boolean; movedAt: () => number; now?: () => number
-  /** The breath drawn as one image (graphBreathLayer); null breathes in the point shader. */
-  layer?: () => { draw(): void } | null
 }
 export class ActivityRunner {
   readonly uniforms: ActivityUniforms = { clock: [0, 0, 0, 0], centre: [0, 0, LIT_GROWTH, 0], light: [0, 0, 0, 0] }
@@ -26,8 +19,6 @@ export class ActivityRunner {
   private lights = new Map<number, Light>()
   private end = 0
   private frame: number | null = null
-  private timer: ReturnType<typeof setTimeout> | null = null
-  private lastDraw = -Infinity
   private on = false
   private uploaded = false
   private items: readonly unknown[] | null = null
@@ -44,23 +35,18 @@ export class ActivityRunner {
   setRunning(on: boolean) {
     if (on === this.on) return
     this.on = on
-    this.shaderBreath()
     this.uniforms.light[0] = RISE_MS
     this.uniforms.light[2] = on ? FADE_MS : 0
-    if (on) { this.schedule(); return }
+    // Nothing moves until a read lights marks: an idle graph asks for no frame.
+    if (on) return
     this.cancel()
     this.queue.clear(); this.clearLights()
     const g = this.deps.graph(); if (g) draw(g)
   }
   get running() { return this.on }
-  /** The breath's amplitude for the breath layer: zero while stopped. */
-  get breathAmp() { return this.on ? BREATH_AMP : 0 }
-  /** The point shader breathes only when no breath layer draws the wave. */
-  private shaderBreath() { this.uniforms.clock[2] = this.on && !this.deps.layer?.() ? BREATH_AMP : 0 }
   private cancel() {
     if (this.frame !== null) cancelAnimationFrame(this.frame)
-    if (this.timer !== null) clearTimeout(this.timer)
-    this.frame = null; this.timer = null
+    this.frame = null
   }
   push(frame: ActivityFrame) {
     if (!this.on || !Array.isArray(frame.ids)) return
@@ -86,11 +72,9 @@ export class ActivityRunner {
     this.lights.clear(); this.end = 0
     if (this.uploaded) this.upload(this.deps.shown().items.length)
   }
-  /** The next step: on the next animation frame, or after `wait` ms when only the breath is left. */
-  private schedule(wait = 0) {
+  /** The next step, on the next animation frame. */
+  private schedule() {
     if (!this.on || this.frame !== null) return
-    if (wait > 0) { this.timer ??= setTimeout(() => { this.timer = null; this.schedule() }, wait); return }
-    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
     this.frame = requestAnimationFrame(() => { this.frame = null; this.tick() })
   }
   private indexed() {
@@ -149,23 +133,15 @@ export class ActivityRunner {
   }
   private tick() {
     if (!this.on) return
-    const now = this.now(), t = now - this.base, lit = this.lightHits(now), bounds = this.deps.bounds()
-    if (bounds) {
-      this.uniforms.centre[0] = (bounds[0] + bounds[2]) / 2; this.uniforms.centre[1] = (bounds[1] + bounds[3]) / 2
-      this.uniforms.clock[3] = BREATH_SPREAD / Math.max(1e-9, Math.max(bounds[2] - bounds[0], bounds[3] - bounds[1]) / 2)
-    }
+    const now = this.now(), lit = this.lightHits(now)
     this.uniforms.light[3] = this.deps.dark() ? 1 : 0
-    this.uniforms.clock[0] = t; this.uniforms.clock[1] = (2 * Math.PI * t) / BREATH_MS
-    this.shaderBreath()
-    const active = lit || now < this.end, g = this.deps.graph(), layer = this.deps.layer?.()
-    if (g && now - this.deps.movedAt() >= 150) {
-      // Lit marks change every frame: cosmos.gl draws them (and the layer copies that frame).
-      if (active || this.lights.size) { this.lastDraw = now; draw(g) }
-      else if (now - this.lastDraw >= 1000 / BREATH_FPS) { this.lastDraw = now; if (layer) layer.draw(); else draw(g) }
-    }
+    this.uniforms.clock[0] = now - this.base
+    const active = lit || now < this.end, g = this.deps.graph()
+    // Lit marks change every frame: cosmos.gl draws them, unless the camera already does.
+    if (g && (active || this.lights.size) && now - this.deps.movedAt() >= 150) draw(g)
     if (!active) this.lights.clear()
-    // Only the breath left: no animation frame until its next step.
-    this.schedule(active || this.queue.size ? 0 : Math.max(1, this.lastDraw + 1000 / BREATH_FPS - now))
+    // Once the last light has faded and nothing is queued, no frame is asked for.
+    if (active || this.queue.size) this.schedule()
   }
 }
 /** Queue a draw without forcing cosmos.gl to collect GPU picking synchronously. */

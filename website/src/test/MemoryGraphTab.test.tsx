@@ -120,8 +120,7 @@ vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.red
 
 import { api } from '../api/client'
 import MemoryGraphTab, { MOTION_MS, SEARCH_DEBOUNCE_MS } from '../pages/overview/MemoryGraphTab'
-import { BreathLayer } from '../pages/overview/memoryGraph/graphBreathLayer'
-import { ActivityRunner, BREATH_FPS } from '../pages/overview/memoryGraph/graphActivityRunner'
+import { ActivityRunner } from '../pages/overview/memoryGraph/graphActivityRunner'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { NODE_BUDGET } from '../pages/overview/memoryGraph/graphView'
 import { DIM_ALPHA } from '../pages/overview/memoryGraph/graphLight'
@@ -633,13 +632,14 @@ describe('the memory graph over every memory', () => {
 
   const read = (detail: Record<string, unknown>) => act(() => { window.dispatchEvent(new CustomEvent('mc:memory-activity', { detail })) })
 
-  it('lights a memory this store recalled, as it happens, and breathes on its own clock', async () => {
+  it('lights a memory this store recalled, as it happens, and draws nothing while idle', async () => {
     renderTab()
     const g = await drawn()
     const uniforms = (g.config.kcActivity as { clock: number[]; light: number[] })
-    // Breathing is on: a non-zero amplitude, and frames drawn without any read.
-    expect(uniforms.clock[2]).toBeGreaterThan(0)
-    await waitFor(() => expect(g.oneFrames).toBeGreaterThan(0))
+    // The runner is on, and an idle graph asks for no frame of its own.
+    expect(uniforms.light[2]).toBeGreaterThan(0)
+    expect(uniforms.clock[2]).toBe(0)
+    expect(g.oneFrames).toBe(0)
     read({ store: 'other-store', kind: 'recall', ids: ['bb'], ts: 1 })
     read({ store: 'member-a', kind: 'recall', ids: ['bb', 'not-drawn'], ts: 1 })
     await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0))
@@ -678,7 +678,7 @@ describe('the memory graph over every memory', () => {
     }
   })
 
-  it('neither breathes nor lights a read under reduced motion or with the tab hidden', async () => {
+  it('lights no read under reduced motion', async () => {
     motion.reduced = true
     renderTab()
     const g = await drawn()
@@ -687,7 +687,7 @@ describe('the memory graph over every memory', () => {
     expect(uniforms.clock[2]).toBe(0)
     expect(uniforms.light[2]).toBe(0)
     read({ store: 'member-a', kind: 'recall', ids: ['bb'], ts: 1 })
-    await clock.frame(1000 / BREATH_FPS)
+    await clock.frame(50)
     expect(g.imageIndices.length).toBe(0)
   })
 
@@ -698,15 +698,15 @@ describe('the memory graph over every memory', () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     onTestFinished(() => visibility.mockRestore())
     act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    const uniforms = (g.config.kcActivity as { clock: number[] })
-    expect(uniforms.clock[2]).toBe(0)
+    const uniforms = (g.config.kcActivity as { light: number[] })
+    expect(uniforms.light[2]).toBe(0)
     read({ store: 'member-a', kind: 'recall', ids: ['bb'], ts: 1 })
-    await clock.frame(1000 / BREATH_FPS)
+    await clock.frame(50)
     expect(g.imageIndices.length).toBe(0)
     visibility.mockReturnValue('visible')
     act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    expect(uniforms.clock[2]).toBeGreaterThan(0)
-    await clock.frame(1000 / BREATH_FPS)
+    expect(uniforms.light[2]).toBeGreaterThan(0)
+    await clock.frame(50)
     expect(g.imageIndices.length).toBe(0)
     visibility.mockRestore()
   })
@@ -718,15 +718,15 @@ describe('the memory graph over every memory', () => {
     onTestFinished(() => { vi.unstubAllGlobals() })
     renderTab()
     const g = await drawn()
-    const uniforms = (g.config.kcActivity as { clock: number[] })
-    expect(uniforms.clock[2]).toBeGreaterThan(0)
+    const uniforms = (g.config.kcActivity as { light: number[] })
+    expect(uniforms.light[2]).toBeGreaterThan(0)
     const seen = (on: boolean) => act(() => { for (const cb of observers) cb([{ isIntersecting: on } as IntersectionObserverEntry], {} as IntersectionObserver) })
     seen(false)
-    expect(uniforms.clock[2]).toBe(0)
+    expect(uniforms.light[2]).toBe(0)
     read({ store: 'member-a', kind: 'recall', ids: ['bb'], ts: 1 })
     expect(g.imageIndices.length).toBe(0)
     seen(true)
-    expect(uniforms.clock[2]).toBeGreaterThan(0)
+    expect(uniforms.light[2]).toBeGreaterThan(0)
   })
 
   it('hands the canvas only the clusters around the view, with links and lights on the right memories', async () => {
@@ -880,7 +880,7 @@ describe('the memory graph over every memory', () => {
     expect(api.memoryGraphNodes).not.toHaveBeenCalled()
     read({ store: 'other-store', kind, ids: ['aa'], ts: 1, layout: 'L1', clusters: { aa: 7 } })
     read({ store: 'member-a', kind, ids: ['bb'], ts: 1, layout: 'L1', clusters: { bb: 9 } })
-    await clock.frame(1000 / BREATH_FPS)
+    await clock.frame(50)
     expect([...g.imageIndices].map(at => at >= 0)).toEqual([false, true])
     expect(g.imageSizes[1]).toBeGreaterThan(0)
     expect(api.memoryGraphNodes).not.toHaveBeenCalled()
@@ -892,7 +892,7 @@ describe('the memory graph over every memory', () => {
     const g = await drawn(1)
     const clock = cameraClock()
     read({ store: 'member-a', kind: 'recall', ids: ['bb'], ts: 1, layout: 'old-layout', clusters: { bb: 0 } })
-    await clock.frame(1000 / BREATH_FPS)
+    await clock.frame(50)
     expect([...g.imageIndices]).toEqual([-1])
     expect(api.memoryGraphNodes).not.toHaveBeenCalled()
   })
@@ -1257,47 +1257,10 @@ describe('the memory graph over every memory', () => {
     expect(rgb('aa')).toEqual(rgb('cc'))
   })
 
-  it('clears the breath layer when a kind filter leaves no shown memories', async () => {
-    motion.reduced = true
-    const layer = { capture: vi.fn(), draw: vi.fn(), clear: vi.fn(), dispose: vi.fn(), hold: vi.fn(), release: vi.fn() }
-    const create = vi.spyOn(BreathLayer, 'create').mockReturnValue(layer as unknown as BreathLayer)
-    onTestFinished(() => create.mockRestore())
-    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [NODES[0]], cursor: null } as never)
-    renderTab()
-    const g = await drawn(1)
-    const source = document.createElement('canvas')
-    Object.assign(g, { canvas: source })
-    const afterDraw = g.config.kcAfterDraw as () => void
-    act(afterDraw)
-    expect(layer.capture).toHaveBeenCalledExactlyOnceWith(source)
-    expect(layer.draw).toHaveBeenCalled()
-    layer.draw.mockClear()
-    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [], cursor: null } as never)
-    fireEvent.click(screen.getByRole('radio', { name: /Lessons/ }))
-    await drawn(0)
-    expect(g.links).toHaveLength(0)
-    // The fake canvas draws on each render too: count this draw alone.
-    layer.clear.mockClear()
-    act(afterDraw)
-    expect(layer.clear).toHaveBeenCalledOnce()
-    expect(layer.capture).toHaveBeenCalledTimes(1)
-    expect(layer.draw).not.toHaveBeenCalled()
-  })
-
-  it('disposes the breath layer when the WebGL device fails after the canvas starts', async () => {
-    const canvas = document.createElement('canvas')
-    const dispose = vi.fn(() => canvas.remove())
-    const create = vi.spyOn(BreathLayer, 'create').mockImplementation(host => {
-      host.appendChild(canvas)
-      return { dispose, draw: vi.fn() } as unknown as BreathLayer
-    })
-    onTestFinished(() => create.mockRestore())
+  it('says the canvas could not start when the WebGL device fails after it is built, and keeps search', async () => {
     cosmos.deviceFails = true
     renderTab()
     expect(await screen.findByTestId('memory-graph-canvas-error', {}, LAZY_INIT)).toBeTruthy()
-    expect(create).toHaveBeenCalledOnce()
-    expect(dispose).toHaveBeenCalledOnce()
-    expect(canvas.isConnected).toBe(false)
     expect(screen.getByRole('searchbox')).toBeTruthy()
   })
 
@@ -1703,35 +1666,6 @@ describe('the memory graph over every memory', () => {
       checked++
     }
     expect(checked).toBeGreaterThan(0)
-  })
-
-  it('holds the breath through every frame of a pan and releases it only at the settle', async () => {
-    const layer = { capture: vi.fn(), draw: vi.fn(), clear: vi.fn(), dispose: vi.fn(), hold: vi.fn(), release: vi.fn() }
-    const create = vi.spyOn(BreathLayer, 'create').mockReturnValue(layer as unknown as BreathLayer)
-    onTestFinished(() => create.mockRestore())
-    renderTab()
-    const g = await drawn()
-    await zoomIn(g, 3)
-    const clock = cameraClock()
-    await clock.settle()
-    for (let i = 0; i < 4; i++) await clock.frame(16)
-    layer.hold.mockClear(); layer.release.mockClear()
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    finger('pointerdown', canvas, 300, 200)
-    for (let i = 1; i <= 6; i++) {
-      const held = layer.hold.mock.calls.length
-      finger('pointermove', window, 300 - 9 * i, 200)
-      await clock.frame(16)
-      // Each moved frame holds the layer before cosmos.gl draws it; none releases it.
-      expect(layer.hold.mock.calls.length).toBeGreaterThan(held)
-      expect(layer.release).not.toHaveBeenCalled()
-    }
-    finger('pointerup', window, 246, 200)
-    for (let i = 0; i < 10; i++) await clock.frame(16)
-    await clock.settle()
-    for (let i = 0; i < 10; i++) await clock.frame(16)
-    expect(layer.release).toHaveBeenCalled()
-    expect(layer.release.mock.invocationCallOrder.at(-1)!).toBeGreaterThan(layer.hold.mock.invocationCallOrder.at(-1)!)
   })
 
   it('names no memory under a finger, and still names one under a mouse', async () => {

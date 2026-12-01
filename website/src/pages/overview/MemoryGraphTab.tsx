@@ -26,9 +26,8 @@ import {
   morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, PAGE_ROWS, gridStep, tilesFor } from './memoryGraph/nodeCache'
-import { KIND_SHAPE, KIND_SIZE, cssRgb, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
+import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
 import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
-import { BreathLayer, breathView } from './memoryGraph/graphBreathLayer'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { easeOut, lerp, litFrom, litLinkAlpha, litMark, litScale, litTopic, mixMarks, type Fade, type Lit, type Mark } from './memoryGraph/graphLight'
 
@@ -149,10 +148,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const colorsRef = useRef<GraphColors | null>(null)
   const hoveredRef = useRef<number | null>(null)
   const reduced = useReducedMotion()
-  /** The breathing and the light a memory read spreads (graphActivityRunner). */
+  /** The light a memory read spreads (graphActivityRunner). */
   const activityRef = useRef<ActivityRunner | null>(null)
-  /** The breath as one image over the canvas (graphBreathLayer), when WebGL 2 allows it. */
-  const breathRef = useRef<BreathLayer | null>(null)
   /** Whether the canvas is on screen at all (scrolled to, its tab shown). */
   const onScreenRef = useRef(true)
   /** The layout box and zoom of the last node pick, including picks that keep every node. */
@@ -702,7 +699,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** Draw the current view now: camera, dot sizes, clusters or memories, and labels after it settles. */
   const syncView = useCallback(() => {
     movedAt.current = performance.now()
-    breathRef.current?.hold()
     // The names follow in kcAfterDraw, in the frame cosmos.gl draws this view.
     applyView()
     const nodesNow = wholeRef.current || showsNodes(viewRef.current, sizeRef.current, clusters)
@@ -730,8 +726,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // Each step is its own task, so a settle never holds one frame for all of them;
     // a new move cancels the steps not yet run.
     const steps = [
-      // The breath layer copies frames again from the next draw on.
-      () => { breathRef.current?.release() },
       // The level a hand pan or zoom held is decided now: clusters open, or memories close.
       () => { if ((shownRef.current.mode === 'nodes') !== (wholeRef.current || showsNodes(viewRef.current, sizeRef.current, clusters))) refreshShown() },
       // Zoomed in well past the drawn set: hand the canvas fewer memories.
@@ -791,7 +785,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
     })
   }, [clearSelection, refetch])
-  /** Breathe and light reads only with motion allowed and the tab in view. */
+  /** Light reads only with motion allowed and the tab in view. */
   const syncActivity = useCallback(() => {
     activityRef.current?.setRunning(!reducedRef.current && document.visibilityState !== 'hidden' && onScreenRef.current)
   }, [])
@@ -861,28 +855,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (el.clientWidth > 0) sizeRef.current = { width: el.clientWidth, height: el.clientHeight }
     colorsRef.current = readGraphColors()
     let g: CosmosGraph
-    let layer: BreathLayer | null = null
-    /** The page background as RGB, parsed once per theme (cssRgb paints a pixel to read it). */
-    let background = { css: '', rgb: [0, 0, 0] as [number, number, number] }
-    /** The breath wave for the layer, from the runner's clock and the camera. */
-    const breath = () => {
-      const u = activity.uniforms, css = colorsRef.current?.background ?? ''
-      if (css !== background.css) background = { css, rgb: cssRgb(css, [0, 0, 0]) }
-      return { amp: activity.breathAmp, phase: u.clock[1], perUnit: u.clock[3], cx: u.centre[0], cy: u.centre[1],
-        view: breathView(viewRef.current, sizeRef.current), background: background.rgb }
-    }
-    const breathStep = { draw: () => layer?.draw(breath()) }
     const activity = new ActivityRunner({
-      layer: () => (layer ? breathStep : null),
       graph: () => cosmosRef.current,
       shown: () => shownRef.current,
       layout: () => layoutRef.current,
-      bounds: () => boundsRef.current,
       dark: () => colorsRef.current?.dark ?? false,
       movedAt: () => movedAt.current,
     })
-    layer = BreathLayer.create(el)
-    breathRef.current = layer
     try {
     // `kcActivity` is this repo's own key: only the patched shader reads it.
     g = new Graph(el, {
@@ -909,8 +888,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       curvedLinks: true,
       curvedLinkSegments: 9,
       curvedLinkControlPointDistance: LINK_BOW,
-      // With the breath layer the marks are drawn on a clear canvas, which the layer keeps.
-      backgroundColor: layer ? [0, 0, 0, 0] : colorsRef.current.background,
+      backgroundColor: colorsRef.current.background,
       focusedPointRingColor: colorsRef.current.ring,
       hoveredPointRingColor: colorsRef.current.ring,
       renderHoveredPointRing: true,
@@ -922,9 +900,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       kcAfterDraw: () => {
         // The names move with the marks in the same frame, not one frame ahead of them.
         liveFns.current.followLabels()
-        if (!shownRef.current.items.length) { layer?.clear(); return }
-        const source = (g as unknown as { canvas?: HTMLCanvasElement }).canvas
-        if (layer && source) { layer.capture(source); layer.draw(breath()) }
       },
       onPointMouseOver: (index) => {
         const item = shownRef.current.items[index]
@@ -960,7 +935,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // No WebGL here (an old browser, a locked-down VM): say so; search and filters stay usable.
       // eslint-disable-next-line no-console -- intentional init-failure diagnostic
       console.warn('MemoryGraph: the canvas could not start', err)
-      layer?.dispose(); breathRef.current = null
       setCanvasError(err)
       return
     }
@@ -975,7 +949,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     g.ready.catch(err => {
       if (disposed) return
       activity.dispose(); activityRef.current = null
-      layer?.dispose(); layer = null; breathRef.current = null
       setCanvasError(err)
     })
     // cosmos.gl's world origin: the centre of its `spaceSize` square (default 4096).
@@ -1028,7 +1001,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // Recolour live when the user switches light/dark (`<html data-theme>`).
     const themeObserver = new MutationObserver(() => {
       colorsRef.current = readGraphColors()
-      g.setConfigPartial({ backgroundColor: layer ? [0, 0, 0, 0] : colorsRef.current.background, focusedPointRingColor: colorsRef.current.ring, hoveredPointRingColor: colorsRef.current.ring })
+      g.setConfigPartial({ backgroundColor: colorsRef.current.background, focusedPointRingColor: colorsRef.current.ring, hoveredPointRingColor: colorsRef.current.ring })
       liveFns.current.paint(); g.render(0, 0); liveFns.current.placeOverlay()
     })
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
@@ -1036,7 +1009,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       activity.dispose(); activityRef.current = null
       detach(); cancelGesture.current = null; themeObserver.disconnect()
       el.removeEventListener('pointerdown', notePointer, true); el.removeEventListener('pointermove', notePointer, true)
-      g.destroy(); cosmosRef.current = null; layer?.dispose(); breathRef.current = null
+      g.destroy(); cosmosRef.current = null
     }
     }).catch(err => { if (!disposed) setCanvasError(err) })
     return () => {
