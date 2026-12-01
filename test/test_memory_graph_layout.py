@@ -392,13 +392,70 @@ def test_backfilled_vector_moves_a_tag_placed_row_to_its_topic(two_topics) -> No
     assert _placed_by(side, "late") == gl.PLACED_VECTOR
 
 
-def test_row_with_nothing_to_place_it_by_goes_outside_the_layout(two_topics) -> None:
+def test_row_with_nothing_to_place_it_by_stays_inside_the_layout(two_topics) -> None:
     side, *_ = two_topics
     pos = side.positions(side.ids_in_box(EVERYWHERE))
     inner = max(np.hypot(*xy) for xy in pos.values())
     placed = side.place([PlaceItem("lesson.abc", "lesson", None)])
-    assert np.hypot(*placed["lesson.abc"]) > inner
+    # A file with no no-topic disc puts it in a topic's disc, not off the shape.
+    assert np.hypot(*placed["lesson.abc"]) < inner
     assert _placed_by(side, "lesson.abc") == gl.PLACED_BAND
+
+
+def test_a_store_still_embedding_keeps_one_round_shape(tmp_path: Path) -> None:
+    """Rows waiting for their vector, with no tag another row shares, fill the
+    no-topic disc; it sits inside the topics' round outline, never beside it."""
+    rng = np.random.default_rng(11)
+    store = tmp_path / "memory.db"
+    db = _make_store(store)
+    for axis in range(12):
+        for i, v in enumerate(_topic(rng, axis, 40)):
+            _episode(db, f"t{axis}_{i}", v)
+    # Half the store has no vector yet and nothing to place it by.
+    for i in range(480):
+        _fact(db, f"pending{i}.k", None)
+    db.commit()
+    db.close()
+    side = LayoutSidecar(gl.sidecar_path(store))
+    gl.build_sidecar(store, side.path)
+    pos = side.positions(side.ids_in_box(EVERYWHERE))
+    vec = np.array([xy for rid, xy in pos.items() if rid.startswith("t")])
+    centre = vec.mean(0)
+    reach = float(np.hypot(*(vec - centre).T).max())
+    pending = np.array([xy for rid, xy in pos.items() if rid.startswith("pending")])
+    assert len(pending) == 480
+    assert float(np.hypot(*(pending - centre).T).max()) <= reach * 1.05
+
+
+def test_a_forgotten_row_takes_its_filed_redactions_with_it(two_topics) -> None:
+    side, *_ = two_topics
+
+    def filed(rid: str) -> int:
+        db = sqlite3.connect(side.path)
+        try:
+            return db.execute("SELECT count(*) FROM redacted WHERE node = ?", (rid,)).fetchone()[0]
+        finally:
+            db.close()
+
+    # The build files each node's redacted id (and label, when the store has text).
+    assert filed("a0") >= 1
+    side.remove(["a0"])
+    assert filed("a0") == 0
+    assert filed("a1") >= 1
+    # A read still in flight files nothing for the memory a reconcile just forgot.
+    side.redacted_put([("a0", "label", b"k", "v")])
+    assert filed("a0") == 0
+
+
+def test_drift_waits_while_the_store_is_still_embedding(two_topics) -> None:
+    side, rng, _ = two_topics
+    batch = int(120 * gl.REBUILD_DRIFT) + 1
+    vecs = _topic(rng, 0, batch)
+    side.place([PlaceItem(f"n{i}", "episode", v.tobytes()) for i, v in enumerate(vecs)])
+    assert side.needs_rebuild(DIM)
+    assert not side.needs_rebuild(DIM, hold_drift=True)
+    # A width change still rebuilds at once.
+    assert side.needs_rebuild(DIM * 2, hold_drift=True)
 
 
 def test_row_of_another_width_falls_back_to_its_tags(two_topics) -> None:

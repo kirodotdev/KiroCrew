@@ -23,7 +23,7 @@ import type { KindTab } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
   FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLines, topicOrder, NODE_BUDGET, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, inkAlpha, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, screenRectToBox, showsNodes,
-  toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type View,
+  morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, PAGE_ROWS, gridStep, tilesFor } from './memoryGraph/nodeCache'
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
@@ -56,6 +56,10 @@ const SETTLE_MS = 120
 const PAINT_MS = 100
 /** Tiles that arrive within this long of each other join the drawing together. */
 const SWAP_MS = 250
+/** A re-read store moves its marks to their new places over this long. */
+const MORPH_MS = 900
+/** Longest the last picture is kept while a re-read's tiles come in. */
+const HOLD_MAX_MS = 15_000
 /** Tile reads in flight at once. */
 const FETCH_LANES = 4
 /** The zoom controls' corner (bottom-3 right-3, Fit above a vertical +/− group),
@@ -128,6 +132,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const viewRef = useRef<View>({ cx: 0, cy: 0, k: 1 })
   const sizeRef = useRef<Size>({ width: 800, height: MIN_CANVAS })
   const shownRef = useRef<Shown>({ mode: 'clusters', items: [] })
+  /** The marks' places before the store was read again, kept until the view's new tiles are in. */
+  const holdRef = useRef<{ at: number; from: Map<string, readonly [number, number]> } | null>(null)
+  /** The layout revision of the marks on screen: the last one while a re-read is held. */
+  const drawnLayoutRef = useRef<string | undefined>(undefined)
   /** The overview's links between neighbouring topics (topicLinks). */
   const topicLinksRef = useRef<DrawnLink[]>([])
   const cacheRef = useRef(new NodeCache())
@@ -432,6 +440,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const cached = (t: Tile) => cacheRef.current.has(`${tiles.kindKey}|${t.key}`)
     const nodeLevel = wholeRef.current || showsNodes(viewRef.current, sizeRef.current, clusters)
     const zoomedIn = !!boundsRef.current && !contains(visibleBox(viewRef.current, sizeRef.current), boundsRef.current)
+    // After the store was read again (a write, or a new layout), the last
+    // picture stays until every tile in view is back, so the graph never shows
+    // a few tiles of the whole; then each mark moves from where it was.
+    const hold = holdRef.current
+    if (hold && performance.now() - hold.at < HOLD_MAX_MS && nodeLevel && before.mode === 'nodes' && !tiles.tiles.every(cached)) return
+    holdRef.current = null
+    drawnLayoutRef.current = layoutRef.current
     const wantNodes = nodeLevel
       && (before.mode === 'nodes' || tiles.tiles.every(cached) || (zoomedIn && tiles.tiles.some(cached)))
     let next: Shown
@@ -450,7 +465,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const pos = new Float32Array(next.items.length * 2)
     next.items.forEach((it, i) => { pos[i * 2] = it.x; pos[i * 2 + 1] = it.y })
     const opening = before.mode === 'clusters' && next.mode === 'nodes' && next.items.length > 0
-    if (opening && !reducedRef.current) {
+    const from = hold && next.mode === 'nodes' ? hold.from : null
+    const start = from ? morphStart(next.items as GraphNodeRow[], from, pos) : null
+    if (start && !reducedRef.current) {
+      g.setPointPositions(start, true)
+      paint()
+      g.render(0, 0)
+      g.setPointPositions(pos, true)
+      g.render(0, MORPH_MS)
+    } else if (opening && !reducedRef.current) {
       const at = new Map(clusters.map(c => [c.id, c]))
       const start = new Float32Array(pos.length)
       ;(next.items as GraphNodeRow[]).forEach((nd, i) => {
@@ -646,6 +669,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (was !== undefined) {
       fetchGen.current++
       if (was !== overview?.layout) clearSelection()
+      const shown = shownRef.current
+      if (shown.mode === 'nodes' && shown.items.length) {
+        holdRef.current = { at: performance.now(), from: new Map((shown.items as GraphNodeRow[]).map(n => [n.id, [n.x, n.y] as const])) }
+        // A tile that never comes back still ends the hold.
+        window.setTimeout(() => { if (cosmosRef.current) liveFns.current.refreshShown() }, HOLD_MAX_MS + 50)
+      }
       cacheRef.current.clear()
       if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
     }
@@ -758,7 +787,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       onClear: clearSelection,
       onSelect: area => {
         const b = screenRectToBox(viewRef.current, sizeRef.current, area)
-        const bbox = b.join(','), drawnLayout = layoutRef.current, askSearch = searchRef.current
+        // Counted at the revision on screen: a box drawn over a held picture is the old one's.
+        const bbox = b.join(','), drawnLayout = drawnLayoutRef.current, askSearch = searchRef.current
         const gen = ++selectGen.current, askKinds = kindsRef.current
         const select = () => {
           if (gen !== selectGen.current) return

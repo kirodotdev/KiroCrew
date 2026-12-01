@@ -57,7 +57,6 @@ class _Model:
     proj: gl.Projection | None
     clusters: list[gl.Cluster]
     band: dict[str, gl.Cluster]
-    band_radius: float
 
 
 class LayoutSidecar:
@@ -136,16 +135,18 @@ class LayoutSidecar:
         # A layout built while the store was empty counts each later row as drift.
         return int(meta.get("incr_count") or 0) / max(n, 1)
 
-    def needs_rebuild(self, embed_dim: int | None = None) -> bool:
+    def needs_rebuild(self, embed_dim: int | None = None, hold_drift: bool = False) -> bool:
         """True when the file is unusable, was built for another embedding
         width, or more than :data:`~kiro_crew.memory_graph_layout.REBUILD_DRIFT`
-        of its rows were placed incrementally."""
+        of its rows were placed incrementally, unless *hold_drift* (the store is
+        still embedding: each row that gets its vector moves into its topic, and
+        one rebuild once embedding stops replaces many in a row)."""
         meta = self.meta()
         if meta is None:
             return True
         if embed_dim and meta.get("embed_dim") != embed_dim:
             return True
-        return self.drift() > gl.REBUILD_DRIFT
+        return not hold_drift and self.drift() > gl.REBUILD_DRIFT
 
     def adopt(self, built: Path) -> None:
         """Replace the served file with the finished build at *built*."""
@@ -257,6 +258,39 @@ class LayoutSidecar:
         wanted = set(ids)
         return {i: sorted(v) for i, v in out.items() if i in wanted}
 
+    def redacted_get(self, keys: Sequence[bytes]) -> dict[bytes, str]:
+        """Redacted strings filed under *keys* (:mod:`kiro_crew.memory_graph_redact`)."""
+        out: dict[bytes, str] = {}
+        for s in range(0, len(keys), _IN_CHUNK):
+            part = list(keys[s : s + _IN_CHUNK])
+            q = f"SELECT k, v FROM redacted WHERE k IN ({','.join('?' * len(part))})"
+            out.update((bytes(k), v) for k, v in self._read(q, part))
+        return out
+
+    def redacted_put(self, rows: list[tuple[str, str, bytes, str]]) -> None:
+        """File redacted strings ``(node, part, key, text)``, so the next read (or
+        gateway) skips the chain; a node's newer answer replaces its older one."""
+        if not rows or self.meta() is None:
+            return
+        with self._lock:
+            db = self._connect()
+            try:
+                # Only for a node the file still holds: a read in flight must not
+                # file an answer for a memory a reconcile has just forgotten.
+                db.executemany(
+                    "INSERT OR REPLACE INTO redacted SELECT ?, ?, ?, ? "
+                    "WHERE EXISTS (SELECT 1 FROM nodes WHERE id = ?)",
+                    ((node, part, k, v, node) for node, part, k, v in rows),
+                )
+                db.commit()
+            finally:
+                db.close()
+
+    @property
+    def redaction_store(self):
+        """This file as a :data:`kiro_crew.memory_graph_redact.Store`."""
+        return (self.redacted_get, self.redacted_put)
+
     def fingerprints(self) -> dict[str, str]:
         """``id -> vector fingerprint`` of every row (empty when it was not
         placed by its vector): what reconciling compares with the store."""
@@ -301,6 +335,8 @@ class LayoutSidecar:
                         continue
                     db.execute("DELETE FROM nodes WHERE id = ?", (rid,))
                     db.execute("DELETE FROM links WHERE a = ? OR b = ?", (rid, rid))
+                    # A forgotten memory's redacted id and label leave with it.
+                    db.execute("DELETE FROM redacted WHERE node = ?", (rid,))
                     db.execute("UPDATE clusters SET count = MAX(count - 1, 0) WHERE id = ?", row)
                 db.commit()
             finally:
@@ -322,7 +358,6 @@ class LayoutSidecar:
             )
         clusters: list[gl.Cluster] = []
         band: dict[str, gl.Cluster] = {}
-        band_radius = 0.0
         for cid, x, y, r, count, label, centre, axes, scale in db.execute(
             "SELECT id, x, y, r, count, label, centre, axes, scale FROM clusters"
         ):
@@ -333,12 +368,8 @@ class LayoutSidecar:
                 c.scale = float(scale or 0.0)
             if cid < 0 and label:
                 band[label] = c
-                band_radius = max(band_radius, math.hypot(x, y))
             clusters.append(c)
-        if not band_radius:
-            ext = db.execute("SELECT MAX(x*x + y*y) FROM nodes").fetchone()[0] or 0.0
-            band_radius = math.sqrt(ext) + 20.0
-        self._model = _Model(stamp, proj, clusters, band, band_radius)
+        self._model = _Model(stamp, proj, clusters, band)
         return self._model
 
     def place(self, items: Sequence[PlaceItem]) -> dict[str, tuple[float, float]]:
@@ -445,8 +476,11 @@ class LayoutSidecar:
         if arc is not None:
             jx, jy = gl.jitter(item.id, max(arc.r * 0.9, 1.0))
             return arc.x + jx, arc.y + jy, arc.id, gl.PLACED_BAND
-        h = gl.jitter(item.id, 1.0)
-        angle = math.atan2(h[1], h[0])
-        r = model.band_radius
-        fallback = model.clusters[0].id if model.clusters else 0
-        return r * math.cos(angle), r * math.sin(angle), fallback, gl.PLACED_BAND
+        # A file built with no no-topic disc: inside the topic nearest the middle,
+        # so the graph keeps one shape until the next build gives the row its disc.
+        if model.clusters:
+            mid = min(model.clusters, key=lambda c: c.x * c.x + c.y * c.y)
+            jx, jy = gl.jitter(item.id, max(mid.r * 0.9, 1.0))
+            return mid.x + jx, mid.y + jy, mid.id, gl.PLACED_BAND
+        jx, jy = gl.jitter(item.id, 1.0)
+        return jx, jy, 0, gl.PLACED_BAND

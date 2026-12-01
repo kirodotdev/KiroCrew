@@ -536,3 +536,17 @@ export function nextInDirection(points: { id: string; at: Point }[], from: Point
   }
   return best
 }
+
+/** Start positions for a re-read's marks: where each was drawn before, or null
+ *  when none moved (so nothing animates). A new mark starts at its place. */
+export function morphStart(items: readonly { id: string; x: number; y: number }[], from: ReadonlyMap<string, readonly [number, number]>, pos: Float32Array): Float32Array | null {
+  const start = new Float32Array(pos)
+  let moved = false
+  items.forEach((n, i) => {
+    const was = from.get(n.id)
+    if (!was) return
+    start[i * 2] = was[0]; start[i * 2 + 1] = was[1]
+    if (Math.abs(was[0] - n.x) > 1e-3 || Math.abs(was[1] - n.y) > 1e-3) moved = true
+  })
+  return moved ? start : null
+}

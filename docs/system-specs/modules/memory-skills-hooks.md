@@ -2155,8 +2155,18 @@ variant of concentric rings growing by φ, one sector per topic group, spread th
 same store over 3 times the width with 6% disc and was not taken. A row with no vector joins the topic nearest the rows that share its
 tags or key namespace, on that topic's own disc, which grows to hold it; what
 is still unplaced goes on one disc labelled "No topic yet" (`NO_TOPIC_LABEL`).
-The discs are then pushed apart so none overlaps (`_settle_discs`), in a fixed
-order, so a build is deterministic. The file holds positions and the per-cluster maps, never memory text.
+The discs are then packed on the sunflower spiral again, each topic near its side
+of the map and the no-topic disc, whose rows have no side, in the middle, and
+pushed apart so none overlaps, the smaller disc giving way (`_settle_discs`,
+`_pack`), in a fixed order, so a build is deterministic. A store that is still
+embedding therefore keeps one round shape: on a copy of a 23,015-memory store
+with 30% of its rows embedded, the no-topic disc held 7,739 rows and sat beside
+the topics (86% of them farther out than the topics' 98th-percentile radius) on
+layout version 14, and sits inside it on version 15. A row placed later that has
+neither a vector nor a token goes onto the no-topic disc, or into the topic
+nearest the middle when the file has none. The file holds positions, the
+per-cluster maps and each node's redacted id and label (`redacted`, below), never
+unredacted memory text.
 Snapshot staging excludes the layout, unfinished builds and their SQLite sidecars
 before opening databases (`memory_graph_files.is_graph_layout_file`,
 `snapshot_archive._staging_ignore`), so a hot layout journal cannot fail a backup.
@@ -2168,7 +2178,10 @@ placed through their cluster's stored linear map, gone rows are removed, and
 when more rows were placed this way than 20% of the rows the last build laid
 out (`REBUILD_DRIFT`; a build of an empty store counts as one row), or the layout
 version or vector width changed, a full build runs in the background while the
-old file keeps serving. A build writes `.graph_layout.sqlite.<pid>.building`
+old file keeps serving. Drift waits while the store is still embedding (its count
+of rows with no vector fell within `EMBEDDING_QUIET_SECS`, 120 s): each row that
+gets its vector moves into its topic, and one build once embedding stops settles
+the layout instead of one per fifth of the store. A build writes `.graph_layout.sqlite.<pid>.building`
 until it is adopted; starting a build first removes every such file left beside
 the store, so a build that a gateway restart cut short leaves nothing behind
 (`memory_graph_service._drop_unadopted_builds`). A memory write never touches the layout, so a graph
@@ -2306,7 +2319,11 @@ again. Above 60,000 cached nodes (`CACHE_CAP`), off-screen tiles are evicted old
 first. Each arriving tile protects the current view's tile keys and selected kinds,
 so a pan during a read changes which tiles are kept. Tiles in view stay even if
 they alone exceed the cap; a single oversized tile is also kept whole. Evicted
-tiles are read again when needed. Tiles that arrive within 250 ms join
+tiles are read again when needed. When the overview is read again (a write, a
+rebuilt layout), the drawn memories stay as they are until every tile in view is
+back (at most 15 s, `HOLD_MAX_MS`), so the graph never shows a few tiles of the
+whole; then each mark moves from where it was drawn to its new place over 900 ms
+(`MORPH_MS`, `morphStart`; at once under reduced motion). Tiles that arrive within 250 ms join
 in one redraw, and not while the view moves: each redraw uploads every drawn
 mark. A zoom resizes the marks at most every 100 ms (into one reused buffer) and
 recolours them and their links once it settles. Placed names stay visible during
@@ -2329,10 +2346,22 @@ in the sidecar's meta); a cursor from older weights, after a decay-rate change o
 the daily refresh, reads the box again from its first page instead of skipping rows.
 A graph request never waits on a layout build: the build runs in its own child,
 one per store, and a request during it answers `building` at once. The node
-route redacts each id and label on its own through a digest-keyed cache
-(`_redacted`, keyed on the text, the cut and the installed context's two
-redaction exemption sets), since a 23,000-memory store's pages cost seconds of CPU per read
-without it, and the label is redacted whole before the cut. The store's vector
+route redacts each id and label on its own, a page at a time
+(`memory_graph_redact.redact_many`, keyed on a digest of the text, the cut, the
+chain's own source (`chain_identity`, so an upgraded redactor never reads an
+older one's answers) and the installed context's two redaction exemption sets),
+and the label is redacted whole
+before the cut. Each answer is kept in the process and in the layout file's
+`redacted` table, filed under its node (`node`, `part`), which the build fills
+for every node in its own child (`prefill_redactions`) and `remove` empties for a
+forgotten row; a read files an answer only for a node the file still holds. A context whose exemptions differ from the build child's files
+under other keys, and the route redacts those once and files them itself.
+Measured on a copy of a 23,015-memory store: the first read after a gateway start
+ran the chain about 70,000 times, 2.3 s of CPU for one 2,000-node page and about
+6 s for the whole store, which held the first full frame back to 8.8 s; reading
+the page's answers from the file takes 46 ms. A node page is sent compressed (`enable_compression`): a 2,000-node page
+is about 1.3 MB of JSON and 0.3 MB gzipped, so a whole 23,015-memory store is
+15 MB uncompressed and about 3.6 MB to a browser that accepts gzip. The store's vector
 width is read again only when its files change.
 The + and − buttons (and keys) zoom about the centre, and Fit to view
 (key `0`) shows the whole store. At the bottom right, Fit to view has its own

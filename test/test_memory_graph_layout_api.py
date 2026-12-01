@@ -13,7 +13,9 @@ import pytest
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
 
-from kiro_crew import memory_graph_files, memory_graph_service
+from kiro_crew import memory_graph_files
+from kiro_crew import memory_graph_redact as graph_redact
+from kiro_crew import memory_graph_service
 from kiro_crew.dashboard.handlers import memory_edit
 from kiro_crew.dashboard.handlers import memory_graph_layout_api as api
 from kiro_crew.security import redaction
@@ -414,7 +416,6 @@ def test_a_remembered_redaction_follows_the_contexts_exempt_prefixes(monkeypatch
     value = "Zq7vK2mP9xR4tL8nW3cY6bH1"
     link = f"Approve here: {prefix}?token={value} then reply."
     prefixes = [(prefix,)]
-    monkeypatch.setattr(api, "_token_param_exempt_prefixes", lambda: prefixes[0])
     monkeypatch.setattr(redaction, "_token_param_exempt_prefixes", lambda: prefixes[0])
 
     assert value in api._redacted(link)
@@ -422,6 +423,79 @@ def test_a_remembered_redaction_follows_the_contexts_exempt_prefixes(monkeypatch
     assert value not in api._redacted(link)
     prefixes[0] = (prefix,)
     assert value in api._redacted(link)
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_gateway_reads_the_builds_redactions_instead_of_running_the_chain(
+    env, monkeypatch
+):
+    """The build files every id and label redacted; a gateway that just started
+    (nothing remembered in its process) answers a whole page from the file."""
+    name = "member-alice"
+    _seed(_tier(env, name), 40)
+    await _ready(env, name)
+    graph_redact.clear()
+    calls = []
+    real = graph_redact._chain
+    monkeypatch.setattr(graph_redact, "_chain", lambda text: calls.append(text) or real(text))
+    page = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE)
+    assert len(page["nodes"]) == 40
+    assert calls == []
+    # The file's answers are the chain's own.
+    graph_redact.clear()
+    monkeypatch.setattr(graph_redact, "_chain", real)
+    direct = [graph_redact.redact(n["label"]) for n in page["nodes"]]
+    assert [n["label"] for n in page["nodes"]] == direct
+
+
+@pytest.mark.asyncio
+async def test_redactions_filed_by_an_older_chain_are_redacted_again(env, monkeypatch):
+    """An upgrade that changes the redaction code must not be answered by what
+    the old code filed: the chain runs again for every label on the page."""
+    name = "member-alice"
+    _seed(_tier(env, name), 12)
+    await _ready(env, name)
+    graph_redact.clear()
+    monkeypatch.setattr(graph_redact, "chain_identity", lambda: "a newer chain")
+    calls = []
+    real = graph_redact._chain
+    monkeypatch.setattr(graph_redact, "_chain", lambda text: calls.append(text) or real(text))
+    page = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE)
+    assert len(page["nodes"]) == 12
+    assert calls
+
+
+@pytest.mark.asyncio
+async def test_a_node_page_is_sent_compressed(env):
+    name = "member-alice"
+    _seed(_tier(env, name), 5)
+    await _ready(env, name)
+    response = await api.api_memory_graph_nodes(
+        request(env, query={"store": name, "bbox": EVERYWHERE}, owner=True)
+    )
+    assert response.status == 200
+    assert response.compression
+
+
+@pytest.mark.asyncio
+async def test_drift_rebuilds_wait_until_embedding_stops(env, monkeypatch):
+    """While rows keep getting their vectors, each moves into its topic and the
+    layout is not rebuilt; once embedding goes quiet, one rebuild settles it."""
+    name = "member-alice"
+    tier = _tier(env, name)
+    _seed(tier, 30)
+    await _ready(env, name)
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    monkeypatch.setattr(memory_graph_service.gl, "REBUILD_DRIFT", -1.0)
+    clock = [1000.0]
+    monkeypatch.setattr(memory_graph_service, "_embedding_clock", lambda: clock[0])
+    graph._embedded_at = clock[0]  # a row got its vector just now
+    await _get(env, api.api_memory_graph_overview, name)
+    assert graph._build is None
+    clock[0] += memory_graph_service.EMBEDDING_QUIET_SECS + 1
+    await _get(env, api.api_memory_graph_overview, name)
+    assert graph._build is not None
+    await asyncio.to_thread(graph.wait_for_build, 50)
 
 
 def tier_write(tier, key: str, value: str) -> bool:

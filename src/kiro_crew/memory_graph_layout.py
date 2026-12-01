@@ -60,10 +60,11 @@ from kiro_crew.memory_graph_names import (
     name_terms,
 )
 from kiro_crew.security import redact
+from kiro_crew.sqlite_uri import read_only_uri
 
 #: Bumped when the file's tables or the meaning of a column change; an older
 #: file is rebuilt rather than read.
-LAYOUT_VERSION = 14
+LAYOUT_VERSION = 15
 #: Principal components each embedding is projected onto.
 PROJ_DIM = 64
 #: Rows read from the store per fetch; keeps a 100k-row build under 150 MB.
@@ -111,6 +112,11 @@ CREATE INDEX idx_nodes_x ON nodes(x);
 CREATE INDEX idx_nodes_weight ON nodes(weight DESC);
 CREATE TABLE links (a TEXT NOT NULL, b TEXT NOT NULL, sim REAL NOT NULL, PRIMARY KEY (a, b));
 CREATE INDEX idx_links_b ON links(b);
+CREATE TABLE redacted (
+    node TEXT NOT NULL, part TEXT NOT NULL, k BLOB NOT NULL, v TEXT NOT NULL,
+    PRIMARY KEY (node, part)
+) WITHOUT ROWID;
+CREATE INDEX idx_redacted_k ON redacted(k);
 """
 
 #: ``(rows query, table kind)``: each query yields ``(id, embedding, tags)``.
@@ -222,7 +228,7 @@ class StoreRows:
 
 
 def _connect_ro(db_path: Path) -> sqlite3.Connection:
-    return sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
+    return sqlite3.connect(read_only_uri(Path(db_path).resolve()), uri=True)
 
 
 def _iter_rows(db: sqlite3.Connection) -> Iterable[tuple[str, str, bytes | None, object]]:
@@ -496,7 +502,13 @@ def _mds2(c: np.ndarray) -> np.ndarray:
 
 
 def _separate(cp: np.ndarray, rad: np.ndarray, gap: float, rounds: int = 60) -> np.ndarray:
-    """Push discs apart until none overlaps, with *gap* between neighbours."""
+    """Push discs apart until none overlaps, with *gap* between neighbours.
+
+    Each overlap moves the two discs by their area: the small one gives way, so a
+    big disc keeps the place it was packed at instead of drifting off the shape.
+    """
+    area = rad**2 + 1e-9
+    share = area[None, :] / (area[:, None] + area[None, :])
     for _ in range(rounds):
         diff = cp[:, None, :] - cp[None, :, :]
         dist = np.sqrt((diff**2).sum(-1)) + 1e-9
@@ -504,7 +516,7 @@ def _separate(cp: np.ndarray, rad: np.ndarray, gap: float, rounds: int = 60) -> 
         np.fill_diagonal(push, 0)
         if not push.any():
             break
-        cp = cp + ((diff / dist[..., None]) * push[..., None]).sum(1) * 0.5
+        cp = cp + ((diff / dist[..., None]) * (push * share)[..., None]).sum(1)
     return cp
 
 
@@ -527,19 +539,26 @@ def _spiral_centres(c: np.ndarray, rad: np.ndarray) -> np.ndarray:
     takes the free slot nearest its place in a classical MDS of the centres, so
     topics that sit together by similarity sit together on the spiral; then the
     discs are pushed apart until none overlaps."""
-    k = len(c)
+    return _pack(_mds2(c) * math.sqrt(len(c)), rad)
+
+
+def _pack(want: np.ndarray, rad: np.ndarray, rounds: int = 60) -> np.ndarray:
+    """Discs of radius *rad* on one sunflower spiral, so together they make one
+    round shape: each, biggest first, takes the free slot nearest *want* (in
+    slot units, slot *i* at radius ``sqrt(i)``), then the discs are pushed apart
+    until none overlaps."""
+    k = len(want)
     gap = float(np.median(rad)) * 0.35
     i = np.arange(k, dtype=np.float64)
     slots = np.stack(
         [np.sqrt(i + 0.5) * np.cos(i * GOLDEN_ANGLE), np.sqrt(i + 0.5) * np.sin(i * GOLDEN_ANGLE)],
         1,
     )
-    want = _mds2(c) * math.sqrt(k)
     got = _assign(want, slots, np.argsort(-rad, kind="stable"))
     # Slot i encloses area pi * i * step**2, so one slot holds about one mean
     # disc with its gap: the spiral starts packed and _separate fixes the rest.
     step = (2.0 * float(rad.mean()) + gap) / math.sqrt(math.pi)
-    return _separate(slots[got] * step, rad, gap)
+    return _separate(slots[got] * step, rad, gap, rounds)
 
 
 def sunflower_disc(count: int, radius: float) -> np.ndarray:
@@ -913,9 +932,9 @@ NO_TOPIC_LABEL = "No topic yet"
 def _band(
     rows: Sequence[tuple[str, str]], extent: float, fps: dict[str, str]
 ) -> tuple[dict[str, Placed], list[Cluster]]:
-    """The rows nothing else places, on one sunflower disc just outside the
-    layout, labelled :data:`NO_TOPIC_LABEL`; :func:`_settle_discs` then packs
-    it with the topics like any other disc."""
+    """The rows nothing else places, on one sunflower disc labelled
+    :data:`NO_TOPIC_LABEL`; :func:`_settle_discs` then packs it into the same
+    round shape as the topics, in the middle."""
     if not rows:
         return {}, []
     ordered = sorted(rows)
@@ -964,7 +983,16 @@ def _settle_discs(nodes: dict[str, Placed], clusters: list[Cluster]) -> None:
         return
     cp = np.array([[c.x, c.y] for c in clusters], dtype=np.float64)
     rad = np.array([c.r for c in clusters], dtype=np.float64)
-    moved = _separate(cp, rad, float(np.median(rad)) * 0.35, rounds=200)
+    # Pushing grown discs apart from where they sat leaves a big disc (the
+    # no-topic one while a store is still embedding) hanging off the edge:
+    # pack them all on the spiral again instead. Each topic keeps its side of
+    # the map; the no-topic disc, whose rows have no side, takes the middle.
+    gap = float(np.median(rad)) * 0.35
+    step = (2.0 * float(rad.mean()) + gap) / math.sqrt(math.pi)
+    topic = np.array([c.id >= 0 for c in clusters])
+    want = (cp - (cp[topic].mean(0) if topic.any() else 0.0)) / step
+    want[~topic] = 0.0
+    moved = _pack(want, rad, rounds=200)
     shift = {
         c.id: (float(moved[i, 0] - c.x), float(moved[i, 1] - c.y)) for i, c in enumerate(clusters)
     }
@@ -1044,6 +1072,7 @@ def build_sidecar(db_path: Path, out_path: Path) -> dict:
     rows = read_store(db_path)
     layout = compute_layout(rows)
     write_layout(layout, out_path)
+    prefill_redactions(db_path, out_path, layout)
     by: dict[str, int] = defaultdict(int)
     for p in layout.nodes.values():
         by[p.placed_by] += 1
@@ -1054,6 +1083,45 @@ def build_sidecar(db_path: Path, out_path: Path) -> dict:
         "seconds": round(time.perf_counter() - t0, 3),
         "bytes": Path(out_path).stat().st_size,
     }
+
+
+def prefill_redactions(db_path: Path, out_path: Path, layout: Layout) -> None:
+    """Redact every node's id and label into the new file's ``redacted`` table,
+    in this build's own process, so the gateway's first read of the graph finds
+    them instead of running the chain for each (:mod:`kiro_crew.memory_graph_redact`).
+    A context whose exemptions differ from the gateway's files them under other
+    keys, which the gateway then never asks for: it redacts those itself, once.
+    """
+    from kiro_crew import memory_graph_redact as graph_redact
+    from kiro_crew.memory_graph_files import LABEL_CHARS
+    from kiro_crew.memory_graph_service import node_labels
+
+    nodes = [{"id": rid, "kind": p.kind} for rid, p in layout.nodes.items()]
+    try:
+        labels = node_labels(db_path, nodes)
+    except sqlite3.DatabaseError:
+        # A store with no text to label by (an old or partial schema): ids only.
+        labels = {}
+    db = sqlite3.connect(out_path)
+    try:
+        filed: list[tuple[str, str, bytes, str]] = []
+
+        def none_filed(_keys: Sequence[bytes]) -> dict[bytes, str]:
+            return {}
+
+        store: graph_redact.Store = (none_filed, filed.extend)
+        for s in range(0, len(nodes), 2000):
+            part = [n["id"] for n in nodes[s : s + 2000]]
+            graph_redact.redact_many([(i, None) for i in part], store, [(i, "id") for i in part])
+            graph_redact.redact_many(
+                [(labels.get(i, ""), LABEL_CHARS) for i in part],
+                store,
+                [(i, "label") for i in part],
+            )
+        db.executemany("INSERT OR REPLACE INTO redacted VALUES (?, ?, ?, ?)", filed)
+        db.commit()
+    finally:
+        db.close()
 
 
 #: Environment that pins every BLAS backend numpy may use to one thread. On a
