@@ -4,7 +4,7 @@
  *  (./rows) and its one `actions` object; the row's memo compares both. */
 import { useRef, useEffect, memo, useMemo, useContext } from 'react'
 import { motion } from 'framer-motion'
-import { X, Pin, VolumeX, EyeOff, VenetianMask, MoreVertical, CornerDownRight, Split, Loader, Loader2, Bot, ExternalLink, Workflow, TriangleAlert, Goal, MessageCircleQuestionMark, ShieldCheck, Hourglass, GripVertical, Moon } from 'lucide-react'
+import { X, Pin, VolumeX, EyeOff, VenetianMask, MoreVertical, CornerDownRight, Split, Loader, Loader2, Bot, ExternalLink, Workflow, TriangleAlert, Goal, MessageCircleQuestionMark, Hourglass, GripVertical, Moon } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { useAppDispatch, useAppSelector, type RootState } from '../../store'
@@ -33,6 +33,7 @@ import { sanitizeLlmOutput } from '../../utils/sanitize'
 import type { ChatTag } from '../../types'
 import { hasLiveSessionWork } from '../chat/sessionLane'
 import { crewWorkCounts, useCrewWorkClock } from '../../lib/crewWork'
+import { attentionGlyph } from '../../lib/attentionIcon'
 import { isMemoryWait, queuedWaitText } from '../chat/subagentQueuedReason'
 import { focusSiblingSessionRow } from '../chat/sessionRowNav'
 import { fmtRelativeTime, slotActivityTs } from '../chat/sessionOrder'
@@ -755,7 +756,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         when: !!s.pending_approval,
         build: () => (
           <div className={ROW_STATUS_LINE_CLS}>
-            <ShieldCheck size={ROW_ICON_PX} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden />
+            {attentionGlyph('approval', ROW_ICON_PX)}
             <span className="truncate"><span className="font-medium" style={{ color: 'var(--warn)' }}>{i18nT('pages.chatSidebar.needs_approval')}</span>{s.last_message ? <span className="text-muted"> · {s.last_message}</span> : null}</span>
           </div>
         ),
@@ -790,7 +791,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         when: !!s.needs_input,
         build: () => (
           <div className={ROW_STATUS_LINE_CLS} title={needsInputLabel}>
-            <MessageCircleQuestionMark size={ROW_ICON_PX} className="shrink-0" style={{ color: 'var(--info)' }} aria-hidden />
+            {attentionGlyph('question', ROW_ICON_PX)}
             <span className="truncate font-medium" style={{ color: 'var(--info)' }}>{needsInputLabel}</span>
           </div>
         ),
@@ -1065,7 +1066,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       key: 'crew_approval',
       build: () => (
         <div className={ROW_STATUS_LINE_CLS} data-testid="crew-root-approval">
-          <ShieldCheck size={ROW_ICON_PX} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden />
+          {attentionGlyph('approval', ROW_ICON_PX)}
           <span className="truncate font-medium" style={{ color: 'var(--warn)' }}>{i18nT('components.crewMode.summary_approval', { n: crewWaiting })}</span>
         </div>
       ),
