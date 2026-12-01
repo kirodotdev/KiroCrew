@@ -10,7 +10,8 @@ public-address check for a URL it fetches, a verified download of a pinned file,
 media-type sniff, a descriptor-pinned path walk, copy, open and no-replace rename, a
 fenced-code scan, the sandbox tier, a publish verdict, the exceptions its context
 raises, the dashboard's UI language, the model picker's id shape, an atomic write through a
-pinned parent, the liveness of a process a record names) otherwise looks
+pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
+server) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -31,8 +32,8 @@ text the caller already holds, a tool lookup only stops a ``PATH``-planted binar
 a verified download writes only into the app's own data directory, a retry or a
 no-replace rename only repeats or refuses a call the app could make itself, an
 owner-only or lock-file helper only decides how a file the app could create anyway is
-born, a tier, policy or settings read only answers, and an audit row is attributed to
-the app the gateway named.
+born, a tier, policy or settings read only answers, an MCP server serves only the
+app's own handlers, and an audit row is attributed to the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
@@ -112,6 +113,7 @@ if TYPE_CHECKING:
         pid_identity_alive,
     )
     from kiro_crew.apps.backend_sdk.markdown import iter_fence_spans  # noqa: F401
+    from kiro_crew.apps.backend_sdk.mcp_server import serve_mcp_tools  # noqa: F401
     from kiro_crew.apps.backend_sdk.media import RASTER_SNIFF_BYTES, sniff_raster_mime  # noqa: F401
     from kiro_crew.apps.backend_sdk.paths import (  # noqa: F401
         DENIED_ROOT_PARTS,
@@ -229,6 +231,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "current_process_identity": "liveness",
     "pid_identity_alive": "liveness",
     "iter_fence_spans": "markdown",
+    "serve_mcp_tools": "mcp_server",
     "RASTER_SNIFF_BYTES": "media",
     "sniff_raster_mime": "media",
     "DENIED_ROOT_PARTS": "paths",
@@ -358,6 +361,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "current_process_identity": 27,
     "pid_identity_alive": 27,
     "pinned_parent_replace_supported": 27,
+    "serve_mcp_tools": 28,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

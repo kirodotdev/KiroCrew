@@ -202,6 +202,7 @@ def _run_stdio_dispatch_loop(
     error_prefix_is_error: bool = False,
     reports_inflight: bool = False,
     instructions: str = "",
+    tools_owner: Callable[..., Any] | None = None,
 ) -> bool:
     """Read/dispatch body of :func:`run_mcp_stdio_loop`.
 
@@ -324,7 +325,9 @@ def _run_stdio_dispatch_loop(
                 error={"code": JSONRPC_INTERNAL_ERROR, "message": "Internal error"},
             )
 
-    _applies_tool_policy = serves_managed_tools(call_tool_fn)
+    _applies_tool_policy = serves_managed_tools(
+        call_tool_fn if tools_owner is None else tools_owner
+    )
 
     def _tool_response(text: str) -> dict[str, Any]:
         """Frame a tool result, flagging ``Error:`` prose when opted in."""

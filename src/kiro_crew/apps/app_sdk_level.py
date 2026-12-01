@@ -138,6 +138,11 @@ private name: the backend SDK's ``parent_dir_fd`` on ``atomic_write`` with
 record names, keyed on its start identity; and, on ``ctx.cron``, ``list_jobs_async``, the
 app's own jobs read fresh from the store, and ``raise_if_store_unreadable``, the store's
 unreadable latch, whose class the backend SDK names as ``CronStoreUnreadable``.
+
+Level 28 adds the backend SDK's ``serve_mcp_tools``: an app's own stdio MCP server on the
+gateway's loop, each call's arguments checked against the schema it lists and audited
+as ``app:<name>``; and ``neutralizeAmbient`` in an agent's ``agent_mcp_policy.json``
+entry, which neutralizes every ambient MCP server the entry does not grant.
 """
 
-APP_SDK_LEVEL = 27
+APP_SDK_LEVEL = 28
