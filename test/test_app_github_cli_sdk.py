@@ -436,6 +436,36 @@ def test_the_app_row_splits_approved_and_held_commands(granted) -> None:
     assert catalog.github_cli_grant_row(APP, {"permissions": {}}) == {}
 
 
+def test_an_update_that_adds_a_command_waits_for_the_owner(granted, rows, spawned) -> None:
+    from kiro_crew.apps.manager_records import (
+        _approved_grants_after_manifest_change,
+        _parse_approved_grants,
+    )
+
+    # The owner approved the installed copy's one command; the update adds a write.
+    stored = _parse_approved_grants({"api": [], "events": [], catalog.GRANT_FAMILY: [USER]})
+    approved = _approved_grants_after_manifest_change(
+        existing_approved=stored,
+        old_permissions=grant_source(_manifest([USER])),
+        new_permissions=grant_source(_manifest([USER, COMMENT])),
+    )
+    assert approved[catalog.GRANT_FAMILY] == [USER]
+    granted.update(declared=[USER, COMMENT], approved=approved[catalog.GRANT_FAMILY])
+    write = ["api", "--method", "POST", "repos/o/r/issues/5/comments", "--input", "-"]
+    held = _sdk().run(write, input_text="{}")
+    assert (held.refused, held.command) == (gh_sdk.COMMAND_NOT_APPROVED, COMMENT)
+    assert spawned == []
+    assert _sdk().run(["api", "user", "--jq", ".login"]).ok
+    granted["approved"] = [USER, COMMENT]
+    assert _sdk().run(write, input_text="{}").ok
+
+
+def test_a_set_stored_before_the_key_approves_no_command() -> None:
+    from kiro_crew.apps.manager_records import _parse_approved_grants
+
+    assert _parse_approved_grants({"api": [], "events": []})[catalog.GRANT_FAMILY] == []
+
+
 def test_an_adopted_copy_may_not_add_a_command() -> None:
     wheel = _manifest([USER])
     baseline = GrantBaseline(
