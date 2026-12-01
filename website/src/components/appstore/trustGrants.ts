@@ -17,11 +17,12 @@ export interface DisclosedPermissions {
   browserRecipes?: unknown[]
   webhookSource?: boolean
   mcpInventory?: boolean
+  sandboxedChildren?: boolean
 }
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren'
 >
 
 /**
@@ -46,5 +47,6 @@ export function trustGrants(permissions: DisclosedPermissions | undefined): Trus
     api: permissions?.api,
     webhookSource: permissions?.webhookSource === true,
     mcpInventory: permissions?.mcpInventory === true,
+    sandboxedChildren: permissions?.sandboxedChildren === true,
   }
 }

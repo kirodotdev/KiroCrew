@@ -206,6 +206,43 @@ def port_released(port: int) -> bool:
     return completed and not listeners
 
 
+async def stop_sandboxed_children(name: str) -> str | None:
+    """Stop the long-lived sandboxed children this process started for *name*.
+
+    ``sandboxed_child_host.stop_app_children``: each child's own tree is ended
+    (``apps/backend_sdk/children.py``). Returns a failure note naming how many trees
+    did not confirm they were gone, else ``None``. Residual third-party execution, so
+    a caller reports it as a failure. A spawned backend's children are not in this
+    process: stopping the backend ends them, since their supervisor or Job outlives no
+    owner. Never raises.
+    """
+    from kiro_crew.apps.sandboxed_child_host import stop_app_children
+
+    try:
+        left = await stop_app_children(name)
+    except Exception as exc:  # noqa: BLE001 - the teardown must complete regardless
+        logger.warning("stopping sandboxed children of %r failed", name, exc_info=True)
+        return f"sandboxed children stop failed: {exc}"
+    if left:
+        return f"{left} sandboxed child process tree(s) did not confirm they stopped"
+    return None
+
+
+#: ``on_app_disable`` result keys whose ``failed:`` value is third-party code still
+#: running, and how a teardown failure names each.
+_RESIDUAL_EXECUTION = {
+    "cron_cleanup": "cron cleanup",
+    "startup_cleanup": "startup cleanup",
+    "sandboxed_children": "sandboxed children stop",
+}
+
+
+async def _note_children_left(name: str, failures: list[str]) -> None:
+    """Stop *name*'s sandboxed children when ``on_app_disable`` raised; note what is left."""
+    if (note := await stop_sandboxed_children(name)) is not None:
+        failures.append(redact(note))
+
+
 async def teardown_app_runtime(
     name: str,
     record: dict[str, Any],
@@ -458,10 +495,9 @@ async def teardown_app_runtime(
         # on and the operator had no way to learn state was dropped.
         if hooks_result:
             for key, value in hooks_result.items():
-                if key in {"cron_cleanup", "startup_cleanup"} and isinstance(value, str):
+                if key in _RESIDUAL_EXECUTION and isinstance(value, str):
                     if value.startswith("failed:"):
-                        label = "cron cleanup" if key == "cron_cleanup" else "startup cleanup"
-                        _fail(f"{label} incomplete: {value}")
+                        _fail(f"{_RESIDUAL_EXECUTION[key]} incomplete: {value}")
                     else:
                         _warn(value)
                 elif key == "hooks_shutdown" and value == "failed":
@@ -473,6 +509,10 @@ async def teardown_app_runtime(
     except Exception as exc:  # noqa: BLE001 - a failed hook must not skip the rest
         logger.warning("shutdown hooks failed for app %r: %s", name, exc, exc_info=True)
         _fail(f"hooks disable failed: {exc}")
+        # ``on_app_disable`` stops the app's sandboxed children; when it raised, they
+        # are stopped here, since each is third-party code still running.
+        if (children_note := await stop_sandboxed_children(name)) is not None:
+            _fail(children_note)
 
     # The backend process is stopped for EVERY app, self-managed included: it is the
     # thing actually executing third-party code.
@@ -573,7 +613,9 @@ async def stop_app_hooks_for_uninstall(name: str, *, state: Any = None) -> Teard
         )
     except Exception as exc:  # noqa: BLE001 - uninstall must still remove the app
         logger.warning("in-process teardown failed for app %r: %s", name, exc, exc_info=True)
-        return TeardownResult(warnings=[], failures=[redact(f"hooks disable failed: {exc}")])
+        failures.append(redact(f"hooks disable failed: {exc}"))
+        await _note_children_left(name, failures)
+        return TeardownResult(warnings=[], failures=failures)
     for key, value in (result.items() if isinstance(result, dict) else ()):
         if key == "hooks_shutdown":
             if value == "failed":

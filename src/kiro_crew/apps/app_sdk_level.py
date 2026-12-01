@@ -143,6 +143,14 @@ Level 28 adds the backend SDK's ``serve_mcp_tools``: an app's own stdio MCP serv
 gateway's loop, each call's arguments checked against the schema it lists and audited
 as ``app:<name>``; and ``neutralizeAmbient`` in an agent's ``agent_mcp_policy.json``
 entry, which neutralizes every ambient MCP server the entry does not grant.
+
+Level 29 adds the long-lived sandboxed child: ``ctx.start_sandboxed_child`` in-process
+and the backend SDK's ``start_sandboxed_child``, ``SandboxedChild`` and
+``SandboxedChildRefused`` in a spawned backend, granted by
+``permissions.sandboxedChildren`` (shown at install, read with the owner's enable on
+every start). The child runs in the ``standard`` or ``strict`` sandbox under the host's
+fixed resource ceiling; the handle reads its redacted output in bounded lines, and its
+stop ends only the child's own process tree. It has no pid, no signal and no port.
 """
 
-APP_SDK_LEVEL = 28
+APP_SDK_LEVEL = 29

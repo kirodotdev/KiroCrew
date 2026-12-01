@@ -14,7 +14,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.apps.agent_refresh_sdk import AgentRefresh
 from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
@@ -39,6 +39,9 @@ from kiro_crew.apps.spawn_sdk import SpawnSDK
 from kiro_crew.apps.untrusted_text_sdk import UntrustedTextSDK
 from kiro_crew.apps.webhook_source_sdk import WebhookSourceSDK
 from kiro_crew.apps.worker_auto_approve import WorkerAutoApprove
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.backend_sdk.children import SandboxedChild
 
 
 @dataclass
@@ -245,6 +248,26 @@ class AppContext:
         return download_into(
             self.data_dir, url, dest, sha256=sha256, size=size, label=f"{self.name} download"
         )
+
+    async def start_sandboxed_child(self, argv: list[str], **options: Any) -> SandboxedChild:
+        """Start *argv* as a long-lived sandboxed child of this app (seam level 29).
+
+        ``backend_sdk.children.start_child`` for this context's own ``name``, with the
+        same keywords as ``backend_sdk.start_sandboxed_child``. The child runs in the
+        ``standard`` (or ``strict``) sandbox under the host's fixed resource ceiling;
+        the handle reads its redacted output a bounded line at a time, and its
+        ``stop()`` ends only the child's own process tree. It has no pid, no signal and
+        no port. Granted by ``permissions.sandboxedChildren`` (shown at install), read
+        with the owner's enable on every start; a refusal raises
+        ``SandboxedChildRefused`` after one denial row. The app's teardown and the
+        gateway's exit stop every child it started. The import is lazy so this module
+        keeps its light import.
+        """
+        from kiro_crew.apps.backend_sdk.children import start_child
+
+        if "source" in options:
+            raise TypeError("start_sandboxed_child takes no source")
+        return await start_child(self.name, argv, source="app_context", **options)
 
     async def kiro_call(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Call one of this app's approved Kiro operations as the signed-in person.
