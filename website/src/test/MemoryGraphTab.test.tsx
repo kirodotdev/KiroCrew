@@ -918,7 +918,7 @@ describe('the memory graph over every memory', () => {
     expect(api.memoryGraphNodes).not.toHaveBeenCalled()
   })
 
-  it('jumps straight to the lit set under reduced motion', async () => {
+  it('jumps straight to the lit set under reduced motion and follows a theme switch', async () => {
     motion.reduced = true
     vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 1 }], total: 1 } as never)
     renderTab()
@@ -927,6 +927,16 @@ describe('the memory graph over every memory', () => {
     await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0), { timeout: 3000 })
     // Settled: the shader draws the end state, with no spread, pulse or fade.
     expect((g.config.kcActivity as { search: number[] }).search[1]).toBe(2)
+    // A switch to light mode recolours the lit set too, though nothing ticks.
+    const light = (g.config.kcActivity as { light: number[] }).light
+    expect(light[3]).toBe(1)
+    const white = { fillStyle: '', fillRect: () => {}, getImageData: () => ({ data: [255, 255, 255, 255] }) }
+    const paint = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => white as never)
+    onTestFinished(() => { paint.mockRestore(); document.documentElement.removeAttribute('data-theme') })
+    document.documentElement.style.setProperty('--bg-elevated', '#ffffff')
+    onTestFinished(() => { document.documentElement.style.removeProperty('--bg-elevated') })
+    act(() => { document.documentElement.setAttribute('data-theme', 'light') })
+    await waitFor(() => expect(light[3]).toBe(0))
   })
 
   it('counts a box selection on the server and hands the box itself to the Memories tab', async () => {

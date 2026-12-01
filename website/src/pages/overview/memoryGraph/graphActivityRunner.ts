@@ -3,7 +3,7 @@ import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import type { GraphBbox, GraphCluster, GraphNodeRow } from '../../../api/client/memory'
 import { HitQueue, byCluster, flash, lightEnd, spread, RISE_MS, FADE_MS, type Light } from './graphActivity'
 import type { LitMatch } from './graphLight'
-import { SEARCH_DIM_MS, SEARCH_EXIT_MS, SEARCH_PULSE_MS, SEARCH_SPREAD_MS, dimAt, packSearch, planSearch, type SearchPlan } from './graphSearchLight'
+import { SEARCH_DIM_MS, SEARCH_EXIT_MS, SEARCH_PULSE_MS, SEARCH_RISE_MS, SEARCH_SPREAD_MS, dimAt, packSearch, planSearch, type SearchPlan } from './graphSearchLight'
 export const BREATH_MS = 6000
 export const BREATH_AMP = 0.035
 export const BREATH_SPREAD = Math.PI
@@ -87,12 +87,15 @@ export class ActivityRunner {
     // Recall's lights and the search share the per-point buffers: the search wins.
     this.lights.clear(); this.queue.clear()
     this.uniforms.search = [now - this.base, 1, dimFrom, -1]
-    this.searchEnd = now + Math.max(SEARCH_DIM_MS, SEARCH_SPREAD_MS + SEARCH_PULSE_MS)
+    // The last hit's pulse starts half a rise after it arrives (SEARCH_GLSL's pAge).
+    this.searchEnd = now + Math.max(SEARCH_DIM_MS, SEARCH_SPREAD_MS + SEARCH_RISE_MS / 2 + SEARCH_PULSE_MS)
     if (!this.on) this.settleSearch()
     this.upload(this.deps.shown().items.length)
     if (this.on) this.schedule()
   }
   get searching() { return this.search !== null }
+  /** Follow a light/dark switch; a stopped runner has no tick to read the theme. */
+  retheme() { this.uniforms.light[3] = this.deps.dark() ? 1 : 0 }
   private settleSearch() { if (this.search) this.search.dimFrom = 1; this.uniforms.search[1] = 2; this.uniforms.search[2] = 0; this.uniforms.search[3] = -1; this.searchExit = null }
   private endSearch() {
     this.search = null; this.searchExit = null; this.searchEnd = 0
@@ -110,7 +113,7 @@ export class ActivityRunner {
     this.frame = null; this.timer = null
   }
   push(frame: ActivityFrame) {
-    // A lit search is the focus: recall waits until it clears.
+    // A lit search is the focus: recall lights nothing while it holds.
     if (!this.on || this.search || !Array.isArray(frame.ids)) return
     const clusters = frame.layout && frame.layout === this.deps.layout() ? frame.clusters : undefined
     this.queue.push(frame.ids.filter(i => typeof i === 'string'), frame.kind, this.now(), clusters)
@@ -214,7 +217,8 @@ export class ActivityRunner {
     this.uniforms.clock[0] = t; this.uniforms.clock[1] = (2 * Math.PI * t) / BREATH_MS
     this.shaderBreath()
     if (this.search && this.searchExit !== null && now >= this.searchEnd) this.endSearch()
-    const searchMoving = !!this.search && now < this.searchEnd
+    // One point draw lands at or past the deadline, so no hit keeps a mid-pulse frame.
+    const searchMoving = !!this.search && (now < this.searchEnd || this.lastDraw < this.searchEnd)
     const active = lit || now < this.end || searchMoving, g = this.deps.graph(), layer = this.deps.layer?.()
     if (g && now - this.deps.movedAt() >= 150) {
       // Lit marks change every frame: cosmos.gl draws them (and the layer copies that frame).

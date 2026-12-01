@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ACTIVITY_GLSL } from '../../scripts/cosmos-graph-activity.mjs'
 import { byCluster, spread, lightAt, lightEnd, flashAt, afterglow, HitQueue, SPREAD_MS, STRIKE_MS, FADE_MS, TOTAL_MS } from '../pages/overview/memoryGraph/graphActivity'
-import { ActivityRunner, type RunnerDeps } from '../pages/overview/memoryGraph/graphActivityRunner'
+import { ActivityRunner, BREATH_AMP, BREATH_FPS, type RunnerDeps } from '../pages/overview/memoryGraph/graphActivityRunner'
+import { SEARCH_PULSE_MS, SEARCH_RISE_MS, SEARCH_SPREAD_MS } from '../pages/overview/memoryGraph/graphSearchLight'
 const items = [{ id: 'a', x: 0, y: 0, cluster: 0 }, { id: 'b', x: 1, y: 0, cluster: 0 }, { id: 'c', x: 2, y: 0, cluster: 0 }, { id: 'd', x: 3, y: 0, cluster: 1 }]
 const input = { hit: 0, now: 0, items, members: byCluster(items) }
 describe('one outward activation, flashed then faded together', () => {
@@ -62,7 +63,7 @@ describe('one outward activation, flashed then faded together', () => {
     const runner = new ActivityRunner({
       graph: () => ({ setPointActivity: upload, requestRender: render }),
       shown: () => ({ mode: 'nodes', items: store }), layout: () => 'L1',
-      dark: () => false, movedAt: () => -1000, now: () => now,
+      bounds: () => [0, -1, 23010, 10], dark: () => false, movedAt: () => -1000, now: () => now,
     } as unknown as RunnerDeps)
     try {
       runner.setRunning(true)
@@ -78,40 +79,57 @@ describe('one outward activation, flashed then faded together', () => {
       expect(upload).toHaveBeenCalledTimes(2)
       expect(upload.mock.calls[1][0][0]).toBe(3320)
       runner.setRunning(false)
+      expect(runner.uniforms.clock[2]).toBe(0)
       expect(runner.uniforms.light[2]).toBe(0)
       const stopped = render.mock.calls.length
       now = 3340; tick(now)
       expect(render).toHaveBeenCalledTimes(stopped)
     } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
   })
-  it('asks for no frame while nothing is lit, and stops asking once the last light has faded', () => {
+  it('breathes through the breath layer: one quad per step at BREATH_FPS, no point draw, no upload, no frame between steps', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
     let now = 0
     const frames: FrameRequestCallback[] = []
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { frames.push(cb); return frames.length })
     const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
-    const upload = vi.fn(), render = vi.fn()
+    const upload = vi.fn(), render = vi.fn(), quad = vi.fn()
     const store = Array.from({ length: 23010 }, (_, i) => ({ id: `m${i}`, x: i, y: 0, cluster: i % 200 }))
     const runner = new ActivityRunner({
       graph: () => ({ setPointActivity: upload, requestRender: render }),
       shown: () => ({ mode: 'nodes', items: store }), layout: () => 'L1',
-      dark: () => false, movedAt: () => -1000, now: () => now,
+      bounds: () => [0, -1, 23010, 1], dark: () => false, movedAt: () => -1000, now: () => now,
+      layer: () => ({ draw: quad }),
     } as unknown as RunnerDeps)
     const runFrames = () => { const due = frames.splice(0); for (const cb of due) cb(now) }
     try {
-      // An idle graph does not move: no frame, no draw, no upload.
       runner.setRunning(true)
-      expect(frames).toHaveLength(0)
+      // The point shader no longer breathes: the layer draws the wave.
       expect(runner.uniforms.clock[2]).toBe(0)
+      expect(runner.breathAmp).toBe(BREATH_AMP)
+      runFrames()
+      for (let step = 0; step < 2 * BREATH_FPS; step++) {
+        // Between two breath steps no animation frame is asked for.
+        expect(frames).toHaveLength(0)
+        now += 1000 / BREATH_FPS; vi.advanceTimersByTime(1000 / BREATH_FPS); runFrames()
+      }
+      // Two seconds: one quad per step, whatever the number of memories.
+      expect(quad.mock.calls.length).toBeGreaterThanOrEqual(2 * BREATH_FPS)
+      expect(quad.mock.calls.length).toBeLessThanOrEqual(2 * BREATH_FPS + 1)
+      expect(render).not.toHaveBeenCalled()
+      expect(upload).not.toHaveBeenCalled()
       // A recall lights marks: cosmos.gl draws every frame until they fade.
       runner.push({ store: '', kind: 'recall', ids: ['m5'], ts: 0 })
       runFrames()
       expect(upload).toHaveBeenCalledTimes(1)
-      for (let i = 0; i < 400 && frames.length; i++) { now += 16; runFrames() }
-      expect(frames).toHaveLength(0)
-      const draws = render.mock.calls.length
-      expect(draws).toBeGreaterThan(1)
-      now += 5000; runFrames()
-      expect(render).toHaveBeenCalledTimes(draws)
+      const quads = quad.mock.calls.length
+      now += 16; runFrames()
+      expect(render).toHaveBeenCalledTimes(2)
+      expect(quad).toHaveBeenCalledTimes(quads)
+      runner.setRunning(false)
+      expect(runner.breathAmp).toBe(0)
+      now += 1000; vi.advanceTimersByTime(1000); runFrames()
+      expect(quad).toHaveBeenCalledTimes(quads)
     } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
   })
   it('remaps retained lights by memory id without restarting arrival or hold, then clears on reset', () => {
@@ -123,7 +141,7 @@ describe('one outward activation, flashed then faded together', () => {
     const runner = new ActivityRunner({
       graph: () => ({ setPointActivity: upload, requestRender: render }),
       shown: () => ({ mode: 'nodes', items: shown }), layout: () => 'L1',
-      dark: () => false, movedAt: () => -1000, now: () => now,
+      bounds: () => [0, -1, 3, 1], dark: () => false, movedAt: () => -1000, now: () => now,
     } as unknown as RunnerDeps)
     try {
       runner.setRunning(true)
@@ -199,6 +217,30 @@ describe('one outward activation, flashed then faded together', () => {
       expect(accepted.at(-1)).toHaveLength(2)
       expect(accepted.at(-1)![0]).toBe(-1)
       expect(accepted.at(-1)![1]).toBeGreaterThanOrEqual(0)
+    } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
+  })
+  it('draws the points once more after the last hit pulse ends, before only the breath layer draws', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    let now = 0
+    const frames: FrameRequestCallback[] = []
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { frames.push(cb); return frames.length })
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const draws: number[] = []
+    const runner = new ActivityRunner({
+      graph: () => ({ setPointActivity: () => true, requestRender: () => { draws.push(now) } }),
+      shown: () => ({ mode: 'nodes', items }), layout: () => 'L1',
+      bounds: () => [0, -1, 3, 1], dark: () => false, movedAt: () => -1000, now: () => now,
+      layer: () => ({ draw: vi.fn() }),
+    } as unknown as RunnerDeps)
+    try {
+      runner.setRunning(true)
+      // Two hits: the second arrives at the end of the spread and pulses last.
+      runner.setSearch([{ id: 'a', cluster: 0, score: 1 }, { id: 'b', cluster: 0, score: 0.5 }])
+      while (now < 3000) { now += 16; vi.advanceTimersByTime(16); for (const cb of frames.splice(0)) cb(now) }
+      const pulseEnd = SEARCH_SPREAD_MS + SEARCH_RISE_MS / 2 + SEARCH_PULSE_MS
+      expect(Math.max(...draws)).toBeGreaterThanOrEqual(pulseEnd)
+      expect(Math.max(...draws)).toBeLessThan(pulseEnd + 2 * 16)
     } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
   })
   it('sends a lit search again a frame later when the canvas refuses it before its new points land', () => {
