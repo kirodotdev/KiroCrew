@@ -191,6 +191,10 @@ ALWAYS_REDACTED: tuple[str, ...] = (
 #: context that no seam reaches.
 ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
     {
+        "apps/github_cli_sdk.py": (
+            "_redacted: the output of a gh command the gateway ran for an app goes to the "
+            "app's own code, never the owner alone"
+        ),
         "dashboard/chat_turn/segment_flush.py": (
             "_log_glued_footer_text: the SEL preview of text glued after an options footer; "
             "the security event log stays redacted"
