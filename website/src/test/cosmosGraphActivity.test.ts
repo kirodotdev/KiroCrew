@@ -19,6 +19,10 @@ describe('breathing and lit marks in cosmos.gl point shader', () => {
     expect(out).toContain('x.end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw();')
     expect(out).toContain('}).end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw()));')
     expect(out.split('this.config.kcAfterDraw && this.config.kcAfterDraw()')).toHaveLength(3)
+    // A finger's blocking pick waits for the tap it serves, not every pan start.
+    expect(out.split('this._kcPickOnClick || this.findHoveredItem(!0)')).toHaveLength(2)
+    expect(out.split('!this._isDestroyed && ((this.config.onContextMenu || this.config.onPointContextMenu')).toHaveLength(2)
+    expect(out.split('this._kcPickOnClick && (this._kcPickOnClick = !1, this.findHoveredItem(!0));')).toHaveLength(2)
     expect(ACTIVITY_GLSL).toContain('flash * 0.45')
     expect(out).toContain('  vec4 kcLight;\n} drawVertex;')
     expect(out).toContain('uniform vec4 kcClock;')

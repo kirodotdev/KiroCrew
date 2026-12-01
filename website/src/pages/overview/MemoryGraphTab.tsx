@@ -526,7 +526,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // While a pan or zoom by hand goes on, the level of detail holds in both
     // directions: clusters only scale and memories stay memories, and the level is
     // decided once after the settle, so the picture never flips under the finger.
-    const moving = performance.now() - handMovedAt.current < SETTLE_MS
+    const moving = handHeld.current || performance.now() - handMovedAt.current < SETTLE_MS
     if (moving && before.items.length > 0) {
       if (before.mode === 'clusters' && wantNodes) return
       if (before.mode === 'nodes') wantNodes = true
@@ -612,6 +612,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const movedAt = useRef(0)
   /** The last pan or zoom by hand (finger, wheel, keys), not a camera flight. */
   const handMovedAt = useRef(-Infinity)
+  /** A finger or a pan drag is down: the view counts as moving until it lifts. */
+  const handHeld = useRef(false)
   const swapIn = useCallback(() => {
     if (swapFrame.current !== null) return
     // Each swap re-uploads every drawn mark: tiles arriving together join in one.
@@ -701,12 +703,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const syncView = useCallback(() => {
     movedAt.current = performance.now()
     breathRef.current?.hold()
+    // The names follow in kcAfterDraw, in the frame cosmos.gl draws this view.
     applyView()
-    followLabels()
     const nodesNow = wholeRef.current || showsNodes(viewRef.current, sizeRef.current, clusters)
     const drawnBox = drawnBoxRef.current
     // A pan or zoom by hand keeps the level it started on (refreshShown); the settle decides it.
-    const handMoving = performance.now() - handMovedAt.current < SETTLE_MS
+    const handMoving = handHeld.current || performance.now() - handMovedAt.current < SETTLE_MS
     const nodesShown = shownRef.current.mode === 'nodes'
     // A view that left the memories handed to the canvas picks them again at once.
     const outgrown = (nodesNow || (handMoving && nodesShown)) && drawnBox !== null && !contains(drawnBox.box, visibleBox(viewRef.current, sizeRef.current))
@@ -739,9 +741,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       () => { pickLinks(true); cosmosRef.current?.render(0, 0) },
     ]
     const next = () => { const step = steps.shift(); if (!step) return; step(); settleRef.current = setTimeout(next, 0) }
-    settleRef.current = setTimeout(next, SETTLE_MS)
+    // A hand still down holds the names where they are: lifting it settles the view.
+    settleRef.current = setTimeout(() => { if (!handHeld.current) next() }, SETTLE_MS)
     fetchVisible()
-  }, [applyView, clusters, drawsTooMuch, fetchVisible, followLabels, paint, pickLinks, placeOverlay, refreshShown])
+  }, [applyView, clusters, drawsTooMuch, fetchVisible, paint, pickLinks, placeOverlay, refreshShown])
   const viewChanged = useCallback(() => {
     if (frameRef.current !== null) return
     frameRef.current = requestAnimationFrame(() => { frameRef.current = null; syncView() })
@@ -792,8 +795,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const syncActivity = useCallback(() => {
     activityRef.current?.setRunning(!reducedRef.current && document.visibilityState !== 'hidden' && onScreenRef.current)
   }, [])
-  const liveFns = useRef({ viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay, syncActivity })
-  liveFns.current = { viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay, syncActivity }
+  const liveFns = useRef({ viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay, syncActivity, followLabels })
+  liveFns.current = { viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay, syncActivity, followLabels }
   useEffect(() => { syncActivity() }, [reduced, syncActivity])
   useEffect(() => {
     document.addEventListener('visibilitychange', syncActivity)
@@ -917,6 +920,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // Read by the patched point shader each draw (scripts/cosmos-graph-activity.mjs).
       kcActivity: activity.uniforms,
       kcAfterDraw: () => {
+        // The names move with the marks in the same frame, not one frame ahead of them.
+        liveFns.current.followLabels()
         if (!shownRef.current.items.length) { layer?.clear(); return }
         const source = (g as unknown as { canvas?: HTMLCanvasElement }).canvas
         if (layer && source) { layer.capture(source); layer.draw(breath()) }
@@ -984,6 +989,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // A pan or zoom by hand stops a camera move in flight, where it is.
       panBy: d => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = panBy(viewRef.current, d, boundsRef.current); liveFns.current.viewChanged() },
       zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = zoomAt(viewRef.current, sizeRef.current, at, f); liveFns.current.viewChanged() },
+      hold: down => {
+        handHeld.current = down; handMovedAt.current = performance.now()
+        // A hand that lands stops a settle under way; lifting it starts the one
+        // settle that places the names again.
+        if (down) { if (settleRef.current) clearTimeout(settleRef.current) }
+        else liveFns.current.viewChanged()
+      },
     }, {
       overNode: () => hoveredRef.current !== null,
       onBox: setBox,
