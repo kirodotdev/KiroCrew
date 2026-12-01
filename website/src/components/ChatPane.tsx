@@ -89,6 +89,7 @@ import { useSelectionQuoteAsk } from '../chat-core/composer/selectionActions'
 import FlyingQuote from './FlyingQuote'
 import { revealComposer } from '../pages/chat/composerFocus'
 import { api } from '../api/client'
+import { useNoteChips } from './chat/noteChips'
 import { releaseUnobservedPaneSlot, slotMessagesQueryKey } from '../api/slotMessagesQuery'
 import { Composer, type ComposerHandle, type ComposerVoiceOptions } from '../chat-core/composer/Composer'
 import { PANE_DICTATION_SCOPE, markDictated, noteComposerEdit } from '../chat-core/composer/dictationProvenance'
@@ -129,6 +130,8 @@ export { useChatPaneUploads } from './useChatPaneUploads'
 /** Older pages a crewmate pane fetches on its own while looking for the
  *  crewmate's last words (about a thousand rows at the older-page size). */
 const CREWMATE_AUTO_WALK_MAX_PAGES = 10
+/** What a spent offer shows: nothing, with one identity across renders. */
+const NO_PANE_FOLLOW_UPS: readonly string[] = Object.freeze([])
 
 
 export default function ChatPane({
@@ -509,10 +512,14 @@ export default function ChatPane({
   // only the card can answer the blocked tool call.
   const pendingQuestion = useAppSelector((s) => pendingQuestionFor(s.chat.pendingQuestions, slotKey))
   // A crewmate chat never offers a chip that asks it for a card (crewmateChips).
-  const { followUpOptions, followUpSourceKey, followUpMulti } = useMemo(() => {
+  const { followUpOptions: offeredOptions, followUpSourceKey, followUpMulti, followUpNotes: offeredNotes } = useMemo(() => {
     const derived = deriveFollowUpOptions(allMessages, busy, !!pendingQuestion)
     return crewmate ? crewmateFollowUps(derived) : derived
   }, [allMessages, busy, pendingQuestion, crewmate])
+  // A note chip's pick spends the whole offer, as a sent reply does.
+  const noteChips = useNoteChips(slotKey, followUpSourceKey)
+  const followUpOptions = noteChips.spent ? NO_PANE_FOLLOW_UPS : offeredOptions
+  const followUpNotes = noteChips.spent ? NO_PANE_FOLLOW_UPS : offeredNotes
   // Visual-only highlight state; the composer text is the source of truth for
   // what gets sent. Cleared whenever the options list changes (new assistant
   // message) or the pane is re-bound to another slot — both signal a fresh turn.
@@ -1539,6 +1546,8 @@ export default function ChatPane({
           quickSend={dashCfg?.quick_send}
           followUpSourceKey={followUpSourceKey}
           followUpMulti={followUpMulti}
+          followUpNotes={followUpNotes}
+          onFollowUpNote={noteChips.postNote}
           onFollowUpSelect={(o: string, e: React.MouseEvent, _key: string | null | undefined, sendNow: (text: string) => void) => {
             // One-click Quick Send takes the same gate as ChatPage: enabled +
             // no shift + not busy + not already in multi-select.

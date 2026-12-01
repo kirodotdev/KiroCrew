@@ -2478,7 +2478,9 @@
       "click_to_replace_selection_double_click_to_send": "Click to replace selection (double-click to send)",
       "send_now_2": "Send now: {{option}}",
       "action_closes_this_session": "Close session — {{label}}",
-      "action_click_again_to_close": "Click again to close — {{label}}"
+      "action_click_again_to_close": "Click again to close — {{label}}",
+      "action_note": "Add to chat as a note: {{label}}",
+      "action_note_failed": "The note was not saved. Try again."
     },
     "followUpCard": {
       "create_worktree_and_open_session": "Create a git worktree (a separate copy of {{path}} on its own branch) and open a new session there",

@@ -38,6 +38,7 @@ import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { FOLLOWUP_START_SENDS_KEY } from '../followupStartSends'
 import type { OfferedAction } from '../../../app-sdk/protocol/optionActionTag'
 import { closeAskFor, closeSessionAsking } from '../../../hooks/useSessionActions'
+import { useNoteChips } from '../../../components/chat/noteChips'
 import { Input } from '../../../components/ui'
 import { KnowledgeBubbleChip } from '../ChatPageMessageContent'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
@@ -112,6 +113,8 @@ function StableChatInput(props: React.ComponentProps<typeof ChatInput>) {
 
 /** The `/` menu of a composer that refuses `/fork` leaves it out. */
 const FORK_HIDDEN: readonly string[] = ['/fork']
+/** What a spent offer shows: nothing, with one identity across renders. */
+const NO_OPTIONS: readonly string[] = Object.freeze([])
 
 interface ComposerDockViewProps {
   embedded?: boolean
@@ -221,6 +224,8 @@ interface ComposerDockViewProps {
   followUpSourceKey: string | null
   /** The zero-turn action the newest reply offers, or `null`. */
   followUpAction: OfferedAction | null
+  /** The labels the newest reply's note tags offer. */
+  followUpNotes: readonly string[]
   toggleFollowUpOption: (o: string) => void
   dashCfg: ReturnType<typeof usePageFlags>['dashCfg']
   jevAutoConsented: boolean
@@ -373,7 +378,7 @@ export default function ComposerDockView({
   automationSnapshotFailed, setAutomationOpen, prefillHint, setPrefillHint, pasteSlice, pendingFiles, pendingSessions, resizedInfo, unstageSessionRef, uploading, agentBtnRect, anchorAgentBtn,
   projectPickerOpen, setProjectPickerOpen, anchorProjectBtn, projectBtnRect, pendingDirs, composerRef, composerVoiceOptions, isMac, composerUploadFiles, dropTargetProps, handleCapture,
   handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, composerBandRef, scrollBottom, handleResumeSession, composerRootChange, composerUserEdit, followUpMulti,
-  followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, followUpAction, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
+  followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, followUpAction, followUpNotes, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
   currentSlot, activeFolderName, anchorSessionControl, openSessionControl, refreshSessionControlStatuses, sessionControlKey, sessionControlRect, sessionControls, setOpenSessionControl,
   activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, replacePendingFiles, selectPickedFile, followupAddToSession,
   followupStartInNewChat, followupStartInWorktree, displayMode, _modelPinActive, _modelPinAgent, _modelPinPinned, _pinShownModel, _slotProject, defaultEffort, effectiveEffort, effortNotOffered, effortLevelsOverride,
@@ -385,6 +390,8 @@ export default function ComposerDockView({
   // A chat on a Session Environment runs in its workspace; see ChatPane.
   const runsHere = useSlotRunsHere(currentSlot && currentSlot.executor !== 'remote' ? currentSlot.key : null)
   const crewModeNoteId = useId()
+  // A note chip's pick spends the whole offer, as a sent reply does.
+  const noteChips = useNoteChips(activeSlot, followUpSourceKey)
   // "Send follow-ups with one click": browser-local, off unless stored as '1'
   // (followupStartSends.ts). The card renders its footer and its Start mode
   // from this one value.
@@ -899,14 +906,17 @@ export default function ComposerDockView({
               memoryMode={currentSlot?.memory_mode ?? 'persistent'}
               sentMessages={sentMessages}
               onEditLastRequest={handleEditLastRequest}
-              followUpOptions={followUpOptions}
+              followUpOptions={noteChips.spent ? NO_OPTIONS : followUpOptions}
               followUpPicked={followUpPicked}
               quickSend={dashCfg?.quick_send}
               followUpLayout={chatConfig.followUpLayout}
               followUpSourceKey={followUpSourceKey}
               followUpMulti={followUpMulti}
               // Only the main chat page offers the close; an embedded panel's host owns its lifetime.
-              followUpAction={embedded ? null : followUpAction}
+              followUpAction={embedded || noteChips.spent ? null : followUpAction}
+              // An embedded panel offers notes too: a note leaves the panel's host in charge.
+              followUpNotes={noteChips.spent ? NO_OPTIONS : followUpNotes}
+              onFollowUpNote={noteChips.postNote}
               // The close's own final check decides: where it would ask nothing, the chip arms.
               onFollowUpAction={(_action, armInstead) => closeSessionAsking(dispatch, activeSlot, armInstead)}
               // Click twice only where the shared close would not ask on its own.

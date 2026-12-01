@@ -6378,7 +6378,9 @@
       "send_now": "Отправить сейчас",
       "send_now_2": "Отправить сейчас: {{option}}",
       "action_closes_this_session": "Закрыть сессию — {{label}}",
-      "action_click_again_to_close": "Нажми ещё раз, чтобы закрыть — {{label}}"
+      "action_click_again_to_close": "Нажми ещё раз, чтобы закрыть — {{label}}",
+      "action_note": "Добавить в чат как заметку: {{label}}",
+      "action_note_failed": "Заметка не сохранилась. Попробуй ещё раз."
     },
     "followUpCard": {
       "add_to_this_session": "Добавить в эту сессию",

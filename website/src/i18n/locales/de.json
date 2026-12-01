@@ -6032,7 +6032,9 @@
       "send_now": "Jetzt senden",
       "send_now_2": "Jetzt senden: {{option}}",
       "action_closes_this_session": "Sitzung schließen — {{label}}",
-      "action_click_again_to_close": "Zum Schließen erneut klicken — {{label}}"
+      "action_click_again_to_close": "Zum Schließen erneut klicken — {{label}}",
+      "action_note": "Als Notiz in den Chat einfügen: {{label}}",
+      "action_note_failed": "Die Notiz wurde nicht gespeichert. Bitte erneut versuchen."
     },
     "followUpCard": {
       "add_to_this_session": "Zu dieser Sitzung hinzufügen",

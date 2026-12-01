@@ -46,6 +46,7 @@ vi.mock('../api/client', () => ({
     dashboardConfig: vi.fn().mockResolvedValue({ quick_send: false }),
     kirocrewConfig: vi.fn().mockResolvedValue({ agent: {} }),
     agentResolvedModel: vi.fn().mockResolvedValue({ pinned: false }),
+    postOptionNote: vi.fn().mockResolvedValue({ ok: true }),
   },
   SEARCH_MIN_CHARS: 2,
   ApiError: class ApiError extends Error {
@@ -571,5 +572,22 @@ describe('ChatPane discussion-card sends (a deliberate press: sent whatever Quic
     await renderPane('pane-g5')
     expect(cardSend('不用讨论了', 'pane-other')).toBeNull()
     expect(composer().value).toBe('')
+  })
+})
+
+describe('ChatPane note chips', () => {
+  const NOTE_MESSAGES = [
+    { role: 'user', content: 'hi', ts: '2026-08-25T00:00:00Z' },
+    { role: 'assistant', content: 'Ready to proceed.\n\n[OPTIONS: Alpha]\n<!-- option-action:note=Wait for CI -->', ts: '2026-08-25T00:00:01Z' },
+  ]
+
+  it("posts a note chip to the pane's own slot and then offers nothing from that reply", async () => {
+    await renderPane('pane-note', {}, NOTE_MESSAGES)
+    const note = await waitFor(() => screen.getByRole('button', { name: /Add to chat as a note: Wait for CI/ }))
+    await act(async () => { fireEvent.click(note) })
+    expect(api.postOptionNote).toHaveBeenCalledWith('pane-note', 'Wait for CI')
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Add to chat as a note: Wait for CI/ })).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Alpha' })).toBeNull()
+    expect(api.sendChat).not.toHaveBeenCalled()
   })
 })
