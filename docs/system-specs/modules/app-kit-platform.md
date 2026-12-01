@@ -3445,7 +3445,8 @@ the one-time import first, so the import's lock is the only lock needed.
   only while the app is enabled, because the enable route would also switch a
   disabled app on; a disabled app is told to turn it on, then approve the new
   entries there. `get_app` and `list_apps` rows carry the set as
-  `approvedGrants`. The approved event set is part of `hook_signature`, so
+  `approvedGrants`, read from that file: the install record does not qualify it.
+  The approved event set is part of `hook_signature`, so
   approving events reloads the app's hooks and rebuilds its event bus; the API
   and WebSocket caches pick an approval up within their refresh interval.
   Until the owner approves, an app-token call on an `/api/` path that only a
