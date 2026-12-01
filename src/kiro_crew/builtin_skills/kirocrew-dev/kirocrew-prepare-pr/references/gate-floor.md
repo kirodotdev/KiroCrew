@@ -105,6 +105,11 @@ the npm script fails every fresh worktree with `Cannot find module 'electron'`.
 developer's own install there is something they rely on (constraint 2), so it is
 left alone.
 
+A gate run without `setup[]` (by hand, or by a runner that reads only `gates[]`) does
+not install anything either, since gates are pure checks. Instead the suite's
+preload, `website/electron/test/_preload.cjs`, exits 2 before any spec loads when a
+package `website/electron/package.json` declares is missing, and names the install.
+
 ## For a pinned external tool, run it ephemerally rather than installing it
 
 `uv tool run --from "cfn-lint==1.22.3" cfn-lint …` fetches CI's exact version,
