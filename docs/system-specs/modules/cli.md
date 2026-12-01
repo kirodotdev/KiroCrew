@@ -2767,7 +2767,10 @@ Without `--expect-pid` the command is unchanged:
    Liveness is probed with `platform_compat.pid_exists`
    (a raw `os.kill(pid, 0)` would *terminate* the process on Windows).
 5. Waits up to 1s for exit.
-6. SEL audit event logged.
+6. SEL audit event logged. On Windows the permission-denied row
+   (`pids=[...] port=...`, no `reason=`) also carries `taskkill_exit=[...]`: the
+   code taskkill returned for each denied pid, in `pids` order, `None` when it
+   gave none.
 
 ## Restart Command
 

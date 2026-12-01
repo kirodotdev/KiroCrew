@@ -120,11 +120,17 @@ def _raise_taskkill_error(pid: int, rc: int, stderr: bytes) -> None:
     OSError with the stderr blob.
     """
     msg = (stderr or b"").decode("utf-8", "replace").strip() or f"taskkill rc={rc}"
+    exc: OSError
     if rc == 128:
-        raise ProcessLookupError(f"[taskkill rc=128] {msg}")
-    if rc in (1, 5):
-        raise PermissionError(f"[taskkill rc={rc}] {msg}")
-    raise OSError(f"[taskkill rc={rc}] {msg}")
+        exc = ProcessLookupError(f"[taskkill rc=128] {msg}")
+    elif rc in (1, 5):
+        exc = PermissionError(f"[taskkill rc={rc}] {msg}")
+    else:
+        exc = OSError(f"[taskkill rc={rc}] {msg}")
+    # The exit code as data, so an audit row records it without reading it
+    # back out of the message.
+    exc.taskkill_exit = rc  # type: ignore[attr-defined]
+    raise exc
 
 
 def kill_pid(pid: int, sig: int = SIGTERM) -> bool:
