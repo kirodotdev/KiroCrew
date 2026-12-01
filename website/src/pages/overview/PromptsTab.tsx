@@ -459,6 +459,10 @@ export default function PromptsTab() {
     const best = bestFilterMatch(allFiltered, filter, p => [p.name, p.fullName])
     if (best && promptKey(best) !== selectedKey) {
       userPickedRef.current = false
+      // Same reset `select` does: the error and the open menu belong to the
+      // prompt that was on screen, not to the one picked here.
+      setMutationError('')
+      setPickerOpen(false)
       setSelectedKey(promptKey(best))
       void load(best)
     }
