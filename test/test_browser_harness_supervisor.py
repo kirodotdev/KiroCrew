@@ -5,6 +5,7 @@ the helper allowlist, the IPC leaves, the DevTools port probe and the worker pro
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -1011,8 +1012,18 @@ async def test_the_stderr_reader_keeps_the_oldest_and_the_newest_bytes() -> None
             return True
         return (now.st_dev, now.st_ino) != pipe_identity
 
-    await asyncio.to_thread(write)
-    await async_wait_until(reader_saw_eof)
+    writer = asyncio.ensure_future(asyncio.to_thread(write))
+    try:
+        await asyncio.wait_for(asyncio.shield(writer), timeout=30)
+        await async_wait_until(reader_saw_eof)
+    finally:
+        if not reader_saw_eof():
+            # A reader that stopped draining leaves the writer blocked on a full
+            # pipe: closing the read end fails its write, so the thread ends.
+            asyncio.get_running_loop().remove_reader(read_end)
+            os.close(read_end)
+        with contextlib.suppress(OSError):
+            await writer
     assert bytes(head) == payload[:head_cap]
     assert bytes(tail) == payload[-tail_cap:]
 
