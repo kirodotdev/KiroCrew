@@ -31,6 +31,7 @@ from kiro_crew.relay_client.ingress import CrewIngress
 from kiro_crew.relay_client.protocol import (
     BACKOFF_HISTORY_MAX_ENTRIES,
     BACKOFF_RESET_AFTER_SECONDS,
+    CLOSE_DRAIN,
     CLOSE_GOING_AWAY,
     crew_origin,
 )
@@ -120,6 +121,9 @@ class RelayClient:
         #: on the quiet grace instead, since the client started. Not in tunnel
         #: status: each fallback shows as its own warning in the log.
         self.move_done_fallbacks = 0
+        #: Moves that handed the endpoint to a ready replacement, since the client
+        #: started. Each one writes one line past the default log level.
+        self.moves = 0
         self._background: Set[asyncio.Task[Any]] = set()
         self._credential: Optional[HostCredential] = None
         self._state = STATE_STOPPED
@@ -536,13 +540,25 @@ class RelayClient:
             await self._draining.close(1000)
         self._draining = old
         self._spawn(self._drain(old, old_run))
-        await self._now_connected(new)
+        self.moves += 1
+        _info_past_default_gate(
+            "relay connection moved (%s); %d moves since the relay client started",
+            old.move_reason or "no reason given",
+            self.moves,
+        )
+        await self._now_connected(new, moved=True)
         return new, new_run
 
     async def _drain(self, old: HostConnection, old_run: "asyncio.Future[ConnectionEnd]") -> None:
         try:
             await old.drain_and_close(quiet=self._timings.move_grace)
-            await asyncio.gather(old_run, return_exceptions=True)
+            (end,) = await asyncio.gather(old_run, return_exceptions=True)
+            if isinstance(end, ConnectionEnd) and end.code == CLOSE_DRAIN and old.cut_http_requests:
+                logger.warning(
+                    "relay move: the relay ended the old connection (1012) with %d relayed "
+                    "HTTP requests still open; they were cut",
+                    old.cut_http_requests,
+                )
         finally:
             if old.move_done_fell_back:
                 self.move_done_fallbacks += 1
@@ -556,7 +572,7 @@ class RelayClient:
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
-    async def _now_connected(self, conn: HostConnection) -> None:
+    async def _now_connected(self, conn: HostConnection, *, moved: bool = False) -> None:
         url = (self._credential.crew_url if self._credential else None) or self._crew_url_for(
             conn.endpoint_id
         )
@@ -571,7 +587,9 @@ class RelayClient:
                 return
         self._state = STATE_CONNECTED
         self._error = ""
-        self._connected_at = time.time()
+        if not (moved and self._connected_at):
+            # A move hands the endpoint over with no gap, so the uptime goes on.
+            self._connected_at = time.time()
         # The lease call before the dial reported no connection; teammates' lists
         # read the control plane's copy, so it learns of this one now.
         self._tokens.relay_ready()
@@ -602,6 +620,18 @@ class RelayClient:
                     await conn.send_token(credential)
                 except ConnectionError:
                     logger.debug("a relay connection closed before its new token went out")
+
+
+def _info_past_default_gate(msg: str, *args: object) -> None:
+    """Write one INFO line while the ``kiro_crew`` level gate is at WARNING or below.
+
+    ``agent.log_level`` leaves the gate at WARNING by default, which drops INFO, so
+    a move would otherwise show only as an uptime reset. Same rule as
+    ``dashboard/ws_close_log.py``. One line per move needs no rate limit of its
+    own: each move first waits for a new connection to reach ``ready``.
+    """
+    if logger.isEnabledFor(logging.WARNING) and logger.manager.disable < logging.INFO:
+        logger.handle(logger.makeRecord(logger.name, logging.INFO, __file__, 0, msg, args, None))
 
 
 def _describe(end: ConnectionEnd) -> str:

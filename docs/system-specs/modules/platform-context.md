@@ -1239,7 +1239,15 @@ Wired sites:
   the headless API server builds none, so the relay client does not start there.
   The client binds the host connection in that ingress once `ready` arrives, with
   the Crew kind and owner the host token names, and unbinds it when the connection
-  ends. The loopback session keeps no cookies and follows no redirects. The host
+  ends. When the relay sends `reconnect` (`max-age` or `drain`), the client opens
+  the next connection before the old one closes (`client.py::RelayClient._move`).
+  That move leaves no gap, so it keeps `connected_at` and the status uptime goes
+  on; only a redial after an end starts it again. Each move writes one INFO line,
+  `relay connection moved (<reason>); <n> moves since the relay client started`,
+  that passes the `kiro_crew` gate at its WARNING default the way
+  `dashboard/ws_close_log.py` does. A drain the relay ends with 1012 while relayed
+  HTTP requests are still open logs how many it cut, at WARNING
+  (`test_relay_client_move_visible.py`). The loopback session keeps no cookies and follows no redirects. The host
   token comes through `relay_client/token_source.py::HostTokenSource`. When
   `tunnel.relay_lease_url` names a lease service, the source is the lease client,
   `relay_client/lease.py::LeaseHostTokenSource`: it calls `RenewCrewLease` on the
