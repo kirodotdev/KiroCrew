@@ -1026,8 +1026,8 @@ def test_the_two_name_gate_forwards_every_field_of_the_call(granted, streamed, a
         "app_run": ("", ""),
         "tool_kind": "edit",
         "raw_params": {"path": "a.txt"},
-        "mcp_server_name": "kirocrew-dashboard",
-        "mcp_tool_name": "session_create",
+        "mcp_server_name": "notes",
+        "mcp_tool_name": "write_note",
         "mcp_identity_trusted": True,
         "classifier_only": False,
     }
@@ -1036,6 +1036,62 @@ def test_the_two_name_gate_forwards_every_field_of_the_call(granted, streamed, a
         ("fs_write", {**fields, "agent": member.name}),
         ("fs_write", {**fields, "agent": agent}),
     ]
+
+
+@pytest.mark.parametrize(
+    "title, call",
+    [
+        ("session_create", {"mcp_server_name": "kirocrew-dashboard", "mcp_tool_name": "x"}),
+        ("@kirocrew-dashboard/session_send", {}),
+        ("spawn_run", {"mcp_server_name": "kirocrew-core", "mcp_tool_name": "spawn_run"}),
+        ("@kirocrew-core/workflow_run", {}),
+        ("kirocrew-core___cron_add", {}),
+        ("invoke_sub_agent", {"spawn_target": "helper"}),
+        ("Task", {"harness_builtin_tool": "use_subagent"}),
+    ],
+)
+def test_an_app_member_turn_that_tries_to_dispatch_is_refused_with_its_row(
+    granted, rows, streamed, admitted, title, call
+) -> None:
+    # A session the turn started or drove would run outside the app's governance, so
+    # the app's turn starts and drives none: refused before the gate is asked, however
+    # permissive the gate, with a denial row under the app.
+    from kiro_crew.apps.agent_turn_sdk import DELEGATION_REFUSED
+    from kiro_crew.hooks import TOOL_DENY
+
+    member = _create()
+    hooks = _Verdicts({})
+    sessions = _Manager()
+    turns = AgentTurnSDK(APP, lambda: sessions, lambda: hooks)
+    _run(AppMembersSDK(APP, {"state": _state(sessions)}, turns=turns).run(member.member_id, "go"))
+    gate = streamed[0]["hooks"]
+    verdict = gate.on_tool_call(title, agent=member.name, session_key=_thread(member), **call)
+    assert verdict.action == TOOL_DENY and "another session" in verdict.reason
+    assert verdict.security_deny is False
+    assert hooks.calls == []
+    assert _denials(rows, "app_member_turn") == [DELEGATION_REFUSED]
+    # Any other call is still the gateway's to judge, under both names.
+    assert gate.on_tool_call("fs_read", agent=member.name).action == "auto_approve"
+    assert len(hooks.calls) == 2
+
+
+def test_a_dashboard_turn_of_the_same_bot_still_dispatches(granted, streamed, admitted) -> None:
+    # The refusal is the app's turn's own gate; nothing is left on the Bot's thread, so the
+    # person's own turns there keep the gateway's gate, session control included.
+    from kiro_crew.members import MEMBER_DISPATCH_SERVER
+
+    member = _create()
+    hooks = _Verdicts({})
+    sessions = _Manager()
+    turns = AgentTurnSDK(APP, lambda: sessions, lambda: hooks)
+    _run(AppMembersSDK(APP, {"state": _state(sessions)}, turns=turns).run(member.member_id, "go"))
+    key = _thread(member)
+    verdict = hooks.on_tool_call(
+        "session_create", agent=member.name, session_key=key, mcp_server_name=MEMBER_DISPATCH_SERVER
+    )
+    assert verdict.action == "auto_approve"
+    bound = read_session_execution(key)
+    assert bound is not None and bound.app == ""
 
 
 def test_a_plain_turn_keeps_the_gateways_own_gate(streamed, admitted) -> None:

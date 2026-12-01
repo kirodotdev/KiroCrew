@@ -13396,8 +13396,15 @@ or its record names another. The hook gate judges each call under both the Bot's
 and the agent it runs (`agent_turn_sdk._BotAndAgentGate`, the gateway's gate asked twice): a
 deny under either denies, and a call is approved without asking only when both approve it,
 so a profile bound to the agent holds whatever the app names its Bot, and one bound to the
-Bot's name holds too. No method takes an app name, an agent, a session key, an approval
-policy or an admission class. The app's message is the prompt: the turn assembles no member
+Bot's name holds too. The turn starts and drives no other session, since that session would
+run outside the app's governance: the same gate refuses, before the gateway's gate is asked
+and with a `delegation_refused` row under the app, every call `agent_turn_sdk.delegation_refused`
+names (the session control the thread mounts, `members.MEMBER_DISPATCH_SERVER`; Kiro Crew's
+own sub-agent, task, workflow and scheduling tools on `kirocrew-core`; an engine sub-agent
+spawn; a harness's own sub-agent tool). The gate is the turn's own, so nothing is recorded on
+the Bot's thread and the person's turns there dispatch as before. Delegated workers under an
+app's member turns are tracked separately (#45605). No method takes an app name, an
+agent, a session key, an approval policy or an admission class. The app's message is the prompt: the turn assembles no member
 context, as no `ctx.turns` turn does, and writes no row to the thread's transcript
 (deferred, #45557).
 

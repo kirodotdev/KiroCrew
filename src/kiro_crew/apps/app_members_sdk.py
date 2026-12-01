@@ -275,6 +275,7 @@ def _create_blocking(app_name: str, name: str, description: str) -> AppMember:
 
     Run under the dashboard's config lock, as that create runs.
     """
+    from kiro_crew.agent_files import is_mate_service_agent
     from kiro_crew.change_card_catalog_kinds import DEFAULT_CREWMATE_TEMPLATE
     from kiro_crew.config.sections import KiroCrewAgentConfig
     from kiro_crew.crew_avatar_seed import default_icon_avatar
@@ -310,8 +311,11 @@ def _create_blocking(app_name: str, name: str, description: str) -> AppMember:
     key, label = keyed.key, keyed.display_name
     try:
         # The create route's refusal: the Bot's own file is resolved under its key, and
-        # an agent of that name would read as that file (or win over it).
-        names_an_agent = key == DEFAULT_CREWMATE_TEMPLATE or user_agent_named(key)
+        # an agent of that name would read as that file (or win over it). The
+        # conductor's and the worker's own names are agents' names too.
+        names_an_agent = (
+            key == DEFAULT_CREWMATE_TEMPLATE or is_mate_service_agent(key) or user_agent_named(key)
+        )
     except OSError as exc:
         # An agents folder that cannot be scanned cannot show the name is free.
         raise AppMemberRefused(ROSTER_UNREADABLE) from exc
