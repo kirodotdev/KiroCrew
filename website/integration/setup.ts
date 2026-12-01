@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { dirname, relative, sep } from 'node:path'
 import { format } from 'node:util'
+import { createListenerTracker, describeLeft, isTestFrame } from './windowListenerGuard'
 import { afterEach, beforeEach, vi } from 'vitest'
 import '@testing-library/jest-dom'
 import { server } from './mocks/server'
@@ -667,6 +668,34 @@ afterAll(({}, suite) => {
       `[act-warnings] ${testFile} emitted none in this run: once it stays clean, remove it from integration/act-warning-baseline.json.\n`,
     )
   }
+})
+
+// ── Each test removes the window and document listeners it added ──
+// Both outlive every test in the file, so a listener a test leaves keeps answering the
+// next test's events: a page script mounted again redraws once per earlier mount. A
+// listener whose add came from the test file itself (its body, its helpers, or a script
+// it ran with `new Function`) and is still registered when the test ends fails the
+// test, and is removed so it cannot reach the next one. Listeners product code or a
+// library added are not judged here: a module that installs one listener for the
+// page's lifetime is correct, and removing it would break the next test.
+// shortcut: a listener a test gets product code to add (a helper returning a disposer
+// it never calls) is not caught; extend `isTestFrame` once such leaks are measured.
+// A file listed below is not judged. The list is empty and SHRINK-ONLY:
+// setup.refactor.determinism.test.ts fails if a file is added.
+export const LISTENER_CARRYOVER_FILES: ReadonlySet<string> = new Set<string>([])
+export const listenerTracker = createListenerTracker({ window, document })
+beforeEach(({ onTestFinished }) => {
+  listenerTracker.start()
+  onTestFinished(() => {
+    const left = listenerTracker.finish().filter((l) => isTestFrame(l.addedAt))
+    if (!left.length || LISTENER_CARRYOVER_FILES.has(testFile)) return
+    for (const l of left) listenerTracker.remove(l)
+    throw new Error(
+      `${left.length} window/document listener(s) this test added are still registered: ` +
+        `${describeLeft(left)}. Remove each in the test or its afterEach (removeEventListener, ` +
+        'or an AbortSignal the test aborts).',
+    )
+  })
 })
 
 // Start MSW server before all tests

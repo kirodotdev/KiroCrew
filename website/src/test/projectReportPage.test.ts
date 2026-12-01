@@ -17,7 +17,7 @@
  * inert, so the page's script is lifted out and called -- which is also what makes a
  * case able to re-run it with a new bag.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -119,8 +119,21 @@ function mount(
   document.body.replaceChildren(
     ...new DOMParser().parseFromString(MARKUP, 'text/html').body.childNodes,
   )
-  new Function(SCRIPT as string)()
+  const spy = vi.spyOn(window, 'addEventListener')
+  try {
+    new Function(SCRIPT as string)()
+  } finally {
+    for (const [type, listener] of spy.mock.calls) if (listener) added.push([type, listener])
+    spy.mockRestore()
+  }
 }
+
+// Each mount runs the script again in the same window; an earlier mount's listeners
+// must not redraw or answer keys in this one's body.
+const added: [string, EventListenerOrEventListenerObject][] = []
+afterEach(() => {
+  for (const [type, listener] of added.splice(0)) window.removeEventListener(type, listener)
+})
 
 /**
  * A REFRESH, which is not a second `mount`.
