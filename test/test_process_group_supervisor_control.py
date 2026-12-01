@@ -26,6 +26,9 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 reaping = pytest.mark.skipif(not supervisor.can_reap(), reason="reaping needs Linux pidfd support")
 posix_only = pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="POSIX process groups")
+# Every case starts its own interpreter tree, since ending that tree is what it checks;
+# one worker runs them in turn rather than cold-starting them together.
+pytestmark = pytest.mark.xdist_group(name="supervised_child_trees")
 
 _CODE = Path(supervisor.__file__).read_text(encoding="utf-8")
 
