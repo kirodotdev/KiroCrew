@@ -257,7 +257,10 @@ export function ComputerUsePanel() {
     return undefined
   })()
 
-  if (cfgQ.isError) {
+  // A failed re-read while an answer is already held (the read after a save, as
+  // the gateway restarts sessions) leaves the form up, as the Mac recovery card's
+  // `isError && !doc` does; only a read that never answered is an error page.
+  if (cfgQ.isError && !cfg) {
     return (
       <SettingsSection title={i18nT('pages.settings.computerUsePanel.computer_use')} badge={platformBadge}>
         <SettingsCard>

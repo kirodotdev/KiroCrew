@@ -501,6 +501,44 @@ describe('ComputerUsePanel', () => {
   })
 })
 
+describe('ComputerUsePanel when the config read fails', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const LOAD_ERROR = /could not load computer-use settings/i
+
+  it('keeps the form and the restart note when only the re-read after a save fails', async () => {
+    // A save that flips the switch restarts sessions, so the read that follows it
+    // can fail while the gateway is busy. The panel already holds the answer it
+    // showed a moment ago, and a good save must not be followed by a load error.
+    const { queryClient } = await renderPanel()
+    const get = api.getComputerUseConfig as ReturnType<typeof vi.fn>
+    get.mockRejectedValue(new Error('gateway restarting'))
+    ;(api.saveComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
+      snapshot({ enabled: true, sessions_reset: 2 }),
+    )
+    fireEvent.click(await screen.findByRole('switch', { name: ENABLE_LABEL }))
+    await waitFor(() => expect(api.saveComputerUseConfig).toHaveBeenCalled())
+    await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(1))
+    await waitFor(() => expect(queryClient.getQueryState(['computer-use-config'])?.status).toBe('error'))
+    expect(screen.queryByText(LOAD_ERROR)).not.toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: ENABLE_LABEL })).toBeInTheDocument()
+    expect(await screen.findByText(/chat sessions were restarted/i)).toBeInTheDocument()
+  })
+
+  it('still shows the error card and Retry when the first read fails', async () => {
+    const get = api.getComputerUseConfig as ReturnType<typeof vi.fn>
+    get.mockRejectedValue(new Error('gateway down'))
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(setupDoc('disabled'))
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    expect(await screen.findByText(LOAD_ERROR)).toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: ENABLE_LABEL })).not.toBeInTheDocument()
+    get.mockResolvedValue(snapshot())
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('switch', { name: ENABLE_LABEL })).toBeInTheDocument()
+    expect(screen.queryByText(LOAD_ERROR)).not.toBeInTheDocument()
+  })
+})
+
 describe('ComputerUsePanel layout (one card, like Settings > Browser)', () => {
   beforeEach(() => vi.clearAllMocks())
 
