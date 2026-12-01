@@ -15,6 +15,7 @@ import ElicitationCard, {
 import { clearElicitationDrafts, ELICITATION_DRAFT_LIMIT, elicitationDraftKey, readElicitationDraft, writeElicitationDraft } from '../pages/chat/elicitationDrafts'
 import { defaultMessageRenderers, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import type { ChatMessage } from '../types'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 const post = vi.fn()
 vi.mock(import('../api/apiTransport'), async (importOriginal) => {
@@ -280,6 +281,8 @@ describe('ElicitationCard unsent draft across a remount', () => {
   const fillAsk = async () => {
     fireEvent.click(screen.getByRole('combobox', { name: 'Which part matters most?' }))
     fireEvent.click(await screen.findByRole('option', { name: 'Event-driven automation' }))
+    // The closed select hands focus back to its trigger on a zero-delay timer.
+    await waitForMenuFocusRestore()
     fireEvent.change(screen.getByLabelText('Additional answer or note'), { target: { value: NOTE } })
   }
   const noteValue = () => (screen.getByLabelText('Additional answer or note') as HTMLInputElement).value
