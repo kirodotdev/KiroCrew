@@ -8883,7 +8883,6 @@
       "esc_to_cancel_click_mic_to_finish": "Esc — отмена, нажмите микрофон, чтобы закончить",
       "esc_to_cancel_click_mic_to_send": "Esc — отмена, Shift+клик — оставить черновик, нажми на микрофон, чтобы отправить",
       "esc_to_cancel_enter_to_send": "Esc — отмена, Enter — отправить",
-      "editing_resumes_when_you_stop": "Редактирование станет доступно после остановки",
       "listening": "Слушаю",
       "muted": "Микрофон выключен"
     },

@@ -2188,7 +2188,7 @@ URL or title. The chat composer writes one `[pane] composer editable=<bool>
 reason=<word> id=<id> seq=<n>` line each time whether it takes keystrokes, or
 the reason, changes (`website/src/components/chat-input/editableLog.ts`), which
 the main window's frame-load forwarder copies into the same log. `disabled`,
-`optimizing`, `typing_locked` and `streaming_dictation` make the box read-only;
+`optimizing` and `typing_locked` make the box read-only;
 `voice_recording` and `voice_transcribing` hold sending but leave it typeable,
 and `none` means no lock. `id` names one mounted composer in one page load. A
 composer writes at most 20 of these lines a minute and still writes the state
