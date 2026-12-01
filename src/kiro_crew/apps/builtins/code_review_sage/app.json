@@ -37,6 +37,17 @@
     ],
     "network": true,
     "storage": true,
+    "githubCli": [
+      "GET user",
+      "GET user/repos",
+      "GET users/{login}/events",
+      "GET repos/{owner}/{repo}/pulls",
+      "GET repos/{owner}/{repo}/pulls/{number}",
+      "GET repos/{owner}/{repo}/pulls/{number}/files",
+      "GET repos/{owner}/{repo}/pulls/{number}/reviews",
+      "GET repos/{owner}/{repo}/pulls/{number}/reviews/{id}/comments",
+      "search prs --review-requested=@me"
+    ],
     "chatLaunch": {
       "keyPrefix": "sage-followup-",
       "agents": ["code-review-sage-reviewer", "kirocrew"],

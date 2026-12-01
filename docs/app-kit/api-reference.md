@@ -2463,6 +2463,41 @@ both from a route the owner gate protects (`ctx.require_owner`), since the names
 person's own configuration. On a host without the seam, show no MCP section rather than
 read the Gateway's MCP files yourself.
 
+### GitHub CLI (`ctx.github_cli`)
+
+Level 32. The Gateway runs `gh` for your app with the person's `gh` login, so your app
+never holds the GitHub token. Only the commands of the Gateway's frozen catalog run, and
+only the ones your manifest lists in [`permissions.githubCli`](manifest-reference.md): an
+id is the command's shape, such as `GET repos/{owner}/{repo}/pulls/{number}` or `POST
+repos/{owner}/{repo}/issues/{number}/comments`. The trust prompt and the CLI's install
+summary list them, an update that adds one waits for the owner's approval on your app's
+page, and `ctx.github_cli` is `None` when you list none. Every call checks the declaration,
+the owner's approval and the owner's enable again.
+
+```python
+def pull(ctx, owner, repo, number):
+    gh = getattr(ctx, "github_cli", None)
+    if gh is None:
+        raise RuntimeError("this host cannot run gh for the app")  # older host, or undeclared
+    result = gh.run(["api", f"repos/{owner}/{repo}/pulls/{int(number)}"], timeout=45)
+    if result.refused or result.error:
+        raise RuntimeError(result.refused or result.error)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr)
+    return json.loads(result.stdout)
+```
+
+`run` is blocking: from a route on the event loop, call it through `asyncio.to_thread`.
+
+| Method | Returns | Description |
+|---|---|---|
+| `run(args, *, timeout=45.0, input_text=None, pin_host="")` | `GithubCliResult` | Runs `gh <args>` (the words after `gh`, as a list). The argv must match one of your listed commands whole: the endpoint's shape, and every flag and value the catalog holds for it (each `--jq` filter is one of the catalog's own, `--input` is only `-`, a `-F` value never starts with `@`). `input_text` is stdin for a command that reads `--input -`, at most 1 MiB. A `--hostname`, or `pin_host` for an argv without one, must be `github.com` or a GitHub Enterprise host the operator listed in `dashboard.github_hosts`. `timeout` is cut to 600 seconds. Never raises: `refused` is `"not_declared"`, `"not_enabled"`, `"command_not_allowed"`, `"command_not_approved"`, `"host_not_allowed"` or `"invalid_arguments"` and then nothing runs; `error` is `"gh_unavailable"`, `"timeout"`, `"not_started"`, `"undecodable_output"` or `"audit_unavailable"`. Otherwise `returncode`, `stdout` and `stderr`, with every credential the Gateway recognizes replaced, and `command`, the id the argv matched. `ok` is true for exit 0 |
+| `commands()` | `tuple[str, ...]` | The ids you may run now: listed, approved, and the app enabled. Blocking |
+
+Every call writes a Security Event Log row under your app naming the command id, never your
+arguments or input; a refusal is a denial. The Gateway uses its own trusted `gh`
+(`KIROCREW_GH_BIN` overrides it), so an app-specific override variable no longer applies.
+
 ### Data home (`ctx.data_home`)
 
 Level 26. The absolute path of the Gateway's data home (`~/.kiro/crew`, or the
@@ -3244,7 +3279,8 @@ the [sandboxed children](#sandboxed-children-ctxstart_sandboxed_child)
 the chat slots' crew log (`append_log_entry` and `read_log`), and level 31 adds
 [`ctx.is_local_internal_caller`](#local-internal-caller-ctxis_local_internal_caller) and one
 JSON document from each of the `kirocrew pod` read verbs (`pod url --json` and
-`pod logs --json`, and the service unit and home in `pod status --json`); each level
+`pod logs --json`, and the service unit and home in `pod status --json`), and level 32 adds
+`permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli); each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one

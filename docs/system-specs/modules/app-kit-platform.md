@@ -890,9 +890,10 @@ fails on any dashboard module outside `src/apps/file-explorer/` except
 imports (`hooks/useDebouncedValue.ts`, `utils/parentDir.ts`), and the app pins its
 copy of the core file-read endpoint's binary-extension set in its own `tests/`.
 
-Code Review Sage needs no seam: it reaches core only through public surfaces it
-imports itself (the ACP worker pool, `github_runner`, the dashboard's pull-request
-panel and resize grip). `test/test_core_code_review_sage_decoupling.py` fails on any
+Code Review Sage reaches core only through surfaces it imports itself (the ACP worker
+pool, `github_runner`, the dashboard's pull-request panel and resize grip). Its repository
+copy runs `gh` through `ctx.github_cli` (§50), whose catalog freezes the commands this
+wheel copy runs, so the token stays in the gateway. `test/test_core_code_review_sage_decoupling.py` fails on any
 core module or script that imports `kiro_crew.apps.builtins.code_review_sage` or names
 `code_review_sage` / `code-review-sage` in a non-docstring string, except its pinned
 rows: the `security_posture.py` redaction rows for the app's modules and the
@@ -8589,7 +8590,9 @@ sandboxed child, `ctx.start_sandboxed_child` with the backend SDK's `start_sandb
 `SandboxedChild` and `SandboxedChildRefused`, behind `permissions.sandboxedChildren` (§40);
 level 31 adds `ctx.is_local_internal_caller`, the token middleware's own verdict that an
 in-process route's request is a local Kiro Crew process, and one JSON document from each of
-the pod CLI's read verbs (§40).
+the pod CLI's read verbs (§40);
+level 32 adds `permissions.githubCli` with `ctx.github_cli`, the gateway running an app's
+own `gh` commands from a frozen catalog with the person's `gh` login (§50).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -11856,7 +11859,9 @@ level 26), `platform.boot_platform`,
 and the domain modules
 (`knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron` beyond
 `CronStoreUnreadable`, level 27, since an app reaches its own jobs through `ctx.cron`,
-`notifications.bus`). An app's own entries in its chat slots' crew log are §41's
+`notifications.bus`), and `github_runner`'s `resolve_gh`, `gh_env` and `run_gh`: an app's
+`gh` runs through `ctx.github_cli` (§50, level 32), so the app never holds the credential.
+An app's own entries in its chat slots' crew log are §41's
 level-30 crew log methods, not a `crew_log` name here. Three such reaches are closed outside this package, with no name
 in it: a Knowledge Library upload is the declared `=/api/knowledge/ingest` route, an
 artifact is made through `=/api/artifacts`, and a one-shot model call is
@@ -13169,6 +13174,105 @@ Writers: `apps/mcp_inventory_sdk.py`, `apps/context.py`, `apps/manifest_sections
 `website/src/test/TrustAppModalMcpInventory.test.tsx`. App authors:
 `docs/app-kit/api-reference.md` § MCP inventory, `docs/app-kit/manifest-reference.md`
 (`permissions.mcpInventory`).
+
+## 50. The gateway runs an app's own `gh` commands with the person's login (seam level 32)
+
+Code Review Sage and Issue Radar read and write GitHub through the `gh` CLI with the
+person's `gh` login, through `github_runner.run_gh`, which a repository copy can only reach
+by private name, and which hands the calling process the spawn and everything `gh` prints.
+The owner's ruling D5 (option A) is: the gateway runs `gh` for the app, only the commands
+the built-in copy already ran, audits every call, shows the grant at install, and never
+gives the app the token.
+
+**The catalog.** `apps/github_cli_commands.py` holds the frozen list, one `GhCommand` per
+shape, taken from the two wheel copies' argv builders: 23 REST reads, 12 REST writes, four
+GraphQL reads, two GraphQL mutations and `search prs --review-requested=@me`. A command id
+is its shape (`GET repos/{owner}/{repo}/pulls/{number}`, `POST
+repos/{owner}/{repo}/issues/{number}/comments`, `GRAPHQL mutation
+enablePullRequestAutoMerge`), which is also what the trust prompt shows. `match(args,
+allowed)` holds an argv (the words after `gh`) to one command whole: the subcommand words;
+for `gh api`, the `--method` (absent for a read; an explicit `GET` where the copy passed
+one) and one endpoint matched against the shape's pattern, every placeholder one path
+segment in GitHub's own characters, never `.` or `..` once decoded and never a `{` that
+`gh` would fill from the working directory, and the query string the copy's literal with
+only its own variable parts open; then every flag the copy passes, each once unless the
+copy repeats it, with only the values it passes. A `--jq` filter is one of the copy's
+literals (one read's filter embeds a lowercase login), because `gh`'s jq reads the
+environment (`$ENV`, `env`); `--input` is only `-`; a GraphQL `query=` is one of the
+copy's documents (two of them are built per call from one aliased field per number, held
+to that shape); a `-F` value is one of the copy's typed variables and never starts with
+`@`, which `gh` reads as a file. Any other token, a `--flag=value` spelling, a second
+endpoint, a `-R`, a `-H`, a `--template`, an absolute URL or a `--` matches nothing. Two
+write helpers no caller reaches (`create_pull_request`, `update_issue_comment`) are not in
+it. A new shape is a change to this module, reviewed as a widening.
+
+**The declaration and the grant.** `permissions.githubCli` lists command ids; an entry the
+catalog does not hold, a repeat and anything but a list are dropped (`declared_commands`),
+so a malformed value grants less. Each id is an entry of the `githubCli` grant family,
+registered explicit-only in `point_grants`: an install approves the declared ids, an update
+that adds one holds it until the owner approves it on the app's page (`githubCliGrant`,
+`staged-github-cli`), and a set stored before this host knew the key approves none. A
+built-in approves what its copy ships, so each wheel copy's `app.json` declares the ids it
+runs (Sage 9, Issue Radar 37), and an adopted copy that declares more is
+`permission_widening` (E9). The trust prompt lists every declared id (`trust-github-cli`),
+the catalog discloses them before a store install (`_disclosed_permissions_manifest`), and
+the CLI install summary prints them. `ctx.github_cli` is `None` unless the manifest
+declares a catalog id.
+
+**A call** (`GithubCliSDK.run(args, *, timeout, input_text, pin_host)`, blocking, so an
+app on the loop calls it through `asyncio.to_thread`), in a fixed order, a refusal at any
+step running nothing: the argv, input, host and timeout types (`invalid_arguments`); the
+live manifest declares a command (`not_declared`), the owner's sealed enable marker stands
+(`host_exec_grants.host_exec_granted`, `not_enabled`), each read fresh and an unreadable
+one refusing as `not_enabled`; the argv matches a declared command (`command_not_allowed`)
+the approved set holds (`command_not_approved`); stdin only for a command that reads
+`--input -`, at most 1 MiB (`invalid_arguments`); and a `--hostname`, or a `pin_host` for
+an argv without one, names `github.com` or an exact entry of the operator's
+`dashboard.github_hosts` (`source_providers.hosts.github_hosts_blocking`; an unreadable
+config lists none), the two equal when both are given (`host_not_allowed`). The admitted
+call is `github_runner.run_gh` with the trusted binary `resolve_gh()` finds (the generic
+`KIROCREW_GH_BIN` override only), `gh_env` with `GH_HOST` pinned to that host, and the
+timeout cut to 600 seconds. A missing `gh` is `gh_unavailable`, a timeout `timeout`, a
+spawn failure `not_started`, output that is not UTF-8 `undecodable_output`, and a log that
+refuses the `invoked` row `audit_unavailable`, which runs nothing. Nothing raises.
+
+**The token stays in the gateway.** The app passes no binary, environment or working
+directory, and gets back only the exit code, the command id and both pipes passed through
+`platform.redact_via_context` under `redaction_switch.always_scan`, the pass a sandboxed
+child's output takes, so a token `gh` printed is replaced before the app sees it
+(`security_posture_sinks_gateway`, "An app's gh output"). No catalog command prints auth
+state: there is no `auth` word, no free `--jq` and no `-F` file read.
+
+**Every call is recorded.** Each refusal writes one Security Event Log row, caller
+`app:<name>`, source `app_context`, operation `<app>.gh_run` (the one `run_gh` derives),
+outcome `denied`, the refusal code as the error and the matched command id (or nothing,
+when none matched) as the resource. An admitted call writes `run_gh`'s critical `invoked`
+row before the spawn and its outcome row after, both with that source and with the command
+id, and the host when one is pinned, as the resource (`audit_source`, `audit_target`):
+never an argument value, a path, a query or the input.
+
+**Not here.** No backend SDK spelling ships: both apps that run `gh` serve their routes
+in-process. A Shared Crew teammate who approves a held command, and one who installs an app
+that declares commands, consents for the host owner's `gh` login, as for any install grant.
+The wheel copies keep calling `github_runner` until they are deleted;
+`issue_radar/tests/test_github_cli_catalog.py` and
+`code_review_sage/tests/test_github_cli_catalog.py` drive each copy's argv builders through
+a recording runner and hold every argv to its manifest's list, and every listed id to a
+call. The pin tool counts `permissions.githubCli` and `ctx.github_cli` at level 32
+(`_seam_level_uses`, `_CONTEXT_SEAMS`).
+
+Writers: `apps/github_cli_commands.py`, `apps/github_cli_sdk.py`, `apps/context.py`,
+`apps/manifest_sections.py` (`Permissions.githubCli`), `apps/point_grants.py`,
+`apps/manager_lookup.py`, `apps/permissions.py` (`format_permissions_summary`),
+`apps/official_catalog.py`, `github_runner.py` (`run_gh`'s `audit_source` and
+`audit_target`), `dashboard/source_providers/hosts.py` (`github_hosts_blocking`),
+`scripts/adoption_pin.py`, `website/src/components/appstore/TrustAppModal.tsx`,
+`website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
+`website/src/pages/appDetailPageStagedGrants.ts`. Tests: `test/test_app_github_cli_sdk.py`,
+the two apps' `tests/test_github_cli_catalog.py`,
+`website/src/test/TrustAppModalGithubCli.test.tsx`. App authors:
+`docs/app-kit/api-reference.md` § GitHub CLI, `docs/app-kit/manifest-reference.md`
+(`permissions.githubCli`).
 
 ## Windows stale-backend cleanup capacity
 

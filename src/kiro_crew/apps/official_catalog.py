@@ -566,8 +566,9 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
     ``memberThreads`` rides along only with ``sessionApproval``, the grant it scopes.
     ``reachableByUserSessions`` is a list of verbs and ``desktopCapabilities`` a list
     of capabilities, each kept to the known ones; ``browser`` (``apps/browser_sdk.py``)
-    is a list of verbs too, and ``kiroOperations`` a list of the valid operation names
-    (``apps/kiro_operations.py``). ``chatLaunch`` is kept only as it
+    is a list of verbs too, ``kiroOperations`` a list of the valid operation names
+    (``apps/kiro_operations.py``) and ``githubCli`` a list of the catalog's ``gh``
+    commands (``apps/github_cli_commands.py``). ``chatLaunch`` is kept only as it
     parses (``apps/chat_launch.py``), normalized. ``api`` is kept to its non-empty
     string entries, the ones the scope check can match. A top-level ``agentTools``
     block is kept to each tool's name and description (:func:`_disclosed_agent_tools`).
@@ -597,6 +598,11 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
 
     if operations := declared_operations(permissions.get(KIRO_OPERATIONS_KEY)):
         disclosed[KIRO_OPERATIONS_KEY] = operations
+    from kiro_crew.apps.github_cli_commands import GRANT_FAMILY as GITHUB_CLI_KEY
+    from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
+
+    if gh_commands := github_cli_commands(permissions.get(GITHUB_CLI_KEY)):
+        disclosed[GITHUB_CLI_KEY] = gh_commands
     from kiro_crew.apps.browser_recipes import GRANT_FAMILY as BROWSER_RECIPES_KEY
     from kiro_crew.apps.browser_recipes import browser_recipe_grant_entries
 

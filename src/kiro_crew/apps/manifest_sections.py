@@ -796,6 +796,12 @@ class Permissions:
     #: on, through ``ctx.mcp_inventory`` (``apps/mcp_inventory_sdk.py``). Shown at the trust
     #: prompt.
     mcpInventory: bool = False  # noqa: N815
+    #: The ``gh`` commands the gateway may run for the app with the person's ``gh``
+    #: login through ``ctx.github_cli`` (``apps/github_cli_sdk.py``): ids of the frozen
+    #: catalog (``apps/github_cli_commands.py``), unknown ones dropped. A staged grant
+    #: family: an install approves them, an update that adds one waits for the owner.
+    #: Shown at the trust prompt.
+    githubCli: list[str] = field(default_factory=list)  # noqa: N815
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -857,6 +863,8 @@ class Permissions:
             d["bots"] = self.bots
         if self.mcpInventory:
             d["mcpInventory"] = True
+        if self.githubCli:
+            d["githubCli"] = list(self.githubCli)
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -889,6 +897,7 @@ class Permissions:
         # The browser verb reader is deferred for the same reason.
         from kiro_crew.apps.browser_sdk import declared_verbs as browser_verbs
         from kiro_crew.apps.chat_launch import parse_chat_launch
+        from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
 
         raw_sites = data.get("browserSites", [])
         sites_ok = isinstance(raw_sites, list) and all(isinstance(e, str) for e in raw_sites)
@@ -927,6 +936,7 @@ class Permissions:
             webhookSource=data.get("webhookSource") is True,  # noqa: N815
             bots=_bot_scopes(data.get("bots")),
             mcpInventory=data.get("mcpInventory") is True,  # noqa: N815
+            githubCli=github_cli_commands(data.get("githubCli")),  # noqa: N815
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 

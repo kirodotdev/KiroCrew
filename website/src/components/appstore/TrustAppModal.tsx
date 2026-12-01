@@ -101,6 +101,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   mcpInventory?: boolean
   /** The app declares `permissions.sandboxedChildren`: it runs long-lived sandboxed programs of its own. */
   sandboxedChildren?: boolean
+  /** The `permissions.githubCli` commands: the `gh` commands the gateway runs for it with your gh login. */
+  githubCli?: string[]
   /**
    * The manifest's `permissions.api` entries. The dialog lists the ones outside
    * the app's own namespace (`hostApiPaths`): the Kiro Crew endpoints it calls.
@@ -706,6 +708,7 @@ export default function TrustAppModal({
   const desktopCaps = knownDesktopCapabilities(app?.desktopCapabilities)
   const browserVerbs = knownBrowserVerbs(app?.browser)
   const kiroOperations = Array.isArray(app?.kiroOperations) ? app.kiroOperations.filter(op => typeof op === 'string') : []
+  const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
   const browserRecipes = recipeLines(app?.browserRecipes)
   const browserPreview = usePreviewFlag(PREVIEW_APP_BROWSER_SDK)
   // The badge's own rule (`sourceLabel`): a listing tag outranks the origin.
@@ -972,6 +975,21 @@ export default function TrustAppModal({
                 ))}
               </div>
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.kiro_operations_note')}</p>
+            </div>
+          )}
+          {/* `permissions.githubCli`: every gh command the gateway will run for the app, as written. The app gets only the redacted output. */}
+          {githubCli.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-github-cli">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Terminal size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.github_cli_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {githubCli.map(cmd => (
+                  <code key={cmd} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{cmd}</code>
+                ))}
+              </div>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.github_cli_note')}</p>
             </div>
           )}
           {/* `permissions.browserRecipes`: every click in words, as it will run. Installing approves none of it; the app's page does. */}
