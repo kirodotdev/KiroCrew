@@ -81,7 +81,7 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
-#: (app-kit-platform.md §32a, §32b, §36, §40, §48). An app reads them as ``ctx.<seam>`` or
+#: (app-kit-platform.md §32a, §32b, §36, §40, §48, §49). An app reads them as ``ctx.<seam>`` or
 #: feature-detects them with ``getattr(<context>, "<seam>", None)``.
 _CONTEXT_SEAMS = {
     "turns": 2,
@@ -97,6 +97,7 @@ _CONTEXT_SEAMS = {
     "skills_dir": 22,
     "is_restricted_session": 22,
     "refresh_agents": 22,
+    "mcp_inventory": 25,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -192,7 +193,7 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     ``contributes.memoryProviders`` at level 8, and at level 10
     ``permissions.chatLaunch`` and any ``credentialMasks`` again, where the agent tool
     gate fences an installed app's masks as it fences the built-ins', and a page's
-    ``opensPathParam`` at level 21), the context
+    ``opensPathParam`` at level 21, and ``permissions.mcpInventory`` at level 25), the context
     seams any non-test ``.py`` file reaches, the backend SDK package (level 7) any of
     them names, and, once one of them names the package, each backend SDK name or
     keyword published above level 7 that any of them mentions, at that name's level,
@@ -232,6 +233,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.desktopCapabilities"] = 7
     if permissions.get("webhookSource") is True:
         uses["app.json permissions.webhookSource"] = 7
+    if permissions.get("mcpInventory") is True:
+        uses["app.json permissions.mcpInventory"] = 25
     if isinstance(masks, list) and any(isinstance(m, str) and m.endswith("/") for m in masks):
         uses["app.json credentialMasks directory"] = 8
     desktop = raw.get("desktop")

@@ -773,6 +773,10 @@ class Permissions:
     #: Any other entry is dropped. A staged grant family,
     #: so an update that adds a scope waits for the owner.
     bots: list[str] = field(default_factory=list)
+    #: May list the operator's MCP server and tool names, and probe one the operator turned
+    #: on, through ``ctx.mcp_inventory`` (``apps/mcp_inventory_sdk.py``). Shown at the trust
+    #: prompt.
+    mcpInventory: bool = False  # noqa: N815
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -830,6 +834,8 @@ class Permissions:
             d["webhookSource"] = True
         if self.bots:
             d["bots"] = self.bots
+        if self.mcpInventory:
+            d["mcpInventory"] = True
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -898,6 +904,7 @@ class Permissions:
             browser=browser_verbs(data.get("browser")),
             webhookSource=data.get("webhookSource") is True,  # noqa: N815
             bots=_bot_scopes(data.get("bots")),
+            mcpInventory=data.get("mcpInventory") is True,  # noqa: N815
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 

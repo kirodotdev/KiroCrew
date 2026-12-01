@@ -118,7 +118,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
   }
@@ -284,6 +284,8 @@ export type InstalledApp = {
       /** `permissions.browser` verbs (apps/browser_sdk.py). */
       browser?: string[]
       webhookSource?: boolean
+      /** `permissions.mcpInventory` (apps/mcp_inventory_sdk.py). */
+      mcpInventory?: boolean
       /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */
       bots?: string[]
     }

@@ -32,6 +32,7 @@ from kiro_crew.apps.event_bus import EventBus
 from kiro_crew.apps.gateway_origin import loopback_gateway_origin
 from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
+from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
 from kiro_crew.apps.spawn_sdk import SpawnSDK
 from kiro_crew.apps.untrusted_text_sdk import UntrustedTextSDK
@@ -156,6 +157,11 @@ class AppContext:
     # ``permissions.browser``; ``browser`` below hands it out only while the
     # ``app_browser_sdk`` feature preview is on.
     browser_sdk: BrowserSDK | None = None
+    # The operator's MCP server and tool names, and a probe of a server the operator
+    # turned on (seam level 25, ``mcp_inventory_sdk``). None unless the manifest declares
+    # ``permissions.mcpInventory``; every call re-reads that declaration and the owner's
+    # enable.
+    mcp_inventory: McpInventorySDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -473,6 +479,7 @@ def build_app_context(
             ctx_logger.warning("app %r: its name cannot carry an auto-approve grant", app_name)
 
     webhook_source = WebhookSourceSDK(app_name) if perms.get("webhookSource") is True else None
+    mcp_inventory = McpInventorySDK(app_name) if perms.get("mcpInventory") is True else None
 
     return AppContext(
         name=app_name,
@@ -495,4 +502,5 @@ def build_app_context(
         chat_slots=chat_slots,
         webhook_source=webhook_source,
         browser_sdk=browser_sdk_for(app_name, perms, http_app=http_app),
+        mcp_inventory=mcp_inventory,
     )

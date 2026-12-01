@@ -5032,6 +5032,8 @@
         "host_api_one_segment": "경로 중간의 * 는 그중 아무 한 부분(예: 작업 하나의 ID)을 뜻합니다.",
         "webhook_source_heading": "이 앱은 외부 서비스의 요청도 받습니다",
         "webhook_source_desc": "다른 서비스가 이 앱에 요청을 보낼 수 있으며, 요청이 작업을 시작할 수 있습니다. 보안 정책을 설정하면 정책이 이 앱을 {{source}}(이)라는 이름으로 관리합니다.",
+        "mcp_inventory_heading": "이 앱은 MCP 서버도 볼 수 있습니다",
+        "mcp_inventory_desc": "MCP 서버와 그 도구의 이름을 볼 수 있지만, 명령, 설정, 자격 증명은 절대 보지 않습니다. 켜 둔 서버를 시작해 도구 목록을 가져올 수 있지만, 꺼 둔 서버는 시작하지 않습니다.",
         "session_approval_desc": "내 채팅에 메시지를 보내거나 답변 옵션을 선택하고, 도구 요청을 승인 또는 거부하며 채팅의 승인 모드를 전환하는 것.",
         "session_approval_member_threads": "Bot의 채팅도 포함됩니다. 이 앱은 사용자 이름으로 Bot에 메시지를 보낼 수 있습니다.",
         "session_approval_modes": "설정할 수 있는 채팅 승인 모드",

@@ -555,6 +555,7 @@ _DISCLOSED_PERMISSIONS = (
     "chatSlots",
     "hiddenSessions",
     "webhookSource",
+    "mcpInventory",
 )
 
 

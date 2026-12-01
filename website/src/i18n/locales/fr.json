@@ -5393,6 +5393,8 @@
         "host_api_one_segment": "Un * au milieu d’un chemin désigne une seule partie de celui-ci, par exemple l’ID d’une tâche.",
         "webhook_source_heading": "Cette app accepte aussi des requêtes de services extérieurs",
         "webhook_source_desc": "D'autres services peuvent lui envoyer des requêtes, et une requête peut lancer du travail. Si tu configures une politique de sécurité, elle contrôle cette app sous le nom {{source}}.",
+        "mcp_inventory_heading": "Cette app voit aussi tes serveurs MCP",
+        "mcp_inventory_desc": "Elle voit les noms de tes serveurs MCP et de leurs outils, jamais leurs commandes, leurs réglages ni leurs identifiants. Elle peut démarrer un serveur que tu as activé pour lister ses outils, mais jamais un serveur que tu as désactivé.",
         "session_approval_desc": "Envoyer des messages ou choisir des options de réponse dans tes chats, approuver ou refuser les demandes d'outils et changer le mode d'approbation d'un chat.",
         "session_approval_member_threads": "Cela inclut aussi les chats de tes Bots. L'application peut envoyer des messages à tes Bots en ton nom.",
         "session_approval_modes": "Modes d'approbation du chat qu'elle peut définir",

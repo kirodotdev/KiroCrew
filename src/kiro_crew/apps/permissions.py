@@ -449,6 +449,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
             f"  Webhooks:  accepts requests from outside services, which can start work"
             f" (security-policy name {manifest.name!r})"
         )
+    if perms.mcpInventory:
+        lines.append("  MCP:       sees the names of your MCP servers and their tools, never their")
+        lines.append("             commands or settings, and may start one you turned on to")
+        lines.append("             list its tools")
 
     if not lines:
         return "  No special permissions required"
