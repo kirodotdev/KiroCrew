@@ -2698,7 +2698,7 @@ line = await ctx.turns.run_oneshot(prompt, label="translate")
 
 | Call | Returns | What it does |
 |------|---------|--------------|
-| `run(key, text, *, agent="", timeout_secs=None, cancel_ack_secs=5.0)` | reply text | Send *text* to the session *key*, created on first use as *agent* (`""` is the default agent) and kept for the next call. Past `timeout_secs` the turn is cancelled (the session is reset if the agent does not acknowledge within `cancel_ack_secs`) and `asyncio.TimeoutError` is raised; the budget starts after the session is acquired |
+| `run(key, text, *, agent="", timeout_secs=None, cancel_ack_secs=5.0)` | reply text | Send *text* to the session *key*, created on first use as *agent*, one of your app's own agents, and kept for the next call. Past `timeout_secs` the turn is cancelled (the session is reset if the agent does not acknowledge within `cancel_ack_secs`) and `asyncio.TimeoutError` is raised; the budget starts after the session is acquired |
 | `run_oneshot(prompt, *, label="oneshot", on_behalf_of=None)` | reply text | One call on a throwaway `<app>-<label>-<hex>` session running the tool-less `kirocrew-lite` agent, destroyed afterwards. `label` is 1-32 of `a-z 0-9 _ -`, starting with a letter or digit. `on_behalf_of` (level 26) is the aiohttp request your route is answering, for a call a person's click waits on: the turn is then charged to the person who made that request, and its session starts at the priority the dashboard gives that request (ahead of background work for the owner's own request, never for an app token). Anything else raises `TypeError`; an older host raises `TypeError` for the keyword |
 | `has_session(key)` | bool | Whether a live session exists for *key* |
 
@@ -2710,22 +2710,24 @@ neither denies nor grants goes to the owner's approval prompt, as a cron job's
 does (Slack DM and dashboard, denied after the short unattended window when
 nobody answers). When the owner runs the gateway in the `auto` approval mode
 (Settings, `agent.approval_mode`), that call runs without a prompt, as a channel
-chat's does, but only when the turn runs one of your app's own agents (the ones
-your manifest declares); a turn on the host's default agent or another app's
-agent still asks, and so does a host policy that denies `trust`. Before all of that,
+chat's does, unless a host policy denies `trust`. Before all of that,
 on a backend where the host runs the agent spec's own `hooks` (KAS, goose, opencode,
 strands), the running agent's `preToolUse` hooks (on KAS also the owner's own
 `preToolUse` hook files) are asked first: one that exits 2 refuses the call, and an
 agent spec the host cannot read refuses every call.
-`run_oneshot` rejects every tool. The operator's `capabilities.spawn` row for your app bounds
+`run_oneshot` rejects every tool. `run` runs only your app's own agents, the ones
+your manifest's `agents` list ships (named by the `name` in each agent file), as
+`ctx.spawn` does: any other agent, a person's Bot, another app's agent or the host's
+default agent (what `agent=""` names), raises `AgentTurnRefused` (a `PermissionError`)
+before any session opens. `run_oneshot` runs the host's tool-less `kirocrew-lite`,
+which you do not name. The operator's `capabilities.spawn` row for your app bounds
 which agents you may run, as it does for `ctx.spawn`: when spawning is off for your
-app, or the agent (for `agent=""`, the default agent; for `run_oneshot`,
-`kirocrew-lite`) is outside its `agents` scope, the call raises `AgentTurnRefused`
-(a `PermissionError`) before any session opens. `agent=""` starts the session as
-the default agent by name, so the agent that runs is the one that was checked. A
+app, or the agent (for `run_oneshot`, `kirocrew-lite`) is outside its `agents` scope,
+the call raises `AgentTurnRefused` the same way. A session starts as the agent that
+was checked, by name, and never as a Bot that shares that name. A
 `run` that reuses a live session is asked again about the agent that session started
 as, not the one you pass now or today's default, and raises `AgentTurnRefused` when
-the scope no longer allows it. The tool gate judges each tool call by that same
+the scope no longer allows it or it is not one of your app's own. The tool gate judges each tool call by that same
 running agent, so its profile, not the one a later `agent` argument names, governs a
 reused session.
 Every turn is admitted as Crew

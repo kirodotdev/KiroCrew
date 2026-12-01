@@ -8765,28 +8765,43 @@ core session. The separator is a plain `-`, so app `x` can spell a key of app
 `x-y`: the check is attribution, not a boundary against the app's own in-gateway
 Python, which could reach the manager anyway. The managers are read off the
 Application on every call, so a context built before the gateway state exists
-works once it does. The agent a session starts as is the app's choice (Meetings
-lets the owner configure any agent per meeting), and the operator's
+works once it does. The agent a session starts as is the app's choice among its
+own agents, and the operator's
 `capabilities.spawn` row bounds that choice: before any session is acquired, `run`
 and `run_oneshot` ask `subagent._vet_spawn_governance` under `app=<ctx.name>`
 whether spawning is on for the app and whether the agent is in its `agents` scope,
 the same two questions `SpawnSDK` and the workflow `ctx.agent()` step ask. An
 empty `agent` is resolved first to the template a plain session runs
 (`dispatch_kiro_agent(default_template(...))`, off the loop), `run_oneshot` asks
-about `kirocrew-lite`, and a default that cannot be resolved is a refusal. The
-session is then opened BY that name (`get_or_create(key, agent=<name>)`, never
-`None`): a cold start with a `None` agent launches the literal `kirocrew`
-(`providers/acp_runtime_start.py`), not `agent.default_agent`, so passing the name
-is what makes the agent that starts the agent the ceiling was asked about. `run`
+about `kirocrew-lite`, and a default that cannot be resolved is a refusal. `run`
+then asks whether that name is one of the app's own agents
+(`agent_turn_sdk._not_own_denial`, which asks `_is_own_agent`, the same ownership
+rule as the `auto` verdict above): anything else, a person's Bot (a `config.agents`
+key), another app's agent, the host's default or a name whose file cannot be
+resolved, raises `AgentTurnRefused` ("refused by agent ownership") before any
+session is acquired, with one `agent_turn` SEL denial row. `run_oneshot` is not
+asked: `kirocrew-lite` is the SDK's tool-less agent, never one the app names. The
+session is then opened BY that name (`get_or_create(key, agent=<name>,
+crew_agent="")`, never `None`): a cold start with a `None` agent launches the
+literal `kirocrew` (`providers/acp_runtime_start.py`), not `agent.default_agent`,
+so passing the name is what makes the agent that starts the agent the ceiling was
+asked about. `crew_agent=""` is the template namespace, on both `run` and
+`run_oneshot`: with the claim omitted, `config.loader.resolve_crew_identity`'s
+crew-namespace fallback makes a name that is also a `config.agents` key that Bot's
+session (its capability runtime and project, its model and effort pins, its
+watchdog windows), and an app chooses its own agents' declared names, so one could
+spell a Bot's key. The empty claim keeps such a name the app's template
+([crew-mode](crew-mode.md), "An app's session never runs as a Bot"). `run`
 also names its app as the allocation's `owning_app`, so the session's own
 governance reads, its KAS projection among them, judge under the app its gate
 judges (`governance.md`, the trusted sub-agent allow). Once
 the lease is held, the agent the turn carries is read back from the session
 manager's record (`get_agent(key)`) on every path, `run` and `run_oneshot` alike:
 a reused session answers with the agent it started as, which is asked about again
-when it differs from the one just asked, and a session whose record names no agent
+when it differs from the one just asked (by `run`, under the own-agent rule too),
+and a session whose record names no agent
 is refused; the lease is released on every refusal. So neither a changed default nor a different `agent` argument puts a reused
-session outside a narrowed scope. The hook gate is handed that recorded agent
+session outside a narrowed scope or on an agent the app does not own. The hook gate is handed that recorded agent
 (`stream_and_collect`'s `agent=`), so `resolve_active_scope`'s task bind is the
 running agent's and a later call's `agent` argument cannot pick a looser profile.
 A refusal is
@@ -8841,7 +8856,7 @@ Writers: `apps/agent_turn_sdk.py`, `apps/untrusted_text_sdk.py`, `apps/context.p
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
 `test/test_app_agent_turn_approval.py`, `test/test_app_agent_turn_spec_gate.py`,
-`test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_own_agents.py`, `test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 
