@@ -16,12 +16,15 @@ Public tier: ``/v1/models``, ``/v1/responses``, ``/v1/responses/{response_id}``,
 ``/v1/responses/{response_id}/input_items``,
 ``/v1/responses/{response_id}/cancel``, ``/v1/conversations``,
 ``/v1/conversations/{conversation_id}``,
-``/v1/conversations/{conversation_id}/items``, ``/v1/crew/capabilities`` and
+``/v1/conversations/{conversation_id}/items``, ``/v1/crew/events``,
+``/v1/crew/approvals``, ``/v1/crew/approvals/{approval_id}``,
+``/v1/crew/capabilities`` and
 ``/v1/crew/info``, each served by its own handler behind the same ``owner_route``
 gate. ``/v1/models`` also serves a verified app
 credential with an empty list until a grant carries a Bot range or a route lets
 an app run an agent. The owner gets the full catalog; the four ``/v1/responses``
-routes and the six ``/v1/conversations`` routes serve the owner alone. ``/v1/crew/capabilities`` and ``/v1/crew/info`` serve
+routes, the six ``/v1/conversations`` routes, the event stream and the two read-only
+approval routes serve the owner alone. ``/v1/crew/capabilities`` and ``/v1/crew/info`` serve
 the machine owner and a verified app credential; the app's ``agents`` come from its
 grant alone.
 ``/v1/crew/grant`` is not behind ``owner_route``: it serves an app credential its own
@@ -50,6 +53,7 @@ from kiro_crew.dashboard.crew_api_grant_self import api_grant_self
 from kiro_crew.dashboard.crew_api_instance import api_capabilities, api_info
 from kiro_crew.dashboard.crew_api_models import api_models
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
 from kiro_crew.dashboard.crew_api_response_reads import (
     api_response_input_items,
@@ -122,6 +126,9 @@ def register(app: web.Application) -> None:
     # The conversation store holds the streams; a request waiting on one ends at shutdown.
     app.router.add_get("/v1/crew/events", api_events)
     app.on_shutdown.append(close_event_waits)
+    # Read only: the Owner approval routes above keep the records and answer them.
+    app.router.add_get("/v1/crew/approvals", api_approval_list)
+    app.router.add_get("/v1/crew/approvals/{approval_id}", api_approval_read)
     app.router.add_get("/v1/crew/capabilities", api_capabilities)
     app.router.add_get("/v1/crew/info", api_info)
     app.router.add_get("/v1/crew/grant", api_grant_self)

@@ -231,6 +231,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # One conversation's event stream (crew_api_events), behind the same two checks.
     # Contract test: test_crew_api_events.py.
     ("GET", "/v1/crew/events"): RouteAccess("crew_api.events.resolve", PREVIEW),
+    # The approvals of Crew API conversations, read only (crew_api_public_approvals),
+    # behind the same two checks. Contract test: test_crew_api_public_approvals.py.
+    ("GET", "/v1/crew/approvals"): RouteAccess("crew_api.public_approvals.list.resolve", PREVIEW),
+    ("GET", "/v1/crew/approvals/{approval_id}"): RouteAccess(
+        "crew_api.public_approvals.resolve", PREVIEW
+    ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
