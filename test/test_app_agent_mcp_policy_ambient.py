@@ -17,6 +17,7 @@ retry. What the policy changed is recorded only once the spec is written.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -242,11 +243,12 @@ def test_a_commented_global_file_is_read_as_the_session_reads_it(tmp_path, monke
     assert "old-srv" not in out["mcpServers"]
 
 
-def _global_file(tmp_path, monkeypatch, content: bytes) -> None:
+def _global_file(tmp_path, monkeypatch, content: bytes) -> Any:
     kiro = tmp_path / "kiro"
     (kiro / "settings").mkdir(parents=True)
     (kiro / "settings" / "mcp.json").write_bytes(content)
     monkeypatch.setenv("KIRO_HOME", str(kiro))
+    return kiro / "settings" / "mcp.json"
 
 
 @pytest.mark.parametrize("content", [b"", b"  \n", b"\xef\xbb\xbf", b"{}", b'{"other": 1}'])
@@ -268,12 +270,16 @@ def test_a_global_file_that_cannot_be_read_is_never_read_as_no_servers(
 
 
 def test_a_read_that_keeps_failing_is_an_io_failure(tmp_path, monkeypatch) -> None:
-    _global_file(tmp_path, monkeypatch, b'{"mcpServers": {}}')
+    global_file = _global_file(tmp_path, monkeypatch, b'{"mcpServers": {}}')
+    read = bridges.read_bytes_with_retry
 
-    def _locked(path: Any) -> bytes:
-        raise PermissionError(32, "the file is in use")
+    def _locked(path: Any, **kwargs: Any) -> bytes:
+        if Path(path) == global_file:
+            raise PermissionError(32, "the file is in use")
+        return read(path, **kwargs)
 
-    monkeypatch.setattr(bridges_agents, "read_bytes_with_retry", _locked)
+    # Through the facade: every bridges owner holds the name.
+    monkeypatch.setattr(bridges, "read_bytes_with_retry", _locked)
     with pytest.raises(OSError) as raised:
         bridges_agents._global_mcp_specs()
     assert isinstance(raised.value, agent_mcp_policy_entry.AmbientMcpUnreadable)
@@ -318,19 +324,19 @@ def test_a_policy_that_needs_no_ambient_launch_goes_on_without_the_file(
 def test_an_agent_whose_ambient_switch_off_cannot_be_named_is_not_written(
     app_env, tmp_path, monkeypatch, rows
 ) -> None:
-    from pathlib import Path
-
     from app_bridges_helpers import _make_app_source
 
     from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, app_dir
     from kiro_crew.apps.manifest import AppManifest
 
-    _global_file(tmp_path, monkeypatch, b'{"mcpServers": {"amb-srv": {"command": "amb"}}}')
+    global_file = _global_file(
+        tmp_path, monkeypatch, b'{"mcpServers": {"amb-srv": {"command": "amb"}}}'
+    )
     state = {"locked": True, "disk_full": False}
-    read, write = bridges_agents.read_bytes_with_retry, bridges_agents.atomic_write
+    read, write = bridges.read_bytes_with_retry, bridges.atomic_write
 
     def _read(path: Any, **kwargs: Any) -> bytes:
-        if state["locked"] and Path(path).name == "mcp.json":
+        if state["locked"] and Path(path) == global_file:
             raise PermissionError(32, "the file is in use")
         return read(path, **kwargs)
 
@@ -339,8 +345,9 @@ def test_an_agent_whose_ambient_switch_off_cannot_be_named_is_not_written(
             raise OSError(28, "no space left on device")
         return write(path, *args, **kwargs)
 
-    monkeypatch.setattr(bridges_agents, "read_bytes_with_retry", _read)
-    monkeypatch.setattr(bridges_agents, "atomic_write", _write)
+    # Through the facade: every bridges owner holds both names.
+    monkeypatch.setattr(bridges, "read_bytes_with_retry", _read)
+    monkeypatch.setattr(bridges, "atomic_write", _write)
     src = _make_app_source(tmp_path, name="deny-app")
     manifest = AppManifest.from_dict(json.loads((src / APP_MANIFEST_FILENAME).read_text()))
     policy = app_dir("deny-app") / "data" / bridges.AGENT_MCP_POLICY_FILE
