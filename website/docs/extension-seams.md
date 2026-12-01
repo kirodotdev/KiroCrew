@@ -295,9 +295,13 @@ seed `dashboard.theme_color` (and `theme_mode`) in the deployment's
 `config.json`. The dashboard applies the server value from
 `GET /api/theme/boot` over any stored client choice and writes it back, so a
 fresh install lands on the edition's theme and the user keeps free choice from
-then on. One caveat: the very first paint, before that response arrives, uses
-the compiled-in default (`DEFAULT_COLOR_THEME`); a returning visitor is
-unaffected because the applied value persists in `localStorage`.
+then on. A browser that has never opened the dashboard asks for that response
+from `index.html`'s head while the entry module loads, and seeds the theme keys
+it finds absent, so the first render already uses the edition's theme when the
+answer lands before that render starts. One caveat: when it lands later, the
+very first paint uses the compiled-in default (`DEFAULT_COLOR_THEME`) until the
+app applies the answer; a returning visitor is unaffected because the applied
+value persists in `localStorage`.
 
 ## Collision policy
 
