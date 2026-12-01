@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,10 @@ _CI = _ROOT / ".github" / "workflows" / "ci.yml"
 _SCRIPT = _ROOT / ".github" / "scripts" / "backend_lint_scope.py"
 _REPO = "kirodotdev/KiroCrew"
 _GUARD = "steps.scope.outputs.lint == 'true'"
+
+#: One worker runs this module, so its one bash child (the resolver cases) and its
+#: git repositories never fan out across workers at once.
+pytestmark = pytest.mark.xdist_group(name="backend_lint_scope")
 
 #: The scope script is a step of a job that runs on Linux runners only, so the
 #: tests that run it on a real repository run where it runs.
@@ -264,35 +269,46 @@ _CASES = {
 }
 
 
-def _resolver_output(ci: dict, values: dict[str, Any], tmp_path: Path) -> dict[str, str]:
-    """Run `changes`' "Pick the Linux runner label" step and read what it wrote."""
+@pytest.fixture(scope="module")
+def resolved(ci: dict, tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, str]]:
+    """`changes`' "Pick the Linux runner label" step, run as its own bash, per case.
+
+    One bash child runs every case, each in its own subshell with that case's
+    environment and output file.
+    """
     (step,) = [s for s in ci["jobs"]["changes"]["steps"] if s.get("id") == "runner"]
-    out = tmp_path / "github_output"
-    out.write_text("", encoding="utf-8")
-    env = {key: _interpolate(value, values) for key, value in step["env"].items()}
-    env.update(PATH=os.environ.get("PATH", ""), GITHUB_OUTPUT=str(out))
+    root = tmp_path_factory.mktemp("resolver")
+    lines = []
+    for case, (values, _expected) in sorted(_CASES.items()):
+        env = {key: _interpolate(value, values) for key, value in step["env"].items()}
+        env["GITHUB_OUTPUT"] = str(root / case)
+        exports = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
+        lines.append(f"(\nexport {exports}\n{step['run']}\n)")
     subprocess.run(
-        ["bash", "-c", step["run"]],
-        env=env,
+        ["bash", "-ec", "\n".join(lines)],
+        env={"PATH": os.environ.get("PATH", "")},
         check=True,
         timeout=FALLBACK_TIMEOUT_SECS,
         capture_output=True,
     )
-    pairs = (line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines() if line)
-    return dict(pairs)
+    out = {}
+    for case in _CASES:
+        text = (root / case).read_text(encoding="utf-8")
+        out[case] = dict(line.split("=", 1) for line in text.splitlines() if line)
+    return out
 
 
 @needs_bash
 @pytest.mark.parametrize("case", sorted(_CASES))
 def test_backend_lint_runs_where_the_changes_route_would_send_it(
-    ci: dict, case: str, tmp_path: Path
+    ci: dict, resolved: dict[str, dict[str, str]], case: str
 ) -> None:
     values, expected = _CASES[case]
-    resolved = _resolver_output(ci, values, tmp_path)["linux_runner_large"]
+    label = resolved[case]["linux_runner_large"]
     consumer = ci["jobs"]["backend-test"]["runs-on"]
     assert "needs.changes.outputs.linux_runner_large" in consumer
     through_changes = evaluate(
-        consumer, {**values, "needs.changes.outputs.linux_runner_large": resolved}
+        consumer, {**values, "needs.changes.outputs.linux_runner_large": label}
     )
     own = evaluate(ci["jobs"]["backend-lint"]["runs-on"], values)
     assert own == through_changes == expected
@@ -388,16 +404,22 @@ def _merge_repo(tmp_path: Path, pr_paths: list[str], base_moves: tuple[str, ...]
 
 
 def _run_logged(
+    scope: Any,
+    capsys: pytest.CaptureFixture[str],
     repo: Path,
     tmp_path: Path,
     event: str = "pull_request",
     full_run: str = "false",
     **env_extra: str,
 ) -> tuple[str, str]:
-    """Run the scope step in ``repo``: what it wrote to GITHUB_OUTPUT, and its stderr."""
+    """Run the scope step in ``repo``, in this process: what it wrote, and its stderr.
+
+    In process rather than as a child interpreter per case; its git calls take
+    the environment given here, as they take the job's in CI.
+    """
     out = tmp_path / "github_output"
     out.write_text("", encoding="utf-8")
-    env = {
+    environ = {
         **os.environ,
         "EVENT_NAME": event,
         "FULL_RUN": full_run,
@@ -406,23 +428,18 @@ def _run_logged(
         "GIT_CEILING_DIRECTORIES": str(tmp_path),
         **env_extra,
     }
-    proc = subprocess.run(
-        [sys.executable, "-I", str(_SCRIPT)],
-        cwd=repo,
-        env=env,
-        check=True,
-        timeout=FALLBACK_TIMEOUT_SECS,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    # Shown with a failing test: the script's reason and any git error.
-    print(proc.stdout, proc.stderr)
-    return out.read_text(encoding="utf-8"), proc.stderr
+    capsys.readouterr()
+    assert scope.run(environ, cwd=str(repo)) == 0
+    logged = capsys.readouterr()
+    # Shown with a failing test: the step's reason and any git error.
+    print(logged.out, logged.err)
+    return out.read_text(encoding="utf-8"), logged.err
 
 
-def _run(repo: Path, tmp_path: Path, event: str = "pull_request", full_run: str = "false") -> str:
-    return _run_logged(repo, tmp_path, event, full_run)[0]
+def _run(
+    scope: Any, capsys: pytest.CaptureFixture[str], repo: Path, tmp_path: Path, **kw: str
+) -> str:
+    return _run_logged(scope, capsys, repo, tmp_path, **kw)[0]
 
 
 @needs_linux
@@ -445,20 +462,26 @@ def _run(repo: Path, tmp_path: Path, event: str = "pull_request", full_run: str 
         pytest.param(["pyproject.toml"], "true", id="a-root-file"),
     ],
 )
-def test_the_scope_step_on_a_pull_request(tmp_path: Path, pr_paths: list[str], lint: str) -> None:
-    assert _run(_merge_repo(tmp_path, pr_paths), tmp_path) == f"lint={lint}\n"
+def test_the_scope_step_on_a_pull_request(
+    scope: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path, pr_paths: list[str], lint: str
+) -> None:
+    assert _run(scope, capsys, _merge_repo(tmp_path, pr_paths), tmp_path) == f"lint={lint}\n"
 
 
 @needs_linux
-def test_any_other_event_or_a_full_run_always_lints(tmp_path: Path) -> None:
+def test_any_other_event_or_a_full_run_always_lints(
+    scope: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
     repo = _merge_repo(tmp_path, ["website/src/b.tsx"])
     for event in ("push", "merge_group", "workflow_dispatch", ""):
-        assert _run(repo, tmp_path, event=event) == "lint=true\n"
-    assert _run(repo, tmp_path, full_run="true") == "lint=true\n"
+        assert _run(scope, capsys, repo, tmp_path, event=event) == "lint=true\n"
+    assert _run(scope, capsys, repo, tmp_path, full_run="true") == "lint=true\n"
 
 
 @needs_linux
-def test_a_checkout_that_is_not_a_merge_commit_lints(tmp_path: Path) -> None:
+def test_a_checkout_that_is_not_a_merge_commit_lints(
+    scope: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -468,29 +491,33 @@ def test_a_checkout_that_is_not_a_merge_commit_lints(tmp_path: Path) -> None:
     _write(repo, ["website/src/b.ts"])
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "two")
-    assert _run(repo, tmp_path) == "lint=true\n"
+    assert _run(scope, capsys, repo, tmp_path) == "lint=true\n"
     empty = tmp_path / "not-a-repo"
     empty.mkdir()
-    assert _run(empty, tmp_path) == "lint=true\n"
+    assert _run(scope, capsys, empty, tmp_path) == "lint=true\n"
 
 
 @needs_linux
-def test_a_diff_git_cannot_read_lints_and_says_why(tmp_path: Path) -> None:
+def test_a_diff_git_cannot_read_lints_and_says_why(
+    scope: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
     # Every way the merge's diff can go unread ends as lint=true, never as a
     # skip, and the job log carries git's own reason.
     empty = tmp_path / "not-a-repo"
     empty.mkdir()
-    output, err = _run_logged(empty, tmp_path)
+    output, err = _run_logged(scope, capsys, empty, tmp_path)
     assert output == "lint=true\n"
     assert "HEAD^1 is not in this checkout" in err
     repo = _merge_repo(tmp_path, ["website/src/b.tsx"])
-    output, err = _run_logged(repo, tmp_path, PATH="")
+    output, err = _run_logged(scope, capsys, repo, tmp_path, PATH="")
     assert output == "lint=true\n"
     assert "git could not be run" in err
 
 
 @needs_linux
-def test_a_push_whose_last_commit_is_docs_only_lints(tmp_path: Path) -> None:
+def test_a_push_whose_last_commit_is_docs_only_lints(
+    scope: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
     # A push or a merge group is never diffed: its last commit can be
     # docs-only while an earlier one in the same push changed the backend.
     repo = tmp_path / "repo"
@@ -506,16 +533,18 @@ def test_a_push_whose_last_commit_is_docs_only_lints(tmp_path: Path) -> None:
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "docs-only commit")
     for event in ("push", "merge_group"):
-        assert _run(repo, tmp_path, event=event) == "lint=true\n", event
+        assert _run(scope, capsys, repo, tmp_path, event=event) == "lint=true\n", event
 
 
 @needs_linux
-def test_the_diff_is_against_the_base_the_merge_was_computed_on(tmp_path: Path) -> None:
+def test_the_diff_is_against_the_base_the_merge_was_computed_on(
+    scope: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
     # The base gained a backend commit after the branch point: the merge's own
     # change against HEAD^1 is still frontend-only, and HEAD^1's push run linted
     # that backend commit.
     repo = _merge_repo(tmp_path, ["website/src/b.tsx"], base_moves=("src/kiro_crew/c.py",))
-    assert _run(repo, tmp_path) == "lint=false\n"
+    assert _run(scope, capsys, repo, tmp_path) == "lint=false\n"
 
 
 def test_decide_reads_every_doubt_as_lint(scope: Any) -> None:
@@ -533,8 +562,10 @@ def test_decide_reads_every_doubt_as_lint(scope: Any) -> None:
 
 
 @needs_linux
-def test_a_docs_only_diff_runs_no_lint_step(ci: dict, tmp_path: Path) -> None:
-    output = _run(_merge_repo(tmp_path, ["docs/guides/b.md"]), tmp_path)
+def test_a_docs_only_diff_runs_no_lint_step(
+    ci: dict, scope: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    output = _run(scope, capsys, _merge_repo(tmp_path, ["docs/guides/b.md"]), tmp_path)
     assert output == "lint=false\n"
     lint = output.strip().split("=", 1)[1]
     for event in ("pull_request", "push"):

@@ -44,6 +44,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -69,8 +70,12 @@ def _docs_only() -> Any:
     return module
 
 
-def changed_paths() -> list[str] | None:
-    """What the merge commit at HEAD changes against its first parent, or None."""
+def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) -> list[str] | None:
+    """What the merge commit at HEAD changes against its first parent, or None.
+
+    Git runs in *cwd* with *env* (the process's own when None).
+    """
+    child_env = dict(env) if env is not None else None
     try:
         for parent in ("HEAD^1", "HEAD^2"):
             known = subprocess.run(
@@ -78,6 +83,8 @@ def changed_paths() -> list[str] | None:
                 capture_output=True,
                 timeout=30,
                 check=False,
+                cwd=cwd,
+                env=child_env,
             )
             if known.returncode != 0:
                 print(
@@ -92,6 +99,8 @@ def changed_paths() -> list[str] | None:
             encoding="utf-8",
             timeout=60,
             check=True,
+            cwd=cwd,
+            env=child_env,
         ).stdout
     except subprocess.CalledProcessError as exc:
         print(f"git diff failed: {(exc.stderr or '').strip()}", file=sys.stderr)
@@ -125,17 +134,23 @@ def decide(event_name: str, full_run: bool, paths: list[str] | None) -> tuple[bo
     return True, why or "the diff can change a backend lint verdict"
 
 
-def main() -> int:
-    event_name = os.environ.get("EVENT_NAME", "")
-    full_run = os.environ.get("FULL_RUN", "") == "true"
-    paths = changed_paths() if event_name == "pull_request" and not full_run else None
+def run(environ: Mapping[str, str], cwd: str | None = None) -> int:
+    """The step: read the event from *environ*, diff in *cwd*, write ``lint=``."""
+    event_name = environ.get("EVENT_NAME", "")
+    full_run = environ.get("FULL_RUN", "") == "true"
+    wants_diff = event_name == "pull_request" and not full_run
+    paths = changed_paths(cwd, environ) if wants_diff else None
     lint, reason = decide(event_name, full_run, paths)
-    target = os.environ.get("GITHUB_OUTPUT")
+    target = environ.get("GITHUB_OUTPUT")
     if target:
         with open(target, "a", encoding="utf-8") as handle:
             handle.write(f"lint={'true' if lint else 'false'}\n")
     print(f"Backend Lint {'runs' if lint else 'is not needed'}: {reason}.")
     return 0
+
+
+def main() -> int:
+    return run(os.environ)
 
 
 if __name__ == "__main__":
