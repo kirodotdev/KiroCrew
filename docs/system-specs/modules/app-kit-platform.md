@@ -9942,10 +9942,11 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   only refuse. `strict_internal_paths`, `build_rlimit` and the forwarded variables apply
   only while the record is the former built-in adopted under pin trust
   (`builtin_adoption_gate.adopted_under_pin_trust`), read on every backend spawn and
-  sandboxed child start, and once per process for the strict set, which the token
-  middleware's table takes at import; so an app installed under the same name from any
-  other source gets none of them, and the boot that applies an adoption admits the
-  frozen strict paths from the next start. `config_top_keys` is taken from every frozen
+  sandboxed child start, and for the strict set when each middleware chain is built
+  (`_strict_internal_api_paths`, the import-time `_STRICT_INTERNAL_API_PATHS` with the
+  grants read again), which `start_dashboard` does after its adoption pass, so the boot
+  that adopts a record already serves its frozen strict paths; an app installed under the
+  same name from any other source gets none of them. `config_top_keys` is taken from every frozen
   row: it only keeps the unrecognized-key warning quiet, and the config loader reads it
   while it loads, before an adoption can be read.
 - **Agent-template placeholders** (`bridges_agents._placeholder_values`). Every app,

@@ -282,3 +282,22 @@ def test_a_host_with_no_frozen_grants_never_asks_the_adoption_gate(monkeypatch, 
     seam.build_rlimit_apps()
     seam.backend_env_names()
     seam.strict_internal_paths()
+
+
+def test_the_middleware_reads_the_strict_set_after_the_boot_adopts(monkeypatch, tmp_path: Path):
+    """The module set is built at import, before ``start_dashboard``'s adoption pass;
+    the chains build theirs through ``_strict_internal_api_paths``, after it, so the boot
+    that adopts a record already admits its frozen strict paths."""
+    from kiro_crew.dashboard import server
+    from kiro_crew.dashboard.server_runtime import middleware_chain
+
+    path = f"/api/apps/{NAME}/pod/up"
+    _pin(monkeypatch, tmp_path, FROZEN)
+    _adopted(monkeypatch, False)
+    assert path not in server._strict_internal_api_paths()
+    _adopted(monkeypatch, True)
+    assert path in server._strict_internal_api_paths()
+    assert server._STRICT_INTERNAL_API_PATHS <= server._strict_internal_api_paths()
+    source = Path(middleware_chain.__file__).read_text(encoding="utf-8")
+    assert "_STRICT_INTERNAL_API_PATHS" not in source
+    assert source.count("strict_internal_paths = _strict_internal_api_paths()") == 2
