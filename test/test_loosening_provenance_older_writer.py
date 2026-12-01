@@ -42,23 +42,47 @@ def _owned(thread: threading.Thread) -> threading.Thread:
     return thread
 
 
-def _enforcement_on_own_threads() -> bool:
-    """The scope gate, on only for the test's own threads.
-
-    Enforcement is judged only on the test's own threads; another thread reading
-    config in this home stays out of adoption, and is named in one log line.
-    """
+def _off_own_threads(what: str) -> bool:
+    """Whether this call runs off the test's own threads; such a call is named in one log line."""
     current = threading.current_thread()
     if current in _own_threads:
-        return True
-    frames = traceback.extract_stack()[-4:-1]
+        return False
+    frames = traceback.extract_stack()[-5:-2]
     logger.warning(
-        "config content check read off the test's threads: thread=%s ident=%s stack=%s",
+        "%s off the test's threads: thread=%s ident=%s stack=%s",
+        what,
         current.name,
         current.ident,
         " <- ".join(f"{f.filename}:{f.lineno} {f.name}" for f in reversed(frames)),
     )
-    return False
+    return True
+
+
+def _enforcement_on_own_threads() -> bool:
+    """The scope gate, on only for the test's own threads.
+
+    Enforcement is judged only on the test's own threads; another thread reading
+    config in this home stays out of adoption.
+    """
+    return not _off_own_threads("config content check read")
+
+
+def _cache_stores_from_own_threads(monkeypatch) -> None:
+    """Let only the test's own threads fill the validated-config cache.
+
+    A read on another thread is judged with the check off, so the document it
+    caches is one the test's own reads must not be served.
+    """
+    from kiro_crew.config.validation import _CONFIG_CACHE
+
+    real_store = _CONFIG_CACHE.store
+
+    def _store(*args: Any, **kwargs: Any) -> bool:
+        if _off_own_threads("config cache store"):
+            return False
+        return real_store(*args, **kwargs)
+
+    monkeypatch.setattr(_CONFIG_CACHE, "store", _store)
 
 
 @pytest.fixture
@@ -67,6 +91,7 @@ def _enforcing(monkeypatch):
     _own_threads.clear()
     _own_threads.add(threading.current_thread())
     monkeypatch.setattr(lp, "enforcement_active", _enforcement_on_own_threads)
+    _cache_stores_from_own_threads(monkeypatch)
     monkeypatch.setattr(kiro_crew, "__version__", _RUNNING)
     from kiro_crew.config import loader
 
