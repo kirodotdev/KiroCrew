@@ -29,6 +29,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from acp_seed_provenance_helpers import (  # noqa: F401 -- autouse fixtures register by import
+    _empty_claude_settings_tiers,
     _pinned_kiro_cli_version,
     isolated_records,
 )

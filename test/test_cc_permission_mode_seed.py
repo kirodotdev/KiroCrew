@@ -22,8 +22,11 @@ import pytest
 # ``isolated_records`` is the provenance module's autouse reset, imported rather than
 # re-spelled: ``_LIVE`` / ``_SHARERS`` / ``_RECORDS`` are process-wide, so a leaked
 # owner slot from one test is read by whichever test shares its worker.
-from test_acp_seed_provenance import (  # noqa: F401 -- autouse fixture
+# ``_empty_claude_settings_tiers`` keeps the host's own Claude settings out of the
+# seeds these tests write.
+from test_acp_seed_provenance import (  # noqa: F401 -- autouse fixtures
     _OWNER,
+    _empty_claude_settings_tiers,
     _fp,
     _pin_holder_identities,
     isolated_records,

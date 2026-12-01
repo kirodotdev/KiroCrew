@@ -1,9 +1,11 @@
 """Fixtures and helpers shared by the ``settings.local.json`` seed-provenance tests.
 
 Imported by name by ``test_acp_seed_provenance.py`` and its siblings
-(``test_cc_permission_mode_seed.py`` goes through it). Every importer takes the autouse
-``_pinned_kiro_cli_version`` and ``isolated_records``, so each test starts on the floor
-kiro-cli release with empty provenance state.
+(``test_cc_permission_mode_seed.py`` and ``test_settings_seed_declined_notice.py`` go
+through it). Every importer takes the autouse ``isolated_records`` and
+``_empty_claude_settings_tiers``, so each test starts with empty provenance state and
+no Claude settings file of the host's in the seed's view; the direct importers also
+take ``_pinned_kiro_cli_version``, so a client start sees the floor kiro-cli release.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import os
 from pathlib import Path
 
 import pytest
+from claude_settings_tier_helpers import empty_claude_settings_tiers
 
 from kiro_crew.acp import seed_provenance as sp
 from kiro_crew.acp.client import AcpClient
@@ -57,6 +60,19 @@ def isolated_records(_floor_monkeypatch):
     _floor_monkeypatch.setattr(sp, "_RECORDS", {})
     _floor_monkeypatch.setattr(sp, "_LIVE", {})
     _floor_monkeypatch.setattr(sp, "_SHARERS", {})
+
+
+@pytest.fixture(autouse=True)
+def _empty_claude_settings_tiers(tmp_path, _floor_monkeypatch):
+    """Keep the host's ``~/.claude/settings.json`` out of the rendered seed.
+
+    The seed writer unions the models the user's own ``availableModels`` covers
+    (``user_models_a_family_entry_covers``) into its list, and reads the user and
+    managed tiers to decide whether to write one at all. Left on the real machine,
+    those tiers make the ``availableModels`` assertions depend on the developer's
+    own settings file.
+    """
+    empty_claude_settings_tiers(tmp_path, _floor_monkeypatch)
 
 
 def _client(tmp_path: Path, **kw) -> AcpClient:
