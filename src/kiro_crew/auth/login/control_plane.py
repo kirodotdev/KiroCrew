@@ -33,6 +33,7 @@ from dataclasses import dataclass
 
 import aiohttp
 
+from kiro_crew import kiro_cps_hosts
 from kiro_crew.auth.login.endpoints import USER_AGENT
 from kiro_crew.http_proxy import resolve_proxy
 
@@ -47,20 +48,15 @@ _MAX_RESULTS = 10
 _MAX_PAGES = 20
 _TARGET = "AmazonCodeWhispererService.ListAvailableProfiles"
 
-# Control-plane (CPS) endpoints per region, mirroring kiro-cli's
-# ``Endpoint::cps_for_region``. Regions without a dedicated CPS fall back to
-# us-east-1, which is also what kiro-cli's ``DEFAULT_ENDPOINT`` resolves to.
-# eu-west-1 has no CPS host of its own (the name does not resolve); its
-# profiles are served by the Frankfurt control plane, which is where kiro-cli
-# sends EU regions. Sign-in asks every host here, the login region's first.
-_CPS_ENDPOINTS = {
-    "us-east-1": "https://management.us-east-1.kiro.dev/",
-    "eu-central-1": "https://management.eu-central-1.kiro.dev/",
-    "eu-west-1": "https://management.eu-central-1.kiro.dev/",
-}
-_DEFAULT_CPS_REGION = "us-east-1"
+# Control-plane (CPS) endpoints per region, commercial and GovCloud, from the
+# shared table (``kiro_cps_hosts``). A region without a CPS host of its own falls
+# back to its partition's default (us-east-1, or us-gov-west-1 in GovCloud), never
+# to another partition's host. Sign-in asks every host of the login region's
+# partition, the login region's first.
+_CPS_ENDPOINTS = kiro_cps_hosts.CPS_ENDPOINTS
 #: The Regions a Crew may name for the built-in lease service (``tunnel.relay_lease_region``).
-CONTROL_PLANE_REGIONS = tuple(sorted(_CPS_ENDPOINTS))
+#: Commercial only: the relay has no GovCloud host.
+CONTROL_PLANE_REGIONS = tuple(sorted(kiro_cps_hosts.COMMERCIAL_CPS_ENDPOINTS))
 
 # A Kiro profile ARN; group 1 is the region, group 2 the AWS account.
 _PROFILE_ARN_RE = re.compile(
@@ -92,18 +88,24 @@ class ProfileListing:
 
 
 def control_plane_url(region: str) -> str:
-    """CPS base URL for ``region``, falling back to us-east-1 like kiro-cli does."""
-    return _CPS_ENDPOINTS.get(region) or _CPS_ENDPOINTS[_DEFAULT_CPS_REGION]
+    """CPS base URL for ``region``, falling back to its partition's default Region."""
+    return kiro_cps_hosts.cps_url(region)
 
 
 def known_control_plane_url(region: str) -> str:
-    """CPS base URL for ``region``, or ``""`` when the table has none: never another Region's."""
-    return _CPS_ENDPOINTS.get(region, "")
+    """The relay lease service's CPS URL for ``region``, or ``""``: never another Region's.
+
+    Only the :data:`CONTROL_PLANE_REGIONS` have one; a GovCloud Region answers ``""``.
+    """
+    return kiro_cps_hosts.COMMERCIAL_CPS_ENDPOINTS.get(region, "")
 
 
 def control_plane_urls(region: str) -> list[str]:
-    """Every CPS host sign-in asks for *region*'s profiles, in the order it asks them."""
-    return list(dict.fromkeys([control_plane_url(region), *_CPS_ENDPOINTS.values()]))
+    """Every CPS host sign-in asks for *region*'s profiles, in the order it asks them.
+
+    Only *region*'s own partition: a GovCloud token never reaches a commercial host.
+    """
+    return kiro_cps_hosts.partition_cps_urls(region)
 
 
 def profile_region(profile_arn: str) -> str:
@@ -203,7 +205,8 @@ async def list_available_profiles(
 ) -> ProfileListing:
     """Return every Kiro profile the caller can use, deduped by ARN in first-seen order.
 
-    Every CPS host is asked, one after another, *region*'s own first, because the
+    Every CPS host of *region*'s partition is asked, one after another, *region*'s
+    own first (:func:`control_plane_urls`), because the
     Identity Center region does not name the control plane serving the profile (a
     us-east-1 instance can hold an eu-central-1 profile), and one account can hold
     profiles on several. Each host's listing reads every page
