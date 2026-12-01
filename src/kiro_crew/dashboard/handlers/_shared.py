@@ -281,6 +281,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.history import memory_mode_from_header_line  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError  # noqa: F401
     from kiro_crew.hooks import safe_read_file_bytes_nolink  # noqa: F401
+    from kiro_crew.link_screen_memo import ancestor_link_memo  # noqa: F401
     from kiro_crew.loop_lock import LoopBoundLock  # noqa: F401
     from kiro_crew.messaging.link import is_channel_session_key  # noqa: F401
     from kiro_crew.messaging.privacy_mode import hydrate as _hydrate_conv_flags  # noqa: F401
