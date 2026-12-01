@@ -540,7 +540,8 @@ path, so the crash needs the full shard. The surface is every kill helper on
 `kill_pid_async`, `kill_process_group`, `kill_process_tree`,
 `kill_process_tree_pinned`, `kill_process_tree_async`, `kill_popen_tree`,
 `kill_and_reap`, `terminate_and_reap`, `terminate_and_reap_sync`,
-`run_killing_tree_on_timeout` and `stdlib_run_killing_tree_on_timeout`. Pick
+`run_killing_tree_on_timeout`, `stdlib_run_killing_tree_on_timeout` and
+`open_kill_on_close_job`, which puts the process a pid names in a Job that ends it. Pick
 one of the two spellings
 already in the tree rather than inventing a third: give the mock a pid above
 every supported platform's `pid_max`
