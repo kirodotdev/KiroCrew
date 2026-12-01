@@ -12764,13 +12764,18 @@ its agent must be one the declaration names, and its transcript must still be on
 then one step under the session map's own lock: `SessionManager.seed_conversation_if_unmapped`
 (through `SessionAllocationService` to `SessionMap.seed_if_unmapped`, a `_guarded` method of
 `session_map_store`) reads the in-memory entry of `dashboard:<key>`, its live `sid` only and
-never `mapped_sid`'s `discarded_sid` fallback, and, only when it maps no live conversation,
-sets the record's id, provider and directory, so no binding (another prepare, or the
+never `mapped_sid`'s `discarded_sid` fallback, and, only when it holds no live conversation and
+no pending native fork (a rewind's fork stands in for an emptied `sid` and `set` would drop
+it), sets the record's id, provider and directory, so no binding (another prepare, or the
 person's first turn through an ordinary `set`) lands between the check and the seed, and a
 conversation the chat already maps is never replaced. On the loop that `set` defers its
 write, so no disk write is made under the lock; the prepare then awaits `sessions.aflush()`
-outside it, and a write that fails (or is cancelled) withdraws the seed
-(`forget_conversation_if_sid`) and refuses with `resume_not_saved`. Until that write settles
+outside it, and a write that fails (or is cancelled) withdraws the seed through the undo the
+seed returned (`SessionManager.undo_seeded_conversation`, `SessionMap.undo_seed`): only while
+the entry still holds that seed, an entry the seed created is removed, and on one it found
+only the fields it wrote or `set` dropped (`session_map_store._SEED_FIELDS`: `sid`,
+`provider`, `cwd`, `unlanded_sid`, `head_sid`) go back, so its Slack binding, thread index
+and every other field stay; the prepare then refuses with `resume_not_saved`. Until that write settles
 the seed is published in `chat_launch_sdk._SEEDING` (one loop future per session key, put
 in the same loop step as the seed and removed in a `finally`): a second prepare of the same
 chat, from any app context, waits for it before its own check, refusing with the same code

@@ -331,7 +331,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "runtime_pids": ("function", False, "2468fe0fd6a3", "claims"),
     "runtime_reconciler": ("function", False, "4a493fe5dab9", "sweeps"),
     "seed_conversation": ("function", False, "7b9b418f95e7", "claims"),
-    "seed_conversation_if_unmapped": ("function", False, "33f5dd1098b9", "claims"),
+    "seed_conversation_if_unmapped": ("function", False, "50d84b3d2b79", "claims"),
+    "undo_seeded_conversation": ("function", False, "56c8f2ecb0b1", "claims"),
     "session_generation": ("function", False, "028659ce42ac", "claims"),
     "session_keys": ("function", False, "602c14087aa8", "claims"),
     # The generation the slots projection keys its link memo on.

@@ -229,8 +229,10 @@ class ChatLaunchSDK:
                 AGENT_NOT_DECLARED, resource, "the recorded turn's agent is not declared"
             )
         sessions = getattr(state, "sessions", None)
-        if sessions is None or not callable(
-            getattr(sessions, "seed_conversation_if_unmapped", None)
+        if (
+            sessions is None
+            or not callable(getattr(sessions, "seed_conversation_if_unmapped", None))
+            or not callable(getattr(sessions, "undo_seeded_conversation", None))
         ):
             raise self._refuse(GATEWAY_UNAVAILABLE, resource, "sessions are not available")
         from kiro_crew.session_map import session_files_resumable
@@ -254,10 +256,10 @@ class ChatLaunchSDK:
         # above: no binding, the person's first turn included, lands between the check
         # and the seed, and a chat that already maps a conversation keeps it. The write
         # is deferred, never made under the lock.
-        armed, seeded = sessions.seed_conversation_if_unmapped(
+        armed, undo = sessions.seed_conversation_if_unmapped(
             session_key, recorded.sid, provider=recorded.provider, cwd=recorded.cwd
         )
-        if not seeded:
+        if undo is None:
             if not armed:
                 raise self._refuse(KEY_TAKEN, resource, "the chat's mapping could not be read")
             # The chat holds a live conversation and keeps it: armed only when that is the
@@ -276,8 +278,11 @@ class ChatLaunchSDK:
         finally:
             if code:
                 # Failed or cancelled: the seed is withdrawn, so no chat opens on an
-                # unsaved resume, and every prepare waiting on it is refused alike.
-                sessions.forget_conversation_if_sid(session_key, recorded.sid)
+                # unsaved resume, and every prepare waiting on it is refused alike. Only
+                # what the seed changed goes back: an entry it found keeps its other
+                # fields (its Slack binding among them), one it created is removed, and
+                # an entry another write changed since is left alone.
+                sessions.undo_seeded_conversation(undo)
             if _SEEDING.get(session_key) is outcome:
                 del _SEEDING[session_key]
             if not outcome.done():

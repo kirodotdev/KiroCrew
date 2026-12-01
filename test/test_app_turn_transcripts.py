@@ -210,19 +210,19 @@ class _Sessions:
 
     def seed_conversation_if_unmapped(
         self, key: str, sid: str, *, provider: str = "", cwd: str = ""
-    ) -> tuple[str, bool]:
+    ) -> tuple[str, dict[str, Any] | None]:
         current = self.map.get(key, "")
         if current:
-            return current, False
+            return current, None
         self.seeded.append((key, sid, provider, cwd))
         self.map[key] = sid
-        return sid, True
+        return sid, {"key": key, "sid": sid}
 
-    def forget_conversation_if_sid(self, key: str, sid: str) -> tuple[bool, str | None]:
-        if self.map.get(key) == sid:
-            del self.map[key]
-            return True, None
-        return False, self.map.get(key)
+    def undo_seeded_conversation(self, undo: dict[str, Any]) -> bool:
+        if self.map.get(undo["key"]) == undo["sid"]:
+            del self.map[undo["key"]]
+            return True
+        return False
 
     async def aflush(self) -> None:
         self.flushes += 1
@@ -451,11 +451,11 @@ class _MapSessions:
     def __init__(self, smap: Any) -> None:
         self.smap = smap
 
-    def seed_conversation_if_unmapped(self, key: str, sid: str, **kw: Any) -> tuple[str, bool]:
+    def seed_conversation_if_unmapped(self, key: str, sid: str, **kw: Any) -> Any:
         return self.smap.seed_if_unmapped(key, sid, **kw)
 
-    def forget_conversation_if_sid(self, key: str, sid: str) -> Any:
-        return self.smap.delete_if_sid(key, sid)
+    def undo_seeded_conversation(self, undo: dict[str, Any]) -> bool:
+        return self.smap.undo_seed(undo)
 
     async def aflush(self) -> None:
         await self.smap.aflush()
@@ -532,9 +532,77 @@ def test_a_chat_with_only_a_discarded_id_is_seeded_and_resumes_the_record(
 
 def test_seed_if_unmapped_is_one_step_and_keeps_a_binding(tmp_path):
     smap = _real_map(tmp_path)
-    assert smap.seed_if_unmapped("k", "sid-1") == ("sid-1", True)
-    assert smap.seed_if_unmapped("k", "sid-2") == ("sid-1", False)
+    sid, undo = smap.seed_if_unmapped("k", "sid-1")
+    assert sid == "sid-1" and undo == {"key": "k", "sid": "sid-1", "created": True, "prior": {}}
+    assert smap.seed_if_unmapped("k", "sid-2") == ("sid-1", None)
     assert smap.mapped_sid("k") == "sid-1"
+
+
+def _failing_map_sessions(smap: Any) -> Any:
+    class _Failing(_MapSessions):
+        async def aflush(self) -> None:
+            raise OSError("disk full")
+
+    return _Failing(smap)
+
+
+def test_a_failed_seed_keeps_the_chats_slack_binding_and_thread_index(
+    home, rows, declared, tmp_path
+):
+    smap = _real_map(tmp_path)
+    key = "dashboard:resume-probe-followup-x"
+    smap.set(key, "sid-old", provider="acp", cwd="/old")
+    smap.set_slack_link(key, "1700000000.000100", "C0123")
+    smap.clear_sid(key)
+    before = dict(smap._data[key])
+    state = _State(_failing_map_sessions(smap))  # type: ignore[arg-type]
+    with pytest.raises(ChatLaunchRefused) as exc:
+        _prepare(state, resume=_record(sid="sid-app"))
+    assert exc.value.code == chat_launch_sdk.RESUME_NOT_SAVED
+    assert smap._data[key] == before
+    assert smap.get_session_for_thread("1700000000.000100") == key
+    assert smap.get_slack_link(key)[0] == "1700000000.000100"
+
+
+def test_a_failed_seed_removes_an_entry_it_created(home, rows, declared, tmp_path):
+    smap = _real_map(tmp_path)
+    state = _State(_failing_map_sessions(smap))  # type: ignore[arg-type]
+    with pytest.raises(ChatLaunchRefused):
+        _prepare(state, resume=_record(sid="sid-app"))
+    assert not smap.has_hint("dashboard:resume-probe-followup-x")
+
+
+def test_an_undo_leaves_an_entry_another_write_changed(tmp_path):
+    smap = _real_map(tmp_path)
+    assert smap.seed_if_unmapped("k", "sid-seed")[0] == "sid-seed"
+    _sid, undo = smap.seed_if_unmapped("j", "sid-seed")
+    smap.set("j", "sid-person")
+    assert undo is not None and smap.undo_seed(undo) is False
+    assert smap.mapped_sid("j") == "sid-person"
+
+
+def test_a_pending_native_fork_is_a_conversation_the_chat_keeps(home, rows, declared, tmp_path):
+    smap = _real_map(tmp_path)
+    key = "dashboard:resume-probe-followup-x"
+    smap.set(key, "sid-old")
+    smap.clear_sid(key)
+    smap.set_native_fork(key, "sid-old", "msg-7")
+    state = _State(_MapSessions(smap))  # type: ignore[arg-type]
+    prepared = _prepare(state, resume=_record(sid="sid-app"))
+    assert prepared.resume_armed is False
+    assert smap.get_native_fork(key) == ("sid-old", "msg-7")
+    assert smap._data[key].get("sid") == ""
+    assert rows == []
+
+
+def test_the_seed_fields_are_spelled_as_the_map_spells_them():
+    from kiro_crew import session_map, session_map_store
+
+    assert session_map_store._SEED_FIELDS[3:] == (
+        session_map.UNLANDED_SID_FIELD,
+        session_map.HEAD_SID_FIELD,
+    )
+    assert session_map_store._NATIVE_FORK_FIELD == session_map.NATIVE_FORK_FIELD
 
 
 @pytest.mark.parametrize(

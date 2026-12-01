@@ -35,7 +35,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
 from kiro_crew.messaging.link import ChannelLink, canonical_key, split_dm_session_key
@@ -417,30 +417,76 @@ def _claim_for_flush(self: SessionMap) -> tuple[str, int] | None:
     return self._serialize()
 
 
+#: The entry fields a seed writes (``sid``, ``provider``, ``cwd``) or ``SessionMap.set``
+#: drops for a new sid (the sid-scoped ``unlanded_sid`` and ``head_sid``), spelled as
+#: ``session_map`` spells them (``test_app_turn_transcripts`` pins the two). An undo
+#: restores exactly these; every other field of the entry (its Slack binding, mirror
+#: opt-out, privacy flags, ``discarded_sid``) is one a seed never touches.
+_SEED_FIELDS: tuple[str, ...] = ("sid", "provider", "cwd", "unlanded_sid", "head_sid")
+#: ``session_map.NATIVE_FORK_FIELD``: a rewind's pending fork, which stands in for an
+#: emptied ``sid`` and which ``SessionMap.set`` would drop.
+_NATIVE_FORK_FIELD = "native_fork"
+
+
 @_guarded
 def seed_if_unmapped(
     self: SessionMap, key: str, sid: str, *, provider: str = "", cwd: str = ""
-) -> tuple[str, bool]:
-    """Map *key* to *sid* only while it maps no conversation, in one step under the lock.
+) -> tuple[str, dict[str, Any] | None]:
+    """Map *key* to *sid* only while it holds no conversation, in one step under the lock.
 
-    ``(the id *key* maps after, whether this call mapped it)``. The check reads the
-    entry's live ``sid`` in memory, never :meth:`SessionMap.mapped_sid`, whose
-    ``discarded_sid`` fallback is history and not a resumable conversation, so no other
-    writer, an ordinary allocation's :meth:`SessionMap.set` included, lands between it
-    and the write. Nothing here
+    ``(the id *key* holds after, the undo of this seed or None when nothing was
+    written)``. The check reads the entry in memory, never :meth:`SessionMap.mapped_sid`,
+    whose ``discarded_sid`` fallback is history: a live ``sid`` is a conversation the
+    chat keeps, and so is a pending native fork, which stands in for an emptied ``sid``
+    (answered by its source id), so neither is replaced. No other writer, an ordinary
+    allocation's :meth:`SessionMap.set` included, lands between the check and the write.
+    The undo names the entry's key, the seeded sid, whether this call created the entry,
+    and the prior values of :data:`_SEED_FIELDS`, for :func:`undo_seed`. Nothing here
     touches the disk on the event loop: :func:`_save` defers the write there, and a
     caller that needs it durable awaits :func:`aflush` after this returns, outside the
     lock.
     """
     matched, entry = self._resolve_alias(key)
-    live = entry.get("sid") if entry else ""
-    if isinstance(live, str) and live:
-        return live, False
-    # An entry whose sid was emptied in place (a provider switch, a poisoned
-    # conversation, a stale transcript) keeps only ``discarded_sid``, which is history
-    # and never a conversation to keep: it is seeded, on the key it resolves to.
-    self.set(matched if entry else key, sid, provider=provider, cwd=cwd)
-    return sid, True
+    if entry:
+        live = entry.get("sid")
+        if isinstance(live, str) and live:
+            return live, None
+        fork = entry.get(_NATIVE_FORK_FIELD)
+        if fork:
+            source = fork.get("sid") if isinstance(fork, dict) else None
+            return (source if isinstance(source, str) and source else _NATIVE_FORK_FIELD), None
+    stored = matched if entry else canonical_key(key)
+    prior = {field: entry[field] for field in _SEED_FIELDS if field in entry} if entry else {}
+    self.set(stored, sid, provider=provider, cwd=cwd)
+    return sid, {"key": stored, "sid": sid, "created": entry is None, "prior": prior}
+
+
+@_guarded
+def undo_seed(self: SessionMap, undo: dict[str, Any]) -> bool:
+    """Withdraw the seed *undo* names, only while its entry still holds that seed. True if so.
+
+    An entry the seed created is removed whole; on one it found, only the fields the seed
+    wrote or dropped (:data:`_SEED_FIELDS`) go back to their prior values, so a Slack
+    binding, its thread index and every other field stay as they are. An entry that
+    holds another sid now (a write that landed after the seed) is left alone.
+    """
+    key = undo.get("key")
+    if not isinstance(key, str):
+        return False
+    entry = self._data.get(key)
+    if not entry or entry.get("sid") != undo.get("sid"):
+        return False
+    if undo.get("created"):
+        self.delete(key)
+        return True
+    prior = undo.get("prior") or {}
+    for field in _SEED_FIELDS:
+        if field in prior:
+            entry[field] = prior[field]
+        else:
+            entry.pop(field, None)
+    self._save()
+    return True
 
 
 @_guarded

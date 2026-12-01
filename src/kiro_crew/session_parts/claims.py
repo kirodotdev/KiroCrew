@@ -672,15 +672,21 @@ def seed_conversation(
 
 def seed_conversation_if_unmapped(
     self: SessionManager, key: str, sid: str, *, provider: str = "", cwd: str = ""
-) -> tuple[str, bool]:
-    """Seed a conversation mapping only while *key* maps none, in one step.
+) -> tuple[str, dict[str, Any] | None]:
+    """Seed a conversation mapping only while *key* holds none, in one step.
 
-    ``(the id *key* maps after, whether this call mapped it)``; await :meth:`aflush`
-    for the write to be durable.
+    ``(the id *key* holds after, the undo of this seed or None)``; await :meth:`aflush`
+    for the write to be durable, and pass the undo to :meth:`undo_seeded_conversation`
+    to withdraw a seed whose write failed.
     """
     return self._allocation_boundary().seed_conversation_if_unmapped(
         key, sid, provider=provider, cwd=cwd
     )
+
+
+def undo_seeded_conversation(self: SessionManager, undo: dict[str, Any]) -> bool:
+    """Withdraw a seed while its entry still holds it, restoring only what it changed."""
+    return self._allocation_boundary().undo_seeded_conversation(undo)
 
 
 def forget_conversation(self: SessionManager, key: str) -> str | None:

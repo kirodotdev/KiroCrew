@@ -1275,10 +1275,13 @@ class SessionAllocationService:
 
     def seed_conversation_if_unmapped(
         self, key: str, sid: str, *, provider: str = "", cwd: str = ""
-    ) -> tuple[str, bool]:
+    ) -> tuple[str, dict[str, Any] | None]:
         return self._owner._session_map.seed_if_unmapped(
             self._owner._fold_key(key), sid, provider=provider, cwd=cwd
         )
+
+    def undo_seeded_conversation(self, undo: dict[str, Any]) -> bool:
+        return self._owner._session_map.undo_seed(undo)
 
     def forget_conversation(self, key: str) -> str | None:
         folded = self._owner._fold_key(key)

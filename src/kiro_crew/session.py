@@ -640,6 +640,7 @@ class SessionManager:
     mapped_session_keys = _claims.mapped_session_keys
     seed_conversation = _claims.seed_conversation
     seed_conversation_if_unmapped = _claims.seed_conversation_if_unmapped
+    undo_seeded_conversation = _claims.undo_seeded_conversation
     forget_conversation = _claims.forget_conversation
     forget_conversation_if_sid = _claims.forget_conversation_if_sid
     conversation_provider = _claims.conversation_provider

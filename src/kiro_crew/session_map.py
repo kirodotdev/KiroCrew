@@ -1549,6 +1549,7 @@ class SessionMap:
     flush = _store.flush
     aflush = _store.aflush
     seed_if_unmapped = _store.seed_if_unmapped
+    undo_seed = _store.undo_seed
     aclose = _store.aclose
     _write = _store._write
     _write_payload = _store._write_payload
