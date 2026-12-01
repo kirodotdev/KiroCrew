@@ -98,6 +98,10 @@ _CONTEXT_SEAMS = {
     "is_restricted_session": 22,
     "refresh_agents": 22,
     "mcp_inventory": 25,
+    "data_home": 26,
+    "model_list": 26,
+    "agent_roster": 26,
+    "entry_point_admission": 26,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,

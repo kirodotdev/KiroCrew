@@ -5502,7 +5502,9 @@ applies it.
   (`dashboard/request_priority.owner_start_priority`, which reads
   `is_owner_dashboard_request`): the composer optimizer, Side Chat, Bot
   reply threads, Task Runner Refine and Plan, workflow authoring, Issue Radar's
-  AI routes (`_run_oneshot_model`), and the eager spawn a slot action arms. An
+  AI routes (`_run_oneshot_model`), an app's one-shot made for a request
+  (`ctx.turns.run_oneshot(on_behalf_of=)`, app-kit-platform.md § 32a), and the
+  eager spawn a slot action arms. An
   app token on its own slot is BACKGROUND there, because the person-only
   reserve is the one resource an app must not take from a person. STT
   endpointing, and the poisoned-conversation canary inside a person's turn,
