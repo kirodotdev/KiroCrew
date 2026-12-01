@@ -141,6 +141,10 @@ def _sdk() -> gh_sdk.GithubCliSDK:
         ["api", "user", "--template", "{{.}}"],
         ["search", "prs", "--author=@me"],
         ["repo", "clone", "o/r"],
+        ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/..%2F.."],
+        ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/area%2F.."],
+        ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/%252e%252e"],
+        ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/%2525252525252e"],
         [],
     ],
 )
@@ -339,6 +343,26 @@ def test_a_hostname_pins_the_child_host(granted, rows, spawned) -> None:
     assert result.ok
     assert spawned[0]["env"]["GH_HOST"] == "ghe.example.test"
     assert rows[0]["resources"] == f"{PULL} host=ghe.example.test"
+
+
+def test_an_encoded_slash_in_a_real_name_still_matches() -> None:
+    for name in ("area%2Fui", "kind%2Fbug%20fix", "100%25"):
+        args = ["api", "--method", "DELETE", f"repos/o/r/issues/1/labels/{name}"]
+        assert catalog.match(args, catalog.COMMAND_IDS) is not None, name
+
+
+def test_a_host_matches_whatever_its_case(granted, rows, spawned, monkeypatch) -> None:
+    result = _sdk().run(["api", "repos/o/r/pulls/7", "--hostname", "GHE.Example.Test"])
+    assert result.ok
+    assert spawned[-1]["env"]["GH_HOST"] == "ghe.example.test"
+    assert rows[0]["resources"] == f"{PULL} host=ghe.example.test"
+    assert _sdk().run(["api", "user", "--jq", ".login"], pin_host="GitHub.com").ok
+    assert spawned[-1]["env"]["GH_HOST"] == "github.com"
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.source_providers.hosts.github_hosts_blocking",
+        lambda: frozenset({"GHE.Example.Test"}),
+    )
+    assert _sdk().run(["api", "repos/o/r/pulls/7", "--hostname", "ghe.example.test"]).ok
 
 
 def test_a_pin_host_of_github_com_pins_the_child_host(granted, spawned) -> None:
