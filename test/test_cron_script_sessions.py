@@ -324,7 +324,11 @@ class TestCloseSession:
         """Another creator's slot, and a slot that is not open (a second close)."""
         body = json.dumps({"error": "refused", "code": code}).encode()
         gateway.answers[("DELETE", "/api/chat/slots/owner-tab")] = urllib.error.HTTPError(
-            "http://127.0.0.1:7788/api/chat/slots/owner-tab", status, "Refused", {}, io.BytesIO(body)
+            "http://127.0.0.1:7788/api/chat/slots/owner-tab",
+            status,
+            "Refused",
+            {},
+            io.BytesIO(body),
         )
 
         with pytest.raises(RuntimeError, match=rf"close_session\(\) failed: HTTP {status}.*{code}"):

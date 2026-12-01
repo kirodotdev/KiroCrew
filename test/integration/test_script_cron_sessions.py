@@ -40,6 +40,10 @@ transcript closed in History, where the owner reopens it. The owner's slot and
 another job's slot are refused and stay open, a second close is refused, and a
 close reaches a running turn, a session the owner typed in, a session a crashed
 run left open and a session restored by a restart.
+
+The switch group pins what ``agent.session_control`` does not gate: with it off,
+a sandboxed cron still reaches project, workspace, agent, fork and close on a
+slot it opened, and is still refused opening a chat or sending a turn.
 """
 
 from __future__ import annotations
@@ -1102,3 +1106,65 @@ async def test_a_cron_closes_its_session_after_a_gateway_restart(
         assert key not in gw.state._slots
         meta = await _persisted_meta(gw, key)
         assert meta.get("closed") is True, meta
+
+
+# ── the session-control switch and a cron's own slot ──
+
+#: The own-slot routes of ``sandboxed_internal_caller.OWN_SLOT_ROUTES``, as
+#: ``(method, path after the slot, body, the handler's own answer)``. The fork
+#: handler answers an empty chat with its own ``no_messages_to_fork``, which a
+#: caller only reaches once the checkpoint has admitted it.
+_OWN_SLOT_ROUTES = [
+    ("POST", "/project", {"project": ""}, (200, None)),
+    ("POST", "/workspace", {"workspace": "default"}, (200, None)),
+    ("POST", "/agent", {"agent": "kirocrew"}, (200, None)),
+    ("POST", "/fork", {}, (400, "no_messages_to_fork")),
+    ("DELETE", "", None, (200, None)),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "suffix", "body", "answer"),
+    _OWN_SLOT_ROUTES,
+    ids=["project", "workspace", "agent", "fork", "close"],
+)
+async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_slot(
+    gateway_boot,
+    integration_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    suffix: str,
+    body: dict | None,
+    answer: tuple[int, str | None],
+) -> None:
+    """With ``agent.session_control`` off the five own-slot routes still admit a cron
+    on a slot it opened, while opening a chat and sending a turn stay refused."""
+    from kiro_crew.dashboard.state import SlotOrigin
+
+    _switch_session_control_off(integration_home)
+    _place_cron_calls(monkeypatch, "sandbox")
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        # The switch refuses the cron's open, so its slot is placed the way a run
+        # before the switch was turned off left it.
+        slot = gw.state.get_or_create_slot("nightly-triage", origin=SlotOrigin.CRON)
+        slot._created_by = f"cron:{_JOB_ID}"
+        headers = gw.mcp_headers(f"cron:{_JOB_ID}")
+
+        resp = await gw.request(
+            method,
+            f"/api/chat/slots/{slot.key}{suffix}",
+            json_body=body,
+            auth=False,
+            headers=headers,
+        )
+
+        text = await resp.text()
+        assert (resp.status, json.loads(text).get("code")) == answer, text
+        await _assert_switched_off_refusal(
+            await _cron_post(gw, "/api/chat/slots", {"name": "Another triage"})
+        )
+        await _assert_switched_off_refusal(
+            await _cron_post(gw, "/api/chat?ws=1", {"slot": slot.key, "message": "Triage."})
+        )
