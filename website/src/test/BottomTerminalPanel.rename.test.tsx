@@ -654,6 +654,7 @@ describe('terminal tab middle-button mousedown (autoscroll guard)', () => {
   const mouseDown = (el: Element, button: number) => {
     const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button })
     fireEvent(el, ev)
+    fireEvent.mouseUp(el, { button })
     return ev
   }
 
