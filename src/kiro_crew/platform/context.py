@@ -17,14 +17,17 @@ See ``docs/system-specs/modules/platform-context.md``.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import hashlib
+import itertools
 import logging
 import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, Tuple, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator, Optional, Tuple, TypeVar
 
 if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
     from kiro_crew.config.loader import KiroCrewConfig
@@ -588,8 +591,12 @@ def governance_generation() -> int:
 
     Read by caches keyed on the active ceiling (see ``_GOVERNANCE_GENERATION``).
     Opaque and comparison-only: callers may test it for equality with a value they
-    stored, never interpret its magnitude.
+    stored, never interpret its magnitude. Inside :func:`scoped_context` it answers
+    that block's own value instead.
     """
+    scoped = _SCOPED.get()
+    if scoped is not None:
+        return scoped.generation
     with _GENERATION_LOCK:
         return _GOVERNANCE_GENERATION
 
@@ -761,6 +768,51 @@ def installed_context() -> Optional[PlatformContext]:
     return _ACTIVE
 
 
+@dataclass(frozen=True, eq=False)
+class _Scope:
+    """One :func:`scoped_context` block: the context it applies and its own generation."""
+
+    ctx: PlatformContext
+    generation: int
+
+
+# The scope the running code is inside, or None.
+_SCOPED: "contextvars.ContextVar[Optional[_Scope]]" = contextvars.ContextVar(
+    "kiro_crew_scoped_platform_context", default=None
+)
+# Scope generations count DOWN from -1, so none can equal an installed generation
+# (which counts up from 0) or another scope's.
+_SCOPE_GENERATIONS = itertools.count(-1, -1)
+
+
+def active_scope() -> Optional[object]:
+    """The :func:`scoped_context` block the caller runs inside, or ``None``.
+
+    An opaque identity, compared with ``is``: a process-wide cache holds a separate
+    entry per scope, so nothing computed under a scope is served outside it.
+    """
+    return _SCOPED.get()
+
+
+@contextlib.contextmanager
+def scoped_context(ctx: PlatformContext) -> Iterator[PlatformContext]:
+    """Make :func:`current_context` answer *ctx* inside the block, and install nothing.
+
+    For a process that runs no boot and applies an edition's policy to one call (the
+    MCP gateway daemon wrapping a shared backend): readers outside the block, other
+    threads included, keep their own answer, and the fail-closed refusal still holds
+    for them. Inside the block :func:`governance_generation` answers the block's own
+    value, so a cache keyed on it never shares an entry across the boundary. Nothing
+    process-wide moves: neither the process's generation nor the install hooks, which
+    announce a context the whole process now runs under and a scope is not one.
+    """
+    token = _SCOPED.set(_Scope(ctx, next(_SCOPE_GENERATIONS)))
+    try:
+        yield ctx
+    finally:
+        _SCOPED.reset(token)
+
+
 def current_context() -> PlatformContext:
     """Return the active context, lazily building the standalone default.
 
@@ -786,7 +838,12 @@ def current_context() -> PlatformContext:
     with no security overlay or credential redaction — refuse to compose and
     raise :class:`PlatformCompositionError`.  Defense-in-depth so a future
     swallowing caller cannot reintroduce the silent fail-open.
+
+    Inside :func:`scoped_context` the scoped context is returned before any of this.
     """
+    scoped = _SCOPED.get()
+    if scoped is not None:
+        return scoped.ctx
     if _ACTIVE is None:
         # deferred (not a cycle): keep config import off the module-load path so
         # importing kiro_crew.platform stays cheap; only the lazy-default path needs it.

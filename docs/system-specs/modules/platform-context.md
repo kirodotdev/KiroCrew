@@ -213,6 +213,26 @@ installs the context. `bootstrap_context`:
    names no destination still resolves `DEFAULT_PROVIDER`, which stays unregistered,
    and gets a 503; a companion edition registers its own destination instead).
 
+The MCP gateway daemon, which runs no boot and no policy refresh, installs no context
+at all. Before each shared-backend wrap (`backend._sandboxed_backend_argv`) it calls
+`compose_policy_context_unbooted()`, which composes the context boot would (steps 1 to
+3, `_composed_and_checked`, which installs nothing), keeps only its
+`UNBOOTED_POLICY_SLOTS` over the public defaults and returns it without installing it, and the wrap runs inside `scoped_context(policy)` on
+the worker thread that builds it: `current_context()` answers that context there and
+nowhere else, so every other reader in the daemon (the telemetry ceiling included)
+keeps its own answer and the fail-closed refusal. Inside the scope
+`governance_generation()` answers the scope's own value (scopes count down from -1, so
+none equals the process's), and `governance_profiles` reads a profile store of the
+scope's own (`_store()`, seeded from the process store's snapshot and publishing no
+profile generation): nothing cached under the scope's ceiling, the process-wide profile
+snapshot included, is served outside it, and a profiles directory that cannot be
+enumerated keeps the same last-known-good profiles inside the scope as outside. Nothing
+process-wide moves: no generation, no install or invalidation hook. Composed afresh for every wrap, so a
+ceiling tightened since (keystone edit, central-policy cache) binds the next shared
+backend; a refused composition refuses the share. Where the process's own context
+already answers (booted, installed or the standalone default) it returns `None` and the
+wrap runs unscoped, on the process's own state, profile store included.
+
 ## Profile resolution
 
 `resolve_profile(cfg, *, entry_points)` precedence (first match wins):

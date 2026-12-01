@@ -12,10 +12,11 @@ the default context under the enterprise profile (see
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Sequence, cast
+from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
 from kiro_crew import edition
 from kiro_crew.platform.context import (
@@ -111,6 +112,100 @@ def boot_platform(cfg: "KiroCrewConfig") -> PlatformContext:
         ctx = bootstrap_context(cfg)
         _BOOTED = True
         return ctx
+
+
+#: The slots the backend SDK's own controls read, and so the only edition parts a
+#: process that runs no boot installs: the sandbox's dirs and session masks, the
+#: credential PATTERNS the redaction applies (a policy that holds no secret), the
+#: security floor, the operator-switchable denied rules, the executable resolver
+#: the sandbox wrapper asks, and the governance ceiling. Every other slot is the
+#: public default, so no edition identity, token-vending, browser-cookie, model,
+#: speech, tunnel or remote-launch provider is reachable through that process's
+#: context.
+UNBOOTED_POLICY_SLOTS: tuple[str, ...] = (
+    "sandbox",
+    "credentials",
+    "security",
+    "denied_rules",
+    "agent_executable",
+    "governance",
+)
+
+
+def _policy_only(composed: PlatformContext, cfg: "KiroCrewConfig") -> PlatformContext:
+    """The public default context carrying only *composed*'s :data:`UNBOOTED_POLICY_SLOTS`."""
+    default = build_default_context(cfg, profile=composed.profile)
+    kept = {slot: getattr(composed, slot) for slot in UNBOOTED_POLICY_SLOTS}
+    return dataclasses.replace(default, **kept)
+
+
+def resolve_context_unbooted() -> PlatformContext:
+    """The active context for a process that runs no boot, composing it if needed.
+
+    For code that reaches the sandbox and redaction chokepoints in a process that is
+    not a gateway: a spawned app backend calling the backend SDK. An installed
+    context, or the standalone default :func:`current_context` builds, is returned
+    as it is. On a profile with no installed context, where :func:`current_context`
+    refuses, the context boot would install is composed and checked exactly as boot
+    does it (:func:`_composed_and_checked`: discovery, the contract version, the
+    security floor and every ceiling gate), and only its
+    :data:`UNBOOTED_POLICY_SLOTS` are installed, over the public default for every
+    other slot: the process gets the edition's policy and none of its credential
+    providers. None of boot's registrations run, so this process gains no edition
+    ACP backend, no ``agent_backend`` narrowing and no publish provider, and
+    ``_BOOTED`` stays unset: a later :func:`boot_platform` still boots in full. A composition boot
+    would refuse raises the same ``PlatformCompositionError``, and nothing is
+    installed. Blocking (it loads config and may load the companion): call it off
+    the event loop.
+    """
+    try:
+        return current_context()
+    except PlatformCompositionError:
+        pass
+    with _BOOT_LOCK:
+        # Another thread may have installed one while this one waited.
+        try:
+            return current_context()
+        except PlatformCompositionError:
+            pass
+        # deferred (not a cycle): the config loader stays off this module's import path.
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig.load()
+        ctx = _policy_only(_composed_and_checked(cfg), cfg)
+        set_context(ctx)
+        return ctx
+
+
+def compose_policy_context_unbooted() -> Optional[PlatformContext]:
+    """:func:`resolve_context_unbooted`'s context, composed afresh and NOT installed.
+
+    For a long-lived process that runs no boot and no policy refresh (the MCP gateway
+    daemon): it applies the result to one call through
+    :func:`~kiro_crew.platform.context.scoped_context`, so every other
+    ``current_context()`` reader in that process keeps its own answer, and each call
+    composes again, so a ceiling tightened since the last one binds the next.
+    ``None`` when the process's own context already answers (installed, or the
+    standalone default): the call then needs no scope and reads the process's own
+    state, profile store included. A composition boot would refuse raises
+    ``PlatformCompositionError``. Blocking: call it off the event loop.
+    """
+    try:
+        current_context()
+        return None
+    except PlatformCompositionError:
+        pass
+    with _BOOT_LOCK:
+        try:
+            current_context()
+            return None
+        except PlatformCompositionError:
+            pass
+        # deferred (not a cycle): the config loader stays off this module's import path.
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig.load()
+        return _policy_only(_composed_and_checked(cfg), cfg)
 
 
 def compose_telemetry_provider(cfg: "KiroCrewConfig") -> "TelemetryProvider":
@@ -468,14 +563,14 @@ def _refresh_stt_for_edition(cfg: "KiroCrewConfig") -> None:
         )
 
 
-def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
-    """Build, validate, install, and return the active platform context.
+def _composed_and_checked(cfg: "KiroCrewConfig") -> PlatformContext:
+    """The context boot installs, built and validated, with nothing installed yet.
 
-    Standalone: returns the all-defaults context.  LTS build with no
-    companion: the all-defaults context under the enterprise profile.  Otherwise
-    non-standalone: discovers the companion context (fail-closed), validates the
-    contract version and the ADD-only security floor, then installs it as the
-    process-global context.
+    Standalone: the all-defaults context.  LTS build with no companion: the
+    all-defaults context under the enterprise profile.  Otherwise non-standalone:
+    the companion context (fail-closed discovery), with the contract version and
+    the ADD-only security floor checked.  Every gate below runs on the final
+    context, so a caller that installs the answer installs only what boot would.
     """
     eps = plugin_entry_points()
     profile = resolve_profile(cfg, entry_points=eps)
@@ -519,7 +614,17 @@ def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
     from kiro_crew.speech_providers import validate_speech_registry
 
     validate_speech_registry(ctx.speech)
+    return ctx
 
+
+def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
+    """Build, validate, install, and return the active platform context.
+
+    :func:`_composed_and_checked`, installed as the process-global context, then
+    the registrations a booted process runs once (edition ACP backends, the
+    ``agent_backend`` narrowing, publish providers) and the edition's STT re-read.
+    """
+    ctx = _composed_and_checked(cfg)
     set_context(ctx)
 
     from kiro_crew.config.sections_stt import warn_deferred_stt_providers
