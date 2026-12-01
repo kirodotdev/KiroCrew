@@ -144,6 +144,7 @@ export type {
   GovernancePolicyData,
   PostureItem,
   PostureControl,
+  SandboxPosture,
   SecurityPostureData,
   TrustedAppsData,
   TrustedAppsRevokeResult,
