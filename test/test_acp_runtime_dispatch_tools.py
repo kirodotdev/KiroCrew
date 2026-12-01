@@ -21,7 +21,7 @@ from acp_runtime_helpers import (
     _stop_reader,
 )
 
-from kiro_crew.acp import session_handle_dispatch
+from kiro_crew.acp import session_handle_dispatch, session_handle_lifecycle
 from kiro_crew.acp.runtime import AcpSessionHandle
 from kiro_crew.acp.types import METHOD_SESSION_UPDATE
 from kiro_crew.testing.clock import ManualClock
@@ -391,7 +391,7 @@ async def test_tool_stall_cancels_session_not_runtime(monkeypatch):
     session/cancel (so co-tenant sessions on the shared runtime survive), NOT by
     killing the runtime process. The turn ends with stop_reason 'tool_stall'."""
     from kiro_crew.acp.session_handle import WatchdogSettings
-    from kiro_crew.acp.types import EVENT_COMPLETE
+    from kiro_crew.acp.types import EVENT_COMPLETE, JsonRpcMessage
 
     rt, reader, _ = _make_runtime()
     q = _register(rt, "sA")
@@ -412,14 +412,28 @@ async def test_tool_stall_cancels_session_not_runtime(monkeypatch):
     clock.install(monkeypatch, session_handle_dispatch)
 
     class _SilentQueue:
+        def __init__(self) -> None:
+            self.items: list[JsonRpcMessage] = []
+
         async def get(self):
+            if self.items:  # the answer to the cancel
+                return self.items.pop(0)
             clock.advance(0.06)
             raise asyncio.TimeoutError
 
+        def put_nowait(self, item: JsonRpcMessage) -> None:
+            self.items.append(item)
+
         def qsize(self) -> int:
-            return 0  # always empty; TOCTOU guard sees no new frames
+            return len(self.items)  # TOCTOU guard sees no new frames
 
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+
+    async def _answer(method, *args, **kwargs):
+        if method == "session/cancel":  # the engine ends the cancelled prompt
+            handle._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
+
+    rt.send_notification.side_effect = _answer
 
     events = []
     async for ev in handle._dispatch_events(req_id=1, timeout=30.0):
@@ -439,9 +453,11 @@ async def test_tool_stall_cancels_session_not_runtime(monkeypatch):
 async def test_tool_stall_recovery_completes_even_if_cancel_fails(monkeypatch):
     """If session/cancel raises or times out (an unresponsive runtime is likely
     right after a stall), the watchdog must still complete the turn — the
-    bounded wait_for + except must not let recovery hang or bubble."""
+    bounded wait_for + except must not let recovery hang or bubble. Nothing
+    answers the stalled prompt then, so the turn ends in stale recovery once the
+    cancel grace runs out."""
     from kiro_crew.acp.session_handle import WatchdogSettings
-    from kiro_crew.acp.types import EVENT_COMPLETE
+    from kiro_crew.acp.types import EVENT_COMPLETE, STOP_REASON_STALE_RECOVER
 
     rt, reader, _ = _make_runtime()
     q = _register(rt, "sA")
@@ -456,9 +472,11 @@ async def test_tool_stall_recovery_completes_even_if_cancel_fails(monkeypatch):
     # cancel() fails (stands in for the wait_for timeout path — both raise into
     # the same except Exception).
     handle.cancel = AsyncMock(side_effect=RuntimeError("runtime unresponsive"))  # type: ignore[method-assign]
+    handle._cancel_grace_secs = 0.05
 
     clock = ManualClock()
     clock.install(monkeypatch, session_handle_dispatch)
+    clock.install(monkeypatch, session_handle_lifecycle)  # the grace wait's clock
 
     class _SilentQueue:
         async def get(self):
@@ -476,7 +494,7 @@ async def test_tool_stall_recovery_completes_even_if_cancel_fails(monkeypatch):
 
     handle.cancel.assert_awaited_once()
     assert events and events[-1].kind == EVENT_COMPLETE
-    assert events[-1].stop_reason == "error: tool stall"
+    assert events[-1].stop_reason == STOP_REASON_STALE_RECOVER
 
 
 @pytest.mark.asyncio

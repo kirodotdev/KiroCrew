@@ -27,7 +27,7 @@ from kiro_crew.acp.liveness import (
 )
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.session_handle import AcpSessionHandle
-from kiro_crew.acp.types import STOP_REASON_TOOL_STALL
+from kiro_crew.acp.types import STOP_REASON_TOOL_STALL, JsonRpcMessage
 from kiro_crew.dashboard.state import build_tool_stall_recovery_prompt
 from kiro_crew.testing.ids import unallocatable_pids
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
@@ -1318,6 +1318,10 @@ def test_native_subagent_roster_revokes_cleanup_tenancy_but_not_liveness(
     assert alone.stalled_shell_tree(RUNTIME) == []
 
 
+#: The engine's answer to the stalled prompt (request 1) once it took the cancel.
+_CANCELLED_ANSWER = JsonRpcMessage(id=1, result={"stopReason": "cancelled"})
+
+
 def _handle(tool: ToolCallState) -> AcpSessionHandle:
     runtime = MagicMock()
     runtime.pid = RUNTIME
@@ -1403,11 +1407,12 @@ async def test_stalled_shell_is_cancelled_then_its_tree_is_terminated(
         return 1
 
     monkeypatch.setattr(platform_compat, "terminate_pids_pinned", terminate)
+    handle._queue.put_nowait(_CANCELLED_ANSWER)
 
     events = [
         event
         async for event in handle._end_stalled_tool(
-            liveness.VERDICT_UNKNOWN, "shell child flat", 700.0
+            liveness.VERDICT_UNKNOWN, "shell child flat", 700.0, req_id=1
         )
     ]
 
@@ -1431,11 +1436,12 @@ async def test_mcp_stall_never_terminates_a_process(monkeypatch: pytest.MonkeyPa
         lambda *args, **kwargs: pytest.fail("an MCP stall must not signal a process"),
         raising=False,
     )
+    handle._queue.put_nowait(_CANCELLED_ANSWER)
 
     events = [
         event
         async for event in handle._end_stalled_tool(
-            liveness.VERDICT_UNKNOWN, "mcp subtree flat", 700.0
+            liveness.VERDICT_UNKNOWN, "mcp subtree flat", 700.0, req_id=1
         )
     ]
 

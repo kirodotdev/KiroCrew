@@ -571,11 +571,14 @@ Inside a step (`task_executor.execute_task(..., taskq=handle)`):
   `reclaim`s the row under a NEW generation -- the interrupted turn's late
   writes are fenced as `stale_result` -- and re-runs the turn with a prompt that
   names the stall. A turn that ends because a call's own silence timer ran
-  out never reaches this arm while its continuation budget lasts: the step's
-  stream runs through `continue_timed_out_calls`, which tells the same session
-  the call timed out and goes on with the model's answer inside the same turn,
-  at most `STOP_RECOVERY_MAX_RETRIES` times, the completion's usage summed over
-  both prompts. `execute_task` is a coroutine on the gateway loop, so every
+  out never reaches this arm while its continuation budget lasts, unless the
+  engine leaves the stall's cancel unanswered: that turn ends `stale_recover`,
+  so the step resets the session and re-runs as after any stall (see
+  [acp-client](acp-client.md), "The stall end waits for the cancel's answer").
+  Otherwise `continue_timed_out_calls`, which the step's stream runs through,
+  tells the same session the call timed out and goes on with the model's answer
+  inside the same turn, at most `STOP_RECOVERY_MAX_RETRIES` times, the
+  completion's usage summed over both prompts. `execute_task` is a coroutine on the gateway loop, so every
   handle write it makes goes through an `*_async` seam (`recovering_async`,
   `running_async`) and every answer read through `recorded_answer_async` /
   `consume_answer_async`: the DB half runs on the store's writer thread, the

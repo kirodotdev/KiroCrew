@@ -182,7 +182,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_emit_tool_interrupted_sel": ("function", False, "866fc4f75f7c", "session_handle_updates"),
     "_emit_watchdog_metric": ("function", False, "8cf581201a27", "session_handle_watchdog"),
     "_end_human_wait": ("function", False, "b60c5fea256e", "session_handle_watchdog"),
-    "_end_stalled_tool": ("function", "agen", "b1d688a00791", "session_handle_watchdog"),
+    "_end_stalled_tool": ("function", "agen", "f2408b09ee3f", "session_handle_watchdog"),
     "_feed_advertised_model_cache": (
         "function",
         False,
