@@ -13,32 +13,31 @@ const raw = Array.from(shell.scripts).find(s => s.textContent?.includes('__mcThe
 const script = raw.replaceAll('%BASE_URL%', '/proxy/kc/')
 
 const KEYS = ['mc-theme', 'mc-color-theme', 'mc-lang', 'mc-onboarded', 'mc-import-onboarded', 'mc-liquid-glass', 'mc-liquid-glass-seeded']
+const ASKED = 'mc-theme-boot-early'
 const BOOT = {
   mode: 'dark', color: 'amber', language: 'zh-CN', translucent_panels: 'on',
   onboarded: true, import_onboarded: true, schedule_light: '', schedule_dark: '',
 }
 
-type W = Window & { __mcThemeBoot?: Promise<Response> }
+type W = Window & { __mcThemeBoot?: Promise<Response>; __mcAppRendering?: boolean }
 
 let fetchMock: ReturnType<typeof vi.fn>
 const run = () => new Function(script)()
 const settle = () => new Promise(r => setTimeout(r, 0))
 
 beforeEach(() => {
-  for (const k of KEYS) localStorage.removeItem(k)
+  for (const k of [...KEYS, ASKED]) localStorage.removeItem(k)
   delete (window as W).__mcThemeBoot
+  delete (window as W).__mcAppRendering
   delete document.documentElement.dataset.reduceTransparency
-  const root = document.createElement('div')
-  root.id = 'root'
-  document.body.replaceChildren(root)
   fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify(BOOT), { status: 200 })))
   vi.stubGlobal('fetch', fetchMock)
 })
 afterEach(() => {
   vi.unstubAllGlobals()
-  for (const k of KEYS) localStorage.removeItem(k)
+  for (const k of [...KEYS, ASKED]) localStorage.removeItem(k)
   delete (window as W).__mcThemeBoot
-  document.body.replaceChildren()
+  delete (window as W).__mcAppRendering
 })
 
 describe('index.html early theme boot', () => {
@@ -75,24 +74,33 @@ describe('index.html early theme boot', () => {
     expect(localStorage.getItem('mc-import-onboarded')).toBeNull()
   })
 
-  it('leaves an answer that lands after the app rendered to the app', async () => {
+  it('leaves an answer that lands once the first render started to the app', async () => {
     run()
-    document.getElementById('root')!.append(document.createElement('div'))
+    // main.tsx sets this right before the first render reads the keys.
+    ;(window as W).__mcAppRendering = true
     await settle()
     for (const k of KEYS) expect(localStorage.getItem(k)).toBeNull()
     expect(document.documentElement.dataset.reduceTransparency).toBeUndefined()
+    expect(localStorage.getItem(ASKED)).toBe('1')
   })
 
-  it('asks nothing when the browser already holds every key', () => {
-    localStorage.setItem('mc-theme', 'dark')
-    localStorage.setItem('mc-color-theme', 'amber')
-    localStorage.setItem('mc-lang', 'en')
-    localStorage.setItem('mc-onboarded', '1')
-    localStorage.setItem('mc-import-onboarded', '1')
-    localStorage.setItem('mc-liquid-glass-seeded', '1')
+  it('asks early only once per browser', async () => {
     run()
-    expect(fetchMock).not.toHaveBeenCalled()
+    await settle()
+    expect(localStorage.getItem(ASKED)).toBe('1')
+    delete (window as W).__mcThemeBoot
+    // A workspace that never saved a mode leaves mc-theme absent for good.
+    localStorage.removeItem('mc-theme')
+    run()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
     expect((window as W).__mcThemeBoot).toBeUndefined()
+  })
+
+  it('asks again on the next load when the early answer was not ok', async () => {
+    fetchMock.mockImplementationOnce(() => Promise.resolve(new Response('busy', { status: 503 })))
+    run()
+    await settle()
+    expect(localStorage.getItem(ASKED)).toBeNull()
   })
 })
 

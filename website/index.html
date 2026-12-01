@@ -38,17 +38,20 @@
     // while the entry module is still loading, and seed the keys the app's own boot
     // handling writes (useTheme.tsx, LanguageProvider, utils/liquidGlass.ts): the
     // first render then already has the workspace's look. Only an ABSENT key is
-    // written, and only while #root is still empty, i.e. before the app has read
-    // any of them; an answer that lands later is left to the app, as before. The
-    // app reuses this response (api/client/themes.ts), so the gateway is asked once.
+    // written, and only before main.tsx starts the first render (it sets
+    // __mcAppRendering); an answer that lands later is left to the app, as before.
+    // The app reuses this response (api/client/themes.ts), so the gateway is asked
+    // once. A browser asks this way once: a workspace that never saved a mode or a
+    // language leaves those keys absent for good, and its later loads would
+    // otherwise all ask early, ahead of the entry module's own downloads.
     try {
-      var bootKeys = ['mc-theme', 'mc-color-theme', 'mc-lang', 'mc-onboarded', 'mc-import-onboarded', 'mc-liquid-glass-seeded']
-      if (bootKeys.some(function (k) { return localStorage.getItem(k) === null })) {
+      if (localStorage.getItem('mc-theme-boot-early') === null) {
         // %BASE_URL%: this runs before the app rebases fetch onto a sub-path mount.
         window.__mcThemeBoot = fetch('%BASE_URL%api/theme/boot')
         window.__mcThemeBoot.then(function (r) { return r.ok ? r.clone().json() : null }).then(function (d) {
-          var root = document.getElementById('root')
-          if (!d || (root && root.firstChild)) return
+          if (!d) return
+          localStorage.setItem('mc-theme-boot-early', '1')
+          if (window.__mcAppRendering) return
           var absent = function (k) { return localStorage.getItem(k) === null }
           var seed = function (k, v) { if (v && absent(k)) localStorage.setItem(k, v) }
           seed('mc-theme', d.mode)
