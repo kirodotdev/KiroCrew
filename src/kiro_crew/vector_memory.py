@@ -123,6 +123,7 @@ from kiro_crew.vector_memory_member import (  # noqa: F401
     read_member_database_identity,
 )
 from kiro_crew.vector_memory_runtime import bulk_ingest as _bulk_ingest
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache  # noqa: F401
 from kiro_crew.vector_memory_runtime import derived_state as _derived_state
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import embedding_repair as _embedding_repair
@@ -709,6 +710,12 @@ class VectorMemoryStore:
         # episodic row. Backs the debounce in _touch_last_accessed; swept when it
         # grows past _LAST_ACCESSED_CACHE_MAX.
         self._last_accessed_touch: dict[str, float] = {}
+        # Row counts with the change token they were counted under, the rows the
+        # access stamp changed, which the token leaves out, and the number of
+        # connection swaps, which keeps two connections' tokens apart (see count_cache).
+        self._count_cache: dict[str, tuple[object, object]] = {}
+        self._count_cache_ignored = 0
+        self._connection_generation = 0
         # Retrieval tunables above are copies of the memory.* config, so a write to
         # config.json reaches them only through reconfigure(). Registered here (the
         # store is long-lived and read on the retrieval hot path, so point-of-use

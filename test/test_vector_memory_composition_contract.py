@@ -65,6 +65,7 @@ STORE_LOGGER = "kiro_crew.vector_memory"
 RUNTIME_MODULES = frozenset(
     {
         "bulk_ingest",
+        "count_cache",
         "derived_state",
         "embedding",
         "embedding_repair",
