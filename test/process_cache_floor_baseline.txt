@@ -69,7 +69,6 @@ apps/builtins/dev_fleet/repository.py::_REPO_CFG_UNREADABLE_MSG
 apps/builtins/dev_fleet/repository.py::_REPO_INVALID_MSG
 apps/builtins/dev_fleet/repository.py::_UPSTREAM_REMOTE
 apps/builtins/dev_fleet/runtime.py::_BUILD_PATH_CACHE
-apps/builtins/dev_fleet/runtime.py::_TRUSTED_BIN_CACHE
 apps/builtins/dev_fleet/worktree_ops.py::_prune_task
 apps/builtins/dev_fleet/worktree_ops.py::_refresher_task
 apps/builtins/dev_fleet/worktree_ops_sync.py::_SYNC_RID
