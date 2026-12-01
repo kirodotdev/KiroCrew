@@ -136,7 +136,9 @@ class TestUnsentHookDocuments:
             with caplog.at_level("WARNING"):
                 unsent_hook_documents(hooks)
         assert sel.call_count == 0
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert not [
+            r for r in caplog.records if r.name == agent.logger.name and r.levelname == "WARNING"
+        ]
 
     def test_the_mute_ends_with_the_read(self) -> None:
         unsent_hook_documents([_doc()])

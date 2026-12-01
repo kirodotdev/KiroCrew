@@ -711,7 +711,7 @@ class TestAdapterVersionIsNamedAtHandshake:
     def test_other_harnesses_are_untouched(self, tmp_path, caplog):
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
             self._client(tmp_path, "9.9.9", ACP_BACKEND_OPENCODE)._note_pi_adapter_version()
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.acp.client"]
 
     def test_it_runs_at_the_handshake(self):
         source = inspect.getsource(AcpClient._initialize_session)

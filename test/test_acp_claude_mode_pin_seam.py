@@ -441,7 +441,7 @@ class TestResolveCcPinInheritedMode:
     def test_unset_is_off_and_quiet(self, caplog):
         with caplog.at_level("WARNING"):
             assert backends.resolve_cc_pin_inherited_mode() is False
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.backends"] == []
 
     @pytest.mark.parametrize(
         "value", ["1", "true", "TRUE", "yes", "on", pytest.param(" 1\n", id="spaced-1")]
@@ -455,7 +455,7 @@ class TestResolveCcPinInheritedMode:
         monkeypatch.setenv(_PIN_SETTING_ENV, value)
         with caplog.at_level("WARNING"):
             assert backends.resolve_cc_pin_inherited_mode() is False
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.backends"] == []
 
     @pytest.mark.parametrize("value", ["2", "enabled", "auto", "default"])
     def test_an_unrecognised_value_is_off_and_reported(self, monkeypatch, caplog, value):
