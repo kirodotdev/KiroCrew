@@ -28,7 +28,7 @@ Import-light on purpose: imported from ``acp/client.py`` and
 ``acp/session_provider.py`` (hot paths) and must not pull in config loading.
 The only non-stdlib imports are ``platform_compat`` (process start tokens for
 the PID-recycle guard), ``executors`` (offloads the /proc token read from the
-event loop), and ``mcp_gateway.transport`` — all already in the
+event loop), ``loop_lock`` (stdlib only) and ``mcp_gateway.transport`` — all already in the
 ``transport -> platform_compat -> executors`` chain, which reaches no config
 loader; transport is needed because the endpoint is a unix socket on POSIX
 and a named pipe on Windows, and this module must not know which.
@@ -46,6 +46,7 @@ from typing import Any, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_gateway import transport
 
 logger = logging.getLogger(__name__)
@@ -186,6 +187,19 @@ async def _send_claim_inner(
         acp_backend,
         sandbox_mode,
     )
+    # Remembered before the wait for the lock, with no await between the two: a
+    # claim that times out behind a replay is still the one the next replay
+    # sends, and claims take the lock in the order they were remembered.
+    if stub_session_token:
+        _remember_claim(stub_session_token, frame)
+    async with _CLAIM_ORDER:
+        return await _send_claim_frame(socket_path, frame)
+
+
+async def _send_claim_frame(socket_path: str, frame: dict) -> bool:
+    """Write one built claim *frame* and read the daemon's answer. Unbounded."""
+    pid = frame["pid"]
+    session_key = frame["caller"]["session_key"]
     reader, writer = await transport.connect(socket_path)
     try:
         writer.write(json.dumps(frame).encode("utf-8") + b"\n")
@@ -404,15 +418,44 @@ _BOUND_AGENTS: "OrderedDict[str, tuple[int, Optional[str], frozenset[str]]]" = O
 _CONFINED_BINDINGS: set[str] = set()
 
 
-def forget_agent_binding(stub_session_token: str) -> None:
-    """Drop a session's remembered agent binding when its session ends.
+#: Orders every claim this process writes: a claim is sent under it, and a
+#: replay reads the frame it sends under it. Without it a replay could deliver an
+#: older frame after a rekey's newer one was answered, and the daemon would name
+#: the session that gave the runtime up until the next claim.
+_CLAIM_ORDER = LoopBoundLock()
 
-    Called from the session teardown that retires the token, so the cache holds
+#: ``stub_session_token`` -> the last claim frame built for it, most recent last,
+#: so :func:`replay_claims` can name every live session to a daemon that
+#: restarted. The frame is kept whole: it carries the runtime's start token as
+#: read when the claim was made, so a replay never re-authorizes a recycled pid.
+_SENT_CLAIMS: "OrderedDict[str, dict]" = OrderedDict()
+
+
+def _remember_claim(stub_session_token: str, frame: dict) -> None:
+    """Keep *frame* as the claim to replay for this token; bounded like the bindings.
+
+    Past :data:`MAX_SESSION_BINDINGS` only a claim whose runtime process is gone
+    is dropped, for the reason :func:`_evict_dead_bindings_over_cap` gives.
+    """
+    _SENT_CLAIMS.pop(stub_session_token, None)
+    _SENT_CLAIMS[stub_session_token] = frame
+    for token, kept in list(_SENT_CLAIMS.items()):
+        if len(_SENT_CLAIMS) <= MAX_SESSION_BINDINGS:
+            return
+        if not platform_compat.pid_exists(kept["pid"]):
+            _SENT_CLAIMS.pop(token, None)
+
+
+def forget_agent_binding(stub_session_token: str) -> None:
+    """Drop a session's remembered agent binding and claim when its session ends.
+
+    Called from the session teardown that retires the token, so the caches hold
     only live sessions and a long-lived one is never pushed out by newer ones.
     """
     if stub_session_token:
         _BOUND_AGENTS.pop(stub_session_token, None)
         _CONFINED_BINDINGS.discard(stub_session_token)
+        _SENT_CLAIMS.pop(stub_session_token, None)
 
 
 def _evict_dead_bindings_over_cap() -> None:
@@ -667,5 +710,47 @@ async def replay_agent_bindings(socket_path: Optional[str]) -> int:
     sent = 0
     for token, (pid, start_id, agents) in list(_BOUND_AGENTS.items()):
         if await send_agent_binding(socket_path, pid, token, agents, pid_start_id=start_id):
+            sent += 1
+    return sent
+
+
+async def replay_claims(socket_path: Optional[str]) -> int:
+    """Re-send the last claim of every live session to the daemon on *socket_path*.
+
+    A restarted daemon holds no token -> session claims (they live only in its
+    memory), and it refuses a stub whose token nothing names rather than
+    resolving it from the process tree. Until the session's next turn pushes its
+    claim again, every identity-bound tool call of the turn in flight is refused.
+    The gateway calls this with :func:`replay_agent_bindings`, the moment a daemon
+    it spawned is serving. Returns how many claims were sent.
+
+    Each frame is read and written under :data:`_CLAIM_ORDER`, so a rekey of the
+    same token cannot be answered between the two and then be overwritten by the
+    older frame. A session whose runtime process is gone is dropped, not named:
+    its pid may belong to another process by now. A daemon that does not answer
+    within the claim budget ends the replay, so the agent bindings are not kept
+    waiting behind one timeout per session.
+    """
+    if not socket_path:
+        return 0
+    sent = 0
+    for token in list(_SENT_CLAIMS):
+        async with _CLAIM_ORDER:
+            frame = _SENT_CLAIMS.get(token)
+            if frame is None:
+                continue
+            if not platform_compat.pid_exists(frame["pid"]):
+                _SENT_CLAIMS.pop(token, None)
+                continue
+            try:
+                await asyncio.wait_for(
+                    _send_claim_frame(socket_path, frame), timeout=_CLAIM_TIMEOUT_SECS
+                )
+            except asyncio.TimeoutError:
+                logger.warning("claim replay stopped: the daemon did not answer in time")
+                return sent
+            except (OSError, ValueError) as exc:
+                logger.warning("claim replay failed: pid=%d: %s", frame["pid"], exc)
+                continue
             sent += 1
     return sent

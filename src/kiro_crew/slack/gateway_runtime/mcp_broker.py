@@ -949,6 +949,10 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
         # A start still being retried counts as a broker here: left running, it
         # would drive the old manager against the socket the new one starts on.
         if self._mcp_gateway_manager is not None or self._mcp_gateway_pending is not None:
+            logger.warning(
+                "mcp-gateway: stopping the gateway daemon: sharing was turned %s",
+                "on" if enabled else "off",
+            )
             await self._stop_mcp_broker()
         if serving:
             await self._init_mcp_gateway(stub_servers=serving)
@@ -1026,6 +1030,17 @@ async def _apply_mcp_stub(self: GatewayOrchestrator, *, launch_approved: bool = 
         changed = configured != serving or (bool(configured) and launch_approved)
         if changed:
             if running:
+                # The daemon's own log shows only that it stopped. Why is known here.
+                parts = []
+                if configured - serving:
+                    parts.append(f"now routed: {', '.join(sorted(configured - serving))}")
+                if serving - configured:
+                    parts.append(f"no longer routed: {', '.join(sorted(serving - configured))}")
+                logger.warning(
+                    "mcp-gateway: stopping the gateway daemon to apply a stub change (%s); "
+                    "open chats are reset",
+                    "; ".join(parts) or "the launch of a routed server was approved or changed",
+                )
                 await self._stop_mcp_broker()
             self._mcp_stub_servers_started = frozenset()
             if configured:
