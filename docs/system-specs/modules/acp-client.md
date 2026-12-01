@@ -6301,7 +6301,11 @@ bytes; CPython 3.12 reads xz with the standard library and zstd with nothing, an
 stock macOS and Windows carry no `zstd` executable), official Node builds from
 nodejs.org verified against that release's `SHASUMS256.txt`, manifest out,
 `provenance.json` beside it (each engine tarball's upstream sha256, each Node
-build's source, any overlay; the installer never reads it), optional `aws s3 cp`.
+build's source, any overlay; the installer never reads it), and an optional
+upload (`--s3` with `--cdn-base`): one `aws s3api put-object --if-none-match '*'`
+per file, so a published object is never replaced. A 412 passes only when the
+bytes `--cdn-base` serves at that key match this run's; different bytes stop the
+upload and ask for a new `--version`.
 For an Amazon Linux 2 release, inputs per Linux architecture (`x64`, `arm64`),
 each pinned by a caller-given sha256, replace that architecture's pieces only:
 `--node-linux-<arch>` publishes a local Node tarball under nodejs.org's name
