@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import FolderConfigModal from '../components/FolderConfigModal'
 import { ApiError } from '../api/apiError'
 import { ChatFolder } from '../types'
+import { pressMouse } from './mousePress'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -988,7 +989,7 @@ describe('FolderConfigModal', () => {
     fireEvent.click(screen.getByTestId('folder-config-browse'))
     const combo = await screen.findByRole('combobox', { name: /project directory path/i })
     fireEvent.change(combo, { target: { value: '/proj/root' } })
-    fireEvent.mouseDown(screen.getByText('Select'))
+    pressMouse(screen.getByText('Select'))
     fireEvent.click(screen.getByTestId('folder-config-submit'))
     await waitFor(() => expect(onSubmit).toHaveBeenCalled())
     const submitted = onSubmit.mock.calls[0][0]
@@ -1237,7 +1238,7 @@ describe('FolderConfigModal', () => {
       // Type an absolute path into the picker's combobox and commit it.
       const combo = await screen.findByRole('combobox', { name: /project directory path/i })
       fireEvent.change(combo, { target: { value: path } })
-      fireEvent.mouseDown(screen.getByText('Select'))
+      pressMouse(screen.getByText('Select'))
     }
 
     it('renders no directory rows for a folder with none', () => {

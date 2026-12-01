@@ -25,6 +25,7 @@ import MemoryBackupsCard from '../pages/overview/MemoryBackupsCard'
 import MemoryRetiredCard from '../pages/overview/MemoryRetiredCard'
 import { MemoryStoreStats, MemoryStoreSwitcher, useMemoryStores } from '../pages/overview/MemoryStoreCard'
 import { waitForMenuFocusRestore } from './focusRestore'
+import { pressMouse } from './mousePress'
 
 /** The header switcher plus the store card that Settings > Store shows for `store`. */
 function StoreHeader({ store, onStoreChange }: { store: string; onStoreChange: (store: string) => void }) {
@@ -250,7 +251,7 @@ describe('memory store picker — the listing', () => {
     await waitFor(() => expect(api.memoryRetired).toHaveBeenCalledWith(CREW_STORE, expect.any(Number)))
     expect(api.memoryBackups).toHaveBeenCalledWith(CREW_STORE)
     // The bot's Settings tab no longer groups by source: that lives in the filters.
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Settings' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Settings' }), { button: 0, ctrlKey: false })
     expect(api.memoryCarve).not.toHaveBeenCalled()
     // Nothing was re-read under the store the user just left, which for the active
     // store means no storeless read either.

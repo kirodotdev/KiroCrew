@@ -76,6 +76,7 @@ import ComposerDockView from './chat/page/ComposerDockView'
 import { dismissFollowupItem } from '../store/chatSlice'
 import { i18nT } from '../i18n/t'
 import { OVERLAY_Z_MAX } from '../lib/themeDecorLayer'
+import { pressMouse } from '../test/mousePress'
 
 type DockProps = Parameters<typeof ComposerDockView>[0]
 
@@ -243,7 +244,7 @@ describe('ComposerDockView', () => {
     expect(options.map(o => o.querySelector('.text-\\[11px\\]')?.textContent ?? null)).toEqual(['chat-9-1785440411', 'chat-8-1785440400', null])
 
     // Mouse and keyboard resume still send the key and the old `title || key`.
-    fireEvent.mouseDown(options[0])
+    pressMouse(options[0])
     expect(handleResumeSession).toHaveBeenLastCalledWith('chat-9-1785440411', 'chat-9-1785440411')
     fireEvent.keyDown(options[1], { key: 'Enter' })
     expect(handleResumeSession).toHaveBeenLastCalledWith('chat-8-1785440400', 'chat-8-1785440400')
