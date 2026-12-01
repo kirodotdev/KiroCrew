@@ -22,8 +22,10 @@ from typing import Any, Container, Mapping
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.apps.agent_mcp_policy_entry import (
+    AmbientMcpUnreadable,
     agent_entry,
     neutralizes_ambient,
+    record_ambient_unreadable,
     record_fail_closed,
     record_policy_applied,
     unreadable_policy,
@@ -107,25 +109,37 @@ def _global_mcp_specs() -> dict[str, Any]:
     The file under the kiro home (``config.paths.kiro_home``: ``KIRO_HOME`` when it
     is set, as it is for a pod, else ``~/.kiro``), the one a session loads, so the
     ambient servers a policy neutralizes are the ones the agent would inherit. It is
-    parsed as JSONC, comments and trailing commas allowed, as the session's own MCP
-    settings reader parses it (``acp.session_mcp``), so a person who commented out a
-    line still has every live server named; a file that does not parse even as JSONC
-    is one that reader refuses too.
+    parsed as the session's own MCP settings reader parses it (``acp.session_mcp``):
+    as JSONC, comments and trailing commas allowed, and an empty file or one with no
+    ``mcpServers`` naming no server.
 
-    Read-only and best-effort: the file belongs to kiro-cli, and a policy merge
-    that cannot read it neutralizes nothing rather than failing app enable.
+    Only an absent file, an empty one and one with no ``mcpServers`` name no server.
+    A file that is there but cannot be read, after the Windows sharing-violation retry
+    (``read_bytes_with_retry``), is not UTF-8, does not parse even as JSONC, or is not
+    an object of servers raises :class:`AmbientMcpUnreadable`, naming the failure and
+    never the content: read as no servers, it would let a policy that must switch the
+    ambient servers off switch off none.
     """
     from kiro_crew.config.paths import kiro_home
 
+    path = kiro_home() / "settings" / "mcp.json"
     try:
-        raw = loads_user_jsonc((kiro_home() / "settings" / "mcp.json").read_text(encoding="utf-8"))
-        specs = raw.get("mcpServers")
-        return dict(specs) if isinstance(specs, dict) else {}
+        raw = read_bytes_with_retry(path)
     except FileNotFoundError:
         return {}
-    except Exception as exc:  # noqa: BLE001 — malformed global file is not our error
-        logger.warning("MCP policy merge: cannot read global mcp.json: %s", exc)
-        return {}
+    except OSError as exc:
+        raise AmbientMcpUnreadable(f"{path.name} cannot be read ({type(exc).__name__})") from exc
+    try:
+        text = strip_utf8_bom(raw.decode("utf-8"))
+        if not text.strip(" \t\r\n"):
+            return {}
+        data = loads_user_jsonc(text)
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise AmbientMcpUnreadable(f"{path.name} is not JSON ({type(exc).__name__})") from exc
+    specs = data.get("mcpServers", {}) if isinstance(data, dict) else None
+    if not isinstance(specs, dict):
+        raise AmbientMcpUnreadable(f"{path.name} holds no object of servers")
+    return dict(specs)
 
 
 def _is_within(candidate: Path, root: Path) -> bool:
@@ -280,6 +294,7 @@ def _apply_agent_mcp_policy(
     *,
     builtin: bool = False,
     app_name: str = "",
+    applied: list[tuple[list[str], list[str]]] | None = None,
 ) -> dict[str, Any]:
     """Merge an app's MCP policy into one materialized agent config.
 
@@ -314,6 +329,13 @@ def _apply_agent_mcp_policy(
 
     What the policy changed is recorded as one ``app_mcp_policy_applied`` event naming
     *app_name*, the agent and the servers it granted and switched off, by name only.
+    With *applied*, the ``(granted, switched_off)`` pair is appended to it instead, so
+    the writer records it only once the spec is written.
+
+    When ``neutralizeAmbient`` is on (by the key or a fail-closed read) and the global
+    file is there but cannot be read, :class:`AmbientMcpUnreadable` is raised after one
+    ``app_mcp_ambient_unreadable`` denial: the servers it must switch off cannot be
+    named, so the agent is not written.
     """
     per_agent = agent_entry(policy, agent_name)
     granted = per_agent.get("servers") or {}
@@ -335,7 +357,18 @@ def _apply_agent_mcp_policy(
     allowed = filtered_allowed
     # Needed by BOTH branches: a policy entry names a server, it does not carry
     # the launch spec, so the real command/args/env come from the ambient config.
-    ambient = _global_mcp_specs()
+    try:
+        ambient = _global_mcp_specs()
+    except AmbientMcpUnreadable as exc:
+        # Every ambient server must be switched off, and none can be named, so the
+        # agent is not written and keeps its last spec; the error is the OSError the
+        # registration reports for a retry. Without the key the merge goes on as it
+        # did: a grant with no launch is skipped, which denies.
+        if neutralize_ambient:
+            record_ambient_unreadable(app_name, agent_name, str(exc))
+            raise
+        logger.warning("MCP policy merge for agent %r: %s", agent_name, exc)
+        ambient = {}
     if neutralize_ambient:
         # Every ambient server the agent neither is granted nor declares itself (its
         # app's own servers, a managed server it references, its template's own),
@@ -477,8 +510,14 @@ def _apply_agent_mcp_policy(
         allowed = without_mcp_refs(allowed, (name,))
         switched_off.append(name)
     # A grant and a switch-off each change what the agent inherits, so both are
-    # recorded, as the auto-approve withholds above are.
-    record_policy_applied(app_name, agent_name, granted=mounted_grants, switched_off=switched_off)
+    # recorded, as the auto-approve withholds above are; a writer passing *applied*
+    # records them once the spec it describes is on disk.
+    if applied is not None:
+        applied.append((mounted_grants, switched_off))
+    else:
+        record_policy_applied(
+            app_name, agent_name, granted=mounted_grants, switched_off=switched_off
+        )
 
     agent_data["mcpServers"] = servers
     agent_data["tools"] = tools
@@ -705,7 +744,10 @@ def _unresolvable_tool_refs(agent_data: dict[str, Any]) -> list[str]:
         # and treating it as resolvable would suppress the one signal that
         # exists for exactly the specs (mochi's) that set this flag.
         return [f"{entry} (server {server!r})" for entry, server in candidates]
-    ambient = set(_global_mcp_specs())
+    try:
+        ambient = set(_global_mcp_specs())
+    except AmbientMcpUnreadable:
+        ambient = set()  # only a warning rests on it, so every candidate is reported
     return [f"{entry} (server {server!r})" for entry, server in candidates if server not in ambient]
 
 
@@ -1236,8 +1278,14 @@ def _register_agents(
                 # the HOST agent's config, not the global mcp.json, so without this
                 # merge the reference dangles and the tool silently never mounts.
                 _materialize_managed_refs(agent_data)
+                applied: list[tuple[list[str], list[str]]] = []
                 merged = _apply_agent_mcp_policy(
-                    agent_data, agent_name, policy, builtin=builtin, app_name=app_name
+                    agent_data,
+                    agent_name,
+                    policy,
+                    builtin=builtin,
+                    app_name=app_name,
+                    applied=applied,
                 )
                 # Enforce permissions.mcpTools: withhold every host-managed tool the
                 # app did not declare via managedToolPolicy.exclude. BEFORE
@@ -1298,6 +1346,13 @@ def _register_agents(
                     if _agent._declined_foreign_spec_write(link_path):
                         continue
                     atomic_write(link_path, json.dumps(merged, indent=2) + "\n")
+                    for granted_names, switched_off_names in applied:
+                        record_policy_applied(
+                            app_name,
+                            agent_name,
+                            granted=granted_names,
+                            switched_off=switched_off_names,
+                        )
                     try:
                         atomic_write(record_path, json.dumps(record, indent=2) + "\n")
                     except OSError as exc:

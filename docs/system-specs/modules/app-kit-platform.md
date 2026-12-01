@@ -1679,7 +1679,9 @@ mounted a granted server or switched one off (an explicit entry, `neutralizeAmbi
 or a fail-closed read) leaves one `app_mcp_policy_applied` event (caller `system`,
 source `app_agent_materialization`) naming the app, the agent and those servers by name
 only, at most 20 of each list and a count of the rest
-(`agent_mcp_policy_entry.record_policy_applied`).
+(`agent_mcp_policy_entry.record_policy_applied`). `_register_agents` writes it only once
+the agent's spec is written (`_apply_agent_mcp_policy`'s `applied`), so a declined or
+failed write records no change.
 
 A policy that cannot be read never reads as "grant nothing, deny nothing". An absent
 file declares nothing, as before. A file that is there but is not a JSON object (not
@@ -1691,6 +1693,21 @@ only an absent key declares nothing), and a grant under `servers` that is not an
 that agent: no
 grant, no prompt, and every ambient server neutralized. Each is logged and leaves one `app_mcp_policy_unreadable` denial in the
 Security Event Log (caller `system`, source `app_agent_materialization`), once per read.
+
+The global file is never read as no servers when it cannot be read either. Only an
+absent file, an empty one and one with no `mcpServers` name none; a file that is there
+but cannot be read after the Windows sharing-violation retry (`read_bytes_with_retry`),
+is not UTF-8, does not parse even as JSONC, or is not an object of servers raises
+`agent_mcp_policy_entry.AmbientMcpUnreadable`, an `OSError` that names the failure and
+never the content. When `neutralizeAmbient` is on (the key or a fail-closed read), the
+servers it must switch off cannot be named, so `_apply_agent_mcp_policy` re-raises it
+after one `app_mcp_ambient_unreadable` denial row (`record_ambient_unreadable`). The
+agent is then not written, as for any I/O failure in `_register_agents`: it keeps the
+spec last written for it, or has none, and it is reported in `io_failures` so the
+caller retries. Without the key the merge goes on without the file as before: a grant
+whose launch is missing is skipped. The unresolved-reference warning reads an
+unreadable file as naming no server, as before.
+
 The pin tool counts a tree whose Python names the key at level 28
 (`agent_mcp_policy_entry.POLICY_KEY_LEVELS`), since a host below it ignores the key.
 

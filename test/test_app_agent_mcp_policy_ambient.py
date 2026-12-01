@@ -8,14 +8,20 @@ the agent's own servers stay; any value but ``false`` turns it on; and a policy 
 ``agents`` map or an entry that cannot be read grants nothing, neutralizes every ambient
 server and leaves a denial in the security event log. The global MCP config is read as
 the session reads it: under the kiro home a session loads, and as JSONC, so a commented
-file still names every live server.
+file still names every live server. A global file that is there but cannot be read is
+never read as no servers: ``neutralizeAmbient`` with such a file leaves the agent
+unwritten, with its last spec and a denial row, and the registration reports it for a
+retry. What the policy changed is recorded only once the spec is written.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
+from app_bridges_helpers import _stub_venv_probe  # noqa: F401
+from app_bridges_helpers import app_env_fixture  # noqa: F401
 
 from kiro_crew.apps import agent_mcp_policy_entry, bridges, bridges_agents
 
@@ -35,6 +41,9 @@ class _Rows:
 
     def log_api_access(self, **kwargs: Any) -> None:
         self.rows.append(kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return lambda *args, **kwargs: None
 
 
 @pytest.fixture()
@@ -231,6 +240,140 @@ def test_a_commented_global_file_is_read_as_the_session_reads_it(tmp_path, monke
     for name in ("notes-srv", "search-srv"):
         assert out["mcpServers"][name]["disabled"] is True, name
     assert "old-srv" not in out["mcpServers"]
+
+
+def _global_file(tmp_path, monkeypatch, content: bytes) -> None:
+    kiro = tmp_path / "kiro"
+    (kiro / "settings").mkdir(parents=True)
+    (kiro / "settings" / "mcp.json").write_bytes(content)
+    monkeypatch.setenv("KIRO_HOME", str(kiro))
+
+
+@pytest.mark.parametrize("content", [b"", b"  \n", b"\xef\xbb\xbf", b"{}", b'{"other": 1}'])
+def test_an_empty_global_file_names_no_server(tmp_path, monkeypatch, content) -> None:
+    _global_file(tmp_path, monkeypatch, content)
+    assert bridges_agents._global_mcp_specs() == {}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"{not json", b"[1, 2]", b'{"mcpServers": ["a"]}', b'{"mcpServers": null}', b"\xff\xfe{}"],
+)
+def test_a_global_file_that_cannot_be_read_is_never_read_as_no_servers(
+    tmp_path, monkeypatch, content
+) -> None:
+    _global_file(tmp_path, monkeypatch, content)
+    with pytest.raises(agent_mcp_policy_entry.AmbientMcpUnreadable):
+        bridges_agents._global_mcp_specs()
+
+
+def test_a_read_that_keeps_failing_is_an_io_failure(tmp_path, monkeypatch) -> None:
+    _global_file(tmp_path, monkeypatch, b'{"mcpServers": {}}')
+
+    def _locked(path: Any) -> bytes:
+        raise PermissionError(32, "the file is in use")
+
+    monkeypatch.setattr(bridges_agents, "read_bytes_with_retry", _locked)
+    with pytest.raises(OSError) as raised:
+        bridges_agents._global_mcp_specs()
+    assert isinstance(raised.value, agent_mcp_policy_entry.AmbientMcpUnreadable)
+    assert "PermissionError" in str(raised.value)
+
+
+def _unreadable_global(monkeypatch) -> None:
+    def _raise() -> dict[str, Any]:
+        raise agent_mcp_policy_entry.AmbientMcpUnreadable(
+            "mcp.json cannot be read (PermissionError)"
+        )
+
+    monkeypatch.setattr(bridges, "_global_mcp_specs", _raise)
+
+
+@pytest.mark.parametrize(
+    "entry", [{"neutralizeAmbient": True}, {"servers": {"granted-srv": {}}, "neutralizeAmbient": 1}]
+)
+def test_neutralizing_ambient_servers_the_global_file_cannot_name_is_refused(
+    monkeypatch, rows, entry
+) -> None:
+    _unreadable_global(monkeypatch)
+    with pytest.raises(OSError):
+        _apply(entry)
+    denials = [r for r in rows if r["operation"] == "app_mcp_ambient_unreadable"]
+    assert len(denials) == 1 and denials[0]["outcome"] == "denied"
+    assert "PermissionError" in denials[0]["resources"]
+
+
+@pytest.mark.parametrize(
+    "entry", [{"servers": {"granted-srv": {}}}, {"neutralize": {"own-srv": []}}]
+)
+def test_a_policy_that_needs_no_ambient_launch_goes_on_without_the_file(
+    monkeypatch, rows, entry
+) -> None:
+    _unreadable_global(monkeypatch)
+    out = _apply(entry)
+    assert "granted-srv" not in out["mcpServers"]
+    assert not [r for r in rows if r["operation"] == "app_mcp_ambient_unreadable"]
+
+
+def test_an_agent_whose_ambient_switch_off_cannot_be_named_is_not_written(
+    app_env, tmp_path, monkeypatch, rows
+) -> None:
+    from pathlib import Path
+
+    from app_bridges_helpers import _make_app_source
+
+    from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, app_dir
+    from kiro_crew.apps.manifest import AppManifest
+
+    _global_file(tmp_path, monkeypatch, b'{"mcpServers": {"amb-srv": {"command": "amb"}}}')
+    state = {"locked": True, "disk_full": False}
+    read, write = bridges_agents.read_bytes_with_retry, bridges_agents.atomic_write
+
+    def _read(path: Any, **kwargs: Any) -> bytes:
+        if state["locked"] and Path(path).name == "mcp.json":
+            raise PermissionError(32, "the file is in use")
+        return read(path, **kwargs)
+
+    def _write(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if state["disk_full"] and Path(path).name == "deny-app--my-agent.json":
+            raise OSError(28, "no space left on device")
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(bridges_agents, "read_bytes_with_retry", _read)
+    monkeypatch.setattr(bridges_agents, "atomic_write", _write)
+    src = _make_app_source(tmp_path, name="deny-app")
+    manifest = AppManifest.from_dict(json.loads((src / APP_MANIFEST_FILENAME).read_text()))
+    policy = app_dir("deny-app") / "data" / bridges.AGENT_MCP_POLICY_FILE
+    policy.parent.mkdir(parents=True)
+    policy.write_text(
+        json.dumps({"agents": {"my-agent": {"neutralizeAmbient": True}}}), encoding="utf-8"
+    )
+    written = app_env["kiro_agents"] / "deny-app--my-agent.json"
+
+    def _register() -> tuple[list[str], list[str]]:
+        failures: list[str] = []
+        rows.clear()
+        bridges._register_agents("deny-app", manifest, src, io_failures=failures)
+        return failures, [op for r in rows if (op := r.get("operation", "")).startswith("app_mcp")]
+
+    # Never written: refused, with a denial, and reported for a retry.
+    assert _register() == (["deny-app--my-agent.json"], ["app_mcp_ambient_unreadable"])
+    assert not written.exists()
+
+    state["locked"] = False
+    assert _register() == ([], ["app_mcp_policy_applied"])
+    last = written.read_bytes()
+    assert json.loads(last)["mcpServers"]["amb-srv"]["disabled"] is True
+
+    # Written once: a refused rewrite keeps the last spec.
+    state["locked"] = True
+    assert _register() == (["deny-app--my-agent.json"], ["app_mcp_ambient_unreadable"])
+    assert written.read_bytes() == last
+
+    # A write that fails records no change it did not make.
+    state.update(locked=False, disk_full=True)
+    assert _register() == (["deny-app--my-agent.json"], [])
+    assert written.read_bytes() == last
 
 
 def test_the_key_is_published_at_level_twenty_eight() -> None:

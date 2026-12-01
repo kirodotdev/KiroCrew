@@ -2516,7 +2516,10 @@ server you grant or one your agent declares itself, and any value but `false` tu
 on. A file that is there but cannot be read, or an `agents`, entry, `servers` or
 `neutralize` value, or a grant under `servers`, that is present and not an object (`null` and `[]` included), gives the
 agent no server and switches off every one it could inherit; leave a key out to declare
-nothing. A Gateway below level 28
+nothing. When the person's global MCP config is there but cannot be read,
+`neutralizeAmbient` cannot name the servers it covers, so the Gateway does not write that
+agent: it keeps the version written last, or stays unwritten, until a later write of your
+agents can read that file. A Gateway below level 28
 ignores `neutralizeAmbient`, so check `ctx.sdk_level` and list the servers under
 `neutralize` there.
 

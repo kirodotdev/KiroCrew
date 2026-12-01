@@ -21,6 +21,12 @@ an object (``null`` and ``[]`` included), and a grant under ``servers`` that is 
 object, all read as :data:`FAIL_CLOSED_ENTRY`: no
 grant, no prompt, and every ambient server neutralized. Each is logged and recorded in
 the security event log. Only an absent key declares nothing.
+
+Neutralizing a server needs its launch from the user's global MCP config. When that
+file is there but cannot be read, an entry that must switch an ambient server off
+cannot name it, so the agent is not written at all (:class:`AmbientMcpUnreadable`):
+it keeps the spec last written for it, the registration reports the failure for a
+retry, and the refusal is a denial row (:func:`record_ambient_unreadable`).
 """
 
 from __future__ import annotations
@@ -86,6 +92,45 @@ def record_fail_closed(subject: str, reason: str) -> None:
         )
     except Exception:  # noqa: BLE001 - audit must not break materialization
         logger.debug("SEL audit unavailable for an unreadable MCP policy", exc_info=True)
+
+
+class AmbientMcpUnreadable(OSError):
+    """The user's global MCP config is there but could not be read as an object of servers.
+
+    An ``OSError``, so the registration treats it as the I/O failure it reports for a
+    retry and leaves the agent's last written spec in place.
+    """
+
+
+def record_ambient_unreadable(app_name: str, agent_name: str, reason: str) -> None:
+    """Log and audit that *agent_name* was not written: its switch-offs need the global file.
+
+    One ``app_mcp_ambient_unreadable`` denial, caller ``system`` and source
+    ``app_agent_materialization`` as this materialization's other decisions. *reason*
+    names the failure, never the file's content. Best effort.
+    """
+    logger.warning(
+        "App %s: agent %r not written: the global MCP config cannot be read (%s), so the "
+        "ambient servers its policy switches off cannot be named",
+        app_name or "?",
+        agent_name,
+        reason,
+    )
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_api_access(
+            caller="system",
+            operation="app_mcp_ambient_unreadable",
+            outcome="denied",
+            source="app_agent_materialization",
+            resources=(
+                f"app {app_name or '?'} agent {agent_name!r}: not written, the global MCP "
+                f"config cannot be read ({reason}); the agent keeps its last written spec"
+            ),
+        )
+    except Exception:  # noqa: BLE001 - audit must not break materialization
+        logger.debug("SEL audit unavailable for an unreadable global MCP config", exc_info=True)
 
 
 def _damage(policy: Mapping[str, Any], agent_name: str) -> str:
