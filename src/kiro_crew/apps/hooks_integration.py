@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import re
 import threading
 from concurrent.futures import Executor, ThreadPoolExecutor
 from pathlib import Path
@@ -692,6 +693,21 @@ async def stop_app_startup_hooks(app_name: str, *, bounded: bool = False) -> boo
     return await _lifecycle_dispatcher.stop_detached_startup_hooks(app_name, bounded=bounded)
 
 
+#: The ``cron_cleanup`` note ``_cleanup_app_crons`` writes when it removed jobs.
+#: Its only other note starts with ``failed:``, so a reader classifying the field
+#: asks :func:`is_cron_cleanup_removed_note` rather than copying this shape.
+_CRON_CLEANUP_REMOVED_NOTE = re.compile(r"removed [1-9][0-9]* job\(s\)")
+
+
+def _cron_cleanup_removed_note(removed: int) -> str:
+    return f"removed {removed} job(s)"
+
+
+def is_cron_cleanup_removed_note(value: str) -> bool:
+    """True for the exact note a successful cron cleanup wrote, nothing wider."""
+    return _CRON_CLEANUP_REMOVED_NOTE.fullmatch(value) is not None
+
+
 async def _cleanup_app_crons(
     app_name: str, result: dict[str, Any], *, keep_manifest_crons: bool = False
 ) -> None:
@@ -728,7 +744,7 @@ async def _cleanup_app_crons(
         result["cron_cleanup"] = "failed: cron store busy — jobs may still be enabled"
         return
     if removed:
-        result["cron_cleanup"] = f"removed {removed} job(s)"
+        result["cron_cleanup"] = _cron_cleanup_removed_note(removed)
 
 
 async def _cleanup_app_jobs(app_name: str, result: dict[str, Any]) -> None:
