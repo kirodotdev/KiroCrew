@@ -96,7 +96,7 @@ def _live_substitutions(text: str) -> "list[tuple[int, int, str]]":
                 break
         else:
             break
-    return sorted(subs)
+    return sorted(set(subs))
 
 
 def _line_may_name_ssh_verb(text_lower: str) -> bool:
