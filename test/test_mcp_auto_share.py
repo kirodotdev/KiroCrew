@@ -876,9 +876,26 @@ def _watch_orch(applied: list[bool]):
     async def _no_note():
         return None
 
+    marked: list[bool] = []
+
+    async def _refresh():
+        # The running daemon already holds every launch the overlays need.
+        orch.refreshed += 1
+        return orch.refresh_answer
+
     orch = SimpleNamespace(
         _cfg=KiroCrewConfig.load(),
         _apply_mcp_stub=_apply,
+        _refresh_mcp_overlays=_refresh,
+        refreshed=0,
+        refresh_answer={"applied": True, "restart_required": False},
+        # The session manager, as far as ``mark_sessions_for_mcp_change`` reads it.
+        sessions=SimpleNamespace(
+            active_providers=lambda: [],
+            warm_providers=lambda: [],
+            mark_mcp_config_changed=lambda: marked.append(True),
+        ),
+        marked=marked,
         _mcp_stub_servers_started=frozenset(),
         _mcp_gateway_pending=None,
         _publish_paused_share_note=_no_note,
@@ -1033,10 +1050,19 @@ def test_the_watch_restarts_the_broker_only_when_what_it_serves_moved(tmp_path, 
     assert applied == [False, True]
 
 
-def test_the_watch_applies_the_same_server_added_to_one_more_agent(tmp_path, toggle_home):
-    """The declaring file is part of the launch: another agent's chats need the stub too."""
+def _shared_srv_in_two_agents(tmp_path, toggle_home) -> dict:
+    """One shared server, declared by agent ``a``; returns the spec map to give agent ``b``."""
     server = {"srv": {"command": _APPROVED_CMD, "args": []}}
     _agents(toggle_home, a=server)
+    (tmp_path / "config.json").write_text(
+        json.dumps({"mcp_gateway": {"stub_overrides": {"srv": True}}})
+    )
+    return server
+
+
+def test_the_same_server_added_to_one_more_agent_restarts_nothing(tmp_path, toggle_home):
+    """Another agent's chats need the stub: its overlay is rewritten, the broker stays up."""
+    server = _shared_srv_in_two_agents(tmp_path, toggle_home)
     applied: list[bool] = []
     orch = _watch_orch(applied)
     polls = {"n": 0}
@@ -1052,7 +1078,100 @@ def test_the_watch_applies_the_same_server_added_to_one_more_agent(tmp_path, tog
 
     _run_watch(orch, _wait)
 
+    assert applied == [False]
+    assert orch.refreshed == 1
+    # Open chats that apply an MCP change at their next turn are told; none is reset.
+    assert orch.marked == [True]
+
+
+def test_a_spec_another_program_keeps_rewriting_never_restarts_the_broker(tmp_path, toggle_home):
+    """An entry a rebuild drops and another program writes back, poll after poll.
+
+    The server's launch never changes; only which agents declare it does, so
+    no turn is a broker restart or a reset of the open chats.
+    """
+    server = _shared_srv_in_two_agents(tmp_path, toggle_home)
+    applied: list[bool] = []
+    orch = _watch_orch(applied)
+    polls = {"n": 0}
+    second = toggle_home / "b.json"
+
+    async def _wait(_secs):
+        polls["n"] += 1
+        if polls["n"] == 7:
+            raise _StopWatch
+        # Odd polls: the other program writes its entry into one more spec.
+        # Even polls: the rebuild writes that spec back without it.
+        servers = server if polls["n"] % 2 else {}
+        second.write_text(json.dumps({"name": "b", "tools": ["*"], "mcpServers": servers}))
+
+    _run_watch(orch, _wait)
+
+    assert applied == [False] * 6
+    assert orch.refreshed == 6
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"applied": False, "restart_required": True},
+        {"applied": False, "restart_required": False},
+    ],
+    ids=["the-refresh-refuses", "no-broker-is-up-to-refresh-for"],
+)
+def test_a_moved_declaration_the_refresh_did_not_write_still_restarts(
+    tmp_path, toggle_home, answer
+):
+    """No overlay was rewritten, so the forced apply's own pass has to write them.
+
+    Refused: a target the daemon does not hold. Not up: a broker start still being
+    retried, which starts from the overlays as they were at boot.
+    """
+    server = _shared_srv_in_two_agents(tmp_path, toggle_home)
+    applied: list[bool] = []
+    orch = _watch_orch(applied)
+    orch.refresh_answer = answer
+    polls = {"n": 0}
+
+    async def _wait(_secs):
+        polls["n"] += 1
+        if polls["n"] == 1:
+            (toggle_home / "b.json").write_text(
+                json.dumps({"name": "b", "tools": ["*"], "mcpServers": server})
+            )
+        elif polls["n"] == 3:
+            raise _StopWatch
+
+    _run_watch(orch, _wait)
+
     assert applied == [True]
+    assert orch.refreshed == 1
+    assert orch.marked == []
+
+
+def test_an_edited_launch_is_told_from_one_that_only_moved_between_files():
+    from kiro_crew.mcp_gateway.auto_share import changed_launch_names, edited_launch_names
+    from kiro_crew.mcp_gateway.folder_use import _launch_digest
+
+    plain = {"command": "srv", "args": []}
+    edited = {"command": "srv", "args": ["--fast"]}
+    one = frozenset({_launch_digest("/a.json", "ns:srv", plain)})
+    two = one | {_launch_digest("/b.json", "ns:srv", plain)}
+    other = frozenset({_launch_digest("/a.json", "ns:srv", edited)})
+
+    # The same launch in one more file, or one fewer: moved, not edited.
+    assert changed_launch_names(one, two) == changed_launch_names(two, one) == {"ns:srv"}
+    assert edited_launch_names(one, two) == edited_launch_names(two, one) == frozenset()
+    # Changed args, a first declaration and a last removal are edits.
+    assert edited_launch_names(one, other) == {"ns:srv"}
+    assert edited_launch_names(frozenset(), one) == edited_launch_names(one, frozenset())
+    assert edited_launch_names(frozenset(), one) == {"ns:srv"}
+    # One file's copy edited while another keeps the old launch is an edit too.
+    assert edited_launch_names(two, one | {_launch_digest("/b.json", "ns:srv", edited)}) == {
+        "ns:srv"
+    }
+    # A read that was not complete proves nothing.
+    assert edited_launch_names(None, one) == edited_launch_names(one, None) == frozenset()
 
 
 def test_a_failed_watch_pass_is_retried_on_the_next_poll(tmp_path, toggle_home):

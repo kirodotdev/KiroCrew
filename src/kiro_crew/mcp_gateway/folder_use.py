@@ -136,9 +136,9 @@ class FolderDeclarations:
     folder_named: set[str] = field(default_factory=set)
     #: Names switched off (``disabled: true``) in some declaration.
     disabled: set[str] = field(default_factory=set)
-    #: SHA-256 of every declared stdio launch read (name, command, args, env,
-    #: disabled), so a watcher can tell an added, changed or removed launch from
-    #: an unrelated spec edit. In memory only.
+    #: One digest per declared stdio launch read: the launch (name, command,
+    #: args, env, disabled) and the file that declares it, so a watcher can tell
+    #: an added, changed or removed launch from an unrelated spec edit. In memory only.
     launch_digest: set[str] = field(default_factory=set)
     #: Set when a declaration file was read but would not parse: the read stays
     #: usable, but a server missing from it is not proven removed.
@@ -205,13 +205,18 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
     import hashlib
     import json
 
-    # The declaring file is part of the launch: the same server added to one
-    # more agent is a new launch that agent's chats must pick up.
-    fields = [source, name, *(entry.get(k) for k in ("command", "args", "env", "disabled"))]
-    text = json.dumps(fields, sort_keys=True, default=str)
-    # ``<name>:<sha256>``, so a watcher can tell WHICH server's launch moved
-    # (``auto_share.changed_launch_names``); the hex digest holds no colon.
-    return f"{name}:{hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()}"
+    def sha(value: Any) -> str:
+        text = json.dumps(value, sort_keys=True, default=str)
+        return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+    # ``<name>:<sha256 of the launch>:<sha256 of the declaring file>``, so a
+    # watcher can tell WHICH server moved (``auto_share.changed_launch_names``)
+    # and whether what it runs changed or only which agents declare it
+    # (``auto_share.edited_launch_names``): the same server added to one more
+    # agent is a new stub for that agent's chats, not a new launch for the
+    # daemon. A hex digest holds no colon; a server name may.
+    launch = [name, *(entry.get(k) for k in ("command", "args", "env", "disabled"))]
+    return f"{name}:{sha(launch)}:{sha(source)}"
 
 
 #: ``ERROR_SHARING_VIOLATION`` and ``ERROR_LOCK_VIOLATION``: Windows refuses an open

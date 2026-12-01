@@ -219,7 +219,26 @@ def changed_launch_names(
     """
     if before is None or after is None:
         return frozenset()
-    return frozenset(digest.rpartition(":")[0] for digest in before ^ after)
+    return frozenset(digest.rsplit(":", 2)[0] for digest in before ^ after)
+
+
+def edited_launch_names(
+    before: frozenset[str] | None, after: frozenset[str] | None
+) -> frozenset[str]:
+    """The names among :func:`changed_launch_names` whose launch itself differs.
+
+    A name it leaves out moved only between declaring files: every launch it has
+    after was already declared before, by some file, and none was dropped. The
+    daemon holds that launch already, so only the agents' overlays are stale.
+    A read that was not complete (``None``) names none. Pure.
+    """
+    if before is None or after is None:
+        return frozenset()
+
+    def launches(digests: frozenset[str]) -> set[str]:
+        return {digest.rsplit(":", 1)[0] for digest in digests}
+
+    return frozenset(pair.rsplit(":", 1)[0] for pair in launches(before) ^ launches(after))
 
 
 def _overlay_section() -> dict:
