@@ -4396,9 +4396,28 @@ paged backlog, so new memories are embedded within about two visits instead of
 behind the backlog.
 A store the visit turns away (unavailable, provider-owned, no model) has its
 queue dropped; those rows keep their NULL vector for the paged sweep. The visit
-uses an already loaded model; only queued rows make it load an idle-unloaded
-one (`wait_for_cold_shared_embedder`, at most 120 s), so a backlog row that
-never embeds cannot keep the model resident. A sweep row whose
+uses an already loaded model. Queued rows make it load an idle-unloaded one
+(`wait_for_cold_shared_embedder`, at most 120 s). The paged backlog alone loads
+it only while the host is idle (the test below) and memory is ample
+(`resource_status.probe`: decision posture `ample`, no macOS kernel pressure
+hold), and at most once per store per hour (`BACKLOG_LOAD_COOLDOWN_SECS`).
+The gateway records its monotonic clock once the load returns ready, on the
+orchestrator for this process. Rows that never embed therefore cost at most
+one load per hour; an interrupted visit or rows written after a store drains
+can load again after the cooldown, without needing progress or clearing state.
+While the model is resident only
+because a store's backlog loaded it, the gateway records which store. A visit
+that finds the host busy or memory not ample skips the sweep and offers the
+model back (`evict_if_idle(60)`: it unloads only when nothing used it for a
+minute and no embed is queued); so does a visit of that same store once nothing
+is left, while another store's empty visit leaves it loaded. A fresh-row visit
+or any other load ends that state. A
+backlog sweep (a visit without queued rows) stops between rows when memory is
+tight or critical or the macOS kernel holds pressure, and, on a model the
+backlog loaded, when the host stops being idle; a stopped row keeps its NULL
+vector and the next visit retries it. On a model loaded for other work a
+person's turn does not stop the sweep: their embed preempts the bulk text
+inside inference. A sweep row whose
 `PRIORITY_BULK` embed found the shared model unloaded (that embed only starts
 the load) waits for the load once, up to 120 s, and embeds again instead of
 counting the row failed. A visit to a store with at least 500 rows waiting
