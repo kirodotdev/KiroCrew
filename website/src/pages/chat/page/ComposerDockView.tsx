@@ -82,6 +82,18 @@ import { fmtDateFields, fmtNumber } from '../../../i18n/format'
 import { useSlotRunsHere } from '../../../components/sessionEnvironmentHooks'
 import { stagedProjectTurnKey } from '../../../components/chat-input/stagedProject'
 import type { QueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
+import { lazyRetry } from '../../../components/lazyRetry'
+
+// The running-turn clock and its toast offer, loaded after the first paint so
+// they stay out of the dashboard's first load; it renders nothing while no turn
+// runs, so nothing stands in. No hand-off: this sits above the chat composer,
+// whose draft is unsaved local state the hand-off's navigation would discard.
+const TurnClock = lazyRetry(() => import('../TurnClock'), {
+  layout: 'inline',
+  title: () => i18nT('pages.chat.turnClock.load_failed'),
+  scope: 'turn-clock',
+  askAgent: false,
+})
 
 /**
  * The main composer, with its callback props held at stable identities. This
@@ -474,6 +486,8 @@ export default function ComposerDockView({
               {/* Not gated on activityOpen (unlike the two bars below): the
                   activity sidebar has no TODO view, so hiding it there would
                   lose the information rather than de-duplicate it. */}
+              {/* How long the running turn has taken, beside the step pill below it. */}
+              <TurnClock slot={activeSlot} />
               <TaskProgressBar slot={activeSlot} />
               {/* De-duplicate ONLY against the matching sidebar tab (#728): each
                   bar is redundant when the activity sidebar is actually SHOWING

@@ -869,6 +869,12 @@ export default defineConfig({
     // nothing). unstubGlobals stays off: it would undo a file-wide stub such as
     // pipelineBoardCard.test.ts's module-level CSSStyleSheet.
     unstubEnvs: true,
+    // Restore every vi.spyOn spy before each test. Without it a spy a test leaves on
+    // a shared object (window.confirm, addEventListener) is handed, with its recorded
+    // calls, to the next test that spies the same method, which then passes or fails
+    // by order. A spy is therefore created in beforeEach or in the test itself, never
+    // in beforeAll or at module level. vi.fn() mocks are not affected.
+    restoreMocks: true,
     css: true,
     pool: 'forks',  // More stable than threads on ARM64 build fleet (avoids ERR_IPC_CHANNEL_CLOSED)
     // Bound fork memory. Without a cap, vitest spawns one worker per core

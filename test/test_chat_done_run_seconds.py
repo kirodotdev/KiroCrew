@@ -313,3 +313,58 @@ async def test_a_turn_no_person_sent_continues_the_open_run(clock):
         ),
     )
     assert _done_frame(record.then)["run_seconds"] == _HOUR
+
+
+def _record_pushes(seen: list[tuple]):
+    """A turn's setup: record each slots push with the row it sent, and each frame."""
+
+    def _record(ctx) -> None:
+        state, slot = ctx.state, ctx.slot
+        frames = state.broadcast_ws
+
+        def _frame(kind: str, payload=None):
+            seen.append(("frame", kind))
+            return frames(kind, payload)
+
+        def _wrap_slots_push() -> None:
+            answer = state.push_slots_update
+
+            def _push(*args, **kwargs):
+                row = slot.to_dict()
+                seen.append(("push", row["running"], row["run_started_ts"]))
+                return answer(*args, **kwargs)
+
+            state.push_slots_update = _push
+
+        state.broadcast_ws = _frame
+        # The harness installs its own ``push_slots_update`` after setup returns and
+        # before the turn first runs; a callback queued now lands in that gap.
+        asyncio.get_running_loop().call_soon(_wrap_slots_push)
+
+    return _record
+
+
+@pytest.mark.asyncio
+async def test_a_persons_message_in_an_open_run_sends_its_own_start_to_the_dashboard(clock):
+    pending = _Pending("child")
+    first_stamp: list[float] = []
+    seen: list[tuple] = []
+    await run_turn(
+        TurnScript(
+            events=[Do(pending.arm), _REPLY, _DONE],
+            then=TurnScript(
+                message="still there?",
+                setup=_then(
+                    lambda ctx: first_stamp.append(ctx.slot._run_started_wall),
+                    _an_hour_later(clock),
+                    _record_pushes(seen),
+                ),
+                events=[_REPLY, _DONE],
+            ),
+        ),
+    )
+    own_start = first_stamp[0] + _HOUR
+    before_done = seen[: seen.index(("frame", "chat_done"))]
+    running_starts = [entry[2] for entry in before_done if entry[0] == "push" and entry[1]]
+    assert own_start in running_starts
+    assert running_starts[-1] == own_start

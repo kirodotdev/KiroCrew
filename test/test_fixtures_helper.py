@@ -350,23 +350,23 @@ def test_seeded_home_importable_without_pytest(
     ``seeded_home_fixture`` symbol from the original (pytest-available)
     load lingers on the module object.
     """
-    import importlib
     import sys
+
+    from kiro_crew.testing.module_table import load_private_copy
 
     # Hide pytest: make ``import pytest`` raise ImportError in a fresh
     # module body. Setting sys.modules["pytest"] = None is the canonical
     # incantation for this.
     monkeypatch.setitem(sys.modules, "pytest", None)  # type: ignore[arg-type]
-    # Force a fresh load by removing any cached copy of the target module.
-    monkeypatch.delitem(sys.modules, "kiro_crew.testing.fixtures", raising=False)
-    monkeypatch.delitem(sys.modules, "kiro_crew.testing", raising=False)
-    # The fresh import_module below would otherwise byte-compile a real
+    # The fresh load below would otherwise byte-compile a real
     # __pycache__/*.pyc into the checkout's src/kiro_crew/testing/ tree —
     # this test only cares about the module's runtime attributes, not about
     # leaving compiled bytecode behind.
     monkeypatch.setattr(sys, "dont_write_bytecode", True)
-
-    fresh = importlib.import_module("kiro_crew.testing.fixtures")
+    # A private copy under a name no other test reads: evicting the shared
+    # module and importing it again would leave its package bound to the copy
+    # built here, with pytest hidden (D11).
+    fresh = load_private_copy("kiro_crew.testing.fixtures", "_fixtures_without_pytest", monkeypatch)
 
     # Context-manager entry point still exposed.
     assert hasattr(fresh, "seeded_home")

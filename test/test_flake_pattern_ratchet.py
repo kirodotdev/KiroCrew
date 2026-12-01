@@ -34,6 +34,7 @@ import yaml
 from flake_pattern_js_detectors import JS_DETECTORS
 from flake_pattern_k8 import K8_CASES, k8_duration_bound
 from flake_pattern_log_capture import K25_CASES, K25_TRIGGERS, k25_unscoped_log_capture
+from flake_pattern_module_eviction import K5_CASES, k5_sys_modules_eviction
 from flake_pattern_read_after_exists import K23_CASES, K23_TRIGGERS, k23_read_after_exists_wait
 from flake_pattern_registry_pin import J7_CASES, K22_CASES, K22_TRIGGERS, k22_registry_pin
 from flake_pattern_shared_total import (
@@ -315,40 +316,6 @@ def _k3_stdlib_clock_patch(module: _Module, source: str) -> Iterable[ast.AST]:
             unread or not _time_rule_refuses(module, node, target)
         ):
             yield node
-
-
-def _restores_sys_modules(fn: ast.AST) -> bool:
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Subscript) and _dotted(target.value) == "sys.modules":
-                    return True
-        if isinstance(node, ast.Call):
-            name = _dotted(node.func)
-            if name.endswith("patched_sys_modules"):
-                return True
-            if name.endswith(("setitem", "patch.dict", "delitem")) and node.args:
-                if _dotted(node.args[0]) == "sys.modules":
-                    return True
-    return False
-
-
-def _k5_sys_modules_eviction(module: _Module) -> Iterable[ast.AST]:
-    """``del sys.modules[...]`` / ``sys.modules.pop(...)`` with no restore in the same
-    function. ``importlib.reload`` is ``kirocrew.test-in-process-reload``'s, not this."""
-    for node in [*module.calls, *module.writes]:
-        evicted = False
-        if isinstance(node, ast.Delete):
-            evicted = any(
-                isinstance(t, ast.Subscript) and _dotted(t.value) == "sys.modules"
-                for t in node.targets
-            )
-        elif isinstance(node, ast.Call) and _dotted(node.func) == "sys.modules.pop":
-            evicted = True
-        if evicted:
-            fn = module.enclosing_function(node)
-            if fn is None or not _restores_sys_modules(fn):
-                yield node
 
 
 def _k6_raw_environ_write(module: _Module) -> Iterable[ast.AST]:
@@ -931,7 +898,7 @@ _READS_SOURCE = frozenset(
 #: class -> detector.
 PY_DETECTORS: dict[str, Callable[..., Iterable[ast.AST]]] = {
     "K3-stdlib-clock-patch": _k3_stdlib_clock_patch,
-    "K5-sys-modules-eviction": _k5_sys_modules_eviction,
+    "K5-sys-modules-eviction": k5_sys_modules_eviction,
     "K6-raw-environ-write": _k6_raw_environ_write,
     "K8-duration-upper-bound": k8_duration_bound,
     "K9-short-literal-wait": _k9_short_literal_wait,
@@ -1233,16 +1200,7 @@ PY_CASES: dict[str, tuple[tuple[str, ...], str]] = {
         "    with mock.patch('kiro_crew.cron.time.time'), patch.object(subject.time, 'sleep'):\n"
         "        pass\n",
     ),
-    "K5-sys-modules-eviction": (
-        (
-            "import sys\ndef test_x():\n    del sys.modules['m']\n",
-            "import sys\ndef test_x():\n    sys.modules.pop('m', None)\n",
-        ),
-        # A restore in the same function, and the reload the reload rule refuses.
-        "import importlib\nimport sys\ndef test_x(monkeypatch):\n    del sys.modules['m']\n"
-        "    sys.modules['m'] = saved\ndef test_y():\n    importlib.reload(mod)\n"
-        "def test_z():\n    with patched_sys_modules():\n        del sys.modules['m']\n",
-    ),
+    "K5-sys-modules-eviction": K5_CASES,
     "K6-raw-environ-write": (
         ("import os\ndef test_x():\n    os.environ['A'] = '1'\n",),
         "import os\ndef test_x(monkeypatch):\n    monkeypatch.setenv('A', '1')\n    x = os.environ['A']\n",
