@@ -10034,7 +10034,7 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   to the deleted copy. The loader holds the object to the same rules for the row's own
   name (`frozen_host_grants_error`: lists, its own namespace, `KIROCREW_*` variables, at
   least one field) and drops the row otherwise. `frozen_host_grants` reads a pinned app
-  with no `app.json` under its package directory and no shipped row (`_ships_copy`), and
+  with no `app.json` under its package directory and no shipped row (`_shipped_copies`, listed from the tree, so a name a request carries is only compared), and
   only when the pin table's text names the key (`_pin_table_may_freeze`, the raw read
   `credential_masks.pin_table_may_freeze` makes, in the standard library alone, so the
   config loader and an MCP server's listing load no module for it). It caches a read

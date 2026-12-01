@@ -245,7 +245,7 @@ def freeze_copy_host_grants(copy_root: Path, name: object) -> dict[str, Any]:
 def _read_frozen_host_grants() -> tuple[HostGrants, ...]:
     """The grants each pin row froze from a wheel copy this build does not ship. Read once.
 
-    A pinned app with no wheel copy (:func:`_ships_copy`) whose row carries
+    A pinned app with no wheel copy (:func:`_shipped_copies`) whose row carries
     ``deletedCopy.hostGrants``, in name order. A table whose text never names that key
     froze none, so the pin loader is left unloaded then (:func:`_pin_table_may_freeze`).
     Raises when anything cannot be read: ``lru_cache`` keeps a value this returns and
@@ -255,9 +255,10 @@ def _read_frozen_host_grants() -> tuple[HostGrants, ...]:
         return ()
     from kiro_crew.apps.builtin_adoption_pins import frozen_limit_input, load_adoption_pins
 
+    shipped = _shipped_copies()
     out: list[HostGrants] = []
     for name, pin in sorted(load_adoption_pins().items()):
-        if _ships_copy(name):
+        if name in shipped:
             continue
         raw = frozen_limit_input(pin, _FROZEN_KEY)
         if raw is not None:
@@ -297,14 +298,26 @@ def frozen_host_grants() -> tuple[HostGrants, ...]:
     return _frozen_or_none() or ()
 
 
-def _ships_copy(name: str) -> bool:
-    """Whether this build ships app *name*'s wheel copy: a shipped row, or an ``app.json``
-    under its package directory. Only an app it does not ship is read from a frozen row."""
+def _shipped_copies() -> frozenset[str]:
+    """The apps this build ships a wheel copy of: a shipped row, or a built-in package
+    directory holding an ``app.json``. Only an app outside it is read from a frozen row.
+
+    Listed from the tree, never looked up by a name, so a name a request carries
+    (:func:`_could_be_frozen`) is only ever compared, never made into a path.
+    """
     from kiro_crew.apps import builtins
 
-    if name in {grants.app for grants in builtin_host_grants()}:
-        return True
-    return (Path(builtins.__file__).parent / name.replace("-", "_") / "app.json").is_file()
+    names = {grants.app for grants in builtin_host_grants()}
+    with os.scandir(Path(builtins.__file__).parent) as entries:
+        for entry in entries:
+            if entry.is_dir() and (Path(entry.path) / "app.json").is_file():
+                names.add(_installed_name(entry.name))
+    return frozenset(names)
+
+
+def _ships_copy(name: str) -> bool:
+    """Whether this build ships app *name*'s wheel copy (:func:`_shipped_copies`)."""
+    return name in _shipped_copies()
 
 
 def _pin_table_may_freeze() -> bool:
