@@ -1244,7 +1244,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_aws_transcribe_components,
         _make_temp_ogg,
         _ProfileCredentialResolver,
+        _ProxiedConnection,
+        _proxy_target,
         _read_audio_bytes,
+        _streaming_endpoint,
+        _use_configured_proxy,
         boto3,
         list_custom_vocabularies,
     )
