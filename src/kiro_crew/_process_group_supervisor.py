@@ -292,18 +292,16 @@ def _terminate_survivors(pgid: int, own_pid: int, grace: float = _REAP_GRACE_SEC
         except OSError:
             pass
         time.sleep(_POLL_SECONDS)
-    try:
-        _signal_members(pgid, own_pid, signal.SIGKILL)
-    except OSError:
-        pass
+    _kill_stragglers(pgid, own_pid)
 
 
 def _kill_stragglers(pgid: int, own_pid: int) -> None:
-    """One more pinned SIGKILL of every member, for one forked after the last sweep.
+    """A pinned SIGKILL of every member still in the group.
 
-    A member can fork between a sweep's listing and its signal (from a SIGTERM
-    handler, say), so once the group is being ended every poll repeats the sweep until
-    the group is empty, rather than waiting on a member nothing will signal.
+    The last step of :func:`_terminate_survivors`. A member can fork between a sweep's
+    listing and its signal (from a SIGTERM handler, say), so once the owner has let go
+    of a control pipe the supervisor repeats this on every poll until the group is
+    empty, rather than waiting on a member nothing will signal.
     """
     try:
         _signal_members(pgid, own_pid, signal.SIGKILL)
@@ -462,7 +460,9 @@ def main() -> None:
         # cannot be pinned (no pidfd), nothing is signalled and the wait below
         # behaves as it does without the flag.
         _terminate_survivors(pgid, own_pid, grace)
-        ending = True
+        # Under a control pipe the sweep repeats until the group is empty; the plain
+        # --reap-survivors wait is unchanged.
+        ending = ending or control_fd is not None
     while True:
         try:
             if not (_group_members(pgid) - {own_pid}):
