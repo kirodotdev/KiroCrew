@@ -57,7 +57,7 @@ from typing import Any
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "src"))
 
-from kiro_crew.apps import audit_sdk, backend_sdk  # noqa: E402
+from kiro_crew.apps import agent_mcp_policy_entry, audit_sdk, backend_sdk  # noqa: E402
 from kiro_crew.apps import builtin_adoption_fetch as fetch  # noqa: E402
 from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL  # noqa: E402
 from kiro_crew.apps.builtin_adoption_baseline import (  # noqa: E402
@@ -144,6 +144,16 @@ _AUDIT_METHOD = (
     else None
 )
 
+#: The ``agent_mcp_policy.json`` entry keys published after the file itself
+#: (``agent_mcp_policy_entry.POLICY_KEY_LEVELS``). The app's code writes the file at run
+#: time, so a key counts wherever a scanned file holds it as a word.
+_POLICY_KEY_LEVELS = dict(agent_mcp_policy_entry.POLICY_KEY_LEVELS)
+_POLICY_KEY = (
+    re.compile(r"\b(%s)\b" % "|".join(re.escape(name) for name in sorted(_POLICY_KEY_LEVELS)))
+    if _POLICY_KEY_LEVELS
+    else None
+)
+
 #: Directories a backend never imports from, so a test fake's ``ctx.turns`` is no use.
 _UNSCANNED_DIRS = frozenset({"tests", "test", "node_modules", ".git"})
 
@@ -202,7 +212,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     them names, and, once one of them names the package, each backend SDK name or
     keyword published above level 7 that any of them mentions, at that name's level,
     and each audit writer method published after ``record`` that any of them
-    mentions, at its level. A miss lets a pin adopt on a host without the seam, so the
+    mentions, at its level, and each ``agent_mcp_policy.json`` entry key published
+    after the file that any of them mentions, at its level. A miss lets a pin adopt on a host without the seam, so the
     scan errs wide: a false hit only asks for a higher ``--min-sdk-level``.
     """
     raw = json.loads((tree / "app.json").read_text(encoding="utf-8"))
@@ -282,6 +293,10 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
             if _AUDIT_METHOD is not None:
                 for match in _AUDIT_METHOD.finditer(source):
                     uses[f"ctx.audit.{match.group(1)}"] = _AUDIT_METHOD_LEVELS[match.group(1)]
+            if _POLICY_KEY is not None:
+                for match in _POLICY_KEY.finditer(source):
+                    key = match.group(1)
+                    uses[f"agent_mcp_policy.json {key}"] = _POLICY_KEY_LEVELS[key]
     if _BACKEND_SDK_MODULE in uses:
         for name in sorted(later_sdk_names):
             uses[f"{_BACKEND_SDK_MODULE}.{name}"] = _BACKEND_SDK_LATER_NAMES[name]

@@ -87,5 +87,9 @@
  * pinned parent, the identity-keyed liveness of a process a record names, and the
  * cron SDK's fresh list of an app's own jobs with the unreadable-store probe); the
  * dashboard gains nothing at that level.
+ *
+ * Level 28 adds the backend SDK's stdio MCP server for an app's own tools and the
+ * `neutralizeAmbient` key of an agent's MCP policy; the dashboard gains nothing at that
+ * level.
  */
-export const APP_SDK_LEVEL = 27
+export const APP_SDK_LEVEL = 28

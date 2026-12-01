@@ -2494,6 +2494,35 @@ own platform group (`kirocrew.plugins`). Every answer is recorded as
 `<app>.entry_point_admission`. **Blocking**: call it through `asyncio.to_thread`. Anything
 but an `EntryPoint` raises `TypeError`. No permission gates it.
 
+### Agent MCP policy (`agent_mcp_policy.json`)
+
+Which MCP servers each of your agents may reach, written by your backend as
+`agent_mcp_policy.json` in your data directory and applied each time the Gateway writes
+your agents (enable, update, start, or [`ctx.refresh_agents`](#agent-refresh-ctxrefresh_agents)):
+
+```json
+{"agents": {"my-agent": {
+  "servers": {"some-server": {"autoApprove": ["read"], "disabledTools": []}},
+  "neutralize": {"other-server": ["write"]},
+  "neutralizeAmbient": true
+}}}
+```
+
+`servers` gives the agent a server the person configured, `neutralize` declares a server
+switched off for it, and `neutralizeAmbient` (level 28) switches off every server of the
+person's global MCP config that `servers` does not name, so you need no list of their
+servers; a list under `neutralize` is still used for its server. It never takes away a
+server you grant or one your agent declares itself, and any value but `false` turns it
+on. A file that is there but cannot be read, or an `agents`, entry, `servers` or
+`neutralize` value, or a grant under `servers`, that is present and not an object (`null` and `[]` included), gives the
+agent no server and switches off every one it could inherit; leave a key out to declare
+nothing. When the person's global MCP config is there but cannot be read,
+`neutralizeAmbient` cannot name the servers it covers, so the Gateway does not write that
+agent: it keeps the version written last, or stays unwritten, until a later write of your
+agents can read that file. A Gateway below level 28
+ignores `neutralizeAmbient`, so check `ctx.sdk_level` and list the servers under
+`neutralize` there.
+
 ### Skills folder (`ctx.skills_dir`)
 
 Level 22. The absolute path of the folder your app's skills are registered in, under the
@@ -3106,7 +3135,9 @@ level 24 extends the [chat slots](#chat-slots-ctxchat_slots) with
 SDK's `ui_language`, `normalize_ui_language_tag` and `is_model_picker_id`, and level 27 adds
 the backend SDK's `parent_dir_fd` on `atomic_write` with `pinned_parent_replace_supported`,
 `current_process_identity`, `pid_identity_alive` and `CronStoreUnreadable`, and
-`ctx.cron`'s `list_jobs_async` and `raise_if_store_unreadable`; each level includes
+`ctx.cron`'s `list_jobs_async` and `raise_if_store_unreadable`, and level 28 adds
+the backend SDK's `serve_mcp_tools` and `neutralizeAmbient` in your
+[agent MCP policy](#agent-mcp-policy-agent_mcp_policyjson); each level includes
 every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one
@@ -3130,7 +3161,8 @@ retries and an owner-only lockdown, the trusted location of a host tool, the
 public-address check for a URL your backend fetches, a publish verdict, a verified
 download, a media-type sniff, a descriptor-pinned path walk and copy with a no-reparse
 open and a no-replace rename, a local-path redaction for an error body, a fenced-code
-scan, and the exceptions `ctx.job` and `ctx.spawn` raise. Each name calls the control the
+scan, the exceptions `ctx.job` and `ctx.spawn` raise, and the stdio server for your
+app's own MCP tools. Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
 the upgrade. Use these instead of a private `kiro_crew` name: a private name moves
 between releases, and these do not.
@@ -3290,6 +3322,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `vet_public_url(url)` | Level 14. The Gateway's check for a URL your backend is about to fetch: `http` or `https`, no user name or password, port 80 or 443, a host that is not a `.onion` or `.local` name, and every address the name resolves to public (an alternate or tunnel spelling of an address is unwrapped first). Returns the vetted URL, whose attributes are `url` (normalized, fragment stripped), `scheme`, `host` (for TLS and the `Host` header), `wire_host` (the name your HTTP client hands its resolver), `port`, `ip` (the first address), `addresses` (every approved address, in resolver order, without repeats) and `domain` (`host` without a leading `www.`); its class is not an SDK name, so read the attributes and never import it. Raises `UrlRejectedError` otherwise, and when the name does not resolve. It performs one DNS lookup and opens no connection, so call it from a worker thread, never on the event loop. It pins nothing: connect only to `.addresses`, through a resolver keyed on `.wire_host` that answers with them, because resolving the name again at connect time would dial an address the check never saw. A host below level 14 has the package without this name, so look it up with `getattr(sdk, "vet_public_url", None)` and refuse the URL when it is `None`. |
 | `UrlRejectedError` | Level 14. Raised by `vet_public_url`. `.code` is `"invalid_url"` (not an absolute `http(s)` URL, or one carrying credentials) or `"blocked_url"` (a well-formed URL the address, port or host rule refused, or one that did not resolve). |
 | `address_is_not_public(address)` | Level 14. `True` when an address you resolved yourself (a redirect hop, say) must be refused: anything that is not a globally reachable unicast address, an IPv4-mapped or 6to4 spelling included. A value that is not an IP literal also answers `True`. |
+| `serve_mcp_tools(server_name, version, tools, call_tool, *, app_name)` | Level 28. Runs your app's own stdio MCP server, the one your manifest's `mcpServers` entry starts, until the client closes the stream: the Gateway's own loop, with `tools` as the `tools/list` answer and `call_tool(name, arguments)` returning each call's text. `tools` is copied once, and every call is checked against that copy's `inputSchema` before `call_tool` runs: a tool you do not list, an unknown argument (unless the schema allows extra ones), a missing required one or a wrong type is answered `Error: ...` and never reaches your handler, and a tool with no `inputSchema` takes only empty arguments. A string argument a client sent as a number is turned back into its string first. An exception from `call_tool`, or an answer that is not a string, becomes `Error: <tool> failed: ...`. Every call is one row in the Security Event Log under `app:<name>`, with the shape of its arguments and none of their string values; an answer that starts with `Error:` is recorded as failed. `app_name` is required: your app's own name, the one in your manifest, which the rows name; one that is not a valid app name raises `LookupError`. It raises `TypeError` or `ValueError` for a tool list it cannot serve (a tool with no name, a name listed twice, a schema that is not JSON), all before it reads anything. Run it as the process's main loop, and keep stdout for the protocol. |
 | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | Level 14. The raster type a file's leading bytes start with (`"image/png"`, `"image/jpeg"`, `"image/gif"`, `"image/webp"` or `"image/bmp"` today), or `None`. It decides from the bytes, never from a filename or a declared type: SVG is never an answer, and a RIFF file that is not WebP (a WAVE, say) is `None`. Pass at least `RASTER_SNIFF_BYTES` leading bytes; a longer buffer answers the same. The answer says what the bytes are, not what to accept: check it against your own allowlist, so a type the Gateway learns to sniff later does not widen what your app takes. On a gateway without it, refuse the file rather than trust its name. |
 
 The sandbox has no option to show a hidden directory or open a sealed one for
