@@ -172,7 +172,12 @@ class TestQuietEndReachesTheThread:
 
 
 # A hidden gateway turn as ``goal_reminder.fire`` stamps a Bot's Heartbeat wake.
-_HEARTBEAT = {"_synthetic_payload": True, "_turn_actor": "gateway", "_mirror_reply_only": True}
+_HEARTBEAT = {
+    "_synthetic_payload": True,
+    "_turn_actor": "gateway",
+    "_mirror_reply_only": True,
+    "_text_injected": True,
+}
 _THREAD_WRITES = {
     "post_message",
     "post_blocks",
