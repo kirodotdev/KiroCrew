@@ -1,10 +1,11 @@
 """Crewmate-owned agent config -- the eager copy of RFC *mate-owned-agent-config*.
 
 The file is a custom-agent JSON in the ``~/.kiro/agents/`` format, kept in the
-Crew-owned ``~/.kiro/mates/agents/<id>.json`` (:func:`kiro_crew.config.paths.mate_agents_dir`),
-which resolution reads and the agent picker does not. It is written EAGERLY at
-creation (RFC §5.4): the source agent copied once, its prompt inlined so no
-``file://`` link survives, written atomically at ``0o600``. A stamp, not a parent.
+Crew-owned ``~/.kiro/mates/agents/<id>.json`` (:func:`kiro_crew.config.paths.mate_agents_dir`,
+named by :func:`mate_config_path`), which resolution reads and the agent picker
+does not. It is written EAGERLY at creation (RFC §5.4): the source agent copied
+once, its prompt inlined so no ``file://`` link survives, written atomically at
+``0o600``. A stamp, not a parent.
 Crewmate data (``member_id``, workspace, store, avatar, model) stays on the
 ``agents.<name>`` binding in ``config.json``.
 """
@@ -22,6 +23,7 @@ from kiro_crew import platform_compat
 from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config import paths as paths_mod
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.user_json import copy_json_document
 
 logger = logging.getLogger(__name__)
@@ -100,9 +102,54 @@ def start_template_refusal(kiro_agent: str, key: str) -> str:
     return MATE_TEMPLATE_UNSUPPORTED
 
 
+#: The mark a Bot file's name carries when its id would name a Windows device.
+_DEVICE_ESCAPE = "_"
+
+
+def _names_a_device(name: str) -> bool:
+    """Whether Windows reads a file named *name* (any extension) as a device."""
+    return name.split(".", 1)[0].rstrip(" ").casefold() in WINDOWS_DEVICE_STEMS
+
+
+def mate_config_path_in(folder: Path, mate_id: str) -> Path:
+    """:func:`mate_config_path` with the Bot folder *folder*."""
+    if not _names_a_device(mate_id.lstrip(_DEVICE_ESCAPE)):
+        return folder / f"{mate_id}.json"
+    if not mate_id.startswith(_DEVICE_ESCAPE):
+        bare = folder / f"{mate_id}.json"
+        if bare.is_file():
+            return bare
+    return folder / f"{_DEVICE_ESCAPE}{mate_id}.json"
+
+
 def mate_config_path(mate_id: str) -> Path:
-    """The crewmate's own custom-agent file, existing or not."""
-    return paths_mod.mate_agents_dir() / f"{mate_id}.json"
+    """The crewmate's own custom-agent file, existing or not.
+
+    ``mates/agents/<id>.json``, except when the id, less any leading ``_``,
+    starts with a Windows device name (``CON``, ``NUL``, ``COM1`` ... before the
+    first dot, any case; ``constants.WINDOWS_DEVICE_STEMS``). Windows opens the
+    device for such a name in every folder, so the file takes one more leading
+    ``_``: ``Nul`` is ``_Nul.json`` and ``_nul`` is ``__nul.json``. The rule is
+    the same on every platform, so a Bot folder copied between machines keeps
+    working, and no two ids share a file. A file an earlier build wrote under
+    the bare device name (off Windows only) keeps that name while it exists.
+    :func:`mate_id_of_file` maps a file name back to its id.
+    """
+    return mate_config_path_in(paths_mod.mate_agents_dir(), mate_id)
+
+
+def mate_id_of_file(path: Path) -> str:
+    """The id of the Bot whose own file *path* is, by its name; ``""`` when none.
+
+    The inverse of :func:`mate_config_path`, for a reader that lists the Bot
+    folder. ``""`` for an escaped name while a bare file an earlier build wrote
+    still holds its id. Any other name is its own stem.
+    """
+    stem = path.stem
+    if not stem.startswith(_DEVICE_ESCAPE) or not _names_a_device(stem.lstrip(_DEVICE_ESCAPE)):
+        return stem
+    mate_id = stem[len(_DEVICE_ESCAPE) :]
+    return mate_id if mate_config_path_in(path.parent, mate_id).stem == stem else ""
 
 
 def has_mate_config(mate_id: str) -> bool:
