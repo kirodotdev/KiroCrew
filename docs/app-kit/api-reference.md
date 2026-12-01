@@ -2778,7 +2778,7 @@ Every turn is admitted as Crew
 automation; a refused one raises `TurnRefused` and never runs. No session manager (a bare test host) raises
 `RuntimeError`.
 
-#### A bounded pool of tasks (`ctx.turns.pool`, level 33)
+#### A bounded pool of tasks (`ctx.turns.pool`, level 34)
 
 `ctx.turns.pool(max_concurrent=0)` returns your app's pool of one-session-per-task
 turns; read it with `getattr(ctx.turns, "pool", None)`, since an older host has none.
@@ -2816,7 +2816,7 @@ It returns a `PooledTurn(reply, resume)`. A malformed `label`, `model` or `effor
 raises `ValueError`, and a refused `work_dir` or agent `AgentTurnRefused`; each refusal
 leaves a Security Event Log row.
 
-### Chat launch preparation (`ctx.chat_launch`, level 33)
+### Chat launch preparation (`ctx.chat_launch`, level 34)
 
 Present when the manifest declares a well-formed `permissions.chatLaunch` and `None`
 otherwise; read it with `getattr(ctx, "chat_launch", None)`. Your backend readies the

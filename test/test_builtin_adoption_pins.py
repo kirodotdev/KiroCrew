@@ -1308,12 +1308,12 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         (
             {},
             {"backend/review.py": "def f(ctx):\n    return ctx.turns.pool(max_concurrent=3)\n"},
-            {"ctx.turns": 2, "ctx.turns.pool": 33},
+            {"ctx.turns": 2, "ctx.turns.pool": 34},
         ),
         (
             {},
             {"backend/review.py": "def f(ctx):\n    return getattr(ctx.turns, 'pool', None)\n"},
-            {"ctx.turns": 2, "ctx.turns.pool": 33},
+            {"ctx.turns": 2, "ctx.turns.pool": 34},
         ),
         (
             {},
@@ -1323,14 +1323,14 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         (
             {},
             {"backend/review.py": "def f(ctx):\n    return ctx.turns.pool(\n"},
-            {"ctx.turns.pool": 33},
+            {"ctx.turns.pool": 34},
         ),
         (
             {},
             {
                 "backend/followup.py": "async def f(ctx):\n    return await ctx.chat_launch.prepare('k')\n"
             },
-            {"ctx.chat_launch": 33},
+            {"ctx.chat_launch": 34},
         ),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),
         (

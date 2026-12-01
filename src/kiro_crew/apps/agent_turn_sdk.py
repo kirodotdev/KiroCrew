@@ -349,7 +349,7 @@ class AgentTurnSDK:
         return bool(sessions is not None and sessions.has_session(self.check_key(key)))
 
     def pool(self, max_concurrent: int = 0) -> AgentTurnPool:
-        """This app's bounded pool of one-session-per-task turns (seam level 33).
+        """This app's bounded pool of one-session-per-task turns (seam level 34).
 
         ``agent_turn_pool.AgentTurnPool``: each task runs on its own session, gated,
         admitted and asked of ``capabilities.spawn`` exactly as :meth:`run`, with a

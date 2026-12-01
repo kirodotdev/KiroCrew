@@ -4,7 +4,7 @@ An app that fans work out to agents (one review per pull request, say) needs mor
 :meth:`AgentTurnSDK.run` gives it: each task on a session of its own, in a work
 directory of its own, at a model and reasoning effort the person chose, with a feed of
 the tools the agent calls, and a bound on how many run at once. Before this seam
-(App Kit level 33) the only way was to start an ACP runtime by private name, choose its
+(App Kit level 34) the only way was to start an ACP runtime by private name, choose its
 approvals and write its effort overlay by hand. This module is the public door, and it
 fixes what the app must not choose:
 

@@ -3,7 +3,7 @@
 An app that declares ``permissions.chatLaunch`` lets its page open one shape of the
 person's chat (``useChatLauncher().createChat``, gated by
 ``dashboard/app_chat_launch.py``). Two things that chat may need happen before the
-create, on the app's backend, and before this seam (App Kit level 33) were reached by
+create, on the app's backend, and before this seam (App Kit level 34) were reached by
 private name: the declared folder found or made, and the conversation the app's own
 agent had armed as the chat's first resume. :meth:`ChatLaunchSDK.prepare` does both,
 for one key under the declared prefix:

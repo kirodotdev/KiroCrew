@@ -1,4 +1,4 @@
-"""``ctx.turns.pool()``: an app's bounded, one-session-per-task agent turns (seam level 33).
+"""``ctx.turns.pool()``: an app's bounded, one-session-per-task agent turns (seam level 34).
 
 A pooled task takes the level-2 turn's whole path (the spawn ceiling, the hook gate,
 admission), and adds only what these tests pin: a work dir inside the app's own data

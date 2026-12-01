@@ -8858,7 +8858,7 @@ row on the turn's key), and the refusals lead the reply. Nothing is applied. The
 reply loses each line that only quotes a directive marker
 (`session_directive.strip_quoted_markers`), which the model read in a tool result.
 
-**The turn pool (level 33).** `ctx.turns.pool(max_concurrent=0)`
+**The turn pool (level 34).** `ctx.turns.pool(max_concurrent=0)`
 (`apps/agent_turn_pool.AgentTurnPool`) is the public form of what a former built-in's
 review pool reached by private name (its own `AcpRuntime`, `build_acp_provider`, the
 effort overlay under `workspace_cli_settings_lock`, `register_protected_pid` and its own
@@ -12737,7 +12737,7 @@ uninstall drop the chat's resume pointer, which the follow-up has never done. Th
 prefix rule above is what keeps another app off those chats. Its own test pins the declaration to the
 follow-up's key derivation, both review agents, the folder name and the memory mode.
 
-**Preparing the chat, and a resume only of the app's own turn (level 33).** Ruling D6
+**Preparing the chat, and a resume only of the app's own turn (level 34).** Ruling D6
 (option A): an app resumes only a session the gateway recorded as its own run. A session id
 an app or its agent supplies proves only the form of an id (the agent can read where
 transcripts live), so the gateway keeps the proof itself. `apps/app_turn_transcripts.py`
