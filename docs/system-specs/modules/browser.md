@@ -588,9 +588,35 @@ whose response redirected (or of the page the tab is on, for a script that went 
 the sign-in host itself), never the sign-in URL, and it must be `https`, in both
 domain lists, not a sign-in host, and either a host the agent asked for in the
 op now running (its `navigate` URL, or a `tabs new` URL for the tab it opens; a
-`tabs new` that reuses a blank current tab counts for that tab). A redirect to
-another host, even a listed one, gets nothing unless that host was signed before or a host already
-signed in that browser context (`origin_not_requested` otherwise). The sign is
+`tabs new` that reuses a blank current tab counts for that tab), a host an HTTP
+redirect of that `navigate` led to, or a host already signed in that browser
+context (`origin_not_requested` otherwise). A redirect adds the host it leads to
+only while it is part of the navigation the agent started: a main-frame
+`Document` answer of 301, 302, 303, 307 or 308 with a `Location` (the redirect
+signal `Fetch.requestPaused` carries), where both hosts are `https` and each passes
+the same check a sign makes now (both domain lists, not a sign-in host, the live
+settings, the governance ceiling). The chain is one request at a time: its first
+answer is the one to the URL the op asked for, and each next one is the answer to
+the exact URL the last redirect named, always a `GET`. A paused request's URL is
+compared as the browser sent it, never rewritten; the op's URL and each resolved
+`Location` are first spelled as the browser sends them (`sign_in_guard._as_sent`:
+ends trimmed, tab and newlines removed, no fragment, lowercase scheme and host, no
+default port, `/` for an empty path, an empty `?` kept, a control character, space
+or non-ASCII character in the path or query percent-encoded as UTF-8). So two
+requests the browser sent differently never match, and a spelling it would rewrite
+in another way matches no request and fails closed. Any other answer (another URL,
+a `POST`, a navigation the earlier page's script starts before the agent's own
+request goes out) is not this navigation's and adds nothing. So only a listed host,
+answering this navigation's own request, picks which listed host is signed. The
+first answer of the chain that does not extend it ends it for the rest of the op:
+a page that loads (whatever its script does next, a form it posts or the same URL
+loaded again included), a redirect from or to a host off the lists, or one over
+plain `http`. Only the op's own re-open of its URL after a sign
+(`SignInGuard.restart_chain`) starts it again. The redirect to a sign-in host
+leaves the chain as it is, since it is failed and the navigation goes nowhere. A
+page that moves itself by script, a frame, a `tabs new`, any other op, and the next
+op add nothing.
+A page's own `fetch` or XHR to a sign-in host is failed and signs nothing. The sign is
 registered before its request is answered, so the op that waits for it
 (`settle`) always sees it. One sign runs per context and host; a host
 signed under 30 s ago that bounces again is not signed again
@@ -622,7 +648,10 @@ loads, a main-frame document the caller's gate refuses (a redirect off its sites
 is failed, as an op's committed-URL check would refuse it; a `navigate` (`browser_harness/sign_in.py`)
 opens its URL again through `navigate_to` (bounded by `budgets.SIGN_IN_NAV_S`), so
 the agent gets a judged landing; only a sign whose bounce happened during that
-navigate re-runs it, never a renewal already in flight.
+navigate re-runs it, never a renewal already in flight. It re-runs once, since the
+route's budget holds one sign and one re-open: a sign the re-open itself bounced
+for (a second site that redirect led to) is reported `signed_in` with `nav_failed`,
+and the agent opens the page again.
 After every op and every sign, each cookie on a sign-in host, or a parent-domain cookie
 one would be sent on a domain outside both domain lists, is deleted from every
 context (`SignInGuard.sweep`), and the bulk `cookies()` pull never sets one, nor a
