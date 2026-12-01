@@ -221,6 +221,20 @@ def test_what_the_child_leaves_behind_when_it_exits_is_ended() -> None:
     )
 
 
+def test_a_relative_program_runs_from_its_working_directory(tmp_path: Path) -> None:
+    # Unwrapped, as a backend already inside its sandbox runs it: ``./run.sh`` stays
+    # relative to cwd, and it runs there, as it does under ``run_sandboxed_async``.
+    script = tmp_path / "run.sh"
+    script.write_text("#!/bin/sh\necho ran\n", encoding="utf-8")
+    script.chmod(0o755)
+
+    async def scenario():
+        child = await children.start_child(APP, ["./run.sh"], source="app_context", cwd=tmp_path)
+        return [line.text async for line in child], await child.wait()
+
+    assert _run(scenario()) == (["ran"], 0)
+
+
 def test_the_input_is_written_once_and_stderr_can_share_stdout() -> None:
     # Flushed first: a pipe's stdout is block-buffered, so an unflushed line would
     # reach the shared pipe after the unbuffered stderr line.

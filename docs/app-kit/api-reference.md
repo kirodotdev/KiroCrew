@@ -3034,7 +3034,9 @@ async def build(ctx, worktree: str) -> int | None:
 
 `await ctx.start_sandboxed_child(argv, **options)` returns a `SandboxedChild`:
 
-- `argv` is a list of strings. `mode` is `"standard"` (the default) or `"strict"`; no
+- `argv` is a list of strings. Its first item is a name looked up on the program's
+  `PATH`, or a path; a relative path (`./build.sh`) is taken from `cwd`, as
+  `run_sandboxed_async` takes it. `mode` is `"standard"` (the default) or `"strict"`; no
   option lifts a mask. `extra_hidden_dirs` and `hide_data_home_secrets` hide more, as
   for `run_sandboxed_async`. `env` is the environment the sandbox scrubs, and defaults to
   `minimal_env()`, never your process's whole environment. `cwd` is the working folder.

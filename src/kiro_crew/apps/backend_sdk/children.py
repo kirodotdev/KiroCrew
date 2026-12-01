@@ -594,6 +594,23 @@ def _checked_cwd(cwd: Any) -> str | None:
     return work_dir
 
 
+def _checked_resolvable(program: str, cwd: str | None) -> None:
+    """Refuse a relative program or ``cwd`` when this process's directory is gone.
+
+    Either is resolved against that directory (``_supervised_program``), so the start
+    could only fail later, and the supervisor's way to fail is exit 127 with no output.
+    """
+    relative_cwd = cwd is not None and not os.path.isabs(cwd)
+    if os.path.isabs(program) and not relative_cwd:
+        return
+    try:
+        os.getcwd()
+    except OSError as exc:
+        raise FileNotFoundError(
+            f"{program!r} or cwd is relative and this process's working directory is gone"
+        ) from exc
+
+
 def _can_stop_a_tree() -> bool:
     """Whether the supervisor is here and can pin a member before it signals one (POSIX)."""
     return bool(_SUPERVISOR_CODE) and _process_group_supervisor.can_reap()
@@ -609,6 +626,28 @@ def _rlimit_profile(app_name: str) -> str:
     except Exception:  # noqa: BLE001 - the tighter profile when the grants cannot be read
         logger.warning("could not read the host grants; %s gets the tool profile", app_name)
     return str(sandbox.RLIMIT_PROFILE_TOOL)
+
+
+def _supervised_program(argv: list[str], env: dict[str, str], cwd: str | None) -> str:
+    """``argv[0]`` as the absolute path the child's exec would reach. Blocking.
+
+    The supervisor execs only an absolute path, so a relative one is made absolute
+    here, where it would otherwise exit 127 with no output. A bare name is looked up on
+    the child's ``PATH`` as the spawn shim's own resolution does it, which answers
+    relative to this process's directory; a path with a separator (``./build.sh``) is
+    exec's to resolve against the child's working directory, so it is joined to that.
+    Joined, never normalized, so a ``..`` after a symlink means what it means to exec.
+    A directory that cannot be read raises ``FileNotFoundError``, as the spawn would.
+    """
+    name = argv[0]
+    if os.path.isabs(name):
+        return name
+    if os.sep not in name and not (os.altsep and os.altsep in name):
+        found = sandbox._resolve_spawn_target(argv, env, cwd)
+        return found if os.path.isabs(found) else os.path.join(os.getcwd(), found)
+    if cwd is not None and os.path.isabs(cwd):
+        return os.path.join(cwd, name)
+    return os.path.join(os.getcwd(), cwd or "", name)
 
 
 async def _launch(
@@ -650,13 +689,10 @@ async def _launch(
             job = await _hold_in_job(app_name, proc, source)
             return proc, None, job, cleanup
         if not os.path.isabs(wrapped[0]):
-            # Unwrapped (an operator's unsandboxed-exec opt-in): the supervisor execs
-            # without a PATH search, so the name is resolved here, as the spawn shim's
-            # own resolution does it.
-            wrapped = [
-                await asyncio.to_thread(sandbox._resolve_spawn_target, wrapped, scrubbed, cwd),
-                *wrapped[1:],
-            ]
+            # Unwrapped (a backend already inside its sandbox, or an operator's
+            # unsandboxed-exec opt-in): the supervisor execs only an absolute path.
+            program = await asyncio.to_thread(_supervised_program, wrapped, scrubbed, cwd)
+            wrapped = [program, *wrapped[1:]]
         read_end, write_end = os.pipe()
         try:
             proc = await sandbox.create_subprocess_limited(
@@ -788,6 +824,7 @@ async def start_child(
     if not isinstance(merge_stderr, bool) or not isinstance(strip_python_env, bool):
         raise TypeError("merge_stderr and strip_python_env must be bools")
     work_dir = _checked_cwd(cwd)
+    _checked_resolvable(args[0], work_dir)
     # The hidden paths are arguments too: a ceiling among them is refused here, as a
     # host that cannot hide them is, before any grant is read or row written.
     await _platform.ensure_context_off_loop()

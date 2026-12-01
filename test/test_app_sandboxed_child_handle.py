@@ -410,7 +410,11 @@ def test_a_windows_child_that_exits_has_its_job_ended(_floor_monkeypatch) -> Non
 # ── the launch ──────────────────────────────────────────────────────────────
 
 
-def _prepared_as(patch, wrapped: list[str], cleanup: str | None, create) -> list[Any]:
+def _prepared_as(
+    patch, wrapped: list[str], cleanup: str | None, create, *, found: str | None = None
+) -> list[Any]:
+    """The sandbox stood in: it hands back *wrapped*, and a bare name resolves to
+    *found* (else ``/bin/<name>``)."""
     prepared: list[Any] = []
 
     async def prepare(argv, mode, *, env, strip_python_env, **options):
@@ -424,7 +428,8 @@ def _prepared_as(patch, wrapped: list[str], cleanup: str | None, create) -> list
             sandbox,
             sandboxed_spawn_argv_async=prepare,
             create_subprocess_limited=create,
-            _resolve_spawn_target=lambda argv, _env, _cwd: os.path.join(os.sep, "bin", argv[0]),
+            _resolve_spawn_target=lambda argv, _env, _cwd: found
+            or os.path.join(os.sep, "bin", argv[0]),
         ),
     )
     return prepared
@@ -437,7 +442,7 @@ def _launch(**options):
         mode="strict",
         env={},
         strip_python_env=False,
-        cwd=None,
+        cwd=options.pop("cwd", None),
         hidden=options.pop("hidden", ()),
         merge_stderr=options.pop("merge_stderr", False),
         has_input=options.pop("has_input", True),
@@ -484,6 +489,62 @@ def test_the_launch_runs_the_supervisor_with_a_control_pipe_only_the_handle_hold
         kwargs["stdin"] == asyncio.subprocess.PIPE and kwargs["stderr"] == asyncio.subprocess.PIPE
     )
     assert (proc, job, cleanup, inheritable) == ("process", None, None, False)
+
+
+@pytest.mark.parametrize(
+    ("wrapped", "found", "cwd", "expected"),
+    [
+        (["./x", "--flag"], None, "tree", ("tree", "./x")),
+        (["./x", "--flag"], None, None, ("", "./x")),
+        (["tool", "--flag"], os.path.join("bin", "tool"), None, ("", os.path.join("bin", "tool"))),
+    ],
+    ids=[
+        "relative-path-relative-cwd",
+        "relative-path-no-cwd",
+        "path-hit",
+    ],
+)
+def test_a_relative_program_reaches_the_supervisor_as_the_path_exec_would_take(
+    _floor_monkeypatch, wrapped, found, cwd, expected
+) -> None:
+    # The passthrough (a backend already inside its sandbox, or the operator's
+    # unsandboxed-exec opt-in) leaves argv[0] relative; the supervisor execs only an
+    # absolute path and would exit 127 with no output.
+    created: list[Any] = []
+
+    async def create(*argv, **kwargs):
+        created.append(argv)
+        return "process"
+
+    _prepared_as(_floor_monkeypatch, wrapped, None, create, found=found)
+
+    async def scenario():
+        _proc, control, _job, _cleanup = await _launch(cwd=cwd)
+        os.close(control)
+        return created[0][7], os.getcwd()
+
+    program, here = _run(scenario())
+    assert os.path.isabs(program)
+    assert program == os.path.join(here, *[part for part in expected if part])
+
+
+def test_a_relative_program_resolves_against_an_absolute_working_directory(
+    _floor_monkeypatch, tmp_path
+) -> None:
+    created: list[Any] = []
+
+    async def create(*argv, **kwargs):
+        created.append(argv)
+        return "process"
+
+    _prepared_as(_floor_monkeypatch, ["./x"], None, create)
+
+    async def scenario():
+        _proc, control, _job, _cleanup = await _launch(cwd=str(tmp_path))
+        os.close(control)
+        return created[0][7]
+
+    assert _run(scenario()) == os.path.join(str(tmp_path), "./x")
 
 
 def test_a_launch_that_fails_removes_what_the_sandbox_prepared(_floor_monkeypatch) -> None:

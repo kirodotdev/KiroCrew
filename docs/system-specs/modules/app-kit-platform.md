@@ -11520,6 +11520,12 @@ a program that keeps running while the app reads its output, and hands back a
   cannot be read), applied after `exec` by the spawn shim; Linux adds the chokepoint's
   cgroup scope, and Windows the Job's `ActiveProcessLimit` and `JobMemoryLimit` from
   `resource_limits` (`sandbox._cgroup_limits_from_config`). No option picks a profile.
+  The supervisor execs only an absolute path, so where the chokepoint passes the argv
+  through unwrapped (a backend already inside its sandbox, the unsandboxed-exec opt-in)
+  `_supervised_program` makes `argv[0]` absolute first: a bare name through the spawn
+  shim's own `PATH` lookup, a relative path joined, unnormalized, to the child's `cwd`.
+  When this process's directory is gone, a relative program or `cwd` is refused before
+  the grant (`FileNotFoundError`), not left to exit 127 with no output.
 - *Bounded, redacted output.* Each pipe is read in 64 KiB steps, decoded, passed through
   `security.StreamRedactor(platform.redact_via_context)` under
   `redaction_switch.always_scan` (an app is never the owner alone, so no owner view or

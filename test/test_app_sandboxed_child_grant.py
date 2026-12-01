@@ -266,6 +266,22 @@ def test_a_refused_argument_raises_before_the_grant_is_read(
     assert asked == [] and prepared == []
 
 
+def test_a_relative_program_with_no_directory_to_resolve_it_is_refused_first(
+    monkeypatch, prepared
+) -> None:
+    import os
+
+    def gone() -> str:
+        raise FileNotFoundError("the working directory was removed")
+
+    asked: list[str] = []
+    monkeypatch.setattr(children, "os", _Rebound(os, getcwd=gone))
+    monkeypatch.setattr(children, "host", _Rebound(sandboxed_child_host, denial_cause=asked.append))
+    with pytest.raises(FileNotFoundError, match="working directory is gone"):
+        _run(children.start_child(APP, ["./build.sh"], source="app_context"))
+    assert asked == [] and prepared == []
+
+
 def test_hiding_a_ceiling_is_refused_before_the_grant_is_read(monkeypatch, prepared) -> None:
     from kiro_crew.config.loader import config_dir
 
