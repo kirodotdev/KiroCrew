@@ -11528,8 +11528,10 @@ a program that keeps running while the app reads its output, and hands back a
   through unwrapped (a backend already inside its sandbox, the unsandboxed-exec opt-in)
   `_supervised_program` makes `argv[0]` absolute first: a bare name through the spawn
   shim's own `PATH` lookup, a relative path joined, unnormalized, to the child's `cwd`.
-  When this process's directory is gone, a relative program or `cwd` is refused before
-  the grant (`FileNotFoundError`), not left to exit 127 with no output.
+  Only a relative path with no absolute `cwd`, and a relative `PATH` hit, need this
+  process's directory; when it is gone the first is refused before the grant and the
+  second at launch, each with a `FileNotFoundError` naming the program, not left to exit
+  127 with no output.
 - *Bounded, redacted output.* Each pipe is read in 64 KiB steps, decoded, passed through
   `security.StreamRedactor(platform.redact_via_context)` under
   `redaction_switch.always_scan` (an app is never the owner alone, so no owner view or
@@ -11559,7 +11561,9 @@ a program that keeps running while the app reads its output, and hands back a
   `BREAKAWAY_OK` before it is resumed (`platform_compat.open_kill_on_close_job`); a stop
   and the child's own exit terminate the Job, and the owner exiting closes its only
   handle, which ends it. A child that cannot be put in its Job is killed through its own
-  process handle and the start refused. `stop()` waits `stop_grace` plus
+  process handle and the start refused (`unsupported_host`); its start was already
+  admitted, so the row it writes says the launch `failed` (`launch_refusal`), not a
+  second admission decision. `stop()` waits `stop_grace` plus
   `platform_compat.REAP_TIMEOUT_SECS` and answers `None` when the tree did not confirm it
   was gone.
 - *No pid and no port.* The handle's public surface is `read_line`, iteration, `wait`,

@@ -455,6 +455,15 @@ left committed is one no tenant can claim for the life of the gateway.
 
 ### Kill paths outside the runtime gate
 
+**A tree with one owner holds a claim the kernel releases.** A process tree outside the
+lease model whose whole lifetime belongs to the process that started it is owned through
+a descriptor or handle only that owner holds, so the owner's exit, SIGKILL included,
+releases the claim in the kernel and ends the tree; and every member that is signalled
+is pinned by a pidfd before its membership is re-read, never named by number. A host
+where a member cannot be pinned refuses the tree rather than start one it could only
+stop by pid. That is how "no orphan outlives its owner" is enforced there; the helper is
+[platform-compat](../common/platform-compat.md)'s row for such a tree.
+
 An app's long-lived sandboxed child (App Kit seam level 29,
 [app-kit-platform](app-kit-platform.md) section 40, "Sandboxed child") is not an
 agent runtime, so no lease or tenancy covers it and `authorize_runtime_kill` is not
