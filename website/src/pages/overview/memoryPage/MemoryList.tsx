@@ -400,7 +400,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
         <FilterPanel bot={botName} capped view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range}
           trailing={railHide} />
       </FilterRail>}
-      <HeldUnderSheet cover={cover}><div className="min-w-0 flex-1 space-y-4">{toolbar}{list}</div></HeldUnderSheet>
+      <div className="min-w-0 flex-1 space-y-4">{toolbar}{list}</div>
       <MemoryDetailSlide contentKey={detail ? detailKey : null}>{detailPanel}</MemoryDetailSlide>
     </div>}
     {sheet && <FilterSheet cover={cover} openRef={openSheet} phone={phone} canClear={activeFilterCount(view.filters) > 0} onClear={stable.clear}><FilterPanel bot={botName} view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range} /></FilterSheet>}
@@ -421,14 +421,29 @@ type ListCover = { covered: boolean; release: () => void }
 function HeldUnderSheet({ cover, children }: { cover: ListCover; children: ReactElement }) {
   const held = useRef(children)
   const [, setReleased] = useState(0)
+  // Bumped once the filters have rested: the page behind the sheet catches up.
+  const [rested, setRested] = useState(0)
+  const caughtUp = useRef(0)
   useEffect(() => {
     cover.release = () => startTransition(() => setReleased(n => n + 1))
     return () => { cover.release = () => {} }
   }, [cover])
-  if (!cover.covered) held.current = children
+  // A page newer than the one shown is laid out once nothing has changed for
+  // REST_MS, still under the sheet and at transition priority, so closing the
+  // sheet finds it already laid out. Each new change restarts the wait, so a
+  // drag in progress never pays for it.
+  const behind = cover.covered && held.current !== children
+  useEffect(() => {
+    if (!behind) return
+    const timer = setTimeout(() => startTransition(() => setRested(n => n + 1)), REST_MS)
+    return () => clearTimeout(timer)
+  })
+  if (!cover.covered || rested !== caughtUp.current) { held.current = children; caughtUp.current = rested }
   // The same element as last time: React leaves everything under it as it is.
   return held.current
 }
+// How long the filters stay unchanged before the page behind the sheet catches up.
+const REST_MS = 400
 
 /** The Filters sheet on a narrow screen. It owns its open state: opening it
  *  through `openRef` renders the sheet alone, not the page and list behind it. */
@@ -565,7 +580,9 @@ type ListContext = { listProps: ComponentPropsWithoutRef<'ul'> }
 // that are already there. About two rows: every row in it is laid out again when
 // a new answer replaces the list, which a confidence drag does on each settle.
 const VIEWPORT_MARGIN = { top: 200, bottom: 200 }
-// A row's usual height (its `contain-intrinsic-size`). The list mounts the rows
+// A row's usual height: the `[contain-intrinsic-size:auto_112px]` on `RecordRow`
+// in MemoryListParts.tsx, which Tailwind needs as a literal class, so change
+// both together. The list mounts the rows
 // that fit by this before it measures them, so a new answer is laid out in one
 // pass, not one pass and a second for the rows the first guess left out.
 const ROW_HEIGHT = 112

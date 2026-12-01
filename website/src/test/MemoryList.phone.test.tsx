@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 
@@ -109,6 +109,29 @@ describe('row colours (mock S2)', () => {
 })
 
 describe('the list behind the filter sheet', () => {
+  // The page behind the sheet catches up once the filters rest (a 400 ms timer). The
+  // tests hold that timer, so "still the old rows" never races it, and release it by hand.
+  const resting = new Map<number, () => void>()
+  let nextId = 1_000_000
+  beforeEach(() => {
+    resting.clear()
+    const realSet = globalThis.setTimeout
+    const realClear = globalThis.clearTimeout
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms !== 400) return realSet(fn, ms, ...rest)
+      const id = nextId++
+      resting.set(id, fn)
+      return id
+    }) as typeof setTimeout)
+    vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((id?: number) => {
+      if (id !== undefined && resting.delete(id)) return
+      realClear(id)
+    }) as typeof clearTimeout)
+  })
+  afterEach(() => { vi.mocked(globalThis.setTimeout).mockRestore(); vi.mocked(globalThis.clearTimeout).mockRestore() })
+  /** Lets the filters "rest": runs the held catch-up timer. */
+  const rest = () => act(() => { const due = [...resting.values()]; resting.clear(); due.forEach(fn => fn()) })
+
   const OTHER = { ...LESSON, id: 'lesson.other', key: 'lesson.other', value_json: JSON.stringify({ rule: 'Ask before a force push', category: 'tool', applies: 'always' }) }
   // The answer to a narrower view: another row, and a count the sheet shows.
   const narrower = () => api.memoryRecords.mockResolvedValue({ entries: [OTHER], total: 1, has_more: false, facets: { ...FACETS, category: { tool: 7, knowledge: 1 } } })
@@ -133,6 +156,31 @@ describe('the list behind the filter sheet', () => {
     const list = screen.getByRole('list', { name: 'Memories' })
     expect(within(list).getByText('Work in a worktree')).toBeInTheDocument()
     expect(within(list).queryByText('Ask before a force push')).toBeNull()
+  })
+
+  it('keeps its toolbar too while the phone sheet covers it, and updates it once the sheet closes', async () => {
+    phone = true
+    renderWithProviders(<List />)
+    await screen.findByText('Work in a worktree')
+    const before = screen.getByTestId('memory-toolbar').textContent
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Filters' })
+    const tool = await within(sheet).findByRole('checkbox', { name: 'Tool' }, { timeout: 5000 })
+    narrower()
+    fireEvent.click(tool)
+    await waitFor(() => expect(within(within(sheet).getByRole('checkbox', { name: 'Tool' }).closest('[data-facet-row]') as HTMLElement).getByText('7')).toBeVisible())
+    expect(screen.getByTestId('memory-toolbar').textContent).toBe(before)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Show results' }))
+    await waitFor(() => expect(screen.getByTestId('memory-toolbar').textContent).not.toBe(before))
+  })
+
+  it('lays out the new answer under the sheet once the filters rest, before it closes', async () => {
+    const sheet = await narrowUnderTheSheet()
+    expect(resting.size).toBe(1)
+    // Still covered: the page catches up after the filters have not changed for a moment.
+    rest()
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Memories' })).getByText('Ask before a force push')).toBeInTheDocument())
+    expect(sheet).toBeInTheDocument()
   })
 
   it('shows the new answer once the phone sheet closes', async () => {
