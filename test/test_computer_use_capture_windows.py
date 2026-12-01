@@ -31,7 +31,12 @@ import threading
 import pytest
 
 from kiro_crew.computer_use import capture_windows as C
-from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX
+from kiro_crew.computer_use.types import (
+    MAX_SCREENSHOT_MAX_PX,
+    OMITTED_BLANK_FRAME,
+    OMITTED_CAPTURE_FAILED,
+    OMITTED_MINIMIZED,
+)
 
 #: Bytes per pixel at the module's current depth. Derived rather than written as a
 #: literal: the depth is dictated by what ``PW_RENDERFULLCONTENT`` will render into
@@ -781,12 +786,15 @@ class TestCaptureWindowBitmap:
         assert ("DeleteDC", 0x200) in freed
         assert ("ReleaseDC", 0x100) in freed
 
-    def test_a_BLANK_frame_returns_None(self, monkeypatch) -> None:
+    def test_a_BLANK_frame_raises_BlankFrame(self, monkeypatch) -> None:
         """``PrintWindow`` reports success over a uniform buffer for a swapchain
-        surface, so the pixels decide and a uniform frame is never relayed."""
+        surface, so the pixels decide and a uniform frame is never relayed. The
+        rejection is its own signal, distinct from the ``None`` of a failed call, so
+        the caller can tell the model which of the two happened."""
         _blank = bytes([0xFF]) * (((64 * C._BITSPIXEL + 31) // 32) * 4 * 8)
         freed = self._gdi(monkeypatch, pixels=_blank)
-        assert C._capture_window_bitmap(0x10) is None
+        with pytest.raises(C.BlankFrame):
+            C._capture_window_bitmap(0x10)
         assert ("DeleteObject", 0x400) in freed, "the DIB leaked on the blank path"
 
     def test_a_blank_frame_is_NOT_retried_through_BitBlt(self, monkeypatch) -> None:
@@ -808,7 +816,8 @@ class TestCaptureWindowBitmap:
         _blank = bytes([0xFF]) * (((64 * C._BITSPIXEL + 31) // 32) * 4 * 8)
         self._gdi(monkeypatch, pixels=_blank)
         monkeypatch.setattr(C._gdi_libraries()[1], "BitBlt", forbidden, raising=False)
-        assert C._capture_window_bitmap(0x10) is None
+        with pytest.raises(C.BlankFrame):
+            C._capture_window_bitmap(0x10)
         assert called == [], "a blank PrintWindow fell back to BitBlt, which reads the screen"
 
     def test_the_capture_asks_for_PW_RENDERFULLCONTENT(self, monkeypatch) -> None:
@@ -955,29 +964,61 @@ class TestCaptureSnapshotImageEndToEnd:
         assert C.capture_snapshot_image(snap) is snap
         assert relayed == []
 
+    @staticmethod
+    def _dropped(snap, out, code: str) -> None:
+        """*out* is *snap* with no image and *code* as the one stamped reason.
+
+        A drop exit that returns *snap* unchanged hands the model the tree, no
+        screenshot and no reason, and the model retries in a loop. The field-by-field
+        comparison keeps the stamp purely additive.
+        """
+        import dataclasses
+
+        assert out.image_omitted == code
+        assert out.image_jpeg == b"" and out.image_path == ""
+        for f in dataclasses.fields(type(snap)):
+            if f.name != "image_omitted":
+                assert getattr(out, f.name) == getattr(snap, f.name), f.name
+
     def test_a_MINIMIZED_window_is_refused_with_the_tree_intact(self, monkeypatch) -> None:
         """It stays IsWindowVisible with its rect parked off-screen, so the capture would
         succeed over a uniform buffer and the blank gate would reject it with no stated
-        cause. The UIA tree of a minimized window reads perfectly well."""
+        cause. The UIA tree of a minimized window reads perfectly well, and the result
+        names the minimization so the model does not retry the capture."""
         self._plumbing(monkeypatch, minimized=True)
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_MINIMIZED)
+
+    def test_a_BLANK_frame_names_the_blank_capture(self, monkeypatch) -> None:
+        """The gate rejects a swapchain window's uniform ``PrintWindow`` frame. The
+        rejection is not a failure, so it carries its own wording rather than the
+        generic one."""
+        import contextlib
+
+        def blank(h):
+            raise C.BlankFrame
+
+        self._plumbing(monkeypatch)
+        monkeypatch.setattr(C.windows_ffi, "dpi_awareness_scope", contextlib.nullcontext)
+        monkeypatch.setattr(C, "_capture_window_bitmap", blank)
+        snap = self._snap()
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_BLANK_FRAME)
 
     def test_a_failed_CAPTURE_degrades_to_the_tree(self, monkeypatch) -> None:
         self._plumbing(monkeypatch, captured=False)
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_CAPTURE_FAILED)
 
     def test_an_EMPTY_encode_degrades_to_the_tree(self, monkeypatch) -> None:
         self._plumbing(monkeypatch, raw=b"")
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_CAPTURE_FAILED)
 
     def test_a_failed_PERSIST_degrades_to_the_tree(self, monkeypatch) -> None:
         """No path means nothing to hand the model, even though bytes exist."""
         self._plumbing(monkeypatch, path="")
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_CAPTURE_FAILED)
 
     def test_a_RAISING_capture_never_propagates(self, monkeypatch) -> None:
         """The tree is the primary channel, so a capture failure degrades the result
@@ -991,7 +1032,12 @@ class TestCaptureSnapshotImageEndToEnd:
         monkeypatch.setattr(C.windows_ffi, "window_is_minimized", lambda h: False)
         monkeypatch.setattr(C, "_capture_window_bitmap", boom)
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_CAPTURE_FAILED)
+
+    def test_a_full_capture_stamps_no_reason(self, monkeypatch) -> None:
+        self._plumbing(monkeypatch)
+        out = C.capture_snapshot_image(self._snap())
+        assert out.image_path and out.image_omitted == ""
 
     def test_an_unreadable_MINIMIZED_probe_still_attempts_the_capture(self, monkeypatch) -> None:
         """Never fatal: an unreadable window state degrades to trying, not to failing."""
@@ -1018,7 +1064,7 @@ class TestCaptureSnapshotImageEndToEnd:
         monkeypatch.setattr(C, "_encode_jpeg", boom)
         monkeypatch.setattr(C, "_gdi_libraries", lambda: (object(), object(), spy))
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_CAPTURE_FAILED)
         assert spy.disposed, "the GDI+ bitmap leaked when the encode raised"
 
 

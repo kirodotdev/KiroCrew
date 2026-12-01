@@ -660,9 +660,9 @@ card, which counts the replaced text from 1.
 How a refused destination RENDERS is part of the contract: the
 transform's rejection sentinel is `''`, and `MdAnchor`'s `!href` guard renders
 the label as inert text with **no anchor** — never `<a href="">`, whose empty
-href resolves to the current page — matching `md-notebook/Preview.tsx`'s
-`href ? <a …> : <span>` trade. A test that pins an anchor existing for a
-destination the transform rejects is pinning a defect.
+href resolves to the current page — the `href ? <a …> : <span>` trade. A test
+that pins an anchor existing for a destination the transform rejects is pinning
+a defect.
 
 The inert label is not silent in the chat renderers (`MdAnchor` and Mochi's
 `ChatPanelMarkdown`): it wears a muted dotted underline built from existing
@@ -678,8 +678,7 @@ cue covers every input that reaches the guard: the `''` sentinel, an href the
 sanitizer deleted (`javascript:`, `data:`), and a raw `<a>` with no href, which
 arrives in the same absent shape. A named in-page anchor (`name` or `id`) and
 an anchor with no content are targets, not links, and keep the plain span
-(`components/markdown/refusedLinkCue.ts`). `md-notebook/Preview.tsx` is not a chat
-renderer and keeps the plain span.
+(`components/markdown/refusedLinkCue.ts`).
 
 One deliberate, key-scoped exception exists: a Windows absolute path
 (`WINDOWS_ABS_PATH_RE` — a drive-letter path) is passed through **for image

@@ -7,6 +7,8 @@ That prompt quotes model-written text: the stalled call's title (for example
 hook's words. The prompt builder upgrades a readable picture path into an image
 block only inside the user's own text (:mod:`kiro_crew.prompt_segments`), so each
 such prompt goes out as injected context and the picture stays a path in the text.
+Such a prompt sends no picture of its own, so a path it names does not stop the
+recovery that restarts a session whose kept image the backend rejects.
 
 Each test drives one caller arm through its real turn loop with a provider whose
 first prompt ends on the stall (or refusal), and runs the real prompt builder over
@@ -47,6 +49,10 @@ from kiro_crew.acp.types import (
     TurnUsage,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+
+# Imported before any test patches the runner: a first import under the patch would
+# bind the stub ``_start_next_queued_turn`` by name and keep it after the patch ends.
+from kiro_crew.dashboard import chat_handlers  # noqa: F401
 from kiro_crew.llm_helpers import stream_and_collect
 from kiro_crew.messaging import TransportCapabilities, TurnDriver
 from kiro_crew.messaging.renderer import Renderer
@@ -571,6 +577,150 @@ async def test_a_queued_dashboard_recovery_attaches_only_the_persons_own_picture
     prompts = [call.args[0] for call in client.stream.call_args_list]
     assert len(prompts) == 1
     assert [b["type"] for b in build_prompt_blocks(prompts[0])] == blocks
+
+
+@pytest.mark.usefixtures("close_skills_loaders", "close_subagent_managers")
+@pytest.mark.parametrize(
+    ("marker", "payload", "assembled", "restarts"),
+    [
+        ("HOOK_CONTINUATION_RECOVERY_PREFIX", "", True, True),
+        ("REFUSAL_RECOVERY_PREFIX", "continuation", True, True),
+        ("", "original", True, False),
+        # With no context builder the prompt goes out as one plain string, so the
+        # picture it names was attached and may be the image rejected.
+        ("REFUSAL_RECOVERY_PREFIX", "continuation", False, False),
+    ],
+    ids=[
+        "hook-continuation",
+        "refusal-recovery",
+        "replay-of-the-persons-message",
+        "refusal-recovery-without-a-context-builder",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_recovery_naming_a_picture_restarts_when_a_kept_image_is_rejected(
+    tmp_path, marker, payload, assembled, restarts
+):
+    """The backend rejects an image the session kept from an earlier turn. A recovery
+    whose text the runner wrote went out as injected context and sent no picture, so a
+    path it names does not stop the recovery that restarts the session without its
+    images and replays the turn. A replay of the person's own message attached their
+    picture, which may be the one rejected, so that turn ends on the error."""
+    from chat_runner_coverage_helpers import _async_iter
+    from chat_runner_coverage_helpers import _complete as _chat_complete
+    from chat_runner_coverage_helpers import _quiet_sel, _runner_state, _slot
+
+    from kiro_crew.acp.client import AcpError
+    from kiro_crew.dashboard import chat_runner, state
+    from kiro_crew.dashboard.chat_turn import queue_drain
+    from kiro_crew.dashboard.chat_utils import SYNTHETIC_RECOVERY_KIND
+
+    shot = _picture(tmp_path)
+    builder = _context_builder(tmp_path) if assembled else None
+    dashboard, client = _runner_state(tmp_path, context_builder=builder)
+    slot = _slot()
+    slot._empty_response_retries = 2
+    rejected = AcpError("The model could not process an image", transient=False)
+    rejected.structural_terminal = True
+    rejected.image_format_unsupported = True
+    sent: list[Any] = []
+
+    async def _rejecting() -> AsyncIterator[Any]:
+        raise rejected
+        yield  # pragma: no cover
+
+    def _stream(prompt: Any, *_args: Any, **_kwargs: Any) -> AsyncIterator[Any]:
+        sent.append(prompt)
+        return _rejecting() if len(sent) == 1 else _async_iter([_chat_complete()])
+
+    client.stream = MagicMock(side_effect=_stream)
+    text = f"look at {shot.as_posix()}"
+    slot.queue_insert(
+        0,
+        f"{getattr(state, marker)}\n{text}" if marker else text,
+        kind=SYNTHETIC_RECOVERY_KIND,
+        payload=payload,
+    )
+
+    with (
+        _quiet_sel(),
+        patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=True)),
+        patch.object(chat_runner, "_recovery_delay", new=AsyncMock()),
+    ):
+        assert await queue_drain._start_next_queued_turn(dashboard, slot) is True
+        await asyncio.wait_for(slot.task, FALLBACK_TIMEOUT_SECS)
+        # The restart queues the replay; nothing is queued when the turn ends on the error.
+        assert bool(slot._queue) is restarts
+        if restarts:
+            assert await queue_drain._start_next_queued_turn(dashboard, slot) is True
+            await asyncio.wait_for(slot.task, FALLBACK_TIMEOUT_SECS)
+
+    if restarts:
+        dashboard.sessions.discard_conversation.assert_awaited_once()
+        assert len(sent) == 2
+        _sent_as_text(sent[1], shot)
+    else:
+        dashboard.sessions.discard_conversation.assert_not_awaited()
+        assert len(sent) == 1
+
+
+@pytest.mark.usefixtures("close_skills_loaders", "close_subagent_managers")
+@pytest.mark.parametrize("persons_picture", [False, True], ids=["context-only", "persons-words"])
+@pytest.mark.asyncio
+async def test_queued_context_naming_a_picture_does_not_stop_the_kept_image_restart(
+    tmp_path, persons_picture
+):
+    """Context queued for the turn rides in front of the person's words as injected
+    text, so a picture it names was not attached, and the restart without the
+    session's images still runs. Words of the person's own that name the picture
+    attached it, so that turn ends on the error."""
+    from chat_runner_coverage_helpers import _async_iter
+    from chat_runner_coverage_helpers import _complete as _chat_complete
+    from chat_runner_coverage_helpers import _quiet_sel, _runner_state, _slot
+
+    from kiro_crew.acp.client import AcpError
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_turn import queue_drain
+
+    shot = _picture(tmp_path)
+    dashboard, client = _runner_state(tmp_path, context_builder=_context_builder(tmp_path))
+    slot = _slot()
+    slot._empty_response_retries = 2
+    rejected = AcpError("The model could not process an image", transient=False)
+    rejected.structural_terminal = True
+    rejected.image_format_unsupported = True
+    sent: list[Any] = []
+
+    async def _rejecting() -> AsyncIterator[Any]:
+        raise rejected
+        yield  # pragma: no cover
+
+    def _stream(prompt: Any, *_args: Any, **_kwargs: Any) -> AsyncIterator[Any]:
+        sent.append(prompt)
+        return _rejecting() if len(sent) == 1 else _async_iter([_chat_complete()])
+
+    client.stream = MagicMock(side_effect=_stream)
+    note = {"content": f"The sub-agent saved {shot.as_posix()}", "source": "panel"}
+    assert slot.append_pending_context(note) is True
+    words = f"look at {shot.as_posix()}" if persons_picture else "keep going"
+
+    with (
+        _quiet_sel(),
+        patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=True)),
+        patch.object(chat_runner, "_recovery_delay", new=AsyncMock()),
+    ):
+        await chat_runner._run_chat(dashboard, slot, words)
+        assert bool(slot._queue) is not persons_picture
+        if not persons_picture:
+            assert await queue_drain._start_next_queued_turn(dashboard, slot) is True
+            await asyncio.wait_for(slot.task, FALLBACK_TIMEOUT_SECS)
+
+    if persons_picture:
+        dashboard.sessions.discard_conversation.assert_not_awaited()
+        assert len(sent) == 1
+    else:
+        dashboard.sessions.discard_conversation.assert_awaited_once()
+        assert len(sent) == 2
 
 
 # ── Every runtime continuation or recovery prompt in src is listed ──

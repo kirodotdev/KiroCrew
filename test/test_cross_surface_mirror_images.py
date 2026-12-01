@@ -111,6 +111,26 @@ async def test_a_channel_with_no_picture_send_names_the_picture(tmp_path, monkey
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("audit")
+async def test_a_picture_inside_another_ones_title_is_named_once_and_the_text_kept(
+    tmp_path, monkeypatch
+):
+    # The scan reports the inner reference as well as the outer one, and
+    # labelling the inner one first moves the text under the outer span.
+    tp = _transport(limits=None)
+    state, work = _state(tmp_path, monkeypatch, tp)
+    chart, other = md_image_dest(work / "chart.png"), md_image_dest(work / "other.png")
+
+    await _deliver_cross_surface_reply(
+        state, "dashboard:c1", f'see ![c]({chart} "next to ![o]({other}) here") and pick one'
+    )
+
+    (sent,) = _sent(tp)
+    assert "see Image: chart.png and pick one" in sent
+    assert "other.png" not in sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("audit")
 async def test_a_restricted_session_sends_no_file_and_names_the_picture(tmp_path, monkeypatch):
     tp = _transport()
     state, work = _state(tmp_path, monkeypatch, tp, restricted=True)

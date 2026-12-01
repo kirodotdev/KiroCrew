@@ -533,6 +533,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         RLIMIT_PROFILE_SESSION_HOST,
         RLIMIT_PROFILE_TOOL,
         RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+        RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
         _fork_free_spawn_plan,
         _is_transient_interpreter_enoent,
         _needs_path_search,

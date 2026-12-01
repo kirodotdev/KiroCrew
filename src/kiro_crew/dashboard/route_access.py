@@ -162,16 +162,31 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/members/{slug}/held-limits/release"): RouteAccess(
         "members.held_limits.release", UNSTABLE
     ),
+    # Owner dashboard only (handlers/workflows.py): 403 for an app token and an internal
+    # caller; reads one step's in-memory transcript, writes nothing.
+    ("GET", "/api/workflows/runs/{run_id}/agents/{agent_id}/transcript"): RouteAccess(
+        "workflows.step_transcript.read", UNSTABLE
+    ),
     # Machine owner only (dashboard/handlers/yolo_ack.py); 403 for anyone else.
     ("GET", "/api/chat/yolo-ack"): RouteAccess("chat.yolo_ack.read", UNSTABLE),
     # Machine owner only; writes the owner's yolo_ack.json record.
     ("PUT", "/api/chat/yolo-ack"): RouteAccess("chat.yolo_ack.set", UNSTABLE),
+    # Internal callers only (server_internal_paths); 403 for a session a Slack shared
+    # user drives (dashboard/shared_turn.py). Reads and writes nothing.
+    ("POST", "/api/sessions/history-access"): RouteAccess(
+        "sessions.history_access.check", UNSTABLE
+    ),
     # Owner gate (crew_api_owner.owner_route); Crew API phase 1a, no preview marking.
     # Contract test: test_crew_api_models.py.
     ("GET", "/v1/models"): RouteAccess("crew_api.models.list", STABLE),
     # Any dashboard caller (handlers/updates_check.py): the machine owner's click runs
     # the manual check; every other caller is answered as GET is.
     ("POST", "/api/update/check"): RouteAccess("updates.check", UNSTABLE),
+    # Owner dashboard only (handlers/telemetry_onboarding_step.py): counts one
+    # finished first-run step; reads two closed names and stores nothing.
+    ("POST", "/api/telemetry/onboarding-step"): RouteAccess(
+        "telemetry.onboarding_step.record", UNSTABLE
+    ),
     # Owner gate, then the machine owner alone (crew_api_responses).
     # Contract test: test_crew_api_responses.py.
     ("POST", "/v1/responses"): RouteAccess("crew_api.responses.create", PREVIEW),

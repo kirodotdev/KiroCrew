@@ -43,6 +43,37 @@ SandboxUnavailableError = sandbox.SandboxUnavailableError
 #: The tiers an app may ask for. ``off`` and every other value are refused.
 SANDBOX_MODES = ("standard", "strict")
 
+
+def configured_sandbox_mode() -> str:
+    """The operator's ``agent.sandbox`` tier, as written in the config (level 22).
+
+    ``kiro_crew.sandbox.configured_sandbox_mode``, looked up at call time: the tier the
+    operator chose for the agent's own sessions (``"auto"``, ``"standard"``, ``"cc"``,
+    ``"strict"`` or ``"off"``), with the gateway's fallback when the config cannot be
+    read, so an unreadable config never reads as a looser tier. A governed floor can
+    still raise it: ask :func:`effective_sandbox_mode` for the tier that applies. It
+    reads the config file, so call it off the event loop.
+    """
+    return str(sandbox.configured_sandbox_mode())
+
+
+def effective_sandbox_mode(mode: str) -> str:
+    """The tier the gateway would actually apply for *mode* on this host (level 22).
+
+    ``kiro_crew.sandbox.effective_sandbox_mode``, looked up at call time: *mode*
+    clamped up to the governed ``sandbox.min_level`` floor, when there is one. It is
+    a read with no spawn and no side effect, for a caller whose own refusal depends on
+    whether the agent is sandboxed, so that it trusts the tier that runs rather than
+    the raw config value. It reads the governance policy, so call it off the event
+    loop. When the policy of a host that must be governed cannot be composed it
+    raises: refuse whatever depended on the answer. In a spawned backend the
+    platform context is resolved first (``_platform.ensure_context``), as for the
+    spawn names, since the governed floor is read from it.
+    """
+    _platform.ensure_context()
+    return str(sandbox.effective_sandbox_mode(mode))
+
+
 #: Bytes one step of a capped drain reads from a pipe. It bounds one allocation, so a
 #: child is stopped within one step of passing its cap.
 _PIPE_CHUNK_BYTES = 64 * 1024

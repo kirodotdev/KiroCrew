@@ -44,11 +44,11 @@ reads the name. New work goes to the owner of its responsibility:
 | `src/kiro_crew/session_pid_tracking.py` | `kiro_pids.txt` and `kiro_session_pids.txt`: paths, locks, reads, atomic rewrites, track and untrack; the start-token and age probes; the sweep-protected pid registry |
 | `src/kiro_crew/session_pid_harness.py` | whether a pid is a managed agent runtime, read from its command line (`_is_managed_agent_process` and the marker sets) |
 | `src/kiro_crew/session_pid_orphan_scan.py` | the untracked-orphan predicates, the environ markers they read, the tracked-pid snapshot, the untracked-runtime report, and the find phase (`find_orphan_mcp_candidates`) |
-| `src/kiro_crew/session_pid_provider_kill.py` | the synchronous teardown of a leaked provider (`_sync_kill_provider`: the gate, the commit, the identity-pinned group and descendant signals), the orphaned spawn-group signalling (`signal_orphaned_spawn_group`, `_signal_orphaned_runtime_group`), and `_tracked_child_has_runtime_identity`, the argv check that the vouched members of the ACP runtime's group signalling must pass, and so must a tracked `kiro_pids.txt` child reparented to a `systemd` subreaper in the facade's `_cleanup_orphaned_mcp_servers` |
+| `src/kiro_crew/session_pid_provider_kill.py` | the synchronous teardown of a leaked provider (`_sync_kill_provider`: the gate, the commit, the identity-pinned group and descendant signals, then on Linux the leftovers of the root's session), the orphaned spawn-group signalling (`signal_orphaned_spawn_group`, `_signal_orphaned_runtime_group`), and `_tracked_child_has_runtime_identity`, the argv check that the vouched members of the ACP runtime's group signalling must pass, and so must a tracked `kiro_pids.txt` child reparented to a `systemd` subreaper in the facade's `_cleanup_orphaned_mcp_servers` |
 | `src/kiro_crew/session_pid_orphan_kill.py` | the unreachable-gatewayd, browser-daemon and MCP-subtree orphan kills, and their security event log records |
 | `src/kiro_crew/session_pid_mappings.py` | pruning stale `session_pid_<pid>` and `session_token_*` identity mappings |
-| `src/kiro_crew/session_pid_rss.py` | a session tree's resident memory, and the leftovers of a runtime's session: processes in it that its live tree does not reach (`find_session_leftovers`), ended only through `platform_compat.terminate_pids_pinned` (`end_session_leftovers`). They are not runtimes, so no lease or tenancy covers them and the runtime gate is not asked; `session_cleanup_leftovers` decides when (after a recycle once the root is gone, or mid-turn behind `session.watchdog_end_leftovers_mid_turn`), and so do `AcpRuntime.kill`, `AcpClient.shutdown` and every other stop of a live `AcpClient` (`runtime_tree_kill.kill_ending_session_leftovers`: read before the kill, ended once the root is gone) |
-| `src/kiro_crew/session_memory_guard.py` | the host memory guard's pass at critical memory (`rfc-host-memory-guard.md` §4): which tool tree under a session runtime it may stop (`scan`, `pick`: the largest topmost test-runner tree, else the largest shell-rooted tree, never a runtime, pool spare, companion, in-flight launch, managed harness, MCP root or the gateway), and the stop itself (`stop`), only through `platform_compat.terminate_pids_pinned`, so Linux only. It never ends a runtime, so no lease or tenancy is asked |
+| `src/kiro_crew/session_pid_rss.py` | a session tree's resident memory, and the leftovers of a runtime's session: processes in it that its live tree does not reach (`find_session_leftovers`), ended only through `platform_compat.terminate_pids_pinned` (`end_session_leftovers`). They are not runtimes, so no lease or tenancy covers them and the runtime gate is not asked; `session_cleanup_leftovers` decides when (after a recycle once the root is gone, or mid-turn behind `session.watchdog_end_leftovers_mid_turn`), and so do `AcpRuntime.kill`, `AcpClient.shutdown` and every other stop of a live `AcpClient` (`runtime_tree_kill.kill_ending_session_leftovers`: read before the kill, ended once the root is gone), and the synchronous teardown of an abandoned provider (`session_pid_provider_kill._sync_kill_provider`: read once its teardown is committed and its root verified, ended after the escalation) |
+| `src/kiro_crew/session_memory_guard.py` | the host memory guard's pass at critical memory (`rfc-host-memory-guard.md` §4): which tool tree under a session runtime it may stop (`scan`, `pick`: the largest topmost test-runner tree, else the largest shell-rooted tree, never a runtime, pool spare, companion, in-flight launch, managed harness, MCP root or the gateway), and the stop itself (`stop`), only through `platform_compat.terminate_pids_pinned`, so Linux with `pidfd_open` only (`can_stop_trees`). It never ends a runtime, so no lease or tenancy is asked |
 
 ### What the model is made of
 
@@ -452,6 +452,27 @@ the same critical section, so the last tenant to leave is handed the runtime
 the commit is refused with `RuntimeTeardownCommitted` rather than granted. The
 barrier is dropped on every exit from the signal path, including a raise — a pid
 left committed is one no tenant can claim for the life of the gateway.
+
+### Kill paths outside the runtime gate
+
+An app's long-lived sandboxed child (App Kit seam level 29,
+[app-kit-platform](app-kit-platform.md) section 40, "Sandboxed child") is not an
+agent runtime, so no lease or tenancy covers it and `authorize_runtime_kill` is not
+asked, as for the host memory guard's tool trees. It follows the same shape with one
+holder: the handle that started it owns it, the claim is a descriptor or a handle only
+that owner holds, and the claim's end is the kernel's. On POSIX the child's
+process-group supervisor holds the read end of a control pipe whose write end only the
+handle has; the handle closing it, or its process exiting, makes the supervisor end its
+own group, each member pinned by a pidfd (`_process_group_supervisor._wait_under_control`).
+On Windows the child is in a `KILL_ON_JOB_CLOSE` Job whose only handle the handle holds
+(`platform_compat.open_kill_on_close_job`). Neither side ever signals by pid, and the
+handle exposes none. A host where the supervisor cannot pin a member refuses the child
+rather than start one it could only stop by number. The in-process registry
+(`apps/sandboxed_child_host.py`) is for every teardown that unloads the app's code
+(`hooks_integration.on_app_disable`: the dashboard's, uninstall's and the hook reconciler's)
+and the gateway's shutdown, which stop the children with their grace; a start that races a stop is
+refused through the app's stop fence, read before the grant and again as it registers;
+it is not what keeps them from outliving their owner.
 
 ## A death is a process event
 

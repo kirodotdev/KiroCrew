@@ -5,7 +5,7 @@ import { localCovered, prefillCrewAddForm, setActiveId } from '../../store/insta
 import { useCrewDeepLink } from '../../lib/crewDeepLink'
 import { REMOTE_CREW_SETTINGS_PATH, remoteCrewAddFromPath } from '../../lib/remoteCrewAddLink'
 import { setAgentSwitchNotice, switchSlot } from '../../store/chatSlice'
-import { openClosedSession } from '../../lib/openClosedSession'
+import { noLaterPick, openClosedSession } from '../../lib/openClosedSession'
 import { i18nT } from '../../i18n/t'
 import { sessionKeyFrom } from '../../utils/sessionKeys'
 import { isMissingSlotError } from '../../utils/thunkError'
@@ -53,20 +53,16 @@ export function useOpenInAppPath(): (path: string) => void {
       // and tell a failed lookup from a confirmed deletion.
       const switchOrResume = (key: string) => {
         const closedKey = sessionKeyFrom(key)
-        const requestBurst = appStore.getState().chat.requestBurst
-        void dispatch(switchSlot({ key, announceOnMissing: true, quietOnMissing: closedKey !== null, leaveSplit: true })).then(action => {
+        const switching = dispatch(switchSlot({ key, announceOnMissing: true, quietOnMissing: closedKey !== null, leaveSplit: true, pick: true }))
+        // Taken once the link's own switch has started, so that pick is the baseline.
+        const noLater = noLaterPick(appStore.getState)
+        void switching.then(action => {
           if (!closedKey || !switchSlot.rejected.match(action) || !action.payload || !isMissingSlotError(action.payload)) return
-          // A later switch, or a resume or fork started since the link (an
-          // Older Sessions pick), supersedes it; do not pull the pane back.
-          // `requestSeq` would also count the page's own automatic create.
-          const stillCurrent = () => {
-            const chat = appStore.getState().chat
-            return chat.slotSwitchLatestRequestId === action.meta.requestId && chat.requestBurst === requestBurst
-          }
-          if (!stillCurrent()) return
+          // A later pick supersedes the link. The chat page's own moves do not.
+          if (!noLater()) return
           const showActionError = (message: string) => { dispatch(setAgentSwitchNotice({ message, error: true })) }
-          void openClosedSession({ key: closedKey, title: closedKey, leaveSplit: true }, dispatch, showActionError, stillCurrent).then(outcome => {
-            if (outcome === 'failed' && stillCurrent()) {
+          void openClosedSession({ key: closedKey, title: closedKey, leaveSplit: true }, dispatch, showActionError, noLater).then(outcome => {
+            if (outcome === 'failed' && noLater()) {
               showActionError(i18nT('components.markdownRenderer.closed_session_open_failed', { name: closedKey }))
             }
           })

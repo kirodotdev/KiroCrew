@@ -74,7 +74,12 @@ end of that slot's turn. `settleEndedActiveTurn` in
 apply the same `_done`-equivalent settlement to the keyed run and cached
 transcript before recording the turn as ended. The slots row and terminal
 `chat_done` carry the slot's monotonic `_turn_generation` as `turn` together
-with the process-local `chunk_generation()` as `turn_gen`. A slot-detail history
+with the process-local `chunk_generation()` as `turn_gen`. While a turn is in
+flight the row also carries `run_started_ts`, the epoch second
+(`run_clock.wall_now()`, read with the `_run_started_at` stamp the run's final
+`chat_done` measures `run_seconds` from) that the chat's running-turn clock
+(`TurnClock.tsx`) counts up from; it is null while no turn is in flight or the
+run has no stamp. A slot-detail history
 reply carries the pair when its `running` value describes a numbered turn or an
 ended turn. During the send handler's admission-only reservation, `running` is
 true before a numbered turn exists, so slot detail omits both fields and the
@@ -2773,8 +2778,10 @@ against sweep completeness, and are torn down at `close_all`.
   its cancel, a failed start or fresh conversation; `_kill_process_ending_leftovers`),
   which no shutdown follows for the process it stopped. A job whose shell is still running at that
   read is in the live tree, so this step does not read or end it. Ending is
-  Linux only, as the pinned terminator is; macOS reports and its teardown leaves
-  them running.
+  Linux only, as the pinned terminator is, and needs `pidfd_open`: on macOS, or
+  on a Linux host that refuses it (a kernel before 5.3, a seccomp filter),
+  `can_end_leftovers` is False, so the turn's notice says they cannot be ended
+  and promises neither the recycle nor the opt-in, and teardown leaves them running.
   Resident pages are summed across the
   tree and converted to MiB once at the end. The tree RSS is measured once per
   distinct runtime pid per tick (`rss_by_pid`), since co-tenants share one tree,
@@ -4021,8 +4028,8 @@ state a close compensates is not all scoped the same way.
   a person starts (`slot_buffers.flush_restored_hold`) above that turn's user
   row: neither the queue drain nor the cycle end runs before such a turn.) The
   callers are `_api_chat_send`, the OpenAI-compatible route, a linked channel
-  thread (`route_linked_thread`), a Spec Builder turn that writes its own row
-  (`_dispatch_turn`), Edit & Resend and rewind. The last two flush on the live
+  thread (`route_linked_thread`), an app chat-slot send that writes its own row
+  (`ChatSlotSDK.send`), Edit & Resend and rewind. The last two flush on the live
   slot before they build their scratch copy, which shares the hold, and carry the
   note rows into the copy above the edited row; a refused edit leaves the notes
   delivered. Regenerate writes no row, so it flushes after it records the reply
@@ -4563,7 +4570,10 @@ chat's later resume then sends no block.
 each row out through
 `kiro_crew.image_refs.strip_image_refs`, which replaces every local image
 reference with `[image not carried into this context]`. Markdown references go
-through the attachment store's own `iter_local_refs`; bare paths go through the
+through the attachment store's own `iter_local_refs`, which also reports a
+reference written inside another's title, and `span_rewrite.rewrite_spans`
+joins the overlapping spans, so the outer markup becomes one marker; bare paths
+go through the
 inliner's own `_PATH_RE`, narrowed to paths outside code spans that stand alone
 rather than sit inside a URL query, because the inliner rewrites text only after
 reading a file and an unconditional substitution would corrupt a URL or a code
@@ -6569,7 +6579,11 @@ a trust root on its own; publication therefore also writes a
   file aside as `.1`, whatever its size, and the next rotation replaces it, so the
   bound holds from the second rotation on. A default install's shell audit trail is finite — the live file
   plus one previous generation — and history older than
-  the kept generation is discarded at each rotation. The step runs on every
+  the kept generation is discarded at each rotation. Where Kiro Crew runs the
+  hook itself (KAS and the other harnesses it runs spec hooks for), a record
+  carries up to the about 8,000 characters Kiro Crew holds of a shell result, as
+  kiro-cli hands that hook the whole result, so the cap keeps less history on an
+  install whose shell results run long. The step runs on every
   cleanup tick, under the same `MAX_TICK_INTERVAL_SECS` ceiling as the sweeps
   above, so an oversized file is bounded by the first tick after the loop starts;
   there is no separate start-of-loop pass, since one would gain at most one tick

@@ -1845,7 +1845,10 @@ class SessionCatalogProjection:
         frag = " ".join(text[start:end].split())
         prefix = "…" if start > 0 else ""
         suffix = "…" if end < len(text) else ""
-        return (prefix + frag + suffix)[: self._log._SNIPPET_MAX]
+        shown = prefix + frag + suffix
+        cap = self._log._SNIPPET_MAX
+        # The cap cuts text, so one character stays free for the "…" that says the text goes on.
+        return shown if len(shown) <= cap else (prefix + frag)[: cap - 1] + "…"
 
 
 # --------------------------------------------------------------------------- #

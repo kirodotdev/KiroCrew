@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import asyncio.proactor_events
 import errno
-import functools
 import json
 import os
 import pathlib
@@ -18,7 +17,6 @@ import time
 import urllib.error
 import urllib.parse
 from collections.abc import Iterator
-from types import ModuleType
 
 import pytest
 from hypothesis import HealthCheck, settings
@@ -379,12 +377,15 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
 
 # Per-test resets of process-global kiro_crew.acp state.
 from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and importers
+    _end_skill_projections_a_test_left,
     _isolate_kas_approve_for_me,
     _isolate_kas_model_catalog_recording,
+    _kas_projection_relays_no_runner_auth_env,
     _reset_kas_agent_config_error_reports,
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
+    _reset_user_rate_limit_pause,
 )
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_host_ssh_agent_in_registry_git_env,
@@ -398,9 +399,15 @@ from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
 )
+from conftest_resets_chat_slot_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_chat_slot_crew_log_budgets,
+)
 from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_computer_use_driver_runtime,
     _fresh_computer_use_warning,
+)
+from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
+    _unset_published_config_timezone,
 )
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
@@ -425,7 +432,7 @@ from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and
     _forget_stub_agent_bindings,
 )
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
-    _forget_resolved_kirocrew_bin,
+    _forget_resolved_bins,
 )
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_managed_env_shared_client,
@@ -472,10 +479,14 @@ from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for py
     _reset_session_control_replays,
 )
 from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_session_listing_memo,
     _forget_session_vector_legs,
 )
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_ssm_invite_store,
+)
+from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_shared_session_marks,
 )
 from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_text_as_written,
@@ -490,7 +501,7 @@ from conftest_resets_unreadable_files import (  # noqa: E402,F401 -- bound for p
     _fresh_unreadable_file_warnings,
 )
 from conftest_resets_workflows import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_workflow_shared_node_places,
+    _fresh_workflow_steps,
 )
 
 # The in-memory Slack client and the Slack state resets.
@@ -892,22 +903,6 @@ def _relay_unless_a_test_opens_the_kas_route(_floor_monkeypatch):
 
 
 @per_test_guard
-def _kas_projection_relays_no_runner_auth_env(_floor_monkeypatch):
-    """Project KAS agents without the runner's own ssh-agent socket or Kerberos cache.
-
-    The projection hands every stdio server the gateway's ``SSH_AUTH_SOCK`` and
-    ``KRB5CCNAME`` through Crew's launcher (``kas_env_launch.inherited_auth_env``).
-    Read from the host, that would route a projected server through the launcher
-    on any runner with an ssh-agent or a ``/tmp/krb5cc_<uid>`` file, and leave it
-    bare everywhere else. The tests of the relay put the real one back with
-    ``monkeypatch``.
-    """
-    from kiro_crew.acp import kas_env_launch
-
-    _floor_monkeypatch.setattr(kas_env_launch, "inherited_auth_env", lambda _forward: {})
-
-
-@per_test_guard
 def _registry_governance_reachability_unknown(_floor_monkeypatch):
     """Answer "governance may reach this sign-in" unless a test says otherwise.
 
@@ -1141,53 +1136,10 @@ def _drop_facade_scan_text_caches() -> Iterator[None]:
         scan.clear_text_caches()
 
 
-def in_tree_scan_group(item: pytest.Item) -> bool:
-    """Whether *item*'s closest ``xdist_group`` mark names a ``tree_scan`` group."""
-    marker = item.get_closest_marker("xdist_group")
-    if marker is None:
-        return False
-    name = marker.kwargs.get("name", marker.args[0] if marker.args else "")
-    return isinstance(name, str) and name.startswith("tree_scan")
-
-
-def _xdist_group_name(item: pytest.Item | None) -> object:
-    marker = item.get_closest_marker("xdist_group") if item is not None else None
-    if marker is None:
-        return None
-    return marker.kwargs.get("name", marker.args[0] if marker.args else "")
-
-
-#: Test modules whose items ran in the ``tree_scan`` group this worker is inside now.
-_TREE_SCAN_GROUP_MODULES: dict[str, ModuleType] = {}
-
-
-def release_tree_scan_memos(item: pytest.Item, nextitem: pytest.Item | None) -> None:
-    """Empty the module-level ``lru_cache``s of a ``tree_scan`` group once it is done.
-
-    A tree scan memoises its corpus (file texts, parsed patch sites) in its own test
-    module so the group's tests read the tree once. pytest keeps every module object for
-    the session, so without this the memo lived for the rest of the worker:
-    ``test_facade_mirror_guards.py`` alone kept 360 MiB of test-tree text and events.
-    ``--dist loadgroup`` runs a group's items back to back on one worker, including the
-    ``test_facade_shared_checks.py`` params that reuse another module's memo, so the memo
-    is released when the next item is in a different group, never in the middle.
-    Only caches defined in the group's own modules are cleared.
-    """
-    if not in_tree_scan_group(item):
-        return
-    module = getattr(item, "module", None)
-    if module is not None:
-        _TREE_SCAN_GROUP_MODULES[module.__name__] = module
-    if nextitem is not None and _xdist_group_name(nextitem) == _xdist_group_name(item):
-        return
-    for name, owner in _TREE_SCAN_GROUP_MODULES.items():
-        for value in list(vars(owner).values()):
-            if (
-                isinstance(value, functools._lru_cache_wrapper)
-                and getattr(value, "__module__", None) == name
-            ):
-                value.cache_clear()
-    _TREE_SCAN_GROUP_MODULES.clear()
+from conftest_tree_scan import (  # noqa: E402 -- the hooks below call these
+    in_tree_scan_group,
+    release_tree_scan_memos,
+)
 
 
 def timeout_mark_value(marker: pytest.Mark) -> object:
@@ -1779,6 +1731,8 @@ def gateway_posts(request, _floor_monkeypatch):
     have failed (and ``_emit_directive`` would have silently swallowed it). The
     stub returns ``{}``: falsy for ``.get("ok")`` readers and free of
     ``"error"``, it invents no success shape the real ``_post`` never promised.
+    The one exception is ``/api/sessions/history-access``, which answers the
+    ``{"ok": true}`` the gateway gives every unmarked session.
 
     Opting back in stays explicit and layered: a test's own
     ``monkeypatch.setattr(mcp_core, "_post", ...)`` simply replaces this stub
@@ -1823,7 +1777,9 @@ def gateway_posts(request, _floor_monkeypatch):
 
     def _capture(path: str, body: dict | None = None, **kwargs) -> dict:
         posted.append((path, json.loads(json.dumps(body)) if body is not None else None))
-        return {}
+        # The conversation tools read a transcript only on the gateway's own
+        # ``{"ok": true}`` for an unmarked session (dashboard/shared_turn.py).
+        return {"ok": True} if path == "/api/sessions/history-access" else {}
 
     _floor_monkeypatch.setattr(mcp_core, "_post", _capture)
     _floor_monkeypatch.setattr(

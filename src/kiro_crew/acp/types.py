@@ -646,6 +646,8 @@ from kiro_crew.acp.types_stop import (  # noqa: E402,F401 - re-exported for impo
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_CONTENT_FILTERED_WIRE,
     STOP_REASON_END_TURN,
+    STOP_REASON_MAX_TOKENS,
+    STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
@@ -943,6 +945,9 @@ class AcpEvent:
     #: carried no result payload; a measured empty payload has byte length 0.
     tool_output_digest: str = ""
     tool_output_bytes: int = -1
+    #: True when ``tool_output`` holds only part of the redacted result: the
+    #: ACP layer cut it to ``session_directive.MAX_TOOL_RESULT_CHARS``.
+    tool_output_cut: bool = False
     #: ``(fingerprint, section)`` for every credential redacted from the result,
     #: from ``security.credential_sources.tool_output_fingerprints``. Keyed
     #: digests only: the dashboard uses them to name where a credential in a

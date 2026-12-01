@@ -20,7 +20,7 @@
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Code2, EyeOff, GitBranch, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook } from 'lucide-react'
+import { Code2, Cpu, EyeOff, GitBranch, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook } from 'lucide-react'
 import { recipeLines } from './browserRecipes'
 import { BrowserRecipeList } from './BrowserRecipeList'
 
@@ -94,6 +94,10 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   browserRecipes?: unknown[]
   /** The app declares `permissions.webhookSource`: it takes inbound webhooks under its own name. */
   webhookSource?: boolean
+  /** The app declares `permissions.mcpInventory`: it sees your MCP server and tool names and may probe one you turned on. */
+  mcpInventory?: boolean
+  /** The app declares `permissions.sandboxedChildren`: it runs long-lived sandboxed programs of its own. */
+  sandboxedChildren?: boolean
   /**
    * The manifest's `permissions.api` entries. The dialog lists the ones outside
    * the app's own namespace (`hostApiPaths`): the Kiro Crew endpoints it calls.
@@ -529,6 +533,15 @@ export function callsChat(paths: string[]): boolean {
 }
 
 /**
+ * Whether a listed host path has a `*` part before its last one, which the gateway
+ * reads as exactly one segment of the path there (never inside an `=` exact entry),
+ * so the box can say in plain words what that `*` stands for.
+ */
+export function hasOneSegmentWildcard(paths: string[]): boolean {
+  return paths.some(entry => !entry.startsWith('=') && entry.split('/').slice(0, -1).includes('*'))
+}
+
+/**
  * The three capabilities a trust grant confers, each paired with its icon.
  *
  * The label is a RESOLVED STRING, not a key: `check-i18n-keys.mjs` can only
@@ -875,6 +888,19 @@ export default function TrustAppModal({
               </p>
             </div>
           )}
+          {/* A manifest-declared request: the app keeps programs of its own running in
+              the sandbox, which outlive one request but never the app itself. */}
+          {app.sandboxedChildren && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-sandboxed-children">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Cpu size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.sandboxed_children_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.sandboxed_children_desc')}
+              </p>
+            </div>
+          )}
           {app.hiddenSessions && (
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-hidden-sessions">
               <div className="flex items-center gap-2 font-semibold text-text">
@@ -1003,6 +1029,9 @@ export default function TrustAppModal({
                   </li>
                 ))}
               </ul>
+              {hasOneSegmentWildcard(hostApi) && (
+                <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_one_segment')}</p>
+              )}
             </div>
           )}
           {app.webhookSource && (
@@ -1013,6 +1042,19 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.webhook_source_desc', { source: app.name })}
+              </p>
+            </div>
+          )}
+          {/* Declared too: the names of the person's MCP servers and tools, and a probe of
+              one they turned on. Never a server's command or settings. */}
+          {app.mcpInventory && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-mcp-inventory">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Plug size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.mcp_inventory_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.mcp_inventory_desc')}
               </p>
             </div>
           )}

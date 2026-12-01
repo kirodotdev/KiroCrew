@@ -77,6 +77,9 @@ class _ChatTurn:
     _attachments: "tuple[str, ...] | list[str]"
     _attachment_meta: "dict[str, list[str]] | None"
     _synthetic_payload: "bool"
+    # The turn's text is not the person's (a gateway prompt), so its whole prompt
+    # goes out as injected context (``chat_runner._segment_user_span``).
+    _text_injected: "bool"
     _replay: "frozenset[ReplayFamily]"
     _synthetic_recovery_turn: "bool"
     _replays_completion: "bool"
@@ -413,6 +416,7 @@ class _ChatTurn:
         _attachments: "tuple[str, ...] | list[str]",
         _attachment_meta: "dict[str, list[str]] | None",
         _synthetic_payload: "bool",
+        _text_injected: "bool" = False,
         _replay: "frozenset[ReplayFamily]",
         _synthetic_recovery_turn: "bool",
         _replays_completion: "bool",
@@ -453,6 +457,7 @@ class _ChatTurn:
         self._attachments = _attachments
         self._attachment_meta = _attachment_meta
         self._synthetic_payload = _synthetic_payload
+        self._text_injected = _text_injected
         self._replay = _replay
         self._synthetic_recovery_turn = _synthetic_recovery_turn
         self._replays_completion = _replays_completion

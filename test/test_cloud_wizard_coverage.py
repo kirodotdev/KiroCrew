@@ -222,6 +222,12 @@ class TestVerifyOperational:
         assert wizard._verify_operational(*ARGS) == "unsigned"
         start.assert_not_called()
 
+    def test_relogin_off_reports_unsigned_without_a_new_code(self, monkeypatch):
+        start = mock.Mock()
+        monkeypatch.setattr(login, "start_device_login", start)
+        assert wizard._verify_operational(*ARGS, assume_yes=True, relogin=False) == "unsigned"
+        start.assert_not_called()
+
     def test_a_device_login_that_cannot_start_leaves_the_box_unsigned(self, monkeypatch, capsys):
         monkeypatch.setattr(login, "start_device_login", _boom("SendCommand was denied"))
         assert wizard._verify_operational(*ARGS, assume_yes=True) == "unsigned"

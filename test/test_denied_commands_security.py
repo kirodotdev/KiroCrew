@@ -275,6 +275,7 @@ class TestSelfProtectionFlagInterposition:
         "self-protection-gateway-restart": "kirocrew {flags} gateway restart",
         "self-protection-cloud": "kirocrew {flags} cloud destroy",
         "self-protection-skills-authority-retire": "kirocrew {flags} skills authority-retire",
+        "self-protection-cron-remove": "kirocrew {flags} cron remove job-1",
     }
     _FLAGS = ("-v", "-vv", "--verbose", "--no-jail", "-v --no-jail")
 
@@ -427,6 +428,7 @@ class TestSelfProtectionFlagInterposition:
         "self-protection-gateway-restart": ["gateway", "restart"],
         "self-protection-cloud": ["cloud", "destroy"],
         "self-protection-skills-authority-retire": ["skills", "authority-retire"],
+        "self-protection-cron-remove": ["cron", "remove"],
     }
 
     @staticmethod
@@ -542,6 +544,7 @@ class TestSelfProtectionFlagInterposition:
         assert security._is_self_gateway_restart("kirocrew -\\v gateway restart")
         assert security._is_self_cloud_destructive("kirocrew -\\v cloud destroy")
         assert security._is_self_skills_authority_retire("kirocrew -\\v skills authority-retire")
+        assert security._is_self_cron_remove("kirocrew -\\v cron remove job-1")
         assert security._is_dev_mode_out_of_root_confirm(
             "kirocrew app dev x --confirm-out-of-install-'root'"
         )
@@ -565,6 +568,26 @@ class TestSelfProtectionFlagInterposition:
             assert security.is_denied(cmd), cmd
         assert security.is_denied("kirocrew restart --help")
         for cmd in ("kirocrew skills --help", "kirocrew skills list", "kirocrew skills root"):
+            assert not security.is_denied(cmd), cmd
+
+    def test_cron_remove_floor_refuses_only_the_remove_verb(self):
+        """Every ``cron remove`` form is refused; the other cron verbs stay allowed."""
+        from kiro_crew import security
+
+        for cmd in (
+            "kirocrew cron remove --managed-by my-installer",
+            "python -m kiro_crew cron remove job-1",
+        ):
+            assert security.is_denied(cmd), cmd
+        for cmd in (
+            "kirocrew cron list",
+            "kirocrew cron history job-1",
+            "kirocrew cron update job-1 --every 10m",
+            "kirocrew cron pause job-1",
+            "kirocrew cron resume job-1",
+            "kirocrew cron trigger job-1",
+            "echo kirocrew cron remove job-1",
+        ):
             assert not security.is_denied(cmd), cmd
 
     def test_self_protection_denied_under_interposed_redirection(self):

@@ -430,6 +430,8 @@ jobs:
               - 'packaging/precompile_windows.py'
               - 'packaging/python_notices.py'
               - 'packaging/python-licenses/**'
+              - 'packaging/kas_notices.py'
+              - 'packaging/kas-licenses/**'
               - 'Makefile'
               - 'pyproject.toml'
               - 'setup.cfg'

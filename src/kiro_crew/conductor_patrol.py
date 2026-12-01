@@ -217,11 +217,19 @@ SHIPPED_PATROL_MESSAGES: frozenset[str] = frozenset(
 
 #: Rides the bind reply whenever no ``work-ledger`` watch is active after the
 #: bind -- a refused arm (a crew/member slot), a disabled service, or a slot whose
-#: one loop is stopped or watches something else -- so the conductor is told in
-#: the same turn that nobody is patrolling and what to call.
+#: one loop watches something else -- so the conductor is told in the same turn
+#: that nobody is patrolling and what to call.
 ARM_YOURSELF_NOTE = (
     "No patrol runs on your session. Arm one yourself with monitor_start "
     'watch="work-ledger" before you end this turn, or your workers\' reports go unread.'
+)
+
+#: Rides the reply instead when the slot's loop was stopped and is kept
+#: (``user-stopped``): no re-arm may displace it, so an arm would only be refused.
+KEPT_STOP_NOTE = (
+    "No patrol runs on your session: its loop was stopped and is kept. Arm none and "
+    "do not wait on this round. If the user wants watching again, ask them to resume "
+    "or clear it in the goal popover."
 )
 
 #: Rides a dispatch reply when the caller holds no work ledger: a work-ledger
@@ -400,7 +408,7 @@ def patrol_note(
         return None if reason in (REASON_ACTIVE_LEDGER, REASON_ACTIVE_OTHER) else NO_LEDGER_NOTE
     if has_active_patrol(state, conductor_key):
         return None
-    return ARM_YOURSELF_NOTE
+    return KEPT_STOP_NOTE if reason == REASON_USER_STOPPED else ARM_YOURSELF_NOTE
 
 
 def _refusal_reason(state: Any, slot: str, status: object) -> str:

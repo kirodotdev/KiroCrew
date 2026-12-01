@@ -42,7 +42,6 @@ const PINNED: Record<string, Counts> = {
   'src/components/commandBar/useCommandBarOverlayActivation.ts': { gesture: 0, announced: 0, keepTarget: 1, plain: 0, reason: 'create path keeps target on the create/fetch race' },
   'src/apps/issue-radar/lib/agentSession.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 2, reason: 'awaited unwrap() flows with their own catch/recovery' },
   'src/apps/issue-radar/views/CrewPageView.tsx': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'awaited unwrap() with page-level error handling' },
-  'src/apps/papyrus/CoAuthorPanel.tsx': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'panel binds to a slot supplied programmatically' },
   'src/components/AgentSwitchNoticeBanner.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'the Open session button on a background follow-up run announces' },
   'src/components/ChatInput.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'mic-owner status-row click announces' },
   'src/components/ImportSessionItem.tsx': { gesture: 1, announced: 1, keepTarget: 1, plain: 0, reason: 'on upload the just-imported slot is new, so a 404 is a create/fetch race (#6309); the shell notice\'s later Open is a click, so it announces and is a gesture' },
@@ -131,6 +130,34 @@ describe('switchSlot call-site classification ratchet (#6372)', () => {
     // One deep equal: a new file, a moved site, or a class change all surface
     // here with the file name in the diff.
     expect(actual).toEqual(expected)
+  })
+
+  // PICK (`pick: true`) is a third decision, beside GESTURE: the person asked
+  // for this session by a link or from another window, which no move count
+  // records when it is already active, so `noLaterPick` counts it in
+  // `pickedOpens`. It is not a gesture, so it reads no cron note. A new site
+  // that opens a session the person asked for from outside this window's own
+  // gestures is classified here as well.
+  it('marks pick exactly on the opens a person asks for by a link or from another window', () => {
+    const seen: Record<string, number> = {}
+    for (const file of walk(SRC)) {
+      const lines = readFileSync(file, 'utf-8').split('\n')
+      let picks = 0
+      for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trimStart()
+        if (trimmed.startsWith('*') || trimmed.startsWith('//')) continue
+        for (let idx = lines[i].indexOf('dispatch(switchSlot('); idx !== -1; idx = lines[i].indexOf('dispatch(switchSlot(', idx + 1)) {
+          const window = [lines[i].slice(idx), lines[i + 1] ?? '', lines[i + 2] ?? ''].join('\n').slice(0, 260)
+          if (window.includes('pick: true')) picks++
+        }
+      }
+      if (picks > 0) seen['src/' + file.slice(SRC.length + 1).replaceAll('\\', '/')] = picks
+    }
+    expect(seen).toEqual({
+      'src/lib/crewDeepLink.ts': 1,
+      'src/shell/appShell.tsx': 1,
+      'src/shell/nav/openInAppPath.ts': 1,
+    })
   })
 
   // The ratchet above counts `dispatch(switchSlot(` sites, so a hand-off that

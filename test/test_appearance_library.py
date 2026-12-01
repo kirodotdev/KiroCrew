@@ -886,10 +886,9 @@ class TestImport:
         assert len(calls) == 1
 
     def test_filenames_that_are_one_file_once_normalized_are_refused(self):
-        """``save_pack`` dedupes carried names on casefold only; macOS also folds
-        NFC/NFD, so two spellings of one accented name are one file there and
-        the second write silently replaced the first. Refused up front, on the
-        same key the wearer guard uses for pack ids."""
+        """macOS folds NFC/NFD as well as case, so two spellings of one accented
+        name are one file there and the second write would replace the first.
+        Refused up front, on the same key the wearer guard uses for pack ids."""
         import unicodedata
 
         nfc = unicodedata.normalize("NFC", "caf\u00e9.svg")
@@ -1670,12 +1669,11 @@ class TestAnAuditNeverDecidesTheOperation:
 
 
 class TestLibraryMutationsAreSerialized:
-    """Two same-id imports cannot interleave inside one staging directory.
+    """Two same-id imports cannot both succeed.
 
-    `import_bundle` checks `pack_exists` and then writes through `.tmp-<id>-<pid>`
-    -- the same name for two requests in one process. Unserialized, both passed
-    the collision check and interleaved in that one directory, so a "successful"
-    response could install one request's manifest over the other's art.
+    `import_bundle` checks `pack_exists` and only then writes. Unserialized, both
+    could pass the collision check, and the later write would overwrite the pack
+    the earlier one installed while both requests answered success.
     """
 
     @staticmethod

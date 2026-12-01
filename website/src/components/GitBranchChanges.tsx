@@ -6,7 +6,12 @@ import DiffBlock from './DiffBlock'
 import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 import { findReport } from '../utils/errorReport'
-import { gitFilterRefusalCause, gitFilterRefusalCopyKey, isGitFilterRefusal } from '../utils/gitStatusError'
+import {
+  gitFilterRefusalCause,
+  gitFilterRefusalCopyKey,
+  isGitDubiousOwnership,
+  isGitFilterRefusal,
+} from '../utils/gitStatusError'
 import { i18nT } from '../i18n/t'
 
 /** A Git panel section: every change the branch committed since it left its
@@ -23,8 +28,10 @@ export default function GitBranchChanges({ projectDir, head }: { projectDir: str
     staleTime: 30_000,
     retry: 1,
   })
-  // The repo-config refusal keeps the panel's own wording for that cause.
+  // The repo-config refusal and git's dubious-ownership refusal keep the
+  // panel's own wording for their cause.
   const refused = isGitFilterRefusal(error)
+  const dubiousOwnership = isGitDubiousOwnership(error)
 
   return (
     <section className="py-2 border-t border-border" data-testid="git-branch-changes">
@@ -57,7 +64,9 @@ export default function GitBranchChanges({ projectDir, head }: { projectDir: str
             <ErrorNotice
               message={refused
                 ? i18nT(gitFilterRefusalCopyKey(gitFilterRefusalCause(error)))
-                : i18nT('components.gitPanel.branch_changes_failed')}
+                : dubiousOwnership
+                  ? i18nT('components.gitPanel.dubious_ownership')
+                  : i18nT('components.gitPanel.branch_changes_failed')}
               report={findReport(errMessage(error))}
               askAgent
               actionPlacement="below"

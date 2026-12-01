@@ -147,11 +147,23 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for ``mcp-core`` (507 to 508): the AWS access tool's declaration lives in
 #: its own ``kiro_crew.mcp_tools.catalog.aws_access``, which the core listing loads from
 #: ``mcp_tools.DOMAIN_MODULES`` like every other domain.
+#: Raised by 1 for ``mcp-core`` (508 to 509): a pin row now freezes a deleted copy's
+#: ``agentTools``, so the core listing's ``app_agent_tools.shipped_tools`` reads that block
+#: through ``kiro_crew.apps.builtin_adoption_pins`` (a stdlib-only loader); that one file
+#: is the whole rise, and a table that freezes no ``agentTools`` still never loads it.
+#: Raised by 1 for ``mcp-cron``, ``mcp-guide`` and ``mcp-mate``: a pin row now freezes a
+#: deleted copy's ``credentialMasks`` (Notes' ``state/``), so the built-in mask leg the
+#: ``security`` import reads for its static rows loads the same loader
+#: (``credential_masks.pin_table_may_freeze``) on every server; that one file is the whole
+#: rise, and ``mcp-core``, which already loads it for ``agentTools``, does not move.
+#: Raised by 1 for each server: the manifest's ``l10n`` block lives in its own
+#: ``kiro_crew.apps.manifest_l10n``, which ``manifest_sections`` imports back (that file
+#: stood at the 1,600-line split threshold); that one file is the whole rise.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 508,
-    "mcp-cron": 373,
-    "mcp-guide": 367,
-    "mcp-mate": 370,
+    "mcp-core": 510,
+    "mcp-cron": 375,
+    "mcp-guide": 369,
+    "mcp-mate": 372,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

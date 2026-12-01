@@ -19,10 +19,11 @@ import threading
 
 import pytest
 
-from kiro_crew import git_config_hooks, sandbox
+from kiro_crew import git_config_hooks, publish_governance, sandbox
 from kiro_crew.apps import backend_sdk as sdk
 from kiro_crew.apps import scrub_sdk
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.dashboard.handlers import worktree
 from kiro_crew.platform import bootstrap
 from kiro_crew.platform.context import (
     PROFILE_ENTERPRISE,
@@ -225,6 +226,12 @@ def _never(*_args, **_kwargs):
             lambda: asyncio.run(sdk.git_hook_disable_args_async(".")),
             id="git_hook_disable_args_async",
         ),
+        pytest.param(lambda: sdk.effective_sandbox_mode("standard"), id="effective_sandbox_mode"),
+        pytest.param(lambda: sdk.checkout_filter_reason("."), id="checkout_filter_reason"),
+        pytest.param(
+            lambda: sdk.publish_denied_reason(object(), "probe-destination"),
+            id="publish_denied_reason",
+        ),
     ],
 )
 def test_every_name_that_reaches_the_context_resolves_it_before_its_control(
@@ -237,6 +244,9 @@ def test_every_name_that_reaches_the_context_resolves_it_before_its_control(
         (git_config_hooks, "config_hook_disable_args_sandboxed"),
         (git_config_hooks, "config_hook_disable_args_sandboxed_async"),
         (scrub_sdk.ScrubSDK, "outbound"),
+        (sandbox, "effective_sandbox_mode"),
+        (worktree, "_checkout_filter"),
+        (publish_governance, "publish_denied_reason"),
     ):
         monkeypatch.setattr(owner, name, _never)
 

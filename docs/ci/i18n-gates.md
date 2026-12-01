@@ -338,7 +338,11 @@ Seven things to know before touching it:
    passes. `assertPseudoActive()` exists so that can never be silent. It checks
    every surface, because each is a fresh page load and the app renders English
    when the catalog chunk outlasts `CATALOG_LOAD_TIMEOUT_MS`: such a surface loads
-   once more, and a second English render is exit 2.
+   once more, and a second English render is exit 2. Before it builds a tree it
+   runs that tree's own `gen-ui-index.mjs` into the `.cache` the build reads, so
+   each bundle carries the auto stamps of the text it compiles. A manifest left by
+   an earlier `npm run build` describes the text as it was then, and the stamp
+   plugin fails a build on any stamped file edited since.
 2. **A crashed surface is exit 2, not findings.** A wrong-shaped fixture makes the
    error boundary replace the panel with its own English message, and a naive scan
    would report that as untranslated copy. Any uncaught page error aborts the run.

@@ -956,6 +956,16 @@ describe('AppDetailPage — uncovered surfaces', () => {
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ frameSources: ['https://new.example.com'] })))
   })
 
+  it('says what an inner * stands for when an update narrows an api entry to one route', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: ['/api/crons/*/enable'], events: [] } },
+      approvedGrants: { api: ['/api/crons/*'], events: [] },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByText("A * in the middle of a path stands for any one part of it, such as one job's ID.")).toBeTruthy()
+  })
+
   it('lists the browsing sites an install held back, with what they allow, and approves them', async () => {
     const sites = ['https://www.example.com/watch', 'https://video.example.org/v/*']
     getApp.mockResolvedValue(installedApp({

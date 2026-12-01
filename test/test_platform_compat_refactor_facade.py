@@ -185,7 +185,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         exit_after_failed_restart_exec _drain_event_log_for_exit _WINDOWS_ARM_MACHINES
         is_windows_on_arm BUNDLED_BACKEND_DIST_DIRNAME is_bundled_interpreter
         _PYTHON_OPTIONS_WITH_VALUES isolated_python_argv _soften_non_unicode_posix_streams
-        ensure_utf8_console
+        ensure_utf8_console _NO_CWD_LOOKUP _NO_CWD_LOOKUP_OURS startfile_with_user_lookup
+        browser_open_with_user_lookup _OPENER_CHILD_HEAD _STARTFILE_CHILD_SOURCE
+        _BROWSER_CHILD_SOURCE _run_opener_child
         ensure_line_buffered_stdout _is_windows_store_python_stub find_python_interpreter
         process_alarm_available arm_process_alarm boottime_now awake_now process_start_boot_secs
         process_age_secs strftime raise_nofile_soft_limit nofile_soft_limit python_launcher_hops
@@ -221,6 +223,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _SHARING_VIOLATION_WINERRORS _RMTREE_MAX_ATTEMPTS _RMTREE_BACKOFF_SECONDS
         remove_with_retry
         open_file_for_shared_read open_lock_file_for_sweep path_volume_is_remote
+        _WIN_ERROR_SHARING_VIOLATION file_held_open_elsewhere
         _WINDOWS_RUNNABLE_HOOK_SUFFIXES is_executable_file is_readonly_filesystem
         ensure_owner_rwx_dirs _SYS_STATX_BY_MACHINE _AT_FDCWD _AT_EMPTY_PATH _STATX_INO
         _STATX_MNT_ID _STATX_SIZE _statx_mnt_id_unreported _statx_call mount_identity
@@ -297,6 +300,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS apply_job_limits _JOB_OBJECT_LIMIT_BREAKAWAY_OK assign_windows_tree_job _TH32CS_SNAPTHREAD
         _THREAD_SUSPEND_RESUME _INVALID_HANDLE_VALUE _RESUME_THREAD_FAILED
         resume_process_main_thread _adopt_job
+        _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE open_kill_on_close_job
         """.split()),
     "kiro_crew.platform_compat_wintree": tuple("""
         _WINDOWS_TERMINATE_REFUSAL_WAIT_MS terminate_process_handle process_handle_active

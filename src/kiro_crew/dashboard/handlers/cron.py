@@ -218,7 +218,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         prefetch_cron_dismissed,
         read_cron_tab_rows,
         restore_cron_turn_timeout,
-        stored_cron_folder,
+        seed_minted_cron_tab,
+        stored_cron_line,
     )
     from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
         cron_item_already_recorded,

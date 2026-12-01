@@ -1,6 +1,6 @@
 """How the MCP Apps helpers gate a tool result, fetch its ``ui://`` resource and parse it.
 
-These tests pin ``_parse_ui_contents`` on inline text with its CSP and permissions, on a base64 blob
+These tests pin ``_parse_ui_contents`` (and the module-level ``parse_ui_contents`` it calls) on inline text with its CSP and permissions, on a base64 blob
 and on the entries it rejects (invalid base64, a non-object, a wrong MIME type, neither text nor
 blob), with a non-object ``_meta.ui`` yielding no CSP or permissions;
 ``_maybe_intercept_ui_result``, which intercepts nothing with the feature flag off, on another
@@ -29,6 +29,8 @@ import pytest
 from mcp_gateway_backend_coverage_helpers import _no_real_metrics_file  # noqa: F401 -- autouse
 from mcp_gateway_backend_coverage_helpers import _frames, _line, _make_backend
 
+from kiro_crew.mcp_gateway import apps
+from kiro_crew.mcp_gateway.apps import parse_ui_contents
 from kiro_crew.mcp_gateway.backend import (
     MCP_APPS_ENV_FLAG,
     MCP_APPS_MIME_TYPE,
@@ -41,6 +43,17 @@ from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 class TestParseUiContents:
+    def test_the_parser_needs_no_backend(self) -> None:
+        # A producer outside gatewayd applies the same rules through the module.
+        html, csp, perms = parse_ui_contents(
+            [{"mimeType": MCP_APPS_MIME_TYPE, "text": "<p>x</p>", "_meta": {"ui": {"csp": "c"}}}]
+        )
+        assert (html, csp, perms) == ("<p>x</p>", "c", None)
+        with pytest.raises(RuntimeError, match="unexpected mimeType"):
+            parse_ui_contents([{"mimeType": "text/html", "text": "<p>x</p>"}])
+        # The profile the parser accepts is the one the gateway advertises.
+        assert apps.MCP_APPS_MIME_TYPE == MCP_APPS_MIME_TYPE
+
     def test_inline_text_with_csp_and_permissions(self) -> None:
         backend = _make_backend()
         html, csp, perms = backend._parse_ui_contents(

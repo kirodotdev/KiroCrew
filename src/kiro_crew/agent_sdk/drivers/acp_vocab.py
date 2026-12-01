@@ -1,7 +1,7 @@
 """The ACP driver's vocabulary: names application code reads by VALUE.
 
-Stop classes and the stop-reason classifier, the tool-call, tool-call-update and
-tool-result event kinds, the stop reasons of a turn the backend did not finish, the
+Stop classes and the stop-reason classifier, the text, reasoning, tool-call,
+tool-call-update, tool-result and turn-complete event kinds, the stop reasons of a turn the backend did not finish, the
 structured-status frame and its wait reasons, the terminal tool-call statuses, the session-start and prompt timeouts, the
 runtime error family a refused session start raises, the
 reasons the handle auto-rejected a sub-agent's permission request, the
@@ -89,6 +89,7 @@ from kiro_crew.acp.types import (
     STOP_CLASS_SUCCEEDED,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_CANCELLED,
+    STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
@@ -98,7 +99,14 @@ from kiro_crew.acp.types import (
     StructuredStatus,
     classify_stop_reason,
 )
-from kiro_crew.providers.base import EVENT_TOOL_CALL, EVENT_TOOL_CALL_UPDATE, EVENT_TOOL_RESULT
+from kiro_crew.providers.base import (
+    EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_UPDATE,
+    EVENT_TOOL_RESULT,
+)
 
 __all__ = [
     "is_runtime_death",
@@ -106,10 +114,13 @@ __all__ = [
     "is_user_worded_failure",
     "AUTO_REJECT_MISSING_SECURITY_CONTEXT",
     "AUTO_REJECT_STRANDED_BETWEEN_TURNS",
+    "EVENT_COMPLETE",
     "EVENT_MODEL_FALLBACK",
     "EVENT_STRUCTURED_STATUS",
     "EVENT_SUBAGENT_ACTIVITY",
     "EVENT_SUBAGENT_LIST",
+    "EVENT_TEXT_CHUNK",
+    "EVENT_THINKING_CHUNK",
     "EVENT_TOOL_CALL",
     "EVENT_TOOL_CALL_UPDATE",
     "EVENT_TOOL_RESULT",
@@ -125,6 +136,7 @@ __all__ = [
     "STOP_CLASS_SUCCEEDED",
     "STOP_REASON_CANCEL_UNACKED",
     "STOP_REASON_CANCELLED",
+    "STOP_REASON_MAX_TURN_REQUESTS",
     "STOP_REASON_REFUSAL",
     "STOP_REASON_STALE_RECOVER",
     "STOP_REASON_TIMEOUT",

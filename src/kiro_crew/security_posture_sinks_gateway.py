@@ -673,14 +673,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "output-boundary reason as the sibling subagent-task text.",
     ),
     (
-        "Mochi notify + pin egress",
-        "apps/builtins/mochi/hooks.py",
-        "Agent-authored notify text (perform_pet_action summary/chatMessage) crosses to "
-        "the browser via the `mochi:notify` broadcast and the chat push; `redact_tree` "
-        "scrubs credentials, inside URLs too, before publish, the same "
-        "output-boundary reason as the app plan/activity-log sinks.",
-    ),
-    (
         "Session transfer bundle",
         "dashboard/session_transfer.py",
         "Transcript content copied to another Kiro Crew instance over an Instances "
@@ -734,15 +726,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "code identifiers and shortened paths, but the artifact exists to be sent "
         "to a maintainer, and py-spy's raw output embeds absolute paths from the "
         "target process — so it is an egress boundary, redacted on the way out.",
-    ),
-    (
-        "md-notebook error middleware",
-        "apps/builtins/md_notebook/server_http.py",
-        "Every md-notebook API error body. Handlers drive git and filesystem work "
-        "over caller-supplied vault URLs, ids and note paths, so an unmodeled "
-        "exception carries absolute paths and git stderr; `_safe_error` scrubs "
-        "credentials (inside URLs too) and host paths before the JSON reaches the "
-        "browser — the same output-boundary reason as the dashboard error sinks.",
     ),
     (
         "Issue Radar provider CLI stderr",
@@ -1169,6 +1152,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "row. The row's text passes both redactors (exfiltration URLs and "
         "credentials) whole before URLs are shortened and the excerpt is cut, so "
         "a credential inside a long URL never reaches the excerpt.",
+    ),
+    (
+        "An app's sandboxed child output",
+        "apps/backend_sdk/children.py",
+        "Each line a long-lived sandboxed child writes to stdout or stderr, on its way to "
+        "the app that started it (App Kit seam level 29). Each pipe is decoded and passed "
+        "through `StreamRedactor` over the active credential policy (`redact_via_context`, "
+        "both scanners) under `always_scan`, so a credential split across reads is masked "
+        "whole. Output the pass cannot redact is dropped and the child stopped.",
     ),
     (
         "A Bot's held limits on its Profile tab",

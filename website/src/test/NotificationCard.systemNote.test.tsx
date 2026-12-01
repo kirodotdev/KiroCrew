@@ -77,6 +77,14 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
   })
 
+  // A heartbeat result: the title is the copy; the body, the task and its result, is shown as stored.
+  it('renders the heartbeat_result title in the dashboard language and keeps its body', async () => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'heartbeat', title: 'Heartbeat', body: 'check the deploy\n\nAll green', i18n: { id: 'heartbeat_result' } })} />)
+    expect(screen.getByText(zh.components.notifications.systemNote.heartbeat_result_title)).toBeInTheDocument()
+    expect(screen.getByText('check the deploy · All green')).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

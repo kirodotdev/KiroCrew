@@ -290,6 +290,16 @@ describe('anchors and the tool-row test', () => {
     expect(isBrowserToolMessage({ role: 'tool', content: '🔧 x', cls: '', meta: { tool_name: 'mcp__kirocrew-core__open_browser' } })).toBe(false)
   })
 
+  it('finds the browser row in the "server: tool" title claude-agent-acp writes', () => {
+    // The row a claude-backed chat stored, read from a live gateway with
+    // claude-agent-acp 0.113.0: no stamped tool_name, title `<server>: <tool>`.
+    expect(isBrowserToolMessage({ role: 'tool', content: 'Tool: kirocrew-core: browser', cls: '', meta: { tool_call_id: 'toolu_1' } })).toBe(true)
+    expect(isBrowserToolMessage({ role: 'tool', content: '🔧 kirocrew-core: browser', cls: '' })).toBe(true)
+    expect(isBrowserToolMessage({ role: 'tool', content: '🔧 kirocrew-core: browser_history', cls: '' })).toBe(false)
+    expect(isBrowserToolMessage({ role: 'tool', content: '🔧 kirocrew-core: open_browser', cls: '' })).toBe(false)
+    expect(isBrowserToolMessage({ role: 'tool', content: '🔧 other-server: browser', cls: '' })).toBe(false)
+  })
+
   it('anchors on the call id, else the timestamp, and reads seconds as ms', () => {
     expect(browserLiveAnchor({ role: 'tool', content: '', cls: '', ts: '1761000000.5', meta: { tool_call_id: 'tc1' } })).toEqual({ key: 'call:tc1', ts: 1761000000500 })
     expect(browserLiveAnchor({ role: 'tool', content: '', cls: '', ts: '2026-10-22T10:00:00Z' })).toEqual({ key: 'ts:2026-10-22T10:00:00Z', ts: Date.parse('2026-10-22T10:00:00Z') })

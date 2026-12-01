@@ -31,6 +31,7 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
     _app_owned_mcp_servers,
     _builtin_mcp_server_names,
 )
+from kiro_crew.dashboard.handlers.mcp_config_entries import _kirocrew_switched_off_names
 from kiro_crew.dashboard.handlers.mcp_config_files import (
     _KIRO_GLOBAL_SURFACE,
     _config_entry_for,
@@ -340,6 +341,7 @@ def _stamp_config_state(
     kirocrew_mcps: Any,
     builtin_names: frozenset[str] = frozenset(),
     app_owned: Mapping[str, str] | None = None,
+    switched_off: frozenset[str] = frozenset(),
 ) -> None:
     """Stamp the config-derived fields onto one serialized server row.
 
@@ -366,6 +368,9 @@ def _stamp_config_state(
     the Kiro-global one; ``None`` otherwise, including a disable only the
     aggregate flag reports (a provider global), which the table words as "the
     shared MCP config".
+
+    ``switchedOffWhileOn`` marks a ``"kirocrew"`` row named in *switched_off*
+    (:func:`_kirocrew_switched_off_names`): one All on may switch back on.
 
     Both maps are read by the ONE key the row stands for
     (:func:`_config_entry_for`): its exact key, else the single raw key whose
@@ -428,11 +433,13 @@ def _stamp_config_state(
     d["disabledIn"] = None
     d["disabledInFile"] = None
     d["disabledReason"] = None
+    d["switchedOffWhileOn"] = False
     if not is_disabled:
         return
     d["status"] = "disabled"
     if store_off and not shared_off and not row_shared:
         d["disabledIn"] = "kirocrew"
+        d["switchedOffWhileOn"] = name in switched_off
         d["disabledReason"] = _invalid_flag_reason(kc_spec)
         return
     d["disabledIn"] = "shared"
@@ -517,6 +524,7 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
 
         global_mcps: dict[str, Any] = await asyncio.to_thread(_read_global_mcps)
         kirocrew_mcps = await asyncio.to_thread(_kirocrew_mcp_servers)
+        switched_off = await asyncio.to_thread(_kirocrew_switched_off_names)
         builtin = await asyncio.to_thread(_builtin_mcp_server_names)
         app_owned = await asyncio.to_thread(_app_owned_mcp_servers)
 
@@ -532,7 +540,7 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
         for s in probed:
             d = s.to_dict()
             spec = global_mcps.get(s.name, {})
-            _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned)
+            _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned, switched_off)
             if isinstance(spec, dict) and spec.get("disabledTools"):
                 d["disabledTools"] = spec["disabledTools"]
             result.append(d)
@@ -658,6 +666,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
     # file I/O (``read_text`` + ``json.loads``), and this handler runs for every
     # page load -- a slow data-home mount would stall the loop and its heartbeat.
     kirocrew_mcps = await asyncio.to_thread(_kirocrew_mcp_servers)
+    switched_off = await asyncio.to_thread(_kirocrew_switched_off_names)
     builtin = await asyncio.to_thread(_builtin_mcp_server_names)
     app_owned = await asyncio.to_thread(_app_owned_mcp_servers)
     result: list[dict] = []
@@ -686,7 +695,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
             d["status"] = cached.get("status", d["status"])
             d["tools"] = cached.get("tools", d["tools"])
             d["error"] = cached.get("error", d["error"])
-        _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned)
+        _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned, switched_off)
         err = d.get("error")
         if err:
             from kiro_crew.security import redact
@@ -876,13 +885,14 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
     """
     global_mcps: dict[str, Any] = await asyncio.to_thread(_read_global_mcps)
     kirocrew_mcps = await asyncio.to_thread(_kirocrew_mcp_servers)
+    switched_off = await asyncio.to_thread(_kirocrew_switched_off_names)
     builtin = await asyncio.to_thread(_builtin_mcp_server_names)
     app_owned = await asyncio.to_thread(_app_owned_mcp_servers)
     result: list[dict[str, Any]] = []
     for s in servers:
         d = s.to_dict()
         spec = global_mcps.get(s.name, {})
-        _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned)
+        _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned, switched_off)
         if isinstance(spec, dict) and spec.get("disabledTools"):
             d["disabledTools"] = spec["disabledTools"]
         result.append(d)

@@ -275,6 +275,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _pending_pick_view,
         _pick_audit_fields,
         _pick_fields,
+        _picker_in_flight,
         _target_busy_error,
         apply_deferred_model_switch,
         apply_pending_model_pick,

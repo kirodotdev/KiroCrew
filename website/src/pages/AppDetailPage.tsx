@@ -26,7 +26,7 @@ import SessionApprovalModes from '../components/appstore/SessionApprovalModes'
 import AppIcon from '../components/AppIcon'
 import TrustAppModal, {
   APP_EXECUTION_DENIED, DESKTOP_BUILD_STEP_UNSUPPORTED, isSessionApprovalConsentRequiredError,
-  isTrustDeniedError, localOnlyTrustRepository, SESSION_APPROVAL_CONSENT_REQUIRED, useTrustGate,
+  hasOneSegmentWildcard, isTrustDeniedError, localOnlyTrustRepository, SESSION_APPROVAL_CONSENT_REQUIRED, useTrustGate,
 } from '../components/appstore/TrustAppModal'
 import { isMarketSourced, isRegistrySourced } from '../components/appstore/types'
 import { desktopRequestOf } from '../components/appstore/desktopRequest'
@@ -1153,6 +1153,9 @@ export default function AppDetailPage() {
                       <code key={p} className="bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{p}</code>
                     ))}
                   </div>
+                  {hasOneSegmentWildcard(stagedApi) && (
+                    <div className="text-[13px] mt-1">{i18nT('components.appstore.trustAppModal.host_api_one_segment')}</div>
+                  )}
                 </div>
               )}
               {stagedEvents.length > 0 && (

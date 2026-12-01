@@ -667,8 +667,8 @@ describe('useSessionTabs', () => {
 })
 
 describe('useSessionTabs on a surface that does not own the set', () => {
-  // Every embedded host — popped-out window, artifact companion panel, Papyrus
-  // co-author panel, app-SDK chat panel — mounts ChatPage on the dashboard's own
+  // Every embedded host — popped-out window, artifact companion panel, app-SDK
+  // chat panel — mounts ChatPage on the dashboard's own
   // origin, so it shares this localStorage key. Left live, each would reconcile
   // the key against ITS active session and overwrite the dashboard's working set
   // with a session the dashboard never opened.

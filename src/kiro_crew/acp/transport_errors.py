@@ -92,7 +92,11 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_HOST_AUTH_CALLBACK,
     ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
 )
-from kiro_crew.acp.user_rate_limit_errors import USER_RATE_LIMIT_TEXT, is_user_rate_limit
+from kiro_crew.acp.user_rate_limit_errors import (
+    USER_RATE_LIMIT_TEXT,
+    is_user_rate_limit,
+    note_user_rate_limit,
+)
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.credential_errors import is_credential_propagation_delay
 from kiro_crew.limit_reset import parse_limit_reset
@@ -1859,6 +1863,8 @@ def _raise_acp_error(
     err.user_rate_limit = bool(err.throttle) and is_user_rate_limit(
         f"{raw_data_field} {raw_message_field}"
     )
+    if err.user_rate_limit and backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS):
+        note_user_rate_limit()  # pauses the dashboard's background one-liners
     # The claude adapter's overflow rides in ``message`` (anchored, _RE_ADAPTER_INPUT_TOO_LONG)
     # and the size cap in either field (_RE_REQUEST_SIZE_EXCEEDED); other tags are data-scoped.
     _context_overflow = bool(

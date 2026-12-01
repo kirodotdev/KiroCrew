@@ -56,7 +56,8 @@ logins first. It is a snapshot; the crew's own gate still decides.
 The crew create reply ends with `patrol=` like a local `bind`: the hub arms
 your default work-ledger patrol when you have no active loop. When it says no
 patrol runs, arm `monitor_start` with `watch="work-ledger"` before you end the
-turn, or nothing pulls the worker's reports.
+turn, or nothing pulls the worker's reports; after `refused (user-stopped)` arm
+nothing, because that loop was stopped and is kept.
 
 **No room.** A named crew short on memory, CPU or disk answers `crew_busy` and
 creates nothing. With no `crew=`, placement skips crews that are busy,

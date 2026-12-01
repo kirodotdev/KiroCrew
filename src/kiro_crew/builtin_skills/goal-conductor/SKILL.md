@@ -223,7 +223,8 @@ or after a `depth_exceeded` or `memory_delegation_denied` refusal, read
 **Dispatch means monitor.** Arm, confirm and bound the patrol exactly as your
 prompt's patrol rules say: read each `session_create` and `bind` reply's
 `patrol=`, and arm `monitor_start` only when it says nobody runs one (one PR
-URL only when that PR is all you wait on). **`watch="work-ledger"` is
+URL only when that PR is all you wait on), never after `refused (user-stopped)`:
+that loop was stopped and is kept. **`watch="work-ledger"` is
 mandatory**, and the interval is fixed at 300 seconds: fix a loop without the
 watch FIRST with `monitor_update(watch="work-ledger")`.
 `monitor_start` is create-only, so every change after arming is a

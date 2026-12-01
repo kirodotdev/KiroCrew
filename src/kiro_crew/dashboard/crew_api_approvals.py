@@ -14,7 +14,8 @@ chose, which can recur:
   the ``mid`` of the permission row the slot registered it with.
 
 :class:`ApprovalIndex` gives each such request one ``apr_`` id, the first time an Owner
-route sees it. An answer goes to the request the id was given to, through the
+route sees it, or a ``POST /v1/responses`` turn reads its own tool prompt
+(:func:`record_raised`). An answer goes to the request the id was given to, through the
 resolvers the dashboard uses, and never to a later request under the same caller id.
 
 The id, its state, its times, why it expired and its session are also kept on disk
@@ -495,6 +496,29 @@ def _records(state: Any) -> tuple[ApprovalIndex, dict[str, dict[str, Any]]]:
     index = gateway_approval_index(state)
     live = live_approvals(state)
     return index, index.sync(live, index.observe(live))
+
+
+async def record_raised(state: Any, slot_key: str) -> list[tuple[dict[str, Any], Any]]:
+    """Give the requests waiting now their records and write them, as a list does.
+
+    A ``POST /v1/responses`` turn calls this when it reads its own tool prompt, so the
+    prompt has its ``apr_`` id when it is raised and the turn can announce it
+    (``crew_api_responses``). Returns, once the records are written, each pending
+    record of a prompt waiting on *slot_key*, with that request's future. Raises when
+    the record file cannot be read or written.
+    """
+    index = gateway_approval_index(state)
+    await index.load()
+    live = live_approvals(state)
+    records = index.sync(live, index.observe(live))
+    by_target = {(r["origin"], r["slot"], r["instance"]): r for r in records.values()}
+    raised = [
+        (by_target[item.target], item.future)
+        for item in live
+        if item.target[:2] == ("native", slot_key)
+    ]
+    await index.store()
+    return raised
 
 
 async def _file_step(step: Callable[[], Any], what: str) -> bool:

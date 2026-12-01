@@ -520,16 +520,14 @@ class WebexDispatcher:
         # path; ``on_busy`` captures what the shared owner cannot see. Keyed on the
         # ROUTE (``_route_of``), so a group space never lands in a private session.
         override_mode, body = parse_mid_turn_override(text) if interpret_commands else (None, text)
-        # ``resolve_pre_turn`` returns ``str | None`` (None = folded into a running
-        # turn), so narrow before reusing ``session_key``.
-        resolved_key = await resolve_pre_turn(
-            conv=self._conv,
-            sessions=self.sessions,
-            key=route,
-            session_key_for=self._session_key,
-            idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
-            daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
-            on_busy=lambda sk: self._handle_busy(
+        from kiro_crew.messaging.turn_ceiling import refuse_generated_turn
+
+        async def _on_busy(sk: str) -> None:
+            if refuse_generated_turn():
+                # A plain nudge that finds the session held skips its cycle, as on
+                # Discord: it never steers or queues itself into that turn.
+                return
+            await self._handle_busy(
                 inbound,
                 sk,
                 body,
@@ -544,7 +542,18 @@ class WebexDispatcher:
                     skill_trigger_text=skill_trigger_text,
                     option_press=option_press,
                 ),
-            ),
+            )
+
+        # ``resolve_pre_turn`` returns ``str | None`` (None = folded into a running
+        # turn), so narrow before reusing ``session_key``.
+        resolved_key = await resolve_pre_turn(
+            conv=self._conv,
+            sessions=self.sessions,
+            key=route,
+            session_key_for=self._session_key,
+            idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
+            daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
+            on_busy=_on_busy,
         )
         if resolved_key is None:
             return  # folded into the running turn
@@ -619,6 +628,8 @@ class WebexDispatcher:
                 ChannelTurn(
                     start_priority=person_priority(inbound.person_origin),
                     channel_type="webex",
+                    # The token ``/stop`` and the queue name this sender by.
+                    owner=_entry_owner(inbound),
                     session_key=session_key,
                     inbound_route=inbound_route,
                     # Session-directive consumer: monitor_start / autonudge_stop /
@@ -1159,7 +1170,7 @@ class WebexDispatcher:
         # Recorded before the busy check, so a Stop landing while the session is
         # between an abandoned attempt and its replay still counts (see
         # ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         cancelled_turn = False
         if force:
             try:

@@ -625,7 +625,7 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 
 ## GrantBots
 
-The owner's recorded Bot selection, returned by the grants list; no route enforces it yet.
+The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bots lists the app only Bots from it.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -662,7 +662,7 @@ The owner's recorded Bot selection, returned by the grants list; no route enforc
 | `decided_at` | integer or null | no | When the owner answered (amendment, proposed) |
 | `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, proposed) |
 | `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, proposed) |
-| `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection; no route enforces it yet. |
+| `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection, and GET /v1/crew/bots lists the app only Bots from it. |
 | `grant_id` | string or null | no | The grant this request led to, set once the app redeemed its code (amendment, proposed) |
 
 ## GrantRequestDecision

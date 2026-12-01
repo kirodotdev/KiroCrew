@@ -900,10 +900,15 @@ its own once the cache refreshes with a list that carries it.
   session on the install's harness, or one whose read has not loaded, shows no
   mark.
 - The composer chip's marker (`modelChipMarker` in `website/src/lib/model.ts`)
+  reads `agent` when a slot with no model of its own shows the model its agent
+  sets: `GET /api/agents/resolved-model` answers `agent_model: true` when tier 1 or
+  2 (the crew pin, `templates.<name>.model` or the template file's `model`) gave
+  its `model`, and the chip's hover and accessible name say the agent set it, not
+  the Default Model. That is display only; which model runs does not change. It
   reads `default` only when the model shown is the Settings default and the slot
-  takes it from there, and `auto` when the session was served a different model
-  for a slot that picked Auto or holds a withheld pin. A pin, an agent's own
-  model, or a default the surface cannot read carries no marker. When the config
+  takes it from there through an agent that sets none, and `auto` when the session
+  was served a different model for a slot that picked Auto or holds a withheld pin.
+  A pin, or a default the surface cannot read, carries no marker. When the config
   read or the agent-pin read fails (`useSettingsDefaultModel` reports `failed`),
   the composer shows an inline "failed to load config" notice instead.
 - When the configured list failed with `kiro_prerequisite_required` (kiro-cli's
@@ -1055,10 +1060,12 @@ its own once the cache refreshes with a list that carries it.
   a throttle or refusal fallback serves the chat (whether or not the chat keeps a
   model of its own), queues the reset a model pick queues, so a
   live session started on the old value restarts at the chat's next turn and
-  never during one. A closed chat has its line patched. A
-  pick made in the chat afterwards wins until the next save. Only `mode="member"`
-  slots on that Bot change: other chats, the sessions the Bot dispatches and a
-  save of `worker_model` or `worker_reasoning_effort` leave every pick alone.
+  never during one. A closed chat has its line patched, and a tab still open on
+  it (a workflow result tab) is cleared as an open chat is. A
+  pick made in the chat afterwards wins until the next save. Only that Bot's
+  `mode="member"` slots and the tabs on their line change: other chats, the sessions
+  the Bot dispatches and a save of `worker_model` or `worker_reasoning_effort`
+  leave every pick alone.
 - **A served context window** is declared only through `agent.model_context_tokens`, one
   entry per EXACT model id as `agent.model` carries it (`model_registry.model_window`
   matches it as written, so two servers of the same weights stay distinct). It is an

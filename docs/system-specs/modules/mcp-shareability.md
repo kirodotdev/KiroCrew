@@ -154,6 +154,9 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   spelling the check did not decide (a raw settings key whose alias is routed)
   stays per chat when any name sharing its alias does, and a settings server,
   injected under its alias key, also stays out while that key is kept per chat.
+  The gateway start's pass widens the set it hands the wrapping sites (not the
+  fingerprint) with the folder users and the session-label opt-ins, named by
+  their routed spelling ("Auto-share at gateway start", below).
   Config hints such as a `.` argument are not read; an unknown server is asked.
 
 The answer only gates routing today. Whether `work_dir` joins the pool signature
@@ -490,9 +493,31 @@ review dialog or folder question for such a server.
   `kirocrew-*` servers (they follow their roster and leader, and the opt-in ones stay a
   choice), a remote one, a server answered `uses_cwd`, and one with any declaration
   whose command, args or env name the chat's folder (`detects_chat_folder`; an IANA time
-  zone name such as `America/Chicago` is not read as a relative path). A server that
-  asks a chat for its roots is kept per chat by the rewriter afterwards
+  zone name such as `America/Chicago` is not read as a relative path), and one
+  with any declaration that opts into the per-session label
+  (`x-kirocrew-session-label: true`, `FolderDeclarations.labelled_among`; only
+  the literal `true` opts in), since a shared backend could carry no chat's label.
+  A server that asks a chat for its roots is kept per chat by the rewriter afterwards
   (`folder_use.roots_keeps_per_chat`).
+- **The label opt-in holds on every start.** The gateway start's rewrite pass adds
+  the opted-in names in the configured stub set to `roots_excluded` beside the
+  folder users (`FolderDeclarations.labelled_among`, the one predicate the
+  sharing pass, the rewriter and the dashboard read), so a `stub_overrides` on
+  recorded before the opt-in was declared stops wrapping the server at the next
+  start; the entry is left as it is. The server row reports `can_stub: false`
+  and `session_label: true` with `cwd_roots` false, since no folder answer
+  changes this, so the page's Details line names the opt-in as the reason; the
+  toggle's answer-only path reports no routing change for it. The write route
+  is a backstop for the same rule: an enable press for an opted-in server is
+  refused `409 session_label`, and the batch share skips it with that reason
+  (`mcp_gateway_stubs`), so no override or launch approval is recorded for a
+  server the rewriter will keep per chat. The declarations
+  that were read count even when another source could not be: the opt-in never
+  widens pooling. One exception keeps today's routing: a name with a vault
+  reference in any declaration (`FolderDeclarations.vault`) is not kept per chat
+  by the opt-in, because the per-session element withholds the label from such
+  an entry anyway and an unwrapped entry would launch with the literal
+  reference.
 - **Crewmate servers are shared like any other (owner-accepted risk).** The crewmate
   folder (`config.paths.mate_agents_dir`, its conductor and worker specs included)
   sits outside the sandbox's read-only seal, so a session can add a stdio server to
@@ -528,7 +553,17 @@ review dialog or folder question for such a server.
   switched back on with nothing new to share, applies without one. An unrelated
   spec edit restarts nothing.
   A launch is keyed by its declaring file too, so the same server added to one
-  more agent counts as a change. The watch runs for the gateway's lifetime and
+  more agent counts as a change. That change is not a restart: when only the
+  files that declare a routed server moved and its launch did not
+  (`auto_share.edited_launch_names` names no routed server), the daemon already
+  holds the launch, so the watch rewrites the agent overlays in place
+  (`_refresh_mcp_overlays`) and resets no chat. New chats of the agent that
+  gained the server get its stub, and an open chat whose backend applies an MCP
+  change at its next turn is marked for it (`mark_sessions_for_mcp_change`), as
+  after an MCP Servers write. A refresh that did not rewrite the overlays (it
+  refused, or no broker is up yet) falls back to the forced restart. Without this, a program that writes its
+  server into a spec after every rebuild restarts the broker on each turn. A
+  forced restart logs a WARNING that names why. The watch runs for the gateway's lifetime and
   starts even when sharing is off at boot: a poll while sharing is off does
   nothing, and the first poll after it is turned on runs the pass once. A pass
   that fails (the config write raises, or the live apply left no broker at all,

@@ -229,11 +229,15 @@ through xdist's own knob keeps those and adds the gate's cap on top. A human who
 wants the machine saturated runs a bare `python -m pytest` and gets the budget's
 default.
 `scripts/local-gate.py` is the same selection for both surfaces in one command.
-Its `--tree-scans` flag adds a pre-push tier: when the diff touches `src/`, every
-backend test that scans the whole source tree (a ratchet or import-boundary guard,
-found by `run_scoped_tests.tree_scan_targets` from how the test reads the tree) runs
-too, because such a guard fails on files it never names. It costs a few minutes,
-so run it before a push rather than on every inner-loop pass. The floor's backend
+Its `--tree-scans` flag adds a pre-push tier: when the diff touches anything outside
+`website/`, every backend test that scans a whole tree (a ratchet or import-boundary
+guard, found by `run_scoped_tests.tree_scan_targets` from how the test reads the
+tree) runs too, because such a guard fails on files it never names. Some of those
+guards read the whole checkout or the test trees, not only `src/`, so a test-only
+diff can fail one as a source change can. A change under `test/` also runs the
+gates CI's leaf-test lane runs beside a test edit (`leaf_test_scope.gates_for`, the
+list `leaf_test_scope.py --gates` prints for a leaf diff). It costs minutes, so run
+it before a push rather than on every inner-loop pass. The floor's backend
 gate passes the same flag (`run_scoped_tests.py --surface backend --tree-scans`;
 both read the tier from `run_scoped_tests.tree_scan_tier`), because the floor is
 the run before a push: a guard it skips fails the branch in CI after every gate

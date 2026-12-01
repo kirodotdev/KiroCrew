@@ -52,6 +52,8 @@ A `--script` file must already live under `~/.kiro/crew/crons/`; the CLI registe
 
 `cron update` changes a job in place, so its id and run history stay. It takes `--model`, `--timezone`, `--[no-]persistent-session`, `--[no-]minimal-context`, `--[no-]hide-in-chat`, `--[no-]silent` and `--on-tab-close`, with the meanings they have on `cron add`; a flag left out leaves its setting alone. `--model=` clears the model override and `--timezone=` puts the job back on the configured timezone.
 
+`--header "<text>"` on `cron add` or `cron update` sets the caption a job's result post starts with, in Slack or the chat channel it posts to, in place of `⏰ *Cron: <name>*`: for example `--header "📋 Daily brief"`, so several reports in one conversation read apart. It is posted as typed (Slack formatting such as `*bold*` included), followed by a blank line. `--no-header` posts results with no caption, for a report whose first line already says what it is; `cron update --header=` goes back to the default caption, and an empty `--header` on `cron add` keeps the default. Failure messages, reminders and the dashboard notification keep their own titles. `cron list` shows a caption that is set as `caption: <text>` or `caption: none`.
+
 ### Via Slack
 
 ```
@@ -186,8 +188,27 @@ A script can also drive dashboard sessions. Each method raises `RuntimeError` ca
 - `ctx.open_session(name, folder_id=..., agent=..., model=...)` opens a session and returns its slot key. Omitted arguments take the gateway's defaults. A non-empty `name` is also the session's title, so the sidebar shows it instead of an auto-generated one. The title is set only when the session is created; reopening the same name keeps its current title, including one you renamed.
 - `ctx.send_to_session(slot, message)` queues the message as that slot's next turn and returns at once: `{"ok": True, "slot": <key>}` when the slot was idle, or `{"ok": True, "queued": True, "queue_id": <id>}` when it was busy.
 - `ctx.set_session_mode(slot, mode)` sets that session's tool approval mode to `trust` or `trust_reads` and returns `{"ok": True, "mode": <mode>}`. Any other mode is refused with `mode_not_allowed` and an unnamed slot with `slot_required`.
+- `ctx.close_session(slot)` closes a session this job opened, the way closing its tab does, and returns `{"ok": True}`. The session moves to History, where you can reopen it, and its agent session ends instead of idling until `session.timeout_secs`, which frees the agent process that session held. Nothing is deleted. A turn still running on it is stopped, so close a session once its work is done. It also closes a session you have since typed in; your messages are archived with it.
 
-Folder names, session names and messages are redacted like `notify()` text. With `agent.session_control` off, `open_session`, `send_to_session` and `set_session_mode` are refused with `session_control_disabled`; `send_to_session` or `set_session_mode` on a slot another creator made is refused with `not_creator`. A cron bound to a Bot is refused on `open_session` and `send_to_session`. These calls use the cron's own internal credential: do not shell out to `kirocrew token` for a dashboard token.
+One run opens a session and hands it its work. `send_to_session` returns at once and the turn runs on the gateway, so this run does not close it:
+
+```python
+def run(ctx):
+    slot = ctx.open_session("On-shift check 09:15")
+    ctx.send_to_session(slot, "Check the queue and report.")
+```
+
+A later run of the same job closes it, once that work is done. `open_session` with the same name returns the same session while it is open:
+
+```python
+def run(ctx):
+    slot = ctx.open_session("On-shift check 09:15")
+    ctx.close_session(slot)
+```
+
+A job that opens a session on every run and never closes it leaves each one idle, with its agent process, for `session.timeout_secs` (an hour by default). Close them as above. To end them sooner without changing the script, set [`session.automated_idle_timeout_secs`](configuration.md): it is the idle timeout of a session whose last turn a job sent, and it is off by default.
+
+Folder names, session names and messages are redacted like `notify()` text. With `agent.session_control` off, `open_session`, `send_to_session` and `set_session_mode` are refused with `session_control_disabled`; `send_to_session` or `set_session_mode` on a slot another creator made is refused with `not_creator`. `close_session` on a slot another creator made is refused with `not_creator`, or with `owner_only` when the script runs in its sandbox, and the session stays open; on a slot that is not open, one already closed included, it is refused with `slot_not_found`, or `owner_only` in the sandbox. A cron bound to a Bot is refused on `open_session` and `send_to_session`. These calls use the cron's own internal credential: do not shell out to `kirocrew token` for a dashboard token.
 
 Preview a script cron locally with real MCP tools. Notifications are printed instead of delivered. The session calls above and `ctx.crew_log_append()` are printed instead of made, and each returns a stand-in of the shape the real call returns: `list_session_folders()` returns no folders, and the gateway's refusals are not simulated:
 
@@ -279,7 +300,7 @@ cron_update(job_id="<id>", on_tab_close="fresh")
 kirocrew cron update <job-id> --on-tab-close fresh
 ```
 
-It changes only what the tab shows. Nothing is deleted: the job's agent keeps what `persistent_session` gives it, and a reply in the reopened tab still has the earlier runs as context. The earlier messages are not shown in the tab, and History does not list them as a chat of their own yet. It applies to the job's own tab (a persistent job that is not `hide_in_chat`), and only a run reopens the tab fresh, after you closed it yourself: a tab archived automatically because it sat idle comes back with its history. `cron_add`, `cron_update`, the REST routes and `kirocrew cron add`/`update --on-tab-close resume|fresh` take it. On the Schedule page it is the job form's **Reopen the chat tab empty after you close it** switch. A job with no tab of its own (hidden in chat, a new chat per run, or a fresh session every run) cannot change it there.
+It changes only what the tab shows. Nothing is deleted: the job's agent keeps what `persistent_session` gives it, and a reply in the reopened tab still has the earlier runs as context. The earlier messages are not shown in the tab: History lists them as a chat of their own, titled like the tab, which you can open and reply in. It applies to the job's own tab (a persistent job that is not `hide_in_chat`), and only a run reopens the tab fresh, after you closed it yourself: a tab archived automatically because it sat idle comes back with its history. `cron_add`, `cron_update`, the REST routes and `kirocrew cron add`/`update --on-tab-close resume|fresh` take it. On the Schedule page it is the job form's **Reopen the chat tab empty after you close it** switch. A job with no tab of its own (hidden in chat, a new chat per run, or a fresh session every run) cannot change it there.
 
 ## Skipping Dates
 
@@ -385,6 +406,8 @@ Adopting makes that session able to manage the job **and** the destination for i
 Because an agent can reach the CLI through bash, that restriction is enforced rather than assumed: `cron adopt` is covered by the `self-protection-cron-adopt` denied-command rule, so a session cannot claim a job for itself by shelling out. Like every built-in rule it is default-ON and can be turned off in Settings → Security.
 
 That rule is **best-effort against a shell-capable agent, not an invariant**. It guards the command; it does not guard the store. `crons.json` is not among the protected leaves, so a direct edit of the file sets the same field without the rule ever matching, and the regex tier cannot see a spelling the shell has yet to expand (`$K cron adopt`) any more than it can for the rest of the catalog. The control that does not depend on spelling is the structural one: `session_key` is not writable through MCP `cron_update` or the dashboard `PATCH` at all.
+
+An agent's shell is refused `kirocrew cron remove` as well, in every form (`--managed-by` included), and so is a `--command` job that runs it: the CLI removes any job on the machine, whichever chat owns it. A chat removes its own jobs with the `cron_remove` and `cron_remove_all` tools, and the operator's own terminal and the Schedule page remove any job, as before. Unlike the adopt rule, this refusal has no switch in Settings → Security: a switch belongs to a catalog row, which matches the command's text, while this check reads the command's words the way the shell runs them.
 
 Ownership and delivery do not have the same reach. A job can be owned by any session namespace -- a Slack or Telegram session can own and manage one -- but only a `dashboard:` key resolves to a slot results are injected into, so adopting into another namespace transfers management without delivery, and the command says so.
 

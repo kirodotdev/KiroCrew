@@ -22,6 +22,7 @@ from aiohttp import web
 
 from kiro_crew.browser_harness import relay as relay_mod
 from kiro_crew.browser_harness.relay import RELAY_ID_BASE, CdpError, CdpRelay, RelayClosed
+from kiro_crew.testing.wait import async_wait_until
 
 #: A hang ceiling only: every wait below awaits a signal the relay emits.
 _WAIT = 30.0
@@ -577,6 +578,133 @@ async def test_emulate_refuses_a_tab_outside_the_ledger_and_any_other_command(
             await relay.emulate("T-agent", "Runtime.evaluate", {"expression": "1"})
     assert _emulation_sessions(browser) == []
     assert not [m for m in browser.seen if m.get("params", {}).get("targetId") == "T-user"]
+
+
+#: How each upstream's send fails once the browser has hung up and before the reader
+#: has seen it go: aiohttp's websocket write, and the debugging pipe's drain.
+_hung_up = pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (aiohttp.ClientConnectionResetError, "Cannot write to closing transport"),
+        (ConnectionResetError, "Connection lost"),
+    ],
+    ids=["websocket", "pipe"],
+)
+
+
+@_hung_up
+@pytest.mark.asyncio
+async def test_a_send_the_browser_hung_up_on_raises_relay_closed(
+    relay: CdpRelay, monkeypatch: pytest.MonkeyPatch, error: type[OSError], text: str
+) -> None:
+    upstream = relay._up
+    assert upstream is not None
+    hang_up = error(text)
+
+    async def _send(raw: str) -> None:
+        raise hang_up
+
+    monkeypatch.setattr(upstream, "send", _send)
+    with pytest.raises((RelayClosed, OSError)) as caught:
+        await relay.send("Browser.getVersion")
+    # Callers catch RelayClosed for a browser that is gone, never the transport's error.
+    assert isinstance(caught.value, RelayClosed)
+    assert caught.value.__cause__ is hang_up
+
+
+@pytest.mark.parametrize("session_id", [None, "", 7], ids=["null", "empty", "number"])
+@pytest.mark.asyncio
+async def test_an_attach_reply_that_names_no_session_is_refused_and_registers_no_session(
+    relay: CdpRelay, browser: FakeBrowser, monkeypatch: pytest.MonkeyPatch, session_id: object
+) -> None:
+    reply = browser._reply
+
+    def _named(msg: dict[str, Any]) -> dict[str, Any]:
+        answer = reply(msg)
+        if msg.get("method") == "Target.attachToTarget":
+            answer["result"]["sessionId"] = session_id
+        return answer
+
+    async def _no_events(msg: dict[str, Any]) -> None:
+        return None
+
+    monkeypatch.setattr(browser, "_reply", _named)
+    with pytest.raises(CdpError, match="named no session"):
+        await relay.attach("T-agent", _no_events)
+    assert relay._own_sessions == {}
+
+
+def _track_adoptions(relay: CdpRelay, monkeypatch: pytest.MonkeyPatch) -> list[asyncio.Task[None]]:
+    """Each task the relay starts to adopt a tab.
+
+    With the sign-in guard off and no emulate call nothing awaits one, so an
+    exception it ends with is never retrieved: asyncio logs it as such once the task
+    is collected, and the gateway writes it to its crash log.
+    """
+    tasks: list[asyncio.Task[None]] = []
+    adopt_once = relay._adopt_once
+
+    def _tracked(target_id: str) -> asyncio.Task[None]:
+        task = adopt_once(target_id)
+        tasks.append(task)
+        return task
+
+    monkeypatch.setattr(relay, "_adopt_once", _tracked)
+    return tasks
+
+
+@pytest.mark.parametrize("method", ["Target.attachToTarget", "Emulation.setFocusEmulationEnabled"])
+@_hung_up
+@pytest.mark.asyncio
+async def test_a_browser_that_hangs_up_during_a_tabs_adoption_leaves_no_failed_task(
+    relay: CdpRelay,
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[OSError],
+    text: str,
+    method: str,
+) -> None:
+    # Before the tab holds a session, and after.
+    upstream = relay._up
+    assert upstream is not None
+    send = upstream.send
+
+    async def _hung_up_at(raw: str) -> None:
+        if json.loads(raw).get("method") == method:
+            raise error(text)
+        await send(raw)
+
+    monkeypatch.setattr(upstream, "send", _hung_up_at)
+    adoptions = _track_adoptions(relay, monkeypatch)
+    async with Client(relay) as client:
+        await _create_agent_tab(client)
+    [adoption] = adoptions
+    await async_wait_until(adoption.done, describe=lambda: adoption)
+    assert adoption.exception() is None
+
+
+@pytest.mark.asyncio
+async def test_an_attach_reply_with_no_session_leaves_no_failed_task_and_emulate_attaches_again(
+    relay: CdpRelay, browser: FakeBrowser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reply = browser._reply
+
+    def _no_session(msg: dict[str, Any]) -> dict[str, Any]:
+        answer = reply(msg)
+        if msg.get("method") == "Target.attachToTarget":
+            del answer["result"]["sessionId"]
+        return answer
+
+    monkeypatch.setattr(browser, "_reply", _no_session)
+    adoptions = _track_adoptions(relay, monkeypatch)
+    async with Client(relay) as client:
+        await _create_agent_tab(client)
+    [adoption] = adoptions
+    await async_wait_until(adoption.done, describe=lambda: adoption)
+    assert adoption.exception() is None
+    # Not attached, so an emulate attaches again instead of re-raising the first failure.
+    with pytest.raises(CdpError, match="holds no session"):
+        await relay.emulate("T-agent", "Emulation.clearDeviceMetricsOverride", {})
+    assert [m["method"] for m in browser.seen].count("Target.attachToTarget") == 2
 
 
 @pytest.mark.asyncio

@@ -70,6 +70,12 @@ class ChannelTurn:
     """A :class:`kiro_crew.messaging.renderer.Renderer`."""
 
     approval_mode: str
+    owner: str
+    """The token this channel's Stop path builds for the sender
+    (``messaging.queue_drain.owner_token``, the one its queue clear uses), so the
+    sender's Stop ends this message while it waits for Shared Crew fair
+    admission and another person's Stop on a shared key does not. ``""`` means
+    no Stop can reach the message's wait."""
     decider: Optional[Any] = None
     """``None`` for channels with no interactive approval affordance
     (deny-by-default for INTERACTIVE mode; ``auto``/``trust`` still work)."""
@@ -327,7 +333,9 @@ class Asker:
     as the legacy ``channel_id=`` keyword. ``route`` is REQUIRED: it is what a
     shutdown refusal spools (``route.text``, never the prompt), and ``None`` says
     this message is never spooled. ``start_priority`` is REQUIRED too, because
-    only the dispatcher knows whether a person sent the message.
+    only the dispatcher knows whether a person sent the message. So is ``owner``,
+    :attr:`ChannelTurn.owner`: whose Stop ends this message while it waits for
+    admission (``""``: nobody's).
 
     ``resumed`` says the key names a session this conversation RESUMED rather than
     created: it runs under its persisted agent and owes no ``set_channel`` and no
@@ -347,6 +355,7 @@ class Asker:
     conversation_id: str
     route: InboundRoute | None
     start_priority: StartPriority
+    owner: str
     audit_caller: str = ""
     reply_to: Any = None
     audience: Audience = Audience.OWNER

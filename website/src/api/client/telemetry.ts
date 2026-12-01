@@ -93,6 +93,14 @@ export type UiControl =
   | 'followup_add_session'
   | 'followup_skip'
 
+/** The first-run steps the dashboard reports, and how each can end. Mirrors
+ *  `ONBOARDING_REPORTED_STEP_VALUES` and `ONBOARDING_ACTION_VALUES` in
+ *  `src/kiro_crew/metrics/feature_usage.py`; the server counts any other value
+ *  as `other`. */
+export type OnboardingStepReport =
+  | { step: 'start'; action: 'sign_in' | 'kiro_cli' | 'own_harness' | 'skip' }
+  | { step: 'import' | 'tour'; action: 'done' | 'skip' }
+
 /** One app view the dashboard reports (POST /api/telemetry/app-view). The server
  *  resolves the app's public id and version from `app` itself and counts any
  *  other `surface` as `other`; mirrors `APP_OPENED_SURFACE_VALUES` and
@@ -107,6 +115,9 @@ export function createTelemetryEndpoints({ get, post, j, jfetch: fetch }: Client
     /** Count one click on an agent-rendered control (POST
      *  /api/telemetry/ui-control, 204). Only the control's kind is sent. */
     reportUiControlClick: (control: UiControl) => post('/api/telemetry/ui-control', { control }),
+    /** Count one finished first-run step (POST /api/telemetry/onboarding-step,
+     *  owner only, 204). Only the step and how it ended are sent. */
+    reportOnboardingStep: (report: OnboardingStepReport) => post('/api/telemetry/onboarding-step', report),
     /** Count one app open or one foreground span (POST /api/telemetry/app-view,
      *  owner only, 204). `keepalive`, so a span sent from `pagehide` outlives the
      *  page; the body is well under the browser's keepalive cap. */

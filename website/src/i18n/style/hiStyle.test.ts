@@ -169,8 +169,9 @@ describe('hi register (style/hi.md §4)', () => {
   })
 
   // These screens mixed both registers side by side: the Kiro CLI setup screen
-  // (#34956), and the Kiro sign-in chooser, the first-run chapters, the chat home
-  // behind the tour and Settings → Remote Crew setup (#35056). Each block is all तुम.
+  // (#34956), the Kiro sign-in chooser, the first-run chapters, the chat home
+  // behind the tour and Settings → Remote Crew setup (#35056), and the update
+  // dialog. Each block is all तुम.
   it.each([
     'components.kiroPrerequisiteGate',
     'components.kasLogin',
@@ -183,6 +184,7 @@ describe('hi register (style/hi.md §4)', () => {
     'pages.chat.assistantMessage',
     'pages.chat.userMessage',
     'pages.settings.remoteCrewPanel',
+    'components.updateModal',
   ])('addresses the reader as तुम throughout %s', (block) => {
     const entries = Object.entries(hi).filter(([key]) => key.startsWith(`${block}.`))
     // A block that matches no key would pass without checking anything.
