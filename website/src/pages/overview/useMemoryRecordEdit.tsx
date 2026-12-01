@@ -41,7 +41,8 @@ export function useMemoryRecordSelection() {
   // Stable while the picks stay the same, so a memoized row list can skip re-rendering.
   const isSelected = useCallback((row: MemoryRecord) => all ? !all.exclude.has(recordIdentity(row)) : selected.has(recordIdentity(row)), [all, selected])
   // Stable, so a list can clear its picks from an effect keyed on what it lists.
-  const clear = useCallback(() => { setSelected(new Map()); setAll(null) }, [])
+  // Nothing picked keeps the same state, so clearing an empty selection renders nothing.
+  const clear = useCallback(() => { setSelected(old => old.size ? new Map() : old); setAll(null) }, [])
   const toggle = (row: MemoryRecord) => {
     const id = recordIdentity(row)
     if (all) { setAll(old => { const exclude = new Map(old!.exclude); if (exclude.has(id)) exclude.delete(id); else if (exclude.size < MANUAL_LIMIT) exclude.set(id, row); return { ...old!, count: Math.max(0, old!.count + old!.exclude.size - exclude.size), exclude } }); return }
