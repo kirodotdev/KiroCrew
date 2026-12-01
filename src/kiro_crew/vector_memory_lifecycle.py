@@ -415,6 +415,10 @@ def init(self: VectorMemoryStore) -> None:
             self._episodic_scoring_refused = None
             self._semantic_scoring = None
             self._semantic_scoring_refused = None
+            # The row counts' token is per-connection too (see close()).
+            self._connection_generation += 1
+            self._count_cache = {}
+            self._count_cache_ignored = 0
     try:
         self._init_database()
         # Hand plain reads to the pool only once the file is open, migrated and in
@@ -723,6 +727,11 @@ def close(self: VectorMemoryStore) -> None:
             # must not survive a connection swap.
             self._semantic_scoring = None
             self._semantic_scoring_refused = None
+            # Same reason for the row counts: a reopened (or restored) file starts
+            # its change counters again, so an old token could match it.
+            self._connection_generation += 1
+            self._count_cache = {}
+            self._count_cache_ignored = 0
         finally:
             self._release_store_use_lock()
 

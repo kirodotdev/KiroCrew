@@ -283,20 +283,21 @@ def unconsolidated_count(self: ConversationLog, key: str) -> int:
 
 
 def consolidation_counts(self: ConversationLog, key: str) -> tuple[int, int]:
-    """Return ``(total_messages, unconsolidated)`` from a SINGLE read.
+    """Return ``(total_messages, unconsolidated)`` from a SINGLE count.
 
     The consolidator's entry points need both: the unconsolidated count to
     decide there is anything to do, and the total as the extent
-    :meth:`consolidation_retry_state` compares the charged span against. Both
-    come from one ``_read_messages`` call so the eligibility check costs no
-    additional transcript read on the event loop.
+    :meth:`consolidation_retry_state` compares the charged span against.
 
-    This reads through the message cache on purpose, unlike
-    :meth:`unconsolidated_count`: the idle sweep calls it on the event loop
-    every tick for each tracked session, so a warm entry keeps that a cache
-    hit instead of a full stream of the file per tick.
+    A transcript the message cache can hold is read through it, so a later
+    read of the same rows is a hit. One too big to cache is counted with
+    :meth:`_count_messages`, which keeps no rows, so it is not parsed into
+    memory just to learn its length.
     """
-    total = len(self._read_messages(key))
+    if self._read_projection._too_big_to_cache(key, chained=False):
+        total = self._count_messages(key)
+    else:
+        total = len(self._read_messages(key))
     return total, max(0, total - self.consolidated_offset(key))
 
 

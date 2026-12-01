@@ -385,7 +385,11 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
+    _reset_live_requested_auto_clients,
     _reset_user_rate_limit_pause,
+)
+from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_third_party_agent_tools,
 )
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_host_ssh_agent_in_registry_git_env,
@@ -398,6 +402,9 @@ from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest an
 )
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
+)
+from conftest_resets_chat_slot_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_chat_slot_crew_log_budgets,
 )
 from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_computer_use_driver_runtime,
@@ -452,6 +459,9 @@ from conftest_resets_memory_edit import (  # noqa: E402,F401 -- bound for pytest
 )
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _path_resolver_pool_keeps_its_import_size,
+)
+from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
+    _drop_buffered_recall_uses,
 )
 from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_unsaved_relay_instance_ids,
@@ -1826,15 +1836,18 @@ def _no_leaked_interleave_hook():
         )
 
 
-#: Markers Kiro Crew sets on the processes it spawns for an agent, which
-#: ``cloud.aws._in_agent_session`` reads to refuse cloud mutations. When an agent
-#: session runs the suite they are inherited from it, so the guard would read
-#: every "human terminal" test as an agent. CI never has them; hiding them here
-#: makes a local agent-run suite see what CI sees.
+#: Markers Kiro Crew sets on the processes it spawns for an agent or a cron job's
+#: script. ``cloud.aws._in_agent_session`` reads the session key, runtime agent and
+#: host pid to refuse cloud mutations, and the MCP identity checks read the session
+#: token as an identity channel the gateway wired. A suite run from such a process
+#: inherits them, so the cloud guard would read every "human terminal" test as an
+#: agent and the identity checks would find a channel in every "no channel" test.
+#: CI never has them; hiding them here makes a local agent-run suite see what CI sees.
 _INHERITED_AGENT_MARKERS = (
     "KIROCREW_SESSION_KEY",
     "KIROCREW_RUNTIME_AGENT",
     "KIROCREW_HOST_PID",
+    "KIROCREW_STUB_SESSION_TOKEN",
 )
 
 

@@ -20,6 +20,7 @@ from kiro_crew.dashboard.effort_overlay_mark import (
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
+from kiro_crew.session_idle_clock import releasing_without_a_turn
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -1130,7 +1131,10 @@ async def _spawn_admitted_prefetch(
     # winner registered with its own current bindings, so the stale-
     # bindings hazard these guards exist for does not apply to it.
     if not is_new:
-        sessions.release(session_key)
+        # No turn ran here, so the idle-timeout mark stays as the winner's last
+        # turn set it (``session.automated_idle_timeout_secs``).
+        with releasing_without_a_turn():
+            sessions.release(session_key)
         logger.info("Eager spawn: another creator won %s, leaving session alone", session_key)
         return
     # The slot can be deleted while the handshake ran; the delete

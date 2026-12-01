@@ -151,6 +151,15 @@ and the backend SDK's ``start_sandboxed_child``, ``SandboxedChild`` and
 every start). The child runs in the ``standard`` or ``strict`` sandbox under the host's
 fixed resource ceiling; the handle reads its redacted output in bounded lines, and its
 stop ends only the child's own process tree. It has no pid, no signal and no port.
+
+Level 30 adds the crew log of an app's own chat slots to ``ctx.chat_slots``:
+``append_log_entry`` appends one entry under the app's own ``app:<name>/`` type
+namespace, signed with its name, to the session crew log of a live slot it owns that
+runs on its own session, bounded to one log line and a per-app byte budget, and answered
+from the writer's own completion of that append; ``read_log`` reads back only those
+entries across the units the slot ran under, in their durable succession, with a cursor
+that continues a read. A session's crew log takes the app guest for it, and the session
+folds pass its entries by as known.
 """
 
-APP_SDK_LEVEL = 29
+APP_SDK_LEVEL = 30

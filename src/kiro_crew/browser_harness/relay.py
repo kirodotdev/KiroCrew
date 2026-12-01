@@ -442,6 +442,10 @@ class CdpRelay:
             reply = await asyncio.wait_for(fut, SEND_TIMEOUT_SECS)
         finally:
             self._pending.pop(mid, None)
+            if fut.done() and not fut.cancelled():
+                # A hang-up or close() can fail the request while its send is still in
+                # flight; read that failure, or asyncio logs it as never retrieved.
+                fut.exception()
         if "error" in reply:
             if quiet:
                 return {}
@@ -722,7 +726,12 @@ class CdpRelay:
             raw = json.dumps(msg)
         if self._up is None or self._closed:
             return
-        await self._send_upstream(raw)
+        try:
+            await self._send_upstream(raw)
+        except RelayClosed:
+            # The browser hung up mid-send or the relay is closing; either way the reader
+            # or close() closes every client.
+            return
         self.forwarded_up += 1
 
     # ── the browser side ──
@@ -731,6 +740,12 @@ class CdpRelay:
         if self._up is None or self._up_lock is None:
             raise RelayClosed("relay is not connected")
         async with self._up_lock:
+            if self._closed or self._up is None:
+                # A send queued on the lock can outlast the relay: close() marks it closed,
+                # fails the waiting replies and only later clears the upstream, all without
+                # the lock. A send that went out now would run in a browser its caller was
+                # told never got it.
+                raise RelayClosed("relay is not connected")
             try:
                 await self._up.send(raw)
             except OSError as exc:

@@ -44,6 +44,7 @@ if TYPE_CHECKING:
         crew_log_emit,
         injection_receipts,
         logger,
+        memory_usage,
         notify_code_channel_turn_start,
         read_context_tokens,
         sel,
@@ -212,6 +213,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     turn.slot_ctx_omitted = slot_ctx_omitted
     slot_ctx_receipts = {}
     turn.slot_ctx_receipts = slot_ctx_receipts
+    turn.slot_ctx_uses = {}
     # Chars this turn prepends between the request header and the user's
     # text; set in _turn_build_prompt's context_builder branch, 0 elsewhere.
     _user_prepend_offset = 0
@@ -972,6 +974,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
                 store=str(turn.memory_store or ""),
             )
         )
+    # The memories the composition used, for the same reason; keep drops them for
+    # an incognito or temporary session. An in-memory add; never raises.
+    memory_usage.keep(turn.slot_ctx_uses, getattr(slot, "memory_mode", ""))
+    turn.slot_ctx_uses = {}
     # Refusal retries, synthetic recovery and replay turns re-run a turn already
     # started.
     _rerun = _is_refusal_retry_turn or turn._synthetic_recovery_turn or bool(turn._replay)

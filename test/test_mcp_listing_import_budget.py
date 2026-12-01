@@ -159,6 +159,10 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for each server: the manifest's ``l10n`` block lives in its own
 #: ``kiro_crew.apps.manifest_l10n``, which ``manifest_sections`` imports back (that file
 #: stood at the 1,600-line split threshold); that one file is the whole rise.
+#: Raised by 1 more for ``mcp-core`` (510 to 511): its list asks the gateway for the
+#: third-party agent tools the owner approved (``GET /api/app-tools/list``), through
+#: ``kiro_crew.mcp_core_parts.gateway``, the client the small servers use; every module
+#: that client imports was loaded already, so the count rose by that one file.
 #: Raised by 3 for every server: the ssh-to-self floor adds
 #: ``shell_normalizer_quote_pairs`` (the empty-quote collapse) and
 #: ``shell_normalizer_protected`` (the protected-substitution reader), which load through
@@ -166,7 +170,7 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: which holds the ``case`` statement reading that lives apart from ``argv_floor_ssh`` to stay
 #: under the line cap.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 513,
+    "mcp-core": 514,
     "mcp-cron": 378,
     "mcp-guide": 372,
     "mcp-mate": 375,
@@ -228,7 +232,8 @@ _REQUESTS = "".join(
 
 
 class _Policy(http.server.BaseHTTPRequestHandler):
-    """The one gateway read a listing makes: this session's tool policy."""
+    """The gateway reads a listing makes: this session's tool policy, and core's approved
+    third-party agent tools, which an answer with no ``tools`` lists none of."""
 
     def do_GET(self) -> None:  # noqa: N802 - the handler protocol's name
         body = b'{"exclude": []}'

@@ -26,6 +26,7 @@ from kiro_crew import memory_lesson_fold as _lesson_fold
 from kiro_crew import memory_lesson_topic_index as _topic_index
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_rule_authority as _rule_authority
+from kiro_crew import memory_usage
 from kiro_crew.config.memory_sections import (
     lesson_fold_mode_from,
     lesson_topic_index_mode_from,
@@ -52,6 +53,7 @@ from kiro_crew.project_scope import (
     scope_is_admissible,
     scope_selector_is_inadmissible,
 )
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery, _RecallSpaceChanged
 
@@ -712,12 +714,17 @@ def count_lessons(store: VectorMemoryStore) -> int:
     seconds per client) must not pull every lesson row into memory just to
     ``len()`` it. Same predicate and ``_db_lock`` serialization as
     ``get_lessons``, so it is safe from executor threads and the loop
-    alike and always agrees with ``len(get_lessons())``.
+    alike and always agrees with ``len(get_lessons())``. Every recall reports it, so the
+    answer is kept until a write moves the store's change token (:mod:`count_cache`).
     """
-    rows = store._fetch_all_locked(
-        "SELECT COUNT(*) AS n FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
-    )
-    return int(rows[0]["n"]) if rows else 0
+
+    def count() -> int:
+        rows = store._fetch_all_locked(
+            "SELECT COUNT(*) AS n FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+        )
+        return int(rows[0]["n"]) if rows else 0
+
+    return _count_cache.cached_count(store, "lessons", count)
 
 
 def has_any_decodable_lesson(store: VectorMemoryStore) -> bool:
@@ -1173,6 +1180,7 @@ def get_lessons_context(
             and relevance_mode != _relevance_rule.MODE_OFF
             and not store._any_lesson_overlap(experiences, query_text, significant=True)
         )
+        kept_experiences: list[tuple[object, str]] = []
         if withheld or withheld_by_rule:
             # Nothing here is about this request, so spend none of the allowance
             # on it. A finding is DEFINED as material worth having when the task
@@ -1202,6 +1210,7 @@ def get_lessons_context(
                 experiences,
                 experience_room,
                 omission_kind=context_omissions.LESSON_FINDINGS,
+                kept_out=kept_experiences,
                 header=(
                     "[Learned experience — past findings, relevant ones first.\n"
                     "Reference material, not standing rules; call memory_recall for more.]"
@@ -1231,6 +1240,7 @@ def get_lessons_context(
             len(experiences),
             len(experience_block),
         )
+        memory_usage.note_lessons(store, [*kept_directives, *kept_experiences])
         return directive_block + experience_block
     total = len(entries)
     ranked = (
@@ -1252,10 +1262,12 @@ def get_lessons_context(
 
     if not cap:
         injection_receipts.note_recalled_lessons(ranked)
+        memory_usage.note_lessons(store, ranked)
         return render(ranked)
     whole = render(ranked)
     if len(whole) <= cap:
         injection_receipts.note_recalled_lessons(ranked)
+        memory_usage.note_lessons(store, ranked)
         return whole
 
     # Each entry is judged against the RENDERED block, frame included, so an
@@ -1273,6 +1285,7 @@ def get_lessons_context(
         # for a caller that needs the block to fit.
         selected = ranked[:1]
     injection_receipts.note_recalled_lessons(selected)
+    memory_usage.note_lessons(store, selected)
     return render(selected)
 
 

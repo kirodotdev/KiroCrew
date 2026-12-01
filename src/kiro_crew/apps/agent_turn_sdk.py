@@ -18,7 +18,9 @@ it fixes the parts an app must not choose:
   prompt approves it without asking, as a channel turn's does, but only when the
   session runs one of the app's own agents (``<app>--<agent>.json``). That is
   judged once, when the SDK starts the session; a reused session keeps the
-  verdict, and one the SDK did not start in this process is not own.
+  verdict, and one the SDK did not start in this process is not own. On a
+  backend where Crew fires the agent spec's own ``hooks``, its PreToolUse hooks
+  are asked before all of that (:class:`kiro_crew.channel_spec_hooks.SessionSpecGate`).
 * **Admission.** Every turn is admitted as Crew automation
   (``OperationKind.BACKGROUND``); a refusal raises ``TurnRefused`` and the work
   never runs. A one-shot made ``on_behalf_of`` a request is charged to the person
@@ -359,6 +361,7 @@ class AgentTurnSDK:
         approver = _approver_for(app, own_agent=own_agent) or _refuse_unsettled
 
         async def _run_turn() -> str:
+            from kiro_crew.channel_spec_hooks import SessionSpecGate
             from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
             from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
             from kiro_crew.session_directive import strip_quoted_markers
@@ -376,6 +379,8 @@ class AgentTurnSDK:
                 app=app,
                 on_tool_approval=approver,
                 on_event=person_only_directive_refuser(key, refusals),
+                # The session agent's own spec PreToolUse hooks, asked first.
+                spec_hooks=SessionSpecGate(provider, key),
             )
             # A directive tool result the reply quotes is protocol, not reply text.
             return "\n\n".join([*refusals, strip_quoted_markers(reply)])

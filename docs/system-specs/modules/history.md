@@ -149,7 +149,10 @@ use:
   bounded-page index base on disk and carries it across first-line rewrites
   (see "Bounded transcript pages"), and the reads owner imports it inside the
   functions that use it, so the facade serves none of its names.
-- `history_rewrite.py` owns locked compaction rewrites and size-based rotation.
+- `history_rewrite.py` owns locked compaction rewrites and size-based rotation,
+  and holds the synced whole-file replace (`rewrite_transcript`) and two
+  metadata-line rewrite helpers (`rewrite_metadata_line`,
+  `rewrite_head_streaming`).
 - `history_listing_index.py` owns `SessionListingIndex`, the in-memory row index
   behind `list_sessions_indexed` and the index half of `listing_has_messages`
   (see "The listing index" under `ConversationLog`). `__init__` constructs it

@@ -88,8 +88,9 @@ the prompt reader and read-only side-session base use the same selected template
 The optional learned-rule block can report member-memory
 unavailable while manual essentials remain usable. Incognito allows reads and
 blocks all learned writes; Temporary neither reads nor writes memory, including
-lessons. Ordinary V2 recall has no persistent side effects: it does not touch
+lessons. Ordinary V2 recall writes nothing on the read path: it does not touch
 access timestamps, reconcile metadata, rebuild indexes or repair model signatures.
+The one thing it records is use, off that path (see *V2 recall use* below).
 Explicit maintenance owns derived-vector repair. Validity and exact content/model
 checks remain necessary before publishing a vector.
 
@@ -1170,6 +1171,7 @@ nothing reads either. New code for a member goes to the module that owns it. In
 |---|---|
 | `semantic` | Key and value validation and the reject audit, insert-if-absent, delete and review-proposal writes, facet stamping, the publication tail a committed `_write_semantic` runs (V1 audit event, write-time vector, supersession trigger), the V1 and V2 fact and preference readers, and the resident `_SemanticScoringSet` the V1 fact reader ranks from (patched in place by a single-fact write, rebuilt on a pooled reader outside `_db_lock` otherwise) |
 | `episodic_search` | The episodic search ladder (V2 population scan, FAISS, stored-vector cosine over the resident `_EpisodicScoringSet`, keyword fallback), the relevance gate and decay, the debounced `last_accessed_at` touch and the episodic context block |
+| `memory_usage` (beside the facade) | The V2 `memory_usage` side table: `record` (one batched upsert), `read`, `note_lessons` for the lesson renderers, and the per-caller collection (`collect`, `note`, `replay`, `keep`) that drops a private session's uses |
 | `faiss_index` | Building, persisting (stamped in `memory_meta`) and verifying the optional FAISS index, and the content invalidation (`invalidate_episode_content`) that drops resident populations after an episode changes |
 | `retirement` | Supersession retirement on both algorithms and the retired-episode listing |
 | `lessons` | The lesson value codec, `write_lesson`'s exact-rule pass, scope partition and tier rule, `delete_lesson`'s scope selection, and the lesson readers, ranking and tiered rendering |
@@ -1187,6 +1189,7 @@ nothing reads either. New code for a member goes to the module that owns it. In
 | `bulk_ingest` | The writer loops of `migrate_from_markdown`, `import_memory` and `promote_episodic_patterns` |
 | `store_bookkeeping` | Record revisions and eligibility (`_record_mutation`, `with_record_metadata`, `_eligible_rows`), the `memory_events` audit trail (`_log_event`, `get_events`, `rotate_events`, `get_rejection_stats`) and the `memory_meta` helpers |
 | `derived_state` | Vector-space currency (the embedding token and the config guard a managed vector is published under) and the invalidation of both resident scoring sets (the semantic one is patched for a keyed write) |
+| `count_cache` | The row counts `memory_stats`, `count_lessons` (in every recall's payload) and `embedding_repair_state` report, kept per store under a change token and recounted only when it moves (see *Row counts* below) |
 
 Beside the facade, and bound the same way, live the owners a runtime module may not
 be: the code that opens the connection, and the code that names a relation only the
@@ -1198,6 +1201,26 @@ crew lineage has:
 | `vector_memory_member` | Member-database provisioning and admission identity (`create_member_database`, `read_member_database_identity`, `open_member_database`, `declared_store`), the history files and their FTS index, `consolidation_receipt`, `apply_consolidation` and `seed_item_if_absent` |
 | `vector_memory_semantic_write` | `_write_semantic` with its consolidation branches |
 | `vector_memory_inventory` | `get_episodic_list`, the facet readers (`list_by_facets`, `count_by_facet`) and `memory_stats` |
+
+**Row counts.** `memory_stats`, `count_lessons` and the NULL-vector count of
+`embedding_repair_state` each scan the whole row table, so each answer is kept on
+the store (`_count_cache`) with the change token it was counted under. The token is
+the shared connection's `total_changes`, which every INSERT, UPDATE and DELETE on it
+moves (embedding commits and keyed semantic writes included), plus `PRAGMA
+data_version`, which moves on any other connection's commit, in this process or
+another. The debounced `last_accessed_at` touch is left out of the token
+(`_count_cache_ignored`): it changes no count, and every recall would otherwise
+recount its lessons. There is no time limit. The token is read under `_db_lock`
+only when the lock is free at that moment and the thread runs no event loop, so the
+counts keep the plain-read rule above and never wait for a writer. No token is taken
+then, nor while the shared connection has a transaction open (its rows are not
+committed and may roll back), nor on an sqlite without `data_version`; the store then
+counts per call, on the reader pool as before. A new connection's counters start
+again, so the token also carries `_connection_generation`, which `close` and a
+repeated `init` both move when they replace the connection, and both empty the
+cache. No token from one connection can match another's, a reopened or restored file
+is counted afresh, and a count that ran across a swap is not stored. The `/api/memory/stores` picker counts open their
+own read-only connection per call and are not cached.
 
 A runtime function that works on a store takes it as its first argument. Every
 statement it runs, its commits and its `memory_meta` and `memory_events` writes
@@ -3036,7 +3059,9 @@ Three bounds make it acceptable, and each is pinned by
   overflow direction is "keep" and the cap drops the DELETE rather than deferring it.
 - **Reversibility, which is the only reason a heuristic may delete at all.** Nothing in
   the module ever hard-deletes an episode — the sole hard `DELETE` is on `memory_events`
-  — so a tombstoned row keeps its id, text and vector. `get_retired_episodic()` lists
+  — so a tombstoned row keeps its id and text. Its vector is cleared by the daily
+  disk reclaim (see [Automatic backups](#automatic-backups-memory_backuppy)); a restored
+  row comes back with no vector and the embedding repair loop gives it one. `get_retired_episodic()` lists
   them newest-first with the semantic key that superseded each (carried in the
   `conflict_retire` event's `new_value`, since `memory_key` must hold the episode's id
   for the listing to join on it). That `superseded_by` is populated for member V2
@@ -3370,7 +3395,9 @@ self-contained file with no WAL to pair.
   backups inherit the fence that silo already sits behind and no new sensitive-path entry
   is needed. Files are owner-only.
 - **Naming**: `<stem>.<UTC microsecond stamp>-<UUID>.db`; older
-  `<stem>.<UTC second stamp>.db` names remain listable and restorable. Retention
+  `<stem>.<UTC second stamp>.db` names remain listable and restorable. A copy that is
+  no longer the newest is kept as `<same name>.gz` (see **Disk reclaim** below) and
+  lists, sorts, counts and restores under the same stamp. Retention
   orders both formats by their parsed stamp rather than mtime. A copied or restored
   file carries a new mtime while its name still says when its contents were taken.
   A file in the directory whose name carries no parseable stamp, such as an
@@ -3437,6 +3464,41 @@ self-contained file with no WAL to pair.
   without one, and its tightening warning still precedes the hint. A named V1
   store's `backups/` sits in the same read-only leaf and still fails there with a
   traceback.
+- **Disk reclaim (`memory_disk.py`)**: after its copies, the same heartbeat task runs
+  `reclaim_all_stores` over the same stores, whether or not `memory.backup_enabled`
+  is on. It deletes no row, tombstone, `memory_events` row or backup. Two things go:
+  1. *Vectors of deleted rows.* `purge_tombstone_vectors` sets `embedding` to NULL on
+     `is_deleted = 1` rows, through its own connection (as the CLI writes), in
+     transactions of `PURGE_BATCH` (256) rows walked by rowid along the `is_deleted`
+     index (`(kind, is_deleted)` on the crew lineage), so a pass reads each tombstone
+     once and holds the write lock for milliseconds. The UPDATE re-tests
+     `is_deleted = 1`, so a row restored mid-pass keeps its vector. `secure_delete` is
+     on for that connection, so the freed pages are zeroed. A member store's use lock
+     is held shared for the pass, as an opener holds it. The change-log triggers
+     record each row. A store whose memory a provider replaces is skipped, like the
+     other upkeep. Nothing reads a deleted row's vector: recall, dedup and the repair
+     loop all filter `is_deleted = 0`.
+  2. *Old V1 backups.* `compress_old_backups` gzips (level 6) every stamped V1 backup
+     except the newest; a copy stamped after now is left alone, as retention leaves
+     it. The gzip stream is written to a hidden `.partial`, read back and compared by
+     SHA-256 with the original before it is renamed into place and the original is
+     removed; the `.partial` is fsynced before the rename and the directory after it,
+     so the original goes only once the `.gz` and its name are on disk. A copy that does
+     not verify, or whose backup has a `-wal` beside it, is kept as it is. One stamp is
+     one recovery point: when a stopped pass left both `<name>.db` and `<name>.db.gz`,
+     `list_backups` shows only the `.db`, retention spends one slot on it and removes
+     both files when it expires, and the next pass keeps the `.gz` once it verifies.
+     Like the purge, compression skips a store whose memory a provider replaces. The
+     newest copy stays a plain database for the update path and an operator's `sqlite3`. Member V2 snapshots are DEFLATE ZIPs already.
+     `restore_from_backup` decodes a `.gz` source into a hidden `.partial` beside the
+     backups, stages from it as from a plain copy, and removes it; a stream that does
+     not decode is refused as an unreadable backup. A run killed mid-write leaves a
+     `.partial` the stale-stage sweep removes.
+  Measured on a synthetic Global V1 store (12,000 episodes and 3,000 facts with
+  1024-d float32 vectors, 25% deleted; 71.3 MB file, seven daily backups, 499 MB):
+  the first pass cleared 3,757 vectors and saved 74 MB of backups in 20.5 s; vectors
+  compress to about 83% and the zeroed pages to nearly nothing, so a copy taken after
+  the purge compresses to 63%.
 
 **V1 restore is staged and recoverable.** `restore_from_backup` requires the
 source's structural V1 lineage for Global. Named V1 also accepts the established
@@ -4315,8 +4377,8 @@ the unconditional gate is the stronger check layered in front of it.
   and `facets_supported: false` is what tells the UI to say so instead of rendering an
   empty carve that reads as "this crew remembers nothing".
 - **A backup is addressed by NAME, never by path.** The listing returns the stamped
-  basename, currently `memory.<stamp>-<UUID>.db` and also the supported legacy
-  `memory.<second-stamp>.db`; a filesystem path would disclose the
+  basename, currently `memory.<stamp>-<UUID>.db` (`.db.gz` once a newer copy exists)
+  and also the supported legacy `memory.<second-stamp>.db`; a filesystem path would disclose the
   data-home layout, and for a silo the `memory_stores/<name>/` layout the fence exists
   to keep out of the browser. `POST /api/memory/restore` resolves that name INSIDE the
   store's own `backups/` directory, in the validate-then-re-check-after-composition
@@ -4396,9 +4458,28 @@ paged backlog, so new memories are embedded within about two visits instead of
 behind the backlog.
 A store the visit turns away (unavailable, provider-owned, no model) has its
 queue dropped; those rows keep their NULL vector for the paged sweep. The visit
-uses an already loaded model; only queued rows make it load an idle-unloaded
-one (`wait_for_cold_shared_embedder`, at most 120 s), so a backlog row that
-never embeds cannot keep the model resident. A sweep row whose
+uses an already loaded model. Queued rows make it load an idle-unloaded one
+(`wait_for_cold_shared_embedder`, at most 120 s). The paged backlog alone loads
+it only while the host is idle (the test below) and memory is ample
+(`resource_status.probe`: decision posture `ample`, no macOS kernel pressure
+hold), and at most once per store per hour (`BACKLOG_LOAD_COOLDOWN_SECS`).
+The gateway records its monotonic clock once the load returns ready, on the
+orchestrator for this process. Rows that never embed therefore cost at most
+one load per hour; an interrupted visit or rows written after a store drains
+can load again after the cooldown, without needing progress or clearing state.
+While the model is resident only
+because a store's backlog loaded it, the gateway records which store. A visit
+that finds the host busy or memory not ample skips the sweep and offers the
+model back (`evict_if_idle(60)`: it unloads only when nothing used it for a
+minute and no embed is queued); so does a visit of that same store once nothing
+is left, while another store's empty visit leaves it loaded. A fresh-row visit
+or any other load ends that state. A
+backlog sweep (a visit without queued rows) stops between rows when memory is
+tight or critical or the macOS kernel holds pressure, and, on a model the
+backlog loaded, when the host stops being idle; a stopped row keeps its NULL
+vector and the next visit retries it. On a model loaded for other work a
+person's turn does not stop the sweep: their embed preempts the bulk text
+inside inference. A sweep row whose
 `PRIORITY_BULK` embed found the shared model unloaded (that embed only starts
 the load) waits for the load once, up to 120 s, and embeds again instead of
 counting the row failed. A visit to a store with at least 500 rows waiting
@@ -4984,6 +5065,53 @@ the `local` backend and usearch does not import.
 | `changelog.py` | the store's change log: `memory_index_log` and the triggers that fill it, installed only while the mode is not `off` |
 | `store_index.py` | `StoreIndex`, one store's index (owner lock, build, catch-up, candidates) and `index_for(store)`; `settings_from(memory_cfg)` reads `memory.index` |
 | `recall_rows.py` | what V2 fact recall (`semantic_candidates_v2`) and episode recall (`search_episodic_v2`) read: candidates from the index in `on`, every row otherwise; `shadow_compare` for `shadow` |
+
+**V2 recall use.** A V2 member store records which memories recall used in a side
+table of its own, `memory_usage(ident TEXT PRIMARY KEY, last_used_at TEXT, uses
+INTEGER)`, never on `memory_items`. `ident` is `memory_items.id` (an episode's uuid,
+`key:<key>` for a fact or lesson). A use is a memory in what the model was given,
+noted where that is final, never where a search fetched it: a fact line `get_semantic_context` kept within
+its cap, an episode line `get_episodic_context` kept within its cap, a lesson a rendered
+lesson block kept (`lessons.get_lessons_context`, both tiers of the background block and
+the explicit block), and in `recall` the facts and episodes its bounded payload returns
+(after the date filter, `fit`, the `memory.recall` keep hook and the payload bound) plus
+its lessons when the payload still carries the lesson block. `search_episodic_v2` notes
+nothing, and `recall_once` notes only after its last space check, so a retry after a
+space change counts once. Each of these hands the ids to
+`VectorMemoryStore._touch_last_accessed`, which on V2 only notes them in the caller's
+`memory_usage.collect()` collection. Two callers open one, and each decides with the
+session's memory mode, the same `injection_receipts.records_session` rule the receipts
+and the recall outcome line use. The dashboard turn build (`prompt_assembly`, around
+`build_message`; the early session-start read carries its uses in
+`SessionMemoryReads.uses` and replays them) stores its collection on the turn
+(`slot_ctx_uses`), and `_turn_dispatch_gates` keeps it with `slot.memory_mode` beside the
+receipt write, after every refusal gate: a turn stopped before dispatch, refused for a
+paused crew or a closing gateway records nothing, and the resumed turn records its own
+build once. An agent's own `memory_recall` (`api_memory_recall`, internal auth with no
+`store` query, mode from `resolve_session_memory_mode`) keeps only the ids its final
+response still carries, after the provider and notebook merge and the response bound.
+`memory_usage.keep` drops an incognito
+or temporary session's uses before they reach the shared buffer, and a read outside any
+collection (Memory page previews, Test recall, an export) records nothing. Kept uses go
+to the gateway's buffer (`recall_pool._queue_touches`, one `Counter` per store); the flush
+(`_TOUCH_FLUSH_SECS`, 300 s, and at pool shutdown) writes each store's batch in one
+transaction, `INSERT ... ON CONFLICT DO UPDATE` adding to `uses` and setting
+`last_used_at` to the flush time. So a recall commits nothing, and a flush writes one
+small page per batch instead of rewriting memory rows (a row rewrite copies its vector's
+overflow pages and would fire the reconcile and change-log triggers). The table is
+derived and read only by `memory_list` (`dashboard/member_memory_records.py`), which
+gives a V2 row `last_used` and `uses` when it has an entry; no score, decay or eviction
+reads it. Member databases are opened without migration, so the table is not in the
+provisioned schema: `memory_usage.record` creates it on its first write and every
+reader treats its absence as no readings. It is an ordinary rowid table, so backup,
+snapshot, export and the snapshot redactor carry it with the rest of the file;
+`member_memory_merge` does not merge it, since it describes the target's own recalls.
+Counts are approximate by design: readings buffered when a gateway exits without a
+recall pool are dropped, a context build that does not run through the dashboard turn
+records none, and inside a dispatched build a block the admission loop later drops whole
+(the activity block) or a lesson block the protected-ceiling refit renders again still
+counts as rendered. V1's `last_accessed_at` touch is unchanged and has no memory-mode
+check, so a V1 read from an incognito session still stamps it.
 
 **Change log.** Triggers on `memory_items` (crew lineage) or `semantic_memory` /
 `episodic_memories` (V1), and on `memory_record_meta` identity columns, insert one
@@ -8144,7 +8272,7 @@ supplies them, so a hook reads them with a default:
 | `subagent_id` | present **only** on an event fired by a spawned subagent; its id |
 | `parent_session_key` | present only on a subagent's event: the session that spawned it (it is that session's governance scope) |
 | `agent_role` | the agent template the firing session runs |
-| `session_id` | on an `extra_hooks` (agent spec) hook only: the firing session's ACP session id, under the stdin key kiro-cli's own hook payload uses, on every event Crew fires them on for a dashboard chat turn, a subagent run, the task runner's PreToolUse gate (`tool_permission.SpecHooks`), or the PreToolUse gate an agent-channel member, a native Slack turn, `kirocrew chat`, a sub-agent report turn in its parent's session, a plain Slack auto-nudge, a workflow agent step, a task run's planning, review or lesson turn, a webhook agent turn or an eval scenario turn asks before any approval (`channel_spec_hooks.pre_tool_refusal`). A subagent's hooks get the child's own id, read from its client when they fire; a call a harness-native nested child makes carries the id of the session it ran under. Also set as `KIRO_SESSION_ID` in that hook's env, the env name kiro-cli uses. Absent (and the env var unset) before `session/new` and on stored hooks |
+| `session_id` | on an `extra_hooks` (agent spec) hook only: the firing session's ACP session id, under the stdin key kiro-cli's own hook payload uses, on every event Crew fires them on for a dashboard chat turn, a subagent run, the task runner's PreToolUse gate (`tool_permission.SpecHooks`), or the PreToolUse gate an agent-channel member, a native Slack turn, `kirocrew chat`, a sub-agent report turn in its parent's session, a plain Slack auto-nudge, a workflow agent step, a task run's planning, review or lesson turn, a webhook agent turn, an eval scenario turn or an app's agent turn asks before any approval (`channel_spec_hooks.pre_tool_refusal`). A subagent's hooks get the child's own id, read from its client when they fire; a call a harness-native nested child makes carries the id of the session it ran under. Also set as `KIRO_SESSION_ID` in that hook's env, the env name kiro-cli uses. Absent (and the env var unset) before `session/new` and on stored hooks |
 | `acp_session_id` | the same value as `session_id`, present exactly when it is; the key the first KAS release of this field used, kept for hooks written against it |
 | `replay` | on a dashboard chat's `UserPromptSubmit` only: `true` when Kiro Crew sends the prompt again, unchanged, after the prompt hooks already ran for an earlier attempt of it; absent otherwise. When it is set and when not: [injected-messages](../common/injected-messages.md) |
 

@@ -3389,7 +3389,8 @@ the one-time import first, so the import's lock is the only lock needed.
   record. `update_app` and a re-registration store the previous set limited to
   what the new manifest still declares, so an added entry is not approved and a
   dropped one must be approved again if a later version brings it back; when
-  anything is held back `update_app` logs SEL `grants_widened` / `staged`
+  anything is held back (`agentTools` only for a third-party app, section 30.1)
+  `update_app` logs SEL `grants_widened` / `staged`
   (caller `app_update`, or `app_register` for a re-registration) and says so in
   its message, and the app stays enabled. The set only ever narrows on these
   paths, so it is written before the manifest it goes with. `update_app` writes
@@ -7854,8 +7855,9 @@ install that breaks one:
 - an `inputSchema` uses only the subset the core enforces: `string` (with `enum` and
   `maxLength`, default and ceiling 65,536), `integer` and `number` (with `minimum` and
   `maximum`), `boolean`, and arrays of strings or integers (`maxItems`, default and
-  ceiling 256, item `maxLength`); `additionalProperties` may only be false, and
-  `required` names declared arguments. A bool is refused where an integer is declared,
+  ceiling 256, item `maxLength`); each `type` is one type name, so a list such as
+  `["string", "null"]` is refused and the tool not listed; `additionalProperties` may
+  only be false, and `required` names declared arguments. A bool is refused where an integer is declared,
   as an argument or as an array item;
 - `strictSession`, when present, is `true` or `false` (default `false`). A
   `strictSession` tool is one whose call acts as the calling session: the core forwards
@@ -7882,12 +7884,91 @@ A built-in whose wheel copy is released by adoption is first party too, under th
 the tool gate's own-server grant rests on (section 33, "Agent tools through adoption"):
 its block is read from the adopted record's own `app.json`, and a tool lists only when it
 equals, route included, one its wheel copy's shipped block declares (or, once a release
-deletes that copy, the block its pin row froze, section 33). Any other installed
-or registry app's `agentTools` block lists nothing: it still validates and installs, and
-the app can ship its own `mcpServers` entry, whose calls are approved one by one
-(`_register_mcp_servers` strips its `autoApprove`). Listing such an app's tools needs a
-path that asks before each call (a server of its own outside `allowedTools`, or a
-per-tool approval); that is a maintainer's decision, not this seam's.
+deletes that copy, the block its pin row froze, section 33).
+
+**Third-party apps** (RFC app-agent-tools-third-party-grant, and the owner's ruling on
+issue 32727: approve once on the install card, ask again only on change, on by default
+once approved). Any other installed app is third party, and its block is read from its
+data-home `app.json` by `app_agent_tools.third_party_tools`, which keeps a tool only
+when the app's approved set holds the tool's entry in the `agentTools` grant family
+(`apps/agent_tool_grants.py`). An entry is `<tool name>@<digest>`, the digest the first
+12 hex characters of SHA-256 over the canonical JSON of the block's `route` and the
+tool's `title`, `description`, input schema, `timeoutSeconds`, `result`, `strictSession`
+and `maxResultChars`, so any change to those is a new entry. The family is a top-level
+manifest family (`point_grants.register_manifest_grants`, read by `grant_source`) and
+explicit-only: a set stored before this host knew it approves no tool. It is also an
+owner-approved family (`manager_records._OWNER_APPROVED_FAMILIES`), so no install, first
+registration or import approves it on its own. The one exception is exact: a registry
+row's block is disclosed with each tool's name, description and entry
+(`official_catalog._disclosed_agent_tools`), the trust card lists those (`trustGrants`,
+`TrustAppModal`), and the install it confirms sends them back as `agentToolsConsent`
+(`POST /api/apps/registry/install` and `/install-stream`, owner dashboard only,
+`routes_registry.agent_tools_consent`). `install_app(agent_tools_consent=...)` and
+fresh `register_external_app(agent_tools_consent=...)` registrations for self-managed
+registry apps approve only the listed entries the cloned manifest still declares.
+Re-registration never adds approval from this argument. An install with no card
+(the row lists no tools, the repository was already trusted, a CLI or folder install)
+approves none, and the detail page's approval notice offers them. An update holds a
+new or changed tool back like any widening (`_approved_grants_after_manifest_change`):
+it stops listing at once, the app's other tools keep working, and the notice offers the
+held-back tools (`agentToolsGrant.staged`, by name and description) for the owner to
+approve through `enable_app(grants_consent=...)`. A first-party or adopted app's tools need no
+grant, so its held-back `agentTools` entries never count as a widening
+(`manager_records._widening_entries`): its update or re-registration logs no
+`grants_widened` and its message asks for nothing, because the page offers nothing.
+The widening check asks provenance only when agent tools are held back. The self-managed
+registry install computes that provenance off the event loop and passes it through
+`register_external_app(third_party=...)`, so registration does not scan shipped apps
+on the loop. Synchronous callers may omit it and compute it in the widening check.
+
+A dashboard user can also turn a tool off. The detail page's agent tools card
+(`AppDetailAgentTools`) has a switch for each approved tool (on) and each revoked one
+(off, `agentToolsGrant.revoked`); a held-back tool is in the notice only. Turning a
+tool off sends `{"agentToolsRevoke": [entry]}` to the same
+`POST /api/apps/{name}/enable`, which then does nothing else. Its existing gates decide
+who may: an app token is refused 403, and `require_owner_dashboard_request` refuses the
+internal secret, an agent and a missing session while admitting any signed-in dashboard
+user, the owner or a Shared Crew teammate (the owner's ruling: Shared Crew has no
+owner-versus-teammate limits for now). It takes at most 16 strings (else 400
+`invalid_agent_tools_revoke`), and calls `revoke_agent_tools`. That adds the tool's
+name to the app's revoked list, then removes every entry for that name from the stored
+`agentTools` family; a name with no approved entry is ignored, other families stay as stored,
+and a write that fails answers 500 `agent_tools_not_saved`. Both revoke and turn-on
+snapshot the revoked record before changing it and restore its exact text (or absence)
+if the approved-set write fails. A restore failure is logged and still reports not saved.
+The revoked tool stops
+listing on the next `GET /api/app-tools/list`, and `POST /api/app-tools/call` refuses it
+404 `unknown_tool`. The revoked list (`protected_app_state.read_revoked_agent_tools`,
+`member-records/app-grants/<app>.agent-tools-revoked.json`) is kept by tool name, so a
+revoked tool stays off, and out of the notice, when an update changes its entry. No
+install card approves a revoked name (`manager_records._card_approved_agent_tools`),
+and a list that cannot be read makes the card approve no tool and the page count every
+held-back tool as revoked. Turning a revoked tool on asks in a confirm card,
+then approves that one entry through `enable_app(grants_consent=...)`, which keeps it
+only while the live manifest declares it and removes the name from the list. It is
+offered on a running app only, as the enable route would switch a disabled one on, and
+it passes the same gates as the revoke. An uninstall
+removes the list with the approved set. An adopted former built-in's tools are held to its
+wheel copy instead, so the adoption checks (`builtin_adoption_checks.permission_refusal`,
+the `_adoption` branch of `update_app`) do not count this family as widening. A
+third-party block that states a `namespace` other than the app's own, or declares a
+`strictSession` tool, lists nothing; a name a first-party app declares, installed or
+shipped, stays the first-party app's, and a name two third-party apps declare is
+neither's. The approved set lives in the gateway-only store that the session sandbox
+masks, so `kirocrew-core` asks the strict internal route `GET /api/app-tools/list`
+(`apps.agent_tools.list`) for the approved tools and lists what it answers. That route
+is read-only, in `_STRICT_INTERNAL_API_PATHS` (loopback and the internal secret), and
+its handler re-checks `internal_auth`, so a dashboard, teammate or app token without
+the secret is refused 403; it answers each tool's app, route and declaration only
+(`app_agent_tools.tool_row`), never a secret, an environment or a path. The call
+route reads the same gated reader, so a tool that is not approved gets 404
+`unknown_tool`. A third-party tool's call from a session another app owns is refused
+403 `cross_app`, because a scoped app agent's deny universe (`shipped_tools`) cannot
+name it; a call with no owning app is the person's and is served, except from a
+dashboard slot that is gone (403 `caller_unattributable`). A third-party text answer
+never keeps a credential verbatim. Its own agents get no `app-own-tools` grant, so they
+ask for each call; the default agent's whole-server approval of `kirocrew-core` is the
+"no prompt per call" the owner approved at install.
 
 **The app's own agent calls them unasked too.** An app agent carries no `allowedTools`,
 so on its own its call to a tool listed here reaches the approval card, and an
@@ -7912,7 +7993,7 @@ in it names an app:
 
 | Reader | What it does |
 |---|---|
-| `mcp_tools/app_tools.py`, the last domain of `kirocrew-core` | `schemas()` names every tool a shipped first-party manifest declares, installed, released by adoption or neither (`app_agent_tools.shipped_tools`, read once per process with no release check, so this names-only build reads no config). It is the names-only build an app agent's deny universe reads, and that universe is fixed when the agent is materialized, so a tool is withheld from a scoped agent before its app is installed. `advertised()` lists the installed first-party apps' tools in `tools/list`, minus a readably disabled app's (the `apps.advertised` rule). Every name in `schemas()` is answered by one core handler, `app_agent_tool`, which refuses a tool no installed first-party app declares without posting |
+| `mcp_tools/app_tools.py`, the last domain of `kirocrew-core` | `schemas()` names every tool a shipped first-party manifest declares, installed, released by adoption or neither (`app_agent_tools.shipped_tools`, read once per process with no release check, so this names-only build reads no config). It is the names-only build an app agent's deny universe reads, and that universe is fixed when the agent is materialized, so a tool is withheld from a scoped agent before its app is installed. `advertised()` lists the installed first-party apps' tools in `tools/list`, then the approved third-party tools that `GET /api/app-tools/list` answers, minus a readably disabled app's (the `apps.advertised` rule). Every name in `schemas()` is answered by one core handler, `app_agent_tool`, which refuses a tool no installed first-party app declares without posting |
 | `mcp_core._validate_args` | checks a call against the declared schema through the field engine every core tool uses (`app_tools.tool_schema`): strings sanitized and bounded, enums held, an undeclared argument refused |
 | `dashboard/handlers/app_agent_tools.py`, `POST /api/app-tools/call` | decides the call (below) |
 
@@ -7961,7 +8042,9 @@ replaces never redacted it either. Every other answer of such a tool is an `Erro
 which the tool-call audit records as failed: `Error: <tool> failed [<code>]: <message>`
 for a refusal the gateway, the app or the transport produced (a timeout, a gateway that
 is restarting), and `Error: <tool> returned no result: <the answer>` for any other
-body, both redacted. Only a first-party app's block is read at all (above).
+body, both redacted. Credential passthrough is first-party only: a third-party text
+answer carrying a `credential` key is refused with a generic `Error:` line that echoes
+none of the response body, even if the redactor would keep the token.
 No app route is admitted to internal-secret callers, so the one path in is the declared
 route, with declared arguments.
 
@@ -8000,7 +8083,9 @@ which is the listing's ceiling and stays in the deny universe. The title table h
 row for it, so its chat label is the humanised tool name and a remote session's
 `@kirocrew-core` grant no longer expands to it, which narrows that grant. `test/test_app_agent_tools.py` pins the seam with
 synthetic apps, including every way a call beyond the declaration is refused before it
-reaches the app; the app's repository pins its declaration and route.
+reaches the app; `test/test_app_agent_tools_third_party.py` pins the third-party grant
+(the digest, install, update, approval, listing, `cross_app` and the listing route); the
+app's repository pins its declaration and route.
 `test/test_core_design_tweak_decoupling.py` is Design Tweak's gate, on the shared
 `test/core_app_independence.py` scans: no core module or script imports the app, and no
 core string names it.
@@ -8017,7 +8102,8 @@ coupling) the app checks, with the same refusal text. `test/test_core_issue_rada
 pins the rows that still name it, and `test/test_issue_radar_crew_mcp_tools.py` and
 `test/test_issue_radar_investigation_tool.py` drive the tools through the real
 `kirocrew-core` call path (`issue-radar.md`, "Repository boundary"). Its `radar` crew-log
-fold is still core's: there is no app-keyed fold seam yet.
+fold is still core's while the wheel copy ships; the app-keyed crew log seam that replaces
+it is §41's level-30 crew log methods.
 
 Dev Fleet's five pod tools are on the seam: its shipped `app.json` declares `pod_up`,
 `pod_restart`, `pod_down`, `pod_status` and `pod_ls` under the namespace `pod`, with the
@@ -8695,8 +8781,13 @@ A refusal is
 SEL-audited as `agent_turn` (`spawn_sdk._audit_spawn_denied`) and raises
 `AgentTurnRefused`, a `PermissionError`. With no policy and no profile both
 questions permit, so an ungoverned host runs as before. Every tool the agent calls
-is still gated. An app turn is not a person's, and no session applier reads its
-stream, so `run` streams with `person_only_directive_refuser`
+is still gated. On a backend where Crew fires the agent spec's own `hooks` (KAS,
+goose, opencode, strands), `run` also hands `stream_and_collect` the session's
+`channel_spec_hooks.SessionSpecGate`, so the running agent's spec PreToolUse hooks
+are asked before the hook gate and the approval prompt, as on the other unattended
+turns: an exit 2 refuses the call, and a spec that cannot be read refuses every
+call. An app turn is not a person's, and no session
+applier reads its stream, so `run` streams with `person_only_directive_refuser`
 (`dashboard/session_directive_apply.py`, as a cron turn and a workflow step do): a
 completed `set_project`, `reset_conversation`, `chat_tag` or `suggest_followup`
 call is refused with `refuse_user_origin_directive` (its wording, and a SEL `denied`
@@ -8737,7 +8828,8 @@ Writers: `apps/agent_turn_sdk.py`, `apps/untrusted_text_sdk.py`, `apps/context.p
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
-`test/test_app_agent_turn_approval.py`, `test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_approval.py`, `test/test_app_agent_turn_spec_gate.py`,
+`test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 
@@ -11527,8 +11619,10 @@ a program that keeps running while the app reads its output, and hands back a
   through unwrapped (a backend already inside its sandbox, the unsandboxed-exec opt-in)
   `_supervised_program` makes `argv[0]` absolute first: a bare name through the spawn
   shim's own `PATH` lookup, a relative path joined, unnormalized, to the child's `cwd`.
-  When this process's directory is gone, a relative program or `cwd` is refused before
-  the grant (`FileNotFoundError`), not left to exit 127 with no output.
+  Only a relative path with no absolute `cwd`, and a relative `PATH` hit, need this
+  process's directory; when it is gone the first is refused before the grant and the
+  second at launch, each with a `FileNotFoundError` naming the program, not left to exit
+  127 with no output.
 - *Bounded, redacted output.* Each pipe is read in 64 KiB steps, decoded, passed through
   `security.StreamRedactor(platform.redact_via_context)` under
   `redaction_switch.always_scan` (an app is never the owner alone, so no owner view or
@@ -11558,7 +11652,9 @@ a program that keeps running while the app reads its output, and hands back a
   `BREAKAWAY_OK` before it is resumed (`platform_compat.open_kill_on_close_job`); a stop
   and the child's own exit terminate the Job, and the owner exiting closes its only
   handle, which ends it. A child that cannot be put in its Job is killed through its own
-  process handle and the start refused. `stop()` waits `stop_grace` plus
+  process handle and the start refused (`unsupported_host`); its start was already
+  admitted, so the row it writes says the launch `failed` (`launch_refusal`), not a
+  second admission decision. `stop()` waits `stop_grace` plus
   `platform_compat.REAP_TIMEOUT_SECS` and answers `None` when the tree did not confirm it
   was gone.
 - *No pid and no port.* The handle's public surface is `read_line`, iteration, `wait`,
@@ -11702,9 +11798,10 @@ verified download is the public form of `download_to`), `executors.subprocess_ex
 the data home itself (`ctx.data_home` in-process, `KIROCREW_HOME` in a spawned backend,
 level 26), `platform.boot_platform`,
 and the domain modules
-(`crew_log`, `knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron` beyond
+(`knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron` beyond
 `CronStoreUnreadable`, level 27, since an app reaches its own jobs through `ctx.cron`,
-`notifications.bus`). Three such reaches are closed outside this package, with no name
+`notifications.bus`). An app's own entries in its chat slots' crew log are §41's
+level-30 crew log methods, not a `crew_log` name here. Three such reaches are closed outside this package, with no name
 in it: a Knowledge Library upload is the declared `=/api/knowledge/ingest` route, an
 artifact is made through `=/api/artifacts`, and a one-shot model call is
 `ctx.turns.run_oneshot` (§ 32a) in place of `knowledge.llm_pool.LLMPool`, as Research
@@ -11846,7 +11943,8 @@ approval and stop paths a typed dashboard message takes.
 (§30.1). An app tests for `ctx.chat_slots` itself, never the level alone. Level 21 added
 keywords to `open`, `archive` and `send`, and level 24 the methods `slots`, `status`,
 `set_model`, `revoke_trust`, `set_close_hooks`, `clear_close_hooks` and
-`nudge_stop_reasons` and the `agent` and `workspace` keywords of `open`; an app tests for a method with `getattr` and
+`nudge_stop_reasons` and the `agent` and `workspace` keywords of `open`, and level 30 the
+crew log methods `append_log_entry` and `read_log`; an app tests for a method with `getattr` and
 an older host raises `TypeError` for a keyword it lacks. The pin tool counts
 `ctx.chat_slots` at level 7 and does not count these, so a row whose tree calls one
 names the level itself (`--min-sdk-level`).
@@ -12109,6 +12207,101 @@ the owner's ruling on unbounded app loops. `nudge_stop_reasons()` (level 24) map
 `CONSECUTIVE_FAILURE_REASON`, read at each call and answered as a fresh dict, so an
 app tells a deliberate stop from a stand-down by the gateway's own spelling.
 
+**Crew log** (level 30). A former built-in kept its worker's durable record as a fold
+of entries it appended to the worker's session crew log by private name (Issue Radar's
+crew ledger, `radar/recorded`, through `crew_log.emit`, `projection`, `resolve` and
+`store`). `append_log_entry(state, key, action, data)` and `read_log(state, key, *,
+since=None, limit=0)` (`apps/chat_slot_crew_log.py`) are the public form, keyed by
+`ctx.name`, which the app never passes. An append writes ONE `app:<ctx.name>/<action>`
+entry signed `app:<ctx.name>`, both built from the one name
+(`schema.app_guest_type_and_src`), through `emit.on_app_recorded`, ignorable, which
+queues it on the ordinary writer and waits for that submission's own completion. It goes only into the session log of the live slot under *key*, and
+only when: the key is spelled as the app's (`is_own_key`), the slot is the app's
+(`owns`), it runs on its own session (`effective_session_key` equal to
+`own_session_key`, so never a channel thread's), its own session's unit resolves
+(`crew_log.resolve.unit_for_session_key`), that unit has a crew log, and the log's header
+names the slot (`unit_header_slot`), so the entry is never filed in another slot's
+history. A key with no live slot answers `crew_log_unavailable` unless its saved
+conversation records another owner, which is refused. *action* is a plain name of at most
+`ACTION_MAX_CHARS` (64), and *data* a JSON object that round-trips (no non-finite
+number), copied by that round trip so a container changed after the call cannot change
+what lands. It is bounded as the ledger writers are and more: one line
+(`emit.app_entry_fits`, the store's serializer with the type, `src` and the `ignorable`
+marker the line will carry; refused whole as `entry_too_large`), one append at a time per
+app (a thread lock held on the worker thread until it returns, so a caller that stops
+waiting lets no second append in), a bounded wait for the writer to start it
+(`APPEND_FLUSH_SECONDS`, 5s, the session ledger's), and one byte budget per app across
+all its slots, a token bucket as the notification push keeps (`APPEND_BURST_BYTES` 1 MiB,
+refilled at `APPEND_REFILL_BYTES_PER_SECOND` 16 KiB/s, each append charged its data's
+size and at least `APPEND_MIN_CHARGE_BYTES` 512, charged only after the slot and size
+checks and refunded when the writer refused the entry), so an app cannot grow the
+logs without limit. The answer is the writer's completion of THIS submission, never a
+search of the log, since an earlier append of the same fact would match one: `landed`
+with the `Entry` the writer's append returned (its `seq` and the log's own `time`);
+`not_recorded` when the writer gave the submission up (its `on_drop`: a refusal, a spent
+retry budget, or the buffer ceiling), so a resend cannot write it twice; and
+`landed=False` when the completion proves neither, the job finding no log, or the append
+not started within the wait, in which case it is abandoned under the job's gate, as
+`on_panel_published` abandons one, so it never lands after the answer. A read returns
+the entries signed `app:<ctx.name>` under the type prefix `app:<ctx.name>/` and nothing
+else (so app `notes` never reads `notes-tools`'s), across the slot's units by
+`session_ledger.crew_log_units(key, live, strict=True)`, the slot listing that leaves out a
+permanently deleted conversation's units and refuses a short listing
+(`crew_log_unreadable`), put in the slot's durable succession
+(`projection.units_in_succession`, the `previous_sid` chain each `session/opened` names)
+rather than the header's wall-clock `createdAt`, which a clock stepped backward inverts,
+with the live unit last. The slot is the
+app's when the live slot under *key* is, or, with none live, when the saved
+conversation's metadata records `app` as `ctx.name`; with no saved conversation at all
+the read is refused too. The walk is strict (`iter_from` with no vocabulary, so a turn
+type a newer build wrote cannot stop it, and its advancing-seq refusal kept), and a
+damaged log is `crew_log_unreadable`. So is damage the store steps over in silence,
+because the record it skips may be one of the app's own entries: a hole in a unit's seqs
+(a fresh walk starts at the first seq the oldest surviving segment names,
+`segment_first_seqs`, so a front a retention took is not a hole, and is read again when
+the first entry does not match, in case retention took more since; a continued one right
+after its mark), and any framed record the walk did not yield that is not a readable
+entry. The walk's span is told of every framed record before it is decoded
+(`ReadCursor.span`, a `ConsumedSpan`), so the seam's `_FrameWatch` holds the last one and
+decodes it again only when it was not yielded: an over-cap, blank or undecodable
+terminated record refuses, which catches a damaged LAST record and one whose seq the next
+append reused (the store numbers an append from the last record it can read), and an
+unterminated last record does not, since that is an append that never committed. A
+`write/dropped` marker is not refused: the append it accounts for was never answered
+`landed`, since an append is `landed` only when the writer's own completion returned its
+entry. A read stops at `READ_LIMIT` (2,000) entries or the
+caller's lower limit (`complete=False`). Its cursor records, per unit, the log's identity
+(`log_origin`), a proof of the records walked, the last seq walked, the walk's resume
+point and whether the unit gave an entry. Every proof is read BEFORE the data it
+certifies and checked again after it, the order `checkpoint.prefix_witness` sets. A
+counted mark's proof is the unit's settled cut count (`CrewLog.cuts`), read before the
+walk and found the same after it. A unit that states none (a log made before the
+counter, or whose seeding failed) is proved by the digest its walk took of the records AS
+IT FRAMED THEM (the walk's `ConsumedSpan`, re-framed by `ConsumedSpan.holds`), so the
+proof certifies the bytes the entries came from even when a cut no count records lands
+during or after the walk, and a counterless log pages forward instead of restarting on
+every read. A read from the cursor continues after each mark only while the proof holds
+(the same count; or no count yet, since a cut seeds one, and the same framed bytes, which
+damage, a rewrite or a cut changes),
+and starts over (`restarted`) when a walked unit is gone or out of place, its identity
+changed, its proof does not hold, its tail is below the mark, or an earlier unit gives an
+entry after a later one already did. A paged read whose mark could not be proved at all is
+`crew_log_unreadable` rather than the same page again on every read. A cut is the one change the store makes to committed
+records (a resume's repair drops an orphan chunk group and numbers its closers from the
+cut), so after one the seqs past a mark can be new records at reused numbers, which a
+seq comparison cannot see. A cut landing while a unit is walked restarts the walk, and a
+second one in the same read is `crew_log_unreadable`. The app folds the entries
+itself: no app fold is registered with the crew log, no memo is kept for it and nothing
+of it is written under the crew-log root. Every refusal of a slot that is not the app's,
+of a foreign session or log, and of the spent budget writes one
+`audit_app_slot_denial` row (operations `chat_slot_log_append` and `chat_slot_log_read`).
+The format half (crew-log-core.md § 4a): a session's crew log takes the `app:` guest, and
+the session folds' vocabulary (`KNOWN_TYPES`, a `schema.GuestAwareTypes`) holds every
+well-formed guest type, so a fold passes such an entry by rather than skipping it into the
+seq gap the `class` fold reads as damage. Issue Radar's own fold moves into its app
+repository with its re-pin, and the core `radar` fold and type go with the wheel copy; the
+entries its crews already wrote are `radar/recorded`, which this read does not return.
+
 **The gateway functions are read when a method runs** (`importlib`), so a context
 built before the dashboard is ready works once it is, and a test that replaces one at
 its own module is seen.
@@ -12135,6 +12328,8 @@ carries them and adopting it is no widening
 (`test/test_spec_builder_permission_parity.py`).
 
 Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_controls.py`,
+`apps/chat_slot_crew_log.py`, `crew_log/schema.py`, `crew_log/projection_catalogue.py`,
+`crew_log/emit_surfaces.py`,
 `apps/builtin_adoption_pins.py`,
 `apps/adoption-pins.json`, `dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
 `apps/builtin_adoption_checks.py`, `apps/permissions.py`, `apps/official_catalog.py`,
@@ -12149,7 +12344,8 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_co
 `test/test_app_chat_slot_sdk_close_hooks.py`,
 `test/test_app_chat_slot_sdk_nudge_admission.py`,
 `test/test_app_chat_slot_sdk_nudge_stop_reasons.py`, `test/test_app_chat_slot_sdk_notice_token.py`,
-`test/test_app_chat_slot_sdk_refusal_audit.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_refusal_audit.py`, `test/test_app_chat_slot_crew_log.py`,
+`test/test_crew_log_session_app_guest.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)
@@ -12721,8 +12917,8 @@ manifest declares the names the approved set holds.
 - `await ctx.kiro_call(operation, input)` (`AppContext.kiro_call`): the same core function,
   keyed on the context's own app name, raising `KiroCallError`.
 
-An app's future `agentTools` handler (RFC app-agent-tools-third-party-grant) reaches the
-seam the same way: its handler holds the app's token or its `ctx`.
+A third-party app's `agentTools` handler (RFC app-agent-tools-third-party-grant) reaches
+the seam the same way: its handler holds the app's token or its `ctx`.
 
 **The call** (`apps/kiro_calls.call_kiro_operation`), in a fixed order; a refusal at any
 step sends nothing: exact membership in `app_kiro_operations` (an app that is not enabled

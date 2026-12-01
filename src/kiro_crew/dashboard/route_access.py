@@ -63,6 +63,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/aws_access.py). It confirms an
     # AWS identity only against an approval the permission gate recorded.
     ("POST", "/api/aws-access"): RouteAccess("aws.access.confirm", UNSTABLE),
+    # Internal secret only (strict internal; dashboard/handlers/app_agent_tools.py).
+    ("GET", "/api/app-tools/list"): RouteAccess("apps.agent_tools.list", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
@@ -196,6 +198,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/responses/{response_id}"): RouteAccess("crew_api.responses.resolve", PREVIEW),
     ("GET", "/v1/responses/{response_id}/input_items"): RouteAccess(
         "crew_api.responses.input_items.resolve", PREVIEW
+    ),
+    # The same two checks (crew_api_response_cancel): a turn is stopped by its owner.
+    # Contract test: test_crew_api_response_cancel.py.
+    ("POST", "/v1/responses/{response_id}/cancel"): RouteAccess(
+        "crew_api.responses.cancel", PREVIEW
     ),
     # The same two checks (crew_api_conversations): a conversation is its owner's.
     # Contract test: test_crew_api_conversations.py.

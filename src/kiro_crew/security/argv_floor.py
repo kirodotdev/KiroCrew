@@ -144,6 +144,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _windows_words_hold_git_push,
     )
     from kiro_crew.security.argv_floor_git_grammar import (  # noqa: F401
+        _GIT_GREP_FLAG_LETTERS,
         _GIT_LOCAL_ONLY_VERBS,
         _GIT_NON_ESCAPE_SCHEMES,
         _GIT_NON_LOCAL_COMMANDS,
@@ -156,6 +157,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _git_alias_bodies,
         _git_ext_command,
         _git_glued_short_values,
+        _git_grep_pagers,
         _git_may_dial,
         _git_nested_subcommand,
         _git_options_before_terminator,
@@ -173,6 +175,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FRAME_ESCAPE_RE,
         _FRAME_EXPANSION_RE,
         _FRAME_VERB_WORD_RE,
+        _GIT_COMMAND_ENV_NAMES,
         _GIT_SSH_ENV_NAMES,
         _GIT_SSHCOMMAND_CONFIG_PREFIX,
         _GIT_TAR_REPLAY_WORK_CAP,

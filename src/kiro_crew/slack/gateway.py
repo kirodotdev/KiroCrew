@@ -719,6 +719,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+BACKLOG_LOAD_COOLDOWN_SECS = 3600.0
+
 
 # Full chat turn timeout — tool calls, multi-step reasoning, spawning.
 # More generous than INJECTION_TIMEOUT (default 900s, tunable via
@@ -828,6 +830,8 @@ class GatewayOrchestrator:
     _memory_startup_task: asyncio.Task | None
     _memory_repair_task: asyncio.Task | None
     _memory_repair_stop: threading.Event
+    _memory_backlog_loaded_at: dict[str, float]
+    _memory_backlog_model: str
     _memory_repair_cursor: str
     _memory_repair_fresh_cursor: str
     _memory_repair_fresh_turn: bool

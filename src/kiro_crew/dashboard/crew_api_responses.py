@@ -951,13 +951,17 @@ class _TurnStream:
             index = gateway_approval_index(state)
             future.add_done_callback(functools.partial(self._decided, index, record))
 
-    def _decided(self, index: ApprovalIndex, record: dict[str, Any], _future: Any) -> None:
+    def _decided(
+        self, index: ApprovalIndex, record: dict[str, Any], _future: Any, asked: bool = True
+    ) -> None:
         """Write how the approval *record* names ended, once *index* has stored that
         ending. A done callback of its request.
 
         Its place in the stream is taken now, so the turn's end still comes after it.
         Nothing is written for one still pending, which the gateway's stop cut and
         the next process reads as ended by the restart, nor after the turn's end.
+        *asked* is false for an approval whose ``approval.requested`` is not in the
+        stream yet: it is then written first.
         """
         if record["state"] == "pending" or self.ended:
             return
@@ -965,22 +969,44 @@ class _TurnStream:
         if record["expired_reason"] is not None:
             data["expired_reason"] = record["expired_reason"]
         self._last = asyncio.get_running_loop().create_task(
-            self._decided_once_stored(index, self._last, data)
+            self._decided_once_stored(index, self._last, data, asked)
         )
 
+    def ended_by_cancel(self, index: ApprovalIndex, record: dict[str, Any]) -> None:
+        """Announce the approval *record* names, which the cancel route has just ended.
+
+        Called in the step that refused its request, so no prompt the cancel ends is
+        missing from the stream. One the turn had announced is ended by its own done
+        callback; one it had not gets ``approval.requested`` and ``approval.decided``
+        here, in that order.
+        """
+        if record["id"] not in self._announced:
+            self._announced.add(record["id"])
+            self._decided(index, record, None, asked=False)
+
+    def _approval_events(self, data: dict[str, Any], asked: bool) -> None:
+        """Write ``approval.decided`` with *data*, after the approval's
+        ``approval.requested`` when it was not *asked* yet. Blocks; never raises."""
+        if not asked:
+            self._events.append(
+                self._conversation_id,
+                APPROVAL_REQUESTED,
+                self._response_id,
+                approval_id=data["approval_id"],
+            )
+        self._events.append(self._conversation_id, APPROVAL_DECIDED, self._response_id, **data)
+
     async def _decided_once_stored(
-        self, index: ApprovalIndex, before: asyncio.Future[None] | None, data: dict[str, Any]
+        self,
+        index: ApprovalIndex,
+        before: asyncio.Future[None] | None,
+        data: dict[str, Any],
+        asked: bool,
     ) -> None:
         """Write ``approval.decided`` with *data* after the write *before*, once *index*
         stored the ending. An ending that cannot be stored is not announced: the stream
         is marked broken in its place."""
-        write = functools.partial(
-            self._events.append,
-            self._conversation_id,
-            APPROVAL_DECIDED,
-            self._response_id,
-            **data,
-        )
+        write: Callable[[], None] = functools.partial(self._approval_events, data, asked)
         try:
             await index.store()
         except Exception as exc:
@@ -1237,9 +1263,17 @@ async def _run(
                 store.live[response_id] = {
                     "response": answering.response("in_progress"),
                     "input": items,
+                    # For the cancel route (``crew_api_response_cancel``): the session
+                    # to stop, what is set once this handler has kept the turn, and
+                    # the turn's conversation stream once it has one.
+                    "slot": slot,
+                    "ended": asyncio.get_running_loop().create_future(),
+                    "stream": None,
                 }
             if conversation_id is not None:
                 stream_of_turn = _TurnStream(conversations.events, conversation_id, response_id)
+                if items is not None:
+                    store.live[response_id]["stream"] = stream_of_turn
                 await asyncio.shield(stream_of_turn.started())
             if parsed.stream:
                 return await _stream(request, state, slot, task, answering, _keep, stream_of_turn)
@@ -1250,7 +1284,9 @@ async def _run(
         if started is not None:
             # The caller of this function releases a conversation it named.
             conversations.release(started)
-        store.live.pop(response_id, None)
+        running = store.live.pop(response_id, None)
+        if running is not None:
+            running["ended"].set_result(None)
         if stream_of_turn is not None and not stream_of_turn.ended:
             # The turn was announced and this handler ends without its answer. Not
             # awaited: a cancelled handler must not wait here, and the write never raises.
