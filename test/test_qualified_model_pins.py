@@ -132,6 +132,58 @@ async def test_a_grammar_only_pin_refuses_a_malformed_id(config_file, pin, value
     assert _stored(config_file, pin) is None
 
 
+# Claude Code on Bedrock advertises a model by its inference-profile ARN, longer
+# than a bare id's 64 characters and with colons before the slash.
+_BEDROCK_ARN = (
+    "arn:aws:bedrock:us-east-1:123456789012:inference-profile/"
+    "global.anthropic.example-model-5-2[1m]"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pin", (*_MODEL_PINS, *_GRAMMAR_ONLY_PINS))
+async def test_a_bedrock_arn_the_picker_offers_can_be_saved(config_file, pin):
+    async with TestClient(TestServer(_app())) as client:
+        resp = await _patch(client, pin, _BEDROCK_ARN)
+        assert resp.status == 200, await resp.text()
+    assert _stored(config_file, pin) == _BEDROCK_ARN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pin", (*_MODEL_PINS, *_GRAMMAR_ONLY_PINS))
+async def test_a_pin_takes_an_id_up_to_the_advertised_id_bound(config_file, pin):
+    """The save bound is the bound on the ids a picker advertises, on every pin."""
+    from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
+
+    head = "provider/"
+    at_bound = head + "m" * (ADVERTISED_MODEL_ID_MAX_CHARS - len(head))
+    async with TestClient(TestServer(_app())) as client:
+        assert (await _patch(client, pin, at_bound + "m")).status == 400
+        assert _stored(config_file, pin) is None
+        resp = await _patch(client, pin, at_bound)
+        assert resp.status == 200, await resp.text()
+    assert _stored(config_file, pin) == at_bound
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/",
+        "arn:aws:bedrock:us-east-1:123:inference-profile/model",
+        "arn:aws:s3:us-east-1:123456789012:inference-profile/model",
+        "arn:aws:bedrock:us-east-1:123456789012:knowledge-base/model",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/model;x",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/../model",
+    ],
+)
+async def test_the_chat_default_pin_refuses_a_malformed_arn(config_file, value):
+    async with TestClient(TestServer(_app())) as client:
+        resp = await _patch(client, _CHAT_DEFAULT_PIN, value)
+        assert resp.status == 400
+    assert _stored(config_file, _CHAT_DEFAULT_PIN) is None
+
+
 @pytest.mark.parametrize("pin", (*_MODEL_PINS, *_GRAMMAR_ONLY_PINS))
 def test_every_model_pin_shares_the_tier_grammar(pin):
     """One pattern for every validated model pin, so a picker cannot offer an id
@@ -143,6 +195,7 @@ def test_every_model_pin_shares_the_tier_grammar(pin):
     assert _EDITABLE_CONFIG[pin]["pattern"] == tier["pattern"]
     if pin in _MODEL_PINS:
         assert _EDITABLE_CONFIG[pin]["validate_fn"] is tier["validate_fn"]
+    assert _EDITABLE_CONFIG[pin]["max_len"] == tier["max_len"]
 
 
 @pytest.mark.asyncio
@@ -156,7 +209,6 @@ async def test_the_extraction_pin_saves_what_its_picker_offers_on_any_harness(co
     from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
 
     assert "validate_fn" not in _EDITABLE_CONFIG[_EXTRACTION_PIN]
-    assert _EDITABLE_CONFIG[_EXTRACTION_PIN]["max_len"] == 64
     data = {**_BASE_CONFIG, "agent": {"acp_backend": "codex"}}
     config_file.write_text(json.dumps(data), encoding="utf-8")
 

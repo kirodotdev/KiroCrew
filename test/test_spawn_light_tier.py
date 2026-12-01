@@ -217,6 +217,16 @@ class TestGatewayTierOn:
         assert "warning" not in data
 
     @pytest.mark.asyncio
+    async def test_a_light_spawn_takes_a_bedrock_arn_the_settings_pin_saved(self):
+        arn = (
+            "arn:aws:bedrock:us-east-1:123456789012:inference-profile/"
+            "global.anthropic.example-model-5-2[1m]"
+        )
+        data, info = await _spawn({"task": "x", "light": True}, _cfg(model=arn))
+        assert (info.model, info.reasoning_effort) == (arn, _LIGHT_EFFORT)
+        assert "warning" not in data
+
+    @pytest.mark.asyncio
     async def test_a_light_spawn_beats_the_plain_subagent_pin(self):
         _, info = await _spawn({"task": "x", "light": True}, _cfg(subagent="claude-sonnet-4.6"))
         assert info.model == _LIGHT_MODEL

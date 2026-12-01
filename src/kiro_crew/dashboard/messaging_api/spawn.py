@@ -373,6 +373,7 @@ async def _light_tier_pins(
     then starts it without the lessons and memory blocks it did not name.
     """
     from kiro_crew.mate_worker import subagent_start_backend
+    from kiro_crew.model_registry import BEDROCK_MODEL_ARN_RE
     from kiro_crew.validation_parts.input_bounds import _MODEL_NAME_RE
 
     if cleaned.get("light") is not True:
@@ -401,7 +402,8 @@ async def _light_tier_pins(
             # Unknown, so not provably the default: the warning below says so.
             on_default_backend = False
     warning = ""
-    if pin_model and not (on_default_backend and _MODEL_NAME_RE.match(pin_model)):
+    well_formed = _MODEL_NAME_RE.match(pin_model) or BEDROCK_MODEL_ARN_RE.match(pin_model)
+    if pin_model and not (on_default_backend and well_formed):
         pin_model = ""
         warning = "light model dropped: agent.role_models.subagent_light is not usable here"
     # Name only the pins this call needed and found empty.

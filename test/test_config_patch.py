@@ -1629,7 +1629,7 @@ class TestDefaultModelPatch:
     async def test_overlong_id_rejected(self, tmp_config) -> None:
         app, _ = _make_app_with_sessions()
         async with TestClient(TestServer(app)) as c:
-            assert (await _patch(c, "agent.model", "a" * 65)).status == 400
+            assert (await _patch(c, "agent.model", "a" * 257)).status == 400
 
     @pytest.mark.asyncio
     async def test_non_string_rejected(self, tmp_config) -> None:

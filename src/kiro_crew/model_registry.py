@@ -208,6 +208,18 @@ def _sidecar_path(name: str) -> Path:
 ADVERTISED_MODELS_MAX_IDS = 512
 ADVERTISED_MODEL_ID_MAX_CHARS = 256
 
+# Claude Code on Bedrock advertises a model by its Bedrock ARN
+# (``arn:aws:bedrock:<region>:<account>:inference-profile/<id>[1m]``). The Settings
+# model pins accept that shape, and so does the light-tier spawn that reads one.
+BEDROCK_MODEL_ARN_PATTERN = (
+    r"arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]+:(?:[0-9]{12})?:"
+    r"(?:application-inference-profile|inference-profile|foundation-model)/"
+    r"[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?(?:\[[A-Za-z0-9._-]+\])?"
+)
+BEDROCK_MODEL_ARN_RE = re.compile(
+    rf"(?=.{{1,{ADVERTISED_MODEL_ID_MAX_CHARS}}}\Z){BEDROCK_MODEL_ARN_PATTERN}\Z"
+)
+
 
 def _retainable_model_id(value: object) -> TypeGuard[str]:
     """Whether *value* is a model id the runtime caches may retain."""

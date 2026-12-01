@@ -749,7 +749,9 @@ its own once the cache refreshes with a list that carries it.
   grammar, `_MODEL_PIN_PATTERN` in `dashboard/handlers/core_config_schema.py`: a bare id, or the
   provider-qualified `provider/model` form OpenCode advertises, built from the
   same `QUALIFIED_MODEL_PATTERN` the spawn and cron model-name check uses (so
-  `ollama/qwen3:8b` saves too). It refuses empty
+  `ollama/qwen3:8b` saves too), or the Bedrock model ARN Claude Code on Bedrock
+  advertises (`arn:aws:bedrock:<region>:<account>:inference-profile/<id>[1m]`),
+  up to 256 characters. It refuses empty
   segments and shell metacharacters; `_validate_role_model` then judges
   entitlement as above. The chat default `agent.model` uses the same grammar
   (its picker lists the same names) without the entitlement check, and so does

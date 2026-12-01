@@ -50,7 +50,7 @@ def _saved(config_dir: Path) -> dict:
     [
         ("knowledge.extraction_model", "provider//model;x"),
         ("knowledge.extraction_model", "my model"),
-        ("knowledge.extraction_model", "m" * 65),
+        ("knowledge.extraction_model", "m" * 257),
         ("knowledge", '{"extraction_model": "provider//model;x"}'),
     ],
 )
