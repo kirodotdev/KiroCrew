@@ -1277,15 +1277,21 @@ class SessionAllocationService:
         self, key: str, sid: str, *, provider: str = "", cwd: str = ""
     ) -> tuple[str, dict[str, Any] | None]:
         folded = self._owner._fold_key(key)
-        # In the same synchronous step as the seed: a turn already live under the key,
-        # or one mid-start holding its reservation (an eager start's included), owns the
-        # conversation and registers its own sid over any seed, so none is made.
+        # In the same synchronous step as the reservation: a turn already live under the
+        # key, or one mid-start holding its reservation (an eager start's included),
+        # owns the conversation and registers its own sid, so no seed is reserved.
         if folded in self._sessions or self._allocation_reservations.get(folded):
             return "", None
-        return self._owner._session_map.seed_if_unmapped(folded, sid, provider=provider, cwd=cwd)
+        return self._owner._session_map.reserve_seed(folded, sid, provider=provider, cwd=cwd)
 
-    def undo_seeded_conversation(self, undo: dict[str, Any]) -> bool:
-        return self._owner._session_map.undo_seed(undo)
+    def settle_seeded_conversation(self, key: str, seed: dict[str, Any], *, saved: bool) -> bool:
+        folded = self._owner._fold_key(key)
+        # In the same synchronous step as the publish: a turn that went live, or began its
+        # start, while the seed was being saved read no seed (the map never showed it to
+        # its ``get``) and started fresh, so the seed is dropped rather than published
+        # under it.
+        owned = folded in self._sessions or bool(self._allocation_reservations.get(folded))
+        return self._owner._session_map.settle_seed(seed, publish=saved and not owned)
 
     def forget_conversation(self, key: str) -> str | None:
         folded = self._owner._fold_key(key)

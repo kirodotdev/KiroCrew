@@ -332,7 +332,6 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "runtime_reconciler": ("function", False, "4a493fe5dab9", "sweeps"),
     "seed_conversation": ("function", False, "7b9b418f95e7", "claims"),
     "seed_conversation_if_unmapped": ("function", False, "50d84b3d2b79", "claims"),
-    "undo_seeded_conversation": ("function", False, "56c8f2ecb0b1", "claims"),
     "session_generation": ("function", False, "028659ce42ac", "claims"),
     "session_keys": ("function", False, "602c14087aa8", "claims"),
     # The generation the slots projection keys its link memo on.
@@ -359,6 +358,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "set_subagent_probe": ("function", False, "15a1fb4a5fb2", "sweeps"),
     "set_thread": ("function", True, "ca35fd6d7149", "links"),
     "set_unbind_listener": ("staticmethod", False, "de25b1a3a879", "session"),
+    "settle_seeded_conversation": ("function", False, "eb985e037e79", "claims"),
     "settle_turn": ("function", False, "958babeb61c8", "claims"),
     "shared_session_keys_on_pid": ("function", False, "650046d6f0ae", "teardown"),
     "slack_link_nonce": ("function", False, "f1d40e624ae4", "links"),

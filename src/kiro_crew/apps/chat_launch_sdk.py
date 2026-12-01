@@ -17,10 +17,11 @@ for one key under the declared prefix:
   pooled turns kept its transcript (``app_turn_transcripts``); a missing, expired,
   unreadable or corrupt record refuses. The record's agent must be one the
   declaration names, and its transcript must still be on disk. The chat's session is
-  then armed with the record's session id, provider and directory in one step under
-  the session map's own lock (``SessionManager.seed_conversation_if_unmapped``), unless
-  that chat already carries a conversation, which is never replaced. The write is
-  awaited outside the lock, and one that fails withdraws the seed and refuses.
+  then armed with the record's session id, provider and directory at the session
+  allocation boundary (``SessionManager.seed_conversation_if_unmapped``), unless that
+  chat already carries a conversation or a turn, which is never replaced. The seed is
+  reserved unseen, written, and only then published to the chat's first turn; a write
+  that fails drops it unpublished and refuses.
 
 The key is checked as the create checks it: the declared prefix and a key id, in
 slot-key form, not reserved by the core, held by no app-owned or non-chat slot, and
@@ -56,18 +57,6 @@ TRANSCRIPT_GONE = "transcript_gone"
 RESUME_NOT_SAVED = "resume_not_saved"
 
 
-#: session key -> the outcome of the seed whose write is in flight for that chat: ``""``
-#: once it is saved, else the refusal code. A later prepare of the same chat, from any
-#: app context, waits for it instead of reading the seed's in-memory mapping as saved.
-#: Event-loop only; each entry is removed by the prepare that put it, in a ``finally``.
-_SEEDING: dict[str, asyncio.Future[str]] = {}
-
-
-async def _wait_for_seed(pending: asyncio.Future[str]) -> str:
-    """The outcome of another prepare's seed of the same chat, once its write settled."""
-    return await asyncio.shield(pending)
-
-
 class ChatLaunchRefused(PermissionError):
     """:meth:`ChatLaunchSDK.prepare` refused; :attr:`code` says why."""
 
@@ -81,9 +70,10 @@ class PreparedLaunch:
     """What the page's create carries: the key, the folder id, the resumed agent.
 
     ``resume_armed`` is True only when the chat's first turn will load the recorded
-    transcript: this prepare's seed was saved, or the chat already maps that very
-    transcript. It is False for a chat that keeps a conversation of its own, which a
-    resume never replaces, and when no resume was asked.
+    transcript: this prepare's seed was saved and published before any turn began, or
+    the chat already maps that very transcript. It is False for a chat that keeps a
+    conversation or a turn of its own, which a resume never replaces, and when no
+    resume was asked.
     """
 
     key: str
@@ -232,7 +222,7 @@ class ChatLaunchSDK:
         if (
             sessions is None
             or not callable(getattr(sessions, "seed_conversation_if_unmapped", None))
-            or not callable(getattr(sessions, "undo_seeded_conversation", None))
+            or not callable(getattr(sessions, "settle_seeded_conversation", None))
         ):
             raise self._refuse(GATEWAY_UNAVAILABLE, resource, "sessions are not available")
         from kiro_crew.session_map import session_files_resumable
@@ -244,50 +234,32 @@ class ChatLaunchSDK:
                 TRANSCRIPT_GONE, resource, "the recorded transcript is no longer on disk"
             )
         session_key = f"dashboard:{key}"
-        # A seed of this chat whose write has not settled is not yet a conversation the
-        # chat keeps: wait for its outcome, and refuse with it when its write failed.
-        while (pending := _SEEDING.get(session_key)) is not None:
-            earlier = await _wait_for_seed(pending)
-            if earlier:
-                raise self._refuse(
-                    earlier, resource, "the resume armed on this chat meanwhile was not saved"
-                )
-        # One step under the map's own lock, in memory, with no await since the check
-        # above: no binding, the person's first turn included, lands between the check
-        # and the seed, and a chat that already maps a conversation keeps it. The write
-        # is deferred, never made under the lock.
-        armed, undo = sessions.seed_conversation_if_unmapped(
+        # Reserved at the allocation boundary, with no await since the checks above. The
+        # reservation changes no mapping a turn reads, so the chat's first turn, should it
+        # start while the seed is being written, starts fresh instead of reading a seed
+        # that may never be saved.
+        armed, seed = sessions.seed_conversation_if_unmapped(
             session_key, recorded.sid, provider=recorded.provider, cwd=recorded.cwd
         )
-        if undo is None:
-            # The chat holds a conversation and keeps it (a live or pending one in the
-            # map, or a turn already running or starting, which answers no id): armed only
-            # when that is the recorded transcript already, never for another one.
+        if seed is None:
+            # The chat keeps what it holds: a conversation (armed only when it is the
+            # recorded transcript already), a turn running or starting, or another
+            # prepare's seed still being written.
             return recorded.agent, bool(armed) and armed == recorded.sid
-        # Published to the other prepares of this chat in the same loop step as the seed,
-        # so none reads the unsaved mapping as armed; settled on every path below.
-        outcome: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-        _SEEDING[session_key] = outcome
-        code = RESUME_NOT_SAVED
+        saved = False
         try:
             await sessions.aflush()
-            code = ""
-        except Exception:  # noqa: BLE001 - an unsaved resume is withdrawn, not reported armed
+            saved = True
+        except Exception:  # noqa: BLE001 - an unsaved resume is dropped, not reported armed
             logger.warning("app %s: a chat resume could not be saved", self._app)
         finally:
-            if code:
-                # Failed or cancelled: the seed is withdrawn, so no chat opens on an
-                # unsaved resume, and every prepare waiting on it is refused alike. Only
-                # what the seed changed goes back: an entry it found keeps its other
-                # fields (its Slack binding among them), one it created is removed, and
-                # an entry another write changed since is left alone.
-                sessions.undo_seeded_conversation(undo)
-            if _SEEDING.get(session_key) is outcome:
-                del _SEEDING[session_key]
-            if not outcome.done():
-                outcome.set_result(code)
-        if code:
-            raise self._refuse(code, resource, "the chat's resume could not be saved")
+            # Published only after the write that carries it landed, and only while no
+            # turn began under the chat meanwhile; failed or cancelled, dropped unseen.
+            published = sessions.settle_seeded_conversation(session_key, seed, saved=saved)
+        if not saved:
+            raise self._refuse(RESUME_NOT_SAVED, resource, "the chat's resume could not be saved")
+        if not published:
+            return recorded.agent, False
         _audit(self._app, f"{resource} resume={resume}")
         return recorded.agent, True
 

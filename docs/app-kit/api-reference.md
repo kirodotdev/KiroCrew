@@ -2832,12 +2832,13 @@ key id, not reserved, held by no app-owned slot, its saved transcript not anothe
 finds or makes your declared `folder` (once, even when two calls race; never a folder in
 a Bot's home) and answers its id. With `resume`, the id must be one a pooled task of your
 app answered: the chat's first turn then loads that task's transcript, and
-`prepared.agent` is the agent the task ran as, which must be one your declaration names, and `prepared.resume_armed` says whether the chat's first turn will load that transcript: `False` when the chat keeps a conversation of its own.
-A chat that already carries a conversation keeps it. Any refusal raises
+`prepared.agent` is the agent the task ran as, which must be one your declaration names, and `prepared.resume_armed` says whether the chat's first turn will load that transcript: `False` when the chat keeps a conversation of its own, or a turn began in it while the resume was being saved.
+A chat that already carries a conversation keeps it, and a resume is saved before any
+turn can load it, so open the chat after `prepare` returns. Any refusal raises
 `ChatLaunchRefused` (a `PermissionError` with a `code`: `not_declared`, `prefix_shared`,
 `bad_key`, `key_taken`, `not_recorded`, `ownership_unreadable`, `ownership_corrupt`,
-`agent_not_declared`, `transcript_gone`, `gateway_unavailable`) after a Security Event
-Log row. A session id your code or your agent supplies is never resumed.
+`agent_not_declared`, `transcript_gone`, `resume_not_saved`, `gateway_unavailable`) after
+a Security Event Log row. A session id your code or your agent supplies is never resumed.
 
 ### Chat slots (`ctx.chat_slots`)
 

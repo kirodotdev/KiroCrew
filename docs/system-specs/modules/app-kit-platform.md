@@ -12761,36 +12761,44 @@ state; `app_chat_launch._live_slot_reason` and the saved transcript's
 `_transcript_reason`, the create's own checks. With `resume`, the record is looked up,
 its agent must be one the declaration names, and its transcript must still be on disk
 (`session_map.session_files_resumable`, read off the loop before any lock). The seed is
-then one step under the session map's own lock: `SessionManager.seed_conversation_if_unmapped`
-(through `SessionAllocationService` to `SessionMap.seed_if_unmapped`, a `_guarded` method of
-`session_map_store`) reads the in-memory entry of `dashboard:<key>`, its live `sid` only and
-never `mapped_sid`'s `discarded_sid` fallback, and, only when it holds no live conversation and
-no pending native fork (a rewind's fork stands in for an emptied `sid` and `set` would drop
-it), and no turn is live under the key or mid-start with its allocation reservation held (an
-eager start's included; checked by `SessionAllocationService` in the same synchronous step,
-since that turn registers its own sid over any seed), sets the record's id, provider and directory, so no binding (another prepare, or the
-person's first turn through an ordinary `set`) lands between the check and the seed, and a
-conversation the chat already maps is never replaced. On the loop that `set` defers its
-write, so no disk write is made under the lock; the prepare then awaits `sessions.aflush()`
-outside it, and a write that fails (or is cancelled) withdraws the seed through the undo the
-seed returned (`SessionManager.undo_seeded_conversation`, `SessionMap.undo_seed`): only while
-the entry still holds that seed, an entry the seed created is removed, and on one it found
-only the fields it wrote or `set` dropped (`session_map_store._SEED_FIELDS`: `sid`,
-`provider`, `cwd`, `unlanded_sid`, `head_sid`) go back, so its Slack binding, thread index
-and every other field stay; the prepare then refuses with `resume_not_saved`. Until that write settles
-the seed is published in `chat_launch_sdk._SEEDING` (one loop future per session key, put
-in the same loop step as the seed and removed in a `finally`): a second prepare of the same
-chat, from any app context, waits for it before its own check, refusing with the same code
-when the write failed and finding the saved conversation when it landed, so no prepare
-reports a chat armed on a mapping that is not yet saved. A seed
+then reserved, written, and only then published, all in the map's owner at the session
+allocation boundary, so no allocation ever reads a seed the file does not hold:
+
+1. **Reserve.** `SessionManager.seed_conversation_if_unmapped` (through
+   `SessionAllocationService` to `SessionMap.reserve_seed`, a `_guarded` method of
+   `session_map_store`) refuses, answering `("", None)`, while a turn is live under
+   `dashboard:<key>` or mid-start with its allocation reservation held (an eager start's
+   included), while the in-memory entry holds a live `sid` (never `mapped_sid`'s
+   `discarded_sid` fallback) or a pending native fork (a rewind's fork stands in for an
+   emptied `sid`), and while another seed of the entry is pending. Otherwise it records
+   the record's id, provider and directory in `SessionMap._pending_seeds` and owes the
+   file a write. No entry changes, so no reader of the map sees it: an allocation's
+   `SessionMap.get` (the resume id `get_or_create` reads) finds nothing, and a turn that
+   starts now starts fresh.
+2. **Write.** Every snapshot from then on carries the seed as its entry would hold it
+   (`session_map_store._serialize` over `_with_pending_seeds`, the entry `_seeded` builds,
+   which drops the sid-scoped `unlanded_sid` and `head_sid` as `set` does). The prepare
+   awaits `sessions.aflush()` outside the lock.
+3. **Settle.** `SessionManager.settle_seeded_conversation` (to `SessionMap.settle_seed`)
+   publishes the seed into its entry, exactly as the landed snapshot wrote it, only when
+   that write landed, no turn went live or began its start under the key meanwhile (a
+   turn that started fresh keeps its own session), and the entry still holds no
+   conversation (a `set` that landed meanwhile is kept). Otherwise the reservation is
+   dropped unpublished and the file is owed the map without it. A write that fails or is
+   cancelled drops it and the prepare refuses with `resume_not_saved`; a seed that landed
+   but was not published answers `resume_armed` false. The entry's Slack binding, thread
+   index and every other field are never touched by a dropped seed.
+
+A second prepare of the same chat while a seed is pending is not armed on it and makes
+none of its own, so no prepare reports a chat armed on a mapping that is not yet saved. A seed
 writes one `_audit_app_allow` row and each refusal one `_audit_app_denial` row under
 `chat_launch` before `ChatLaunchRefused` (a `PermissionError` with a `code`). Last, a
 declared `folder` is found or created in one `state.mutate_folders` transaction: a hidden
 folder of that name is shown again, one in a Bot's home (`mate_folders.home_owner_of`)
 is never taken, and a write failure answers no folder id. The answer is
 `PreparedLaunch(key, folder_id, agent, resume_armed)`, `resume_armed` true only when the
-chat's first turn will load the recorded transcript (this seed was saved, or the chat already
-maps it), so a chat that keeps its own conversation is never reported armed. The create that follows is the page's
+chat's first turn will load the recorded transcript (this seed was saved and published
+before any turn began, or the chat already maps it), so a chat that keeps its own conversation is never reported armed. The create that follows is the page's
 `createChat`, held to the declaration as above and unchanged by this.
 
 **Adopted onto its own repository.** The wheel pins Code Review Sage
