@@ -38,6 +38,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from kiro_crew.config.sections import DECISION_PROVIDER_MODEL_DEFAULT
+from kiro_crew.dashboard.urls import is_loopback
 from kiro_crew.decisions.local_models import active_id, is_loopback_endpoint
 from kiro_crew.decisions.types import (
     IMAGE_FORMATS,
@@ -54,6 +55,7 @@ from kiro_crew.decisions.types import (
     Score,
     is_model_id,
 )
+from kiro_crew.http_proxy import resolve_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -144,14 +146,15 @@ VAULT_SECRET_NAME = HOSTED_TYPESAFE.vault_secret
 # would pay a TCP+TLS handshake each time (over a second to Cloudflare's API),
 # longer than the default ``timeout_ms``. HTTP/2 (via ALPN) lets decisions in
 # flight share one connection. Keyed by loop because connections are bound to the
-# loop that opened them.
+# loop that opened them, and by forward proxy because httpx takes the proxy per
+# client, not per request.
 #
 # Nothing per-endpoint lives on the client: the ``Authorization`` header, URL and
 # timeout go on each request, so a credential is never attached to a connection,
 # and a changed ``provider.endpoint`` just opens a new one.
 _KEEPALIVE_SECS = 15.0
 _POOL_LIMIT = 16
-_sessions: dict[asyncio.AbstractEventLoop, Any] = {}
+_sessions: dict[tuple[asyncio.AbstractEventLoop, str | None], Any] = {}
 _sessions_lock = threading.Lock()
 #: Set once the missing ``h2`` package has been logged, so it is said once per
 #: process rather than once per new client.
@@ -165,8 +168,8 @@ def _refuse_all_cookies() -> Any:
     return CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
 
 
-def _session_for_running_loop() -> Any:
-    """The shared persistent client for the running loop, created on first use.
+def _session_for_running_loop(proxy: str | None = None) -> Any:
+    """The shared persistent client for the running loop and *proxy*, created on first use.
 
     Recreated when it was closed, and never shared across loops. Entries whose loop
     has closed are dropped here: no running loop can close their client, and the
@@ -174,10 +177,11 @@ def _session_for_running_loop() -> Any:
 
     The cookie jar refuses every cookie on purpose: a client that outlives a
     request would otherwise replay any ``Set-Cookie`` the provider (or something in
-    front of it) sent on every later decision. ``trust_env`` is off so no proxy
-    variable and no ``.netrc`` credential is read from the environment, and TLS
-    verification uses the process's default context (the system trust store the
-    gateway installs), not a bundled CA file.
+    front of it) sent on every later decision. ``trust_env`` is off so no ``.netrc``
+    credential is read from the environment; the forward proxy is the *proxy*
+    :func:`_proxy_for` looked up, ``None`` to connect directly. TLS verification
+    uses the process's default context (the system trust store the gateway
+    installs), not a bundled CA file.
     """
     import ssl
 
@@ -186,13 +190,14 @@ def _session_for_running_loop() -> Any:
     global _http2_missing_warned
     loop = asyncio.get_running_loop()
     with _sessions_lock:
-        for dead in [lp for lp in _sessions if lp.is_closed()]:
+        for dead in [key for key in _sessions if key[0].is_closed()]:
             _sessions.pop(dead)
-        session = _sessions.get(loop)
+        session = _sessions.get((loop, proxy))
         if session is None or session.is_closed:
             options = {
                 "verify": ssl.create_default_context(),
                 "trust_env": False,
+                "proxy": proxy,
                 "follow_redirects": False,
                 "cookies": _refuse_all_cookies(),
                 "limits": httpx.Limits(
@@ -215,8 +220,28 @@ def _session_for_running_loop() -> Any:
                         "client uses HTTP/1.1; install httpx[http2] for HTTP/2"
                     )
                 session = httpx.AsyncClient(http2=False, **options)
-            _sessions[loop] = session
+            _sessions[(loop, proxy)] = session
         return session
+
+
+async def _proxy_for(endpoint: str) -> str | None:
+    """The forward proxy for *endpoint*, or ``None`` to connect directly.
+
+    The proxy variables and OS settings, ``NO_PROXY`` included, read off the loop;
+    an HTTP(S) proxy only. A loopback endpoint, a literal address or a name such as
+    ``localhost``, with or without the DNS root dot, is a server on this machine: a
+    remote proxy cannot reach it, and the key and state the request carries must not
+    leave the machine.
+    """
+    host = (urlsplit(endpoint).hostname or "").removesuffix(".")
+    if is_loopback_endpoint(endpoint) or is_loopback(host):
+        return None
+    proxy = await asyncio.to_thread(resolve_proxy, endpoint)
+    # A bare ``host:port`` is an HTTP proxy, as httpx reads one from the environment.
+    proxy = proxy if not proxy or "://" in proxy else f"http://{proxy}"
+    # httpx needs an extra the product does not ship for SOCKS and refuses other
+    # schemes, so such a proxy is not used and the request connects directly.
+    return proxy if proxy and urlsplit(proxy).scheme in ("http", "https") else None
 
 
 async def close_sessions() -> None:
@@ -231,7 +256,7 @@ async def close_sessions() -> None:
     with _sessions_lock:
         held = list(_sessions.items())
         _sessions.clear()
-    for loop, session in held:
+    for (loop, _proxy), session in held:
         if loop is running:
             with contextlib.suppress(Exception):
                 await session.aclose()
@@ -592,7 +617,7 @@ class SystemOneProvider:
         # Per request, not per client: the client is shared, and the bound covers
         # waiting for a pooled connection as well as the exchange itself.
         seconds = max(0.001, (timeout_ms or 0.0) / 1000.0)
-        session = _session_for_running_loop()
+        session = _session_for_running_loop(await _proxy_for(self._endpoint))
         # No redirects, ever: consent is bound to THIS endpoint, and following a
         # 3xx would replay the body -- conversation text and skill descriptions
         # -- to whatever Location the server named. A 3xx is refused below as a
@@ -648,7 +673,7 @@ class SystemOneProvider:
         state and no question: only the handshake is wanted, so its status is
         ignored. The gate calls this only where it would also send a decision.
         """
-        session = _session_for_running_loop()
+        session = _session_for_running_loop(await _proxy_for(self._endpoint))
         seconds = max(0.001, (_as_float_or_none(self._timeout_ms) or 0.0) / 1000.0)
         import httpx
 
