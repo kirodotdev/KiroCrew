@@ -846,6 +846,29 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
                     "moving, not because of a new problem -- act on that verdict yourself, "
                     "or start a new watch if you expect it to change."
                 )
+            elif reason == "provider_setup" and monitor.kind in {
+                "github_pull_request",
+                "gitlab_merge_request",
+                "azure_devops_pull_request",
+            }:
+                # Name the command-line tool the provider reads through and the step
+                # that repairs it, so Restart is not offered with nothing to do first.
+                # Setup covers a missing tool and an untrusted or unusable one alike,
+                # hence "found or run".
+                tool, sign_in = {
+                    "github_pull_request": ("The GitHub CLI (gh)", "gh auth login"),
+                    "gitlab_merge_request": ("The GitLab CLI (glab)", "glab auth login"),
+                    "azure_devops_pull_request": (
+                        "The Azure CLI (az) with its azure-devops extension",
+                        "az login",
+                    ),
+                }[monitor.kind]
+                title = "Pull request monitor stopped on a terminal blocker"
+                body = (
+                    f"{tool} could not be found or run on this computer, so the monitor "
+                    f"cannot read its subject. Install it and sign in with `{sign_in}`, "
+                    "then restart the monitor."
+                )
             else:
                 title = "Pull request monitor stopped on a terminal blocker"
                 body = {
