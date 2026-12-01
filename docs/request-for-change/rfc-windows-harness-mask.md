@@ -1,6 +1,6 @@
 ---
 title: Run enforced harnesses on native Windows behind an integrity mask
-status: draft
+status: accepted
 author: bolichen97
 created: 2026-12-01
 last-audited: 2026-12-01
@@ -14,7 +14,10 @@ superseded-by: []
 
 # RFC: Run enforced harnesses on native Windows behind an integrity mask
 
-- Status: draft (no acceptance recorded). Phase 1 is proposed in
+- Status: accepted — by maintainer bolichen97 on
+  [#45518](https://github.com/kirodotdev/KiroCrew/pull/45518)
+  ([comment 7324790303](https://github.com/kirodotdev/KiroCrew/pull/45518#issuecomment-7324790303),
+  2026-12-01). Phase 1 is proposed in
   [#45518](https://github.com/kirodotdev/KiroCrew/pull/45518), which is open; nothing
   is on main. Where that work measured something this document had only predicted, the
   text below says so. Claims about main were checked at `bcdc3ba4af`. Every measurement is in
