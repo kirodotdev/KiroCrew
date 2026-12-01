@@ -5102,7 +5102,10 @@ parts:
   Every other key or tool, in any form (`web_fetch.trusted`, a
   `use_subagent` key), is refused by name. One that cannot land as written
   (anything outside the allowlist, an entry for a tool the base sets differently or under another
-  spelling of it, a `permissions` block KAS would refuse whole, a built-in
+  spelling of it, a `permissions` block KAS would refuse whole (an `allow` rule
+  for kiro-cli's AWS tool, `use_aws`, `useAws` or `aws`, does not make it one:
+  it is carried as written and KAS's projection leaves it out alone, while a
+  `deny` or `ask` naming that tool still does), a built-in
   `allow` rule KAS's projection drops beside the worker's `allowedTools` list
   (`kas_tool_view.permission_allow_derivable`) that no `allowedTools` entry can
   grant exactly, a hook past the `spec_hooks._MAX_SPEC_HOOKS` (64) Crew fires)
@@ -5709,7 +5712,16 @@ of that agent applies: shell `deniedCommands`, `allowedCommands`,
 only. `subagent.autoAllow` and `subagent.defaultAgent` are carried as written
 too (`mate_spec_policy._CARRIED_INERT`): neither KAS nor kiro-cli's documented
 sub-agent settings read them, so an ordinary session of the agent ignores them
-and the worker does the same. Crew's gate answers the shell keys, the `allowedPaths` and a write
+and the worker does the same. So are `use_aws.allowedServices` and
+`use_aws.autoAllowReadonly`: kiro-cli reads them, but no engine on a Bot's
+worker does (KAS has no AWS tool and no `toolsSettings` slot, and Crew's
+`autoAllowReadonly` readers are shell-only), so the worker behaves as an
+ordinary KAS session of the agent; `use_aws.deniedServices` is still refused by
+name, and a Bot moved on upgrade counts `use_aws.allowedServices` as a grant
+(`mate_restriction_carry._GRANT_ONLY_SETTINGS`), as does the Kiro CLI helper
+check: a helper whose own spec sets it for a tool its Bot holds is refused, as
+one that sets `autoAllowReadonly` already is. Owner decision:
+`docs/decisions/2026-12-01-an-agents-aws-tool-allow-and-grant-settings-no-longer-block-it-on-kas.md`. Crew's gate answers the shell keys, the `allowedPaths` and a write
 `fallbackAction` of `"deny"`, whose `spec-write-allowlist` row refuses every
 write-tool call of the worker's own agent that no usable `allowedPaths` entry
 covers, unasked; KAS turns `trustedAgents` into a `subagent` allow. A write
