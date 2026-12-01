@@ -2408,6 +2408,7 @@ what starts them:
 - a schedule or a manual dispatch: `add-contributor.yml`'s `add`,
   `connections-l0.yml`'s `probe`, `deferred-findings-audit.yml`'s `audit`,
   `memory-benchmark.yml`'s `accept`, `pr-readiness-sweep.yml`'s `sweep`,
+  `publish-helm.yml`'s `publish-helm` (also a published release),
   `ship-report.yml`'s `report`, `test-durations.yml`'s `refresh`,
   `gui-user-test.yml`'s one job,
   `build-ffmpeg-decoder.yml`'s `publish`, and `nightly.yml`'s `version`,
