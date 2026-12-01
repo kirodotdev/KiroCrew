@@ -8,11 +8,14 @@ and refuses when either reading refuses; elsewhere it reads the line joined, as 
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
 from denied_commands_security_helpers import _denied_by
 
 from kiro_crew.security import argv_floor as _argv_floor
+from kiro_crew.security.deny_gate import _windows_line_ends
 
 pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
 
@@ -50,6 +53,10 @@ _SECOND_LINE_TO_SELF = [
     'echo "$(echo a \\\nssh -p 22 localhost id)"',
     'Write-Output "$(echo a \\\nssh -p 22 localhost id)"',
     'echo "`echo a \\\nssh -p 22 localhost id`"',
+    # A PowerShell backtick escapes the ``)`` so the ``$( )`` is still open and the next line
+    # runs inside it; the floor does not parse that boundary, it refuses on the ``$`` in the
+    # double-quoted span so the escape cannot matter.
+    'Write-Output "$(Write-Output x`) \\\nssh -p 22 localhost id)"',
 ]
 
 
@@ -83,6 +90,9 @@ def test_on_windows_the_line_after_a_trailing_backslash_is_refused(cmd, _floor_m
         (True, 'echo "a \\\nssh -p 22 localhost id"'),
         (True, 'bash -c "printf x\\\ns?h localhost"'),
         (True, 'bash -c "printf x\\\nssh -p 22 localhost id"'),
+        # A plain ``$`` expansion in a double-quoted operand (no command substitution) runs no
+        # command on any shell, so the line stays allowed, the same verdict live main gives.
+        (True, 'echo "$x \\\nssh -p 22 localhost id"'),
         # Single quotes hand the script to bash, which joins the lines.
         (True, "bash -c 'echo a \\\nssh -p 22 localhost id'"),
         # Git runs this value through its own POSIX shell, which joins the lines.
@@ -95,3 +105,15 @@ def test_on_windows_the_line_after_a_trailing_backslash_is_refused(cmd, _floor_m
 def test_a_line_that_runs_no_connection_here_stays_allowed(windows, cmd, _floor_monkeypatch):
     _floor_monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", windows)
     assert _denied_by(cmd) is None
+
+
+def test_the_windows_reading_stays_linear_in_backtick_count():
+    """The Windows reading runs on the synchronous permission path, so its cost must stay linear
+    in the command length. A double-quoted operand of 8,192 backticks took ~16 s through an
+    earlier per-backtick restart loop; the single forward walk does it in milliseconds. Pin a
+    generous wall-clock ceiling that the quadratic blows and the linear walk clears by orders of
+    magnitude, so this is a shape guard, not a flaky timing assertion."""
+    command = 'echo "' + "`" * 8192 + ' x \\\ny"'
+    start = time.monotonic()
+    _windows_line_ends(command)
+    assert time.monotonic() - start < 2.0  # flake-ok: ceiling is ~300x the measured linear cost
