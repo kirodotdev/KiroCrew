@@ -224,7 +224,7 @@ class GithubCliSDK:
 
         *args* is the argv after ``gh`` (``["api", "repos/o/r/pulls/1"]``). It must match
         one of the app's approved commands exactly. *input_text* is stdin, accepted only
-        by a command that reads ``--input -``. *pin_host* sets ``GH_HOST`` for an argv
+        by, and required for, a command that reads ``--input -``. *pin_host* sets ``GH_HOST`` for an argv
         with no ``--hostname``; either must name ``github.com`` or a host in
         ``dashboard.github_hosts``, and with neither ``GH_HOST`` is ``github.com``.
         *timeout* is cut to :data:`MAX_TIMEOUT_SECS`.
@@ -256,8 +256,10 @@ class GithubCliSDK:
         if command.id not in approved:
             _audit_denied(app, resource=command.id, reason=COMMAND_NOT_APPROVED)
             return GithubCliResult(command=command.id, refused=COMMAND_NOT_APPROVED)
-        if input_text is not None and (
-            not command.reads_stdin or len(input_text.encode("utf-8")) > MAX_INPUT_BYTES
+        # A command reads stdin exactly when it was given some: with no input, gh's
+        # ``--input -`` would read the gateway's own stdin.
+        if (input_text is None) == command.reads_stdin or (
+            input_text is not None and len(input_text.encode("utf-8")) > MAX_INPUT_BYTES
         ):
             _audit_denied(app, resource=command.id, reason=INVALID_ARGUMENTS)
             return GithubCliResult(command=command.id, refused=INVALID_ARGUMENTS)

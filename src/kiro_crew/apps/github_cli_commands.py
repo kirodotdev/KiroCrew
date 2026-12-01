@@ -112,10 +112,14 @@ def _value_ok(rule: Collection[str] | re.Pattern[str], value: str) -> bool:
     return value in rule
 
 
+#: One segment of an API endpoint's URL path (a URL, never a filesystem path).
+_URL_PATH_SEGMENT = re.compile(r"[^/?]+")
+
+
 def _segments_ok(endpoint: str) -> bool:
-    """No path segment of *endpoint* reads as ``.`` or ``..`` once decoded."""
-    path = endpoint.split("?", 1)[0]
-    return all(unquote(seg) not in (".", "..") for seg in path.split("/"))
+    """No URL path segment of *endpoint* reads as ``.`` or ``..`` once decoded."""
+    path = endpoint.partition("?")[0]
+    return all(unquote(seg) not in (".", "..") for seg in _URL_PATH_SEGMENT.findall(path))
 
 
 def _match_one(command: GhCommand, args: Sequence[str]) -> tuple[bool, str]:

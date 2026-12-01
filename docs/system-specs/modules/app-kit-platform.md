@@ -13225,8 +13225,9 @@ step running nothing: the argv, input, host and timeout types (`invalid_argument
 live manifest declares a command (`not_declared`), the owner's sealed enable marker stands
 (`host_exec_grants.host_exec_granted`, `not_enabled`), each read fresh and an unreadable
 one refusing as `not_enabled`; the argv matches a declared command (`command_not_allowed`)
-the approved set holds (`command_not_approved`); stdin only for a command that reads
-`--input -`, at most 1 MiB (`invalid_arguments`); and a `--hostname`, or a `pin_host` for
+the approved set holds (`command_not_approved`); stdin for, and only for, a command that
+reads `--input -`, at most 1 MiB, since with none `gh` would read the gateway's own stdin
+(`invalid_arguments`); and a `--hostname`, or a `pin_host` for
 an argv without one, names `github.com` or an exact entry of the operator's
 `dashboard.github_hosts` (`source_providers.hosts.github_hosts_blocking`; an unreadable
 config lists none), the two equal when both are given (`host_not_allowed`); with neither

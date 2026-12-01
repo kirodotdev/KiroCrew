@@ -21,6 +21,7 @@ from kiro_crew.apps import github_cli_commands as catalog
 from kiro_crew.apps.builtins.issue_radar.backend import comment_batch
 from kiro_crew.apps.builtins.issue_radar.backend import github_client as gc
 from kiro_crew.apps.builtins.issue_radar.backend import github_transport
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _MANIFEST = Path(__file__).resolve().parent.parent / "app.json"
 _SHA = "a" * 40
@@ -99,7 +100,7 @@ _CALLS: list[Any] = [
     lambda: gc.fetch_pr_readiness("o", "r", "closed"),
     lambda: gc.fetch_pr_readiness_by_number("o", "r", [1, 22, 333]),
     lambda: gc.fetch_pr_summaries_by_number("o", "r", [1, 22, 333]),
-    lambda: gc._batch_dependency_graph("o", "r", timeout=gc.GH_TIMEOUT_SEC),
+    lambda: gc._batch_dependency_graph("o", "r", timeout=FALLBACK_TIMEOUT_SECS),
     lambda: gc.search_viewer_open_pull_heads([("o", "r"), ("o2", "r2")]),
     lambda: gc.add_issue_labels("o", "r", 5, ["bug"]),
     lambda: gc.remove_issue_label("o", "r", 5, "area/ui x"),

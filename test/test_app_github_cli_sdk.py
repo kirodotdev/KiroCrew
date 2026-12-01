@@ -32,6 +32,7 @@ from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
 from kiro_crew.apps.permissions import format_permissions_summary
 from kiro_crew.apps.point_grants import grant_source, point_grant_families
 from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 APP = "review-app"
 PULL = "GET repos/{owner}/{repo}/pulls/{number}"
@@ -278,6 +279,14 @@ def test_a_malformed_call_is_refused(granted, rows, spawned, args, options) -> N
     assert spawned == [] and [r["outcome"] for r in rows] == ["denied"]
 
 
+def test_a_write_that_reads_stdin_needs_input(granted, rows, spawned) -> None:
+    # With no input, gh's ``--input -`` would read the gateway's own stdin.
+    args = ["api", "--method", "POST", "repos/o/r/issues/5/comments", "--input", "-"]
+    result = _sdk().run(args)
+    assert (result.refused, result.command) == (gh_sdk.INVALID_ARGUMENTS, COMMENT)
+    assert spawned == [] and [(r["outcome"], r["resources"]) for r in rows] == [("denied", COMMENT)]
+
+
 def test_stdin_past_the_cap_is_refused(granted, rows, spawned) -> None:
     big = "x" * (gh_sdk.MAX_INPUT_BYTES + 1)
     args = ["api", "--method", "POST", "repos/o/r/issues/5/comments", "--input", "-"]
@@ -288,14 +297,15 @@ def test_stdin_past_the_cap_is_refused(granted, rows, spawned) -> None:
 # ── an admitted call ───────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("past_the_cap", [gh_sdk.MAX_TIMEOUT_SECS * 2])
 def test_an_admitted_call_runs_through_the_chokepoint_and_hides_the_token(
-    granted, rows, spawned
+    granted, rows, spawned, past_the_cap
 ) -> None:
     body = f'{{"body": "secret {_TOKEN}"}}'
     result = _sdk().run(
         ["api", "--method", "POST", "repos/o/r/issues/5/comments", "--input", "-"],
         input_text=body,
-        timeout=gh_sdk.MAX_TIMEOUT_SECS * 2,
+        timeout=past_the_cap,
     )
     assert result.ok and result.command == COMMENT
     assert _TOKEN not in result.stdout and _TOKEN not in result.stderr
@@ -386,7 +396,7 @@ def test_a_timeout_is_an_error(granted, rows, monkeypatch) -> None:
 
 def test_a_packaged_caller_keeps_its_rows(rows, spawned) -> None:
     github_runner.run_gh(
-        ["/opt/gh/bin/gh", "api", "user"], timeout=gh_sdk.MAX_TIMEOUT_SECS, audit_caller="core:x"
+        ["/opt/gh/bin/gh", "api", "user"], timeout=FALLBACK_TIMEOUT_SECS, audit_caller="core:x"
     )
     assert [(r["source"], r["resources"]) for r in rows] == [
         ("builtin-app", "gh api user"),
