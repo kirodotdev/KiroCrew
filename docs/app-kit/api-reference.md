@@ -2384,9 +2384,11 @@ it, because it only removes access. On a host without it, refuse the write, as a
 Level 31. Whether a request to one of your in-process routes came from a local Kiro Crew
 process, such as the gateway's MCP servers acting for an agent's tool call, and not from
 a person or another app. It answers `True` only when the gateway itself verified the
-caller: the request arrived on the dashboard's local socket or from a loopback address,
-and the gateway checked the internal secret it holds. It reads what the gateway recorded
-on the request, never a header, so a caller cannot claim it. A route that starts a
+caller's internal secret, the request did not come through a Session Manager port
+forward, and it arrived on the dashboard's local socket or from a loopback address. A
+loopback address alone is never enough, since anything on the machine can connect from
+there. It reads what the gateway recorded on the request, never a header, so a caller
+cannot claim it. A route that starts a
 process or deletes data for an agent asks it first.
 
 ```python
@@ -2398,7 +2400,7 @@ async def handle_pod_up(request, ctx):
 ```
 
 Every `False` is recorded in the Security Event Log as a denial, operation
-`<app>.local_internal_caller`, naming the path and which half failed. A request it cannot
+`<app>.local_internal_caller`, naming the path and which condition failed. A request it cannot
 read answers `False`. No permission gates it, because it only refuses. A spawned backend
 has no such check: the request it sees is the gateway's proxied copy, not the one the
 gateway verified. On a host without it, refuse, as above.

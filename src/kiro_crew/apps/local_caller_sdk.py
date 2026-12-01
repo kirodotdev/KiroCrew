@@ -10,14 +10,18 @@ falls through to cookie auth, and a ``local_only=False`` deployment reads every 
 path as mixed, so a dashboard session or an app token can arrive at the same handler.
 A route that starts a process or deletes data therefore asks again, at the handler.
 
-This is that question, with the middleware's own two halves in its order: the
-transport is local (the dashboard's unix socket, whose ``request.remote`` is empty, or
-a loopback peer), and the middleware itself verified the caller (``internal_auth`` is
-the literal ``True``). Both are read from what the gateway recorded on the request, so
-neither is a header the caller sets: ``X-Internal-Secret`` is never read here, and a
-claim the middleware did not write is no claim. Only an in-process route's handler
-holds that request; a spawned backend sees the reverse proxy's request instead, so the
-backend SDK has no such name.
+This is that question. The credential is what decides it: the middleware itself
+verified the caller (``internal_auth`` is the literal ``True``, written only after it
+checked the internal secret or an agent-socket capability). Two conditions narrow it
+further and never stand in for it: the SSM listener did not admit the request (an SSM
+port forward reaches the gateway from loopback, ``origin.is_ssm_request``), and the
+transport is local (the dashboard's unix socket, whose ``request.remote`` is empty, or a
+loopback peer). Anything on the host can connect over loopback, so the address is never
+enough on its own. Everything is read from what the gateway recorded on the request, so
+nothing is a header the caller sets: ``X-Internal-Secret`` is never read here, and a
+claim the middleware did not write is no claim. Only an in-process route's handler holds
+that request; a spawned backend sees the reverse proxy's request instead, so the backend
+SDK has no such name.
 
 Every refusal writes one Security Event Log denial as operation
 ``<app>.local_internal_caller``, the app half taken from the caller's context, naming
@@ -32,10 +36,12 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: The ``error`` of the denial for a request whose transport is not local.
-NOT_LOCAL = "non-local caller"
-#: The ``error`` of the denial for a local request the middleware did not verify.
+#: The ``error`` of the denial for a request the middleware did not verify.
 NOT_VERIFIED = "internal secret required"
+#: The ``error`` of the denial for a request the SSM listener admitted.
+SSM_FORWARDED = "ssm-forwarded caller"
+#: The ``error`` of the denial for a verified request whose transport is not local.
+NOT_LOCAL = "non-local caller"
 #: The ``error`` of the denial for a request this could not read.
 UNREADABLE = "request unreadable"
 
@@ -67,18 +73,23 @@ def is_local_internal_caller(app_name: str, request: Any) -> bool:
     path = ""
     try:
         path = str(getattr(request, "path", "") or "")
-        from kiro_crew.dashboard.origin import is_loopback, request_is_unix_socket
+        from kiro_crew.dashboard.origin import is_loopback, is_ssm_request, request_is_unix_socket
 
-        local = request_is_unix_socket(request) or is_loopback(request.remote or "")
         verified = request.get("internal_auth") is True
+        ssm = is_ssm_request(request)
+        local = request_is_unix_socket(request) or is_loopback(request.remote or "")
     except Exception:  # noqa: BLE001 - an unreadable request is no verified caller
         logger.debug("local internal caller check could not read the request", exc_info=True)
         _audit_denial(operation, path, UNREADABLE)
         return False
-    if not local:
-        _audit_denial(operation, path, NOT_LOCAL)
-        return False
+    # The credential first: a loopback address alone proves nothing.
     if not verified:
         _audit_denial(operation, path, NOT_VERIFIED)
+        return False
+    if ssm:
+        _audit_denial(operation, path, SSM_FORWARDED)
+        return False
+    if not local:
+        _audit_denial(operation, path, NOT_LOCAL)
         return False
     return True

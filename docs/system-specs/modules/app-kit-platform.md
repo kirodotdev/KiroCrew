@@ -11029,7 +11029,7 @@ that wants one helper does not pay for the security stack.
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
 | Context errors (level 27) | `CronStoreUnreadable` | `cron_service.store.CronStoreUnreadable`, bound when `backend_sdk.errors` is imported, the class `ctx.cron.raise_if_store_unreadable` raises |
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
-| In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`, then `request.get("internal_auth") is True`, the claim `token_auth` writes; each refusal one `<app>.local_internal_caller` denial row |
+| In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `request.get("internal_auth") is True`, the claim `token_auth` writes, then not `dashboard.origin.is_ssm_request(request)`, then `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`; each refusal one `<app>.local_internal_caller` denial row |
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
 | Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
@@ -11734,15 +11734,20 @@ gateway's MCP servers, which hold the internal secret) asks
 `ctx.is_local_internal_caller(request)` at its handler, because a strict internal path
 does not prove the secret was checked: with the header absent the token middleware falls
 through to cookie auth, and a `local_only=False` deployment reads every strict path as
-mixed. The answer is the middleware's own condition, read from what it recorded on the
-request and never from a header the caller sets (`X-Internal-Secret` is not read): the
-transport is the dashboard's unix socket (`request_is_unix_socket`, whose
-`request.remote` is empty) or a loopback peer, and `request["internal_auth"]` is the
-literal `True` that `token_auth` writes only after it verified the secret or an
-agent-socket capability on an internal path. Every `False` writes one denial row,
-operation `<app>.local_internal_caller`, source `app_sdk`, resources the request path and
-`error` naming the half that failed (`non-local caller`, `internal secret required`, or
-`request unreadable` for a request it cannot read, which is refused too). It is not
+mixed. The answer is read from what the middleware recorded on the request and never
+from a header the caller sets (`X-Internal-Secret` is not read). The credential decides
+it: `request["internal_auth"]` is the literal `True` that `token_auth` writes only after
+it verified the secret or an agent-socket capability on an internal path. Two conditions
+narrow a verified caller further and never stand in for the credential, since anything on
+the host can connect over loopback: the SSM listener did not admit the request
+(`origin.is_ssm_request`, an SSM port forward arriving from loopback), and the transport
+is the dashboard's unix socket (`request_is_unix_socket`, whose `request.remote` is
+empty) or a loopback peer. Every `False` writes one denial row, operation
+`<app>.local_internal_caller`, source `app_sdk`, resources the request path and `error`
+naming the condition that failed (`internal secret required`, `ssm-forwarded caller`,
+`non-local caller`, or `request unreadable` for a request it cannot read, which is
+refused too). `test/test_ssm_loopback_trust_sites.py` classifies its one raw loopback
+test among the sites that also require `internal_auth`. It is not
 gated by a permission, since it only refuses, and it has no backend SDK name: a spawned
 backend holds the reverse proxy's request, not the one the middleware judged. Pinned by
 `test/test_app_local_internal_caller.py`.

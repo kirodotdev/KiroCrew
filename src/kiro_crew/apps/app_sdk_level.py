@@ -162,10 +162,11 @@ that continues a read. A session's crew log takes the app guest for it, and the 
 folds pass its entries by as known.
 
 Level 31 adds ``ctx.is_local_internal_caller``: an in-process route's check that the
-gateway itself verified its request as a local Kiro Crew process (the dashboard's unix
-socket or loopback, plus the internal secret or an agent-socket capability), read from
-what the token middleware recorded and never from a header; every refusal writes a
-denial row. It also gives the pod CLI's read verbs one JSON document each: ``pod url
+gateway itself verified its request as a local Kiro Crew process (the internal secret or
+an agent-socket capability the token middleware checked, not through an SSM port
+forward, on the dashboard's unix socket or loopback), read from what the middleware
+recorded and never from a header or an address alone; every refusal writes a denial
+row. It also gives the pod CLI's read verbs one JSON document each: ``pod url
 --json`` and ``pod logs --json`` are new, and ``pod status --json`` names the pod's
 service unit and isolated home, so an app that drives the CLI reads no pod internals.
 """

@@ -1,10 +1,10 @@
 """``ctx.is_local_internal_caller`` (seam level 31).
 
-What is pinned: the answer is the token middleware's own condition for an internal
-caller, read from what the middleware recorded on the request (a local transport and the
-literal ``internal_auth`` claim) and never from a header; every refusal writes one denial
-row naming the calling app, the path and the half that failed; a request that cannot be
-read is refused; and the pin tool counts the name at level 31.
+What is pinned: the answer is decided by the credential the token middleware verified
+(the literal ``internal_auth`` claim), never by a loopback address or a header; a request
+the SSM listener admitted is refused even with the claim; a verified claim still needs a
+local transport; every refusal writes one denial row naming the calling app, the path and
+the condition that failed; and a request that cannot be read is refused.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from kiro_crew import sel as sel_mod
 from kiro_crew.apps import local_caller_sdk
 from kiro_crew.apps.context import AppContext
 from kiro_crew.dashboard import origin
+from kiro_crew.shared_crew.contracts import SSM_GUEST_REQUEST_KEY, SSM_REQUEST_KEY
+from kiro_crew.shared_crew.ssm_invites import SsmGuest
 
 APP = "seam-probe"
 PATH = f"/api/apps/{APP}/pod/up"
@@ -95,6 +97,32 @@ def test_only_the_middlewares_literal_claim_verifies_a_local_caller(rows, ask, c
             "error": local_caller_sdk.NOT_VERIFIED,
         }
     ]
+
+
+def test_a_loopback_request_without_the_credential_is_refused(rows, ask):
+    """Anything on the host can connect over loopback: the address alone proves nothing."""
+    assert ask(_Request(remote="127.0.0.1")) is False
+    assert rows == [
+        {
+            "caller": "anonymous",
+            "operation": f"{APP}.local_internal_caller",
+            "outcome": "denied",
+            "source": "app_sdk",
+            "resources": PATH,
+            "error": local_caller_sdk.NOT_VERIFIED,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [{SSM_REQUEST_KEY: True}, {SSM_GUEST_REQUEST_KEY: SsmGuest("abc123", "Dana")}],
+    ids=["admitted-mark", "guest-mark"],
+)
+def test_a_request_the_ssm_listener_admitted_is_refused_even_verified(rows, ask, marker):
+    """An SSM port forward arrives from loopback; it is never a local Kiro Crew process."""
+    assert ask(_Request(remote="127.0.0.1", internal_auth=True, **marker)) is False
+    assert [r["error"] for r in rows] == [local_caller_sdk.SSM_FORWARDED]
 
 
 def test_the_secret_header_alone_is_no_claim(rows, ask):
