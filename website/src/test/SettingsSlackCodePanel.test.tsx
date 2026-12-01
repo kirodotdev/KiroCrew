@@ -104,7 +104,10 @@ const saveBtn = () => screen.getAllByRole('button', { name: 'Save Slack settings
  *  queries: the Slack config, the effect that seeds the draft from it, then the
  *  manifest-status query. A loaded coverage runner can take longer than the
  *  implicit one-second find deadline over that chain, so the waits on it name
- *  their own. */
+ *  their own. The code-channel defaults card ('slack-code-defaults') is its own
+ *  React.lazy chunk (pages/settings/SlackCodePanel.tsx) that loads once per file,
+ *  after the switches above it render, so a test waits for that card before it
+ *  reads or rules out anything inside it. */
 const CHAINED = { timeout: 5000 }
 
 describe('Slack Code payload', () => {
@@ -596,6 +599,7 @@ describe('Code channels card', () => {
         code_channel_defaults: { folder: 'bbbbbbbbbbbb', agent: 'reviewer', model: null, reasoning_effort: null },
       })
       const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
+      await screen.findByTestId('slack-code-defaults', {}, CHAINED)
       // The info tip (the glyph's title while hidden) names the helpers switch.
       expect(within(screen.getByTestId('slack-conductor-mode')).getByTitle(/“Let code channels start helper agents”/)).toBeInTheDocument()
       const agentField = within(screen.getByTestId('slack-code-defaults')).getByLabelText('Default agent')
@@ -657,6 +661,7 @@ describe('Code channels card', () => {
         code_channel_warnings: ['agent_missing'],
       })
       await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
+      await screen.findByTestId('slack-code-defaults', {}, CHAINED)
       expect(screen.queryByText(/“ghost” is no longer installed/)).toBeNull()
       // Turned off, the dormant pick is live again and the warning is back.
       fireEvent.click(screen.getByRole('switch', { name: 'Always use conductor mode' }))
@@ -683,6 +688,7 @@ describe('Code channels card', () => {
       // show and preview the pinned value the bind and the save use.
       const { queryClient } = seed({ code_channels: true, code_channel_dispatch: true })
       const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
+      await screen.findByTestId('slack-code-defaults', {}, CHAINED)
       expect(toggle).not.toBeChecked()
       vi.mocked(api.getSlackConfig).mockResolvedValue(config({
         code_channels: true,
@@ -735,6 +741,7 @@ describe('Code channels card', () => {
         code_channel_dispatch_overlay_path: '~/.kiro/crew/config.local.json',
       })
       const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
+      await screen.findByTestId('slack-code-defaults', {}, CHAINED)
       await waitFor(() => expect(toggle).toHaveAttribute('aria-disabled', 'true'))
       const note = screen.getByTestId('slack-conductor-mode-overlay')
       expect(note).toHaveAttribute('data-state', 'unreadable')
@@ -1521,7 +1528,7 @@ describe('Slack Code section placement', () => {
     expect(section.compareDocumentPosition(behavior) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // The switch, its defaults and the update panel live in this one card.
     expect(within(section).getByRole('switch', { name: 'Code channels' })).toBeInTheDocument()
-    expect(within(section).getByTestId('slack-code-defaults')).toBeInTheDocument()
+    expect(await within(section).findByTestId('slack-code-defaults', {}, CHAINED)).toBeInTheDocument()
     expect(await within(section).findByTestId('slack-manifest-update', {}, CHAINED)).toBeInTheDocument()
   })
 })
