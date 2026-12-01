@@ -272,7 +272,11 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         return error
     assert body is not None
     from kiro_crew import mcp_cron
-    from kiro_crew.dashboard.session_control import is_person_tab
+    from kiro_crew.dashboard.session_control import (
+        helper_bot_thread_key,
+        is_person_tab,
+        runs_as_bot_of,
+    )
     from kiro_crew.mcp_caller import CallerContext, current_caller, set_current_caller
 
     name, arguments = body.get("name"), body.get("arguments")
@@ -348,8 +352,13 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             )
 
     presented_token = request.headers.get("X-Session-Token", "")
-    # Read while the verified caller's tab is open; cron_add records the answer.
-    caller_is_person_tab = name == "cron_add" and is_person_tab(state, actual)
+    # Read while the verified caller's tab is open; cron_add records the answer. A
+    # Bot's helper that runs as that Bot records the Bot's thread as the owner, so
+    # that is the tab judged.
+    bot_thread = helper_bot_thread_key(state, actual) if name == "cron_add" else ""
+    if bot_thread and not await asyncio.to_thread(runs_as_bot_of, actual, bot_thread):
+        bot_thread = ""
+    caller_is_person_tab = name == "cron_add" and is_person_tab(state, bot_thread or actual)
     loop = asyncio.get_running_loop()
 
     def dispatch() -> str:
@@ -374,6 +383,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
                 from_gateway=True,
                 session_token=token,
                 person_tab=caller_is_person_tab,
+                bot_thread_key=bot_thread,
             )
         )
         # The chat folder a cron_add/cron_update names is checked, held and its
