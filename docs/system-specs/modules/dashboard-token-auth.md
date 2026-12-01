@@ -532,7 +532,10 @@ Request flow:
    `token-issued app=<name> basis=spawned-app` for an app backend; the response
    body is unchanged. `<leg>` names the host-process leg that admitted the caller:
    `linux-namespace-match`, `darwin-unsandboxed` or `win32-unverified` (Windows
-   has no positive host-process check). The basis is recorded, never minted into
+   has no positive host-process check). The Linux leg compares the caller's user
+   and mount namespaces with the gateway's; on a kernel with no user namespaces
+   (no `/proc/self/ns/user`) it compares the mount namespace alone, under the
+   same basis name. The basis is recorded, never minted into
    the token. The name is the registry key, which `apps.manifest.app_name_error`
    holds to kebab-case, so it can carry neither a space nor `=` and cannot forge a
    second field in the row. It is NOT a token claim: an `app`-scoped token is

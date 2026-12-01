@@ -602,7 +602,8 @@ Contract:
   the gateway on Linux because of
   who the pod's `/api/token/local` will certify: that route gates on
   `local_owner_bootstrap_allowed`, which on Linux requires the CALLER to share the
-  pod gateway's user + mount namespaces. The `pod up` child is spawned through
+  pod gateway's user + mount namespaces (or, on a kernel without user namespaces,
+  its mount namespace). The `pod up` child is spawned through
   `sandboxed_spawn_argv`, so on Linux it runs in its OWN user namespace, and the
   pod refuses it with `member_owner_token_refused` — most visibly from a
   crew-member session, whose runtime is itself a dedicated sandbox. The gateway is
