@@ -23,6 +23,7 @@ from kiro_crew import platform_compat
 from kiro_crew.pod import env_overrides as pod_env_overrides
 from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import provision as prov
+from kiro_crew.pod import read_json
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import POD_HEALTH_WAIT_SECS_DEFAULT, PodConfig
 from kiro_crew.sel import sel
@@ -1575,6 +1576,7 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "port": port,
                     "health": code,
                     **limits.as_json(),
+                    **read_json.identity(cfg, name),
                 }
             )
         )
@@ -1598,7 +1600,8 @@ def _token(cfg: PodConfig, args: argparse.Namespace) -> None:
 
 def _url(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
-    print(f"http://127.0.0.1:{rt.derive_port(cfg, name)}")
+    document = read_json.url(name, rt.derive_port(cfg, name))
+    print(json.dumps(document) if getattr(args, "json", False) else document["base_url"])
 
 
 def _exec(cfg: PodConfig, args: argparse.Namespace) -> None:
@@ -1713,6 +1716,9 @@ def _logs(cfg: PodConfig, args: argparse.Namespace) -> None:
     # Gate before exec'ing the log mechanism — on an unsupported host this would
     # otherwise raise a bare FileNotFoundError instead of the documented refusal.
     rt.require_backend()
+    if getattr(args, "json", False):
+        print(json.dumps(read_json.logs(cfg, name, args.lines)))
+        return
     if rt.IS_MACOS or rt.IS_WINDOWS:
         # Neither launchd nor Task Scheduler has a journal; the plist / the .cmd
         # wrapper route stdout/stderr to files and recent_journal tails them.

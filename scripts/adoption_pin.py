@@ -103,6 +103,7 @@ _CONTEXT_SEAMS = {
     "agent_roster": 26,
     "entry_point_admission": 26,
     "start_sandboxed_child": 29,
+    "is_local_internal_caller": 31,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,

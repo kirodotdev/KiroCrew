@@ -100,5 +100,9 @@
  * Level 30 adds the crew log of an app's own chat slots to the backend's chat slot
  * SDK (an entry appended under the app's own type namespace, and read back alone);
  * the dashboard gains nothing at that level.
+ *
+ * Level 31 adds the backend's `ctx.is_local_internal_caller`, the gateway's own
+ * verdict that a route's request came from a local Kiro Crew process, and JSON on the
+ * pod CLI's read verbs; the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 30
+export const APP_SDK_LEVEL = 31

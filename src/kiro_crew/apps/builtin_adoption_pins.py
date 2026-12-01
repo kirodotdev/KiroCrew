@@ -59,13 +59,28 @@ _NAV_KEYS = frozenset({"route", "icon"})
 #: (``builtin_adoption_baseline``).
 DELETED_COPY_KEY = "deletedCopy"
 _DELETED_COPY_KEYS = frozenset({"permissions", "grants"})
+#: The optional key of a :data:`DELETED_COPY_KEY` object that carries the copy's own
+#: ``host_grants`` data (app-kit-platform.md § 33 row 6): its ``HOST_GRANTS`` mapping,
+#: the fields it set and no others, which ``builtin_host_grants`` reads once the copy is
+#: gone. Held to that module's own row rules for the row's name
+#: (``builtin_host_grants.frozen_host_grants_error``); any other value drops the row.
+HOST_GRANTS_KEY = "hostGrants"
 #: The optional keys of a :data:`DELETED_COPY_KEY` object, each the input of a limit only
-#: a wheel copy supplies (app-kit-platform.md § 33 rows 1-4 and 9), present only when the
-#: copy declared one. Each is the copy's manifest key, but for ``agentNames``: the names
-#: its ``agents`` files declare.
+#: a wheel copy supplies (app-kit-platform.md § 33 rows 1-4, 6 and 9), present only when
+#: the copy declared one. Each is the copy's manifest key, but for ``agentNames`` (the
+#: names its ``agents`` files declare) and :data:`HOST_GRANTS_KEY`.
 DELETED_COPY_LIMIT_KEYS = frozenset(
-    {"mcpServers", "agentNames", "agentTools", "credentialMasks", "agentReadOnlyDirs"}
+    {
+        "mcpServers",
+        "agentNames",
+        "agentTools",
+        "credentialMasks",
+        "agentReadOnlyDirs",
+        HOST_GRANTS_KEY,
+    }
 )
+#: The keys of :data:`DELETED_COPY_LIMIT_KEYS` whose value is an object, not a list.
+_OBJECT_LIMIT_KEYS = frozenset({"mcpServers", "agentTools", HOST_GRANTS_KEY})
 #: The optional key of a :data:`DELETED_COPY_KEY` object that is no limit: how the copy's
 #: ``agent_placeholders`` module spelled each name it added in host placeholders alone, so
 #: a tree adopted at a pin whose agents still name them keeps registering once the module
@@ -191,6 +206,14 @@ def _row_error(row: Any, *, harness: bool = False) -> str:
         error = worker_slot_modes_error(frozen[WORKER_SLOT_MODES_KEY], name)
         if error:
             return f"{DELETED_COPY_KEY}.{WORKER_SLOT_MODES_KEY}: {error}"
+    if isinstance(frozen, dict) and HOST_GRANTS_KEY in frozen:
+        # The light module, as ``manifest_names`` above: it imports nothing of the app
+        # manager, so this table still loads while ``security`` imports.
+        from kiro_crew.apps.builtin_host_grants import frozen_host_grants_error
+
+        error = frozen_host_grants_error(frozen[HOST_GRANTS_KEY], name)
+        if error:
+            return f"{DELETED_COPY_KEY}.{HOST_GRANTS_KEY}: {error}"
     repository = row["repository"]
     if (
         not isinstance(repository, str)
@@ -237,10 +260,12 @@ def deleted_copy_error(value: Any) -> str:
 
     ``permissions`` is the deleted copy's own ``permissions`` object and ``grants`` maps
     a grant family to the entries the copy declared in it. Of
-    :data:`DELETED_COPY_LIMIT_KEYS`, ``mcpServers`` and ``agentTools`` are objects and the
-    rest are lists of names or entries, :data:`PLACEHOLDER_SPELLINGS_KEY` is held to
-    :func:`placeholder_spellings_error`, and :data:`WORKER_SLOT_MODES_KEY` is a list of
-    names here and the row's own name alone in the row (:func:`worker_slot_modes_error`).
+    :data:`DELETED_COPY_LIMIT_KEYS`, ``mcpServers``, ``agentTools`` and
+    :data:`HOST_GRANTS_KEY` are objects and the rest are lists of names or entries,
+    :data:`PLACEHOLDER_SPELLINGS_KEY` is held to :func:`placeholder_spellings_error`, and
+    :data:`WORKER_SLOT_MODES_KEY` is a list of names here and the row's own name alone in
+    the row (:func:`worker_slot_modes_error`), as :data:`HOST_GRANTS_KEY` is held to the
+    row's name there.
     Only the shape is checked here; what the object must equal is ``adoption_pin.py
     verify``'s.
     """
@@ -266,7 +291,7 @@ def deleted_copy_error(value: Any) -> str:
         return f"{DELETED_COPY_KEY}.grants is not a map of grant families to entry lists"
     for key in sorted((DELETED_COPY_LIMIT_KEYS | {WORKER_SLOT_MODES_KEY}) & set(value)):
         frozen = value[key]
-        if key in ("mcpServers", "agentTools"):
+        if key in _OBJECT_LIMIT_KEYS:
             if (
                 not isinstance(frozen, dict)
                 or not frozen

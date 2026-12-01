@@ -8586,7 +8586,10 @@ the backend SDK's file and process helpers, `parent_dir_fd` on `atomic_write` am
 the backend SDK's `serve_mcp_tools`, an app's own stdio MCP server (§40), and
 `neutralizeAmbient` in an agent's `agent_mcp_policy.json` entry (§3.2); level 29 adds the long-lived
 sandboxed child, `ctx.start_sandboxed_child` with the backend SDK's `start_sandboxed_child`,
-`SandboxedChild` and `SandboxedChildRefused`, behind `permissions.sandboxedChildren` (§40).
+`SandboxedChild` and `SandboxedChildRefused`, behind `permissions.sandboxedChildren` (§40);
+level 31 adds `ctx.is_local_internal_caller`, the token middleware's own verdict that an
+in-process route's request is a local Kiro Crew process, and one JSON document from each of
+the pod CLI's read verbs (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -9451,25 +9454,24 @@ creates off the sidebar, as the shipped seam did. Pinned by
 `test/test_builtin_adoption_worker_slot_modes.py`.
 
 Every other core path that reads the wheel copy to decide a limit or a grant finds
-none. The table names each, what it does then, and which way it fails. Rows 1 to 4, 7
+none. The table names each, what it does then, and which way it fails. Rows 1 to 4, 6, 7
 and 9 are handled by the frozen copy above, so they block no deletion whose row carries
 it. Row 5 is handled the same way for a copy that registers a worker slot mode alone
-("The row carries the copy's worker slot mode" above). Rows 5 (for a provider seam) and 6
-are open blockers for deleting the copies of the apps they name; row 6
-fails OPEN, so dev-fleet's copy must not be deleted before it is fixed. Row 8 follows
+("The row carries the copy's worker slot mode" above). Row 5, for a provider seam, is an
+open blocker for deleting the copies of the apps it names. Row 8 follows
 from rows 1 and 7: an app they alone held back now adopts once its row carries the
 frozen copy, so its App Store install never reaches row 8's dead end. Row 10 blocks
 nothing. Rows 1 to 6 and 9 are pinned by
 `test_no_wheel_copy_a_security_limit_reads_is_deleted` (`test/test_builtin_adoption_pins.py`,
 deriving from `test/wheel_copy_limit_sources.py`): it pins, per limit and one name per
 line, the pinned apps that supply its input, from the wheel copy as these readers read
-it (through `freeze_deleted_copy` for the frozen ones) or, for rows 1 to 4 and 9
+it (through `freeze_deleted_copy` for the frozen ones) or, for rows 1 to 4, 6 and 9
 (`wheel_copy_limit_sources.FROZEN`), from the row's frozen copy, and compares the derived
-set with that list exactly. Deleting a copy that supplies rows 1 to 4 or 9 passes only
+set with that list exactly. Deleting a copy that supplies rows 1 to 4, 6 or 9 passes only
 when its row carries the frozen input, and its line stays, as does a row-5 line whose
 row carries the copy's `workerSlotModes`; deleting one that supplies row 5 through a
-provider, or row 6, fails CI until that limit has a non-wheel source and that PR removes
-the app's line; a copy that starts supplying a limit adds one. Because the apps are named, a
+provider fails CI until that limit has a non-wheel source and that PR removes the app's
+line; a copy that starts supplying a limit adds one. Because the apps are named, a
 deletion cannot pass by another copy gaining the same key, and two deletions for the
 same limit edit different lines, so they merge into the right set or conflict as text
 instead of turning `main` red. Rows 7, 8 and 10 are not in that list: row 7 is the
@@ -9483,7 +9485,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 3 | the `agentTools` ceiling (`app_agent_tools._adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through rows 2 and 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py` only) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is not: aws-control's `crew_runtime`, `aws_account_policy` and `transfer_staging` answer None, so their core callers degrade or refuse | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed (providers) | aws-control |
-| 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | dev-fleet's two pod-token mint routes leave `kiro_relay.limits`' relay credential set, so a relayed caller is **no longer refused** there; its five `/pod/*` routes leave the strict internal set and refuse the internal-secret caller; its BUILD rlimit, `KIROCREW_DEVFLEET_*` forwarding and `dev_fleet` config key go | **fail-open** (relay refusal); fail-closed (strict paths) | dev-fleet |
+| 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record, and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
 | 9 | the built-in leg of `credential_masks` (`_builtin_manifests`) and `agent_readonly_dirs` | **handled**: the frozen `credentialMasks` and `agentReadOnlyDirs` stay in the built-in leg (`_frozen_builtin_declarations`); a row without them narrows to the installed leg (the record's `app.json`), so an adopted record keeps its own masks and read-only dirs | narrows to the installed declaration only without the frozen copy | none once the deletion PR freezes the copy |
@@ -10012,7 +10014,32 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   also admits an entry's children, so a row names leaf verbs), and a forwarded variable must be a
   `KIROCREW_*` name; a malformed row raises at load, so a grant cannot silently stop
   applying. Only `BUILTIN_NAMES` is read: an installed or registry app can claim none
-  of this, whatever its manifest says.
+  of this, whatever its manifest says. Once a release deletes a copy, its grants come
+  from its pin row instead (§ 33 row 6): the deletion's `adoption_pin.py freeze` reads the
+  copy's `host_grants.py` from source, never importing it
+  (`builtin_host_grants.freeze_copy_host_grants`, its top-level `HOST_GRANTS` literal under
+  the same rules for the copy's manifest name), into `deletedCopy.hostGrants`
+  (`builtin_adoption_pins.HOST_GRANTS_KEY`, one of `DELETED_COPY_LIMIT_KEYS`), keeping
+  `app` and each field the copy set, as JSON lists; `adoption_pin.py verify` holds the row
+  to the deleted copy. The loader holds the object to the same rules for the row's own
+  name (`frozen_host_grants_error`: lists, its own namespace, `KIROCREW_*` variables, at
+  least one field) and drops the row otherwise. `frozen_host_grants` reads a pinned app
+  with no `app.json` under its package directory and no shipped row, once per process,
+  and only when the pin table's text names the key (`_pin_table_may_freeze`, the raw read
+  `credential_masks.pin_table_may_freeze` makes, in the standard library alone, so the
+  config loader and an MCP server's listing load no module for it). It is read fail-closed: an
+  unreadable table, a dropped row and a row with no frozen grants grant nothing. The
+  frozen `relay_credential_paths` join the relay refusal whatever the record, since they
+  only refuse. `strict_internal_paths`, `build_rlimit` and the forwarded variables apply
+  only while the record is the former built-in adopted under pin trust
+  (`builtin_adoption_gate.adopted_under_pin_trust`), read on every backend spawn and
+  sandboxed child start, and for the strict set when each middleware chain is built
+  (`_strict_internal_api_paths`, the import-time `_STRICT_INTERNAL_API_PATHS` with the
+  grants read again), which `start_dashboard` does after its adoption pass, so the boot
+  that adopts a record already serves its frozen strict paths; an app installed under the
+  same name from any other source gets none of them. `config_top_keys` is taken from every frozen
+  row: it only keeps the unrecognized-key warning quiet, and the config loader reads it
+  while it loads, before an adoption can be read.
 - **Agent-template placeholders** (`bridges_agents._placeholder_values`). Every app,
   installed or built-in, gets the fixed host set of `apps/agent_template_values.py`:
   `{APP_ROOT}` (the root its agents register from), `{APP_DATA}` (`apps/<name>/data`,
@@ -10061,8 +10088,9 @@ or PPTX Maker.
 
 Writers: `apps/builtin_host_grants.py`, `apps/bridges_agents.py`,
 `apps/agent_template_values.py`, `apps/builtin_adoption_baseline.py`,
-`apps/builtins/dev_fleet/host_grants.py`. Tests: `test/test_app_agent_template_values.py`,
-`test/test_builtin_adoption_placeholder_spellings.py`.
+`apps/builtin_adoption_pins.py`, `apps/builtins/dev_fleet/host_grants.py`. Tests:
+`test/test_app_agent_template_values.py`, `test/test_builtin_adoption_placeholder_spellings.py`,
+`test/test_builtin_host_grants.py`, `test/test_builtin_host_grants_frozen.py`.
 
 ## 35. Desktop window host: app-declared windows and shortcuts, no app code in the shell
 
@@ -11093,6 +11121,7 @@ that wants one helper does not pay for the security stack.
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
 | Context errors (level 27) | `CronStoreUnreadable` | `cron_service.store.CronStoreUnreadable`, bound when `backend_sdk.errors` is imported, the class `ctx.cron.raise_if_store_unreadable` raises |
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
+| In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `request.get("internal_auth") is True`, the claim `token_auth` writes, then not `dashboard.origin.is_ssm_request(request)`, then `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`; each refusal one `<app>.local_internal_caller` denial row |
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
 | Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
@@ -11611,7 +11640,8 @@ a program that keeps running while the app reads its output, and hands back a
   chokepoint's lifting options, so the child gets the backend's own sandbox or a
   narrower one. `env` defaults to `minimal_env()`. The rlimit profile is the one the
   app's backend spawns with (`builtin_host_grants.build_rlimit_apps`: `build` for a
-  built-in whose shipped grant asks for it, else `tool`, and `tool` when the grants
+  built-in whose shipped grant asks for it, or a former built-in adopted under pin trust
+  whose pin row's frozen grant does (§34), else `tool`, and `tool` when the grants
   cannot be read), applied after `exec` by the spawn shim; Linux adds the chokepoint's
   cgroup scope, and Windows the Job's `ActiveProcessLimit` and `JobMemoryLimit` from
   `resource_limits` (`sandbox._cgroup_limits_from_config`). No option picks a profile.
@@ -11782,11 +11812,37 @@ the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
 (`_KEYWORD_LEVELS`). Level 28 adds
 `serve_mcp_tools`. Level 29 is the sandboxed child: `start_sandboxed_child`,
 `SandboxedChild` and `SandboxedChildRefused`, plus the context method
-`ctx.start_sandboxed_child` (`_CONTEXT_SEAMS`). A host from level 7
+`ctx.start_sandboxed_child` (`_CONTEXT_SEAMS`). Level 31 adds the context method
+`ctx.is_local_internal_caller` (`_CONTEXT_SEAMS`) and no backend SDK name. A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
 of the name's level (§33), so a host below it keeps the wheel copy.
+
+**Local internal caller** (level 31, ruling D9 A on #26967, the local-internal-caller
+predicate paired with the frozen strict paths of §34). An in-process route that only a
+local Kiro Crew process may call (the routes an agent's tools reach through the
+gateway's MCP servers, which hold the internal secret) asks
+`ctx.is_local_internal_caller(request)` at its handler, because a strict internal path
+does not prove the secret was checked: with the header absent the token middleware falls
+through to cookie auth, and a `local_only=False` deployment reads every strict path as
+mixed. The answer is read from what the middleware recorded on the request and never
+from a header the caller sets (`X-Internal-Secret` is not read). The credential decides
+it: `request["internal_auth"]` is the literal `True` that `token_auth` writes only after
+it verified the secret or an agent-socket capability on an internal path. Two conditions
+narrow a verified caller further and never stand in for the credential, since anything on
+the host can connect over loopback: the SSM listener did not admit the request
+(`origin.is_ssm_request`, an SSM port forward arriving from loopback), and the transport
+is the dashboard's unix socket (`request_is_unix_socket`, whose `request.remote` is
+empty) or a loopback peer. Every `False` writes one denial row, operation
+`<app>.local_internal_caller`, source `app_sdk`, resources the request path and `error`
+naming the condition that failed (`internal secret required`, `ssm-forwarded caller`,
+`non-local caller`, or `request unreadable` for a request it cannot read, which is
+refused too). `test/test_ssm_loopback_trust_sites.py` classifies its one raw loopback
+test among the sites that also require `internal_auth`. It is not
+gated by a permission, since it only refuses, and it has no backend SDK name: a spawned
+backend holds the reverse proxy's request, not the one the middleware judged. Pinned by
+`test/test_app_local_internal_caller.py`.
 
 **Not in it yet.** The names the apps reach that this package does not cover stay
 private and keep their `_host.py` gap: chat slot and auto-nudge internals (they belong
