@@ -325,10 +325,31 @@ async def test_no_target_or_relinked_chat_posts_nothing(monkeypatch, session_mem
     assert await cron_inject.post_result_to_target_session(state, _job(target), "hi") is False
 
 
+class _BusyChat(SimpleNamespace):
+    """A target chat whose turn runs until the test ends it; counts busy reads."""
+
+    def __init__(self):
+        super().__init__(linked_session_key="", messages=[], _app="", busy=True, reads=0)
+
+    @property
+    def running(self):
+        self.reads += 1
+        return self.busy
+
+
+def _busy_state(chat) -> MagicMock:
+    state = MagicMock()
+    state.get_slot = lambda name: {"chat-1": chat}.get(name)
+    state._background_tasks = set()
+    return state
+
+
 @pytest.mark.asyncio
 async def test_busy_target_chat_gets_the_result_after_its_turn(monkeypatch, session_member):
     """A result never lands mid-turn: it would replace the chat's streaming answer."""
     import asyncio
+
+    from kiro_crew.testing.wait import async_wait_until, finished
 
     posted = []
     monkeypatch.setattr(
@@ -336,37 +357,34 @@ async def test_busy_target_chat_gets_the_result_after_its_turn(monkeypatch, sess
         "append_and_surface",
         lambda _state, slot, _role, content, _cls: posted.append((slot, content)),
     )
-    monkeypatch.setattr(cron_inject, "_TARGET_IDLE_POLL_SECS", 0.01, raising=False)
-    chat = _chat()
-    chat.running = True
-    state = MagicMock()
-    state.get_slot = lambda name: {"chat-1": chat}.get(name)
-    state._background_tasks = set()
+    monkeypatch.setattr(cron_inject, "_TARGET_IDLE_POLL_SECS", 0)
+    chat = _BusyChat()
+    state = _busy_state(chat)
 
     assert (
         await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hello")
         is False
     )
-    await asyncio.sleep(0.05)
+    # The deferred post has polled the busy chat more than once and posted nothing.
+    await async_wait_until(lambda: chat.reads >= 3, describe=lambda: chat.reads)
     assert posted == []
-    chat.running = False
-    await asyncio.wait_for(asyncio.gather(*state._background_tasks), timeout=5)
+    chat.busy = False
+    await finished(asyncio.gather(*state._background_tasks), "deferred target post")
     assert [slot for slot, _content in posted] == [chat]
     assert posted[0][1].endswith("\n\nhello")
 
 
 @pytest.mark.asyncio
 async def test_busy_target_chat_past_the_wait_posts_nothing(monkeypatch, session_member):
-    monkeypatch.setattr(cron_inject, "append_and_surface", lambda *a, **k: pytest.fail("posted"))
-    monkeypatch.setattr(cron_inject, "_TARGET_IDLE_POLL_SECS", 0.01, raising=False)
-    monkeypatch.setattr(cron_inject, "_TARGET_IDLE_WAIT_SECS", 0.05, raising=False)
-    chat = _chat()
-    chat.running = True
-    state = MagicMock()
-    state.get_slot = lambda name: {"chat-1": chat}.get(name)
-    state._background_tasks = set()
-
     import asyncio
 
+    from kiro_crew.testing.wait import finished
+
+    monkeypatch.setattr(cron_inject, "append_and_surface", lambda *a, **k: pytest.fail("posted"))
+    monkeypatch.setattr(cron_inject, "_TARGET_IDLE_WAIT_SECS", 0)
+    chat = _BusyChat()
+    state = _busy_state(chat)
+
     await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hello")
-    await asyncio.wait_for(asyncio.gather(*state._background_tasks), timeout=5)
+    assert len(state._background_tasks) == 1
+    await finished(asyncio.gather(*state._background_tasks), "deferred target post")
