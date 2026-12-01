@@ -289,6 +289,38 @@ class TestStripImageRefs:
         # surrounding prose is not shifted into the wrong place.
         assert out == f"first {STRIPPED_IMAGE_MARKER} then {STRIPPED_IMAGE_MARKER} done"
 
+    @pytest.mark.parametrize(
+        "row,expected",
+        [
+            pytest.param(
+                'see ![a]({a} "next to ![b]({b})") done', "see {m} done", id="title-nested"
+            ),
+            pytest.param('see ![a]({a} "![b]({b})![c]({c})") done', "see {m} done", id="adjacent"),
+            pytest.param(
+                'see ![a]({a} "![b]({b})") and ![c]({c} "![d]({d})") done',
+                "see {m} and {m} done",
+                id="repeated",
+            ),
+            pytest.param(
+                "see ![a]({a} \"next to ![b]({b} 'and ![c]({c})')\") done",
+                "see {m} done",
+                id="two-deep",
+            ),
+        ],
+    )
+    def test_a_reference_inside_another_goes_with_it(self, tmp_path, row, expected):
+        # The scan reports the inner reference as well as the outer one, and
+        # replacing the inner one first moves the text under the outer span.
+        dests = {name: md_image_dest(_png(tmp_path, f"{name}.png")) for name in "abcd"}
+
+        assert strip_image_refs(row.format(**dests)) == expected.format(m=STRIPPED_IMAGE_MARKER)
+
+    def test_references_written_back_to_back_stay_two_pictures(self, tmp_path):
+        a = md_image_dest(_png(tmp_path, "a.png"))
+        b = md_image_dest(_png(tmp_path, "b.png"))
+
+        assert strip_image_refs(f"![a]({a})![b]({b})") == STRIPPED_IMAGE_MARKER * 2
+
     def test_marker_is_not_the_attached_image_spelling(self):
         # build_prompt_blocks writes "[image: <name>]" to mean the OPPOSITE --
         # that the picture rides this very request. The two must not collide.
