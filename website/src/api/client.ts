@@ -115,6 +115,7 @@ export type {
   KasLoginPollResult,
   KasLoginRefusal,
   KasLoginProfile,
+  KasLoginProfileChoice,
   KasLoginLoopbackSession,
   AgentImportCategory,
   AgentImportSource,

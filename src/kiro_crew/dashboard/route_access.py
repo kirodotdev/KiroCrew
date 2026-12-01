@@ -389,4 +389,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Public: the static SPA shell for the person's own navigation, else a redirect
     # to a route from packaged data (dashboard/handlers/guide_link.py).
     ("GET", "/go/{kind}/{target}"): RouteAccess("guide.link.page", UNSTABLE),
+    # Owner dashboard only (handlers/kas_login.py). Lists the stored company sign-in's
+    # Kiro profiles and registers a login that waits for a pick; stores nothing itself.
+    ("POST", "/api/kas-login/profiles"): RouteAccess("kas_login.begin_profile_choice", UNSTABLE),
 }
