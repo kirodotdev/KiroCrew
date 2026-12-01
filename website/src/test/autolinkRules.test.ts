@@ -9,7 +9,7 @@
  * Four exclusions the source-rewrite version needed are gone by construction, so
  * the cases that pinned them now assert the linking they used to refuse.
  */
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import remarkGfm from 'remark-gfm'
@@ -23,6 +23,7 @@ import {
   drainConfigScanBudget,
   wholeMatchAutolinkHref,
   autolinkHref,
+  configPatternRefused,
 } from '../utils/autolinkRules'
 
 const PIPE = unified().use(remarkParse).use(remarkGfm).use(remarkAutolinkRules).freeze()
@@ -63,6 +64,7 @@ const CR = () =>
 afterEach(() => {
   resetAutolinkRulesForTest()
   setConfigScanBudgetForTest()
+  vi.restoreAllMocks()
 })
 
 describe('remarkAutolinkRules', () => {
@@ -381,6 +383,51 @@ describe('setConfigAutolinkRules (dashboard.link_patterns)', () => {
       { pattern: '\\b[\\]a-z]{2,10}-\\d+\\b', url: 'https://t.example/{match}' }, // escaped literal ] in a class
     ])
     expect(getAutolinkRules()).toHaveLength(4)
+  })
+
+  describe('the execution probe judges growth, not host speed', () => {
+    // Each exec advances a fake clock by `costMs(subject length)`, so a test
+    // states how a scan's cost grows and how slow the host is, with no real
+    // timing involved.
+    const chargeEachExec = (costMs: (subjectLength: number) => number) => {
+      let clock = 0
+      const exec = RegExp.prototype.exec
+      vi.spyOn(performance, 'now').mockImplementation(() => clock)
+      vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, subject: string) {
+        clock += costMs(subject.length)
+        return exec.call(this, subject)
+      })
+    }
+    const SAFE_SHAPES = [
+      '\\b(?:proj|ops)-\\d+\\b',
+      '\\b[a-z]{2,10}-\\d+\\b',
+      '\\b(cr|mcm)-(\\d+)\\b',
+      '\\b[\\]a-z]{2,10}-\\d+\\b',
+    ]
+
+    it('keeps a linear scan on a host slow enough to spend seconds on it', () => {
+      chargeEachExec(length => 10 * length)
+      setConfigAutolinkRules(SAFE_SHAPES.map(pattern => ({ pattern, url: 'https://t.example/{match}' })))
+      expect(getAutolinkRules().map(r => r.pattern.source)).toEqual(SAFE_SHAPES)
+      expect(configPatternRefused('\\bSLOWLIN-\\d+\\b')).toBe(false)
+    })
+
+    it('refuses a scan whose cost doubles with each subject character, on a fast host', () => {
+      chargeEachExec(length => 2 ** length * 1e-6)
+      setConfigAutolinkRules([{ pattern: SAFE_SHAPES[0], url: 'https://t.example/{match}' }])
+      expect(getAutolinkRules()).toEqual([])
+      expect(configPatternRefused('\\bEXP-\\d+\\b')).toBe(true)
+    })
+
+    it('refuses that scan on a slow host too, before the ladder reaches its top rung', () => {
+      const subjectLengths: number[] = []
+      chargeEachExec(length => {
+        subjectLengths.push(length)
+        return 2 ** length * 1e-3
+      })
+      expect(configPatternRefused('\\bSLOWEXP-\\d+\\b')).toBe(true)
+      expect(Math.max(...subjectLengths)).toBeLessThan(25)
+    })
   })
 
   it('refuses chained ambiguous alternation groups without executing them', () => {
