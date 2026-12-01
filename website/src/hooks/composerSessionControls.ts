@@ -127,6 +127,68 @@ export function sessionControlContext({ sessionKey, currentSlot, folderName, age
   }
 }
 
+type OpenSessionControl = { key: string; slot: string } | null
+
+/**
+ * The composer's chip click: toggles that control's popover, and captures the
+ * slot it is opened in so the host mount (`openedSessionControl`) can refuse a
+ * slot that has since moved. Shared by the chat page's dock and a pane.
+ */
+export function sessionControlClickHandler({
+  activeSlot, openSessionControl, setOpenSessionControl, anchorSessionControl, refreshSessionControlStatuses,
+}: {
+  activeSlot: string
+  openSessionControl: OpenSessionControl
+  setOpenSessionControl: (next: OpenSessionControl) => void
+  anchorSessionControl: (rect: DOMRect, trigger?: HTMLElement | null) => void
+  refreshSessionControlStatuses: () => void
+}) {
+  return (key: string, rect: DOMRect, trigger?: HTMLElement) => {
+    anchorSessionControl(rect, trigger)
+    // Two independent setState calls, not one updater with a side
+    // effect: React may run an updater twice (StrictMode does in
+    // dev), which would bump the refresh token twice per toggle and
+    // fire a redundant status poll.
+    if (openSessionControl?.key === key) {
+      setOpenSessionControl(null)
+      refreshSessionControlStatuses()
+    } else {
+      setOpenSessionControl({ key, slot: activeSlot })
+    }
+  }
+}
+
+/**
+ * The control to mount, or undefined. Gated on the slot the control was opened
+ * in: on a chat switch the committed render where activeSlot has already moved
+ * would otherwise mount a fresh control (the host keys on session) bound to the
+ * NEW chat, and a control that writes per-session state on mount would write to
+ * the wrong chat. The clearing effect in `useComposerSessionControls` runs too
+ * late to prevent that render -- this gate is the correctness guard.
+ */
+export function openedSessionControl<C extends { key: string }>(
+  sessionControls: readonly C[], openSessionControl: OpenSessionControl, activeSlot: string | null,
+): C | undefined {
+  return openSessionControl && openSessionControl.slot === activeSlot
+    ? sessionControls.find(c => c.key === openSessionControl.key)
+    : undefined
+}
+
+/**
+ * The error behind the "controls unavailable" notice, or null. A folder-list
+ * failure counts only when a control exists: it feeds the folder name handed to
+ * each control, and with no chips on screen it is not a session-control problem.
+ */
+export function sessionControlsFailure({ sessionControls, sessionControlsError, sessionControlStatusError, chatFoldersError }: {
+  sessionControls: readonly unknown[]
+  sessionControlsError: Error | null | undefined
+  sessionControlStatusError: Error | null | undefined
+  chatFoldersError: Error | null | undefined
+}): Error | null {
+  return sessionControlsError || sessionControlStatusError
+    || (sessionControls.length > 0 ? chatFoldersError : null) || null
+}
+
 /** The composer bar's chip model for each control. */
 export function useSessionControlChips({ sessionControls, openSessionControl, activeSlot, sessionControlStatuses }: {
   sessionControls: ReturnType<typeof useSessionControls>['controls']
