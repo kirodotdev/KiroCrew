@@ -38,6 +38,8 @@ vi.mock('../api/client', async importOriginal => {
       // KiroAccountModal.signOutLink.test.tsx.
       kirocrewConfig: vi.fn(async () => ({ agent: { acp_backend: 'kas' } })),
       kasLoginStatus: vi.fn(async () => ({ authenticated: true, provider: 'Google', identity: 'social' })),
+      // The owner's popup: a failed owner check would add its own notice under the account.
+      viewerOwnerOk: vi.fn(async () => true),
     },
   }
 })

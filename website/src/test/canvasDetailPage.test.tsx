@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { Route, Routes } from 'react-router-dom'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
@@ -198,6 +198,26 @@ describe('canvas detail page', () => {
     expect(screen.getByTitle(/Push your local version up/i)).toBeInTheDocument()
   })
 
+  it('opens the publish column from an expired publication\'s Publish, in place of the chat, and keeps it open', async () => {
+    vi.mocked(api).createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-new' })
+    vi.mocked(api).publishProviders = vi.fn().mockResolvedValue({ providers: [] })
+    vi.mocked(api).getArtifactPublishProviders = vi.fn().mockResolvedValue({
+      providers: [{ name: 'companion', display_name: 'Companion' }], kind: 'canvas',
+    })
+    vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue({})
+    await renderPage({ ...canvas, publication: { ...publication, expires_at: '2026-11-20T12:00:00+00:00', expired: true } })
+    const publish = () => within(screen.getByTestId('publication-banner')).getByRole('button', { name: 'Publish' })
+    await screen.findByText(/Publication on Companion expired on/, undefined, BOARD_READY)
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle agent chat' }))
+    await screen.findByTestId('canvas-page-chat-panel')
+    fireEvent.click(publish())
+    expect(await screen.findByTestId('canvas-page-publish')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('canvas-page-chat-panel')).toBeNull())
+    // A second press keeps it open: the button opens the column, never toggles it.
+    fireEvent.click(publish())
+    expect(screen.getByTestId('canvas-page-publish')).toBeInTheDocument()
+  })
+
   it.each([
     { action: 'pull', title: /Pull the latest remote content/i, call: 'pullLatest', ahead: true },
     { action: 'overwrite', title: /Push your local version up/i, call: 'overwriteRemote', ahead: true },
@@ -379,6 +399,103 @@ describe('canvas detail page', () => {
     await renderPage(canvas)
     expect(screen.getByTestId('canvas-editor')).toBeInTheDocument()
     expect(screen.queryAllByTestId('canvas-shape')).toHaveLength(0)
+  })
+})
+
+describe('canvas detail page, laid out', () => {
+  // happy-dom lays nothing out. The page's width and where its controls end are set here, and
+  // `reportLayout` delivers them as a browser's ResizeObserver does after a layout.
+  let pageWidth = 0
+  const observers = new Set<LayoutObserver>()
+  class LayoutObserver {
+    private readonly targets = new Set<Element>()
+    constructor(private readonly cb: ResizeObserverCallback) { observers.add(this) }
+    observe(target: Element) { this.targets.add(target) }
+    unobserve(target: Element) { this.targets.delete(target) }
+    disconnect() { this.targets.clear() }
+    report() {
+      const entries = [...this.targets].map(target => ({
+        target, contentRect: { width: (target as HTMLElement).dataset.testid === 'canvas-page' ? pageWidth : 0 },
+      }))
+      if (entries.length) this.cb(entries as unknown as ResizeObserverEntry[], this as unknown as ResizeObserver)
+    }
+  }
+  const reportLayout = () => act(() => { for (const observer of observers) observer.report() })
+  const realObserver = globalThis.ResizeObserver
+  const saved: Record<string, PropertyDescriptor | undefined> = {}
+  // happy-dom refuses a `var()` value for `top` (it keeps neither `style.top` nor the style
+  // attribute), so each `top` written to an element's style is recorded here as written.
+  const realTop = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'top')!
+  let writtenTop = new WeakMap<CSSStyleDeclaration, string>()
+  beforeEach(() => {
+    pageWidth = 0
+    observers.clear()
+    globalThis.ResizeObserver = LayoutObserver as unknown as typeof ResizeObserver
+    writtenTop = new WeakMap()
+    Object.defineProperty(CSSStyleDeclaration.prototype, 'top', {
+      configurable: true,
+      get: realTop.get,
+      set(this: CSSStyleDeclaration, value: string) { writtenTop.set(this, value); realTop.set!.call(this, value) },
+    })
+    for (const key of ['offsetTop', 'offsetHeight']) saved[key] = Object.getOwnPropertyDescriptor(HTMLElement.prototype, key)
+    // The controls sit 12px down (top-3); the pill is 44px tall and each notice under it adds 88px.
+    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
+      configurable: true, get(this: HTMLElement) { return this.dataset.testid === 'canvas-page-controls' ? 12 : 0 },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset.testid === 'canvas-page-controls' ? 44 + 88 * this.querySelectorAll('[role="alert"]').length : 0
+      },
+    })
+  })
+  afterEach(() => {
+    globalThis.ResizeObserver = realObserver
+    Object.defineProperty(CSSStyleDeclaration.prototype, 'top', realTop)
+    for (const key of ['offsetTop', 'offsetHeight']) {
+      const d = saved[key]
+      if (d) Object.defineProperty(HTMLElement.prototype, key, d)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[key]
+    }
+  })
+
+  it('puts an open column over the board when the page, not the window, has no room for both', async () => {
+    vi.mocked(api).createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-new' })
+    await renderPage(canvas)
+    pageWidth = 800
+    reportLayout()
+    // 800px leaves 320px beside the 480px chat, too little for the pill: the chat takes the page.
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle agent chat' }))
+    await screen.findByTestId('canvas-page-chat-panel')
+    expect(screen.getByTestId('canvas-page-column')).toHaveClass('flex-1')
+    expect(screen.getByTestId('canvas-page-chat-panel')).toHaveClass('[&>aside]:w-full')
+    expect(screen.getByTestId('canvas-page-board')).toHaveClass('hidden')
+    // It leaves 460px beside the 340px comments column: the board stays beside it.
+    openMore()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Show comments' }))
+    await screen.findByTestId('canvas-page-comments')
+    expect(screen.getByTestId('canvas-page-column')).toHaveClass('shrink-0')
+    expect(screen.getByTestId('canvas-page-board')).not.toHaveClass('hidden')
+  })
+
+  it('on a phone, keeps the selection toolbar under a notice the controls show', async () => {
+    mobile = true
+    vi.mocked(api).setArtifactPinned = vi.fn().mockRejectedValue(new Error('star refused'))
+    const sticky = { id: 's1', kind: 'sticky', x: 0, y: 0, w: 200, h: 120, text: 'hello', color: 'yellow' } as const
+    await renderPage({ ...canvas, content: serializeCanvas({ ...emptyCanvas(), shapes: [sticky] }) })
+    const board = screen.getByTestId('canvas-page-board')
+    expect(board.style.getPropertyValue('--canvas-top-inset')).toBe('64px')
+    openMore()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Star artifact' }))
+    await screen.findByText('star refused')
+    reportLayout()
+    expect(board.style.getPropertyValue('--canvas-top-inset')).toBe('152px')
+    // The sticky sits at the view's origin (120, 100): selecting it shows the toolbar across the top.
+    const editor = screen.getByTestId('canvas-editor')
+    fireEvent.pointerDown(editor, { clientX: 220, clientY: 160, button: 0, pointerId: 1 })
+    fireEvent.pointerUp(window, { clientX: 220, clientY: 160, button: 0, pointerId: 1 })
+    const toolbar = await screen.findByTestId('canvas-toolbar-place')
+    expect(writtenTop.get(toolbar.style)).toBe('var(--canvas-top-inset, 56px)')
   })
 })
 

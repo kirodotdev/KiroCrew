@@ -71,6 +71,10 @@ class _CronCapture(NamedTuple):
     # The agent name the governance gate is handed: the alias a chat turn on
     # this agent hands it, read before a crewmate's worker swap. "" when unset.
     gate_agent: str = ""
+    # The Bot this job runs as, for the table of running Bot turns: the member id
+    # of a capture that selected a member, read before a crewmate's worker swap.
+    # "" for any other capture.
+    bot_member_id: str = ""
 
 
 def _cron_extra_env(job: CronJob) -> dict[str, str] | None:
@@ -193,6 +197,28 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             except Exception:
                 logger.debug("SEL logging failed in the app-job Bot deny path", exc_info=True)
             await self._alert_cron_failure(job, APP_JOB_BOT_REFUSAL, denied=True)
+            return None
+
+        # ── An app's model turn never falls back to the owner's default agent ──
+        # A job stored before its create was refused, or a manifest entry the
+        # bridge has not yet re-applied. Same policy-denial shape as above.
+        if _app_job_lacks_agent(self, job, cap):
+            from kiro_crew.cron_service.identity import APP_JOB_NEEDS_AGENT
+
+            job.last_status = "error"
+            job.last_error = APP_JOB_NEEDS_AGENT
+            job.fire_time_denied = True
+            try:
+                sel().log_tool_invocation(
+                    session_key=f"cron:{job.id}",
+                    tool_name="cron_dispatch",
+                    tool_kind="cron_message",
+                    outcome="denied",
+                    error=APP_JOB_NEEDS_AGENT,
+                )
+            except Exception:
+                logger.debug("SEL logging failed in the app-job agent deny path", exc_info=True)
+            await self._alert_cron_failure(job, APP_JOB_NEEDS_AGENT, denied=True)
             return None
 
         # ── Concurrent execution guard ──
@@ -456,6 +482,10 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
     # helper picks stable vs ephemeral session key; a persistent job's previous
     # result is carried separately, framed as data, ahead of the request.
     session_key, msg = build_cron_session_context(job)
+    # A single-agent retry runs on the key of the run it retries (``_cron_run_single``).
+    retry_key = getattr(job, "_cron_retry_session_key", None)
+    if isinstance(retry_key, str) and retry_key:
+        session_key = retry_key
     from kiro_crew.cron_service.identity import cron_prior_result_context
 
     prior_result = cron_prior_result_context(job)
@@ -560,6 +590,11 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
             _gate_alias = cron_execution.selection_name.strip()
     else:
         _gate_alias = (job.agent_id or "").strip()
+    _bot_member_id = (
+        cron_execution.member_id
+        if cron_execution.selection_kind == "member" and isinstance(cron_execution.member_id, str)
+        else ""
+    )
     if not agent_sequence_dispatches(cron_agents):
         # A crewmate's scheduled turn is work, so it runs on that crewmate's
         # worker (its kit, servers and permissions), never on the conductor its
@@ -675,6 +710,7 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
         _default_substituted,
         prior_result,
         _gate_alias or cron_agent,
+        _bot_member_id,
     )
 
 
@@ -715,6 +751,71 @@ def _app_job_runs_as_bot(
     return is_bot_own_execution(cron_execution, cfg) or any(
         mate_worker.is_mate_owned_agent(str(name or "").strip()) for name in names
     )
+
+
+def _job_owning_app(
+    self: GatewayOrchestrator, job: CronJob, execution: ExecutionContext | None = None
+) -> str:
+    """The app that made *job*: its ``app:`` tag, the app its capture names, or the app
+    owning its maker session.
+
+    A job the ``cron_add`` tool made from an app's session carries no tag. Its capture
+    keeps the maker's app (*execution*, the record ``/api/spawn`` also reads app
+    identity from), including for a job made by such a job's own run. A job whose
+    maker was released keeps the app its maker chain resolved to in
+    ``released_app_origin``. Failing that, the stored maker key is resolved in its own namespace
+    (``token_auth_callers.app_owner_of_session_key``); a maker the registries no
+    longer hold (a deleted slot, a finished run) resolves to no app.
+    """
+    from kiro_crew.apps.cron_sdk import app_owner_name
+
+    owner = app_owner_name(getattr(job, "created_by", "") or "")
+    if not owner and execution is not None:
+        owner = str(getattr(execution, "app", "") or "")
+    released_origin = getattr(job, "released_app_origin", "")
+    if not owner and isinstance(released_origin, str):
+        owner = released_origin
+    maker = str(getattr(job, "session_key", "") or "")
+    if owner or not maker:
+        return owner
+    from kiro_crew.dashboard.token_auth_callers import app_owner_of_session_key
+
+    state = getattr(self, "dashboard_state", None)
+    if state is None:
+        return ""
+    return app_owner_of_session_key(
+        getattr(state, "_slots", None),
+        maker,
+        getattr(getattr(state, "crons", None), "_jobs", None),
+        getattr(getattr(state, "subagents", None), "_agents", None),
+    )
+
+
+def _app_job_lacks_agent(self: GatewayOrchestrator, job: CronJob, cap: _CronCapture) -> bool:
+    """Whether *job* is an app's model turn that would run on the owner's default agent.
+
+    That is the ``kirocrew`` floor the capture names when no agent was chosen, or the
+    configured ``agent.default_agent`` standing in for it
+    (``cron_service.identity.names_no_agent``), or a dispatching ``agent_sequence``
+    with a step that names no agent. A command or script job or a ``notify_only``
+    reminder runs no agent and a member capture runs its member's, so neither is
+    judged. The owner's own jobs are never judged.
+    """
+    from kiro_crew.cron_service.identity import agent_sequence_dispatches, names_no_agent
+
+    if job.script or job.command or job.notify_only is True:
+        return False
+    if agent_sequence_dispatches(cap.cron_agents):
+        # Each step dispatches as the agent it names; one naming none runs the floor.
+        if not any(names_no_agent(str(step or "")) for step in cap.cron_agents):
+            return False
+        return bool(_job_owning_app(self, job, cap.cron_execution))
+    execution = cap.cron_execution
+    if execution.member_id is not None or execution.selection_kind == "member":
+        return False
+    if not (cap.default_substituted or names_no_agent(cap.cron_agent)):
+        return False
+    return bool(_job_owning_app(self, job, execution))
 
 
 def _app_job_names_bot(job: CronJob, alias: str | None, cfg: Any) -> bool:

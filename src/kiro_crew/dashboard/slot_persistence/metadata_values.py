@@ -278,7 +278,7 @@ def _restored_mode(raw: object) -> str:
 
 
 def _restore_model_fields(slot: Any, meta: dict, *, cfg: Any, effort_marker: bool = False) -> bool:
-    """Apply the persisted ``model`` and ``reasoning_effort`` to *slot*.
+    """Apply the persisted ``model``, ``reasoning_effort`` and ``effort_overlay_clear`` to *slot*.
 
     Shared by every path that hydrates a slot from a transcript -- the two
     restart reads (through :func:`apply`), History resume, and channel surfacing
@@ -295,10 +295,14 @@ def _restore_model_fields(slot: Any, meta: dict, *, cfg: Any, effort_marker: boo
     ``chat_persistence``, so the check is made there.
     Returns True when the metadata carried a model. False also covers a
     ``model`` of ``""``, a slot that follows the default, so a caller that falls
-    back to the agent's model must check that the key is absent.
+    back to the agent's model must check that the key is absent. A line read here,
+    ``""`` included, is the tab's model choice; an empty *meta* is an unread line.
     """
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+    from kiro_crew.dashboard.transcript_binding import mark_model_read
 
+    if meta:
+        mark_model_read(slot)
     raw_model = meta.get("model")
     # Metadata is agent-writable: a non-string model is dropped, not hashed.
     has_model = isinstance(raw_model, str) and bool(raw_model)
@@ -311,4 +315,8 @@ def _restore_model_fields(slot: Any, meta: dict, *, cfg: Any, effort_marker: boo
         slot.reasoning_effort = cp._validate_reasoning_effort(
             meta["reasoning_effort"], persisted_marker=effort_marker
         )
+    # Only a literal true: the line is agent-writable, and a forged mark can do no
+    # more than clear one start's workspace level before the slot's own is written.
+    if meta.get("effort_overlay_clear") is True:
+        slot._effort_overlay_clear = True
     return has_model

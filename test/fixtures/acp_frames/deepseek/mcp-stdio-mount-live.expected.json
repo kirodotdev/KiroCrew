@@ -31,8 +31,8 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      7567,
-      8192
+      5790,
+      1000000
     ],
     "usage_cost": null
   },
@@ -72,13 +72,13 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-synthetic-a",
-        "text": "The tool `crew_probe_echo` returned the following text:\n\n\"crew-stdio-mount-proved\"\n\nThis output indicates that the crew has mounted standard input."
+        "text": "The tool `crew_probe_echo` returned \"crew-stdio-mount-proved\"."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "The tool `crew_probe_echo` returned the following text:\n\n\"crew-stdio-mount-proved\"\n\nThis output indicates that the crew has mounted standard input.",
+      "text": "The tool `crew_probe_echo` returned \"crew-stdio-mount-proved\".",
       "thinking": false
     }
   },
@@ -88,8 +88,8 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      7630,
-      8192
+      5828,
+      1000000
     ],
     "usage_cost": null
   },

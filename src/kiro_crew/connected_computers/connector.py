@@ -75,7 +75,7 @@ class ConnectorRefused(RuntimeError):
 class AuthenticatedRefusal(ConnectorRefused):
     """The gateway refused this computer in a frame that passed its session MAC.
 
-    ``code`` is the gateway's refusal code (``credentials.CredentialRejected.code``).
+    ``code`` is the gateway's refusal code, from the ``connector_token.CredentialRejected`` codes.
     The session key is bound to the grant's peer key and both handshake nonces,
     so only the gateway the user approved can send it, on this connection.
     """
@@ -288,9 +288,14 @@ class Connector:
             raise ConnectorRefused(
                 "this computer has no credential for that gateway yet; share it again"
             )
+        from kiro_crew.apps.app_web_origin import _NO_REDIRECTS
         from kiro_crew.connected_computers.connector_token import credential_generation
 
-        factory = self._session_factory or (lambda: aiohttp.ClientSession())
+        # No redirect: a 30x from the unproved peer would carry the device id and
+        # nonce headers to any URL it names.
+        factory = self._session_factory or (
+            lambda: aiohttp.ClientSession(trace_configs=[_NO_REDIRECTS])
+        )
         nonce = secrets.token_hex(32)
         headers = {protocol.DEVICE_HEADER: self.grant.device_id, protocol.NONCE_HEADER: nonce}
         generation = credential_generation(self.grant.credential)

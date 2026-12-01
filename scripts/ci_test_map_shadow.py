@@ -245,27 +245,32 @@ def backend_jobs(run_id: int, attempt: int, root: Path) -> list[dict[str, Any]] 
     return None if jobs is None else [j for j in jobs if LINUX_BACKEND_JOB.fullmatch(j["name"])]
 
 
-def run_jobs(run_id: int, attempt: int, root: Path) -> list[dict[str, Any]] | None:
-    """Every job of one run attempt, None when they cannot all be read."""
+def attempt_jobs(run_id: int, attempt: int, root: Path) -> list[dict[str, Any]]:
+    """Every job of one run attempt. Raises when `gh` fails, with what it said."""
     jobs: list[dict[str, Any]] = []
     page = 1
     while True:
-        try:
-            doc = _gh_json(
-                [
-                    "api",
-                    f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}"
-                    f"/jobs?per_page=100&page={page}",
-                ],
-                root,
-            )
-        except subprocess.CalledProcessError:
-            return None  # transient API error
+        doc = _gh_json(
+            [
+                "api",
+                f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}"
+                f"/jobs?per_page=100&page={page}",
+            ],
+            root,
+        )
         jobs += doc["jobs"]
         if not doc["jobs"] or len(jobs) >= doc["total_count"]:
             break
         page += 1
     return jobs
+
+
+def run_jobs(run_id: int, attempt: int, root: Path) -> list[dict[str, Any]] | None:
+    """Every job of one run attempt, None when they cannot all be read."""
+    try:
+        return attempt_jobs(run_id, attempt, root)
+    except subprocess.CalledProcessError:
+        return None  # transient API error
 
 
 def job_log(job: dict[str, Any], root: Path) -> str | None:

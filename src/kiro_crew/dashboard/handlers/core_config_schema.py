@@ -70,6 +70,9 @@ from kiro_crew.config.sections import (
     SHARED_CREW_BOUNDS,
     STRANDS_PROVIDER_CHOICES,
     TITLE_REFRESH_EVERY_TURNS_MAX,
+    WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
+    WARM_TASK_BRIEF_AWAY_MINUTES_MIN,
+    validate_deepseek_env_patch,
     validate_strands_env_patch,
 )
 from kiro_crew.config.service_sections import ON_BATTERY_MODES
@@ -140,6 +143,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Harness. Names are the CLI's own and values `secret://` references only; the
     # card stores each value in the vault and maps the reference here.
     "agent.strands_env": {"type": "normalized", "normalize": validate_strands_env_patch},
+    # The DeepSeek Harness's provider key, written by Settings > Agent Harness >
+    # DeepSeek Harness > Provider key the same way: DEEPSEEK_API_KEY only, its value
+    # a `secret://` reference to the vault entry the field saved.
+    "agent.deepseek_env": {"type": "normalized", "normalize": validate_deepseek_env_patch},
     # The CLI's provider ids, the one list the setting and the harness both read.
     "agent.strands_provider": {"type": "enum", "values": list(STRANDS_PROVIDER_CHOICES)},
     # A model id for that provider (its own '<provider>/' prefix is accepted once). Wider than
@@ -323,6 +330,13 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "type": "int",
         "min": RECENT_TINT_COUNT_MIN,
         "max": RECENT_TINT_COUNT_MAX,
+    },
+    # Read on each return by ``dashboard/warm_task_brief.py`` from the live
+    # watcher, so a save applies from the next return with no restart.
+    "dashboard.warm_task_brief_away_minutes": {
+        "type": "int",
+        "min": WARM_TASK_BRIEF_AWAY_MINUTES_MIN,
+        "max": WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
     },
     # Auto-title refresh cadence (Settings → Chat → Sessions). The gate admits
     # the loader's whole domain, 0 (the built-in schedule) through MAX, and the

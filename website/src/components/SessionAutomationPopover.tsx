@@ -22,6 +22,7 @@ import { PopoverContent } from './ui/popover'
 import AutoNudgePopover, { type AutoNudgeLoop } from './AutoNudgePopover'
 import { i18nT } from '../i18n/t'
 import MonitorRadar from './MonitorRadar'
+import MonitorAlsoWakeList from './MonitorAlsoWakeList'
 import ErrorNotice from './ErrorNotice'
 import { useQueryIsFetching } from '../hooks/useQueryIsFetching'
 
@@ -629,6 +630,9 @@ export default function SessionAutomationPopover({
               </Badge>
               <span className="min-w-0 truncate text-muted" translate="no">{monitor.target}</span>
             </div>
+            {monitor.alsoWakeOn ? (
+              <MonitorAlsoWakeList extras={monitor.alsoWakeOn} stopped={!!terminal} />
+            ) : null}
             <dl className="grid grid-cols-1 min-[390px]:grid-cols-2 gap-x-3 gap-y-2 text-[11px]">
               <div><dt className="text-muted">{i18nT('components.sessionAutomationPopover.objective')}</dt><dd>{i18nT('components.sessionAutomationPopover.review_ready')}</dd></div>
               <div><dt className="text-muted">{i18nT('components.sessionAutomationPopover.next_probe')}</dt><dd>{monitor.nextProbeAt ? fmtDateTimeNumeric(monitor.nextProbeAt) : i18nT('components.sessionAutomationPopover.not_scheduled')}</dd></div>
@@ -696,6 +700,11 @@ export default function SessionAutomationPopover({
                     ? i18nT('components.sessionAutomationPopover.clear_monitor_question')
                     : i18nT('components.sessionAutomationPopover.terminal_exits')}
                 </p>
+                {monitor.alsoWakeOn && !confirmClear ? (
+                  <p data-testid="monitor-restart-skips-also-wake" className="text-muted leading-relaxed">
+                    {i18nT('components.sessionAutomationPopover.restart_skips_also_wake')}
+                  </p>
+                ) : null}
               </div>
             ) : null}
           </div>

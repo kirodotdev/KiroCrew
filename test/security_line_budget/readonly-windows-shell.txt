@@ -1,0 +1,6 @@
++28
+The read-only shell check gets a Windows arm, in line with the other command-text
+checks: two patterns, their comment, the import of platform_compat and the two tests in
+_classify_bash. The one caller that refuses on a read-only verdict keeps the verdict
+without that arm: a keyword on _classify_bash and looks_read_only_off_windows with
+its docstring.

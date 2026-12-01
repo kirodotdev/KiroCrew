@@ -9,6 +9,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import { OverflowMenu, breadcrumbSegments, FileHeaderBreadcrumb } from '../components/MarkdownPanel'
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -575,6 +576,7 @@ describe('FileHeaderBreadcrumb right-click menu: the in-app folder row', () => {
     expect(screen.queryByRole('menuitem', { name: i18nT('components.filePathMenu.open_in_side_panel') })).toBeNull()
     fireEvent.click(row)
     expect(onFolderOpen).toHaveBeenCalledWith('/repo/alpha/src')
+    await waitForMenuFocusRestore()
   })
 
   it('keeps the header menu native-only when the host passes no folder handler', async () => {

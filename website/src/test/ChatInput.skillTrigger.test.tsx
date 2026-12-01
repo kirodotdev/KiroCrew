@@ -13,6 +13,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import ChatInput from '../components/ChatInput'
+import { pressMouse } from './mousePress'
 
 const SKILLS = [
   { key: 'WorkforceEmploymentKnowledgeBase/oncall-handover', name: 'oncall-handover', description: 'Handover', source: 'package' },
@@ -69,7 +70,7 @@ describe('ChatInput — $skill trigger', () => {
     renderWithProviders(<Host />)
     typeInto('run $hand')
     const opt = await screen.findByText('$oncall-handover')
-    fireEvent.mouseDown(opt)
+    pressMouse(opt)
     expect(onChange).toHaveBeenLastCalledWith('run $oncall-handover ')
   })
 
@@ -110,7 +111,7 @@ describe('ChatInput — $skill trigger', () => {
 
     renderWithProviders(<Host />, { store })
     typeInto('run $hand')
-    fireEvent.mouseDown(await screen.findByText('$oncall-handover'))
+    pressMouse(await screen.findByText('$oncall-handover'))
     const trust = await screen.findByRole('button', { name: /Trust this folder/ })
     await waitFor(() => expect(trust).not.toBeDisabled())
     fireEvent.click(trust)
@@ -164,7 +165,7 @@ describe('ChatInput — $skill trigger', () => {
 
     renderWithProviders(<Host />, { store })
     typeInto('run $hand')
-    fireEvent.mouseDown(await screen.findByText('$oncall-handover'))
+    pressMouse(await screen.findByText('$oncall-handover'))
     const trust = await screen.findByRole('button', { name: /Trust this folder/ })
     await waitFor(() => expect(trust).not.toBeDisabled())
     fireEvent.click(trust)
@@ -225,7 +226,7 @@ describe('ChatInput — $skill trigger', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     typeInto('run $incident')
-    fireEvent.mouseDown(await screen.findByText('$incident-summary'))
+    pressMouse(await screen.findByText('$incident-summary'))
     expect(await screen.findByRole('dialog')).toHaveTextContent('incident-summary')
 
     onChange.mockClear()

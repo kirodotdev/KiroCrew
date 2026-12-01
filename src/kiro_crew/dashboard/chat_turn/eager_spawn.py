@@ -13,9 +13,14 @@ from kiro_crew import resource_status
 from kiro_crew.agent_capabilities import CapabilityError
 from kiro_crew.agent_sdk.tool_search import resume_takes_tool_search_replay
 from kiro_crew.config.loader import normalize_agent_model
+from kiro_crew.dashboard.effort_overlay_mark import (
+    effort_overlay_clear_kwargs,
+    settle_effort_overlay_clear,
+)
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
+from kiro_crew.session_idle_clock import releasing_without_a_turn
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -484,9 +489,10 @@ def schedule_eager_spawn(
     ``allow_resume`` opts this spawn into resume prefetch (the slot-focused
     intent signal): a resumable key performs the speculative ``session/load``
     instead of skipping, with the ``resumed=True`` observation armed for the
-    first real turn and a TTL teardown if no turn ever claims it. The other
-    intent signals keep the refusal — slot create has no mapping, and the
-    agent/project switch handlers reset the session themselves.
+    first real turn and a TTL teardown if no turn ever claims it. The agent
+    switch passes it too, since its reset keeps the resume sid of a chat with
+    history. The other intent signals keep the refusal — slot create has no
+    mapping, and the project switch handler resets the session itself.
 
     ``start_priority`` is FOREGROUND only from a handler serving the dashboard
     owner's own slot action (create, agent or project switch, the tab menu's
@@ -1032,11 +1038,12 @@ async def _spawn_admitted_prefetch(
         _requested_model = slot.model or agent_model or ""
         from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
 
+        _overlay_mark = effort_overlay_clear_kwargs(slot)
         try:
             # The tab's own next turn is its person's, so the start it prefetches is
             # marked as that turn's (``kas_project_hooks.PERSON_TURN``).
             with person_turn_claim(True):
-                _, is_new, resumed = await sessions.get_or_create(
+                _provider, is_new, resumed = await sessions.get_or_create(
                     session_key,
                     agent=kiro_agent or slot.agent or None,
                     # Canonical crew identity — the resolver's alias, which
@@ -1054,6 +1061,7 @@ async def _spawn_admitted_prefetch(
                     reasoning_effort_override=slot.reasoning_effort or None,
                     start_priority=start_priority,
                     focus_resume=focus_resume,
+                    **_overlay_mark,
                     **_app_allocation_kwargs(slot),
                     **_slot_backend_allocation_kwargs(slot),
                 )
@@ -1124,7 +1132,10 @@ async def _spawn_admitted_prefetch(
     # winner registered with its own current bindings, so the stale-
     # bindings hazard these guards exist for does not apply to it.
     if not is_new:
-        sessions.release(session_key)
+        # No turn ran here, so the idle-timeout mark stays as the winner's last
+        # turn set it (``session.automated_idle_timeout_secs``).
+        with releasing_without_a_turn():
+            sessions.release(session_key)
         logger.info("Eager spawn: another creator won %s, leaving session alone", session_key)
         return
     # The slot can be deleted while the handshake ran; the delete
@@ -1152,6 +1163,7 @@ async def _spawn_admitted_prefetch(
         await asyncio.shield(sessions.remove(session_key))
         return
     sessions.release(session_key)
+    settle_effort_overlay_clear(slot, _overlay_mark, is_new=is_new, provider=_provider)
     if not resumed:
         # Stamp first, matching the turn site. This call IS the allocation, so the
         # two agree whenever a tier resolved one, and the stamp additionally carries

@@ -65,15 +65,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_channel import api_update_revalidate  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_channel import logger  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _CLI_MANIFEST_SCHEMA  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _DIST_INFO_STEMS  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _FEED_MAX_BYTES  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _FEED_TIMEOUT_SECS  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _GIT_FETCH_TIMEOUT_S  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _METADATA_HEAD_BYTES  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _MIN_VERSION_RE  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _PUB_DATE_RE  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _UPDATE_CHECK_INTERVAL  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _VERSION_RE  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _already_noted  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _can_arm_this_install  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _cancel_update_check  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _check_desktop_feed  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _check_generation  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _check_git_checkout  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _check_release_feed  # noqa: F401
@@ -86,18 +90,42 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_check import _invalidate_update_check  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _judge_install  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _last_update_check  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _manual_check_task  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _read_feed_manifest  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _release_update_check_task  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _restart_tree_holds_settled  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _restart_tree_version  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _run_update_check  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _upcoming_for_feed  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _update_policy_file  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import api_update_check  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import last_checked_at  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import note_installed_beside  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import status_update_fields  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import unnoted_offer  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import (  # noqa: F401
+        _click_verdict,
+        _manual_check_task_generation,
+        _update_check_response,
+        api_update_check_now,
+    )
+    from kiro_crew.dashboard.handlers.updates_step_up import _APPROVE_LANE  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_step_up import _OFFERED_MAX_CHARS  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import _ONE_CLICK_LANE  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import HOLD_CALLER  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import HOLD_CHANNEL_MOVE  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import HOLD_DOWNGRADE  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import HOLD_POLICY  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import HOLD_UPDATE_SOURCE  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import _ApplyLane  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_step_up import _arm_packaged_app  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_step_up import _audit_update_event  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import _build_on_channel  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import _ClaimRefused  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_step_up import _loopback_peer  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import _one_click_hold  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import _settle_channel_move  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_step_up import _start_approved_apply  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_step_up import api_update_approve  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_step_up import api_update_arm  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_step_up import api_update_arm_status  # noqa: F401
@@ -217,6 +245,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.platform.update_capability import EXTERNALLY_MANAGED_MESSAGES  # noqa: F401
     from kiro_crew.platform.update_capability import MANAGED_BY_COMMAND  # noqa: F401
     from kiro_crew.platform.update_capability import MANAGED_BY_CONTAINER  # noqa: F401
+    from kiro_crew.platform.update_capability import MANAGED_BY_ELECTRON  # noqa: F401
     from kiro_crew.platform.update_capability import MANAGED_BY_GIT  # noqa: F401
     from kiro_crew.platform.update_capability import MODE_NONE  # noqa: F401
     from kiro_crew.platform.update_capability import MODE_NOTIFY  # noqa: F401
@@ -228,14 +257,16 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.platform.update_capability import derive_capability  # noqa: F401
     from kiro_crew.platform.update_fetch import fetch_and_pin_upstream  # noqa: F401
     from kiro_crew.platform.update_governance import git_command_env  # noqa: F401
+    from kiro_crew.platform.update_governance import manual_check_operator_transport  # noqa: F401
     from kiro_crew.platform.update_governance import min_version  # noqa: F401
     from kiro_crew.platform.update_governance import repo_exec_config_reason  # noqa: F401
     from kiro_crew.platform.update_governance import update_required  # noqa: F401
     from kiro_crew.platform.update_governance import upstream_remote_and_branch  # noqa: F401
-    from kiro_crew.platform.update_layout import cdn_bases as _cdn_bases  # noqa: F401
+    from kiro_crew.platform.update_layout import RELEASE_CHANNELS  # noqa: F401
     from kiro_crew.platform.update_layout import detect_install_layout  # noqa: F401
     from kiro_crew.platform.update_layout import set_release_channel  # noqa: F401
     from kiro_crew.platform.update_layout import wheel_update_command  # noqa: F401
+    from kiro_crew.platform.update_layout import cdn_bases as _cdn_bases  # noqa: F401
     from kiro_crew.platform.update_layout import release_channel as _release_channel  # noqa: F401
     from kiro_crew.platform.update_provider import CommandProvider  # noqa: F401
     from kiro_crew.platform.update_provider import resolve_provider  # noqa: F401

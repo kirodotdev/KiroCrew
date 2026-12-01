@@ -43,10 +43,42 @@ from kiro_crew.mcp_dashboard_session_runs import (
     _run_work_dispatch,
 )
 from kiro_crew.mcp_tools.table import Tool
+from kiro_crew.mcp_worker_capabilities import worker_capabilities_tool
+from kiro_crew.validation_parts.input_bounds import MAX_TRIGGER_SKILL_KEY_LEN, MAX_TRIGGER_SKILLS
+
+#: ``session_create``'s ``skills``, which ``work_dispatch`` passes on.
+_TRIGGER_SKILLS_PROPERTY = {
+    "type": "array",
+    "items": {"type": "string", "maxLength": MAX_TRIGGER_SKILL_KEY_LEN},
+    "minItems": 1,
+    "maxItems": MAX_TRIGGER_SKILLS,
+    "description": (
+        "Worker only (kirocrew-worker or a Bot's worker): the skill keys whose "
+        "triggers may fire in its session; skills.max_triggered still caps them. "
+        "Nothing else narrows: skill_search and $key reach its whole scope. A key "
+        "outside that scope refuses the create (`unknown_skills`). Omit for today's "
+        "matching."
+    ),
+}
 
 
 def _session_tools() -> tuple[Tool, ...]:
     """Session control: open, fork, steer, stop and read other sessions."""
+    # The ``target`` text of the manager-reach verbs: list_sessions lists every session,
+    # so without it the documented path hands a fenced caller keys that are refused. The
+    # reach and the fenced callers are the ones session_handoff's description spells out.
+    fenced_target_desc = (
+        "Session key (list_sessions) or title. Fenced callers (see session_handoff) reach "
+        "only what they manage: created and kept, handed over, or theirs via "
+        "agent.session_manager_chain; else not_creator."
+    )
+    # The ``target`` text of the creator-only verbs, whose operations are outside
+    # HANDOFF_WIDENED_OPERATIONS: the fence reads ``_created_by``, which no handoff moves.
+    creator_target_desc = (
+        "Session key (list_sessions) or title. Fenced callers (see session_handoff) reach "
+        "only sessions they created; neither a handoff nor agent.session_manager_chain "
+        "widens that; else not_creator."
+    )
     return (
         Tool(
             name="session_create",
@@ -170,6 +202,7 @@ def _session_tools() -> tuple[Tool, ...]:
                             "still change or reset it later."
                         ),
                     },
+                    "skills": _TRIGGER_SKILLS_PROPERTY,
                     "message": {
                         "type": "string",
                         "description": (
@@ -222,7 +255,10 @@ def _session_tools() -> tuple[Tool, ...]:
                             "The session to copy from: a session key from list_sessions, a "
                             "slot key, or its exact unique title. Omit to fork YOUR OWN "
                             "session. Forking another session requires the same "
-                            "authorization as reading it with session_read_message."
+                            "authorization as reading it with session_read_message, but "
+                            "fenced callers (see session_handoff) reach only sessions they "
+                            "created; neither a handoff nor agent.session_manager_chain "
+                            "widens that; else not_creator."
                         ),
                     },
                     "title": {
@@ -284,7 +320,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Session key from list_sessions, or its exact title.",
+                        "description": fenced_target_desc,
                     },
                 },
                 "required": ["target"],
@@ -341,7 +377,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Session key from list_sessions, or its exact title.",
+                        "description": creator_target_desc,
                     },
                 },
                 "required": ["target"],
@@ -369,7 +405,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Session key from list_sessions, or its exact title.",
+                        "description": creator_target_desc,
                     },
                 },
                 "required": ["target"],
@@ -397,7 +433,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Session key from list_sessions, or its exact title.",
+                        "description": creator_target_desc,
                     },
                     "model": {
                         "type": "string",
@@ -442,7 +478,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Session key from list_sessions, or its exact title.",
+                        "description": creator_target_desc,
                     },
                 },
                 "required": ["target"],
@@ -467,10 +503,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": (
-                            "Session key from list_sessions or session_status, or its "
-                            "exact title."
-                        ),
+                        "description": creator_target_desc,
                     },
                     "color": {
                         "type": "string",
@@ -499,10 +532,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": (
-                            "Session key from list_sessions or session_status, or its "
-                            "exact title."
-                        ),
+                        "description": creator_target_desc,
                     },
                     "note": {
                         "type": "string",
@@ -534,8 +564,10 @@ def _session_tools() -> tuple[Tool, ...]:
                     "target": {
                         "type": "string",
                         "description": (
-                            "Session key from list_sessions, 'dashboard:<slot>' key, or "
-                            "its exact unique title."
+                            "Session key (list_sessions) or title. Fenced callers (see "
+                            "session_handoff) reach only sessions they created, and "
+                            "themselves where allowed above; neither a handoff nor "
+                            "agent.session_manager_chain widens that; else not_creator."
                         ),
                     },
                     "title": {
@@ -570,7 +602,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Session key from list_sessions, or its exact title.",
+                        "description": creator_target_desc,
                     },
                 },
                 "required": ["target"],
@@ -599,7 +631,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Session key from list_sessions, or its exact title.",
+                        "description": fenced_target_desc,
                     },
                 },
                 "required": ["target"],
@@ -721,7 +753,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Session key from list_sessions, or its exact title.",
+                        "description": fenced_target_desc,
                     },
                     "message": {
                         "type": "string",
@@ -818,6 +850,10 @@ def _session_tools() -> tuple[Tool, ...]:
                             "A backend that cannot start here refuses the dispatch at "
                             "session_create, and the item is closed."
                         ),
+                    },
+                    "skills": {
+                        **_TRIGGER_SKILLS_PROPERTY,
+                        "description": "As session_create takes it.",
                     },
                 },
                 "required": ["title", "acceptance", "agent", "seed"],
@@ -1088,7 +1124,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Session key from list_sessions, or its exact title.",
+                        "description": fenced_target_desc,
                     },
                     "limit": {
                         "type": "integer",
@@ -1187,6 +1223,7 @@ def _session_tools() -> tuple[Tool, ...]:
             routes=("POST /api/session-control/queue",),
         ),
         crew_list_tool(),
+        worker_capabilities_tool(),
         Tool(
             name="session_run_queued",
             description=(

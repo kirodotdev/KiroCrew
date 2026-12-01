@@ -155,7 +155,7 @@ vi.mock('../components/CrewAvatarBuilder', () => ({
 import CrewEditorModal from '../components/crew/CrewEditorModal'
 import { useCrewEditor } from '../components/crew/useCrewEditor'
 import { NavigationLeaveGuardProvider, useGuardedLeave, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
-import type { KiroCrewAgent } from '../api/types'
+import type { KiroCrewAgent } from '../components/AgentSelector'
 import { acpBackendName } from '../api/acpBackend'
 
 const DEFAULT_CREW = { name: 'kirocrew', kiro_agent: 'kirocrew', workspace: 'core-ws', memory_store: 'core-mem' }
@@ -1066,6 +1066,19 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     expect(await within(approvals).findByTestId('next-approvals-runtime-failed')).toBeInTheDocument()
   })
 
+  it('points a saved spec that fails validation at a page reload, since the section has no reload control', async () => {
+    mockCaps.get.mockResolvedValue({
+      ...CAPS_VIEW,
+      runtime: { status: 'failed', saved_revision: 'rev-1', sessions: [], error_code: 'materialization_pending' },
+    } as CapabilityView)
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-approvals'))
+    const approvals = await within(dialog).findByTestId('next-approvals')
+    const notice = await within(approvals).findByTestId('next-approvals-runtime-failed')
+    expect(notice).toHaveTextContent("Couldn't validate the saved configuration. Reload this page to retry.")
+    expect(notice).not.toHaveTextContent(/server/i)
+  })
+
   it('cascades: turning an MCP server off removes the server AND its auto-approved verbs', async () => {
     const dialog = await openNew()
     fireEvent.click(within(dialog).getByTestId('next-rail-approvals'))
@@ -1327,6 +1340,21 @@ describe('CrewEditorNextDialog — General edits, footer, danger', () => {
     expect(pane).toHaveTextContent('memory and past chats are kept. A new bot can take that memory over')
     fireEvent.click(within(dialog).getByTestId('next-delete-crew'))
     expect(pane).toHaveTextContent('A new bot can start from its memory.')
+  })
+
+  it('gives the danger delete buttons a resting fill and a strong edge on its tint', async () => {
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-danger'))
+    const expectFilled = (button: HTMLElement) => {
+      expect(button).toHaveClass('bg-bg-elevated', 'border-border-strong')
+      expect(button).not.toHaveClass('bg-transparent')
+      expect(button).not.toHaveClass('border-border')
+    }
+    const del = await within(dialog).findByTestId('next-delete-crew')
+    expectFilled(del)
+    fireEvent.click(del)
+    expectFilled(await within(dialog).findByTestId('next-confirm-delete-crew'))
+    expectFilled(within(dialog).getByTestId('next-cancel-delete-crew'))
   })
 
   it('cancels the armed danger delete', async () => {

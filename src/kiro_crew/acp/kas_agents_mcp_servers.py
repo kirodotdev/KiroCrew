@@ -297,13 +297,15 @@ def _project_mcp_servers(
             logger.warning(
                 "agent %r: registry mode is on, and this backend's customAgents "
                 "wire schema has no slot for the %r marker Crew stamps on its own "
-                "MCP servers. The host therefore sees them as unmarked and its "
-                "catalog filter drops them, so this session starts with no Crew "
-                "control plane: spawn_run, cron_add, learn_add, artifacts, "
-                "knowledge and monitoring are all absent, with no error from the "
-                "host. Nothing on this side can carry the marker; the workaround "
-                "is `kirocrew config set agent.mcp_registry_mode false` on an "
-                "install whose profile is not actually registry-governed.",
+                "MCP servers. Under a registry the host therefore runs them only "
+                "when its catalog lists them at Crew's loopback site (the "
+                "enterprise MCP governance guide has the entries and what else "
+                "that needs); without those "
+                "this session starts with no Crew control plane: spawn_run, "
+                "cron_add, learn_add, artifacts, knowledge and monitoring are all "
+                "absent, with no error from the host. On an install whose profile "
+                "is not actually registry-governed, run "
+                "`kirocrew config set agent.mcp_registry_mode false`.",
                 agent_id,
                 MCP_REGISTRY_TYPE,
             )

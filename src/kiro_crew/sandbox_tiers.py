@@ -21,7 +21,7 @@ import kiro_crew as _kiro_crew_pkg
 from kiro_crew import sandbox_plan
 from kiro_crew.apps import agent_readonly_dirs, credential_masks
 from kiro_crew.atomic_write import refuse_linked_parent
-from kiro_crew.config.paths import config_dir, kiro_agents_dir
+from kiro_crew.config.paths import config_dir, kiro_agents_dir, mate_agents_dir
 from kiro_crew.platform import current_context
 from kiro_crew.sandbox_leaves import (
     _CREW_HIDDEN_DIRS,
@@ -58,6 +58,21 @@ def _resolved_kiro_agents_targets() -> list[str]:
     """
     try:
         return [os.path.normpath(str(kiro_agents_dir()))]
+    except Exception:
+        return []
+
+
+def _resolved_mate_ledger_targets() -> list[str]:
+    """The RESOLVED Bot-move ledger (``mates/migrated.json``), sealed read-only as a file.
+
+    It holds a moved Bot's held limits, which the gateway's approval gates read, so a
+    sandboxed process that rewrites it stops those calls asking a person. Only the
+    unsandboxed gateway writes it. Resolved per spawn, as spelled and as its resolved
+    path when that differs (Seatbelt matches the resolved one). Never raises.
+    """
+    try:
+        ledger = os.path.normpath(str(mate_agents_dir().parent / "migrated.json"))
+        return list(dict.fromkeys((ledger, os.path.realpath(ledger))))
     except Exception:
         return []
 
@@ -1235,6 +1250,12 @@ _CC_FILES: list[str] = [
 # Scrubbed in ALL modes (standard + strict) — credential_process reads
 # from ~/.aws/config, not env vars, so scrubbing is always safe.
 #
+# The AWS key set goes as a whole: the key id, the secret key, the session token
+# and the older security-token alias. A child left with the id alone fails every
+# ``aws`` call with "Partial credentials found in env", which also breaks the
+# file routes that would have worked. ``AWS_PROFILE``, ``AWS_CONFIG_FILE`` and
+# ``AWS_SHARED_CREDENTIALS_FILE`` are not keys and stay.
+#
 # NOTE (applies to this list AND ``_AGENT_DENIED_ENV_KEYS`` below): inherited
 # ``ANTHROPIC_*`` / ``CLAUDE_CODE_*`` variables must keep flowing to
 # claude-harness children — the gateway's env-passthrough contract in
@@ -1242,8 +1263,10 @@ _CC_FILES: list[str] = [
 # section). Adding either namespace here silently breaks the custom-endpoint
 # auth documented in docs/guides/custom-llm-backend.md.
 _SENSITIVE_ENV_PREFIXES: list[str] = [
+    "AWS_ACCESS_KEY_ID",
     "AWS_SECRET",
     "AWS_SESSION",
+    "AWS_SECURITY_TOKEN",
     "SSH_AUTH_SOCK",
     "GNUPGHOME",
     "GIT_ASKPASS",

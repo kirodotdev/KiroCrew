@@ -120,7 +120,11 @@ async def ingest_text(request: web.Request) -> web.Response:
             tmp.write(text.encode())
             tmp.close()
             job_id = await pipeline.ingest_file(
-                tmp.name, original_name=name, namespace=namespace, source_id=source_id
+                tmp.name,
+                original_name=name,
+                namespace=namespace,
+                source_id=source_id,
+                keep_edited_group=True,
             )
             # Update source status. INVARIANT: the 'synced' write and the
             # source.ingest_text audit ride in ONE worker take (_audited_write),
@@ -375,6 +379,7 @@ async def ingest_file(request: web.Request) -> web.Response:
                         # because the budget is disabled, which is the default.
                         count_toward_import_budget=False,
                         import_budget_token=budget_token,
+                        keep_edited_group=True,
                     )
             except BaseException as exc:
                 # No dedicated ImportChunkBudgetError branch here, and none is

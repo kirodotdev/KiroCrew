@@ -30,6 +30,9 @@ from kiro_crew.acp import node_compile_cache as ncc
 from kiro_crew.acp.kas_transport import build_kas_bundle_argv
 from kiro_crew.sandbox import detect_backend
 
+# One worker for this module's node children, not several at once.
+pytestmark = pytest.mark.xdist_group(name="node_probe_acp_node_compile_cache_engine")
+
 _INIT_TIMEOUT_SECS = 90
 
 

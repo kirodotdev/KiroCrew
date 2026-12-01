@@ -1156,8 +1156,8 @@ class _Watch:
         self.log.append(("opened", ask.event.title))
         return "token"
 
-    def closed(self, token: object, decision: str, by: str) -> None:
-        self.log.append(("closed", token, decision, by))
+    def closed(self, token: object, decision: str, by: str, cause: str) -> None:
+        self.log.append(("closed", token, decision, by, cause))
 
 
 @pytest.mark.asyncio
@@ -1186,7 +1186,7 @@ async def test_the_callback_is_resolved_before_the_watch_opens_and_its_answer_cl
         ("resolve",),
         ("opened", "Run: ls -la"),
         ("approve", "Run: ls -la"),
-        ("closed", "token", decision, ""),
+        ("closed", "token", decision, "", ""),
     ]
     assert answer == Answer(approved=approved)
 
@@ -1206,7 +1206,7 @@ async def test_an_approver_error_is_a_rejection_only_when_the_policy_says_so():
         on_error=lambda: log.append(("on_error",)),
     )
     assert await tolerant.ask(Ask(_event(), None, "k")) == Answer(approved=False)
-    assert log[1:] == [("on_error",), ("closed", "token", "rejected", "host")]
+    assert log[1:] == [("on_error",), ("closed", "token", "rejected", "host", "")]
 
     log.clear()
     strict = CallbackResponder(lambda: broken, attended=lambda: True, name="cb", watch=_Watch(log))
@@ -1215,7 +1215,7 @@ async def test_an_approver_error_is_a_rejection_only_when_the_policy_says_so():
     with pytest.raises(RuntimeError):
         await settle(Ask(_event(), wire, "k"), policy)
     assert wire.answers() == [], "the request is left to the caller's teardown"
-    assert ("closed", "token", "rejected", "host") in log
+    assert ("closed", "token", "rejected", "host", "") in log
 
 
 @pytest.mark.asyncio
@@ -1238,7 +1238,7 @@ async def test_a_cancelled_wait_closes_as_a_host_decline_and_leaves_the_wire_alo
     settling.cancel()
     with pytest.raises(asyncio.CancelledError):
         await settling
-    assert log[-1] == ("closed", "token", "rejected", "host")
+    assert log[-1] == ("closed", "token", "rejected", "host", "")
     assert wire.answers() == []
 
 

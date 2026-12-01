@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import i18next from 'i18next'
 import '../i18n/all'
 import { i18nT } from '../i18n/t'
@@ -173,6 +173,16 @@ describe('BrowserLiveCard faces', () => {
     expect(writes.claim).toHaveBeenCalledWith(S)
   })
 
+  it('login_needed: the sign-in banner\'s Take over has a resting fill and a strong edge on its tint', () => {
+    act(() => browserLiveStore.applyEvent(ev({ state: 'login_needed' })))
+    render(card())
+    const banner = screen.getByText(i18next.t('pages.chat.browserLiveCard.take_over_to_sign_in')).closest('[role="status"]') as HTMLElement
+    const takeOver = within(banner).getByRole('button', { name: i18next.t('pages.chat.browserLiveCard.take_over') })
+    expect(takeOver).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(takeOver).not.toHaveClass('bg-transparent')
+    expect(takeOver).not.toHaveClass('border-border')
+  })
+
   it('done: one line with the host, the step count, the browser, Replay and Last frame', () => {
     act(() => {
       browserLiveStore.applyEvent(ev())
@@ -278,6 +288,16 @@ describe('anchors and the tool-row test', () => {
     expect(isBrowserToolMessage({ role: 'tool', content: '🔧 mcp__kirocrew-core__browser_history', cls: '' })).toBe(false)
     expect(isBrowserToolMessage({ role: 'tool', content: '🔧 mcp__kirocrew-core__open_browser', cls: '' })).toBe(false)
     expect(isBrowserToolMessage({ role: 'tool', content: '🔧 x', cls: '', meta: { tool_name: 'mcp__kirocrew-core__open_browser' } })).toBe(false)
+  })
+
+  it('finds the browser row in the "server: tool" title claude-agent-acp writes', () => {
+    // The row a claude-backed chat stored, read from a live gateway with
+    // claude-agent-acp 0.113.0: no stamped tool_name, title `<server>: <tool>`.
+    expect(isBrowserToolMessage({ role: 'tool', content: 'Tool: kirocrew-core: browser', cls: '', meta: { tool_call_id: 'toolu_1' } })).toBe(true)
+    expect(isBrowserToolMessage({ role: 'tool', content: '🔧 kirocrew-core: browser', cls: '' })).toBe(true)
+    expect(isBrowserToolMessage({ role: 'tool', content: '🔧 kirocrew-core: browser_history', cls: '' })).toBe(false)
+    expect(isBrowserToolMessage({ role: 'tool', content: '🔧 kirocrew-core: open_browser', cls: '' })).toBe(false)
+    expect(isBrowserToolMessage({ role: 'tool', content: '🔧 other-server: browser', cls: '' })).toBe(false)
   })
 
   it('anchors on the call id, else the timestamp, and reads seconds as ms', () => {

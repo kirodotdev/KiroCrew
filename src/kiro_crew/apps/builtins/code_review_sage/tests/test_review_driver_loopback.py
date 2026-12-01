@@ -16,15 +16,14 @@ is that these two product functions route through it.
 
 import http.server
 import socketserver
-import sys
 import threading
 import urllib.request
 from pathlib import Path
-from unittest import mock
 
 import pytest
 
 from kiro_crew.apps.builtins.code_review_sage.sage_lib import review_driver
+from kiro_crew.testing.module_table import patched_sys_modules
 
 CANARY = "canary-not-a-real-secret"
 SECRET_HEADER = "X-Internal-Secret"
@@ -152,8 +151,10 @@ class TestReviewDriverLoopbackCallsIgnoreTheProxy:
         src = Path(review_driver.__file__).read_text(encoding="utf-8")
         head, sep, _ = src.partition("_APP_ROOT = ")
         assert sep, "the _APP_ROOT anchor moved; re-slice this test"
-        ns: dict = {"__name__": "review_driver_guard_probe"}
-        with mock.patch.dict(sys.modules, {"kiro_crew.loopback_http": None}):
+        # Named inside the package, so coverage measured by package traces the slice.
+        probe_name = f"{review_driver.__name__}_guard_probe"
+        ns: dict = {"__name__": probe_name}
+        with patched_sys_modules({"kiro_crew.loopback_http": None}):
             # Compiles a slice of THIS repo's own source, read from
             # review_driver.__file__; no external input reaches it. Running the real
             # guard is the point -- asserting on the source text instead would pass
@@ -161,7 +162,7 @@ class TestReviewDriverLoopbackCallsIgnoreTheProxy:
             # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
             exec(compile(head, review_driver.__file__, "exec"), ns)  # noqa: S102
         fallback = ns["loopback_urlopen"]
-        assert fallback.__module__ == "review_driver_guard_probe", (
+        assert fallback.__module__ == probe_name, (
             "the real helper was imported, so the fallback branch was never exercised"
         )
 

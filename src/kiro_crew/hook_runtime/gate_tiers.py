@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         _builtin_app_for_agent,
         _cu_read_only_auto_approve,
         _governance_denial,
+        _grant_matches,
         _host_builtin_alias,
         _is_declared_builtin_mcp_server,
         _is_deepseek_read_only_builtin,
@@ -991,10 +992,9 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
 
         # claude states no _meta.kiro identity: its read built-in is named by
         # harness_builtin_tool, so a ceiling's deny on web_search binds it too.
-        # A title that is the harness's own name for that built-in (pi's
-        # ``read`` beside ``fs_read``) is the same ONE tool,
-        # asked as one identity as deepseek's is below; any other title is still
-        # asked on its own.
+        # A title that is the harness's own name for that built-in (pi's ``read``
+        # beside ``fs_read``) is the same ONE tool, asked as one identity as
+        # deepseek's is below; any other title is still asked on its own.
         builtin = call.harness_builtin_tool
         if not call.mcp_server and is_harness_read_alias(call.title, builtin):
             alias_groups = ((call.title, builtin),)
@@ -1033,6 +1033,7 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         call.raw_params,
         diff_path=call.diff_path,
         mcp_ref=facts.governance_mcp_ref,
+        mcp_identity_trusted=call.identity_trusted,
         extra_titles=identity,
         alias_groups=alias_groups,
         deny_aliases=deny_aliases,
@@ -1231,7 +1232,7 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
     from kiro_crew.tool_grant_launch_audit import observe_granted_call
 
     for pattern in facts.config.auto_approve_tools:
-        if any(_tool_matches(pattern, target) for target in grant_targets):
+        if any(_grant_matches(pattern, target) for target in grant_targets):
             if identity_grant:
                 observe_granted_call(facts.call, facts.agent, "pattern")
             return ToolHookResult.auto_approve(identity_grant=identity_grant)
@@ -1247,7 +1248,7 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
         # symptom is a card nobody answers, so say once per (pattern, identity)
         # which rewrite restores the grant.
         for pattern in facts.config.auto_approve_tools:
-            if _tool_matches(pattern, call.title) or _tool_matches(pattern, facts.normalized):
+            if _grant_matches(pattern, call.title) or _grant_matches(pattern, facts.normalized):
                 _note_title_only_grant_pattern(pattern, identity_ref)
     return None
 
@@ -1388,7 +1389,7 @@ def _tier_spec_shell_allowlist(facts: GateFacts, tier: GateTier) -> ToolHookResu
         return None
     if _spec_command_composed(call, ("execute_bash",), allowlist):
         return ToolHookResult.deny_policy(
-            "Blocked by this agent's spec: toolsSettings.execute_bash.denyByDefault is set "
+            "Blocked by this agent's spec: its shell settings set denyByDefault "
             "and this command matches allowedCommands, but a chain (&&, ||, ;, |) matches only "
             "when every command in it does and it holds no quote, backslash, non-ASCII "
             "character or --%, and $(), backticks or a redirect before the command never "
@@ -1400,7 +1401,7 @@ def _tier_spec_shell_allowlist(facts: GateFacts, tier: GateTier) -> ToolHookResu
     # The projection carries each entry Kiro Crew cannot read; it matched nothing
     # above, and naming it is all an unattended run's record can show of it.
     return ToolHookResult.deny_policy(
-        "Blocked by this agent's spec: toolsSettings.execute_bash.denyByDefault is set "
+        "Blocked by this agent's spec: its shell settings set denyByDefault "
         "and the command matches none of its allowedCommands"
         + allowed_commands.unreadable_note(tuple(allowlist))
     )
@@ -1424,7 +1425,7 @@ def _is_spec_write_call(call: ToolCall) -> bool:
 
 
 def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> str | None:
-    """Why the write *target* is not covered by *patterns*, or ``None`` when it is.
+    r"""Why the write *target* is not covered by *patterns*, or ``None`` when it is.
 
     ``~`` is expanded, as kiro-cli expands it, and a relative target is joined to
     *cwd*, the session's own directory, which KAS resolves it against; with no
@@ -1436,12 +1437,23 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     entries' own directory parts resolved, as kiro-cli canonicalizes each entry,
     so an entry written through a link still covers its real directory.
     Resolution is bounded: one that does not complete, or fails, leaves the
-    target uncovered.
-    """
+    target uncovered. On Windows a local-drive alias (``\\?\C:\...``) is judged as its plain
+    spelling only when Win32 reads that spelling as written, so both open one file; UNC never."""
     from kiro_crew.platform import allowed_paths
+    from kiro_crew.platform_compat_links import names_a_verbatim_only_file
+    from kiro_crew.security import paths_resolver
     from kiro_crew.security.paths_resolver import PathResolutionStalled, _resolved_forms_bounded
 
-    expanded = os.path.expanduser(target)
+    raw = os.path.expanduser(target)
+    expanded = paths_resolver._fold_windows_alias(raw)
+    plain = os.path.normcase(expanded)
+    if expanded != raw and (  # kept raw where Win32 opens another file than the plain spelling
+        os.path.normcase(os.path.abspath(expanded)) != plain
+        or (raw.startswith(("\\\\?\\", "\\??")) and "/" in raw)  # verbatim "/", or rooted \??/
+        or plain.endswith(":\\")  # the volume, not the folder
+        or names_a_verbatim_only_file("\\\\?\\" + expanded)
+    ):
+        expanded = raw
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return "it is a relative path and the session directory is unknown"
@@ -1514,7 +1526,7 @@ def _tier_spec_write_allowlist(facts: GateFacts, tier: GateTier) -> ToolHookResu
     allowlist = call.spec_write_allowlist
     if allowlist is None or call.mcp_server or not _is_spec_write_call(call):
         return None
-    prefix = "Blocked by this agent's spec: toolsSettings.fs_write.fallbackAction is deny and "
+    prefix = "Blocked by this agent's spec: its write settings set fallbackAction to deny and "
     candidates = edit_target_candidates(call.raw_params, call.diff_path, tool_kind=call.kind)
     if candidates.truncated or candidates.unanchored or not candidates:
         return ToolHookResult.deny_policy(prefix + "the write's target path could not be read")

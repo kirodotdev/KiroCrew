@@ -253,25 +253,27 @@ def is_mate_owned_agent(kiro_agent: str) -> bool:
 
 
 def _mate_file_on_disk(kiro_agent: str) -> bool:
-    """Whether ``<mates>/<kiro_agent>.json`` exists and ``<agents>/<kiro_agent>.json`` does not.
+    """Whether *kiro_agent*'s Bot file is a file and ``<agents>/<kiro_agent>.json`` is not.
 
     The on-loop answer for a name the snapshot does not know yet: two ``stat``
     calls, no directory scan. A user-level file of that name wins, the rule the
-    full scan applies, so a real user agent is never read as a crewmate. The mate
+    full scan applies, so a real user agent is never read as a crewmate. Both ask
+    for a regular file: on Windows ``Nul.json`` stats as the NUL device. The mate
     conductor and worker share the crewmate folder and are never a crewmate's file.
     A name that is not a plain file stem, or a stat that fails, answers False.
     """
     from kiro_crew.agent_files import is_mate_service_agent
     from kiro_crew.config import paths as paths_mod
+    from kiro_crew.mate_config import mate_config_path
 
     if is_mate_service_agent(kiro_agent) or Path(kiro_agent).name != kiro_agent:
         return False
     if kiro_agent in (".", ".."):
         return False
     try:
-        if (paths_mod.kiro_agents_dir() / f"{kiro_agent}.json").exists():
+        if (paths_mod.kiro_agents_dir() / f"{kiro_agent}.json").is_file():
             return False
-        return (paths_mod.mate_agents_dir() / f"{kiro_agent}.json").is_file()
+        return mate_config_path(kiro_agent).is_file()
     except (OSError, ValueError):
         return False
 
@@ -817,11 +819,11 @@ def _use_registered_app_launch_lines(base: dict[str, Any], mate_spec: dict[str, 
     from kiro_crew import agent as agent_mod
     from kiro_crew.apps import bridges
     from kiro_crew.mate_capability_catalog import _TRANSPORT_DROP
-    from kiro_crew.mcp_provenance import DERIVED_KEY, WITHHELD_KEY
+    from kiro_crew.mcp_provenance import DERIVED_KEY, SOURCE_KEY, WITHHELD_KEY
 
     enabled = agent_mod._app_owned_mcp_keys()
     registered = bridges.registered_app_mcp_servers()
-    not_launch = _TRANSPORT_DROP | {DERIVED_KEY, WITHHELD_KEY}
+    not_launch = _TRANSPORT_DROP | {DERIVED_KEY, WITHHELD_KEY, SOURCE_KEY}
     for name, entry in servers.items():
         live = registered.get(name)
         if name in base_servers or ":" not in name or enabled.get(name) is not True:
@@ -933,11 +935,14 @@ def _worker_scope_key(session_key: str) -> str:
     return f"dashboard:{session_key}"
 
 
-def mate_service_scope_spec(agent: str, session_key: str) -> tuple[dict | None, Path] | None:
+def mate_service_scope_spec(
+    agent: str, session_key: str, *, member_id: str | None = None
+) -> tuple[dict | None, Path] | None:
     """``(spec or None when unreadable, path)`` the crewmate conductor's or worker's
     skill scope and Crew-fired spec hooks read, else ``None``: their specs live in
     the crewmate folder, which the roster does not list. A worker's is its session's
-    merged spec; the conductor's is the stock spec."""
+    merged spec, or *member_id*'s for a worker whose session is not opened yet; the
+    conductor's is the stock spec."""
     from kiro_crew.agent_sdk import agent_specs
     from kiro_crew.config import paths as paths_mod
 
@@ -946,7 +951,9 @@ def mate_service_scope_spec(agent: str, session_key: str) -> tuple[dict | None, 
     path = paths_mod.mate_agents_dir() / f"{agent}.json"
     try:
         spec = agent_specs.load_agent_spec(path.parent, agent)
-        if agent == MATE_WORKER_AGENT:
+        if agent == MATE_WORKER_AGENT and member_id is not None:
+            spec = resolve_worker_spec({**spec, "prompt": ""}, member_id)
+        elif agent == MATE_WORKER_AGENT:
             spec = worker_session_spec({**spec, "prompt": ""}, session_key)
     except (agent_specs.AgentSpecUnreadable, WorkerKitUnreadable):
         return None, path

@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderWithProviders } from './helpers'
 
 vi.mock('../components/LexicalComposerInput', () => {
@@ -11,12 +11,8 @@ const { default: ChatInput } = await import('../components/ChatInput')
 describe('ChatInput Lexical lazy-load recovery', () => {
   let consoleError: ReturnType<typeof vi.spyOn>
 
-  beforeAll(() => {
+  beforeEach(() => {
     consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
-  })
-
-  afterAll(() => {
-    consoleError.mockRestore()
   })
 
   it('shows a busy status, then restores the textarea with the draft intact', async () => {

@@ -674,10 +674,16 @@ async def _do_deploy(
             expires_iso = ""
         else:
             expires_iso = (now_utc + timedelta(hours=ttl_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Imported here: a module-level name in a facade owner changes what
+        # kiro_crew.deploy.handlers serves (code-style.md).
+        from kiro_crew.snapshot import _caller_name
+
+        # Off the loop: with no account variable set, the name comes from a passwd lookup.
+        owner = await asyncio.to_thread(_caller_name, "")
         manifest_data = json.dumps(
             {
                 "slug": site_id,
-                "owner": os.environ.get("USER", ""),
+                "owner": owner,
                 "created_at": now_iso,
                 "expires_at": expires_iso,
                 "persistent": ttl_hours == 0,
@@ -979,5 +985,12 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
             merged.append(s)
     payload: dict[str, Any] = {"sites": merged, "configured": True}
     if errors:
-        payload["profile_errors"] = errors[:10]
+        # The listing names at most ten failing profiles; past that it says
+        # how many more it left out, so a dropped profile is never silent.
+        named = errors[:10]
+        more = len(errors) - len(named)
+        if more > 0:
+            noun = "profile is" if more == 1 else "profiles are"
+            named.append(f"{more} more failing {noun} not listed")
+        payload["profile_errors"] = named
     return 200, payload

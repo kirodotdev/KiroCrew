@@ -18,6 +18,7 @@ import contextlib
 import json
 import logging
 import sys
+import time as _time
 from datetime import datetime
 from pathlib import Path
 from sqlite3 import Error as StdlibSQLiteError
@@ -87,6 +88,37 @@ _IMPORT_EMBED_NOTE = (
     "  imported rows are keyword-searchable only. `kirocrew memory stats` shows the\n"
     "  progress on its Embedded line."
 )
+
+
+def _import_skip_hint(store: object, skipped: int) -> str:
+    """Name the rules a skipped `memory import` row broke, and what to change.
+
+    ``import_memory`` returns counts only, so the rules are read off the store
+    that applied them: its key prefixes and its confidence threshold. A row
+    without a ``confidence`` imports at one above that threshold, so the
+    prefix is the usual reason.
+    """
+    # Local: the `cli_commands` facade serves every module-level name of this owner
+    # and its import inventory is frozen (test_cli_commands_split_facade.py), so a
+    # module-level import of these private bounds would be served as this owner's.
+    from kiro_crew import vector_memory as vm
+
+    prefixes = getattr(store, "_prefixes", None)
+    threshold = getattr(store, "_confidence_threshold", None)
+    shown = (
+        "one of the allowed prefixes (" + ", ".join(str(p) for p in prefixes) + ")"
+        if isinstance(prefixes, list) and prefixes
+        else "an allowed prefix"
+    )
+    floor = f' and a "confidence" of at least {threshold}' if isinstance(threshold, float) else ""
+    return (
+        f'Skipped {skipped} row(s). A semantic row is written only with a "key" that '
+        f'matches {shown}{floor}, and a non-empty "value"; an episodic row needs a '
+        f'"text" of {vm._EPISODIC_TEXT_MIN} to {vm._EPISODIC_TEXT_MAX} characters with no '
+        "instruction-like content, and is skipped when the store already holds it. "
+        "Change those rows in the file and import it again; run `kirocrew -v memory "
+        "import` to see each semantic row's reason."
+    )
 
 
 #: Most rows ``memory export`` writes per collection. A cut collection is named on
@@ -254,7 +286,7 @@ def _memory_search_embedding(store: VectorMemoryStore, query: str) -> list[float
         print(_SEARCH_KEYWORD_ONLY_NOT_READY, file=sys.stderr)
         return None
     store.embed_fn = make_sync_embed_fn()
-    return store._try_embed(query)
+    return store._try_embed(query, query=True)
 
 
 def _memory_backup_cmd(action: str, args: argparse.Namespace) -> None:
@@ -327,6 +359,23 @@ def _memory_backup_cmd(action: str, args: argparse.Namespace) -> None:
         if not target_store:
             raise ValueError("--store names no store; nothing was restored.")
         chosen = getattr(args, "from_backup", None)
+        merge_from = getattr(args, "merge_from", None)
+        # `--merge-from ''` (an unset shell variable) must not fall through to a
+        # whole-store restore from the newest backup.
+        if merge_from == "":
+            raise ValueError("--merge-from names no source; nothing was restored.")
+        if getattr(args, "apply", False) and merge_from is None:
+            raise ValueError("--apply only goes with --merge-from; nothing was restored.")
+        if merge_from is not None:
+            from kiro_crew import member_memory_merge
+
+            source_path = Path(merge_from)
+            report = member_memory_merge.run_cli(
+                target_store, source_path, apply=getattr(args, "apply", False)
+            )
+            for line in member_memory_merge.report_lines(report, source_path):
+                print(_TERMINAL_CTRL_RE.sub("", line))
+            return
         if getattr(args, "cancel_pending", False):
             from kiro_crew.memory_stores import declared_store_names, owned_store_path
 
@@ -625,11 +674,30 @@ def _refuse_forget_outside_owner_terminal() -> None:
         )
 
 
+#: How much of each value ``memory forget --file`` shows on its one line.
+_FORGET_PREVIEW_CHARS = 80
+
+
+def _forget_shown_value(key: str, value_json: str) -> str:
+    """The value ``memory forget`` shows for *key*: a lesson as its prose, controls stripped."""
+    try:
+        value = json.loads(value_json)
+    except (TypeError, ValueError):
+        value = value_json
+    if key.startswith("lesson."):
+        value = _lesson_display_text(value) or value
+    return _TERMINAL_CTRL_RE.sub("", str(value))
+
+
 def _memory_forget(store: VectorMemoryStore, args: argparse.Namespace) -> None:
     """Show one semantic key, ask the person at the terminal, then delete it
     through the gateway's owner-gated route. Exits 1 when the key is absent."""
     from kiro_crew.memory_forget_client import AlreadyAbsent, forget_via_gateway
 
+    key_file = getattr(args, "key_file", None)
+    if key_file is not None:
+        _memory_forget_file(store, args, key_file)
+        return
     key = str(args.key)
     winner = getattr(args, "superseded_by", None)
     shown_key = _TERMINAL_CTRL_RE.sub("", key)
@@ -644,13 +712,7 @@ def _memory_forget(store: VectorMemoryStore, args: argparse.Namespace) -> None:
             f"--superseded-by {_TERMINAL_CTRL_RE.sub('', winner)!r} is not a live key; "
             "nothing was forgotten."
         )
-    try:
-        value = json.loads(row["value_json"])
-    except (TypeError, ValueError):
-        value = row["value_json"]
-    if key.startswith("lesson."):
-        value = _lesson_display_text(value) or value
-    print(f"  {shown_key}: {_TERMINAL_CTRL_RE.sub('', str(value))}")
+    print(f"  {shown_key}: {_forget_shown_value(key, row['value_json'])}")
     try:
         typed = input("Type the key again to forget it: ")
     except (EOFError, KeyboardInterrupt):
@@ -670,6 +732,69 @@ def _memory_forget(store: VectorMemoryStore, args: argparse.Namespace) -> None:
         print(f"Forgotten; superseded by {_TERMINAL_CTRL_RE.sub('', winner)}.")
     else:
         print("Forgotten.")
+
+
+def _memory_forget_file(store: VectorMemoryStore, args: argparse.Namespace, key_file: str) -> None:
+    """``memory forget --file``: show every listed key once, ask once, then forget
+    each one as the single-key verb does. Exits 1 unless every listed key was forgotten."""
+    from kiro_crew import memory_forget_client as client
+
+    if getattr(args, "superseded_by", None) is not None:
+        raise ValueError("--superseded-by cannot be used with --file; nothing was forgotten.")
+    try:
+        text = safe_read_file(key_file)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{key_file} could not be read: {exc}; nothing was forgotten.") from exc
+    keys = list(dict.fromkeys(line.strip() for line in text.splitlines() if line.strip()))
+    if not keys:
+        raise ValueError(f"{key_file} lists no keys; nothing was forgotten.")
+    shown: list[tuple[str, str]] = []
+    not_found = 0
+    for key in keys:
+        shown_key = _TERMINAL_CTRL_RE.sub("", key)
+        row = store.get_semantic(key)
+        if row is None:
+            not_found += 1
+            print(f"  not found: {shown_key}")
+            continue
+        shown.append((key, row["value_json"]))
+        preview = safe_terminal_line(_forget_shown_value(key, row["value_json"]))
+        if len(preview) > _FORGET_PREVIEW_CHARS:
+            preview = preview[: _FORGET_PREVIEW_CHARS - 1] + "…"
+        print(f"  {shown_key}: {preview}")
+    count = len(shown)
+    if count:
+        try:
+            typed = input(f"Type {count} to forget the {count} key(s) above: ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            typed = ""
+        if typed.strip() != str(count):
+            print("Not confirmed; nothing was forgotten.", file=sys.stderr)
+            sys.exit(1)
+    forgotten = failed = 0
+    credential, minted_at = None, 0.0
+    for key, value_json in shown:
+        shown_key = _TERMINAL_CTRL_RE.sub("", key)
+        try:
+            # One credential per CREDENTIAL_REUSE_SECS, not one per key.
+            if credential is None or _time.monotonic() - minted_at > client.CREDENTIAL_REUSE_SECS:
+                credential, minted_at = client.mint_credential(), _time.monotonic()
+            # The value shown above, so a write landing after it is never removed unseen.
+            client.forget_via_gateway(
+                key, expect_value_json=value_json, superseded_by=None, credential=credential
+            )
+        except client.AlreadyAbsent:
+            not_found += 1
+            print(f"  not found: {shown_key}", file=sys.stderr)
+        except client.ForgetRefused as exc:
+            failed += 1
+            print(f"  failed: {shown_key}: {exc}", file=sys.stderr)
+        else:
+            forgotten += 1
+    print(f"Forgotten: {forgotten}. Not found: {not_found}. Failed: {failed}.")
+    if forgotten != len(keys):
+        sys.exit(1)
 
 
 def _memory_dream(args: argparse.Namespace) -> None:
@@ -702,7 +827,10 @@ def _memory_dream(args: argparse.Namespace) -> None:
         sys.exit(1)
     listing: dict = {"proposals": [], "last_run": None, "state": {}}
     if db_path.exists():
-        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+        # Imported here so the split facade does not serve the name.
+        from kiro_crew.sqlite_uri import read_only_uri
+
+        conn = sqlite3.connect(read_only_uri(db_path.resolve()), uri=True)
         try:
             listing = memory_dream.read_list(conn)
         except (sqlite3.Error, StdlibSQLiteError):
@@ -722,6 +850,8 @@ def _memory_dream(args: argparse.Namespace) -> None:
         print(f"  [{p.get('kind')}] {safe_terminal_line(keys)}  (run {p.get('run')})")
         if p.get("changes"):
             print(f"    would change: {safe_terminal_line(', '.join(map(str, p['changes'])))}")
+        if p.get("kind") == memory_dream.KIND_MISLABELED:
+            print("    would relabel: source user_explicit -> consolidation, applies on_topic")
         if p.get("text"):
             print(f"    merged: {safe_terminal_line(str(p['text']))}")
     run = listing["last_run"]
@@ -894,6 +1024,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
     # a paused pager) must not keep every named-store operation waiting. The default
     # store keeps its path: its absence is a normal state, and nothing removes it.
     import_wrote_nothing = False
+    import_all_skipped = False
     with contextlib.ExitStack() as create_guard:
         if named_store_or_empty(store_name):
             create_guard.enter_context(memory_store_namespace_lock(read_only_ok=action != "import"))
@@ -943,6 +1074,15 @@ def _memory_verb(args: argparse.Namespace) -> None:
                         file=sys.stderr,
                     )
                     sys.exit(1)
+            if not any(collection in loaded for collection in _IMPORTED_COLLECTIONS):
+                # `{"hello": 1}` would otherwise report "Import complete" with 0 rows.
+                print(
+                    f"Error: {import_file} is not a Kiro Crew memory export: it has no "
+                    "'semantic' or 'episodic' list (write one with `kirocrew memory "
+                    "export`); nothing was imported.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             import_payload = loaded
         # Checked on the outcome, not payload shape: many list-shaped payloads write
         # nothing. If THIS import created a named store's database and no row landed,
@@ -1211,6 +1351,9 @@ def _memory_verb(args: argparse.Namespace) -> None:
                 print(f"  Semantic: {counts['semantic']}")
                 print(f"  Episodic: {counts['episodic']}")
                 print(f"  Skipped:  {counts['skipped']}")
+                if counts["skipped"] > 0:
+                    print(_import_skip_hint(store, counts["skipped"]), file=sys.stderr)
+                    import_all_skipped = not import_rows_landed
                 if (
                     counts["semantic"] > 0 or counts["episodic"] > 0
                 ) and store.has_pending_embeddings():
@@ -1262,4 +1405,9 @@ def _memory_verb(args: argparse.Namespace) -> None:
     # failed with its own error keeps that error. Outside the hold, so the lock is
     # released before the exit.
     if import_wrote_nothing:
+        sys.exit(1)
+    if import_all_skipped:
+        # The file held rows and none landed: a script running `memory import f &&
+        # next` must not read that as a success.
+        print(f"Error: no row in {import_file} was imported.", file=sys.stderr)
         sys.exit(1)

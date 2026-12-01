@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { KiroAccountStatusLine } from '../pages/developer/KiroAccountStatusLine'
 import { KIRO_SIGN_IN_PATH } from '../pages/developer/kiroSignInLink'
+import { SOURCES_QUERY_KEY } from '../pages/developer/KiroSignInSources'
 import { api, type KasLoginStatus } from '../api/client'
 
 vi.mock('../api/client', async importOriginal => {
@@ -38,6 +39,63 @@ describe('KiroAccountStatusLine', () => {
     renderWithProviders(<KiroAccountStatusLine />)
     await waitFor(() => expect(screen.getByTestId('kiro-account-status')).toHaveTextContent('Using your Kiro CLI sign-in'))
     expect(screen.queryByText('Not signed in')).toBeNull()
+  })
+
+  it.each([
+    [{ api_key_in_use: true, api_key_ignored: false }, 'Running on KIRO_API_KEY', false],
+    [{ api_key_in_use: false, api_key_ignored: true }, 'Not signed in', true],
+  ])('says what a KIRO_API_KEY does for the built-in engine (%o)', async (engine, expected, hint) => {
+    kasLoginStatus.mockResolvedValue({ ...SIGNED_IN, authenticated: false, provider: '', identity: '' })
+    const { queryClient } = renderWithProviders(<KiroAccountStatusLine />)
+    await waitFor(() => expect(screen.getByTestId('kiro-account-status')).toHaveTextContent('Not signed in'))
+    // With no key set, nothing about a key.
+    expect(screen.queryByTestId('kiro-account-api-key-ignored')).toBeNull()
+    act(() => { queryClient.setQueryData(['kas-bundle'], engine) })
+    // Not while another harness is the main one: an entry left from before a switch says nothing.
+    expect(screen.getByTestId('kiro-account-status')).toHaveTextContent('Not signed in')
+    expect(screen.queryByTestId('kiro-account-api-key-ignored')).toBeNull()
+    act(() => { queryClient.setQueryData(['kirocrewConfig'], { agent: { acp_backend: 'kas' } }) })
+    await waitFor(() => expect(screen.getByTestId('kiro-account-status')).toHaveTextContent(expected))
+    if (hint) expect(screen.getByTestId('kiro-account-api-key-ignored')).toHaveTextContent('To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.')
+    else expect(screen.queryByTestId('kiro-account-api-key-ignored')).toBeNull()
+  })
+
+  it('signed in with a KIRO_API_KEY set: says the sign-in is used instead, and names no setting', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_IN)
+    const { queryClient } = renderWithProviders(<KiroAccountStatusLine />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], { agent: { acp_backend: 'kas' } })
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false, api_key_ignored: true })
+    })
+    const line = await screen.findByTestId('kiro-account-api-key-ignored')
+    expect(line).toHaveTextContent('Your Kiro sign-in is used instead of KIRO_API_KEY.')
+    expect(line).not.toHaveTextContent('agent.kas_api_key_sign_in')
+  })
+
+  it.each([
+    [true, 'Using your Kiro CLI sign-in'],
+    [false, 'Not signed in'],
+  ])('on the Kiro CLI harness, says what Kiro Agent would run on (relay %s)', async (relay, expected) => {
+    kasLoginStatus.mockResolvedValue({ ...SIGNED_IN, authenticated: false, provider: '', identity: '' })
+    kasLoginSources.mockResolvedValue({
+      active: 'kiro_cli', kiro_cli_harness: true, relay_runs_on_kiro_cli: relay,
+      kiro_crew: { stored: false }, kiro_cli: { stored: true, usable: true },
+    } as unknown as Awaited<ReturnType<typeof api.kasLoginSources>>)
+    const { queryClient } = renderWithProviders(<KiroAccountStatusLine />)
+    // Before the sources answer the line already reads "Not signed in": wait for it.
+    await waitFor(() => expect(queryClient.getQueryData(SOURCES_QUERY_KEY)).toBeDefined())
+    await waitFor(() => expect(screen.getByTestId('kiro-account-status')).toHaveTextContent(expected))
+  })
+
+  it('on the Kiro CLI harness, follows the relay even when the kiro-cli login reads unknown', async () => {
+    kasLoginStatus.mockResolvedValue({ ...SIGNED_IN, authenticated: false, provider: '', identity: '' })
+    kasLoginSources.mockResolvedValue({
+      active: 'unknown', kiro_cli_harness: true, relay_runs_on_kiro_cli: true,
+      kiro_crew: { stored: false }, kiro_cli: { stored: true },
+    } as unknown as Awaited<ReturnType<typeof api.kasLoginSources>>)
+    const { queryClient } = renderWithProviders(<KiroAccountStatusLine />)
+    await waitFor(() => expect(queryClient.getQueryData(SOURCES_QUERY_KEY)).toBeDefined())
+    await waitFor(() => expect(screen.getByTestId('kiro-account-status')).toHaveTextContent('Using your Kiro CLI sign-in'))
   })
 
   it('says a sign-in store could not be read, instead of Not signed in', async () => {

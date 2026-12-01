@@ -603,7 +603,8 @@ OFF_CARD_SETS: Mapping[str, str] = {
     ),
     "ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD": (
         "who reads the project's AGENTS.md on a harness Crew loads steering for: the "
-        "harness from its working directory, or Crew's load. The file arrives either "
+        "harness from its working directory, or Crew's load (on claude, Claude Code "
+        "itself when the project's CLAUDE.md imports it). The file arrives either "
         "way, so a reader choosing a harness loses nothing; a wrong membership sends "
         "it twice or not at all, which is a defect"
     ),
@@ -629,6 +630,12 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "offered and the same switch works. The agent file's own `availableModels` is a "
         "different question, and it is on the card as an ineffective setting where it "
         "holds"
+    ),
+    "ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE": (
+        "how soon Crew's saved model list drops a model the harness stopped "
+        "advertising. A wrong membership offers a model the account is not served, or "
+        "drops one on a single cut-down answer, so it is a defect rather than a "
+        "feature a user would choose a harness by"
     ),
     "ACP_BACKENDS_ACP_RUNTIME": (
         "which transport starts a session: one shared process demuxed by AcpRuntime, or "
@@ -698,10 +705,11 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "silent compaction dropped would be withheld"
     ),
     "ACP_BACKENDS_COMPACTION_REPORTED": (
-        "whether the engine is sent the reply-format rules once per conversation and "
-        "again after a compaction, or with every message. The model has the rules "
-        "either way; outside the set each message carries one more copy, and a wrong "
-        "membership is a defect -- rules a silent compaction dropped would not return"
+        "whether the engine is sent the reply-format rules and the unchanged [RUNTIME] "
+        "and [PROJECT] lines once per conversation and again after a compaction, or "
+        "with every message. The model has them either way; outside the set each "
+        "message carries one more copy, and a wrong membership is a defect -- rules "
+        "a silent compaction dropped would not return"
     ),
     "ACP_BACKENDS_HARNESS_MANAGED_COMPACTION": (
         "what answers a full context on a harness Crew cannot hand /compact to. The "

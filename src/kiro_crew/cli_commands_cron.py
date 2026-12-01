@@ -60,6 +60,13 @@ from kiro_crew.validation import (
     MAX_SHORT_STRING,
 )
 
+# CHANNEL_ID_RE in plain words, for a refusal a person reads.
+_CHANNEL_ID_HINT = (
+    "a Slack channel ID starts with C, D, G or W followed by capital letters or "
+    "digits, like C0123ABC; in Slack, open the channel's details and copy the "
+    "Channel ID at the bottom"
+)
+
 
 def _format_schedule(schedule: object, *, tz_name: str = "") -> str:
     """Human-readable schedule description (CLI shows full date for 'at' jobs)."""
@@ -385,8 +392,8 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             _cron_add_fail("--at is outside the supported timestamp range")
 
     # ── Fields validated up front so an invalid value never strands a job ──
-    if channel and (len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(channel)):
-        _cron_add_fail(f"invalid channel ID format (expected {CHANNEL_ID_RE.pattern.strip('^$')})")
+    if channel and (len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(channel)):
+        _cron_add_fail(f"invalid channel ID format: {_CHANNEL_ID_HINT}")
     try:
         model = _cron_model(model)
     except ValueError as e:
@@ -502,6 +509,16 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         project_path = (getattr(args, "project_path", "") or "").strip()
         if project_path:
             fields["project_path"] = project_path
+        # The same for ``--on-tab-close``: only an add that names it carries it.
+        on_tab_close = getattr(args, "on_tab_close", None)
+        if on_tab_close is not None:
+            fields["on_tab_close"] = on_tab_close
+        # The same rule again: ``--no-header`` stores "" (no caption), and an
+        # empty ``--header`` keeps the default caption, as omitting it does.
+        if getattr(args, "no_header", False):
+            fields["header"] = ""
+        elif getattr(args, "header", None):
+            fields["header"] = args.header
         if folder_ref:
             # ── Folder: resolved after every vet and BEFORE add_job, the
             # position cron_add resolves it in. ``build_job`` is the store's
@@ -615,6 +632,28 @@ def _cron(args: argparse.Namespace) -> None:
             # A policy refusal (``raise PermissionError("...")``), not the OS:
             # keep it as it was rather than mislabel it an OS refusal.
             raise
+        # Deferred: a module-level name here would be served by the ``cli_commands``
+        # facade, whose name set is pinned.
+        from kiro_crew.cron_script import GrantEpochsMasked
+        from kiro_crew.sandbox_unavailable import agent_confinement_evidence
+
+        # macOS Seatbelt refuses the vault outright, so there the only sign of the
+        # sandbox is the confinement evidence; Linux binds a stand-in instead.
+        vault = os.fspath(config_dir() / ".vault")
+        in_sandbox = isinstance(exc, GrantEpochsMasked) or (
+            exc.filename is not None
+            and os.fsdecode(exc.filename).startswith(vault)
+            and agent_confinement_evidence() is not None
+        )
+        if in_sandbox:
+            print(
+                "Error: this command runs inside the agent sandbox, which hides the "
+                "secret vault, so it cannot retire the job's secret grant and nothing "
+                "was changed. Use the kirocrew-cron cron_remove tool, which the "
+                "gateway runs, the dashboard Schedule page, or your own terminal.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         where = exc.filename or "a Kiro Crew data file"
         print(
             f"Error: the OS refused this process access to {where} ({exc.strerror or exc}). "
@@ -737,6 +776,8 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                 detail += f"  managed by: {j.managed_by}"
             if j.project_path:
                 detail += f"  project: {j.project_path}"
+            if isinstance(j.header, str):
+                detail += f"  caption: {safe_terminal_line(j.header) if j.header else 'none'}"
             if j.member_id:
                 detail += f"  bot: {safe_terminal_line(j.member_id)}"
             print(f"      {detail}")
@@ -853,6 +894,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             "minimal_context",
             "hide_in_chat",
             "silent",
+            "on_tab_close",
         ):
             val = getattr(args, field, None)
             if val is not None:
@@ -865,9 +907,9 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                         kwargs[field] = ""
                         kwargs["thread_ts"] = ""
                         continue
-                    if len(val) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(val):
+                    if len(val) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(val):
                         print(
-                            f"Error: invalid channel ID format (expected {CHANNEL_ID_RE.pattern.strip('^$')})",
+                            f"Error: invalid channel ID format: {_CHANNEL_ID_HINT}",
                             file=sys.stderr,
                         )
                         sys.exit(1)
@@ -886,6 +928,11 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             kwargs["approval_mode"] = "" if args.approval_mode == "default" else args.approval_mode
         if getattr(args, "project_path", None) is not None:
             kwargs["project_path"] = args.project_path.strip()
+        # "" is no caption; None (``--header=``) is back to the default caption.
+        if getattr(args, "no_header", False):
+            kwargs["header"] = ""
+        elif getattr(args, "header", None) is not None:
+            kwargs["header"] = args.header or None
         if getattr(args, "model", None) is not None:
             try:
                 kwargs["model"] = _cron_model(args.model.strip())
@@ -1219,6 +1266,10 @@ def _cron_preview(args: argparse.Namespace) -> None:
         def set_session_mode(self, slot: str, mode: str) -> dict:
             self._suppressed("set_session_mode", slot=slot, mode=mode)
             return {"ok": True, "mode": mode}
+
+        def close_session(self, slot: str) -> dict:
+            self._suppressed("close_session", slot=slot)
+            return {"ok": True}
 
         def crew_log_append(self, type: str, data: dict, *, max_age_s: int | None = None) -> dict:
             self._suppressed("crew_log_append", type=type, data=data, max_age_s=max_age_s)

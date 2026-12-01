@@ -22,7 +22,7 @@ import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import rehypeRaw from 'rehype-raw'
-import rehypeKatex from 'rehype-katex'
+import { rehypeKatexLazy, subscribeKatex, katexGeneration, mayHoldMath } from './markdown/lazyKatex'
 import type { PluggableList } from 'unified'
 import type { Element as HastElement } from 'hast'
 import '../utils/hljs'
@@ -841,7 +841,7 @@ const REMARK_PLUGINS: PluggableList = [
 // hast conversion can overflow on it.
 // `rehypeSessionRefPunctuation` runs after the sanitizer so the marker it
 // stamps is the only one a session reference can carry into `MdAnchor` / `InlineCode`.
-const REHYPE_PLUGINS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeSessionRefPunctuation, rehypeKatex]
+const REHYPE_PLUGINS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeSessionRefPunctuation, rehypeKatexLazy]
 
 // User-message variant: base remark chain plus soft-break → hard-break.
 const REMARK_PLUGINS_WITH_BREAKS: PluggableList = [...REMARK_PLUGINS, remarkSoftBreaks]
@@ -860,7 +860,7 @@ const REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS = withTextPreviews(REMARK_PLUGINS
  *  block of the message after the message itself has re-armed its scan budget. */
 const TextPreviewsCtx = createContext(0)
 
-const REHYPE_PLUGINS_WITH_SOURCEPOS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeSessionRefPunctuation, rehypeKatex, rehypeSourcepos]
+const REHYPE_PLUGINS_WITH_SOURCEPOS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeSessionRefPunctuation, rehypeKatexLazy, rehypeSourcepos]
 // NOTE: remark plugin config is shared via REMARK_PLUGINS above (singleDollarTextMath:
 // false). The sourcepos variant only differs in the rehype chain.
 
@@ -1016,6 +1016,8 @@ const STREAMING_LINK_HOLD: RedactionMarkers = Object.freeze({
  */
 const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smooth, softBreaks, markers }: { text: string; sourcePos?: boolean; glow?: boolean; smooth?: boolean; softBreaks?: boolean; markers?: RedactionMarkers }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  // Parse again once KaTeX lands, only where the text may hold math.
+  useSyncExternalStore(mayHoldMath(text) ? subscribeKatex : noSubscribe, katexGeneration, katexGeneration)
   // A change to an app's text patterns moves this context, which re-parses.
   const textPreviews = useContext(TextPreviewsCtx) > 0 && !sourcePos
   const baseRehype = sourcePos ? REHYPE_PLUGINS_WITH_SOURCEPOS : REHYPE_PLUGINS
@@ -1282,13 +1284,13 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
     }
     case 'mermaid':
       return block.complete ? <MermaidBlock code={block.content} /> : (
-        <div className="my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
+        <div data-fills-bubble="" className="my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
       )
     case 'excalidraw':
       // Held back until the fence closes: a half-streamed scene is invalid JSON,
       // so attempting to draw it would only flash the raw-source fallback.
       return block.complete ? <ExcalidrawBlock code={block.content} /> : (
-        <div className="my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
+        <div data-fills-bubble="" className="my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
       )
     case 'code': {
       // A ```markdown / ```md / ```mdx fence (or an untagged one that is
@@ -1303,11 +1305,13 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
         const mdNode = <MarkdownContentCard content={block.content} lang={block.language} markers={markers} />
         return smooth ? <SmoothResize enabled={!block.complete}>{mdNode}</SmoothResize> : mdNode
       }
-      // `readOnlyCode`: the content is a record the reader must not be able to
-      // touch -- an approval's command awaiting authorization. EditableCodeBlock's
+      // `readOnlyCode` / `ReadOnlyCodeCtx`: the content is a record the reader
+      // must not be able to touch -- an approval's command awaiting
+      // authorization, or a message the user already sent. EditableCodeBlock's
       // Raw scratch editor edits a local copy that is never written back, so a
       // pencil there lets someone edit the block and then Approve the ORIGINAL
-      // command while looking at their edit. Plain CodeBlock keeps copy only.
+      // command while looking at their edit, or believe they edited their
+      // message. Plain CodeBlock keeps copy only.
       // `sourceStartLine` (the block's first content line in the raw source)
       // is the handle line-anchored code commenting keys on — see
       // codeComments.ts. Only meaningful where source positions are on

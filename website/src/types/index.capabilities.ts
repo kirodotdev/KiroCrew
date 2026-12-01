@@ -144,6 +144,9 @@ export interface Skill {
    *  SKILL.md path.  Empty list means no agent loads it via kiro-cli's
    *  native ``skill://`` loader (it may still load via Kiro Crew text-injection). */
   loaded_by_agents?: string[]
+  /** Other keys the catalog resolves to this row (a qualified `kiro-user/` spelling, or
+   *  the key of a duplicate row folded into it). Absent when there are none. */
+  aliases?: string[]
 }
 
 /** Response shape for GET /api/skills/budget — the control-plane cost data. */
@@ -172,6 +175,13 @@ export interface SkillBudgetResponse {
   window_days: number
   total_chars: number
   rows: SkillBudgetRow[]
+  /** The startup `[Skills:]` index, computed for the default agent with no
+   *  project open: its character allowance, and how many on-demand skills it
+   *  names of how many. Both counts are null when the index could not be
+   *  rendered; all three are absent from an older gateway. */
+  index_budget_chars?: number
+  index_listed?: number | null
+  index_total?: number | null
 }
 
 /** A single entry in a skill folder's tree listing. */
@@ -483,6 +493,11 @@ export interface McpServer {
    *  The table locks its Kiro Crew switch on and offers no Uninstall, and the
    *  backend refuses turning it off or removing it. */
   builtin?: boolean
+  /** The installed app whose manifest declares this server (`{app}:{server}`).
+   *  The agent rebuild re-derives it from the manifest, so Uninstall cannot
+   *  stick and the row has none; its Kiro Crew switch still works. Absent on
+   *  every other row. */
+  app?: string
   /** Which config switched the row off, from the backend — never inferred from
    *  `enabled` + `kirocrewManaged`. `kirocrew`: a disable in Kiro Crew's own
    *  store, which the Kiro Crew scope badge + Apply lifts (the consent step).
@@ -490,6 +505,10 @@ export interface McpServer {
    *  shared Kiro MCP config the IDE edits, or a provider global), so the row is
    *  inert here; a row disabled in both reads `shared`. `null` when enabled. */
   disabledIn?: 'shared' | 'kirocrew' | null
+  /** On a `kirocrew` row only: the list switched this server off while it ran and its
+   *  launch (command, arguments, env, URL) is unchanged since, so All on may turn it
+   *  back on. A registry install or custom add nobody switched on never has it. */
+  switchedOffWhileOn?: boolean
   /** The file to edit to re-enable a `shared` row, home collapsed to `~`, when
    *  the backend can name it; `null` when it cannot. */
   disabledInFile?: string | null

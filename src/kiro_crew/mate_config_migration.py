@@ -40,6 +40,7 @@ from kiro_crew.mate_config import (
     MateConfigError,
     _resolved_source_spec,
     has_mate_config,
+    mate_id_of_file,
     source_agents_dir,
     write_mate_spec,
 )
@@ -119,11 +120,16 @@ def _read_ledger() -> dict[str, Any]:
 
 
 def _write_ledger(data: dict[str, Any]) -> None:
-    from kiro_crew.atomic_write import atomic_write
+    """Rewrite the ledger in place; every caller holds ``mate_ledger_lock.ledger_lock``.
+
+    A running Linux sandbox bind-mounts the ledger read-only, and a rename over it
+    would detach that seal, so the record keeps its inode.
+    """
+    from kiro_crew.atomic_write import rewrite_in_place
 
     path = _ledger_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, json.dumps(data, indent=2) + "\n", restrict_to_owner=True)
+    rewrite_in_place(path, json.dumps(data, indent=2) + "\n", restrict_to_owner=True)
 
 
 def _names(data: dict[str, Any]) -> set[str]:
@@ -1248,9 +1254,9 @@ def repair_partial_platform_servers() -> list[str]:
     except OSError:
         return repaired
     for path in files:
-        name = path.stem
-        if is_mate_service_agent(name):
-            # The generated conductor and worker specs share the folder.
+        name = mate_id_of_file(path)
+        if not name or is_mate_service_agent(name):
+            # Not a Bot's own file; the generated conductor and worker specs share the folder.
             continue
         try:
             with agents_spec_lock(path.parent):

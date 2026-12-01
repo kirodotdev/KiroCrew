@@ -164,6 +164,7 @@ _EXPORTS: dict[str, str] = {
     "_is_kill_by_name_program": "argv_floor",
     "_is_push_to_protected_branch": "argv_floor",
     "_is_self_cloud_destructive": "argv_floor",
+    "_is_self_cron_remove": "argv_floor",
     "_is_self_gateway_restart": "argv_floor",
     "_is_self_kill": "argv_floor",
     "_is_self_module_flag": "argv_floor",
@@ -457,6 +458,7 @@ _EXPORTS: dict[str, str] = {
     "_resolved_spellings": "paths",
     "_run_resolution_bounded": "paths",
     "_stall_prefix": "paths",
+    "caller_canonicalised": "paths",
     "canonical_path_refusal": "paths",
     "crew_home_prefixes": "paths",
     "is_sensitive_bash_command": "paths",
@@ -684,14 +686,17 @@ def _submodule(module: str) -> ModuleType:
     otherwise reroute every read of every security gate here to that patch for as
     long as it is installed.
 
+    An owner whose spec is still ``_initializing`` goes to ``import_module`` too: on
+    another thread its names may be unbound, and the import system waits that out.
+
     A mapping of resolved owners kept in this module would be the second storage
     location this package exists to remove.
     """
     module_name = f"{__name__}.{module}"
-    try:
-        return sys.modules[module_name]
-    except KeyError:
+    stored = sys.modules.get(module_name)
+    if stored is None or getattr(getattr(stored, "__spec__", None), "_initializing", False):
         return importlib.import_module(module_name)
+    return stored
 
 
 def _owner(name: str) -> ModuleType:
@@ -821,6 +826,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _is_kill_by_name_program,
         _is_push_to_protected_branch,
         _is_self_cloud_destructive,
+        _is_self_cron_remove,
         _is_self_gateway_restart,
         _is_self_kill,
         _is_self_module_flag,
@@ -1123,6 +1129,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _ResolvedRoots,
         _run_resolution_bounded,
         _stall_prefix,
+        caller_canonicalised,
         canonical_path_refusal,
         crew_home_prefixes,
         is_sensitive_bash_command,

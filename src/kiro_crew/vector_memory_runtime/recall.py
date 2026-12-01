@@ -14,8 +14,9 @@ import logging
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import memory_recall_filters as recall_filters
-from kiro_crew import memory_v2
+from kiro_crew import memory_usage, memory_v2
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE, enter_work_phase
+from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery, _RecallSpaceChanged
@@ -143,7 +144,7 @@ def recall(
         signature = store.recorded_embedding_space()
     enter_work_phase("embed")
     vector = (
-        store._try_embed(query_text, PRIORITY_INTERACTIVE)
+        store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
         if query_text.strip() and cap > 0 and store.embed_fn
         else None
     )
@@ -206,7 +207,9 @@ def recall_once(
             evidence["filters"] = filters.describe()
         if store.algorithm_version == "v2":
             evidence["operating_point"] = v2_operating_point(
-                store.recorded_embedding_space(), embed_fn=store.embed_fn
+                store.recorded_embedding_space(),
+                embed_fn=store.embed_fn,
+                instructed=_embedding.query_is_instructed(query.vector),
             )
         return evidence
 
@@ -320,13 +323,16 @@ def recall_once(
     # Recall is the only way a private store's or a non-default workspace's
     # lessons reach the model, so they stay in the payload.
     lessons_share = cap // 3
-    lessons = (
-        ""
-        if filters is not None and not filters.wants("lesson")
-        else store.get_lessons_context(
-            query_text, cap=lessons_share, project_dir=project_dir, recall_query=query
+    # The lesson block notes its rows when it renders; they count only if the
+    # bounded payload below still carries the block.
+    with memory_usage.collect() as lesson_uses:
+        lessons = (
+            ""
+            if filters is not None and not filters.wants("lesson")
+            else store.get_lessons_context(
+                query_text, cap=lessons_share, project_dir=project_dir, recall_query=query
+            )
         )
-    )
     # Over the share means the one top-ranked lesson alone did not fit, so it
     # is shortened behind an in-text marker rather than dropped: an empty block
     # reads the same as "no lesson matched", exactly when the best match is the
@@ -368,4 +374,12 @@ def recall_once(
     )
     with store._db_lock:
         store._check_recall_query(query)
+    if store.algorithm_version == "v2":
+        # Noted only now: a space change above discards this answer for a retry,
+        # and only the rows the bounded payload returns were used.
+        evidence = result.get("retrieval") or {}
+        rows = [*(evidence.get("facts") or ()), *(evidence.get("episodes") or ())]
+        store._touch_last_accessed([row["id"] for row in rows if row.get("id")])
+        if result.get("lessons_context"):
+            memory_usage.replay(lesson_uses)
     return result

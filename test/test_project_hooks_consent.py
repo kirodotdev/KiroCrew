@@ -550,7 +550,7 @@ def test_a_writer_never_rewrites_an_unreadable_store(layout):
 
 def test_only_a_live_bots_file_withholds_folder_hooks(layout, tmp_path, monkeypatch):
     # A deleted Bot's leftover file yields to the folder agent, as the projection
-    # does (kas._bot_owns_mate_file); a live Bot's own file wins.
+    # does (kas_spec_projection._bot_owns_mate_file); a live Bot's own file wins.
     import kiro_crew.mate_capabilities as mate_caps
 
     _home, _user, checkout = layout

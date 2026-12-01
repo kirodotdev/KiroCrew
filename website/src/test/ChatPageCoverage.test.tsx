@@ -30,7 +30,7 @@
  * false so the scroll-to-bottom affordance renders. Nothing else about the page
  * is faked: grouping, the render dispatch and the handlers run for real.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
 import { render, screen, act, waitFor, fireEvent, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
@@ -391,7 +391,7 @@ const rows = () => document.body.querySelectorAll('[data-display-index]')
 
 /** Records sessionStorage writes so a hand-off that is consumed (and deleted)
  *  in the same tick is still observable. */
-const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+let setItemSpy: MockInstance<Storage['setItem']>
 
 beforeEach(() => {
   queueProps = null
@@ -403,7 +403,7 @@ beforeEach(() => {
   defaultAgentRowProps = null
   modelDropdownProps = null
   sessionStorage.clear()
-  setItemSpy.mockClear()
+  setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
   window.history.replaceState({}, '', '/chat')
   for (const k of Object.keys(apiMocks)) delete apiMocks[k]
   pinsListMock.mockReset().mockResolvedValue({ pins: [] })
@@ -760,8 +760,13 @@ describe('ChatPage renderMessage — role dispatch', () => {
       msg('notice', 'anchor row', { ts: 'n1' }),
     ])
     await waitFor(() => expect(shown()).toContain('anchor row'))
-    expect(shown()).not.toContain('later please')
-    expect(shown()).not.toContain('may I run ls?')
+    // The page reads loaded while still empty, so the approval that comes with
+    // these rows is new and the live region speaks it. The region is not a row.
+    const spoken = 'Kiro Crew is waiting for your approval: may I run ls?'
+    expect(Array.from(document.querySelectorAll('[aria-live]'), r => r.textContent)).toContain(spoken)
+    const page = shown().replace(spoken, '')
+    expect(page).not.toContain('later please')
+    expect(page).not.toContain('may I run ls?')
   })
 
   it('renders a nudge row as its own auto-nudge card, not an assistant bubble', async () => {

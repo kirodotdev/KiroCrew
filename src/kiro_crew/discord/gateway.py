@@ -19,7 +19,7 @@ import logging
 import weakref
 from typing import TYPE_CHECKING
 
-from kiro_crew.discord.client import DiscordClient
+from kiro_crew.discord.client import DiscordClient, _resolve_proxy
 from kiro_crew.discord.commands import application_command_payload
 from kiro_crew.discord.transport import DiscordTransport
 from kiro_crew.discord.transport_dispatch import _CHANNEL, DiscordDispatcher
@@ -410,6 +410,8 @@ async def maybe_start_discord(orch: "GatewayOrchestrator") -> "DiscordClient | N
         )
         client = DiscordClient(
             token=bot_token,
+            # Reading the OS proxy settings blocks, so it runs off the loop.
+            proxy=await asyncio.to_thread(_resolve_proxy) or "",
             on_interaction=dispatcher.on_interaction,
             enable_guild_threads=bool(allowed_threads or allowed_channels),
         )

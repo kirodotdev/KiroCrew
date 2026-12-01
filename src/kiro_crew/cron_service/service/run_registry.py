@@ -84,7 +84,7 @@ def retire_finished_session_key(self: CronService, job_id: str, session_key: str
     """Retire ``session_key`` unless the job's live run registered it and still needs it.
 
     For a cleanup that runs after a finished run, outside any run's claim: the last
-    sub-agent's idle cleanup. A stable key (a persistent job's, a sequence step's)
+    sub-agent's idle cleanup. A stable key (a persistent job's, or its sequence step's)
     is re-attributed to each run that registers it, so a newer run of the job may
     own it now, waiting for the permit or already holding it. That run's reap and
     cancel targeting needs the key, and its own finalizer retires it
@@ -178,6 +178,20 @@ def discard_finished_run(self: CronService, job_id: str) -> bool:
 def running_since(self: CronService, job_id: str) -> float | None:
     """Return the epoch start time of a running job, or None (:meth:`RunClaims.running_since`)."""
     return self._runs.running_since(job_id)
+
+
+def run_waiting_until(self: CronService, job_id: str) -> float | None:
+    """Return the epoch time a job's claimed run starts executing, or None.
+
+    Set while the run waits out its jitter: the job is claimed, so
+    :meth:`is_running` is true, and it has executed nothing. None for a job with
+    no run, a run that is executing, and a run ``cancel()`` or the reaper has
+    taken (as :meth:`running_since`).
+    """
+    claim = self._runs.claims.get(job_id)
+    if claim is None or claim.taken:
+        return None
+    return claim.waiting_until
 
 
 def run_trigger(self: CronService, job_id: str) -> str | None:

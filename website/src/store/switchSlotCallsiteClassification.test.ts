@@ -42,7 +42,6 @@ const PINNED: Record<string, Counts> = {
   'src/components/commandBar/useCommandBarOverlayActivation.ts': { gesture: 0, announced: 0, keepTarget: 1, plain: 0, reason: 'create path keeps target on the create/fetch race' },
   'src/apps/issue-radar/lib/agentSession.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 2, reason: 'awaited unwrap() flows with their own catch/recovery' },
   'src/apps/issue-radar/views/CrewPageView.tsx': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'awaited unwrap() with page-level error handling' },
-  'src/apps/papyrus/CoAuthorPanel.tsx': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'panel binds to a slot supplied programmatically' },
   'src/components/AgentSwitchNoticeBanner.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'the Open session button on a background follow-up run announces' },
   'src/components/ChatInput.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'mic-owner status-row click announces' },
   'src/components/ImportSessionItem.tsx': { gesture: 1, announced: 1, keepTarget: 1, plain: 0, reason: 'on upload the just-imported slot is new, so a 404 is a create/fetch race (#6309); the shell notice\'s later Open is a click, so it announces and is a gesture' },
@@ -50,13 +49,13 @@ const PINNED: Record<string, Counts> = {
   'src/components/notifications/NotificationDetailPanel.tsx': { gesture: 3, announced: 3, keepTarget: 0, plain: 0, reason: 'go-to-chat buttons announce; the two to-chat hand-offs open through openCreatedSlot' },
   'src/hooks/useOwnSlotChat.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'binds an embedded chat (artifact companion, app SDK ChatPanel) to a slot its host supplied; awaited unwrap() reports a 404 to the host and shows other failures' },
   'src/hooks/useKeyboardShortcuts.ts': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'keyboard session jump announces' },
-  'src/hooks/useSceneInteraction.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'worlds-scene click announces' },
   'src/hooks/useSessionActions.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'switches to a just-created slot (data.key)' },
   'src/lib/crewDeepLink.ts': { gesture: 0, announced: 1, keepTarget: 0, plain: 0, reason: 'a crew deep link the hub forwarded opens its session in this pane: a gone chat is announced, and a link from outside is not a gesture in this window' },
-  'src/pages/ChatPage.tsx': { gesture: 2, announced: 2, keepTarget: 1, plain: 1, reason: 'flyout row + split-collapse announce; the split-collapse site is a gesture only for a pane\'s open-full click, not the grid collapsing itself; create path keeps target; the plain site is the comment-batch send moving to the tab it targets, which reports its own verdict' },
+  'src/pages/ChatPage.tsx': { gesture: 3, announced: 3, keepTarget: 1, plain: 1, reason: 'flyout row + split-collapse + the failed-open notice\'s Retry announce, and the Retry is a gesture; the split-collapse site is a gesture only for a pane\'s open-full click, not the grid collapsing itself; create path keeps target; the plain site is the comment-batch send moving to the tab it targets, which reports its own verdict' },
   'src/pages/ChatSidebar.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'the site opens a LISTED row the way that row\'s own click does, so it announces: the broadcast panel\'s "Not confirmed · open"' },
   'src/pages/chat-sidebar/CrewGroups.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'the crew header\'s attention button opens a LISTED row the way that row\'s own click does, so it announces' },
   'src/pages/chat-sidebar/SessionRow.tsx': { gesture: 3, announced: 3, keepTarget: 0, plain: 0, reason: 'every site is a gesture on a LISTED session row, so all three announce: the row\'s keyboard activation, its click, and the source chip\'s onActivateSlot' },
+  'src/pages/chat-sidebar/create.ts': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'an app-contributed New menu row opens the session it just created, once that create settles with the person still where they clicked' },
   'src/pages/chat-sidebar/folderBlocks.tsx': { gesture: 2, announced: 2, keepTarget: 0, plain: 0, reason: 'every site is a gesture on a LISTED folder, so both announce: the two ways to reach a folder\'s conductor -- the item in both folder menus and the chat button in the folder row\'s own hover cluster' },
   'src/pages/chat/ChatInput.tsx': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: '`/fork` opens the fork it just made (only when forkMayOpen allows), awaited the way the transcript Fork is' },
   'src/pages/chat/SubagentRunCard.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'run-card session link announces' },
@@ -131,6 +130,34 @@ describe('switchSlot call-site classification ratchet (#6372)', () => {
     // One deep equal: a new file, a moved site, or a class change all surface
     // here with the file name in the diff.
     expect(actual).toEqual(expected)
+  })
+
+  // PICK (`pick: true`) is a third decision, beside GESTURE: the person asked
+  // for this session by a link or from another window, which no move count
+  // records when it is already active, so `noLaterPick` counts it in
+  // `pickedOpens`. It is not a gesture, so it reads no cron note. A new site
+  // that opens a session the person asked for from outside this window's own
+  // gestures is classified here as well.
+  it('marks pick exactly on the opens a person asks for by a link or from another window', () => {
+    const seen: Record<string, number> = {}
+    for (const file of walk(SRC)) {
+      const lines = readFileSync(file, 'utf-8').split('\n')
+      let picks = 0
+      for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trimStart()
+        if (trimmed.startsWith('*') || trimmed.startsWith('//')) continue
+        for (let idx = lines[i].indexOf('dispatch(switchSlot('); idx !== -1; idx = lines[i].indexOf('dispatch(switchSlot(', idx + 1)) {
+          const window = [lines[i].slice(idx), lines[i + 1] ?? '', lines[i + 2] ?? ''].join('\n').slice(0, 260)
+          if (window.includes('pick: true')) picks++
+        }
+      }
+      if (picks > 0) seen['src/' + file.slice(SRC.length + 1).replaceAll('\\', '/')] = picks
+    }
+    expect(seen).toEqual({
+      'src/lib/crewDeepLink.ts': 1,
+      'src/shell/appShell.tsx': 1,
+      'src/shell/nav/openInAppPath.ts': 1,
+    })
   })
 
   // The ratchet above counts `dispatch(switchSlot(` sites, so a hand-off that

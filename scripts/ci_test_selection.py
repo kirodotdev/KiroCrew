@@ -17,11 +17,13 @@ Tiers, first match wins
        verdict `full`)
     B  the map links it to a changed file reached by at most `narrow_reach_max`
        test files (for a file with a `functions` table, the test files that
-       ran the functions the diff touches: `ci_test_map.py`, "Function level")
+       ran the functions the diff touches: `ci_test_map.py`, "Function level"),
+       or to the backend of a built-in app a changed file is part of (below)
     C  the map links it to a changed file reached by more
     D  it names a changed module (`git grep`: the dotted name, or
        `from <package> import <leaf>` with any spacing, a wrapped import
-       confirmed by `ast`)
+       confirmed by `ast`), or the backend package of a built-in app a changed
+       file is part of
     E  it sits in the same folder as a changed file
     F  the bundle's `cochange` table links it to a changed file, or it is in the
        same package (`src/kiro_crew/<pkg>/...` vs `test_<pkg>*.py` or a `<pkg>/`
@@ -40,6 +42,18 @@ every link is file-level. An optional `guard` table (`[test file]`,
 guard scan, which costs seconds; without it the scan runs. A test the diff adds
 or edits is tier A or a fall-back either way.
 
+A built-in app's backend
+------------------------
+A file under `src/kiro_crew/apps/builtins/<app>/backend/` links every test file
+the map ties to any file of that same `backend/`, as one changed file (B or C by
+the same reach), and the grep for D also looks for the package
+`kiro_crew.apps.builtins.<app>.backend`. A backend is one import unit: its
+package and its route facade import their parts, and a check the facade runs at
+import spans them, so a change to one part can fail every test that imports any
+of it. The map cannot show that: a module body runs once per worker, so only the
+first test to import it is credited, and a test that boots the dashboard reaches
+the backend through the app registry, by name.
+
 `scripts/ci_test_selection_rates.json` gives each tier an upper-95% bound on its
 diff-caused failure rate; a tier is skippable when that bound is below `y`.
 
@@ -51,7 +65,14 @@ The verdict (`--out`)
      "would_skip": [test file, ...], "would_run_share": float,
      "covered": {status letter: rows, "added_test": test files},
      "unknown": {"new": files, "never_runs": files, "held": files},
-     "windows": {"verdict", "reason", "run": [test file, ...], "would_run_share"}}
+     "windows": {"verdict", "reason", "run": [test file, ...], "would_run_share"},
+     "timings": {"load": s, "readers": s, "score": s, "modified_py": count}}
+
+`timings` says where a scored diff's time went, in seconds: `load` reading and
+checking the bundle, `readers` the scans for the tests that read a changed doc
+or frontend path, `score` all of the scoring, those two included; and
+`modified_py`, the modified `.py` files of the diff. A diff that was not scored
+has none. Nothing reads them to decide anything.
 
 `covered` counts, by git status letter (`A` added, `D` deleted, `M` modified,
 `R` renamed), the changed docs and frontend paths whose readers took the place
@@ -86,6 +107,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -320,6 +342,20 @@ def check_checkout(head: str, root: Path) -> None:
         raise ValueError(f"the checkout is not --head {head}, so its test tree is not head's")
 
 
+_APP_BACKEND = re.compile(r"src/kiro_crew/apps/builtins/[A-Za-z0-9_]+/backend/")
+
+
+def app_backend(path: str) -> str | None:
+    """The `src/kiro_crew/apps/builtins/<app>/backend/` folder `path` is part of, or None."""
+    found = _APP_BACKEND.match(path)
+    return found.group(0) if found else None
+
+
+def backend_package(backend: str) -> str:
+    """`src/kiro_crew/apps/builtins/<app>/backend/` -> `kiro_crew.apps.builtins.<app>.backend`."""
+    return backend.removeprefix("src/").rstrip("/").replace("/", ".")
+
+
 def _package(path: str) -> str | None:
     if not path.startswith("src/kiro_crew/"):
         return None
@@ -382,7 +418,18 @@ def score(
     for path in paths:
         linked = {indexed[i] for i in ctm.linked_tests(test_map, path, (functions or {}).get(path))}
         (narrow if len(linked) <= narrow_reach_max else broad).update(linked)
-    named = grep(sorted({m for p in paths if (m := module_name(p))}))
+    # A built-in app's backend is one import unit ("A built-in app's backend" above).
+    backends = sorted({b for p in paths if (b := app_backend(p))})
+    for backend in backends:
+        linked = {
+            indexed[i]
+            for executed, hits in test_map["files"].items()
+            if executed.startswith(backend)
+            for i in hits
+        }
+        (narrow if len(linked) <= narrow_reach_max else broad).update(linked)
+    modules = {m for p in paths if (m := module_name(p))} | {backend_package(b) for b in backends}
+    named = grep(sorted(modules))
     changed_tests = {p for p in paths if ctm.is_test_file(p)}
     # An edited test file is tier A itself; it ties none of its siblings to the diff.
     folders = {p.rsplit("/", 1)[0] for p in paths if "/" in p and p not in changed_tests}
@@ -490,12 +537,15 @@ def bounded(work: Callable[[], T], timeout: float) -> T:
 
 def _score_args(args: argparse.Namespace, grep: Grep) -> tuple[dict[str, Any], dict[str, Any]]:
     """`(base, head and bundle_commit, the verdict body)` for one diff."""
+    started = time.monotonic()
     root = Path(args.root).resolve()
     meta: dict[str, Any] = {"base": None, "head": None}
     for key in meta:
         if getattr(args, key):
             meta[key] = rev_parse(getattr(args, key), root)
+    loading = time.monotonic()
     bundle = load_bundle(Path(args.bundle))
+    loaded = time.monotonic() - loading
     skippable, narrow_reach_max = load_rates(Path(args.rates))
     if meta["head"]:
         check_checkout(meta["head"], root)
@@ -536,6 +586,14 @@ def _score_args(args: argparse.Namespace, grep: Grep) -> tuple[dict[str, Any], d
         )
     except Exception as exc:  # noqa: BLE001  (its failure is a `full` Windows verdict)
         body["windows"] = windows.full(f"error: {type(exc).__name__}: {exc}")
+    body["timings"] = {
+        "load": round(loaded, 2),
+        "readers": round(rule.seconds, 2),
+        "score": round(time.monotonic() - started, 2),
+        "modified_py": sum(
+            1 for status, paths in changes if status == "M" and paths[-1].endswith(".py")
+        ),
+    }
     return {**meta, "bundle_commit": bundle.get("commit") or None}, body
 
 
@@ -577,7 +635,16 @@ def _windows_block(
         score=lambda part: tiered(part, within=named),
         readers=rule.tests(data) if rule is not None and data else (),
         unknown=[t for kind in ctm.unknown_tests(tests[0], counts, ()).values() for t in kind],
+        source=(lambda path: _head_text(root, path)) if base and head else None,
     )
+
+
+def _head_text(root: Path, path: str) -> str | None:
+    """A file's text in the checkout, which is the head's (`check_checkout`); None when absent."""
+    try:
+        return (root / path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
 
 
 def run(args: argparse.Namespace, grep: Grep = git_grep) -> dict[str, Any]:

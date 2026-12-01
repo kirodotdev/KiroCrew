@@ -21,6 +21,10 @@ import InfoTip from '../../components/InfoTip'
 import { SlotProvider } from '../../providers/SlotContext'
 import { useConnected } from '../../hooks/useConnected'
 import { consumeSideChatSeed, readSideChatDraft, restoreSideChatDraft, writeSideChatDraft, writeSideChatFiles, writeSideChatPastes, useSideChatDraft } from '../../chat-core/composer/sideChatDrafts'
+import { useSelectionQuoteAsk } from '../../chat-core/composer/selectionActions'
+import FlyingQuote from '../../components/FlyingQuote'
+import { focusComposerElement } from './composerFocus'
+import { isTouchDevice } from '../../utils/isTouchDevice'
 import { useSideChatUploads } from './useSideChatUploads'
 import type { PasteBlock } from '../../utils/pasteTokens'
 import { buildOutgoingTurn, isEmptyTurn } from '../../chat-core/composer/outgoingTurn'
@@ -233,7 +237,11 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
     id: 'assistant',
     roles: ['assistant', 'streaming'],
     render: (m, ctx) => {
-      const bubble = renderAssistantBubble(m, ctx, undefined, { redactionSlot: slot, messageTs: m.role === 'streaming' ? undefined : m.ts })
+      const bubble = renderAssistantBubble(m, ctx, undefined, {
+        redactionSlot: slot,
+        messageTs: m.role === 'streaming' ? undefined : m.ts,
+        quoteHint: i18nT('components.selectionToolbar.quote_hint_side'),
+      })
       return bubble === null ? null : ctx.wrapper(bubble)
     },
   }], [slot])
@@ -366,8 +374,9 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
    *
    *  This is the ONLY way an async callback may write a draft. Every writer
    *  of the draft, and why each lands on the right slot:
-   *  - typing / follow-up chips / `send`'s clear → `setDraft` → the slot the
-   *    panel shows at that moment, which is the slot the user is acting on;
+   *  - typing / follow-up chips / a selection Quote / `send`'s clear →
+   *    `setDraft` → the slot the panel shows at that moment, which is the slot
+   *    the user is acting on;
    *  - the Select-to-Ask seed → `seedSideChatDraft(slot, …)` writes the store
    *    entry of the slot that was asked about, mounted panel or not;
    *  - a cancelled queue card's release → read from `slotSide[slot]` for the
@@ -405,6 +414,20 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
    *  composer through it (`[data-composer-input]`, textarea or Lexical div) instead of a
    *  dedicated ref prop on ChatInput. */
   const composerWrapRef = useRef<HTMLDivElement | null>(null)
+
+  // Quote on selected side-reply text: the main chat's seam
+  // (chat-core/composer/selectionActions) bound to THIS composer, so the quote
+  // lands here, unsent, with the same blockquote and flight. No Ask: it would
+  // seed the panel the reader is already in.
+  const revealSideComposer = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = composerWrapRef.current?.querySelector<HTMLElement>('[data-composer-input]')
+      if (!el) return
+      if (isTouchDevice()) el.scrollIntoView?.({ block: 'nearest' })
+      else focusComposerElement(el)
+    })
+  }, [])
+  const { onQuote, quoteFlight, endQuoteFlight } = useSelectionQuoteAsk({ setInput: setDraft, revealComposer: revealSideComposer })
 
   // Drain any text a cancel released, from EITHER convergence path. Merged, not
   // replaced: the released text has no other home once the server let it go, and
@@ -1052,6 +1075,7 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
         onFileOpen={onFileOpen}
         onFolderOpen={onFolderOpen}
         onArtifactOpen={onArtifactOpen}
+        onQuote={onQuote}
         transcript={{
           sessionId: `side:${slot}`,
           announcement,
@@ -1159,6 +1183,8 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
           />
         </div>
       )}
+      {/* Quote transit: the selection flies into this composer (the main chat's flight). */}
+      {quoteFlight && <FlyingQuote text={quoteFlight.text} from={quoteFlight.from} targetRef={composerWrapRef} onComplete={endQuoteFlight} />}
       {/* The REAL native composer, scoped to this session's slot. The wrapper
           carries the Select-to-Ask mount signal (an attribute, not the
           aria-label: the label is translated, so a selector built from its

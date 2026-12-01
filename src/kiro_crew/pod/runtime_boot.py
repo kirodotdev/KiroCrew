@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 from kiro_crew import pinned_fs
+from kiro_crew.inherited_signal_ignores import kept_across_exec
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.pod import env_overrides, launchd
 from kiro_crew.pod import provision as prov
@@ -339,7 +340,8 @@ def exec_in_pod(cfg: PodConfig, name: str, argv: list[str]) -> int:
         # caller, so the command's exit code never reaches it (see boot).
         return _run_in_pod_as_child(bin_path, argv, env)
     try:
-        os.execve(str(bin_path), [str(bin_path), *argv], env)
+        with kept_across_exec():
+            os.execve(str(bin_path), [str(bin_path), *argv], env)
     except OSError as exc:  # pragma: no cover - exec failure is environmental
         print(f"FATAL: could not exec {bin_path}: {exc}")
         return 70
@@ -668,6 +670,23 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             f"{home_dir / 'os-home'} for a replaced component, then "
             f"`kirocrew pod down {name}` and bring it up again.",
         )
+    # ``build_pod_env`` points the child's ``KIRO_HOME`` at ``<pod home>/kiro``, and
+    # kiro-cli 3.x takes its first lock at ``$KIRO_HOME/settings/cli.json.lock``
+    # without creating that folder from inside the pod's sandbox, so the folder must
+    # exist before the bootstrap probe below spawns the child. Build both levels
+    # here, with the same link refusal and owner-only mode as the pod home itself.
+    try:
+        runtime._ensure_pod_dir(home_dir / "kiro", what="pod kiro home")
+        runtime._ensure_pod_dir(home_dir / "kiro" / "settings", what="pod kiro settings")
+    except PodError as exc:
+        return _refuse(
+            cfg,
+            name,
+            EXIT_REFUSED_UNRECOVERABLE,
+            f"{exc}. Refusing to boot without a verified pod kiro home -- the pod's "
+            f"kiro-cli would write its settings outside the pod. Inspect {home_dir / 'kiro'} "
+            f"for a replaced component, then `kirocrew pod down {name}` and bring it up again.",
+        )
     # Past every terminal refusal: clear any marker an earlier refused boot left,
     # so the record means "the LAST boot refused" rather than "a boot once did".
     _clear_refusal(cfg, name)
@@ -777,5 +796,6 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             pod_env,
             gateway_pid_record=runtime_attestation._pod_pid_record_path(cfg, name, port),
         )
-    os.execve(str(bin_path), [str(bin_path), *argv], pod_env)
+    with kept_across_exec():
+        os.execve(str(bin_path), [str(bin_path), *argv], pod_env)
     return 0  # unreachable on success

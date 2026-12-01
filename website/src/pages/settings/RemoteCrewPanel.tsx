@@ -29,9 +29,10 @@
  * `RemoteCrewPanelSections.tsx` (the sections and the Add Crew modal) and
  * `RemoteCrewPanelCrewRow.tsx` (one crew row, the turn-API URL field).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import SharedCrewsCards from '../../components/SharedCrewsCards'
+import { subscribeRemoteCrewPanelAdd } from '../../components/remoteCrewsWindowStore'
 import {
   Server,
   RefreshCw,
@@ -87,6 +88,7 @@ import { copyToClipboard } from '../../utils/clipboard'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { removeWarm, setCrewEditForm, setCrewLaunchDraft, dropLaunchedCrewDraft, type CrewLaunchDraft } from '../../store/instancesSlice'
 import { setCrewEnabled } from '../../lib/crewEnabled'
+import { clearConnectBackoff } from '../../lib/connectBackoff'
 import { i18nT } from '../../i18n/t'
 import { Trans } from 'react-i18next'
 import { AddInstanceForm } from './InstancesPanel'
@@ -98,7 +100,7 @@ import {
 import {
   isInProgress, CLOUD_PROFILE_KEY, CLOUD_REGION_KEY, CLOUD_SIZE_KEY, CLOUD_PROVISIONER_KEY,
   DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
-  type SigninNotice,
+  type SigninNotice, cancelledRowShown,
   LAUNCH_CARD_SHOWN_MS, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
 } from './remoteCrewPanelModel'
 import {
@@ -112,7 +114,14 @@ export { TurnUrlField } from './RemoteCrewPanelCrewRow'
 /** The shape of an AWS Region name, e.g. us-east-1 or us-gov-west-1. The gateway validates it again. */
 const AWS_REGION_RE = /^[a-z]{2}(-[a-z]+)+-\d{1,2}$/
 
-export function RemoteCrewPanel() {
+export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange }: {
+  /** Open with Add a Crew's first step on top. */
+  openAdd?: boolean
+  /** Add closed or unavailable; keep the panel for a crew, pending launch, or gate. */
+  onAddClosed?: (keepPanel: boolean) => void
+  /** Let a containing window stand down while Add a Crew owns dismissal/focus. */
+  onAddOpenChange?: (open: boolean) => void
+} = {}) {
   const queryClient = useQueryClient()
   const dispatch = useAppDispatch()
   // The Add Crew modal: closed (null), choosing, or showing one of its forms.
@@ -122,8 +131,22 @@ export function RemoteCrewPanel() {
   const appStore = useAppStore()
   const [addMode, setAddMode] = useState<AddCrewMode | null>(() => {
     const forms = appStore.getState().instances.crewForms
-    return forms?.addLink && forms.add === null ? 'connect' : null
+    return forms?.addLink && forms.add === null ? 'connect' : openAdd ? 'choose' : null
   })
+  useEffect(() => subscribeRemoteCrewPanelAdd(() => {
+    setAddMode(mode => mode ?? 'choose')
+  }), [])
+  const addOpen = addMode !== null
+  // Any provisioner's accepted launch keeps progress visible when Add closes.
+  // Reset per opening, independently of the built-in form's de-duplication key.
+  const launchAccepted = useRef(false)
+  useLayoutEffect(() => { if (addOpen) launchAccepted.current = false }, [addOpen])
+  // Match Modal's layout-phase Escape listener: protect the parent before a
+  // keystroke can reach it, and release it if this panel unmounts.
+  useLayoutEffect(() => {
+    onAddOpenChange?.(addOpen)
+    return () => onAddOpenChange?.(false)
+  }, [addOpen, onAddOpenChange])
   // The setup form's queries run only while it is on screen, as they did on its tab.
   const tab = addMode === 'setup' ? 'setup' : 'crews'
 
@@ -378,6 +401,13 @@ export function RemoteCrewPanel() {
   // Keyed on the gateway's `instances_disabled` code, not the message text, so
   // an owner-only or Slack-origin 403 shows as a load error, not as "turned off".
   const disabled = isInstancesDisabledError(instancesQuery.error)
+  // Only the window's add-only open steps back to the gate. On Settings an add
+  // link's values wait in the open form until management is turned on.
+  useEffect(() => {
+    if (!openAdd || !disabled || !addOpen) return
+    setAddMode(null)
+    onAddClosed?.(true)
+  }, [openAdd, disabled, addOpen, onAddClosed])
   // The relay answers every remote caller `instances_disabled`, and the switch is the host's own config.
   const { notOwner } = useViewerIsNotOwner()
   // Any OTHER failure is a load error, not "you have no crews": rendering the
@@ -395,12 +425,22 @@ export function RemoteCrewPanel() {
     enabled: !disabled,
     refetchInterval: q => {
       const jobs = (q.state.data as { jobs?: LaunchJob[] } | undefined)?.jobs ?? []
-      return jobs.some(isInProgress) ? 4000 : false
+      return jobs.some(j => isInProgress(j) || isRemoving(j)) ? 4000 : false
     },
   })
 
   const launches = useMemo(() => launchesQuery.data?.jobs ?? [], [launchesQuery.data])
   const inProgress = useMemo(() => launches.filter(isInProgress), [launches])
+  // Moves when the next cancelled launch's row is due to close (`cancelledRowShown`).
+  const [rowClock, setRowClock] = useState(() => Date.now())
+  useEffect(() => {
+    const due = launches
+      .filter(j => !isRemoving(j) && cancelledRowShown(j, rowClock))
+      .map(j => j.updated_at * 1000 + LAUNCH_CARD_SHOWN_MS)
+    if (due.length === 0) return
+    const t = setTimeout(() => setRowClock(Date.now()), Math.max(0, Math.min(...due) - Date.now()))
+    return () => clearTimeout(t)
+  }, [launches, rowClock])
 
   // An OLDER gateway POSIX-gates the read-only launch-history route too, so a
   // Windows host answers 400 posix_host_required for it. That is not a load
@@ -682,7 +722,8 @@ export function RemoteCrewPanel() {
 
   const connectMutation = useMutation({
     mutationFn: (id: string) => api.connectInstance(id),
-    onMutate: () => { setActionErr(null); setDiagNote(null) },
+    // A person asked for this crew, so auto-connect's backoff starts over.
+    onMutate: (id: string) => { setActionErr(null); setDiagNote(null); clearConnectBackoff(id) },
     onSuccess: (st, id) => {
       if (st.state !== 'connected') {
         const summary = st.error ? tunnelErrorSummary(st.error_code) : null
@@ -816,7 +857,13 @@ export function RemoteCrewPanel() {
     mutationFn: (id: string) => api.cloudLaunchCancel(id),
     onMutate: () => setActionErr(null),
     onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
-    onSettled: reloadLaunches,
+    // Pending until the list and the launch's polled copy have re-read the job, so
+    // "Cancelling…" holds until `cancel_requested` arrives instead of "Yes, remove"
+    // coming back between.
+    onSettled: (_r, _e, id) => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['cloud', 'launches'] }),
+      queryClient.invalidateQueries({ queryKey: ['cloud', 'launch', id] }),
+    ]),
   })
   const stopMutation = useMutation({
     mutationFn: (v: { tag: string; coords: CloudCoords }) => api.cloudStop(v.tag, v.coords),
@@ -920,6 +967,7 @@ export function RemoteCrewPanel() {
       api.cloudLaunch(body),
     onMutate: () => { setActionErr(null); setSubnetErr(null) },
     onSuccess: job => {
+      launchAccepted.current = true
       setActiveLaunchId(job.id)
       reloadLaunches()
       // The built-in form's draft has been used. Only the built-in Launch sets
@@ -1405,8 +1453,10 @@ export function RemoteCrewPanel() {
       </div>
   )
 
-  // A launch still creating its machine is a row of My Crews too.
-  const launchRows = inProgress.filter(job => !isRegistered(job))
+  // A launch still creating its machine is a row of My Crews too, and so is a
+  // cancelled one while its machine is deleted and for a while after.
+  const launchRows = launches.filter(job =>
+    !isRegistered(job) && (isInProgress(job) || cancelledRowShown(job, rowClock)))
 
   return (
     <div className="space-y-6">
@@ -1582,7 +1632,7 @@ export function RemoteCrewPanel() {
                   />
                 )
               })}
-              {inProgress.length === 0 && instances.length === 0 && (
+              {inProgress.length === 0 && launchRows.length === 0 && instances.length === 0 && (
                 <div className="text-[13px] text-muted py-1">{i18nT('pages.settings.remoteCrewPanel.no_crews')}</div>
               )}
             </div>
@@ -1600,10 +1650,10 @@ export function RemoteCrewPanel() {
         <AddCrewModal
           mode={addMode}
           onMode={setAddMode}
-          onClose={() => setAddMode(null)}
+          onClose={() => { setAddMode(null); onAddClosed?.(launchAccepted.current || launchMutation.isPending) }}
           setup={setupForm}
           // A crew added is a row of My Crews, so the modal's job is done.
-          connect={<AddInstanceForm onAdded={() => { reloadInstances(); setAddMode(null) }} />}
+          connect={<AddInstanceForm onAdded={() => { reloadInstances(); setAddMode(null); onAddClosed?.(true) }} />}
         />
       )}
     </div>

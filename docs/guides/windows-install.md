@@ -420,7 +420,7 @@ while the other 503s. Concretely:
 | Instances SSH tunnel (`ssh -N -L` transport) | not yet — needs the OpenSSH client on `PATH` and a signal-handling audit |
 | MCP server tool listing (dashboard MCP page, `kirocrew doctor`) | **built-in servers work, no opt-in** — `kirocrew-core` / `-cron` / `-computer` are probed for real: their command line is derived entirely inside the package (never user-config text), so the first-party carve-out spawns the handshake probe unconfined (env-scrubbed, SEL-audited as `unconfined`) even with no sandbox backend. When that probe cannot run (a transient sandbox failure, a governance sandbox floor, or a customized command for the server), the listing falls back to reading the package's own tool declaration and logs a WARNING noting that `ok` then means "declared" rather than "handshake succeeded". A **third-party** server has no declaration to read and never gets the carve-out, so its listing needs the `agent.sandbox_allow_unsandboxed_exec` opt-in — its binary is named by config and spawning it is what the sandbox exists to confine. The third-party server itself is unaffected: kiro-cli launches it from the agent config without this probe, so its tools still work in chat |
 | MCP gateway (opt-in, OFF by default) | works — a named-pipe transport replaces the AF_UNIX socket, and the peer check uses `GetNamedPipeClientProcessId` + a SID comparison in place of `SO_PEERCRED`. Still opt-in: set `mcp_gateway.enabled` to turn it on |
-| Papyrus (LaTeX editor, opt-in builtin) | works, and compiling and git run unconfined under this platform's default — unlike official Kiro, these processes have no proven internal sandbox, so `wrap_argv` applies the ordinary Windows no-backend policy, which permits them. With `sandbox_allow_unsandboxed_exec=false` declared, compile and clone/commit/push/pull answer a clear 422 (`compiler_sandbox_unavailable` / `git_sandbox_unavailable`) naming the remedy rather than a bare "internal error". The managed Tectonic compiler is Windows-pinned (`x86_64-pc-windows-msvc`); Windows-on-ARM has no upstream asset and keeps the manual install path |
+| Papyrus (LaTeX editor, App Store app) | works, and compiling and git run unconfined under this platform's default — unlike official Kiro, these processes have no proven internal sandbox, so `wrap_argv` applies the ordinary Windows no-backend policy, which permits them. With `sandbox_allow_unsandboxed_exec=false` declared, compile and clone/commit/push/pull answer a clear 422 (`compiler_sandbox_unavailable` / `git_sandbox_unavailable`) naming the remedy rather than a bare "internal error". The managed Tectonic compiler is Windows-pinned (`x86_64-pc-windows-msvc`); Windows-on-ARM has no upstream asset and keeps the manual install path |
 | Computer use — **reading** (`computer_list_apps`, `computer_get_state`) | works, still behind the operator's one keystone opt-in (Settings → Computer Use). Reads the UI Automation tree of a window and can attach a `PrintWindow` screenshot. Two Windows-specific limits: a **non-elevated gateway cannot see an elevated window** (UIPI, and the secure desktop is unreachable to any application — a security property, not a gap), and a window drawn on a swapchain surface **cannot be captured**, so WindowsTerminal returns a tree with no screenshot rather than a blank image. Walking is also markedly slower than macOS — a large Chromium window costs hundreds of milliseconds at the node budget — so raise `max_tree_nodes` deliberately |
 | Computer use — **input** (click, drag, type, key, set value, scroll, action) | works, behind the same keystone opt-in. **Element-addressed actions touch neither your cursor nor your focus** — they go through UI Automation control patterns, so the provider performs them inside the target application; prefer them, and they are what `click_method: "auto"` resolves to. The exceptions are forced by the platform: Windows has no per-process input delivery (no `CGEventPostToPid` analogue), so `type_text` / `press_key` TAKE your keyboard focus (the result says so), and a coordinate click needs `click_method: "global"` named explicitly because it moves your real cursor — `auto` refuses to resolve onto it. Every pointer gesture is confined to the authorized window first, comparing top-level handles rather than pids (one broker process fronts many packaged apps), and a drag confines every point of its path since the release is where a drop lands |
 | Remote dispatch (feature preview, OFF by default) | works, except the **CPU-load** check — the headroom reading takes CPU load from the Unix load average (`os.getloadavg`), which Windows does not have, so `GET /api/chat/headroom` answers `load_per_cpu: null` here. A missing reading never refuses, so a work-item create on a Windows crew is refused `crew_busy` naming `cpu` only when the running agents already fill the execution cap, and a hub never skips a Windows crew for CPU load. The memory and disk checks are unaffected |
@@ -870,9 +870,10 @@ containment/escape checks still hold). Affected paths: app skill registration
 (`apps/bridges_skills.py`), boot-time skill reconcile, and the dev-mode frontend dist
 link (`frontend.ensure_dev_dist_symlink`). Because a junction is not reported by
 `os.path.islink`/`Path.is_symlink`, code that must *detect or remove* such a
-link uses `platform_compat.is_link_or_junction` / `unlink_link_or_junction` —
-notably the md-notebook `.trash` guard, whose refusal would otherwise be
-POSIX-only and let a Windows junction redirect a trashed note out of the vault.
+link uses `platform_compat.is_link_or_junction` / `unlink_link_or_junction` (an
+app's backend asks it through the backend SDK, as the Notes app's `.trash`
+guard does, whose refusal would otherwise be POSIX-only and let a Windows
+junction redirect a trashed note out of the vault).
 A *file* symlink has no junction equivalent, so the few tests that plant one
 stay Windows-skipped in `test/windows-expected-failures.txt`.
 
@@ -912,6 +913,47 @@ What this does **not** give you is supervision. `kirocrew service install` has
 no Windows backend: it prints that service management is supported only on
 systemd and launchd. A gateway started this way stops when you sign out or close
 its window, does not start at boot, and is not restarted if it exits.
+
+### Updating a gateway that runs without the desktop app
+
+A gateway started this way checks the same release feed the desktop app reads
+and offers the update in Settings > About and in `kirocrew update`. Nothing
+installs while it runs:
+
+- **From the dashboard:** choose Update, then Restart. The restart verifies the
+  signed installer (the feed's sha512, a valid Authenticode signature from the
+  publisher the app pins, and a release feed offering a version newer than the
+  one running), stops the gateway, installs the new version silently into the
+  app's folder in the scope the app was installed in (all users or just you),
+  and starts the gateway again on the same port. If the installer's own record
+  of that folder is missing from the registry (rare; reinstalling the app once
+  repairs it), the installer may put the new version in a subfolder or the
+  default folder instead.
+  `kirocrew restart` returns as soon as the installer takes over; the gateway
+  answers again a few minutes later. Close other shells that run the bundled
+  `kirocrew.cmd` first: the install waits for them.
+- **From a shell:** run `kirocrew update` (the bundled shim). With the gateway
+  running it verifies the release and arms it for the next `kirocrew restart`;
+  with no gateway running it installs at once. `kirocrew stop` also installs an
+  armed update, and leaves the gateway stopped.
+
+While the desktop app itself is running on the host, none of this installs
+anything: the app runs the gateway then and updates itself, so `kirocrew update`
+points you at the app's own updater instead.
+
+It follows the update channel you chose in the desktop app's Settings > About
+(stable unless you picked insider), read from the app's settings for the same
+Windows account; a channel your organization's policy requires wins. Change the
+channel in the app: the dashboard of a gateway running without it does not.
+
+An install whose updates someone else manages (it carries an `EXTERNALLY-MANAGED`
+marker, beside the app or built into it) is not updated this way either: update it
+the way its owner provides.
+
+An install made for all users needs the gateway to run as an administrator to
+update it. Any failed check leaves the old version in place: the dashboard
+shows the reason, `kirocrew update` exits non-zero, and the installer's own log
+is `desktop-update.log` in the data home.
 
 ## Troubleshooting
 

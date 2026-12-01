@@ -8,11 +8,11 @@ import { ACP_BACKEND_KAS } from '../../api/acpBackend'
 import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsLink } from '../../components/SettingsLink'
 import { SettingsButtonGroup } from '../../components/settings'
-import { SchemaRestartBadge } from '../../components/settingRef/RestartRequiredBadge'
 import { Btn } from '../../components/ui'
 import { useOutageFailure } from '../../hooks/useOutageFailure'
 import { fmtBytes, fmtPercent } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { rereadModelsAfterSwitch } from '../../providers/adapters/acp'
 import { reportForError } from '../../utils/errorReport'
 import { isKasEngineHighlight, KAS_BUNDLE_CONFIG_KEY } from './kasEngineLink'
 import { KIRO_SIGN_IN_TARGET } from './kiroSignInLink'
@@ -58,10 +58,11 @@ type EngineChoice = 'engine' | 'kiro_cli'
  * second while it runs. Status is the single authority: nothing here mirrors
  * the server's answer in local state.
  *
- * `agent.kas_bundle` is boot-only (the running KAS process keeps its route until
- * it is replaced), so a saved switch is not yet an applied one. The card says so
- * in its own words after a save -- what restarts and that it has not happened --
- * rather than leaving the restart pill to imply it.
+ * A saved switch is not yet an applied one: a KAS process that is already running
+ * keeps its engine until the gateway restarts. The gateway says when that is so
+ * (`restart_pending`), and only then does the card say a restart is pending, in
+ * its own words. The schema's restart pill is not shown here: it is drawn whether
+ * or not a change is waiting, so it read as one waiting when none was.
  *
  * `kiroPickRunsOnKas`: the saved harness is a Kiro CLI pick the gateway runs on
  * Kiro Agent. Choosing the built-in engine then saves Kiro Agent too, so the pick
@@ -92,9 +93,9 @@ export function KasBundleCard({ kiroPickRunsOnKas = false }: { kiroPickRunsOnKas
     onSuccess: data => qc.setQueryData(STATUS_QUERY_KEY, data),
   })
 
-  // Saved but not applied: true from the first successful save until this card
-  // unmounts, because the setting cannot take effect while this gateway runs.
-  const [restartPending, setRestartPending] = useState(false)
+  // A save made in this card. It answers only for an older gateway, which does
+  // not say whether the saved choice is applied.
+  const [savedHere, setSavedHere] = useState(false)
   const toggleMut = useMutation({
     mutationFn: async (value: boolean) => {
       // A stored Kiro CLI pick reaches Kiro Agent only while the engine is not
@@ -104,9 +105,11 @@ export function KasBundleCard({ kiroPickRunsOnKas = false }: { kiroPickRunsOnKas
       return api.patchConfig(KAS_BUNDLE_CONFIG_KEY, value)
     },
     onSuccess: () => {
-      setRestartPending(true)
+      setSavedHere(true)
       void qc.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
-      void qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
+      // `/api/models` follows the saved engine at once, so the picker re-reads
+      // it, once the config names the new engine: the saved list is keyed by it.
+      void rereadModelsAfterSwitch(qc)
     },
   })
 
@@ -134,6 +137,9 @@ export function KasBundleCard({ kiroPickRunsOnKas = false }: { kiroPickRunsOnKas
     ) : null
   }
 
+  // Saved but not applied, as the gateway reports it, so it holds across a page
+  // load and ends with the restart.
+  const restartPending = status.restart_pending ?? savedHere
   const installed = status.installed
   const canTurnOn = installed !== null && !installing
   // An older gateway sends no choice: read the saved switch as the choice.
@@ -204,12 +210,6 @@ export function KasBundleCard({ kiroPickRunsOnKas = false }: { kiroPickRunsOnKas
             }}
           />
         </div>
-        {/* Its own notice below says what is pending once a save lands, so the
-            generic pill is hidden then. Hidden in place, not unmounted: the row
-            keeps its width and the switch does not move under the pointer. */}
-        <span className={restartPending ? 'invisible' : undefined} aria-hidden={restartPending || undefined} data-testid="kas-bundle-restart-pill">
-          <SchemaRestartBadge configKey={KAS_BUNDLE_CONFIG_KEY} />
-        </span>
       </div>
 
       {/* What the restart does, beside the choice. The pending notice below says

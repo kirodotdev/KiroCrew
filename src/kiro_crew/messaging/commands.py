@@ -45,7 +45,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -105,16 +105,25 @@ STOP_REPLY_IDLE = "🛑 Nothing was running — queue cleared."
 STOP_REPLY_COMPACTING = STOP_DECLINED_COMPACTING_TEXT
 
 
-def note_user_stop(sessions: Any, session_key: str) -> None:
-    """Record a user Stop for *session_key* on the session manager.
+async def note_user_stop(sessions: Any, session_key: str, owner: str) -> None:
+    """Record a user Stop for *session_key*, and end the caller's waiting messages.
 
     Every channel Stop path that cancels the provider directly (rather than
     through ``SessionManager.stop_turn``, which records on its own) calls this
-    FIRST, before checking whether anything is running: a turn that is between
-    its abandoned attempt and its replay (``drive_turn``'s transient-compaction
-    retry) has no live session at that moment, reads as idle, and would
+    BEFORE its busy check: a turn whose attempt was abandoned after a transient
+    compaction failure is between attempts at that moment (no session, nothing
+    running), and the replay reads this record to stay dropped -- it would
     otherwise replay the very prompt this Stop was aimed at. The manager keeps
     the record only for keys that have a session or sit in such a replay gap.
+
+    A message still waiting for Shared Crew fair admission holds no session
+    either, so it is ended here at once, ``cancelled_by_user``
+    (``turn_gate.cancel_waiting_channel_turns``). **That is the CALLER's, not
+    the session's**, like :func:`stop_running_turn`'s queue clear: *owner* is
+    the token :func:`kiro_crew.messaging.queue_drain.owner_token` builds for
+    the person who typed the Stop, the one their channel's queue clear uses,
+    and only waiting messages carrying it end. REQUIRED, with no default; a
+    channel that cannot name its principal passes ``""``, which ends none.
 
     Probed with ``getattr`` like the rest of this seam: ``sessions`` is typed
     ``Any`` and the focused doubles in the channel suites predate the method.
@@ -122,6 +131,10 @@ def note_user_stop(sessions: Any, session_key: str) -> None:
     note = getattr(sessions, "note_stop", None)
     if callable(note):
         note(session_key)
+    # Imported here: the gate module loads the admission service.
+    from kiro_crew.shared_crew.turn_gate import cancel_waiting_channel_turns
+
+    await cancel_waiting_channel_turns(session_key, owner)
 
 
 async def stop_running_turn(
@@ -201,7 +214,7 @@ async def stop_running_turn(
             await decline_stop(session_key, owner, _say_declined)
             return STOP_REPLY_COMPACTING
         force = True
-    note_user_stop(sessions, session_key)
+    await note_user_stop(sessions, session_key, owner)
     cancelled_turn = False
     if force:
         if getattr(sessions, "stop_turn", None) is not None:
@@ -293,11 +306,39 @@ def parse_yolo_action(arg: str) -> str:
     return words[0] if words else ""
 
 
+#: The reply to someone other than the owner who tries to change the grant.
+YOLO_OWNER_ONLY = "⛔ Only the owner can change YOLO."
+
+
+def is_channel_owner(
+    identities: Iterable[object], *, owner: object, allowed: Iterable[object]
+) -> bool:
+    """Whether any of *identities* is this channel's owner. Case-insensitive.
+
+    The owner is the identity the channel's own owner setting names
+    (``telegram.owner_user_id``, ``teams.owner_id``, ``webex.owner_email``). With
+    that unset, it is the one identity on the allow-list, the rule the channels'
+    session resume already uses; with several and none named, nobody is.
+    """
+
+    def _norm(value: object) -> str:
+        return "" if value in (None, 0) else str(value).strip().lower()
+
+    named = _norm(owner)
+    if not named:
+        roster = {v for v in map(_norm, allowed) if v}
+        if len(roster) != 1:
+            return False
+        named = next(iter(roster))
+    return named in {v for v in map(_norm, identities) if v}
+
+
 async def run_yolo_command(
     arg: str,
     *,
     source: str,
     caller: str,
+    caller_is_owner: bool,
     phrasing: YoloPhrasing,
 ) -> str:
     """Report or change the process-wide auto-approve grant; return the reply.
@@ -317,6 +358,10 @@ async def run_yolo_command(
     latency on the gateway's single event loop and stall every other
     conversation and heartbeat task on a slow disk.
 
+    Only the owner changes the grant: *caller_is_owner* is the channel's answer
+    (see :func:`is_channel_owner`), and anyone else is refused and audited. Any
+    allow-listed caller may still read the status.
+
     The SEL row is written HERE so its shape cannot drift per channel. A caller
     that wants the outcome should read the reply rather than re-audit.
     """
@@ -326,6 +371,17 @@ async def run_yolo_command(
     if action not in YOLO_ACTIONS:
         status = f"ON 🟢 ({describe_grant_lifetime()})" if so.is_active() else "OFF 🔴"
         return f"YOLO is {status}.\nUsage: {phrasing.usage}"
+
+    if not caller_is_owner:
+        sel().log_api_access(
+            caller=caller,
+            operation=f"{source}.yolo_mode",
+            outcome="denied",
+            source=source,
+            resources=f"yolo_{action}",
+            error="not_owner",
+        )
+        return YOLO_OWNER_ONLY
 
     outcome = "allowed"
     if action == YOLO_ON:

@@ -184,6 +184,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "Human-readable task name (auto-derived from spec if omitted)",
                     },
+                    "include_memory": {
+                        "type": "boolean",
+                        "description": "Unset follows agent.subagent_memory (on by default).",
+                    },
                 },
                 "required": ["spec"],
             },
@@ -533,7 +537,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "legacy timer loop is stopped and leaves no record behind, so a "
                 "later monitor_inspect reports it as not armed. When a loop's work "
                 "is done, send the user ONE final report (what landed, what is "
-                "left, links) first, and stop the loop in a later step."
+                "left, links) first, and stop the loop in a later step. From a "
+                "turn this loop woke, re-arm or revise it with monitor_update "
+                "(dashboard, Slack, Discord), not monitor_stop then monitor_start "
+                "or monitor_watch: on dashboard and Slack, once that turn stops "
+                "the loop that woke it, the turn may not start a replacement, so "
+                "nothing is watching until a new user message."
             ),
             "inputSchema": {
                 "type": "object",

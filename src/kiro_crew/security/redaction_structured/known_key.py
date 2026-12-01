@@ -16,10 +16,11 @@ The input the key sits in decides how the value is read:
 - assignment at a line start (an optional unified-diff marker ``+``, ``-`` or space,
   blanks, optional ``export``/``set``/``setx``/``declare`` word, YAML ``- ``, Markdown
   ``*``), separator ``=`` or ``:``; ``KEY=value`` glued after a blank, ``;``, ``&``,
-  ``|`` or ``(``; ``KEY = value`` after a blank on a longer line; or, for a gate that
-  reads a fixed shape (``aws_secret_40``, ``b64_run``), ``KEY: value`` or ``KEY=value``
-  anywhere on a line (a table cell ``| *SecretAccessKey:* ...``, a URL query). An assignment inside a quoted
-  string on a longer line is not read (owner ruling: the parser is not widened for it).
+  ``|``, ``(``, ``,``, a quote, ``[`` or ``{``; ``KEY = value`` after a blank on a
+  longer line; or, for a gate that reads a fixed shape (``aws_secret_40``,
+  ``b64_run``), ``KEY: value`` or ``KEY=value`` anywhere on a line (a table cell
+  ``| *SecretAccessKey:* ...``, a URL query). Other assignments inside a quoted string
+  on a longer line (``"x password: v"``) are not read.
 
 The value gate then decides: ``aws_secret_40`` takes a run of exactly 40
 AWS-secret-alphabet characters ending the value; ``b64_run`` takes a base64 run of at
@@ -32,12 +33,14 @@ Only that run is replaced.
 from __future__ import annotations
 
 import unicodedata
-from bisect import bisect_left
+from bisect import bisect_right
 
 from .charsets import (
     ALNUM,
     B64STD,
     DIGITS,
+    KEY_CHARS,
+    KEY_MAX,
     ascii_lower,
     breaks_word,
     cached,
@@ -49,8 +52,6 @@ from .checks import is_placeholder, reads_as_example_words
 from .model import PLAN_TAGS, TAIL_B64RUN, Hit
 from .table import TABLE, KnownKeyRow
 
-KEY_CHARS = ALNUM + "_-."
-KEY_MAX = 64
 LEAD_MAX = 64
 MAX_BLANKS = 8
 SECRET_LEN = 40
@@ -72,6 +73,8 @@ _ELIDED_VENDOR_PREFIXES = frozenset(
 LITERAL_MAX = 512
 # An unquoted literal ends at a blank, a separator another field starts after, or a quote.
 _LITERAL_STOPS = frozenset(" \t\r\n;&,\"'")
+# Later on a line it also ends at a closing bracket (``{user=x, password=...}``).
+_INLINE_STOPS = _LITERAL_STOPS | frozenset("]}")
 # An unquoted value holding one of these is an expression (a call, an index, a block).
 _CODE_CHARS = frozenset("()[]{}")
 # An unquoted value starting with one of these is a reference or an operator, not a literal.
@@ -90,7 +93,7 @@ _BLANKS = " \t"
 _CONT = frozenset(ALNUM + "_-.=/+~%")
 _LEAD_WORDS = frozenset({"", "export", "set", "setx", "declare", "-"})
 _DIFF_MARKS = frozenset("+- ")
-_INLINE_BEFORE = frozenset(" \t;&|(")
+_INLINE_BEFORE = frozenset(" \t;&|(,'\"[{")
 # Where a key a fixed-shape gate reads may start on a longer line: a URL query or a path
 # segment included.
 _MIDLINE_BEFORE = frozenset(" \t*|(,;?&/")
@@ -104,6 +107,8 @@ _CODE = "code"
 _LITERAL = "literal"
 _YAML = "yaml"
 _INI = "ini"
+# An assignment later on a line (``q password=...``): code or a free-text query.
+_INLINE = "inline"
 
 
 class _More(Exception):
@@ -227,7 +232,8 @@ def _reads_as_code(value: str, key: str, context: str) -> bool:
     no blank around the ``=`` (an env, ini or properties file), and a field of a
     ``;``-separated connection string. A line-start mapping takes a bare word holding a
     digit as written (*context* ``yaml``, ``password: ...``, and ``ini``,
-    ``password = ...``), and so does YAML a word longer than a type's name: a type
+    ``password = ...``), as does an assignment later on a line (*context* ``inline``,
+    ``q password=...``), and so does YAML a word longer than a type's name: a type
     annotation (``password: SecretStr``) names a type, which holds no digit.
     """
     if value[0] in _CODE_HEADS or any(ch in _CODE_CHARS for ch in value):
@@ -239,7 +245,7 @@ def _reads_as_code(value: str, key: str, context: str) -> bool:
         return True
     if context == _LITERAL or key.isupper() or key.startswith("-"):
         return False
-    if context in (_YAML, _INI) and not _DIGIT_SET.isdisjoint(value):
+    if context in (_YAML, _INI, _INLINE) and not _DIGIT_SET.isdisjoint(value):
         return False
     if context == _YAML and len(value) > _TYPE_NAME_MAX:
         return False
@@ -247,10 +253,11 @@ def _reads_as_code(value: str, key: str, context: str) -> bool:
 
 
 def _closes(rd: _Reader, e: int, closer: str) -> bool:
-    """Whether *closer* closes the value at *e*, read as written: a quote (``"``,
-    ``\\"``) closes only as the quote that opened it was written, and a closing tag only
-    as ``</key>`` written in ASCII."""
-    return all(rd.raw(e + k) == ch for k, ch in enumerate(closer))
+    """Whether *closer* closes the value at *e*: a quote (``"``, ``\\"``) closes only as
+    the quote that opened it was written, and a closing tag ``</key>`` on a ``<`` as
+    written, the rest of it read as the key was (through the fold in the CJK pass)."""
+    rest = rd.at if closer.startswith("</") else rd.raw
+    return rd.raw(e) == closer[0] and all(rest(e + k) == ch for k, ch in enumerate(closer[1:], 1))
 
 
 def _literal_gate(
@@ -272,9 +279,10 @@ def _literal_gate(
             return None
     else:
         e = vs
+        stops = _INLINE_STOPS if context == _INLINE else _LITERAL_STOPS
         while (
             e < n
-            and text[e] not in _LITERAL_STOPS
+            and text[e] not in stops
             and not (rd.cjk and _wide_stop(text[e]))
             and e - vs <= LITERAL_MAX
         ):
@@ -303,6 +311,10 @@ def _literal_gate(
         return None
     if ascii_lower(value).replace("_", "").endswith(_SCOPE_TAILS):
         return None
+    if not closer and e < n and text[e] in _QUOTES and (len(value) - len(value.rstrip("\\"))) % 2:
+        # The last backslash escapes the quote that closes a JSON string around the
+        # value (``\"password=...\"``): it stays, so the text still parses.
+        e -= 1
     return vs, e, ""
 
 
@@ -417,6 +429,16 @@ def _cjk_text(ch: str) -> bool:
     return any(lo <= o <= hi for lo, hi in _CJK_TEXT_RANGES)
 
 
+def _closes_its_string(text: str, ks: int, ke: int, prev: str) -> bool:
+    """Whether the quote a key is glued after is written again right after its ``=``
+    (``"password=" + pw``, or ``\\"password=\\" + pw`` in JSON): that quote closes the
+    string the key sits in, so no value is glued to the ``=``."""
+    if prev not in _QUOTES:
+        return False
+    lead = text[ks - 2 : ks] if ks >= 2 and text[ks - 2] == "\\" else prev
+    return text.startswith(lead, ke + 1)
+
+
 def _read_input(
     rd: _Reader, ks: int, ke: int, key: str, row: KnownKeyRow
 ) -> tuple[int, int, str] | None:
@@ -433,7 +455,6 @@ def _read_input(
     gate = row.gate
     # XML element.
     if "xml_element" in row.inputs and prev == "<" and nxt == ">":
-        # The closing tag is read as written, in ASCII, in both passes.
         close = "</" + key + ">"
         if gate == "secret_literal":
             # A written value ends at its own closing tag (``<token>`` in prose is no
@@ -493,9 +514,20 @@ def _read_input(
         flush = sep == "=" and sep_at == ke and k == j
         context = _LITERAL if flush else (_YAML if sep == ":" else _INI)
         return _value_after_sep(rd, k, gate, key, context)
-    # ``KEY=value`` glued after a blank or a shell separator.
-    if prev in _INLINE_BEFORE and nxt == "=" and rd.at(ke + 1) != "=":
-        return _value_after_sep(rd, ke + 1, gate, key, _LITERAL if prev == ";" else _CODE)
+    # ``KEY=value`` glued after a blank, a shell separator, a comma or an opening quote
+    # or bracket. Why quotes and brackets are read:
+    # docs/decisions/*-redaction-masks-assignments-after-a-quote-or-bracket.md
+    if (
+        prev in _INLINE_BEFORE
+        and nxt == "="
+        and rd.at(ke + 1) != "="
+        and not _closes_its_string(text, ks, ke, prev)
+    ):
+        found = _value_after_sep(rd, ke + 1, gate, key, _LITERAL if prev == ";" else _INLINE)
+        if found is not None:
+            return found
+        # No value glued to the ``=``: the later readers (``KEY = value``, a fixed-shape
+        # ``KEY=`` mid-line) still get their turn.
     # ``aws configure set <key> <value>``: the CLI's own way to write a key.
     if prev in _BLANKS and prev and text[max(0, ks - 64) : ks].rstrip().endswith("configure set"):
         j = rd.blanks(ke, at_least=1)
@@ -507,7 +539,7 @@ def _read_input(
         if j is not None and rd.at(j) == "=" and rd.at(j + 1) not in ("=", ""):
             k = rd.blanks(j + 1, at_least=1)
             if k is not None:
-                return _value_after_sep(rd, k, gate, key)
+                return _value_after_sep(rd, k, gate, key, _INLINE)
     # ``KEY: value`` on a longer line, for a gate whose fixed shape decides the value.
     if gate != "secret_literal" and prev and prev in _MIDLINE_BEFORE:
         j = rd.blanks(ke)
@@ -529,11 +561,10 @@ def detect_known_keys(
     The text is read as written first, exactly as a text with no CJK in it. A text that
     holds a full-width form, or CJK text right before a key, is then read again through
     the fold with the CJK rules (:class:`_Reader`). That pass only adds: every hit as
-    written is kept, and a hit of the CJK pass is kept when it overlaps no hit as
-    written and no hit as written starts at its key, or when it reaches at least to the
-    end of every hit as written it overlaps and past at least one of them. Resolve
-    masks overlapping hits as their union, so a text the first pass masks is masked at
-    least as far. The open units of both passes hold the stream.
+    written is kept, and a hit of the CJK pass is kept unless it lies inside one hit as
+    written, which resolve keeps or drops alike, so the merge drops no character either
+    pass reads. Resolve masks overlapping hits as their union, so a text the first pass
+    masks is masked at least as far. The open units of both passes hold the stream.
     """
     if not rows:
         return [], []
@@ -554,33 +585,17 @@ def detect_known_keys(
     if not _names_a_key(wide_low, rows):
         return hits, opens
     more, more_opens, _ = _scan(_Reader(wide, final, text), wide_low, rows)
-    starts = {ks for ks, _ in found}
-    # Hits as written by start, with the largest end so far. They can overlap each
-    # other (a key inside another key's value), so each CJK hit walks back from the
-    # last one that starts before its end until no earlier one can reach its start.
-    # Each value has a length bound, so the walk stays short.
+    # Hits as written by start, with the largest end so far: a CJK hit lies inside one
+    # of them exactly when some hit starting at or before it reaches its end.
     by_start = sorted(hits, key=lambda h: h.start)
     begins = [h.start for h in by_start]
     reach: list[int] = []
     for h in by_start:
         reach.append(max(reach[-1], h.end) if reach else h.end)
     added: list[Hit] = []
-    for ks, hit in more:
-        over: list[Hit] = []
-        j = bisect_left(begins, hit.end) - 1
-        while j >= 0 and reach[j] > hit.start:
-            if by_start[j].end > hit.start:
-                over.append(by_start[j])
-            j -= 1
-        if not over:
-            if ks not in starts:
-                added.append(hit)
-        elif all(h.end <= hit.end for h in over) and any(
-            hit.start < h.start or h.end < hit.end for h in over
-        ):
-            # A longer read of a value the first pass masked only the head of
-            # (``password=＂abc,def＂``, where the head holds the quote): resolve masks
-            # the union, so no hit as written shrinks.
+    for _, hit in more:
+        i = bisect_right(begins, hit.start) - 1
+        if i < 0 or reach[i] < hit.end:
             added.append(hit)
     return hits + added, opens + more_opens
 

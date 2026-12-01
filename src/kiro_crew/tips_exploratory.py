@@ -28,6 +28,7 @@ _FILE = Path(__file__).resolve().parent / "data" / "tips_exploratory.json"
 REQUIREMENT_KEYS: frozenset[str] = frozenset(
     {
         "desktop",
+        "focus_mode",
         "keyboard",
         "command_bar",
         "split_send",

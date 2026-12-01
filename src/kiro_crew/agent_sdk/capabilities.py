@@ -273,7 +273,8 @@ class SessionCapabilities:
     #: ``tool_call`` that named it before its input had streamed
     #: (:data:`ACP_BACKENDS_TOOL_TITLE_REFINEMENT`), so a Crew-spawned subagent's
     #: Subagents card takes the refined title for that call's row, and a channel
-    #: turn's task card for that call (``messaging.driver``'s ``TOOL_TITLE``).
+    #: turn's task card for that call (``messaging.driver``'s ``TOOL_TITLE``, and
+    #: the native thread turn in ``slack.handler_runtime.turn``).
     #:
     #: True for claude, whose first frame of a call carries the tool's generic title
     #: ("Terminal", "Read File"). False keeps each card on the titles its call (and,
@@ -336,6 +337,15 @@ class SessionCapabilities:
     #: on a landed turn, so a wrong guess repeats it instead of losing it.
     keeps_prompt_on_unlanded_turn: bool
 
+    #: Whether a cancelled turn leaves the conversation the harness already held
+    #: as it was, so what earlier turns delivered (a member's essentials, the
+    #: reply-format rules) is still there and is not sent again after a cancel.
+    #:
+    #: True for KAS, whose session log shows no revert after a cancel. False
+    #: everywhere else, an unknown backend included: there a cancel voids every
+    #: delivery receipt, so a wrong guess re-sends a block instead of losing it.
+    keeps_history_on_cancel: bool
+
     #: Whether the harness answers a rejected permission request by ending a
     #: clean ``end_turn`` on the refusal itself, leaving it unanswered, so a
     #: sub-agent turn that ends that way is read as ending on the refusal.
@@ -381,6 +391,15 @@ class SessionCapabilities:
     #: no such list is read and no row is shown.
     reports_mcp_sign_in_suspects: bool
 
+    #: Whether Crew folds the user's standalone ``~/.kiro/hooks/*.json`` files into
+    #: the hooks it fires for this harness's turns, and tells the chat when a
+    #: checkout's own hook files are withheld.
+    #:
+    #: True for KAS. False everywhere else, an unknown backend included: goose and
+    #: opencode have Crew fire their spec hooks but do not read a user's standalone
+    #: files, so none are added.
+    crew_merges_user_hook_files: bool
+
     #: Whether the harness keeps the same native session across its ``/compact``
     #: boundary, so Crew compacts in place: it waits for the turn permit, sends
     #: ``/compact`` and leaves the durable session mapping untouched.
@@ -388,6 +407,15 @@ class SessionCapabilities:
     #: True for claude. False everywhere else, an unknown backend included: there
     #: the session takes the other compaction arms.
     keeps_session_across_compaction: bool
+
+    #: Whether the harness lends a custom agent kiro-cli's default resources: the
+    #: user's global and workspace steering and the default skill trees, unless the
+    #: workspace opted out (``chat.disableInheritingDefaultResources``). Context
+    #: only; nothing here grants a permission.
+    #:
+    #: True for kiro-cli. False everywhere else, an unknown backend included: no
+    #: other harness lends those trees, so Crew delivers them itself or not at all.
+    inherits_kiro_default_resources: bool
 
 
 def capabilities_for(backend: str) -> SessionCapabilities:
@@ -427,12 +455,15 @@ def capabilities_for(backend: str) -> SessionCapabilities:
         crew_sends_persona_prompt=is_claude_backend_name(backend),
         loads_steering_natively=backend == ACP_BACKEND_KAS,
         keeps_prompt_on_unlanded_turn=backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS),
+        keeps_history_on_cancel=backend == ACP_BACKEND_KAS,
         ends_turn_on_permission_reject=backend == ACP_BACKEND_OPENCODE,
         names_crew_tools_by_fused_name=backend == ACP_BACKEND_PI or is_claude_backend_name(backend),
         model_auto_switches_in_place=backend == ACP_BACKEND_KAS,
         harness_loads_agent_context=backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS),
         reports_mcp_sign_in_suspects=backend == ACP_BACKEND_OPENCODE,
+        crew_merges_user_hook_files=backend == ACP_BACKEND_KAS,
         keeps_session_across_compaction=is_claude_backend_name(backend),
+        inherits_kiro_default_resources=backend == ACP_BACKEND_KIRO,
     )
 
 
@@ -474,12 +505,15 @@ UNKNOWN_BACKEND_CAPABILITIES = SessionCapabilities(
     crew_sends_persona_prompt=False,
     loads_steering_natively=False,
     keeps_prompt_on_unlanded_turn=False,
+    keeps_history_on_cancel=False,
     ends_turn_on_permission_reject=False,
     names_crew_tools_by_fused_name=False,
     model_auto_switches_in_place=False,
     harness_loads_agent_context=False,
     reports_mcp_sign_in_suspects=False,
+    crew_merges_user_hook_files=False,
     keeps_session_across_compaction=False,
+    inherits_kiro_default_resources=False,
 )
 
 

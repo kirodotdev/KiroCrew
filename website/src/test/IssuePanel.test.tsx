@@ -174,6 +174,33 @@ describe('IssuePanel', () => {
     expect(raw.className).toContain('capitalize')
   })
 
+  it('lists Jira custom fields on a Fields tab by display name, with the id to copy', async () => {
+    const withFields: IssueSource = {
+      ...openIssue,
+      customFields: [
+        { id: 'customfield_10050', name: 'Acceptance Criteria', value: 'The panel lists it.' },
+        { id: 'customfield_10016', name: 'Story Points', value: '3' },
+      ],
+    }
+    mockApi.fetchIssueSource.mockImplementation(() => Promise.resolve(withFields))
+    renderPanel()
+    await screen.findByText('Crash on empty label list')
+
+    const tab = screen.getByRole('tab', { name: /Fields/ })
+    expect(tab).toHaveTextContent('2')
+    fireEvent.click(tab)
+    expect(screen.getByText('Acceptance Criteria')).toBeInTheDocument()
+    expect(screen.getByText('customfield_10050')).toHaveAttribute('translate', 'no')
+    expect(screen.getByText('The panel lists it.')).toBeInTheDocument()
+    expect(screen.getByText('Story Points')).toBeInTheDocument()
+  })
+
+  it('hides the Fields tab when the issue has no custom fields', async () => {
+    renderPanel()
+    await screen.findByText('Crash on empty label list')
+    expect(screen.queryByRole('tab', { name: /Fields/ })).toBeNull()
+  })
+
   it('hides the Linked tab when the provider reported no linked changes', async () => {
     renderPanel({ issues: [links[1]] })
     expect(await screen.findByText('Old request')).toBeInTheDocument()

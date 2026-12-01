@@ -200,6 +200,40 @@ async def _record_recall_outcome(
         logger.debug("recall outcome not recorded", exc_info=True)
 
 
+async def _record_recall_use(state: Any, session: str, uses: dict, payload: dict) -> None:
+    """Pass the memories an agent's recall returned to the usage buffer; never raises.
+
+    Only rows the final *payload* still carries count: a provider's or the notebook's
+    hits merged in can push Crew rows off the bounded tail. The session's own memory
+    mode decides, as for the outcome line: an incognito or temporary session records
+    nothing.
+    """
+    from collections import Counter
+
+    from kiro_crew import memory_usage
+
+    if not uses:
+        return
+    try:
+        retrieval = payload.get("retrieval") or {}
+        returned = {
+            row.get("id")
+            for row in (*(retrieval.get("facts") or ()), *(retrieval.get("episodes") or ()))
+        }
+        lessons = bool(payload.get("lessons_context"))
+
+        def sent(ident: str) -> bool:
+            return ident in returned or (lessons and ident.startswith("key:lesson."))
+
+        uses = {
+            key: (store, Counter({i: n for i, n in counts.items() if sent(i)}))
+            for key, (store, counts) in uses.items()
+        }
+        memory_usage.keep(uses, await resolve_session_memory_mode(state, session))
+    except Exception:  # noqa: BLE001 -- an observation must never fail the recall
+        logger.debug("recall use not recorded", exc_info=True)
+
+
 #: Context budget for the recall response. Named because the bounding runs TWICE on this
 #: path -- once before the receipt is committed and once inside the serializer -- and two
 #: literals could drift into a receipt bounded to a different budget than the response.
@@ -334,10 +368,14 @@ async def api_memory_recall(request: web.Request) -> web.Response:
         # a stage is on, so a recall with every flag off pays nothing for it.
         from kiro_crew import injection_receipts
         from kiro_crew import memory_shadow_trace as trace
+        from kiro_crew import memory_usage
 
         tracing = bool(session) and tier is not None and trace.observing()
         filter_kwargs: dict[str, Any] = {} if filters is None else {"filters": filters}
-        with injection_receipts.collect() if tracing else contextlib.nullcontext({}) as sink:
+        with (
+            injection_receipts.collect() if tracing else contextlib.nullcontext({}) as sink,
+            memory_usage.collect() as uses,
+        ):
             result = (
                 await run_in_embed_pool(
                     tier.recall,
@@ -462,6 +500,8 @@ async def api_memory_recall(request: web.Request) -> web.Response:
     await _commit_and_record_recall(session, decision_pending, payload)
     if session and request.get("internal_auth") is True and "store" not in request.query:
         await _record_recall_outcome(state, session, name or "", payload, recalled_lessons)
+        # Only an agent's own recall counts; a dashboard search or Test recall does not.
+        await _record_recall_use(state, session, uses, payload)
     return web.json_response(
         payload,
         dumps=lambda body: recall_json(body, ensure_ascii=False, context_cap=_RECALL_CONTEXT_CAP),

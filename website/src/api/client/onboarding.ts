@@ -84,7 +84,9 @@ export interface KiroPrerequisiteStatus {
   sandbox_detail: string
   /**
    * Machine-readable host mechanism behind a Linux user-namespace denial:
-   * 'apparmor_userns' | 'max_user_namespaces' | 'no_user_ns' | 'userns_denied' | ''.
+   * 'apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' |
+   * 'userns_denied' | ''. 'userns_cap_zero' is the cap read as 0 (user namespaces
+   * disabled), on either failure kind.
    * Selects which concrete remedy the gate renders — the errno alone leaves the
    * user with nothing to act on.
    */
@@ -193,6 +195,12 @@ export interface KasBundleStatus {
   /** Whether `agent.kas_bundle` is saved at all, so `engine_choice` is the user's. */
   choice_saved?: boolean
   /**
+   * Whether the saved choice is not yet the engine that runs: the last KAS process
+   * this gateway started took the other one, and keeps it until the gateway
+   * restarts. False before the first one. Optional: an older gateway sends no such key.
+   */
+  restart_pending?: boolean
+  /**
    * Owner only: kiro-cli is signed in here and Kiro Crew is not, so new chats stay on
    * kiro-cli until Kiro Crew is signed in once, then move to the built-in engine.
    */
@@ -240,6 +248,17 @@ export interface KasBundleStatus {
    * and from an older gateway that sends no such key.
    */
   chat_needs_sign_in?: boolean
+  /**
+   * Owner only: the built-in engine's next spawn signs in with the `KIRO_API_KEY`
+   * set on this host (`agent.kas_api_key_sign_in`), so a chat starts with no sign-in
+   * stored here. A flag only: the key itself never leaves the gateway.
+   */
+  api_key_in_use?: boolean
+  /**
+   * Owner only: a `KIRO_API_KEY` is set on this host, but new chats run on the
+   * built-in engine, which is started without it.
+   */
+  api_key_ignored?: boolean
 }
 
 export interface KasLoginStatus {
@@ -276,6 +295,13 @@ export interface KasLoginStatus {
    */
   usable: boolean
   /**
+   * The AWS Region and 12-digit AWS account of the Kiro profile a company
+   * sign-in (IAM Identity Center or External IdP) runs in, from its profile
+   * ARN. null for any other sign-in, whose profile is Kiro's own, and when
+   * signed out; absent on an older gateway.
+   */
+  profile?: { region: string; account: string } | null
+  /**
    * What the Company SSO form starts filled in with when this browser has
    * submitted none: the saved `agent.kas_sso_start_url` / `agent.kas_sso_region`,
    * else the edition's default. Both '' when nothing supplies one; absent on an
@@ -288,6 +314,11 @@ export interface KasLoginStatus {
    * older gateway.
    */
   local_agent_off_start_urls?: string[]
+  /**
+   * True in an LTS build: only Company SSO can start, since a Builder ID or
+   * social sign-in would close its gate. Absent on an older gateway.
+   */
+  organisation_only?: boolean
 }
 
 /** One stored sign-in as `/api/kas-login/sources` names it. No token, no ARN. */
@@ -318,6 +349,18 @@ export interface KasLoginSources {
   same_account: boolean | null
   /** Removing this app's own sign-in would put sessions on kiro-cli's. */
   can_use_kiro_cli: boolean
+  /**
+   * The main harness is Kiro CLI (kiro-cli's own launch), which runs only on
+   * kiro-cli's sign-in: this app's own is used by Kiro Agent alone. Absent from
+   * a gateway that predates the field, which reads as false.
+   */
+  kiro_cli_harness?: boolean
+  /**
+   * A Kiro Agent session with no sign-in stored here would run on kiro-cli's.
+   * Asked on every harness. Absent from a gateway that predates the field, which
+   * reads as false.
+   */
+  relay_runs_on_kiro_cli?: boolean
 }
 
 export interface KasLoginDeviceSession {

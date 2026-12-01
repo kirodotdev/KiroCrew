@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         EVENT_TEXT_CHUNK,
         EVENT_THINKING_CHUNK,
         EVENT_TOOL_CALL,
+        EVENT_TOOL_CALL_UPDATE,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
         SESSION_NOT_FOUND_RETRY_NOTICE,
@@ -87,6 +88,7 @@ if TYPE_CHECKING:
         build_session_replay,
         build_working_blocks,
         canonical_key,
+        capabilities_of,
         consume_reinjection,
         context_template,
         continue_timed_out_calls,
@@ -614,6 +616,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # for a draft it already posted): the clear marks this turn's indicators
         # done, so a later clear here is a no-op.
         await turn.clear_working_indicators()
+        running_bot_turns.end(turn)  # the replay is its own turn, with its own note
         try:
             await handle_message(
                 slack,
@@ -652,6 +655,8 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # The replay has settled and released its permit (or never got
             # there); a waiter admitted now finds an idle session.
             sessions.close_replay_gap(session_key)
+
+    from kiro_crew import running_bot_turns
 
     _delivery_pending = False
     try:
@@ -731,6 +736,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # issued anywhere in between -- on any surface -- keeps the
             # abandoned message dropped.
             _stop_gen_at_entry = session_stop_generation(sessions, session_key)
+        await running_bot_turns.begin_channel(
+            turn, sessions, session_key, _alloc.get("agent"), _alloc.get("crew_agent")
+        )
         # The Hooks page's hooks, once per inbound message: a replay carries the
         # first attempt's turn, with the context its UserPromptSubmit recorded.
         _hook_turn = (
@@ -899,6 +907,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 user_text_range=_user_text_range,
                 context_provider=client,
                 tab_notices=_tab_notices,
+                # Commands off reaches a Slack turn only from an option tap, whose
+                # label the model wrote: a leading quick-prompt token goes as written.
+                quick_prompts=turn.interpret_commands,
                 _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             )
         else:
@@ -937,6 +948,17 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # them is rebound past this point. Its spec hooks are the template's, so a
         # channel bound to a Crew record is gated by the agent the record runs.
         turn.session_key = session_key
+        # The prompt opens below: a shared user's message marks this session so its
+        # Crew tools stay off the owner's data, and the owner's own typed words clear
+        # it unless a dashboard tab on the session has text queued or a turn under way
+        # (a button's or card's answer carries the agent's text, so it does not).
+        from kiro_crew.slack.turn_requester import note_slack_turn
+
+        note_slack_turn(
+            session_key,
+            user_id,
+            typed=turn.interpret_commands and turn.action_context is None,
+        )
         turn._agent = _agent
         turn.spec_agent = _context_agent
         turn.answer = answer
@@ -978,13 +1000,19 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             await turn.clear_working_indicators()
             return False
 
+        _refines_titles = capabilities_of(client).refines_tool_call_titles
         # A call whose own silence timer ends the prompt is handed back to the
         # model inside this turn (``acp.timed_out_continuation``): the same session
         # is told the call timed out, and its answer streams on into this reply.
         # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
+        from kiro_crew.slack.thread_trust import end_grants_on_turn_event
+
         async for event in continue_timed_out_calls(
             lambda prompt: drop_echo(client.stream(prompt)), full_message
         ):
+            # A harness that switches this session's agent in place ends the Trust
+            # a shared user set for their own turns, before any later call asks.
+            end_grants_on_turn_event(session_key, event)
             if event.kind == EVENT_TEXT_CHUNK:
                 await answer.on_text(event)
 
@@ -994,6 +1022,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             elif event.kind == EVENT_TOOL_CALL:
                 await answer.release_quoted_hold()
                 await _screen_tool_call(turn, event)
+
+            elif event.kind == EVENT_TOOL_CALL_UPDATE:
+                # Refining backends only: a kiro-cli update titles a failed call by its tool.
+                if _refines_titles:
+                    await answer.on_tool_title(event)
 
             elif event.kind == EVENT_PERMISSION_REQUEST:
                 await answer.release_quoted_hold()
@@ -1380,6 +1413,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         Stats().inc_message_failed()
         _delivery_pending = True
     finally:
+        running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
         # A turn that consumed the post-compaction flag but never landed (an
         # error arm, a cancel) discarded the prompt carrying the re-injected
         # context, and a backend that compacted the session during the turn

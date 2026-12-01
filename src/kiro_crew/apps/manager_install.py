@@ -36,6 +36,7 @@ from kiro_crew.apps.manager_records import (
     InstalledApp,
     _approved_grants_after_manifest_change,
     _approved_grants_snapshot,
+    _card_approved_agent_tools,
     _consented_grant_entries,
     _effective_approved_grants,
     _held_back_entries,
@@ -46,6 +47,7 @@ from kiro_crew.apps.manager_records import (
     _session_control_widening,
     _tree_swap,
     _UpdateMarker,
+    _widening_entries,
     _write_approved_grants,
     _write_installed,
     app_data_dir,
@@ -84,11 +86,12 @@ from kiro_crew.apps.manager_tree import (
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.point_grants import grant_source
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.platform_compat import is_link_or_junction
+from kiro_crew.platform_compat import is_link_or_junction, rmtree_force
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
     from kiro_crew.apps.backend_runtime.provisioning import _PinnedDir
+    from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 
 logger = logging.getLogger("kiro_crew.apps.manager")
 
@@ -161,6 +164,7 @@ def install_app(
     source_repository: str = "",
     market_source: str = "",
     source_commit: str = "",
+    agent_tools_consent: list[str] | tuple[str, ...] = (),
 ) -> AppResult:
     """Install an app from a local directory path.
 
@@ -176,6 +180,11 @@ def install_app(
     ``sourceCommit = source_commit``, so no record ever names the staging folder
     as the source of marketplace code; a local-folder grant would admit that.
     The install-time trust check then compares against the listing coordinate.
+
+    ``agent_tools_consent`` is the ``agentTools`` entries the owner's trust card
+    listed. Only those the manifest declares are approved; every other declared
+    tool waits for the owner on the app's page, so an install no card preceded
+    approves none.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -423,11 +432,17 @@ def install_app(
             # keeps: a directory holding only data/, the expected reinstall case.
             # Anything else left in it is an orphaned partial copy from a prior
             # crash (e.g. hard kill mid-install). Either way, remove and re-copy.
+            # rmtree_force clears a read-only entry the earlier copy kept from its
+            # source. It never raises, so a folder that still stays fails the install.
             if any(dest.iterdir()):
                 logger.warning("Removing orphaned partial install at %s", dest)
             else:
                 logger.info("Reinstalling %s into the folder its uninstall kept", name)
-            shutil.rmtree(dest)
+            stuck: list[str] = []
+            if not rmtree_force(dest, failures=stuck):
+                raise OSError(
+                    f"cannot remove the leftover app folder: {(stuck or [str(dest)])[0]} stays"
+                )
         _copy_app_tree(source, dest)
         # The scripts the dashboard will run: copied from the source this install
         # copies, never from the sandbox-writable tree (``protected_app_ui``).
@@ -551,7 +566,10 @@ def install_app(
             error_code="app_install_approvals_unreadable",
         )
     try:
-        _write_approved_grants(name, _consented_grant_entries(grant_source(manifest)))
+        declared = grant_source(manifest)
+        grants = _consented_grant_entries(declared)
+        grants["agentTools"] = _card_approved_agent_tools(name, declared, agent_tools_consent)
+        _write_approved_grants(name, grants)
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)
         _write_installed(name, meta)
@@ -618,10 +636,16 @@ def install_app(
 
 @dataclass(frozen=True)
 class AdoptionProvenance:
-    """The registry coordinate a former built-in record is adopted onto (``manager_adopt``)."""
+    """The registry coordinate a former built-in record is adopted onto (``manager_adopt``).
+
+    ``baseline`` is set once the app's wheel copy is gone: the pin row's frozen copy,
+    which the swap compares with and carries in place of the record's ``app.json``
+    copy and approved set (``builtin_adoption_baseline``).
+    """
 
     repository: str
     commit: str
+    baseline: GrantBaseline | None = None
 
 
 @holds_app_record_locks
@@ -654,8 +678,11 @@ def update_app(
     # its import budget has no room (test_mcp_listing_import_budget).
     from kiro_crew.apps import protected_app_ui
 
-    source = Path(source).expanduser().resolve()
-    if not source.is_dir():
+    try:
+        source = Path(source).expanduser().resolve()
+        if not source.is_dir():
+            return AppResult(ok=False, error=f"source is not a directory: {source}")
+    except (OSError, RuntimeError, ValueError):  # NUL byte, unknown ~user, symlink loop, stat error
         return AppResult(ok=False, error=f"source is not a directory: {source}")
 
     errors = _validate_source_path(source)
@@ -750,20 +777,29 @@ def update_app(
 
     old_version = existing.version
     requested_session_approval = bool(manifest.permissions.sessionApproval)
-    session_control_widening = _session_control_widening(
-        old_manifest.permissions if old_manifest else None, manifest.permissions
+    # An adoption whose wheel copy is gone compares with the pin row's frozen copy:
+    # without a copy, nothing rewrites the record's copy and approved set.
+    baseline = _adoption.baseline if _adoption is not None else None
+    old_permissions = (
+        baseline.permissions
+        if baseline is not None
+        else old_manifest.permissions if old_manifest else None
     )
+    session_control_widening = _session_control_widening(old_permissions, manifest.permissions)
     widened_session_approval = session_control_widening is not None
     # ``permissions.api`` / ``permissions.events`` are read live too. An added
     # entry is held back instead of disabling the app: it keeps running on the
     # set the owner approved until they approve the new one.
-    existing_approved = _effective_approved_grants(name, existing)
     approved_grants = _approved_grants_after_manifest_change(
-        existing_approved=existing_approved,
-        old_permissions=grant_source(old_manifest),
+        existing_approved=(
+            baseline.approved
+            if baseline is not None
+            else _effective_approved_grants(name, existing)
+        ),
+        old_permissions=baseline.grants if baseline is not None else grant_source(old_manifest),
         new_permissions=grant_source(manifest),
     )
-    widened_grants = any(_held_back_entries(approved_grants, grant_source(manifest)).values())
+    widened_grants = any(_widening_entries(name, approved_grants, grant_source(manifest)).values())
     # Same discriminator as ``manager_builtins._builtin_owns_install`` (a later
     # owner, so not importable here): only ``register_builtin_apps`` writes it.
     builtin_owned = existing.source == "builtin" or existing.origin == "builtin"
@@ -775,7 +811,11 @@ def update_app(
                 error=f"app {name!r} is not a built-in record",
                 error_code="not_builtin_owned",
             )
-        if widened_session_approval or widened_grants:
+        # An adopted record's agent tools are held to the wheel copy's
+        # (``app_agent_tools._within_wheel_copy``), never to an approved set.
+        adoption_held = _held_back_entries(approved_grants, grant_source(manifest))
+        adoption_held.pop("agentTools", None)
+        if widened_session_approval or any(adoption_held.values()):
             return AppResult(
                 ok=False,
                 name=name,

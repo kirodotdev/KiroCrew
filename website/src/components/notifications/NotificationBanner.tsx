@@ -306,14 +306,17 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
     }
   }, [popoverOpen, onInbox, enabled, clearTimer, removeNotes])
 
-  // ---- Escape dismisses the topmost card --------------------------------------
+  // ---- Escape dismisses the whole stack ---------------------------------------
+  // One press clears every card, so a stack never stands between the user and
+  // the page controls under it: dismissing only the top card would let the
+  // next one take its place. The notes stay unread in the bell, as a closed card's does.
   // A layout effect, so Escape is armed in the commit that shows the card: a
   // passive effect can run a task later and miss a press made in between.
   useLayoutEffect(() => {
     if (pending.length === 0) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
-      removeNotes([pending[0].ts])
+      removeNotes(pending.map(n => n.ts))
     }
     // Window bubble: it runs after every target and document handler, so a
     // press any of them (or an Escape-stack layer) claimed arrives spent.

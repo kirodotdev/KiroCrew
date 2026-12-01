@@ -292,6 +292,98 @@ def _kill_pid_tree(pid: int, *, expected_start: str | None = None) -> tuple[int,
     return killed, root_killed
 
 
+class _DeadRootPruneLog:
+    """One line per tracked row a sweep finds with its root already exited.
+
+    A pruned row gets an INFO line naming the root pid, the owning gateway pid (``none``
+    for a bare row) and how many live processes still list the root as an ancestor. On
+    Windows a child keeps its exited parent's pid, so that count is the only trace of a
+    tree that outlived its root, and :meth:`kept` keeps such a row instead. The process
+    table is read once per sweep, at the first dead root; ``unknown`` when it cannot be
+    read. It carries pids and counts only, and never raises: a log record must not change
+    what the sweep prunes or signals.
+    """
+
+    def __init__(self) -> None:
+        self._parent_map: dict[int, int] | None = None
+        self._read = False
+
+    def _snapshot(self) -> dict[int, int] | None:
+        if not self._read:
+            self._read = True
+            try:
+                parent_map = (
+                    platform_compat._windows_process_parent_map()
+                    if platform_compat.IS_WINDOWS
+                    else platform_compat._posix_process_parent_map()
+                )
+            except Exception:
+                parent_map = {}
+            # The POSIX snapshot answers empty when ``ps`` could not run, and a readable
+            # table always lists this process, so empty reads as unknown on both.
+            self._parent_map = parent_map or None
+        return self._parent_map
+
+    def _live_descendants(self, root_pid: int) -> str:
+        parent_map = self._snapshot()
+        if parent_map is None:
+            return "unknown"
+        return str(len(platform_compat._descendants_from_parent_map(root_pid, parent_map)))
+
+    def kept(self, root_pid: int, owner_pid: int | None, token: str | None, level: int) -> bool:
+        """Whether a Windows row whose root exited stays, with one line at *level*.
+
+        Windows reaches a tree only through its root's ``taskkill /T``, which an exited
+        root cannot be handed, so this row is the only record naming its children. It
+        stays while a live process lists the root as its parent and is not provably older
+        than the root's recorded token, or while the process table cannot be read. Nothing
+        is signalled: once the root's pid can be reused, a parent link plus a creation time
+        cannot prove a process belongs to the tree. A row with no token, and every POSIX
+        row, is pruned.
+        """
+        if not platform_compat.IS_WINDOWS or token is None:
+            return False
+        parent_map = self._snapshot()
+        children = "unknown"
+        if parent_map is not None:
+            pids = []
+            for pid, parent in sorted(parent_map.items()):
+                if parent != root_pid:
+                    continue
+                started = platform_compat.process_start_time(pid)
+                # Only a process born before the root is ruled out: it was a child of an
+                # earlier holder of that pid. An unreadable or equal start may be ours.
+                if started is None or not platform_compat.created_after(token, started):
+                    pids.append(pid)
+            if not pids:
+                return False
+            children = ",".join(str(pid) for pid in pids)
+        try:
+            logger.log(
+                level,
+                "Orphan sweep: tracked root pid=%d already exited but its tree may still "
+                "run; row kept, nothing ended (owner gateway pid=%s, possible children=%s)",
+                root_pid,
+                "none" if owner_pid is None else owner_pid,
+                children,
+            )
+        except Exception:
+            pass
+        return True
+
+    def pruned(self, root_pid: int, owner_pid: int | None) -> None:
+        try:
+            logger.info(
+                "Orphan sweep: tracked root pid=%d already exited; row pruned "
+                "(owner gateway pid=%s, live_descendants=%s)",
+                root_pid,
+                "none" if owner_pid is None else owner_pid,
+                self._live_descendants(root_pid),
+            )
+        except Exception:
+            pass
+
+
 def _sweep_pid_entries(
     lines: list[str],
     *,
@@ -313,12 +405,15 @@ def _sweep_pid_entries(
     killed = 0
     killed_or_dead: set[str] = set()
     candidates: list[int] = []
+    malformed = 0
+    dead_root_log = _DeadRootPruneLog()
     for line in lines:
         stripped = line.strip()
         if not stripped:
             continue
         try:
             recorded_token: str | None = None
+            owner_pid: int | None = None
             if ":" in stripped:
                 # ``gw:pid`` (legacy) or ``gw:pid:start_token`` (recycle guard).
                 parts = stripped.split(":")
@@ -326,16 +421,20 @@ def _sweep_pid_entries(
                     recorded_token = parts[2] or None
                 elif len(parts) != 2:
                     killed_or_dead.add(stripped)
+                    malformed += 1
                     continue
                 try:
                     gw_pid = int(parts[0])
                     pid = int(parts[1])
                 except ValueError:
                     killed_or_dead.add(stripped)
+                    malformed += 1
                     continue
                 if gw_pid <= 0 or pid <= 0:
                     killed_or_dead.add(stripped)
+                    malformed += 1
                     continue
+                owner_pid = gw_pid
                 if should_skip_tagged(gw_pid, pid):
                     continue
             else:
@@ -343,9 +442,11 @@ def _sweep_pid_entries(
                     pid = int(stripped)
                 except ValueError:
                     killed_or_dead.add(stripped)
+                    malformed += 1
                     continue
                 if pid <= 0:
                     killed_or_dead.add(stripped)
+                    malformed += 1
                     continue
                 if should_skip_bare(pid):
                     continue
@@ -358,7 +459,14 @@ def _sweep_pid_entries(
             # fall through to the managed-process check below.
             liveness = platform_compat.pid_liveness(pid)
             if liveness == platform_compat.PID_DEAD:
+                # The dry-run arm reads only this gateway's own rows, whose runtimes it
+                # still tears down itself, so only the dead-owner sweep keeps a row here.
+                if not dry_run and dead_root_log.kept(
+                    pid, owner_pid, recorded_token, logging.WARNING
+                ):
+                    continue
                 killed_or_dead.add(stripped)
+                dead_root_log.pruned(pid, owner_pid)
                 continue
             if liveness == platform_compat.PID_UNSIGNALABLE:
                 logger.debug("No permission to signal PID %s — skipping", pid)
@@ -446,6 +554,8 @@ def _sweep_pid_entries(
                     killed_or_dead.add(stripped)
         except Exception:
             logger.debug("Error processing PID entry %s", stripped, exc_info=True)
+    if malformed:
+        logger.debug("Orphan sweep: %d malformed row(s) dropped", malformed)
     return killed, killed_or_dead, candidates
 
 
@@ -831,6 +941,8 @@ def cleanup_orphaned_session_roots() -> int:
     my_gw_pid = os.getpid()
     entries_to_remove: set[str] = set()
     supervisor_verdicts: dict[int, bool] = {}
+    malformed = 0
+    dead_root_log = _DeadRootPruneLog()
 
     for line in lines:
         stripped = line.strip()
@@ -848,16 +960,19 @@ def cleanup_orphaned_session_roots() -> int:
             recorded_token = parts[2] or None
         elif len(parts) != 2:
             entries_to_remove.add(stripped)
+            malformed += 1
             continue
         try:
             gw_pid = int(parts[0])
             child_pid = int(parts[1])
         except (ValueError, IndexError):
             entries_to_remove.add(stripped)
+            malformed += 1
             continue
 
         if gw_pid <= 0 or child_pid <= 0:
             entries_to_remove.add(stripped)
+            malformed += 1
             continue
 
         # Skip entries owned by the current (live) gateway
@@ -895,8 +1010,12 @@ def cleanup_orphaned_session_roots() -> int:
         # Check if the child PID is still alive.
         child_liveness = platform_compat.pid_liveness(child_pid)
         if child_liveness == platform_compat.PID_DEAD:
-            # Already dead — just prune the entry
+            # Already dead: prune the entry, unless a Windows tree may outlive it. This
+            # runs every tick, so a kept row logs at DEBUG; the startup sweep warns.
+            if dead_root_log.kept(child_pid, gw_pid, recorded_token, logging.DEBUG):
+                continue
             entries_to_remove.add(stripped)
+            dead_root_log.pruned(child_pid, gw_pid)
             continue
         if child_liveness == platform_compat.PID_UNSIGNALABLE:
             continue  # can't signal — skip
@@ -983,6 +1102,8 @@ def cleanup_orphaned_session_roots() -> int:
             if not platform_compat.pid_exists(child_pid):
                 entries_to_remove.add(stripped)
 
+    if malformed:
+        logger.debug("Orphan sweep: %d malformed row(s) dropped", malformed)
     if entries_to_remove:
         _write_back_pid_file(entries_to_remove)
 
@@ -1357,6 +1478,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_untracked_managed_agent_orphan,
         _linux_pid_sid,
         _linux_session_leader_alive,
+        _orphan_scan_skip_logged,
         _our_orphan_pids,
         _parse_etime,
         _read_env_has_kirocrew_marker,
@@ -1376,6 +1498,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROVIDER_TERM_GRACE_SECONDS,
         _PROVIDER_TERM_POLL_SECONDS,
         _commit_teardown,
+        _end_provider_leftovers,
         _group_from_witnessed_descendant,
         _isolated_provider_group,
         _marked_group_members,
@@ -1386,6 +1509,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _provider_descendant_records,
         _provider_tree_gone,
         _ProviderChildRecord,
+        _read_provider_leftovers,
         _reap_provider_root,
         _release_client_seed_registrations,
         _root_identity_refuted,

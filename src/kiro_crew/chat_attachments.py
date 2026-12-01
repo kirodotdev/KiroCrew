@@ -103,6 +103,7 @@ from kiro_crew.messaging.outbound_files import (
     local_destination,
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
+from kiro_crew.span_rewrite import rewrite_spans
 
 logger = logging.getLogger(__name__)
 
@@ -247,9 +248,9 @@ def persist_inline_images(
     target_dir = attachments_dir(sessions_dir, stem)
 
     # Two passes. The budget is spent in READING order, so which images a row over
-    # its limits keeps is the order a person would expect; the rewrite then runs
-    # right-to-left so an earlier reference's span stays valid after a later one
-    # has been replaced.
+    # its limits keeps is the order a person would expect; the rewrite then edits
+    # every planned destination at its offsets in *content* as given, so a
+    # reference written inside another's title moves no other destination.
     planned: list[tuple[LocalRef, str]] = []
     if budget is None:
         budget = ImageBudget()
@@ -287,14 +288,14 @@ def persist_inline_images(
         budget.bytes_left -= consumed
         planned.append((ref, stored))
 
-    out = content
-    for ref, stored in reversed(planned):
-        markup = out[ref.start : ref.end]
-        rewritten = _rewrite_destination(markup, stored)
-        if rewritten is None:
+    edits: list[tuple[int, int, str]] = []
+    for ref, stored in planned:
+        span = _destination_at(content, ref)
+        if span is None:  # pragma: no cover - the scanner matched this very span
             continue
-        out = out[: ref.start] + rewritten + out[ref.end :]
-    return out
+        at, until, angle_wrapped = span
+        edits.append((at, until, _encode_destination(stored, angle_wrapped=angle_wrapped)))
+    return rewrite_spans(content, edits)
 
 
 def store_image_file(
@@ -371,13 +372,12 @@ def _normalise_image_destinations(text: str, target_dir: Path) -> tuple[str, boo
     """
     refs = iter_local_refs(text)
     stored_seen = False
-    out = text
-    for ref in reversed(refs):
+    edits: list[tuple[int, int, str]] = []
+    for ref in refs:
         source = local_destination(ref.dest)
         if source is None:
             continue
-        markup = out[ref.start : ref.end]
-        span = _destination_span(markup)
+        span = _destination_at(text, ref)
         if span is None:
             continue
         at, until, angle_wrapped = span
@@ -389,14 +389,8 @@ def _normalise_image_destinations(text: str, target_dir: Path) -> tuple[str, boo
             token = matched.group(1) if matched else source.name
         else:
             token = _safe_name(source.name)
-        out = (
-            out[: ref.start + at]
-            + _DEST_PLACEHOLDER
-            + token
-            + _DEST_PLACEHOLDER
-            + out[ref.start + until :]
-        )
-    return out, stored_seen
+        edits.append((at, until, _DEST_PLACEHOLDER + token + _DEST_PLACEHOLDER))
+    return rewrite_spans(text, edits), stored_seen
 
 
 def stage_attachments_removal(sessions_dir: Path, stem: str) -> Path | None:
@@ -594,24 +588,24 @@ def _safe_name(name: str) -> str:
     return safe or "image"
 
 
-def _rewrite_destination(markup: str, new_dest: str) -> str | None:
-    """*markup* with its destination replaced by *new_dest*, or ``None``.
+def _destination_at(text: str, ref: LocalRef) -> tuple[int, int, bool] | None:
+    """``(start, end, angle_wrapped)`` of *ref*'s raw destination in *text*, or ``None``.
 
-    Replaces the destination IN PLACE rather than rebuilding ``![alt](dest)``,
+    A destination is replaced IN PLACE rather than by rebuilding ``![alt](dest)``,
     because the alt text carries its own escaping and reconstructing it would
-    have to re-derive rules the scanner already applied. The destination is
-    located as a SPAN of the raw markup -- never by searching for the parsed
-    destination text: the scanner unescapes (``shot\\(1\\).png`` parses to
-    ``shot(1).png``), and the alt text before or a ``"title"`` after may repeat
-    the path, so a text search finds the wrong thing or nothing and the persisted
-    reference keeps naming the scratch file.
+    have to re-derive rules the scanner already applied. It is located as a SPAN
+    of the raw markup -- never by searching for the parsed destination text: the
+    scanner unescapes (``shot\\(1\\).png`` parses to ``shot(1).png``), and the alt
+    text before or a ``"title"`` after may repeat the path, so a text search finds
+    the wrong thing or nothing and the persisted reference keeps naming the
+    scratch file. The offsets index *text* as given, so every destination in a
+    row can be edited in one :func:`~kiro_crew.span_rewrite.rewrite_spans` call.
     """
-    span = _destination_span(markup)
-    if span is None:  # pragma: no cover - the scanner matched this very span
+    span = _destination_span(text[ref.start : ref.end])
+    if span is None:
         return None
     at, until, angle_wrapped = span
-    encoded = _encode_destination(new_dest, angle_wrapped=angle_wrapped)
-    return markup[:at] + encoded + markup[until:]
+    return ref.start + at, ref.start + until, angle_wrapped
 
 
 def _destination_span(markup: str) -> tuple[int, int, bool] | None:

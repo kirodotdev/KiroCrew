@@ -854,6 +854,20 @@ describe('AppDetailPage — uncovered surfaces', () => {
     await waitFor(() => expect(getAppBotGrants).toHaveBeenCalledTimes(2))
   })
 
+  it('names the per-tool switches, not disabling the app, when held-back agent tools are shown', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [] } },
+      approvedGrants: { api: [], events: [] },
+      agentToolsGrant: { approved: [], staged: [{ name: 'lens_tag', description: 'Tag a ledger row.', entry: 'lens_tag@cccccccccccc' }] },
+    }))
+    renderDetail()
+    await loaded()
+
+    const undo = await screen.findByTestId('grants-reconsent-undo')
+    expect(undo.textContent).toBe('After you approve, you can turn off each tool with its own switch on this page.')
+    expect(screen.queryByText(/using them by disabling it/)).not.toBeInTheDocument()
+  })
+
   it('lists held-back permissions and approves them on click', async () => {
     getApp.mockResolvedValue(installedApp({
       manifest: {
@@ -887,7 +901,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, {
       api: ['/api/memory'], events: ['log'], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], linkOpenHosts: [], linkOpenFullUrl: [],
-      api: ['/api/memory'], events: ['log'], bots: [], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], composerActions: [], selectionActions: [], workerAutoApprove: [], reachableByUserSessions: [], desktopCapabilities: [], frameSources: [], browserSites: [], kiroOperations: [], browser: [],
+      api: ['/api/memory'], events: ['log'], bots: [], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], composerActions: [], selectionActions: [], workerAutoApprove: [], reachableByUserSessions: [], desktopCapabilities: [], frameSources: [], browserSites: [], kiroOperations: [], browserRecipes: [], browser: [],
     }))
     expect(await screen.findByText('Approved: /api/memory, log. The app can use them now.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve new permissions' })).not.toBeInTheDocument()
@@ -954,6 +968,16 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(staged).not.toHaveTextContent('https://ok.example.com')
     fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ frameSources: ['https://new.example.com'] })))
+  })
+
+  it('says what an inner * stands for when an update narrows an api entry to one route', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: ['/api/crons/*/enable'], events: [] } },
+      approvedGrants: { api: ['/api/crons/*'], events: [] },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByText("A * in the middle of a path stands for any one part of it, such as one job's ID.")).toBeTruthy()
   })
 
   it('lists the browsing sites an install held back, with what they allow, and approves them', async () => {

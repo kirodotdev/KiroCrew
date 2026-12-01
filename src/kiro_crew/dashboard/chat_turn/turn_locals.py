@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 _join_segments = "".join
 
 if TYPE_CHECKING:
-    from asyncio import Task
+    from asyncio import Task, TimerHandle
     from asyncio.locks import Lock
     from collections.abc import Awaitable, Callable
     from typing import Any
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity
     from kiro_crew.dashboard.chat_runner import (
         DashboardState,
+        LLMEvent,
         MonitorCompletionHook,
         RefusalInfo,
         ReplayFamily,
@@ -76,6 +77,9 @@ class _ChatTurn:
     _attachments: "tuple[str, ...] | list[str]"
     _attachment_meta: "dict[str, list[str]] | None"
     _synthetic_payload: "bool"
+    # The turn's text is not the person's (a gateway prompt), so its whole prompt
+    # goes out as injected context (``chat_runner._segment_user_span``).
+    _text_injected: "bool"
     _replay: "frozenset[ReplayFamily]"
     _synthetic_recovery_turn: "bool"
     _replays_completion: "bool"
@@ -205,9 +209,21 @@ class _ChatTurn:
     _message_without_merge_cards: "str"
     _mirror_active_task: "str"
     _mirror_active_task_title: "str"
+    # The ``tool_call`` the open step was titled from, so its refinement can rename the
+    # step; None when a purpose line titles it.
+    _mirror_refinable_call: "LLMEvent | None"
     _mirror_chan: "str | None"
     _mirror_post_ts: "str | None"
     _mirror_stream_ts: "str"
+    # ``messages_noted()`` count when the mirror's task stream was opened; None with none open.
+    _mirror_stream_messages_noted: "int | None"
+    # ``stream_clock()`` reading when the mirror's live task stream opened; 0.0 with none open.
+    _mirror_stream_started_at: "float"
+    # Held by whatever reads or changes the mirror's stream and running step
+    # (``chat_turn/mirror_stream_renewal.py``).
+    _mirror_stream_lock: "Lock"
+    # The timer renewing the mirror's stream before Slack's 10-minute limit; None until it opens.
+    _mirror_stream_renewal: "Task[None] | None"
     _mirror_task_counter: "int"
     _mirror_thread: "str | None"
     _mirror_stream_tried: "bool"
@@ -238,6 +254,9 @@ class _ChatTurn:
     _pending_tool_ids: "dict[str, PostToolIdentity]"
     _pending_tools: "dict[str, str]"
     _person_steered_turn: "bool"
+    # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
+    # __init__ so a turn that dies before the fire reads False.
+    _prompt_hooks_fired: "bool"
     # The permission request being decided had its PreToolUse hooks fired by the
     # gate and they passed; reset at the start of each request's decision.
     _pre_tool_hooks_fired: "bool"
@@ -250,6 +269,15 @@ class _ChatTurn:
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
     _refusal_reasons: "list[tuple[str, str]]"
+    # The deny cause of a ``_refusal_reasons`` entry that is not a policy verdict,
+    # keyed by that entry (``tool_approval._fold_host_refusals`` is the writer).
+    _refusal_causes: "dict[tuple[str, str], str]"
+    # The ``_refusal_reasons`` entries the transport made past the recovery cap:
+    # they mark the turn as refused, and no recovery is owed for them.
+    _unowed_refusals: "list[tuple[str, str]]"
+    # The open segment a refusal hop dropped (``session_events._on_model_fallback``):
+    # its text and the slot's raw copy, until a model writes text after the hop.
+    _refused_segment: "tuple[str, str | None, Any, dict[str, str]] | None"
     _repeat_loop: "RepeatLoopTracker"
     _replay_accepted_this_turn: "bool"
     _replay_admitted_incarnation: "object"
@@ -304,6 +332,11 @@ class _ChatTurn:
     _ttft_quiet_text: "bool"
     _ttft_t0: "float | None"
     _ttft_visible: "_FirstVisibleClock"
+    # Stream open -> the stream's first event of any kind; never started on a turn
+    # that opens no timed prompt stream.
+    _first_event: "_FirstVisibleClock"
+    # The pending first-event notice (``session_events._arm_first_event_notice``).
+    _first_event_wait: "TimerHandle | None"
     _turn_billed: "bool"
     _turn_cache_rewrite: "bool"
     _turn_cache_likely: "bool"
@@ -374,6 +407,7 @@ class _ChatTurn:
     slot_ctx_blocks: "dict[str, int]"
     slot_ctx_omitted: "dict[str, dict[str, Any]]"
     slot_ctx_receipts: "dict[str, dict[str, Any]]"
+    slot_ctx_uses: "dict[int, Any]"
     slot_ctx_phase: "str"
     user_typed_len: "int"
     user_typed_message: "str"
@@ -389,6 +423,7 @@ class _ChatTurn:
         _attachments: "tuple[str, ...] | list[str]",
         _attachment_meta: "dict[str, list[str]] | None",
         _synthetic_payload: "bool",
+        _text_injected: "bool" = False,
         _replay: "frozenset[ReplayFamily]",
         _synthetic_recovery_turn: "bool",
         _replays_completion: "bool",
@@ -429,6 +464,7 @@ class _ChatTurn:
         self._attachments = _attachments
         self._attachment_meta = _attachment_meta
         self._synthetic_payload = _synthetic_payload
+        self._text_injected = _text_injected
         self._replay = _replay
         self._synthetic_recovery_turn = _synthetic_recovery_turn
         self._replays_completion = _replays_completion
@@ -464,6 +500,7 @@ class _ChatTurn:
         self._agent_started = _agent_started
         self._agent_turn_stream = None
         self._agent_cancel_owed = False
+        self._prompt_hooks_fired = False
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
         self._admission_slot = None
@@ -473,10 +510,13 @@ class _ChatTurn:
         self._drained_subagent_notices = []
         self._held_harness_notices = []
         self._held_harness_notices_dropped = 0
+        self._first_event = _FirstVisibleClock(None)
+        self._first_event_wait = None
         # Text chunks held while the open segment could still be the backend's
         # alternation placeholder, with each one's ``released`` flag: dropped or
         # replayed by ``stream_chunks._settle_echo_hold`` at the segment's end.
         self._echo_held = []
+        self._refused_segment = None
 
     @property
     def assistant_text(self) -> str:
