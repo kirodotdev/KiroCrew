@@ -90,8 +90,14 @@ describe('ChatFooter thinking tip', () => {
     expect(screen.getByText('Thinking…')).toBeInTheDocument()
     const text = screen.getByTestId('thinking-tip-text')
     expect(text.textContent).toBe('Tip: Side question? Type /side or /btw.')
-    expect(text.querySelector('strong')?.textContent).toBe('Side question?')
-    expect([...text.querySelectorAll('code')].map(c => c.textContent)).toEqual(['/side', '/btw'])
+    // 2-A: a bold accent "Tip:" label, and no divider between the row and the tip.
+    const label = screen.getByTestId('thinking-tip-label')
+    expect(label.textContent).toBe('Tip:')
+    expect(label.className).not.toContain('font-bold')
+    expect(label.className).toContain('text-accent')
+    expect(screen.getByTestId('thinking-tip').querySelector('.w-px')).toBeNull()
+    expect(text.querySelector('strong:not([data-testid])')?.textContent).toBe('Side question?')
+    expect([...text.querySelectorAll('kbd')].map(c => c.textContent)).toEqual(['/side', '/btw'])
     // A long tip is never cut off: the row wraps it onto its own line.
     expect(text.className).not.toContain('truncate')
     expect(screen.getByTestId('thinking-tip').parentElement?.className).toContain('flex-wrap')
@@ -233,7 +239,7 @@ describe('useThinkingTip', () => {
     act(() => { result.current.onShown() })
     // The queued send starts the next turn without the chat ever going idle.
     rerender({ running: true, turnId: 'g:3' })
-    await act(async () => {})
+    await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     act(() => { result.current.onShown() })
     expect(result.current.tip?.id).toBe(SIDE.id)
     expect(shownCount(feedback)).toBe(2)
@@ -259,7 +265,7 @@ describe('useThinkingTip', () => {
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     act(() => { result.current.onShown() })
     rerender({ running: true, turnId: 'g:6' })
-    await act(async () => {})
+    await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     act(() => { result.current.onShown() })
     expect(result.current.tip?.id).toBe(SIDE.id)
     expect(shownCount(feedback)).toBe(2)
@@ -388,6 +394,56 @@ describe('useThinkingTip', () => {
     await act(async () => {})
     expect(result.current.tip).toBeNull()
     expect(api.tipsExploratory).not.toHaveBeenCalled()
+  })
+})
+
+describe('thinking tip timing', () => {
+  // The fake clock also follows real time, so the queries still settle; the
+  // tests then move it by whole seconds, far past the real time a test takes.
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const setup = async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    return mockApi()
+  }
+  const loaded = async () => { await waitFor(() => expect(api.tipsExploratory).toHaveBeenCalled(), CHAIN_TIMEOUT); await advance(0) }
+  afterEach(() => { vi.useRealTimers() })
+
+  it('shows nothing before the turn has run 3 seconds, then the tip', async () => {
+    await setup()
+    const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+    await loaded()
+    await advance(2000)
+    expect(result.current.tip).toBeNull()
+    await advance(1500)
+    expect(result.current.tip?.id).toBe(SIDE.id)
+  })
+
+  it('reports no shown event for a turn that ends before 3 seconds', async () => {
+    const { feedback } = await setup()
+    const { result, rerender } = renderHook(({ running }) => useThinkingTip(running, 's1', false, ENV), {
+      initialProps: { running: true }, wrapper: wrapper(),
+    })
+    await loaded()
+    await advance(2000)
+    rerender({ running: false })
+    await advance(5000)
+    expect(result.current.tip).toBeNull()
+    expect(feedback).not.toHaveBeenCalled()
+  })
+
+  it('starts the 3 seconds again for the next turn', async () => {
+    await setup()
+    const { result, rerender } = renderHook(({ turnId }) => useThinkingTip(true, 's1', false, ENV, turnId), {
+      initialProps: { turnId: 'g:1' }, wrapper: wrapper(),
+    })
+    await loaded()
+    await advance(3500)
+    expect(result.current.tip).not.toBeNull()
+    rerender({ turnId: 'g:2' })
+    await advance(1000)
+    expect(result.current.tip).toBeNull()
+    await advance(2500)
+    expect(result.current.tip?.id).toBe(SIDE.id)
   })
 })
 
