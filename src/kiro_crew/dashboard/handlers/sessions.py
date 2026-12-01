@@ -1245,7 +1245,7 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         a synchronous `subprocess.run(..., timeout=5)`. The gate above already
         offloads its own config read for the same reason; doing one of the two
         on the loop would leave the freeze this refresh's timer reintroduces
-        every interval. Same form and reason as `papyrus/backend/latex._run`.
+        every interval.
         """
         nonlocal proc, sandbox_cleanup, scrape_attempted
         prior_attempted, scrape_attempted = scrape_attempted, True

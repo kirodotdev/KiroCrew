@@ -175,7 +175,10 @@ unsupported` and `patrol_reason` (`no-loop`, `replaced-system-stopped`,
 `outside-arm-refused`, `session-cannot-host-loop`, `arm-failed`,
 `autonudge-disabled`, `no-ledger`), plus a `patrol_note` telling the conductor to arm its own
 `monitor_start` in the same turn whenever no `work-ledger` watch is active after
-the bind. The MCP tool renders all three on every bind reply. A `session_create`
+the bind. After `user-stopped` the note says instead that the loop was stopped
+and is kept: the conductor arms none and asks the user to resume or clear it in
+the goal popover, because any re-arm over a kept stop is refused. The MCP tool
+renders all three on every bind reply. A `session_create`
 (`POST /api/session-control/create`, not a dry run) is a dispatch too and runs
 the same `ensure_patrol` on its caller, with the same fields on its reply. A
 caller that holds no work ledger gets nothing armed (`no-ledger`): the watch

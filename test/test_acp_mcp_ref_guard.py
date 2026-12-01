@@ -350,7 +350,11 @@ class TestTheWarning:
                 gateway_enabled=False,
             )
         assert found == ["@kirocrew-core"]
-        records = [r for r in caplog.records if r.levelno == logging.WARNING]
+        records = [
+            r
+            for r in caplog.records
+            if r.name == mcp_ref_guard.__name__ and r.levelno == logging.WARNING
+        ]
         assert len(records) == 1
         text = records[0].getMessage()
         assert "codex" in text
@@ -408,7 +412,11 @@ class TestTheWarning:
                 )
                 == []
             )
-        assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+        assert [
+            r
+            for r in caplog.records
+            if r.name == mcp_ref_guard.__name__ and r.levelno == logging.WARNING
+        ] == []
 
     def test_a_credential_shaped_ref_is_redacted_before_it_is_logged(self, caplog):
         """A ref is untrusted text, and this warning fires in normal operation.
@@ -436,7 +444,7 @@ class TestTheWarning:
                 spec, [], backend=ACP_BACKEND_CODEX, agent="a", gateway_enabled=False
             )
         assert "\n" not in found[0]
-        assert len(caplog.records) == 1
+        assert len([r for r in caplog.records if r.name == mcp_ref_guard.__name__]) == 1
 
     def test_the_agent_name_is_redacted_on_the_same_line(self, caplog):
         """The agent name reaches the same sink and is config-derived too.
@@ -452,8 +460,9 @@ class TestTheWarning:
             warn_unresolved_server_refs(
                 spec, [], backend=ACP_BACKEND_CODEX, agent=secret, gateway_enabled=False
             )
-        assert len(caplog.records) == 1
-        assert secret not in caplog.records[0].getMessage()
+        records = [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
+        assert len(records) == 1
+        assert secret not in records[0].getMessage()
 
     def test_a_ref_is_length_bounded_in_the_line(self, caplog):
         spec = {"tools": ["@" + "x" * 5000], "mcpServers": {}}
@@ -489,7 +498,8 @@ class TestTheWarning:
             )
         # The parser already cut at the first slash, so no path segment is a ref.
         assert found == ["@host.example:8080", "@sneaky"]
-        line = caplog.records[0].getMessage()
+        (record,) = [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
+        line = record.getMessage()
         assert "host.example8080" in line  # still identifiable
         assert ":8080" not in line
         assert "passwd" not in line
@@ -522,7 +532,8 @@ class TestTheWarning:
                 agent="crew:9100/x",
                 gateway_enabled=False,
             )
-        line = caplog.records[0].getMessage()
+        (record,) = [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
+        line = record.getMessage()
         assert "crew9100" in line
         assert ":9100" not in line and "/x" not in line
 
@@ -1221,7 +1232,11 @@ class TestGateWithheldServers:
                 spec, [], backend=ACP_BACKEND_CODEX, agent="a", gateway_enabled=False
             )
         assert found == []
-        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == mcp_ref_guard.__name__ and r.levelno == logging.WARNING
+        ]
 
     def test_an_open_gate_ref_is_still_reported(self, monkeypatch):
         self._gate(monkeypatch, set())

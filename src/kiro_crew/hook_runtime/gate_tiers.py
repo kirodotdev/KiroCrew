@@ -1425,7 +1425,7 @@ def _is_spec_write_call(call: ToolCall) -> bool:
 
 
 def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> str | None:
-    """Why the write *target* is not covered by *patterns*, or ``None`` when it is.
+    r"""Why the write *target* is not covered by *patterns*, or ``None`` when it is.
 
     ``~`` is expanded, as kiro-cli expands it, and a relative target is joined to
     *cwd*, the session's own directory, which KAS resolves it against; with no
@@ -1437,12 +1437,23 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     entries' own directory parts resolved, as kiro-cli canonicalizes each entry,
     so an entry written through a link still covers its real directory.
     Resolution is bounded: one that does not complete, or fails, leaves the
-    target uncovered.
-    """
+    target uncovered. On Windows a local-drive alias (``\\?\C:\...``) is judged as its plain
+    spelling only when Win32 reads that spelling as written, so both open one file; UNC never."""
     from kiro_crew.platform import allowed_paths
+    from kiro_crew.platform_compat_links import names_a_verbatim_only_file
+    from kiro_crew.security import paths_resolver
     from kiro_crew.security.paths_resolver import PathResolutionStalled, _resolved_forms_bounded
 
-    expanded = os.path.expanduser(target)
+    raw = os.path.expanduser(target)
+    expanded = paths_resolver._fold_windows_alias(raw)
+    plain = os.path.normcase(expanded)
+    if expanded != raw and (  # kept raw where Win32 opens another file than the plain spelling
+        os.path.normcase(os.path.abspath(expanded)) != plain
+        or (raw.startswith(("\\\\?\\", "\\??")) and "/" in raw)  # verbatim "/", or rooted \??/
+        or plain.endswith(":\\")  # the volume, not the folder
+        or names_a_verbatim_only_file("\\\\?\\" + expanded)
+    ):
+        expanded = raw
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return "it is a relative path and the session directory is unknown"

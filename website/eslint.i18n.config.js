@@ -280,8 +280,6 @@ export default [
       // or render path), so the filename IS the boundary and its consumer
       // `LexicalComposerInput.tsx` stays fully covered.
       'src/components/domDeleteKeys.ts',
-      // CSS text injected through <style>; a stylesheet is not translatable copy.
-      'src/apps/spec-builder/inlineStyles.ts',
       // Inline `style.cssText` declarations for the fixed auth banners in
       // `api/client.ts`. The module imports nothing and touches no DOM; the
       // banners' words stay in `client.ts`, still gated. False-negative class:

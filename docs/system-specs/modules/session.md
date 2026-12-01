@@ -4021,8 +4021,8 @@ state a close compensates is not all scoped the same way.
   a person starts (`slot_buffers.flush_restored_hold`) above that turn's user
   row: neither the queue drain nor the cycle end runs before such a turn.) The
   callers are `_api_chat_send`, the OpenAI-compatible route, a linked channel
-  thread (`route_linked_thread`), a Spec Builder turn that writes its own row
-  (`_dispatch_turn`), Edit & Resend and rewind. The last two flush on the live
+  thread (`route_linked_thread`), an app chat-slot send that writes its own row
+  (`ChatSlotSDK.send`), Edit & Resend and rewind. The last two flush on the live
   slot before they build their scratch copy, which shares the hold, and carry the
   note rows into the copy above the edited row; a refused edit leaves the notes
   delivered. Regenerate writes no row, so it flushes after it records the reply
@@ -6569,7 +6569,11 @@ a trust root on its own; publication therefore also writes a
   file aside as `.1`, whatever its size, and the next rotation replaces it, so the
   bound holds from the second rotation on. A default install's shell audit trail is finite — the live file
   plus one previous generation — and history older than
-  the kept generation is discarded at each rotation. The step runs on every
+  the kept generation is discarded at each rotation. Where Kiro Crew runs the
+  hook itself (KAS and the other harnesses it runs spec hooks for), a record
+  carries up to the about 8,000 characters Kiro Crew holds of a shell result, as
+  kiro-cli hands that hook the whole result, so the cap keeps less history on an
+  install whose shell results run long. The step runs on every
   cleanup tick, under the same `MAX_TICK_INTERVAL_SECS` ceiling as the sweeps
   above, so an oversized file is bounded by the first tick after the loop starts;
   there is no separate start-of-loop pass, since one would gain at most one tick

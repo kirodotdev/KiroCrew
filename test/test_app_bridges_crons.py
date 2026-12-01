@@ -194,7 +194,11 @@ class TestCronRegistration:
         install_app(src)
         with caplog.at_level(logging.WARNING, logger="kiro_crew.apps.bridges"):
             assert load_app_cron_defs("test-app") == []
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.apps.bridges" and r.levelno >= logging.WARNING
+        ]
 
     def test_a_rewrite_that_fails_part_way_keeps_the_previous_manifest(
         self, tmp_path, app_env, monkeypatch

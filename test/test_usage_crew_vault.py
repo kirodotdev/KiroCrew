@@ -543,7 +543,13 @@ class TestVaultOwnership:
             caplog.at_level("DEBUG", logger="kiro_crew.auth.bridge"),
         ):
             assert sessions_mod._vault_owns_usage_sync() is True
-        assert not [r for r in caplog.records if r.levelno >= 30]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name
+            in ("kiro_crew.auth.bridge", "kiro_crew.lts_sign_in", sessions_mod.logger.name)
+            and r.levelno >= 30
+        ]
         # The predicate did reach the unusable entry: its diagnostic is at DEBUG.
         assert any(
             r.name == "kiro_crew.auth.bridge" and r.levelname == "DEBUG" for r in caplog.records

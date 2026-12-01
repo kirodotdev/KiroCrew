@@ -470,16 +470,26 @@ def _seal_path(launch, d, bind_flags, require_present):
 
 
 def _unescape_mount_point(field):
-    """A ``mountinfo`` mount point with its octal escapes (``\\040`` ...) decoded."""
+    """A ``mountinfo`` mount point with its octal escapes (``\\040`` ...) decoded.
+
+    An escape is a backslash and three octal digits naming one byte, the only form the
+    kernel writes. Every other backslash is kept as written, so no field raises.
+    """
     out = bytearray()
     i = 0
     while i < len(field):
-        if field[i : i + 1] == b"\\" and field[i + 1 : i + 4].isdigit():
-            out.append(int(field[i + 1 : i + 4], 8))
-            i += 4
-        else:
-            out.append(field[i])
-            i += 1
+        if field[i : i + 1] == b"\\":
+            digits = field[i + 1 : i + 4]
+            if (
+                len(digits) == 3
+                and all(digit in b"01234567" for digit in digits)
+                and int(digits, 8) <= 0o377
+            ):
+                out.append(int(digits, 8))
+                i += 4
+                continue
+        out.append(field[i])
+        i += 1
     return bytes(out)
 
 
@@ -895,7 +905,7 @@ def _reattach_sealed_masks(launch, container):
 
 
 def mask_sensitive(launch):
-    """Bind an empty directory over each sensitive dir, re-open its windows, re-hide nested leaves.
+    """Bind an empty dir over each sensitive dir, re-open its windows, re-seal and re-hide below.
 
     A per-dir stand-in, so no content leaks across mounts through a shared backing dir.
     Runs AFTER :func:`seal_readonly`: a hidden leaf nested under a sealed parent
@@ -1010,6 +1020,18 @@ def mask_sensitive(launch):
                     _MS_REMOUNT | _MS_BIND | _MS_RDONLY | _locked_mount_flags(p.encode()),
                     "sealing read-only window %s" % p,
                 )
+            # The window's stage was taken before any seal, and the bind above carries no
+            # mount below it, so it covers every pin and seal placed under the window. Place
+            # those again on top of it, pins first, as pin_seal_parents precedes seal_readonly.
+            _below = p.rstrip("/") + "/"
+            _pin_over_themselves(
+                launch,
+                [_pin for _pin in launch.parent_pins if _pin.startswith(_below)],
+                "a parent of a read-only seal",
+            )
+            for _sealed in launch.readonly_dirs:
+                if _sealed.startswith(_below):
+                    _seal_path(launch, _sealed, _MS_BIND, _mask_required(launch, _sealed))
         # No window inside this mask means no in-sandbox writer should reach it: seal the
         # empty stand-in read-only so a write fails loudly rather than landing in the
         # throwaway tmpfs. A windowed mask keeps its stand-in writable (the window IS the

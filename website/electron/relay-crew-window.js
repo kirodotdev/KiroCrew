@@ -49,6 +49,13 @@ const RELAY_PANE_UA_MARKER = "kiroCrewRelayPane";
 // does every page under a dashboard that did not ask, which would not know to
 // give up its own bar.
 const RELAY_PANE_HEADER_UA_MARKER = "kiroCrewRelayPaneHeader";
+// A pop-out window's page, as locked down as the view's (no preload either).
+const POPOUT_WEB_PREFERENCES = Object.freeze({
+  sandbox: true,
+  contextIsolation: true,
+  nodeIntegration: false,
+  webviewTag: false,
+});
 const NOTICE_FILE = path.join(__dirname, "relay-crew-notice.html");
 const NOTICE_PRELOAD = path.join(__dirname, "relay-crew-notice-preload.js");
 const NOTICE_CHANNEL = "relay-crew-notice:act";
@@ -192,26 +199,62 @@ function createRelayCrewView({ endpointId, crewUrl, relayDomain, getToken }, dep
   });
   const wc = view.webContents;
   const getAppOrigin = () => origin;
-  wc.on("will-navigate", createNavigationGuard({ getAppOrigin, log }));
-  wc.on("will-redirect", createRedirectGuard({ getAppOrigin, log }));
-  // shortcut: same-origin popups are denied too, until a pane or tab model
-  // exists to hold them.
-  wc.setWindowOpenHandler(({ url }) => {
+  const navigationGuard = createNavigationGuard({ getAppOrigin, log });
+  const redirectGuard = createRedirectGuard({ getAppOrigin, log });
+  // A window open on the Crew's own https origin (its Pop out) opens a window
+  // main builds: of the page's `features` only its size and place are used.
+  // Electron makes its page from this one, so it shares this session: the header
+  // rule and the permission refusals above reach it, and nothing else does. Like
+  // the view it has no preload; it gets the view's guards and this same handler,
+  // and closes with the Crew (attachRelayCrew's teardown).
+  const openHandler = ({ url }) => {
     let target = null;
     try {
       target = new URL(url);
     } catch {
       /* unparseable: deny */
     }
-    if (target && (target.protocol === "https:" || target.protocol === "http:")
-      && target.origin !== origin) {
+    if (target && target.protocol === "https:" && target.origin === origin) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: { webPreferences: { ...POPOUT_WEB_PREFERENCES } },
+        createWindow: openPopout,
+      };
+    }
+    if (target && (target.protocol === "https:" || target.protocol === "http:")) {
       openExternalSafely(deps.shell.openExternal, target.href, log);
     } else {
       log("denied a window open");
     }
     return { action: "deny" };
-  });
-  return { view, session: ses, origin };
+  };
+  // Each pop-out window and its page's id, while it is open.
+  const popouts = new Map();
+  const popoutListeners = [];
+  const popoutChanged = () => { for (const listener of popoutListeners) listener(); };
+  const arm = (contents) => {
+    contents.on("will-navigate", navigationGuard);
+    contents.on("will-redirect", redirectGuard);
+    contents.setWindowOpenHandler(openHandler);
+  };
+  // Electron's `createWindow`: the page's new contents, in a plain window.
+  const openPopout = (options) => {
+    const contents = options.webContents;
+    const place = {};
+    for (const key of ["width", "height", "x", "y"]) if (Number.isFinite(options[key])) place[key] = options[key];
+    const win = new deps.BrowserWindow({ ...place, show: true, webContents: contents });
+    popouts.set(win, contents.id);
+    arm(contents);
+    // The page's beforeunload never holds it open, as it never holds the view.
+    contents.on("will-prevent-unload", (event) => event.preventDefault());
+    for (const event of ["show", "hide", "minimize", "restore"]) win.on(event, popoutChanged);
+    win.once("closed", () => { popouts.delete(win); popoutChanged(); });
+    log("pop-out window opened");
+    popoutChanged();
+    return contents;
+  };
+  arm(wc);
+  return { view, session: ses, origin, popouts, onPopoutChange: (cb) => { popoutListeners.push(cb); } };
 }
 
 // A request on the Crew's origin as one of the page's retry attempts: its
@@ -267,7 +310,7 @@ function createNoticeView(deps, onAction) {
 // pane: the reachability watch, the local notice over the page, the handle's
 // listeners and the teardown. `host` puts a view on screen (`add`, `place`) and
 // takes one off (`remove`).
-function attachRelayCrew({ endpointId, view, session: ses, origin }, host, deps) {
+function attachRelayCrew({ endpointId, view, session: ses, origin, popouts, onPopoutChange }, host, deps) {
   const log = crewLog(endpointId, deps);
   let noticeView = null;
   const statusListeners = [];
@@ -297,6 +340,9 @@ function attachRelayCrew({ endpointId, view, session: ses, origin }, host, deps)
   // `origin` passed crewOrigin(), so it always starts with https:.
   const wssOrigin = "wss:" + origin.slice("https:".length);
   const watched = { urls: [`${origin}/*`, `${wssOrigin}/*`] };
+  // A pop-out window's requests are its own: they say nothing about this view's
+  // page, its load status or its retries.
+  const fromPopout = (details) => [...popouts.values()].includes(details.webContentsId);
   // Whether the current main-frame load was already reported, so a load seen by
   // both the network hook and `did-navigate`, in either order, raises one notice.
   let mainFrameReported = false;
@@ -308,6 +354,7 @@ function attachRelayCrew({ endpointId, view, session: ses, origin }, host, deps)
   // The status the page on screen was served with: 0 before the first answer.
   let lastMainFrameStatus = 0;
   ses.webRequest.onCompleted(watched, (details) => {
+    if (fromPopout(details)) return;
     if (details.resourceType === "mainFrame") {
       lastMainFrameStatus = details.statusCode;
       if (details.statusCode >= 400) log(`main frame ${details.statusCode}`);
@@ -342,7 +389,7 @@ function attachRelayCrew({ endpointId, view, session: ses, origin }, host, deps)
     reportMainFrame(code);
   });
   ses.webRequest.onErrorOccurred(watched, (details) => {
-    if (details.error === ABORTED) return;
+    if (details.error === ABORTED || fromPopout(details)) return;
     if (details.resourceType === "mainFrame") unreachable("main frame failed");
     else if (retryPath(origin, details.url)) failedAttempt();
   });
@@ -359,6 +406,11 @@ function attachRelayCrew({ endpointId, view, session: ses, origin }, host, deps)
   const teardown = (what) => {
     if (closed) return;
     closed = true;
+    // Its pop-outs first, at once (no page may hold them open), while the
+    // header still reaches them and before the partition is wiped.
+    for (const win of [...popouts.keys()]) {
+      try { if (!win.isDestroyed()) win.destroy(); } catch { /* mid-teardown */ }
+    }
     ses.webRequest.onBeforeSendHeaders(null);
     ses.webRequest.onCompleted(null);
     ses.webRequest.onErrorOccurred(null);
@@ -376,6 +428,16 @@ function attachRelayCrew({ endpointId, view, session: ses, origin }, host, deps)
     log(`${what} closed`);
     notify(closedListeners);
   };
+
+  // Renewal parks only while the host hides the Crew AND none of its pop-outs
+  // is on screen, so a pop-out's token does not run out behind another tab.
+  let hostHidden = false;
+  const reportHidden = () => {
+    if (closed) return;
+    const popoutShown = [...popouts.keys()].some((win) => !win.isDestroyed() && win.isVisible() && !win.isMinimized());
+    notify(visibilityListeners, hostHidden && !popoutShown);
+  };
+  onPopoutChange(reportHidden);
 
   const handle = {
     endpointId,
@@ -425,7 +487,7 @@ function attachRelayCrew({ endpointId, view, session: ses, origin }, host, deps)
     notify,
     // The Crew's views on screen: its page, and the notice while one is up.
     views: () => (noticeView ? [view, noticeView] : [view]),
-    setHidden: (hidden) => { if (!closed) notify(visibilityListeners, hidden); },
+    setHidden: (hidden) => { hostHidden = hidden; reportHidden(); },
   };
 }
 

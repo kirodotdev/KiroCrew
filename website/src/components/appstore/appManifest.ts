@@ -8,7 +8,7 @@ import { i18nT } from '../../i18n/t'
  * owned by the Python side — `apps/builtins/<app>/app.json` -> `discovery.py` -> `GET
  * /api/apps` — and the App Store components interpolate them raw. So a Chinese user
  * gets a translated "功能" heading directly above five English sentences, and the nav
- * rail reads "Papyrus" while that app's own page header is translated. No amount of
+ * rail reads "Mochi" while that app's own page header is translated. No amount of
  * frontend i18n reaches them: the value never passes through a catalog.
  *
  * WHY THE MANIFEST IS NOT TOUCHED. The obvious fix is VS Code's shape — put `%key%`
@@ -218,33 +218,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     ],
     useCases: ['apps.opsMissionControl.manifest.use_case_1'],
     configuration: ['apps.opsMissionControl.manifest.configuration_1'],
-  },
-  'papyrus': {
-    displayName: 'apps.papyrus.manifest.display_name',
-    description: 'apps.papyrus.manifest.description',
-    pageLabel: 'apps.papyrus.manifest.page_label',
-    highlights: [
-      'apps.papyrus.manifest.highlight_1',
-      'apps.papyrus.manifest.highlight_2',
-      'apps.papyrus.manifest.highlight_3',
-      'apps.papyrus.manifest.highlight_4',
-      'apps.papyrus.manifest.highlight_5',
-      'apps.papyrus.manifest.highlight_6',
-      'apps.papyrus.manifest.highlight_7',
-    ],
-    useCases: ['apps.papyrus.manifest.use_case_1'],
-    configuration: ['apps.papyrus.manifest.configuration_1'],
-  },
-  // `spec-builder` ships no `highlights`, so its list is empty on both sides and
-  // `appHighlights()` returns the manifest's own empty array. An entry is still
-  // required: the sync gate derives keys from the app id, not from this table.
-  'spec-builder': {
-    displayName: 'apps.specBuilder.manifest.display_name',
-    description: 'apps.specBuilder.manifest.description',
-    pageLabel: 'apps.specBuilder.manifest.page_label',
-    highlights: [],
-    useCases: ['apps.specBuilder.manifest.use_case_1'],
-    configuration: ['apps.specBuilder.manifest.configuration_1'],
   },
   'workflows': {
     displayName: 'apps.workflows.manifest.display_name',

@@ -335,7 +335,7 @@ def test_a_folder_that_cannot_be_opened_is_logged_and_skipped(
     not_a_folder.write_text("keep\n", encoding="utf-8")
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         overlay_prune.prune_stale_json(not_a_folder, lambda name: False)
-    [record] = caplog.records
+    [record] = [r for r in caplog.records if r.name == LOGGER]
     assert record.levelno == logging.WARNING
     assert str(not_a_folder) in record.getMessage()
     assert not_a_folder.read_text(encoding="utf-8") == "keep\n"
@@ -348,7 +348,7 @@ def test_a_missing_folder_is_nothing_to_prune_and_logs_nothing(
 
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         overlay_prune.prune_stale_json(tmp_path / "absent", lambda name: False)
-    assert caplog.records == []
+    assert [r for r in caplog.records if r.name == LOGGER] == []
 
 
 @requires_descriptors
@@ -367,7 +367,7 @@ def test_a_folder_that_cannot_be_listed_is_logged_and_nothing_is_removed(
     with monkeypatch.context() as mp, caplog.at_level(logging.DEBUG, logger=LOGGER):
         mp.setattr(os, "listdir", refuse)
         overlay_prune.prune_stale_json(folder, lambda name: False)
-    [record] = caplog.records
+    [record] = [r for r in caplog.records if r.name == LOGGER]
     assert record.levelno == logging.WARNING
     assert str(folder) in record.getMessage()
     assert (folder / "stale.json").exists()
@@ -495,7 +495,7 @@ def test_a_folder_path_that_cannot_be_resolved_is_logged_and_skipped(
         mp.setattr(overlay_prune, "refuse_linked_parent", lambda path: None)
         mp.setattr(Path, "resolve", loop)
         overlay_prune.prune_stale_json(folder, lambda name: False)
-    [record] = caplog.records
+    [record] = [r for r in caplog.records if r.name == LOGGER]
     assert record.levelno == logging.WARNING
     assert str(folder) in record.getMessage()
     assert (folder / "stale.json").exists()

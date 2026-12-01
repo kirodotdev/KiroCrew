@@ -472,7 +472,7 @@ def _carrier_home(command: str) -> str:
                 spans.append((at, at + 7))
             elif command.startswith("$HOME", at) and not (after.isalnum() or after == "_"):
                 spans.append((at, at + 5))
-    for start, end in sorted(spans, reverse=True):
+    for start, end in sorted(set(spans), reverse=True):
         command = command[:start] + _EXPANDED_HOME + command[end:]
     return command
 

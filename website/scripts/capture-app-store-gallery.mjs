@@ -46,8 +46,6 @@ const APPS = [
   ['issue-radar', 'issue_radar', 'issue-radar', '/issue-radar'],
   ['mochi', 'mochi', 'mochi', '/mochi', 'shot-1-gallery.png'],
   ['ops-mission-control', 'ops_mission_control', 'ops-mission-control', '/ops-mission-control'],
-  ['papyrus', 'papyrus', 'papyrus', '/papyrus'],
-  ['spec-builder', 'spec_builder', 'spec-builder', '/spec-builder'],
   ['workflows', 'workflows', 'workflows', '/workflows'],
 ]
 
@@ -102,8 +100,6 @@ const FIXTURES = {
   '/api/apps/ops-mission-control/ledger': {
     entries: [], stats: { total: 0, promoted: 0, demoted: 0 },
   },
-  '/api/apps/papyrus/projects': { projects: [] },
-  '/api/apps/spec-builder/specs': { specs: [] },
   '/api/apps/workflows/runs': { runs: [] },
   '/api/workflows': { workflows: [] },
   '/api/projects': { projects: [] },

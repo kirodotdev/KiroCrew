@@ -204,9 +204,11 @@ describe('AgentTemplatesTab roster', () => {
     // states can be told apart at a glance.
     expect(screen.getByText('From a package').tagName).toBe('STRONG')
     // Read-only tags are inert, so the Tools caption must not tell the reader
-    // to click one; it says read-only, like Resources.
+    // to click one; it says read-only, like Resources. Both captions render
+    // from atlas's own detail read, which lands after the call waited on
+    // above, so wait for the captions themselves before reading the pane.
+    await waitFor(() => expect(screen.getAllByText('read-only here').length).toBeGreaterThanOrEqual(2))
     expect(screen.queryByText(/Click a tool’s tag/)).toBeNull()
-    expect(screen.getAllByText('read-only here').length).toBeGreaterThanOrEqual(2)
     // A read-only prompt is a visibly locked block, not a disabled textbox
     // that looks like a normal editor.
     await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Prompt' })).toBeNull())

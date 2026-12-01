@@ -235,7 +235,6 @@ export default [
     // dialog is gone, never add one. Keep it sorted.
     files: [
       'src/apps/auto-improvement/AutoImprovementPage.tsx',
-      'src/apps/papyrus/ProjectList.tsx',
       'src/components/themeEditor.tsx',
       'src/hooks/useSessionActions.ts',
       'src/pages/members/MembersPage.tsx',
@@ -428,7 +427,6 @@ export default [
           // so no .css file exists for the linter to follow.
           'cc-*', 'is-remove',   // apps/crew-companion/styles.ts + panel.css
           'mc-fe-*',             // apps/file-explorer/styles.ts
-          'sb-*',                // apps/spec-builder/inlineStyles.ts
           'wc-*',                // apps/issue-radar/WelcomeCarousel.tsx <style>
           'spin',                // components/PullRequestPanel.tsx <style>
           // Selector hooks with no CSS by design: Playwright specs, tests and

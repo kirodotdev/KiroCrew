@@ -9,10 +9,9 @@ from __future__ import annotations
 from . import argv_rules as _argv_rules
 from . import shell_normalizer as _shell_normalizer
 
-_CASE_BODY_KEYWORDS = frozenset(
-    {"case", "esac", "if", "then", "elif", "else", "fi", "for", "while", "until", "select"}
-    | {"do", "done", "function", "{", "}", "!", "[[", "]]", "in"}
-)
+# The case-body keyword set lives in ``argv_floor_self``; import it so the reader here and that
+# module bind the same object (the facade mirror requires one object).
+from .argv_floor_self import _CASE_BODY_KEYWORDS  # noqa: E402
 
 
 def _plain_case_word(word: str) -> bool:

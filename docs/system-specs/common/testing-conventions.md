@@ -1428,7 +1428,7 @@ floor is under your file before you decide what to isolate yourself:
 | Your test lives in | It inherits |
 |---|---|
 | `test/` | the rootdir `conftest.py` **and** `test/conftest.py` |
-| `src/kiro_crew/apps/builtins/**/tests/` (one level down for most apps, deeper for `aws_control/crew/packaging/tests/`) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement`, `code_review_sage`, and `spec_builder`) |
+| `src/kiro_crew/apps/builtins/**/tests/` (one level down for most apps, deeper for `aws_control/crew/packaging/tests/`) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement` and `code_review_sage`) |
 | `src/kiro_crew/apps/builtins/**/*_tests/` (today only `aws_control/crew/runtime/container_tests/`) | the rootdir `conftest.py`, plus its own `conftest.py`, which puts the docker build context on `sys.path` so the suite imports `container.*` the way the image does. Patterns written as `**/tests/**` skip it. |
 
 The **rootdir `conftest.py` is the host-mutation floor**: everything in it protects the
@@ -3521,9 +3521,22 @@ pytestmark = pytest.mark.xdist_group(name="tree_scan_<module>")
 ```
 
 `test/conftest.py` clears every module-level `lru_cache` of a `tree_scan_*` group's
-modules when the worker leaves the group. Measured: 361 -> 51 MiB retained after
+modules, and of the helper modules under `test/` they import, when the worker leaves the
+group (`test/conftest_tree_scan.py`). Measured: 361 -> 51 MiB retained after
 `test_facade_mirror_guards.py` (`-n0`, tracemalloc after `gc.collect()`). Outside a
 `tree_scan` group, stream the read or clear the memo from a module-scoped fixture.
+
+A helper module stays in `sys.modules` for the whole worker, so a memo of parsed `ast`
+trees in one is never released unless every test module that imports it is in a
+`tree_scan` group. Keep the trees for one call, or cache what the callers extract
+instead of the trees. `test/test_helper_tree_caches.py` fails on any other helper memo
+whose function parses source or returns an `ast` type, and on any helper's module-level
+variable, module-level container or `cached_property` that keeps parsed trees or a scan
+built from them, because the group release clears only memos. Measured:
+`metrics_schema_helpers._parse` kept 284,267 AST nodes alive after
+`test/metrics/test_metrics_schema.py`; keeping its trees for one scan left 0, and each
+full collection over the 2,233 `test/metrics` tests that ran next took 0.14-0.18 s
+instead of 0.65-0.66 s (two runs each).
 
 **3. Never leave a closure over a test's state in a module global.** A setter such as
 `set_share_tree_reader(lambda key: ...)` keeps the state, and every `MagicMock` call it
@@ -4499,8 +4512,13 @@ command below. `agent._KIROCREW_BIN` keeps the first resolved `kirocrew` launche
 that patched a resolution step (`IS_WINDOWS`, `sys.exec_prefix`) left a launcher chosen
 under that patch, and a later `test_mcp_gateway_control_plane_repair.py` test on the same
 worker compared the managed launch in that spelling (`kirocrew.EXE`) with the stub's
-on-disk `kirocrew.exe`. The floor entry is
-`_forget_resolved_kirocrew_bin` in `test/conftest_resets_launcher.py` (#44659).
+on-disk `kirocrew.exe`. Dev Fleet's `runtime._TRUSTED_BIN_CACHE` is the same leak in a
+dict: `test_every_verb_answers_an_unusable_checkout` patches `IS_WINDOWS` off, the pod
+route's checkout discovery resolves `git` with no `.exe` suffix and caches `None`, and a
+later `test_git_config_hooks.py` dev_fleet test on that Windows worker got "no trusted
+executable for 'git'". Both are cleared by one floor entry, `_forget_resolved_bins` in
+`test/conftest_resets_launcher.py` (#44659, #45151): a cache that keeps a resolved program path
+goes there, whether it is a scalar or a dict.
 
 **Sharding does not just scatter this class, it hides it — so a full-suite run is the wrong
 place to be finding it.** `ci.yml` assigns whole files to Linux/Windows shards

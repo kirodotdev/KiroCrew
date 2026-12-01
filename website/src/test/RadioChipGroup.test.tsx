@@ -170,7 +170,6 @@ const CONVERTED = [
   'apps/crew-companion/PanelViews.tsx',
   'apps/crew-companion/SettingsSection.tsx',
   'apps/issue-radar/components/CrewEditor.tsx',
-  'apps/spec-builder/components/NewSpecView.tsx',
   'components/workflows/WorkflowsRuns.tsx',
   'components/FileRenderers.tsx',
   'components/FolderConfigModal.tsx',

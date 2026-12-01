@@ -4818,8 +4818,8 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   `EVENT_SUBAGENT_ACTIVITY` event also carries these existing `AcpEvent` fields,
   copied from the shared parser's result and the call's caches before they are
   released (`acp/kas_child_finished.mark_child_call_finished`): `tool_final`,
-  `tool_status`, `tool_output`, `is_shell`, `tool_name`, `mcp_server_name`,
-  `harness_tool_id`, and `title` (the last title the call's frames stated, as the
+  `tool_status`, `tool_output`, `tool_output_cut`, `is_shell`, `tool_name`,
+  `mcp_server_name`, `harness_tool_id`, and `title` (the last title the call's frames stated, as the
   shared parser normalizes it, redacted: a shell call titled "Run Command" on the
   wire carries its command, as the parent's own tool row does; cut to 512
   characters, for display only), and `hook_subject`, the same parser title uncut,
@@ -6301,7 +6301,11 @@ bytes; CPython 3.12 reads xz with the standard library and zstd with nothing, an
 stock macOS and Windows carry no `zstd` executable), official Node builds from
 nodejs.org verified against that release's `SHASUMS256.txt`, manifest out,
 `provenance.json` beside it (each engine tarball's upstream sha256, each Node
-build's source, any overlay; the installer never reads it), optional `aws s3 cp`.
+build's source, any overlay; the installer never reads it), and an optional
+upload (`--s3` with `--cdn-base`): one `aws s3api put-object --if-none-match '*'`
+per file, so a published object is never replaced. A 412 passes only when the
+bytes `--cdn-base` serves at that key match this run's; different bytes stop the
+upload and ask for a new `--version`.
 For an Amazon Linux 2 release, inputs per Linux architecture (`x64`, `arm64`),
 each pinned by a caller-given sha256, replace that architecture's pieces only:
 `--node-linux-<arch>` publishes a local Node tarball under nodejs.org's name

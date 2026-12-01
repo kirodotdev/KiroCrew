@@ -1439,14 +1439,6 @@
       "mate_also_called": "also called {{identity}}",
       "no_mates_yet_open": "No bots yet — open the Bots page",
       "action_open_crewmates": "Open Bots"
-    },
-    "papyrus": {
-      "workspace": {
-        "co_author_conflict_discard_button": "Discard changes",
-        "co_author_conflict_discard_title": "Discard unsaved changes?",
-        "context_not_attached": "Mention the paper in your next message so the co-author can see it. You can dismiss this once you've mentioned it.",
-        "context_notice_title": "Couldn't share this paper with the co-author"
-      }
     }
   },
   "components": {
@@ -3220,7 +3212,8 @@
         "crew_mode_chats_not_moved_title": "A conductor mode chat did not move",
         "crew_mode_chats_not_moved_body": "These chats stay on their own agent instead of {{target}}: {{names}}. {{productName}} tries again after the next config change or restart.",
         "crew_mode_agent_unusable_title": "Conductor mode agent not changed",
-        "crew_mode_agent_unusable_body": "agent.crew_mode_agent names {{configured}}, which is not an agent template ({{why}}). Conductor mode chats stay on {{fallback}} until it is installed or the setting changes."
+        "crew_mode_agent_unusable_body": "agent.crew_mode_agent names {{configured}}, which is not an agent template ({{why}}). Conductor mode chats stay on {{fallback}} until it is installed or the setting changes.",
+        "heartbeat_result_title": "Heartbeat"
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",

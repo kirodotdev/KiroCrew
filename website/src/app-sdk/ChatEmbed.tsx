@@ -132,7 +132,7 @@ export interface ChatEmbedProps {
   /**
    * Chrome-less rendering: drop the outer border/rounding/background and the
    * title strip, and make the input row transparent with no top border. Lets a
-   * host page (e.g. the Spec Builder builtin) embed the chat flush inside its
+   * host page (e.g. the Spec Builder app) embed the chat flush inside its
    * own card. Defaults to false — existing embeds are unchanged.
    */
   frameless?: boolean

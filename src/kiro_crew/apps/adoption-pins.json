@@ -33,14 +33,31 @@
     {
       "name": "papyrus",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-papyrus",
-      "commit": "36e0bc725796e37240fc854eaf905948ab1c4c7a",
-      "version": "0.2.2",
-      "treeSha256": "86a7e60af8e5b6947fe9d4cc062d35a61908feac17a0cebbbc9cea48d79917ba",
-      "archiveSha256": "022184b4062cf639f0380aa339322fdd7be90a4dfc7228bb6701c5958dd533a6",
-      "minAppSdkLevel": 1,
+      "commit": "ffc0d1c247452018009353b796a78ae0d95b757a",
+      "version": "0.2.3",
+      "treeSha256": "d206cd24769a3a259b8ae45795df11eda9468dd4aacd69897f451a4135a4c8f2",
+      "archiveSha256": "60764a84feec50d500a3365e53f9a05096a1a707ba1e5ffb971ab857e05ba7fd",
+      "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/papyrus",
         "icon": "ScrollText"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/papyrus",
+            "/api/apps/papyrus/*"
+          ],
+          "storage": true,
+          "network": true,
+          "cron": false
+        },
+        "grants": {
+          "api": [
+            "/api/apps/papyrus",
+            "/api/apps/papyrus/*"
+          ]
+        }
       }
     },
     {
@@ -272,14 +289,41 @@
     {
       "name": "spec-builder",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-      "commit": "efd6cdae32c0dfdc5d68f1adbdf7f438db186f58",
-      "version": "0.1.2",
-      "treeSha256": "bee38b7c4098e38d75253f6d3e2db659085532bf0694051f02cce24a61285065",
-      "archiveSha256": "1026117076b932436e49fcd0527f6e6dd5787788e825fbbfb7fea4317b4765c9",
-      "minAppSdkLevel": 7,
+      "commit": "519b8a6dc49e7d39a23801838ec5ed12ec41781a",
+      "version": "0.1.3",
+      "treeSha256": "b6f8fff28ff0a2a48808becbcbb37086c14d772c9e5993f6a21208b85670c0f4",
+      "archiveSha256": "5c6ca15efd2c3a8f17ae602c030ca3321f4dfd5fab476223ff5497d41536b804",
+      "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/spec-builder",
         "icon": "ClipboardList"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/spec-builder",
+            "/api/apps/spec-builder/*",
+            "/api/chat",
+            "/api/chat/*",
+            "=/api/models",
+            "=/api/recent-projects"
+          ],
+          "storage": true,
+          "chatSlots": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/spec-builder",
+            "/api/apps/spec-builder/*",
+            "/api/chat",
+            "/api/chat/*",
+            "=/api/models",
+            "=/api/recent-projects"
+          ]
+        },
+        "agentReadOnlyDirs": [
+          "trust"
+        ]
       }
     },
     {
@@ -420,10 +464,10 @@
     {
       "name": "code-review-sage",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-code-review-sage",
-      "commit": "711261d196f5ea4fa8027bbaa0e4991b11f3d402",
-      "version": "0.9.5",
-      "treeSha256": "f7ca3019c2768e8a1860a19c3b42f56b2772724611816606701dea06323103bd",
-      "archiveSha256": "10946e4f8263ae64f3a866b76e9fc045feaf2cfdc53c207c77937ee6910dcf32",
+      "commit": "a86efecafdb25e4af99eda28e5d3ba2c560f9a07",
+      "version": "0.9.6",
+      "treeSha256": "38903b6621bd127e6b7879a7234480950da740e016452b12d71f9aadfaec3081",
+      "archiveSha256": "e3c6b1ce46fcf018d5c8dbd400827a88922d7ca8030106d07d5a35d188c0f0c9",
       "minAppSdkLevel": 10,
       "legacyNav": {
         "route": "/code-review-sage",

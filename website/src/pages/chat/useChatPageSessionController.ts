@@ -182,7 +182,7 @@ export function useChatPageSessionController({
    *  `ownsSessionTabs` is the ONE predicate deciding both who draws the strip
    *  and who owns the persisted set. It has to be one predicate: ChatPage is
    *  also mounted by embedded hosts — a popped-out window, the artifact
-   *  companion panel, Papyrus's co-author panel, the app-SDK chat panel — and
+   *  companion panel, the app-SDK chat panel — and
    *  they share the dashboard's origin, therefore its `localStorage`. Two
    *  separate conditions would let a host that cannot draw a strip still
    *  reconcile the key, overwriting the dashboard's working set with a session

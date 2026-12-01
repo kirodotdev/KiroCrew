@@ -17,14 +17,18 @@ that command keeps one :data:`SUBST` step in its place.
 from __future__ import annotations
 
 import re
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 from . import shell_normalizer as _shell
 from . import shell_normalizer_walk as _walk
 
 # One gate call's payloads per frame text are kept in ``_CALL_VIEWS`` under the plain
 # text; ``shell_normalizer._shell_payload_walk`` keeps its frames there under tuple keys.
-from .call_views import _CALL_VIEWS, sharing_views  # noqa: F401  (also served to importers)
+from .call_views import (  # noqa: F401  (also served to importers)
+    _CALL_VIEWS,
+    once_per_call,
+    sharing_views,
+)
 from .deny_gate_nesting import _MAX_SUBSTITUTION_DEPTH
 
 #: The step standing for a substitution read on its own: it may expand to nothing.
@@ -34,6 +38,10 @@ _CUT_CHARS = frozenset(";&|\n`()")
 #: Doubled, these end one command as one operator (``&&``, ``||``).
 _DOUBLED = frozenset("&|")
 _BLANKS = frozenset(" \t")
+#: The walks and heredoc re-reads (:func:`_reader_close`) one read a caller starts is charged, in
+#: characters per character of its text plus a floor, so a line of many substitutions stays
+#: linear; past it a double-quoted ``$(`` closes with the paren walk alone, as before.
+_REREAD_PER_CHAR, _REREAD_FLOOR = 8, 8192
 
 
 class ShellStep(NamedTuple):
@@ -181,6 +189,8 @@ def read_commands(
     nested: bool = True,
     heredocs: bool = False,
     fold_amp_pipe: bool = False,
+    _paren_close: bool = False,
+    _body_reads: bool = True,
 ) -> "list[ShellCommand]":
     """*command* as the commands a shell would run, in reading order.
 
@@ -191,7 +201,16 @@ def read_commands(
     *track* follows open ``${…}`` / ``$[…]`` spans (opened by an odd run of live
     ``$``), inside which a ``#`` or ``<<`` is data; a caller that cannot trust that
     tracking reads the text both ways; *nested* False skips the commands of a quoted
-    substitution body (its :data:`SUBST` step stays). *heredocs* reads past a live
+    substitution body (its :data:`SUBST` step stays). A double-quoted ``$(…)`` ends
+    where the paren walk ends it, or, when that walk proves no close (a quote or paren in
+    a heredoc body inside it hid bash's), where bash ends it past the heredoc body
+    (:func:`_reader_close`). Then each pipeline of the paren-walk reading that holds a
+    command whose word starts (and, with *nested*, word ends), heredoc bodies or pipe
+    this read's command at the same start lacks is listed after the line, so none is
+    lost. The reads this one makes of a substitution body, and that close's own heredoc
+    re-read, pass *_paren_close* and close with the paren walk alone, so the re-read
+    never re-reads itself; that re-read is one flat pass, which also skips the
+    substitutions in a body (*_body_reads*). *heredocs* reads past a live
     ``<<`` instead of stopping: each body goes to its command's :attr:`ShellCommand.heredocs`,
     and the substitutions in an unquoted body are read as commands of their own, listed
     after the line. With both, a ``$((…))`` / ``((…))`` span is tracked too: a ``<<`` in
@@ -211,6 +230,8 @@ def read_commands(
     frames: list[list] = []  # [kind, depth, held heredocs] per open paren
     fresh: "list | None" = None  # the frame the step before opened
     closing = odd_dollar = False
+    budget = _REREAD_PER_CHAR * len(command) + _REREAD_FLOOR  # heredoc re-reads left
+    moved = False  # a close past heredocs moved a substitution's end
 
     def cut(separator: str) -> None:
         nonlocal steps
@@ -275,9 +296,19 @@ def read_commands(
                 # bash reads "$(…)" from an unquoted start, then the double quote resumes
                 body = text[step.offset + 2 :]
                 close, proven = _shell._matching_close_paren(body, 0)
+                if not _paren_close and not proven and budget > 0:
+                    try:
+                        past, past_proven, read = _reader_close(body)
+                    except RecursionError:  # a caller already deep in the stack: the paren walk's
+                        past, past_proven, read = close, False, budget
+                    budget -= read
+                    if past_proven:
+                        close, proven, moved = past, True, True
                 if nested:
                     inner = body[: close - 1 if proven else close]
-                    out.extend(read_commands(inner, track, at + 2, heredocs=heredocs))
+                    out.extend(
+                        read_commands(inner, track, at + 2, heredocs=heredocs, _paren_close=True)
+                    )
                 end = pos + step.offset + 2 + close
                 steps.append(ShellStep(at, _base + end, SUBST, SUBST, 2, False, False))
                 in_redirect = False
@@ -290,7 +321,9 @@ def read_commands(
                 end = closer + 1 if closed else len(text)
                 if nested:
                     inner = text[step.offset + 1 : end - closed]
-                    out.extend(read_commands(inner, track, at + 1, heredocs=heredocs))
+                    out.extend(
+                        read_commands(inner, track, at + 1, heredocs=heredocs, _paren_close=True)
+                    )
                 steps.append(ShellStep(at, _base + pos + end, SUBST, SUBST, 2, False, False))
                 in_redirect = False
                 resume, resume_state = pos + end, 2
@@ -320,7 +353,14 @@ def read_commands(
                     for frame in frames:
                         frame[2] = []  # a held ``<<`` whose span is still open is a heredoc
                     resume = _read_bodies(
-                        command, pos + step.offset + 1, pending, out, track, _base, arith_held_ids
+                        command,
+                        pos + step.offset + 1,
+                        pending,
+                        out,
+                        track,
+                        _base,
+                        arith_held_ids,
+                        _body_reads,
                     )
                     pending = []
                     break
@@ -337,7 +377,29 @@ def read_commands(
             )
         pos, state = resume, resume_state
     out.append(ShellCommand(tuple(steps), stop))
+    if moved:  # never read less than the paren walk alone: add what only that reading finds
+        mine = {cmd.words[0].start: cmd for cmd in out if cmd.words}
+        alone = read_commands(command, track, _base, nested, heredocs, _paren_close=True)
+        for pipe in pipelines(alone):
+            if any(
+                cmd.words and not _covers(mine.get(cmd.words[0].start), cmd, nested) for cmd in pipe
+            ):
+                out += pipe
     return out
+
+
+def _covers(mine: "ShellCommand | None", other: ShellCommand, ends: bool) -> bool:
+    """*mine* has a word at each word start of *other* (with *ends*, also ending where it
+    ends), each of its heredoc bodies, and its pipe if it has one."""
+    if mine is None:
+        return False
+    words = {(word.start, word.end if ends else 0) for word in mine.words}
+    docs = {(doc.start, doc.end) for doc in mine.heredocs}
+    return (
+        (mine.separator == "|" or other.separator != "|")
+        and all((word.start, word.end if ends else 0) in words for word in other.words)
+        and all((doc.start, doc.end) in docs for doc in other.heredocs)
+    )
 
 
 def _heredoc_tag(text: str, at: int) -> "tuple[str, bool, bool]":
@@ -364,6 +426,7 @@ def _read_bodies(
     track: bool,
     base: int,
     arith_held_ids: "set[int] | None" = None,
+    body_reads: bool = True,
 ) -> int:
     """Take each pending body from *at* up to its tag line, attach it to its command,
     read the substitutions of an unquoted one, and return the offset past the last tag line.
@@ -392,7 +455,7 @@ def _read_bodies(
         body = command[start:body_end]
         doc = HereDoc(body, base + start, base + body_end, quoted, base + tail, held)
         out[owner] = out[owner]._replace(heredocs=out[owner].heredocs + (doc,))
-        if not quoted:
+        if not quoted and body_reads:
             out.extend(_body_substitutions(body, base + start, track))
     return min(at, len(command))
 
@@ -401,7 +464,7 @@ def _body_substitutions(body: str, base: int, track: bool) -> "list[ShellCommand
     """The commands of each ``$(…)`` / backtick in an unquoted heredoc body, read once."""
     out: list[ShellCommand] = []
     for _start, _stop, inner_at, inner in _heredoc_body_substitutions(body):
-        out.extend(read_commands(inner, track, base + inner_at, heredocs=True))
+        out.extend(read_commands(inner, track, base + inner_at, heredocs=True, _paren_close=True))
     return out
 
 
@@ -610,7 +673,17 @@ def _heredocs(text: str) -> "list[HereDoc]":
     """Each here-document body :func:`read_commands` finds in *text*."""
     if "<<" not in text:
         return []
-    return [doc for cmd in read_commands(text, heredocs=True) for doc in cmd.heredocs]
+    read = read_commands(text, heredocs=True, _paren_close=True)
+    return [doc for cmd in read for doc in cmd.heredocs]
+
+
+def _flat_heredocs(text: str) -> "list[HereDoc]":
+    """The here-document bodies of *text*'s own commands: not those inside a quoted
+    substitution or a substitution in a body, so one read of *text* stays one pass."""
+    if "<<" not in text:
+        return []
+    read = read_commands(text, nested=False, heredocs=True, _paren_close=True, _body_reads=False)
+    return [doc for cmd in read for doc in cmd.heredocs]
 
 
 def heredoc_text_spans(text: str) -> "list[tuple[int, int]]":
@@ -618,9 +691,12 @@ def heredoc_text_spans(text: str) -> "list[tuple[int, int]]":
     return [(doc.start, doc.end) for doc in _heredocs(text)]
 
 
-def _close_past_heredocs(rest: str) -> "tuple[int, bool]":
+def _close_past_heredocs(
+    rest: str, heredocs_of: "Callable[[str], list[HereDoc]] | None" = None
+) -> "tuple[int, bool, int]":
     """:func:`_matching_close_paren` of *rest* with each heredoc body blanked, read on a
-    prefix that doubles until it is proven to give the same answer as the whole of *rest*.
+    prefix that doubles until it is proven to give the same answer as the whole of *rest*;
+    then the prefix's length.
 
     :func:`read_commands` reads left to right, and a body starts after the newline that ends
     its ``<<`` line. So in a prefix, every body that closes before the prefix ends is the
@@ -636,7 +712,7 @@ def _close_past_heredocs(rest: str) -> "tuple[int, bool]":
     while True:
         part = rest[:size]
         whole = len(part) == len(rest)
-        docs = _heredocs(part)
+        docs = (heredocs_of or _heredocs)(part)
         if whole or all(d.end < len(part) and d.tail < len(part) for d in docs):
             for doc in docs:
                 part = (
@@ -645,24 +721,46 @@ def _close_past_heredocs(rest: str) -> "tuple[int, bool]":
                     + part[doc.end :]
                 )
             end, proven, reach = _walk._matching_close_paren_reach(part, 0)
-            if whole:
-                return end, proven
-            if reach is not None and reach < len(part):
-                return end, proven
+            if whole or reach is not None and reach < len(part):
+                return end, proven, len(part)
         size *= 2
+
+
+def _substitution_close(
+    rest: str, heredocs_of: "Callable[[str], list[HereDoc]] | None" = None
+) -> "tuple[int, bool, int]":
+    """:func:`_matching_close_paren` of the ``$(`` whose body starts *rest*, except that a
+    quote or paren in a heredoc body inside the substitution does not move its close;
+    then how many characters its walks and heredoc re-read took.
+
+    A heredoc body starts after the newline that ends its ``<<`` line, so when the text
+    the close walk read has no newline after its first ``<<`` (none at all, a ``<<<``
+    here-string, a ``$(( 1 << n ))`` shift), no body can change that walk and the
+    heredoc re-read is skipped. A body that does hold a heredoc before its close
+    re-reads only a prefix of *rest* (:func:`_close_past_heredocs`).
+    """
+    end, proven, reach = _walk._matching_close_paren_reach(rest, 0)
+    window = rest if reach is None else rest[:reach]
+    k = window.find("<<")
+    if k < 0 or "\n" not in window[k:]:
+        return end, proven, len(window)
+    end, proven, read = _close_past_heredocs(rest, heredocs_of)
+    return end, proven, len(window) + read
+
+
+@once_per_call()
+def _reader_close(rest: str) -> "tuple[int, bool, int]":
+    """:func:`_substitution_close` for :func:`read_commands`, its re-read one flat pass
+    (:func:`_flat_heredocs`): a heredoc two quoted substitutions deep keeps the paren walk."""
+    return _substitution_close(rest, _flat_heredocs)
 
 
 def _double_quoted_substitution_spans(text: str) -> "list[tuple[int, int, bool]]":
     """``(start, end, proven)`` of each ``$(...)`` directly inside double quotes in *text*.
 
     *start* is the ``$``; *end* is just past the matching ``)`` when *proven*, else the end
-    of *text*. A ``)`` in a heredoc body inside the substitution does not end it.
-
-    A heredoc body starts after the newline that ends its ``<<`` line, so when the text
-    the close walk read has no newline after its first ``<<`` (none at all, a ``<<<``
-    here-string, a ``$(( 1 << n ))`` shift), no body can change that walk and the
-    heredoc re-read is skipped. Each body that does hold a heredoc before its close
-    re-reads only a prefix of the rest of *text* (:func:`_close_past_heredocs`).
+    of *text*. A ``)`` in a heredoc body inside the substitution does not end it
+    (:func:`_substitution_close`).
     """
     spans: "list[tuple[int, int, bool]]" = []
     i, state = 0, 0
@@ -672,12 +770,7 @@ def _double_quoted_substitution_spans(text: str) -> "list[tuple[int, int, bool]]
             at = i + step.offset
             dollars = dollars + 1 if step.state == 2 and step.text == "$" else 0
             if dollars % 2 and text.startswith("(", at + 1):
-                rest = text[at + 2 :]
-                end, proven, reach = _walk._matching_close_paren_reach(rest, 0)
-                window = rest if reach is None else rest[:reach]
-                k = window.find("<<")
-                if k >= 0 and "\n" in window[k:]:
-                    end, proven = _close_past_heredocs(rest)
+                end, proven = _substitution_close(text[at + 2 :])[:2]
                 spans.append((at, at + 2 + end if proven else len(text), proven))
                 i, state = spans[-1][1], 2
                 break
