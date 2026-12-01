@@ -20,7 +20,9 @@ reads anything else:
   the declared folder;
 - the key holds no app-owned or non-chat slot, no other live slot has the key or its
   transcript up to letter case, and its saved transcript records no owning app and no
-  other app's launch.
+  other app's launch;
+- a ``resume`` is the record ``ctx.chat_launch.prepare`` checked, for a new key only,
+  applied by the create itself (``app_chat_launch_resume``).
 
 What passes is the ordinary create, unchanged: the chat is the person's, with the
 person's approval rules. A refusal is one uniform 403 whatever the reason; the
@@ -42,9 +44,10 @@ APP_LAUNCH_FIELD = "app_launch"
 #: The SEL operation every refusal is recorded under.
 _OPERATION = "chat_launch"
 #: The fields an app launch may carry. ``embed_app`` names the app on the
-#: conversation the create begins, as the scoped client does for a page's create.
+#: conversation the create begins, as the scoped client does for a page's create;
+#: ``resume`` is the record the chat starts from (``app_chat_launch_resume``).
 _LAUNCH_FIELDS = frozenset(
-    {"name", "agent", "memory_mode", "title", "folder_id", APP_LAUNCH_FIELD, "embed_app"}
+    {"name", "agent", "memory_mode", "title", "folder_id", APP_LAUNCH_FIELD, "embed_app", "resume"}
 )
 
 
@@ -80,12 +83,15 @@ def _live_slot_reason(state: Any, key: str) -> str:
 def live_slot_refusal(body: dict[str, Any], state: Any, key: str) -> web.Response | None:
     """The refusal for a launch whose key a slot took during the create's awaits, else ``None``.
 
-    Synchronous, so the create handler runs it with no await before the mint.
+    Synchronous, so the create handler runs it with no await before the mint. A resumed
+    launch also needs the key to be new still (``app_chat_launch_resume``).
     """
+    from kiro_crew.dashboard.app_chat_launch_resume import resume_live_refusal
+
     app = body.get(APP_LAUNCH_FIELD)
     if not isinstance(app, str):
         return None
-    reason = _live_slot_reason(state, key)
+    reason = _live_slot_reason(state, key) or resume_live_refusal(body, state, key)
     return _refused(app, f"session={key}", reason) if reason else None
 
 
@@ -187,6 +193,12 @@ async def app_launch_refusal(
     log = getattr(state, "conversation_log", None)
     if log is not None:
         reason = await asyncio.to_thread(_transcript_reason, log, _history_key_for(key), app)
+        if reason:
+            return _refused(app, f"session={key}", reason)
+    if "resume" in body:
+        from kiro_crew.dashboard.app_chat_launch_resume import resume_refusal
+
+        reason = await resume_refusal(request, state, body, app, launch, key)
         if reason:
             return _refused(app, f"session={key}", reason)
     return None

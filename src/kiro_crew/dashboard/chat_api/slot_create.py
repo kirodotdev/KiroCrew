@@ -1147,10 +1147,10 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
 
         embed_app = body.get("embed_app") if is_new_slot and not request_app else None
         if isinstance(embed_app, str) and not app_name_error(embed_app):
-            from kiro_crew.history_schema import EMBED_APP_META_KEY
-            from kiro_crew.shared_crew.host_hooks import ensure_slot_recorded
+            from kiro_crew.dashboard.app_chat_launch_resume import record_launched_slot
 
-            if not await ensure_slot_recorded(state, slot, extra={EMBED_APP_META_KEY: embed_app}):
+            # Also seeds the resume an app launch's gate checked, once the line is written.
+            if not await record_launched_slot(request, state, slot, embed_app):
                 if not _retract_failed_newborn(state, slot):
                     slot._dirty = True
                 return web.json_response(

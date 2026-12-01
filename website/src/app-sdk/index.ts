@@ -461,6 +461,10 @@ export interface ChatCreateOptions {
   folderId?: string
   /** One of `chatLaunch.memoryModes`; `'persistent'` when omitted. */
   memoryMode?: ChatLaunchMemoryMode
+  /** The id `ctx.chat_launch.prepare(key, resume=...)` answered (`PreparedLaunch.resume`,
+   *  App Kit seam level 34): the NEW chat starts from that turn of your app's. A key that
+   *  already holds a chat is refused, and so is the field on a host before level 34. */
+  resume?: string
 }
 
 /** Launch intent written to a global slot for the routed chat to claim. */

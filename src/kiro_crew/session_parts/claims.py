@@ -670,33 +670,6 @@ def seed_conversation(
     self._allocation_boundary().seed_conversation(key, sid, provider=provider, cwd=cwd)
 
 
-def seed_conversation_if_unmapped(
-    self: SessionManager, key: str, sid: str, *, provider: str = "", cwd: str = ""
-) -> tuple[str, dict[str, Any] | None]:
-    """Reserve a conversation seed for *key* only while it holds none, in one step.
-
-    Nothing is reserved while a turn is live under *key* or mid-start with its
-    allocation reservation held: ``("", None)``. Otherwise ``(the id *key* holds, the
-    reservation or None)``. A reservation is unseen by every allocation: await
-    :meth:`aflush` for the write that carries it, then pass it to
-    :meth:`settle_seeded_conversation`, which publishes it only when that write landed.
-    """
-    return self._allocation_boundary().seed_conversation_if_unmapped(
-        key, sid, provider=provider, cwd=cwd
-    )
-
-
-def settle_seeded_conversation(
-    self: SessionManager, key: str, seed: dict[str, Any], *, saved: bool
-) -> bool:
-    """Publish a reserved seed whose write landed, or drop it. True if published.
-
-    Dropped when *saved* is false, and when a turn went live or began its start under
-    *key* while the seed was unseen.
-    """
-    return self._allocation_boundary().settle_seeded_conversation(key, seed, saved=saved)
-
-
 def forget_conversation(self: SessionManager, key: str) -> str | None:
     """Delete a persisted conversation and continuable mark."""
     return self._allocation_boundary().forget_conversation(key)

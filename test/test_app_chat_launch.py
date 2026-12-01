@@ -14,6 +14,10 @@ without declaring ``/api/chat/slots`` in ``permissions.api``. Pinned here:
 - a key prefix is one installed app's: while another installed app declares an
   overlapping one, neither launches, so no app reaches a chat under another's prefix;
 - what is admitted is the ordinary create, field for field;
+- a ``resume`` starts only a new chat, from a record of the app's own kept turn: the
+  create makes the chat, its record line and then the seed, saved before it answers,
+  and refuses a key that holds anything, a record that does not back it, and an app whose
+  name is a hyphen prefix of the key;
 - adoption (E9) refuses a copy that declares more than the wheel copy does, and the
   trust disclosures name it.
 
@@ -587,3 +591,152 @@ async def test_a_disabled_or_undeclaring_app_launches_nothing(tmp_path, denials)
     state = _make_state(tmp_path)
     status, _ = await _post(state, _launch_body())
     assert status == 403 and state._slots == {}
+
+
+# --------------------------------------------------------------------------- the resume
+
+#: The agent of the kept turn the resume names.
+RESUMED_AGENT = "notes-reviewer"
+
+
+@pytest.fixture
+def resumable(tmp_path, monkeypatch) -> str:
+    """The id of a kept turn of *APP* the gateway recorded, its transcript on disk."""
+    from kiro_crew import member_records, session_map
+    from kiro_crew.apps import app_turn_transcripts
+
+    monkeypatch.delenv(member_records._IN_SANDBOX_MARKER, raising=False)
+    monkeypatch.setattr(session_map, "session_files_resumable", lambda sid, provider="": True)
+    return app_turn_transcripts.record(
+        APP, sid="sid-app", provider="acp", cwd=str(tmp_path), agent=RESUMED_AGENT
+    )
+
+
+def _real_map(tmp_path) -> Any:
+    from unittest.mock import patch
+
+    from kiro_crew.session_map import SessionMap
+
+    with patch("kiro_crew.session_map.config_dir", return_value=tmp_path):
+        return SessionMap()
+
+
+def _map_sessions(state, tmp_path, *, live: tuple[str, ...] = ()) -> Any:
+    """The session manager's map reads and writes, over a real ``SessionMap``."""
+    smap = _real_map(tmp_path)
+    sessions = state.sessions
+    sessions.resumable_hint = lambda key: smap.has_hint(key)
+    sessions.session_keys = lambda: frozenset(live)
+    sessions.seed_conversation = lambda key, sid, provider="", cwd="": smap.set(
+        key, sid, provider=provider, cwd=cwd
+    )
+    sessions.aflush = smap.aflush
+    sessions.forget_conversation = lambda key: smap.delete(key)
+    return smap
+
+
+def _resume_body(rid: str, **over: Any) -> dict[str, Any]:
+    return _launch_body(agent=RESUMED_AGENT, embed_app=APP, resume=rid, **over)
+
+
+@pytest.mark.usefixtures("declared")
+class TestResume:
+    @pytest.mark.asyncio
+    async def test_a_resume_makes_the_chat_and_its_seed_in_one_step(
+        self, tmp_path, resumable, denials
+    ):
+        from kiro_crew.dashboard.chat_utils_slots import _history_key_for
+
+        state = _make_state(tmp_path)
+        smap = _map_sessions(state, tmp_path)
+        history_key = _history_key_for(KEY)
+        at_seed: list[tuple[str, str, bool, bool]] = []
+        set_entry = smap.set
+
+        def _watched(key: str, sid: str, **kw: Any) -> None:
+            # The chat and its record line exist before the mapping does.
+            at_seed.append(
+                (key, sid, KEY in state._slots, state.conversation_log.has_log(history_key))
+            )
+            set_entry(key, sid, **kw)
+
+        smap.set = _watched
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 200, row
+        assert at_seed == [(f"dashboard:{KEY}", "sid-app", True, True)]
+        # The person's chat, its record naming the launching app.
+        slot = state._slots[KEY]
+        assert slot._app == "" and slot.agent == RESUMED_AGENT
+        assert state.conversation_log.get_metadata(history_key)["embed_app"] == APP
+        # Saved before the create answered.
+        assert _real_map(tmp_path).has_hint(f"dashboard:{KEY}")
+        assert denials == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("held", ["persons_chat", "saved", "mapped", "live"])
+    async def test_a_resume_into_a_key_that_exists_is_refused(
+        self, tmp_path, resumable, denials, held
+    ):
+        state = _make_state(tmp_path)
+        live = (f"dashboard:{KEY}",) if held == "live" else ()
+        smap = _map_sessions(state, tmp_path, live=live)
+        if held == "persons_chat":
+            status, _ = await _post(state, _launch_body(agent=RESUMED_AGENT, embed_app=APP))
+            assert status == 200
+        elif held == "saved":
+            _seed_transcript(state, KEY, title="earlier")
+        elif held == "mapped":
+            smap.set(f"dashboard:{KEY}", "sid-person")
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 403 and row["code"] == "app_chat_launch_refused"
+        assert [d[0] for d in denials] == [APP]
+        # Nothing merged into what the key holds.
+        assert smap.mapped_sid(f"dashboard:{KEY}") == ("sid-person" if held == "mapped" else "")
+        assert (KEY in state._slots) is (held == "persons_chat")
+
+    @pytest.mark.asyncio
+    async def test_a_resume_that_cannot_be_saved_makes_no_chat(self, tmp_path, resumable):
+        state = _make_state(tmp_path)
+        smap = _map_sessions(state, tmp_path)
+
+        async def _disk_full() -> None:
+            raise OSError("disk full")
+
+        state.sessions.aflush = _disk_full
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 503 and row["code"] == "history_unavailable"
+        assert KEY not in state._slots and not smap.has_hint(f"dashboard:{KEY}")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "over",
+        [{"agent": "kirocrew"}, {"embed_app": None}, {"resume": "f" * 32}, {"resume": 7}],
+    )
+    async def test_a_resume_the_record_does_not_back_is_refused(
+        self, tmp_path, resumable, denials, over
+    ):
+        state = _make_state(tmp_path)
+        smap = _map_sessions(state, tmp_path)
+        status, _ = await _post(state, _resume_body(resumable, **over))
+        assert status == 403 and state._slots == {}
+        assert not smap.has_hint(f"dashboard:{KEY}") and [d[0] for d in denials] == [APP]
+
+    @pytest.mark.asyncio
+    async def test_an_app_whose_name_is_a_hyphen_prefix_cannot_take_the_resumed_chat(
+        self, tmp_path, resumable
+    ):
+        from kiro_crew.apps import app_turn_transcripts
+        from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused, ChatSlotSDK
+
+        state = _make_state(tmp_path)
+        _map_sessions(state, tmp_path)
+        status, _ = await _post(state, _resume_body(resumable))
+        assert status == 200
+        # Its own key space covers the chat's key, but the slot is not stamped with it.
+        squatter = ChatSlotSDK(f"{APP}-followup")
+        assert squatter.is_own_key(KEY)
+        with pytest.raises(ChatSlotRefused):
+            await squatter.open(state, KEY)
+        # Nor is the first app's record one it can resume.
+        with pytest.raises(app_turn_transcripts.OwnershipUnknown):
+            app_turn_transcripts.lookup(f"{APP}-followup", resumable)

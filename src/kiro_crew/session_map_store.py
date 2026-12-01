@@ -16,8 +16,8 @@ binds it by name, so it reads and writes the map's own state on the instance, an
 the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_batch_depth``, ``_batch_dirty``, ``_data``, ``_dirty``,
-``_flush_task``, ``_load_failed``, ``_pending_seeds``, ``_reread_task``, ``_set_aside_owed``,
-``_snapshot_seq``, ``_thread_to_session``, ``_written_seq``.
+``_flush_task``, ``_load_failed``, ``_reread_task``, ``_set_aside_owed``, ``_snapshot_seq``,
+``_thread_to_session``, ``_written_seq``.
 
 Instance fields read: ``_io_lock``, ``_path``.
 """
@@ -35,7 +35,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
 from kiro_crew.messaging.link import ChannelLink, canonical_key, split_dm_session_key
@@ -379,12 +379,10 @@ def _serialize(self: SessionMap) -> tuple[str, int]:
     The string is the ONLY thing that crosses the thread boundary —
     ``_data`` itself never does. The ticket orders this snapshot against
     every other snapshot so :meth:`_write_payload` can refuse to land a
-    stale one over a newer one. A resume seed still pending
-    (:func:`reserve_seed`) is written as its entry would hold it, so the file
-    carries it before :func:`settle_seed` lets any reader see it.
+    stale one over a newer one.
     """
     self._snapshot_seq += 1
-    return json.dumps(_with_pending_seeds(self._data, self._pending_seeds)), self._snapshot_seq
+    return json.dumps(self._data), self._snapshot_seq
 
 
 @_guarded
@@ -417,108 +415,6 @@ def _claim_for_flush(self: SessionMap) -> tuple[str, int] | None:
         return None
     self._dirty = False
     return self._serialize()
-
-
-#: The sid-scoped fields :meth:`SessionMap.set` drops for a new sid, spelled as
-#: ``session_map`` spells them (``UNLANDED_SID_FIELD``, ``HEAD_SID_FIELD``;
-#: ``test_app_turn_transcripts`` pins the two). A seed's entry drops them the same way.
-_SID_SCOPED_FIELDS: tuple[str, ...] = ("unlanded_sid", "head_sid")
-#: ``session_map.NATIVE_FORK_FIELD``: a rewind's pending fork, which stands in for an
-#: emptied ``sid`` and which ``SessionMap.set`` would drop.
-_NATIVE_FORK_FIELD = "native_fork"
-
-
-def _seed_applies(entry: dict | None) -> bool:
-    """Whether *entry* holds no conversation: no live ``sid`` and no pending native fork."""
-    return not entry or not (entry.get("sid") or entry.get(_NATIVE_FORK_FIELD))
-
-
-def _seeded(entry: dict | None, seed: dict[str, str]) -> dict:
-    """*entry* as :meth:`SessionMap.set` leaves it for *seed*, as a new dict."""
-    sid = seed["sid"]
-    if entry:
-        seeded = dict(entry)
-    else:
-        seeded = {"sid": sid, "slack_thread_ts": None, "slack_channel_id": None}
-    for field in _SID_SCOPED_FIELDS:
-        if seeded.get(field) not in (None, sid):
-            seeded.pop(field, None)
-    seeded["sid"] = sid
-    for field in ("provider", "cwd"):
-        if seed[field]:
-            seeded[field] = seed[field]
-    return seeded
-
-
-def _with_pending_seeds(data: dict[str, dict], pending: dict[str, dict[str, str]]) -> dict:
-    """*data* as a snapshot writes it: each pending seed applied to an entry it still fits."""
-    if not pending:
-        return data
-    merged = dict(data)
-    for stored, seed in pending.items():
-        entry = data.get(stored)
-        if _seed_applies(entry):
-            merged[stored] = _seeded(entry, seed)
-    return merged
-
-
-@_guarded
-def reserve_seed(
-    self: SessionMap, key: str, sid: str, *, provider: str = "", cwd: str = ""
-) -> tuple[str, dict[str, Any] | None]:
-    """Reserve *key*'s seed with *sid* while it holds no conversation, unpublished.
-
-    ``(the id *key* holds, the reservation or None when none was made)``. The check
-    reads the entry in memory, never :meth:`SessionMap.mapped_sid`, whose
-    ``discarded_sid`` fallback is history: a live ``sid`` is a conversation the chat
-    keeps, and so is a pending native fork, which stands in for an emptied ``sid``
-    (answered by its source id). A seed of the same entry already pending answers
-    ``("", None)``: it is not this caller's to report or replace.
-
-    The reservation changes no entry, so no reader of the map, an allocation's
-    :meth:`SessionMap.get` included, sees it: it is owed to the FILE only, every
-    snapshot from here on carrying it (:func:`_serialize`). The caller awaits
-    :func:`aflush` outside the lock and then calls :func:`settle_seed`, which publishes
-    it only when that write landed.
-    """
-    matched, entry = self._resolve_alias(key)
-    if entry:
-        live = entry.get("sid")
-        if isinstance(live, str) and live:
-            return live, None
-        fork = entry.get(_NATIVE_FORK_FIELD)
-        if fork:
-            source = fork.get("sid") if isinstance(fork, dict) else None
-            return (source if isinstance(source, str) and source else _NATIVE_FORK_FIELD), None
-    stored = matched if entry else canonical_key(key)
-    if stored in self._pending_seeds:
-        return "", None
-    seed = {"key": stored, "sid": sid, "provider": provider, "cwd": cwd}
-    self._pending_seeds[stored] = seed
-    self._dirty = True
-    return sid, seed
-
-
-@_guarded
-def settle_seed(self: SessionMap, seed: dict[str, Any], *, publish: bool) -> bool:
-    """End the reservation *seed*: publish it into its entry, or drop it. True if published.
-
-    Published only when *publish* (the caller saw a write that carries the seed land)
-    and the entry still holds no conversation, so a ``set`` that landed meanwhile (a
-    turn that started fresh while the seed was unseen) is kept. The published entry is
-    exactly what the landed snapshot wrote (:func:`_seeded`). Either way the file is
-    owed the map as it now stands: a dropped seed a snapshot carried is written out.
-    """
-    stored = seed.get("key")
-    if not isinstance(stored, str) or self._pending_seeds.get(stored) is not seed:
-        return False
-    del self._pending_seeds[stored]
-    entry = self._data.get(stored)
-    published = publish and _seed_applies(entry)
-    if published:
-        self._data[stored] = _seeded(entry, seed)
-    self._save()
-    return published
 
 
 @_guarded

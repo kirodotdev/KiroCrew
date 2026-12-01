@@ -152,6 +152,9 @@ with a `403` whose body carries `app_chat_launch_refused`:
   only when you create one.
 - `folderId`: the id of a folder named your declared `folder`, to file the chat in.
 - `memoryMode`: one of your declared `memoryModes`; `'persistent'` when omitted.
+- `resume` (level 34): the id [`ctx.chat_launch.prepare`](#chat-launch-preparation-ctxchat_launch-level-34)
+  answered (`prepared.resume`), with its `agent`. The new chat starts from that turn of
+  your app's; a key that already holds a chat is refused, never resumed into.
 
 The chat is the person's: it records no owning app and runs under their own approval
 rules, exactly like one they opened. `createChat` does not navigate; pass the key to
@@ -2825,21 +2828,31 @@ chat your page then opens with `useChatLauncher().createChat`:
 ```python
 prepared = await ctx.chat_launch.prepare(key, resume=done.resume)
 return web.json_response({"key": prepared.key, "agent": prepared.agent,
-                          "folder_id": prepared.folder_id})
+                          "folder_id": prepared.folder_id, "resume": prepared.resume})
+```
+
+and the page creates it with those values:
+
+```ts
+const key = await createChat({ slotKey: r.key, agent: r.agent, folderId: r.folder_id,
+                               resume: r.resume || undefined })
 ```
 
 `prepare(key, *, resume="")` checks *key* as the create does (your declared prefix and a
 key id, not reserved, held by no app-owned slot, its saved transcript not another app's),
 finds or makes your declared `folder` (once, even when two calls race; never a folder in
 a Bot's home) and answers its id. With `resume`, the id must be one a pooled task of your
-app answered: the chat's first turn then loads that task's transcript, and
-`prepared.agent` is the agent the task ran as, which must be one your declaration names, and `prepared.resume_armed` says whether the chat's first turn will load that transcript: `False` when the chat keeps a conversation of its own, or a turn began in it while the resume was being saved.
-A chat that already carries a conversation keeps it, and a resume is saved before any
-turn can load it, so open the chat after `prepare` returns. Any refusal raises
+app answered, and *key* must be a new chat: nothing is resumed into a chat that already
+exists. `prepared.agent` is then the agent the task ran as, which must be one your
+declaration names, and `prepared.resume` the id. `prepare` changes no chat: pass both to
+`createChat` (`agent` and `resume`), and the create makes the chat and starts it from that
+task's transcript in one step, or refuses (403) when the key is no longer new or the
+record no longer holds. A create whose resume cannot be saved answers 503
+(`history_unavailable`) and makes no chat; try it again. Any refusal of `prepare` raises
 `ChatLaunchRefused` (a `PermissionError` with a `code`: `not_declared`, `prefix_shared`,
 `bad_key`, `key_taken`, `not_recorded`, `ownership_unreadable`, `ownership_corrupt`,
-`agent_not_declared`, `transcript_gone`, `resume_not_saved`, `gateway_unavailable`) after
-a Security Event Log row. A session id your code or your agent supplies is never resumed.
+`agent_not_declared`, `transcript_gone`, `gateway_unavailable`) after a Security Event Log
+row. A session id your code or your agent supplies is never resumed.
 
 ### Chat slots (`ctx.chat_slots`)
 

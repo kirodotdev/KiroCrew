@@ -4,8 +4,8 @@ An app that declares ``permissions.chatLaunch`` lets its page open one shape of 
 person's chat (``useChatLauncher().createChat``, gated by
 ``dashboard/app_chat_launch.py``). Two things that chat may need happen before the
 create, on the app's backend, and before this seam (App Kit level 34) were reached by
-private name: the declared folder found or made, and the conversation the app's own
-agent had armed as the chat's first resume. :meth:`ChatLaunchSDK.prepare` does both,
+private name: the declared folder found or made, and the check of the conversation the
+app's own agent left as the chat's first resume. :meth:`ChatLaunchSDK.prepare` does both,
 for one key under the declared prefix:
 
 * **The folder.** When the declaration names a ``folder``, the folder of that name is
@@ -16,20 +16,19 @@ for one key under the declared prefix:
   ``resume=<id>``, the id must name a record the gateway wrote when one of this app's
   pooled turns kept its transcript (``app_turn_transcripts``); a missing, expired,
   unreadable or corrupt record refuses. The record's agent must be one the
-  declaration names, and its transcript must still be on disk. The chat's session is
-  then armed with the record's session id, provider and directory at the session
-  allocation boundary (``SessionManager.seed_conversation_if_unmapped``), unless that
-  chat already carries a conversation or a turn, which is never replaced. The seed is
-  reserved unseen, written, and only then published to the chat's first turn; a write
-  that fails drops it unpublished and refuses.
+  declaration names, its transcript must still be on disk, and the key must be a new
+  chat: no slot, saved conversation, session map entry or live or starting session
+  under it. Nothing is written: the id is answered for the page's create, which checks
+  it again and is the only step that seeds the chat it makes
+  (``dashboard/app_chat_launch_resume.py``).
 
 The key is checked as the create checks it: the declared prefix and a key id, in
 slot-key form, not reserved by the core, held by no app-owned or non-chat slot, and
 with no saved transcript owned by an app or opened by another one. Every refusal
 raises :class:`ChatLaunchRefused` after one Security Event Log denial row
-(``chat_launch``, the launch gate's operation), and an armed resume writes one
-allowed row. The chat itself stays the person's: the page still creates it, and the
-create gate still holds it to the declaration. Nothing here names an app.
+(``chat_launch``, the launch gate's operation); the create writes the allowed row of
+the resume it seeds. The chat itself stays the person's: the page still creates it,
+and the create gate still holds it to the declaration. Nothing here names an app.
 """
 
 from __future__ import annotations
@@ -54,7 +53,6 @@ KEY_TAKEN = "key_taken"
 GATEWAY_UNAVAILABLE = "gateway_unavailable"
 AGENT_NOT_DECLARED = "agent_not_declared"
 TRANSCRIPT_GONE = "transcript_gone"
-RESUME_NOT_SAVED = "resume_not_saved"
 
 
 class ChatLaunchRefused(PermissionError):
@@ -67,19 +65,16 @@ class ChatLaunchRefused(PermissionError):
 
 @dataclass(frozen=True)
 class PreparedLaunch:
-    """What the page's create carries: the key, the folder id, the resumed agent.
+    """What the page's create carries: the key, the folder id, the agent and the resume.
 
-    ``resume_armed`` is True only when the chat's first turn will load the recorded
-    transcript: this prepare's seed was saved and published before any turn began, or
-    the chat already maps that very transcript. It is False for a chat that keeps a
-    conversation or a turn of its own, which a resume never replaces, and when no
-    resume was asked.
+    ``agent`` and ``resume`` are the checked record's agent and id when a resume was
+    asked (the create's ``agent`` and ``resume``), else ``""``.
     """
 
     key: str
     folder_id: str = ""
     agent: str = ""
-    resume_armed: bool = False
+    resume: str = ""
 
 
 def _audit(app: str, resource: str, reason: str = "") -> None:
@@ -190,9 +185,8 @@ class ChatLaunchSDK:
         if taken:
             raise self._refuse(KEY_TAKEN, resource, taken)
         agent = ""
-        armed = False
         if resume:
-            agent, armed = await self._arm_resume(state, key, resume, launch, resource)
+            agent = await self._check_resume(state, key, resume, launch, resource)
         folder_id = ""
         mutate = getattr(state, "mutate_folders", None)
         if launch.folder and callable(mutate):
@@ -200,68 +194,32 @@ class ChatLaunchSDK:
                 folder_id = str(await mutate(_folder_mutation(launch.folder)))
             except Exception:  # noqa: BLE001 - filing is a nicety, the chat is not
                 logger.warning("app %s: the declared chat folder was not written", app)
-        return PreparedLaunch(key=key, folder_id=folder_id, agent=agent, resume_armed=armed)
-
-    async def _arm_resume(
-        self, state: Any, key: str, resume: str, launch: Any, resource: str
-    ) -> tuple[str, bool]:
-        """Seed the chat *key* from the record *resume*; the record's agent, and whether armed."""
-        from kiro_crew.apps import app_turn_transcripts
-
-        try:
-            recorded = await asyncio.to_thread(app_turn_transcripts.lookup, self._app, resume)
-        except app_turn_transcripts.OwnershipUnknown as exc:
-            raise self._refuse(
-                exc.code, resource, f"the resume is not a turn recorded for this app ({exc.code})"
-            ) from None
-        if recorded.agent not in launch.agents:
-            raise self._refuse(
-                AGENT_NOT_DECLARED, resource, "the recorded turn's agent is not declared"
-            )
-        sessions = getattr(state, "sessions", None)
-        if (
-            sessions is None
-            or not callable(getattr(sessions, "seed_conversation_if_unmapped", None))
-            or not callable(getattr(sessions, "settle_seeded_conversation", None))
-        ):
-            raise self._refuse(GATEWAY_UNAVAILABLE, resource, "sessions are not available")
-        from kiro_crew.session_map import session_files_resumable
-
-        # Off the loop and before any lock: the transcript the record names is still on
-        # disk, by the rule the map's own read applies before it hands an id out.
-        if not await asyncio.to_thread(session_files_resumable, recorded.sid, recorded.provider):
-            raise self._refuse(
-                TRANSCRIPT_GONE, resource, "the recorded transcript is no longer on disk"
-            )
-        session_key = f"dashboard:{key}"
-        # Reserved at the allocation boundary, with no await since the checks above. The
-        # reservation changes no mapping a turn reads, so the chat's first turn, should it
-        # start while the seed is being written, starts fresh instead of reading a seed
-        # that may never be saved.
-        armed, seed = sessions.seed_conversation_if_unmapped(
-            session_key, recorded.sid, provider=recorded.provider, cwd=recorded.cwd
+        return PreparedLaunch(
+            key=key, folder_id=folder_id, agent=agent, resume=resume if agent else ""
         )
-        if seed is None:
-            # The chat keeps what it holds: a conversation (armed only when it is the
-            # recorded transcript already), a turn running or starting, or another
-            # prepare's seed still being written.
-            return recorded.agent, bool(armed) and armed == recorded.sid
-        saved = False
-        try:
-            await sessions.aflush()
-            saved = True
-        except Exception:  # noqa: BLE001 - an unsaved resume is dropped, not reported armed
-            logger.warning("app %s: a chat resume could not be saved", self._app)
-        finally:
-            # Published only after the write that carries it landed, and only while no
-            # turn began under the chat meanwhile; failed or cancelled, dropped unseen.
-            published = sessions.settle_seeded_conversation(session_key, seed, saved=saved)
-        if not saved:
-            raise self._refuse(RESUME_NOT_SAVED, resource, "the chat's resume could not be saved")
-        if not published:
-            return recorded.agent, False
-        _audit(self._app, f"{resource} resume={resume}")
-        return recorded.agent, True
+
+    async def _check_resume(
+        self, state: Any, key: str, resume: str, launch: Any, resource: str
+    ) -> str:
+        """The agent of the record *resume*, once it may start the new chat *key*. Writes nothing."""
+        from kiro_crew.dashboard.app_chat_launch_resume import fresh_key_reason, resolve_resume
+
+        if getattr(state, "sessions", None) is None:
+            raise self._refuse(GATEWAY_UNAVAILABLE, resource, "sessions are not available")
+        recorded, code, reason = await resolve_resume(self._app, launch, resume)
+        if recorded is None:
+            raise self._refuse(code, resource, reason)
+        # A resume starts a new chat only, never one that exists (the create asks again).
+        taken = fresh_key_reason(state, key)
+        log = getattr(state, "conversation_log", None)
+        if not taken and log is not None:
+            from kiro_crew.dashboard.chat_utils_slots import _history_key_for
+
+            if await asyncio.to_thread(log.has_log, _history_key_for(key)):
+                taken = "the key already has a saved conversation"
+        if taken:
+            raise self._refuse(KEY_TAKEN, resource, taken)
+        return recorded.agent
 
 
 __all__ = [
@@ -272,7 +230,6 @@ __all__ = [
     "NOT_DECLARED",
     "OPERATION",
     "PREFIX_SHARED",
-    "RESUME_NOT_SAVED",
     "TRANSCRIPT_GONE",
     "ChatLaunchRefused",
     "ChatLaunchSDK",

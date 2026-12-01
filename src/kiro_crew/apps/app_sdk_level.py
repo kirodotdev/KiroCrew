@@ -193,8 +193,9 @@ effort, with a redacted tool-event callback, under one per-app bound the app may
 but never raise past the host's ceiling. A task asked to stay resumable keeps its
 transcript, and the gateway records it as the app's own turn. ``ctx.chat_launch`` then
 prepares the person's chat a page opens under ``permissions.chatLaunch``: the declared
-folder, and a resume only of such a recorded turn, refused when its record is missing,
-unreadable or corrupt.
+folder, and the check of a resume only of such a recorded turn, refused when its record
+is missing, unreadable or corrupt or the key is not a new chat. The page's create carries
+that id (``resume``) and is the one step that seeds the new chat with it.
 """
 
 APP_SDK_LEVEL = 34

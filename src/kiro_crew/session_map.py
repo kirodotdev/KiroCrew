@@ -606,9 +606,6 @@ class SessionMap:
         self._set_aside_owed = False
         # Moved by ``_touch`` after every mutation (see ``mutation_generation``).
         self._mutation_gen = 0
-        # Stored key -> a resume seed owed to the file, unseen by every reader of the map
-        # until a write carrying it lands (``session_map_store.reserve_seed``).
-        self._pending_seeds: dict[str, dict[str, str]] = {}
         self._load()
 
     def mutation_generation(self) -> int:
@@ -1551,8 +1548,6 @@ class SessionMap:
     _claim_for_flush = _store._claim_for_flush
     flush = _store.flush
     aflush = _store.aflush
-    reserve_seed = _store.reserve_seed
-    settle_seed = _store.settle_seed
     aclose = _store.aclose
     _write = _store._write
     _write_payload = _store._write_payload

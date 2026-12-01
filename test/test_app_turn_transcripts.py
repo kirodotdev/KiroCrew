@@ -3,8 +3,9 @@
 ``app_turn_transcripts`` is the only proof ``ctx.chat_launch.prepare`` accepts that a
 transcript was the app's own run (ruling D6, option A). These tests pin where it lives
 (the masked member-records leaf), that every read fails closed, and that a prepare
-arms a resume only from such a record, never replacing a chat's conversation, with a
-denial row for every refusal and the declared folder found or made once.
+accepts a resume only from such a record and only for a new chat, writes nothing to the
+session map (the page's create seeds, ``test_app_chat_launch.py``), and leaves a denial
+row for every refusal and the declared folder found or made once.
 """
 
 from __future__ import annotations
@@ -194,55 +195,39 @@ def test_forget_app_drops_every_record(home):
         app_turn_transcripts.lookup(APP, rid)
 
 
-# ── the prepare ───────────────────────────────────────────────────────────────
+# ── the prepare: it checks, and writes nothing ────────────────────────────────
 
 
 class _Sessions:
-    """The manager's reserve-then-settle seed, over an in-memory map.
+    """What ``prepare`` reads of the session manager; a write would land in ``writes``."""
 
-    ``flush_error`` fails the save. A reservation is held in ``pending`` and reaches
-    ``map``, what a turn reads, only when settled as saved.
-    """
+    def __init__(self, *, mapped: tuple[str, ...] = (), live: tuple[str, ...] = ()) -> None:
+        self.mapped = set(mapped)
+        self.live = set(live)
+        self.writes: list[str] = []
 
-    def __init__(self, *, mapped: str = "", flush_error: Exception | None = None) -> None:
-        self.map: dict[str, str] = (
-            {"dashboard:" + "resume-probe-followup-x": mapped} if mapped else {}
-        )
-        self.pending: dict[str, str] = {}
-        self.seeded: list[tuple[str, str, str, str]] = []
-        self.flush_error = flush_error
-        self.flushes = 0
+    def resumable_hint(self, key: str) -> bool:
+        return key in self.mapped
 
-    def seed_conversation_if_unmapped(
-        self, key: str, sid: str, *, provider: str = "", cwd: str = ""
-    ) -> tuple[str, dict[str, Any] | None]:
-        current = self.map.get(key, "")
-        if current:
-            return current, None
-        if key in self.pending:
-            return "", None
-        self.seeded.append((key, sid, provider, cwd))
-        self.pending[key] = sid
-        return sid, {"key": key, "sid": sid}
+    def session_keys(self) -> frozenset[str]:
+        return frozenset(self.live)
 
-    def settle_seeded_conversation(self, key: str, seed: dict[str, Any], *, saved: bool) -> bool:
-        self.pending.pop(key, None)
-        if saved and not self.map.get(key):
-            self.map[key] = seed["sid"]
-            return True
-        return False
+    def seed_conversation(self, key: str, *args: Any, **kwargs: Any) -> None:
+        self.writes.append(key)
 
     async def aflush(self) -> None:
-        self.flushes += 1
-        if self.flush_error is not None:
-            raise self.flush_error
+        self.writes.append("aflush")
 
 
 class _State:
-    def __init__(self, sessions: _Sessions | None = None) -> None:
+    def __init__(self, sessions: _Sessions | None = None, *, saved: bool = False) -> None:
         self._slots: dict[str, Any] = {}
         self._folders: list[dict[str, Any]] = []
-        self.conversation_log = None
+        self.conversation_log = (
+            SimpleNamespace(has_log=lambda key: True, get_metadata_status=lambda key: ({}, True))
+            if saved
+            else None
+        )
         self.sessions = sessions or _Sessions()
         self.folder_writes = 0
 
@@ -294,29 +279,35 @@ def _prepare(state: Any, key: str = "resume-probe-followup-x", **kw: Any) -> Any
     return asyncio.run(asyncio.wait_for(sdk.prepare(key, **kw), _BOUND))
 
 
-def test_control_a_recorded_turn_arms_the_chat_and_files_it(home, rows, declared):
+def test_control_a_recorded_turn_is_checked_answered_and_never_written(home, rows, declared):
     rid = _record(cwd="/work")
     state = _State()
     prepared = _prepare(state, resume=rid)
 
-    assert prepared.agent == "resume-probe--reviewer" and prepared.folder_id
-    assert prepared.resume_armed is True
-    assert state.sessions.seeded == [("dashboard:resume-probe-followup-x", "sid-1", "acp", "/work")]
-    assert state.sessions.flushes == 1
-    assert [r[0] for r in rows] == ["allowed"]
+    assert prepared.agent == "resume-probe--reviewer" and prepared.resume == rid
+    assert prepared.folder_id
+    # Nothing reaches the session map: the page's create is the step that seeds.
+    assert state.sessions.writes == [] and rows == []
     # A second prepare adopts the folder rather than making another.
     again = _prepare(state)
     assert again.folder_id == prepared.folder_id and state.folder_writes == 1
+    assert again.agent == "" and again.resume == ""
 
 
-def test_a_chat_that_already_carries_a_conversation_is_never_reseeded(home, rows, declared):
-    rid = _record()
-    state = _State(_Sessions(mapped="sid-person"))
-    prepared = _prepare(state, resume=rid)
-    assert prepared.agent == "resume-probe--reviewer"
-    # The caller can tell its resume was not armed: the chat keeps its own conversation.
-    assert prepared.resume_armed is False
-    assert state.sessions.seeded == [] and rows == []
+@pytest.mark.parametrize("held", ["persons_chat", "mapped", "live", "saved"])
+def test_a_resume_into_a_key_that_exists_is_refused(home, rows, declared, held):
+    key = "resume-probe-followup-x"
+    sessions = _Sessions(
+        mapped=(f"dashboard:{key}",) if held == "mapped" else (),
+        live=(f"dashboard:{key}",) if held == "live" else (),
+    )
+    state = _State(sessions, saved=held == "saved")
+    if held == "persons_chat":
+        state._slots[key] = SimpleNamespace(_app="", mode="")
+    with pytest.raises(ChatLaunchRefused) as exc:
+        _prepare(state, key=key, resume=_record())
+    assert exc.value.code == chat_launch_sdk.KEY_TAKEN
+    assert sessions.writes == [] and [r[0] for r in rows] == ["denied"]
 
 
 @pytest.mark.parametrize(
@@ -328,7 +319,7 @@ def test_a_resume_the_gateway_never_recorded_is_refused(home, rows, declared, re
     with pytest.raises(ChatLaunchRefused) as exc:
         _prepare(state, resume=resume)
     assert exc.value.code == code
-    assert state.sessions.seeded == []
+    assert state.sessions.writes == []
     assert [r[0] for r in rows] == ["denied"]
 
 
@@ -354,398 +345,16 @@ def test_a_recorded_agent_the_declaration_does_not_name_is_refused(home, rows, d
     state = _State()
     with pytest.raises(ChatLaunchRefused) as exc:
         _prepare(state, resume=rid)
-    assert exc.value.code == chat_launch_sdk.AGENT_NOT_DECLARED and state.sessions.seeded == []
+    assert exc.value.code == chat_launch_sdk.AGENT_NOT_DECLARED and state.sessions.writes == []
 
 
-def test_a_transcript_gone_from_disk_is_refused_before_any_seed(home, rows, declared, on_disk):
+def test_a_transcript_gone_from_disk_is_refused(home, rows, declared, on_disk):
     on_disk[0] = False
     state = _State()
     with pytest.raises(ChatLaunchRefused) as exc:
         _prepare(state, resume=_record())
     assert exc.value.code == chat_launch_sdk.TRANSCRIPT_GONE
-    assert state.sessions.seeded == [] and [r[0] for r in rows] == ["denied"]
-
-
-def test_a_seed_whose_save_fails_is_dropped_unpublished_and_refused(home, rows, declared):
-    state = _State(_Sessions(flush_error=OSError("disk full")))
-    with pytest.raises(ChatLaunchRefused) as exc:
-        _prepare(state, resume=_record())
-    assert exc.value.code == chat_launch_sdk.RESUME_NOT_SAVED
-    assert state.sessions.map == {} and state.sessions.pending == {}
-    assert [r[0] for r in rows] == ["denied"]
-
-
-class _GatedSessions(_Sessions):
-    """A save that waits for the test's word, so a second prepare overlaps it."""
-
-    def __init__(self, *, fail: bool) -> None:
-        super().__init__(flush_error=OSError("disk full") if fail else None)
-        self.in_flush: asyncio.Event | None = None
-        self.release: asyncio.Event | None = None
-
-    async def aflush(self) -> None:
-        assert self.in_flush is not None and self.release is not None
-        self.flushes += 1
-        self.in_flush.set()
-        await self.release.wait()
-        if self.flush_error is not None:
-            raise self.flush_error
-
-
-@pytest.mark.parametrize("fail", [False, True])
-def test_a_second_prepare_during_a_save_is_never_armed_on_it(home, rows, declared, fail):
-    first, second = _record(sid="sid-a"), _record(sid="sid-b")
-    key = "resume-probe-followup-x"
-
-    async def _main() -> tuple[Any, Any, _GatedSessions]:
-        sessions = _GatedSessions(fail=fail)
-        sessions.in_flush, sessions.release = asyncio.Event(), asyncio.Event()
-        state = _State(sessions)
-        leader = asyncio.create_task(
-            ChatLaunchSDK(APP, http_app={"state": state}).prepare(key, resume=first)
-        )
-        await sessions.in_flush.wait()
-        # Another context's SDK: the pending seed is the session map's, not one instance's.
-        follower = await ChatLaunchSDK(APP, http_app={"state": state}).prepare(key, resume=second)
-        sessions.release.set()
-        (lead,) = await asyncio.gather(leader, return_exceptions=True)
-        return lead, follower, sessions
-
-    lead, follower, sessions = asyncio.run(asyncio.wait_for(_main(), _BOUND))
-    # The follower reads no unsaved seed as armed and makes none of its own.
-    assert follower.agent == "resume-probe--reviewer" and follower.resume_armed is False
-    assert [s[1] for s in sessions.seeded] == ["sid-a"] and sessions.flushes == 1
-    if fail:
-        assert isinstance(lead, ChatLaunchRefused), lead
-        assert lead.code == chat_launch_sdk.RESUME_NOT_SAVED
-        assert sessions.map == {} and [r[0] for r in rows] == ["denied"]
-    else:
-        assert lead.resume_armed is True
-        assert sessions.map == {"dashboard:resume-probe-followup-x": "sid-a"}
-        assert [r[0] for r in rows] == ["allowed"]
-
-
-def _real_map(tmp_path: Path) -> Any:
-    from unittest.mock import patch
-
-    from kiro_crew.session_map import SessionMap
-
-    with patch("kiro_crew.session_map.config_dir", return_value=tmp_path):
-        return SessionMap()
-
-
-class _MapSessions:
-    """The manager's seed and flush over a real ``SessionMap``."""
-
-    def __init__(self, smap: Any) -> None:
-        self.smap = smap
-
-    def seed_conversation_if_unmapped(self, key: str, sid: str, **kw: Any) -> Any:
-        return self.smap.reserve_seed(key, sid, **kw)
-
-    def settle_seeded_conversation(self, key: str, seed: dict[str, Any], *, saved: bool) -> bool:
-        return self.smap.settle_seed(seed, publish=saved)
-
-    async def aflush(self) -> None:
-        await self.smap.aflush()
-
-
-def test_the_persons_binding_that_lands_first_wins(home, rows, declared, tmp_path):
-    smap = _real_map(tmp_path)
-    smap.set("dashboard:resume-probe-followup-x", "sid-person")
-    state = _State(_MapSessions(smap))  # type: ignore[arg-type]
-    prepared = _prepare(state, resume=_record(sid="sid-app"))
-    assert prepared.agent == "resume-probe--reviewer" and prepared.resume_armed is False
-    assert smap.mapped_sid("dashboard:resume-probe-followup-x") == "sid-person"
-    assert rows == []
-
-
-def test_the_map_lock_is_released_before_the_seed_is_written(
-    home, rows, declared, tmp_path, monkeypatch
-):
-    import threading
-
-    from kiro_crew import session_map_store
-    from kiro_crew.session_map import SessionMap
-
-    smap = _real_map(tmp_path)
-    free_at_write: list[bool] = []
-    write = SessionMap._write_payload
-
-    def _probe() -> None:
-        got = session_map_store._MAP_LOCK.acquire(blocking=False)
-        free_at_write.append(got)
-        if got:
-            session_map_store._MAP_LOCK.release()
-
-    def _watched(self: Any, payload: str, seq: int) -> None:
-        other = threading.Thread(target=_probe)
-        other.start()
-        other.join(timeout=_BOUND)
-        write(self, payload, seq)
-
-    monkeypatch.setattr(SessionMap, "_write_payload", _watched)
-    state = _State(_MapSessions(smap))  # type: ignore[arg-type]
-    _prepare(state, resume=_record(sid="sid-app"))
-    assert free_at_write and all(free_at_write)
-    assert smap.mapped_sid("dashboard:resume-probe-followup-x") == "sid-app"
-    assert [r[0] for r in rows] == ["allowed"]
-
-
-def _transcripts_on_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *sids: str) -> None:
-    """Kiro CLI transcripts for *sids*, as ``SessionMap.get`` stats them before a resume."""
-    from kiro_crew import session_map
-
-    sessions_dir = tmp_path / "kiro-sessions"
-    sessions_dir.mkdir(exist_ok=True)
-    monkeypatch.setattr(session_map, "_kiro_sessions_dir", lambda: sessions_dir)
-    for sid in sids:
-        (sessions_dir / f"{sid}.json").write_text("{}", encoding="utf-8")
-        (sessions_dir / f"{sid}.jsonl").write_text(
-            "x" * (session_map._RESUMABLE_JSONL_MIN_BYTES + 8), encoding="utf-8"
-        )
-
-
-def test_a_chat_with_only_a_discarded_id_is_seeded_and_resumes_the_record(
-    home, rows, declared, tmp_path, monkeypatch
-):
-    _transcripts_on_disk(tmp_path, monkeypatch, "sid-old", "sid-app")
-    smap = _real_map(tmp_path)
-    key = "dashboard:resume-probe-followup-x"
-    smap.set(key, "sid-old")
-    smap.clear_sid(key)
-    # The emptied conversation still answers ``mapped_sid`` from ``discarded_sid``.
-    assert smap.mapped_sid(key) == "sid-old" and smap.get(key) is None
-    state = _State(_MapSessions(smap))  # type: ignore[arg-type]
-    prepared = _prepare(state, resume=_record(sid="sid-app"))
-    assert prepared.resume_armed is True
-    # The chat's first turn resumes from ``get``: the recorded transcript.
-    assert smap.get(key) == "sid-app"
-    assert [r[0] for r in rows] == ["allowed"]
-
-
-class _AllocationSessions(_MapSessions):
-    """The manager's seed through ``SessionAllocationService`` itself, over a real map."""
-
-    def __init__(self, smap: Any) -> None:
-        super().__init__(smap)
-        self._owner = SimpleNamespace(_fold_key=lambda key: key, _session_map=smap)
-        self._sessions: dict[str, Any] = {}
-        self._allocation_reservations: dict[str, set[object]] = {}
-
-    def seed_conversation_if_unmapped(self, key: str, sid: str, **kw: Any) -> Any:
-        from kiro_crew.session_allocation import SessionAllocationService
-
-        return SessionAllocationService.seed_conversation_if_unmapped(
-            self, key, sid, **kw  # type: ignore[arg-type]
-        )
-
-    def settle_seeded_conversation(self, key: str, seed: dict[str, Any], *, saved: bool) -> bool:
-        from kiro_crew.session_allocation import SessionAllocationService
-
-        return SessionAllocationService.settle_seeded_conversation(
-            self, key, seed, saved=saved  # type: ignore[arg-type]
-        )
-
-    def resumable_sid(self, key: str) -> str | None:
-        """The read ``get_or_create`` makes for a turn's resume id (``SessionMap.get``)."""
-        from kiro_crew.session_allocation import SessionAllocationService
-
-        return SessionAllocationService.resumable_sid(self, key)  # type: ignore[arg-type]
-
-
-class _GatedAllocationSessions(_AllocationSessions):
-    """The allocation boundary over a real map, with a save that waits for the test."""
-
-    def __init__(self, smap: Any, *, fail: bool) -> None:
-        super().__init__(smap)
-        self.fail = fail
-        self.in_flush: asyncio.Event | None = None
-        self.release: asyncio.Event | None = None
-
-    async def aflush(self) -> None:
-        assert self.in_flush is not None and self.release is not None
-        self.in_flush.set()
-        await self.release.wait()
-        if self.fail:
-            raise OSError("disk full")
-        await self.smap.aflush()
-
-
-@pytest.mark.parametrize("owner", ["reservation", "live"])
-def test_a_turn_already_running_or_starting_keeps_the_chat(home, rows, declared, tmp_path, owner):
-    smap = _real_map(tmp_path)
-    sessions = _AllocationSessions(smap)
-    key = "dashboard:resume-probe-followup-x"
-    if owner == "reservation":
-        # A first turn mid-start: it read no resume and will register its own sid.
-        sessions._allocation_reservations[key] = {object()}
-    else:
-        sessions._sessions[key] = object()
-    prepared = _prepare(_State(sessions), resume=_record(sid="sid-app"))  # type: ignore[arg-type]
-    assert prepared.resume_armed is False
-    assert not smap.has_hint(key)
-    assert rows == []
-
-
-def test_an_unowned_key_is_seeded_through_the_allocation_boundary(home, rows, declared, tmp_path):
-    smap = _real_map(tmp_path)
-    sessions = _AllocationSessions(smap)
-    sessions._allocation_reservations["dashboard:another-key"] = {object()}
-    prepared = _prepare(_State(sessions), resume=_record(sid="sid-app"))  # type: ignore[arg-type]
-    assert prepared.resume_armed is True
-    assert smap.mapped_sid("dashboard:resume-probe-followup-x") == "sid-app"
-
-
-@pytest.mark.parametrize("fail", [False, True])
-def test_a_first_message_during_the_save_never_reads_the_seed(
-    home, rows, declared, tmp_path, monkeypatch, fail
-):
-    _transcripts_on_disk(tmp_path, monkeypatch, "sid-app")
-    smap = _real_map(tmp_path)
-    key = "dashboard:resume-probe-followup-x"
-    rid = _record(sid="sid-app")
-
-    async def _main() -> tuple[str | None, Any]:
-        sessions = _GatedAllocationSessions(smap, fail=fail)
-        sessions.in_flush, sessions.release = asyncio.Event(), asyncio.Event()
-        prepare = asyncio.create_task(
-            ChatLaunchSDK(APP, http_app={"state": _State(sessions)}).prepare(  # type: ignore[arg-type]
-                "resume-probe-followup-x", resume=rid
-            )
-        )
-        await sessions.in_flush.wait()
-        # The person's first message lands now: its allocation takes the key's
-        # reservation, then reads the resume id as ``get_or_create`` does.
-        sessions._allocation_reservations[key] = {object()}
-        during = sessions.resumable_sid(key)
-        sessions.release.set()
-        (outcome,) = await asyncio.gather(prepare, return_exceptions=True)
-        return during, outcome
-
-    during, outcome = asyncio.run(asyncio.wait_for(_main(), _BOUND))
-    # It read no id, so its turn starts a fresh session, whether the save lands or fails.
-    assert during is None
-    if fail:
-        assert isinstance(outcome, ChatLaunchRefused), outcome
-        assert outcome.code == chat_launch_sdk.RESUME_NOT_SAVED
-        assert [r[0] for r in rows] == ["denied"]
-    else:
-        # Saved, but a turn began meanwhile: dropped, never published under it.
-        assert outcome.resume_armed is False and rows == []
-    assert not smap.has_hint(key)
-    # The fresh session registers its own id, and the file never keeps the seed.
-    smap.set(key, "sid-fresh")
-    smap.flush()
-    assert smap.mapped_sid(key) == "sid-fresh"
-    assert "sid-app" not in smap._path.read_text(encoding="utf-8")
-
-
-def test_the_seed_is_on_disk_before_any_turn_can_read_it(
-    home, rows, declared, tmp_path, monkeypatch
-):
-    from kiro_crew.session_map import SessionMap
-
-    _transcripts_on_disk(tmp_path, monkeypatch, "sid-app")
-    smap = _real_map(tmp_path)
-    key = "dashboard:resume-probe-followup-x"
-    sessions = _AllocationSessions(smap)
-    at_write: list[tuple[bool, str | None]] = []
-    write = SessionMap._write_payload
-
-    def _watched(self: Any, payload: str, seq: int) -> None:
-        at_write.append(("sid-app" in payload, sessions.resumable_sid(key)))
-        write(self, payload, seq)
-
-    monkeypatch.setattr(SessionMap, "_write_payload", _watched)
-    prepared = _prepare(_State(sessions), resume=_record(sid="sid-app"))  # type: ignore[arg-type]
-    # The first write carries the seed while a turn's read still finds nothing.
-    assert at_write[0] == (True, None)
-    assert prepared.resume_armed is True and sessions.resumable_sid(key) == "sid-app"
-    assert [r[0] for r in rows] == ["allowed"]
-
-
-def test_a_reserved_seed_is_unseen_until_it_is_settled(tmp_path):
-    smap = _real_map(tmp_path)
-    sid, seed = smap.reserve_seed("k", "sid-1")
-    assert sid == "sid-1" and seed == {"key": "k", "sid": "sid-1", "provider": "", "cwd": ""}
-    # No reader sees it, and no second seed takes its place while it is pending.
-    assert not smap.has_hint("k") and smap.mapped_sid("k") == ""
-    assert smap.reserve_seed("k", "sid-2") == ("", None)
-    # Owed to the file: the next write carries it.
-    smap.flush()
-    assert json.loads(smap._path.read_text(encoding="utf-8"))["k"]["sid"] == "sid-1"
-    assert smap.settle_seed(seed, publish=True) is True
-    assert smap.mapped_sid("k") == "sid-1"
-    assert smap.reserve_seed("k", "sid-2") == ("sid-1", None)
-
-
-def _failing_map_sessions(smap: Any) -> Any:
-    class _Failing(_MapSessions):
-        async def aflush(self) -> None:
-            raise OSError("disk full")
-
-    return _Failing(smap)
-
-
-def test_a_failed_seed_keeps_the_chats_slack_binding_and_thread_index(
-    home, rows, declared, tmp_path
-):
-    smap = _real_map(tmp_path)
-    key = "dashboard:resume-probe-followup-x"
-    smap.set(key, "sid-old", provider="acp", cwd="/old")
-    smap.set_slack_link(key, "1700000000.000100", "C0123")
-    smap.clear_sid(key)
-    before = dict(smap._data[key])
-    state = _State(_failing_map_sessions(smap))  # type: ignore[arg-type]
-    with pytest.raises(ChatLaunchRefused) as exc:
-        _prepare(state, resume=_record(sid="sid-app"))
-    assert exc.value.code == chat_launch_sdk.RESUME_NOT_SAVED
-    assert smap._data[key] == before
-    assert smap.get_session_for_thread("1700000000.000100") == key
-    assert smap.get_slack_link(key)[0] == "1700000000.000100"
-
-
-def test_a_failed_seed_creates_no_entry(home, rows, declared, tmp_path):
-    smap = _real_map(tmp_path)
-    state = _State(_failing_map_sessions(smap))  # type: ignore[arg-type]
-    with pytest.raises(ChatLaunchRefused):
-        _prepare(state, resume=_record(sid="sid-app"))
-    assert not smap.has_hint("dashboard:resume-probe-followup-x")
-    assert smap._pending_seeds == {}
-
-
-def test_a_seed_is_never_published_over_a_write_that_landed_meanwhile(tmp_path):
-    smap = _real_map(tmp_path)
-    _sid, seed = smap.reserve_seed("j", "sid-seed")
-    smap.set("j", "sid-person")
-    assert seed is not None and smap.settle_seed(seed, publish=True) is False
-    assert smap.mapped_sid("j") == "sid-person"
-    assert json.loads(smap._path.read_text(encoding="utf-8"))["j"]["sid"] == "sid-person"
-
-
-def test_a_pending_native_fork_is_a_conversation_the_chat_keeps(home, rows, declared, tmp_path):
-    smap = _real_map(tmp_path)
-    key = "dashboard:resume-probe-followup-x"
-    smap.set(key, "sid-old")
-    smap.clear_sid(key)
-    smap.set_native_fork(key, "sid-old", "msg-7")
-    state = _State(_MapSessions(smap))  # type: ignore[arg-type]
-    prepared = _prepare(state, resume=_record(sid="sid-app"))
-    assert prepared.resume_armed is False
-    assert smap.get_native_fork(key) == ("sid-old", "msg-7")
-    assert smap._data[key].get("sid") == ""
-    assert rows == []
-
-
-def test_the_seed_fields_are_spelled_as_the_map_spells_them():
-    from kiro_crew import session_map, session_map_store
-
-    assert session_map_store._SID_SCOPED_FIELDS == (
-        session_map.UNLANDED_SID_FIELD,
-        session_map.HEAD_SID_FIELD,
-    )
-    assert session_map_store._NATIVE_FORK_FIELD == session_map.NATIVE_FORK_FIELD
+    assert state.sessions.writes == [] and [r[0] for r in rows] == ["denied"]
 
 
 @pytest.mark.parametrize(
@@ -773,7 +382,7 @@ def test_a_key_held_by_an_app_slot_is_refused(home, rows, declared):
     state._slots["resume-probe-followup-x"] = SimpleNamespace(_app="other-app", mode="")
     with pytest.raises(ChatLaunchRefused) as exc:
         _prepare(state, resume=_record())
-    assert exc.value.code == chat_launch_sdk.KEY_TAKEN and state.sessions.seeded == []
+    assert exc.value.code == chat_launch_sdk.KEY_TAKEN and state.sessions.writes == []
 
 
 def test_a_bot_home_folder_of_the_same_name_is_never_taken(home, rows, declared, monkeypatch):

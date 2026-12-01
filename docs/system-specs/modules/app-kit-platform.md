@@ -12763,47 +12763,43 @@ declarers (`app_chat_launch._declaration`); the key in slot-key form under the d
 prefix (`covers_key`) and not `slot_ownership.app_reserved_key_reason`; the dashboard
 state; `app_chat_launch._live_slot_reason` and the saved transcript's
 `_transcript_reason`, the create's own checks. With `resume`, the record is looked up,
-its agent must be one the declaration names, and its transcript must still be on disk
-(`session_map.session_files_resumable`, read off the loop before any lock). The seed is
-then reserved, written, and only then published, all in the map's owner at the session
-allocation boundary, so no allocation ever reads a seed the file does not hold:
+its agent must be one the declaration names, its transcript must still be on disk
+(`session_map.session_files_resumable`, read off the loop), and the key must be a new chat
+(`app_chat_launch_resume.fresh_key_reason`: no slot under it, the person's own included,
+no session map entry for `dashboard:<key>`, no live or starting session in
+`sessions.session_keys()`, and no saved conversation), else `key_taken`; the checks are
+`app_chat_launch_resume.resolve_resume`, which the create runs too. `prepare` writes
+nothing to the session map: it answers the record's id for the create. Each refusal writes
+one `_audit_app_denial` row under `chat_launch` before `ChatLaunchRefused` (a
+`PermissionError` with a `code`). Last, a declared `folder` is found or created in one
+`state.mutate_folders` transaction: a hidden folder of that name is shown again, one in a
+Bot's home (`mate_folders.home_owner_of`) is never taken, and a write failure answers no
+folder id. The answer is `PreparedLaunch(key, folder_id, agent, resume)`, `agent` and
+`resume` the checked record's (empty without a resume).
 
-1. **Reserve.** `SessionManager.seed_conversation_if_unmapped` (through
-   `SessionAllocationService` to `SessionMap.reserve_seed`, a `_guarded` method of
-   `session_map_store`) refuses, answering `("", None)`, while a turn is live under
-   `dashboard:<key>` or mid-start with its allocation reservation held (an eager start's
-   included), while the in-memory entry holds a live `sid` (never `mapped_sid`'s
-   `discarded_sid` fallback) or a pending native fork (a rewind's fork stands in for an
-   emptied `sid`), and while another seed of the entry is pending. Otherwise it records
-   the record's id, provider and directory in `SessionMap._pending_seeds` and owes the
-   file a write. No entry changes, so no reader of the map sees it: an allocation's
-   `SessionMap.get` (the resume id `get_or_create` reads) finds nothing, and a turn that
-   starts now starts fresh.
-2. **Write.** Every snapshot from then on carries the seed as its entry would hold it
-   (`session_map_store._serialize` over `_with_pending_seeds`, the entry `_seeded` builds,
-   which drops the sid-scoped `unlanded_sid` and `head_sid` as `set` does). The prepare
-   awaits `sessions.aflush()` outside the lock.
-3. **Settle.** `SessionManager.settle_seeded_conversation` (to `SessionMap.settle_seed`)
-   publishes the seed into its entry, exactly as the landed snapshot wrote it, only when
-   that write landed, no turn went live or began its start under the key meanwhile (a
-   turn that started fresh keeps its own session), and the entry still holds no
-   conversation (a `set` that landed meanwhile is kept). Otherwise the reservation is
-   dropped unpublished and the file is owed the map without it. A write that fails or is
-   cancelled drops it and the prepare refuses with `resume_not_saved`; a seed that landed
-   but was not published answers `resume_armed` false. The entry's Slack binding, thread
-   index and every other field are never touched by a dropped seed.
-
-A second prepare of the same chat while a seed is pending is not armed on it and makes
-none of its own, so no prepare reports a chat armed on a mapping that is not yet saved. A seed
-writes one `_audit_app_allow` row and each refusal one `_audit_app_denial` row under
-`chat_launch` before `ChatLaunchRefused` (a `PermissionError` with a `code`). Last, a
-declared `folder` is found or created in one `state.mutate_folders` transaction: a hidden
-folder of that name is shown again, one in a Bot's home (`mate_folders.home_owner_of`)
-is never taken, and a write failure answers no folder id. The answer is
-`PreparedLaunch(key, folder_id, agent, resume_armed)`, `resume_armed` true only when the
-chat's first turn will load the recorded transcript (this seed was saved and published
-before any turn began, or the chat already maps it), so a chat that keeps its own conversation is never reported armed. The create that follows is the page's
-`createChat`, held to the declaration as above and unchanged by this.
+**The resume is the create's own step** (`dashboard/app_chat_launch_resume.py`). The
+page's `createChat({..., resume})` sends `resume` with `app_launch`, one more field in
+`app_chat_launch._LAUNCH_FIELDS`. The gate (`resume_refusal`, the last check of
+`app_launch_refusal`) asks for `embed_app` naming the launching app, a persistent memory
+mode, a new key as above, and the same record through `resolve_resume`, whose agent must be
+the body's `agent`; it leaves the checked record on the request. `live_slot_refusal`, the
+check the create runs with no await before the mint, asks the in-memory half of a new key
+again (`resume_live_refusal`), so a resume never merges into a chat that exists. The
+create's first record line is written by `record_launched_slot`, which takes the place of
+its `ensure_slot_recorded` call: the line names the launching app (`embed_app`) as for
+every page's chat, and only then, the new slot already owning the key, the chat's session
+is seeded with the record's id, provider and directory (`SessionManager.seed_conversation`)
+and the seed is awaited to disk (`sessions.aflush()`). A key that took a conversation
+during the record write is refused with a denial row, and a seed that is not saved, or is
+cancelled, is forgotten (`forget_conversation`); either answers the create's retryable
+503 `history_unavailable`, which removes the new chat. A saved seed writes one
+`_audit_app_allow` row. So no mapping that resumes a recorded turn exists for a key whose
+owner is not already the person's new chat, and an app's own slot under that key is
+refused by `ChatSlotSDK.open`, which requires the slot to be stamped with that app (an app
+whose `<name>-` key space covers the declared prefix included). The slots list is not
+pushed until the create ends and the eager start is scheduled after it, so no client opens
+the chat before its seed is saved; a send naming the new key directly during the record
+write is the one known path that could start a turn first.
 
 **Adopted onto its own repository.** The wheel pins Code Review Sage
 (`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-code-review-sage`

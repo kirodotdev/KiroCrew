@@ -116,7 +116,8 @@
  * that level.
  * Level 34 adds the backend's bounded turn pool (`ctx.turns.pool()`) and
  * `ctx.chat_launch.prepare`, which readies the chat a page's `createChat` then opens:
- * its declared folder, and a resume of a turn the gateway recorded as the app's own.
- * The page's create is unchanged; the dashboard gains nothing at that level.
+ * its declared folder, and the check of a turn the gateway recorded as the app's own.
+ * `createChat` gains `resume`, that checked record's id, which the create alone applies
+ * to the new chat it makes.
  */
 export const APP_SDK_LEVEL = 34
