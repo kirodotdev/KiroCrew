@@ -624,6 +624,32 @@ def test_a_pending_start_hands_a_stop_to_the_child_it_settles_on() -> None:
     assert _run(scenario()) == (True, [host.TEARDOWN, children.STOPPED], True)
 
 
+def test_a_child_whose_launch_outlived_a_disable_stays_registered_while_it_stops(
+    _floor_monkeypatch,
+) -> None:
+    # A disable opened and closed its fence during the launch, so the child it produces
+    # is refused at registration: it is asked to stop and stays in the live set until
+    # its tree is gone, so a teardown's retry still waits for it.
+    from kiro_crew.bot_chat_app_tools import app_stop_fence
+
+    async def scenario():
+        proc = _Proc()
+
+        async def launch(_app, _argv, **_options):
+            async with app_stop_fence(APP):
+                pass
+            return proc, None, None, None
+
+        _floor_monkeypatch.setattr(children, "_launch", launch)
+        child = await children.start_child(APP, ["tool"], source="app_context")
+        kept, reason = host.live_children(APP) == (child,), child.stop_reason
+        proc.output()
+        proc.exit(143)
+        return kept, reason, await child.wait(), host.live_children(APP)
+
+    assert _run(scenario()) == (True, children.TEARDOWN, 143, ())
+
+
 def test_a_start_cancelled_during_its_launch_stops_the_child_it_produced(
     _floor_monkeypatch,
 ) -> None:

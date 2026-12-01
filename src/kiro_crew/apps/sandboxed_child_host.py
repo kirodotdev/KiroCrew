@@ -158,9 +158,9 @@ class StopState(NamedTuple):
     """An app's stop fence in this process, as a start reads it before its grant.
 
     Every operation that stops an app's code (disable, uninstall, trust revoke, the
-    blanket-trust sweep, session re-consent) holds ``app_stop_fence`` from before its
-    teardown until the stopped state is on disk, and its teardown reads the live set
-    inside it. ``epoch`` counts the spans ever opened for the app, ``stopping`` says one
+    blanket-trust sweep, session re-consent, the hook reconciler's teardown) holds
+    ``app_stop_fence`` from before its teardown until the stopped state is on disk,
+    and its teardown reads the live set inside it. ``epoch`` counts the spans ever opened for the app, ``stopping`` says one
     is open now: the pair the Bot chat mounts stamp for the same race
     (``bot_chat_app_tools._stop_raced``).
     """
@@ -195,6 +195,15 @@ def register(app_name: str, child: _LiveChild, read: StopState) -> bool:
         return False
     _REGISTRY.live.setdefault(app_name, set()).add(child)
     return True
+
+
+def keep_until_stopped(app_name: str, child: _LiveChild) -> None:
+    """Add *child*, which a stop refused at :func:`register`, while its tree ends.
+
+    It is still running until then, so a teardown, or its retry, must find it and
+    wait for it rather than report the app's code stopped. Its own release removes it.
+    """
+    _REGISTRY.live.setdefault(app_name, set()).add(child)
 
 
 def unregister(app_name: str, child: _LiveChild) -> None:

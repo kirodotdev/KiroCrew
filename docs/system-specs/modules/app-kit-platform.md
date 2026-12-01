@@ -11571,7 +11571,7 @@ a program that keeps running while the app reads its output, and hands back a
   same `_BACKEND_STOP_BUDGET_SECS` so the two take no more of the graceful budget than
   that sweep alone; a tree still ending at the cut ends with the process.
   Every operation that stops an app's code (disable, uninstall, trust revoke, the
-  blanket-trust sweep, session re-consent) holds the app's stop fence
+  blanket-trust sweep, session re-consent, the hook reconciler's teardown) holds the app's stop fence
   (`bot_chat_app_tools.app_stop_fence`) from before its teardown until the stopped
   state is on disk, and sweeps the registry inside it. A start reads the fence
   (`sandboxed_child_host.stop_state`: the spans opened, and whether one is open) before
@@ -11580,7 +11580,8 @@ a program that keeps running while the app reads its output, and hands back a
   the Bot chat mounts stamp the same pair for the same race. So a start that races a
   stop is either in the live set the sweep reads or refused (`not_enabled`, one row),
   and a launch already registered is asked to stop and hands that to the child it
-  produces. It reads the fence and not `app_lifecycle_lock`: install, update and enable
+  produces; a child that a fence refuses as it registers stays in the live set while it
+  stops, so a teardown's retry waits for it. It reads the fence and not `app_lifecycle_lock`: install, update and enable
   run the app's own hooks under that lock, and a hook that started a child would wait
   on its own caller.
   A child whose output ends while it runs on is waited for until it exits; only a

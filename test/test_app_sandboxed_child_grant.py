@@ -620,6 +620,38 @@ def test_the_hook_reconciler_retries_a_teardown_that_left_a_child(monkeypatch) -
     assert settled is False and kept is not None and unloaded == []
 
 
+def test_the_hook_reconcilers_teardown_runs_inside_the_apps_stop_fence(monkeypatch) -> None:
+    # A start parked between its grant read and its registration sees the fence the
+    # reconciler opened, so it cannot register after this teardown swept the app.
+    from kiro_crew.apps import hook_reconcile, hooks_integration
+
+    seen: list[bool] = []
+
+    async def disabled(_name: str, _app_info: Any, **_kwargs: Any) -> dict[str, Any]:
+        seen.append(sandboxed_child_host.stop_state(APP).stopping)
+        hooks_integration.clear_loaded_hook_signature(APP)
+        return {}
+
+    def unload(name: str) -> None:
+        seen.append(sandboxed_child_host.stop_state(name).stopping)
+
+    monkeypatch.setattr(hook_reconcile, "on_app_disable", disabled)
+    monkeypatch.setattr(hook_reconcile, "unload_app_modules", unload)
+
+    async def scenario() -> tuple[Any, bool, Any]:
+        await hooks_integration.record_loaded_hook_signature(APP, {"name": APP, "manifest": {}})
+        try:
+            before = sandboxed_child_host.stop_state(APP)
+            settled = await hook_reconcile._disable_loaded(APP, {"name": APP})
+            return before, settled, sandboxed_child_host.stop_state(APP)
+        finally:
+            hooks_integration.clear_loaded_hook_signature(APP)
+
+    before, settled, after = _run(scenario())
+    assert settled is True and seen == [True, True]
+    assert after.epoch > before.epoch and not after.stopping
+
+
 def test_gateway_shutdown_stops_every_app_child(monkeypatch) -> None:
     from kiro_crew.apps import hooks_integration
 

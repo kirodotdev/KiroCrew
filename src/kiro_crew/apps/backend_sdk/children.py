@@ -420,7 +420,9 @@ class SandboxedChild:
         if timeout is not None:
             self._timer = self._loop.call_later(timeout, self._request_stop, TIMED_OUT)
         if not host.register(self._app, self, stop_state):
-            # Something began to stop the app while this child was being started.
+            # Something began to stop the app while this child was being started: it
+            # stays in the live set while it stops, so a teardown's retry waits for it.
+            host.keep_until_stopped(self._app, self)
             self._request_stop(TEARDOWN)
         self._watcher = asyncio.ensure_future(self._watch())
 
