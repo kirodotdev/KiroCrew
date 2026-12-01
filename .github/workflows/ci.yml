@@ -102,8 +102,9 @@ jobs:
       only_backend: ${{ steps.decide.outputs.only_backend }}
       only_frontend: ${{ steps.decide.outputs.only_frontend }}
       # 'true' only on a pull request whose diff is nothing but prose docs
-      # (.github/scripts/docs_only.py). `lint-gate` and `backend-lint` skip on
-      # it, so every test, build and E2E lane behind them skips too, and
+      # (.github/scripts/docs_only.py). `lint-gate` skips on it (and
+      # `backend-lint`'s first step finds the same diff and runs no lint step),
+      # so every test, build and E2E lane behind the gate skips too, and
       # `docs-contract-tests` runs the tests that read docs instead. An absent
       # output (this job failed) reads as "not docs-only": everything runs.
       docs_only: ${{ steps.docs-only.outputs.docs_only }}
@@ -813,8 +814,9 @@ jobs:
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     # Covers TOTAL_BUDGET (2100s, await-fast-gate.sh) plus CANCEL_WAIT, so
     # the step reports its own verdict instead of being killed mid-poll. At
-    # 40 it is no longer than changes plus backend-lint (15 + 25), so the
-    # longest needs chain merge-queue-readiness.yml is sized to is unchanged.
+    # 40 it is the longest chain into `lint-gate` (`changes` plus
+    # `frontend-lint` is 15 + 20, `backend-lint` alone 25), and the longest
+    # needs chain merge-queue-readiness.yml is sized to stays at 40 here.
     timeout-minutes: 40
     permissions:
       # actions:read is what lets this read another workflow's runs. Job-level
@@ -1369,10 +1371,12 @@ jobs:
   # over-cap file, an on-loop `execute()`, an import that crosses the agent-SDK
   # boundary: no. The code compiles and its tests mean what they always meant.
   #
-  # `needs` and `if:` are copied from `backend-lint` verbatim and must stay
-  # that way: these gates read no file under website/, so a frontend-only diff
-  # cannot change their verdict, and `only_frontend` (rather than a positive
-  # "python changed" allowlist) keeps anything unclassifiable running them.
+  # Its `if:` is the surface `backend-lint` decides in its own first step
+  # (.github/scripts/backend_lint_scope.py: a frontend-only or docs-only pull
+  # request runs no lint step), and must stay that way: these gates read no
+  # file under website/, so a frontend-only diff cannot change their verdict,
+  # and `only_frontend` (rather than a positive "python changed" allowlist)
+  # keeps anything unclassifiable running them.
   backend-ratchets:
     name: Backend Ratchets & Boundaries
     needs: [changes, await-fast-gate]
@@ -4506,8 +4510,9 @@ jobs:
   # `backend-ratchets` -- read the trade stated there; it is the same one. Two
   # jobs rather than one shared job because the condition is what keeps these
   # gates honest: `frontend-lint` runs on `only_backend != 'true'` and
-  # `backend-lint` on `only_frontend != 'true'`, so a ratchet step has to carry
-  # the condition of the lint job whose surface it reads. A single sibling carrying both toolchains could
+  # `backend-lint` lints unless its first step finds a frontend-only or
+  # docs-only diff, so a ratchet step has to carry the condition of the lint
+  # job whose surface it reads. A single sibling carrying both toolchains could
   # only express that as a step-level `if:` on each of the thirteen steps, and a
   # step skipped by a wrong `if:` writes no check run of its own -- the gate
   # would go quiet with nothing to notice it. A job-level condition copied
