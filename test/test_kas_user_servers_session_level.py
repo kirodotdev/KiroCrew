@@ -126,6 +126,32 @@ def test_without_the_engine_flag_user_servers_stay_in_the_block():
     assert agents == [active] and array == []
 
 
+def test_no_user_server_moves_ahead_of_a_waited_server_that_keeps_the_block():
+    # KAS queues the session-level array before the block, so a moved server would
+    # start before the one every prompt waits for.
+    servers = {"waited": {"command": "w", "waitForReady": True}}
+    servers.update({f"plain{i}": {"command": f"p{i}"} for i in range(68)})
+    active = _active(servers)
+    agents, array = hoist_servers_for_session([active], "kirocrew", [], user_servers=True)
+    assert agents == [active] and array == []
+    assert next(iter(agents[0]["mcpServers"])) == "waited"
+
+
+@pytest.mark.parametrize(
+    ("waited", "caller"),
+    [
+        ({"command": "w", "waitForReady": False}, []),
+        ({"command": "w", "waitForReady": True}, [{"name": "w", "command": "stub"}]),
+    ],
+    ids=["not-waited", "caller-carries-it"],
+)
+def test_user_servers_still_move_when_no_waited_server_keeps_the_block(waited, caller):
+    active = _active({"w": waited, "u": {"command": "u"}})
+    agents, array = hoist_servers_for_session([active], "kirocrew", caller, user_servers=True)
+    assert _element(array, "u") is not None
+    assert agents[0]["mcpServers"] == {"w": waited}
+
+
 def test_every_other_agent_of_the_batch_excludes_a_moved_user_server():
     # The session-level array reaches every agent of the batch; a target never saw
     # the server in the active agent's block.

@@ -146,6 +146,9 @@ def hoist_servers_for_session(
       ``disabled: false`` or ``disabledTools: []`` aside), a ``versionNegotiation``
       KAS does not know, or a ``${NAME}`` reference in its ``env`` -- KAS expands
       one only in the block and passes a session-level element's env verbatim;
+    * any user server of an active block that keeps a ``waitForReady`` server
+      (:func:`_waits_in_block`) -- moved ahead of it, they would make each
+      prompt's wait for it run out;
     * an inactive agent's block -- it must not widen the active session's tool
       surface or carry another identity's key. The session-level array reaches
       every agent of the batch, so each other agent's ``excludedTools`` gets
@@ -239,6 +242,8 @@ def hoist_servers_for_session(
         for entry in session_servers
         if isinstance(entry, dict) and entry.get("name")
     }
+    if file_servers is not None and _waits_in_block(custom_agents, agent_id, taken):
+        file_servers = None
     elsewhere = {
         n
         for a in custom_agents
@@ -377,6 +382,25 @@ def hoist_servers_for_session(
         hoisted = tokened
     return out_agents, _pin_legacy_negotiation(
         _managed_first([*session_servers, *hoisted]), stub_ms
+    )
+
+
+def _waits_in_block(custom_agents: list[dict[str, Any]], agent_id: str, taken: set[str]) -> bool:
+    """Whether the active agent's block keeps a server every prompt waits for.
+
+    An entry with a true ``waitForReady`` never moves (the key is outside
+    :data:`_USER_HOISTABLE_ENTRY_KEYS`), and KAS queues the session-level array
+    ahead of the block, so its user servers moved there would start before it and
+    each prompt's wait for it could end first. A name the caller's array carries
+    starts from there, and Crew's own servers lead either way.
+    """
+    declared = next((a.get("mcpServers") for a in custom_agents if a.get("id") == agent_id), None)
+    return isinstance(declared, dict) and any(
+        isinstance(entry, dict)
+        and entry.get("waitForReady") is True
+        and name not in taken
+        and name not in MANAGED_MCP_SERVER_NAMES
+        for name, entry in declared.items()
     )
 
 
