@@ -4964,7 +4964,19 @@ usearch from the optional `memory-index` extra (`usearch>=2.26.6,<3`); its Linux
 wheels require glibc 2.28+, so core installs do not depend on it. Without usearch,
 `local.open` raises `MemoryIndexError` with install advice naming the extra's own
 distribution. `StoreIndex` records the failure and logs one WARNING per instance;
-recall keeps scanning rather than retrying the import on every query.
+recall keeps scanning rather than retrying the import on every query, until the
+gateway installs a backend dependency (`store_index.note_backend_installed`), after
+which each such index opens once more.
+The gateway installs the extra itself the first time the index is turned on
+(`dashboard/memory_index_install.py`): at start when the config already has
+`on` or `shadow` with `local`, and through the `memory.index` live-config applier
+when any writer (Settings → Advanced, the CLI, `config.json`) turns it on. It runs
+in the background, never in a config apply or a recall: the same sandboxed,
+wheels-only, minimal-environment `pip install` as Enable's `faiss-cpu`, with a
+300-second bound, and never into the desktop app's bundled interpreter. One attempt
+per switch-on; a failure rings the bell on `system.memory` with the reason and the
+way back (turn Memory Index Mode off and on in Settings → Advanced), and recall keeps
+scanning. usearch is Apache-2.0.
 Every installer adds the extra from wheels only and warns instead of failing
 when the host has none: `install.sh`, `install.ps1`, both branches of `cli.sh`,
 the desktop build on macOS and Windows, and `kirocrew update`
