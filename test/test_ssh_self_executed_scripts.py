@@ -310,9 +310,6 @@ def test_the_descent_tokenizes_each_distinct_payload_once(monkeypatch):
         "bash -c 'true\necho hello world'",
         "bash -c 'true\nsh -c \"echo done\"'",
         "bash -lc 'gh pr create <<EOF\nrelease notes\nEOF'",  # benign forge body
-        # a `\`-newline continuation inside a double-quoted operand is folded by bash into
-        # one word, not a second command, so this benign printf must stay allowed.
-        'bash -c "printf x\\\n%s %s"' % (_G, _L),
         # a benign REMOTE ssh nested four `bash -c` levels deep stays allowed: the descent
         # reads each level but the leaf names a remote host, not this machine.
         'bash -c \'true\nbash -c "true\nbash -c \\"true\nbash -c \\\\\\"true\n'
@@ -321,6 +318,24 @@ def test_the_descent_tokenizes_each_distinct_payload_once(monkeypatch):
 )
 def test_a_run_script_with_no_self_ssh_stays_allowed(cmd):
     assert _denied_by(cmd) is None, cmd
+
+
+def test_a_double_quoted_printf_continuation_reads_by_platform(_floor_monkeypatch):
+    """A `\\`-newline continuation inside a double-quoted `bash -c` payload reads two ways.
+
+    Under the posix reading (`IS_WINDOWS` false) bash folds the continuation into one word, so
+    `bash -c "printf x<newline>s?h localhost"` is one `printf` call with a glob operand, not a
+    second command, and it stays ALLOWED. Under the Windows reading (`IS_WINDOWS` true) the
+    floor refuses every backslash-newline continuation outside single quotes, exactly as live
+    main does, parsing no command structure; the line after the continuation then reads as a
+    self-shaped program, so it is REFUSED. That is a declared Windows-only over-refusal (also
+    pinned in test_denied_commands_security_windows_line_ends.py and documented in the PR body).
+    Both halves run here so Linux CI catches a regression in either direction."""
+    cmd = 'bash -c "printf x\\\n%s %s"' % (_G, _L)
+    _floor_monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", False)
+    assert _denied_by(cmd) is None, cmd
+    _floor_monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
+    assert _denied_by(cmd) == _RULE, cmd
 
 
 # An empty-quote pair the shell drops before argv (``s\"\"sh`` -> ``ssh``, ``r\"\"m`` ->
