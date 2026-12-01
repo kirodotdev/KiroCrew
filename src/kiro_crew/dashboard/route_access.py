@@ -158,6 +158,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard or Shared Crew teammate only: 404 for an app token, 403 for an
     # internal caller (dashboard/handlers/member_held_limits.py).
     ("GET", "/api/members/{slug}/held-limits"): RouteAccess("members.held_limits.read", UNSTABLE),
+    # The goals GET's gate: owner or Shared Crew teammate, an app token refused
+    # (dashboard/handlers/member_usage.py); reads the usage rows, writes nothing.
+    ("GET", "/api/members/{slug}/usage"): RouteAccess("members.goals.usage", UNSTABLE),
     # Same callers as the read; ends every held limit the page showed.
     ("POST", "/api/members/{slug}/held-limits/release"): RouteAccess(
         "members.held_limits.release", UNSTABLE

@@ -412,6 +412,8 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/member/self/notes", "api_member_self_notes"),
     ):
         app.router.add_route(_method, _path, _deferred("member_goals", _name))
+    # The Goals tab's Usage section, under the goals GET's own gate.
+    app.router.add_get("/api/members/{slug}/usage", _deferred("member_usage", "api_member_usage"))
     # Spelled with ``add_put``: the ``crewmate.goal``, ``crewmate.key_results``
     # and ``crewmate.check_ins`` cards apply and undo through these routes, and
     # the card hook's route list is pinned against them.
