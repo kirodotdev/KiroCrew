@@ -53,7 +53,6 @@ export const ACTIVITY_GLSL = `
     float sizeFlash = flashAge >= 60.0 ? tail : flash;
     pointSize *= 1.0 + kcCentre.z * kcA + 0.36 * sizeFlash;
   }
-  pointColor.rgb *= 1.0 + kcClock.z * sin(kcClock.y - length(point - kcCentre.xy) * kcClock.w);
 `
 
 const REWRITES = [
@@ -67,7 +66,7 @@ const REWRITES = [
   }
   setPointImageSizes(e) {
 `],
-  // Both a drawn frame and an empty clear replace the breath layer's image.
+  // After each drawn frame (and each empty clear) the tab moves the names with the marks.
   ['x.end(), this.device.submit();', 'x.end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw();'],
   ['}).end(), this.device.submit()));', '}).end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw()));'],
   // A finger, or a press that is not the primary mouse button, starts a pan far more
