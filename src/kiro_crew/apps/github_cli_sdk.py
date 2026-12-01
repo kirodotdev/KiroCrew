@@ -159,11 +159,15 @@ def _granted(app_name: str) -> tuple[str, frozenset[str], frozenset[str]]:
 
 
 def _listed_hosts() -> frozenset[str]:
-    """``github.com`` and the operator's GitHub Enterprise hosts, lowercased. Blocking."""
+    """``github.com`` and the operator's GitHub Enterprise hosts. Blocking.
+
+    The config loader stores ``dashboard.github_hosts`` lowercased, so the caller lowers
+    only its own side.
+    """
     from kiro_crew.dashboard.source_providers.hosts import github_hosts_blocking
 
     try:
-        listed = frozenset(h.lower() for h in github_hosts_blocking() if isinstance(h, str) and h)
+        listed = frozenset(h for h in github_hosts_blocking() if isinstance(h, str) and h)
     except Exception:  # noqa: BLE001 - an unreadable list adds no host
         logger.warning("the GitHub Enterprise host list could not be read", exc_info=True)
         listed = frozenset()
@@ -226,8 +230,8 @@ class GithubCliSDK:
         one of the app's approved commands exactly. *input_text* is stdin, accepted only
         by, and required for, a command that reads ``--input -``. *pin_host* sets ``GH_HOST`` for an argv
         with no ``--hostname``; either must name ``github.com`` or a host in
-        ``dashboard.github_hosts`` (compared lowercased), and with neither ``GH_HOST`` is
-        ``github.com``.
+        ``dashboard.github_hosts`` (either is lowercased first), and with neither ``GH_HOST``
+        is ``github.com``.
         *timeout* is cut to :data:`MAX_TIMEOUT_SECS`.
 
         Never raises for a refusal or a failed run: ``refused`` and ``error`` say why.

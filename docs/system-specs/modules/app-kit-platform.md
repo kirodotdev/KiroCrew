@@ -13238,8 +13238,8 @@ the approved set holds (`command_not_approved`); stdin for, and only for, a comm
 reads `--input -`, at most 1 MiB, since with none `gh` would read the gateway's own stdin
 (`invalid_arguments`); and a `--hostname`, or a `pin_host` for
 an argv without one, names `github.com` or an exact entry of the operator's
-`dashboard.github_hosts`, both sides compared lowercased since a host name is
-case-insensitive (`source_providers.hosts.github_hosts_blocking`; an unreadable
+`dashboard.github_hosts` (which the config loader stores lowercased), the `--hostname`
+or `pin_host` lowercased first since a host name is case-insensitive (`source_providers.hosts.github_hosts_blocking`; an unreadable
 config lists none), the two equal when both are given (`host_not_allowed`); with neither
 the host is `github.com`, so a call never reaches the default host `gh` would pick from its
 own login or an ambient `GH_HOST`. The admitted call is `github_runner.run_gh` with the

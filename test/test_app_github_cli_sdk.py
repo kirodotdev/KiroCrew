@@ -351,18 +351,13 @@ def test_an_encoded_slash_in_a_real_name_still_matches() -> None:
         assert catalog.match(args, catalog.COMMAND_IDS) is not None, name
 
 
-def test_a_host_matches_whatever_its_case(granted, rows, spawned, monkeypatch) -> None:
+def test_a_host_matches_whatever_its_case(granted, rows, spawned) -> None:
     result = _sdk().run(["api", "repos/o/r/pulls/7", "--hostname", "GHE.Example.Test"])
     assert result.ok
     assert spawned[-1]["env"]["GH_HOST"] == "ghe.example.test"
     assert rows[0]["resources"] == f"{PULL} host=ghe.example.test"
     assert _sdk().run(["api", "user", "--jq", ".login"], pin_host="GitHub.com").ok
     assert spawned[-1]["env"]["GH_HOST"] == "github.com"
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.source_providers.hosts.github_hosts_blocking",
-        lambda: frozenset({"GHE.Example.Test"}),
-    )
-    assert _sdk().run(["api", "repos/o/r/pulls/7", "--hostname", "ghe.example.test"]).ok
 
 
 def test_a_pin_host_of_github_com_pins_the_child_host(granted, spawned) -> None:
