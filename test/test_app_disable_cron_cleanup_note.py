@@ -1,10 +1,15 @@
-"""A clean app disable lists no unfinished step for the jobs its cron cleanup removed.
+"""A clean app disable lists no unfinished step; an unfinished cleanup lists one.
 
 ``on_app_disable`` writes ``cron_cleanup`` as prose: ``removed N job(s)`` on
 success, ``failed: ...`` when the store could not be changed. The disable
 response copies every teardown warning and failure into ``warnings``, which the
 Apps page shows as "not every step finished", so only a ``failed:`` value or a
 value of no known shape may land there.
+
+``job_cleanup`` is written the same way: ``removed N run record(s)`` on
+success, ``partial: ...`` when records remain or workers are still running,
+``failed: ...`` when the cleanup raised ``OSError``. Both unfinished shapes reach
+``warnings``; the success note does not.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ from apps_routes_coverage_helpers import APP, _install, _make_app, _setup_env
 
 from kiro_crew.apps import hooks_integration as hi
 from kiro_crew.apps import teardown as teardown_mod
+from kiro_crew.apps.job_sdk import CleanupResult
 from kiro_crew.apps.manager import enable_app
 from kiro_crew.cron import CronService
 
@@ -100,6 +106,86 @@ async def test_unknown_cron_cleanup_value_still_warns(
 ) -> None:
     body = await _disable_with(tmp_path, monkeypatch, {"cron_cleanup": value})
     assert body["warnings"] == [value]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("partial: removed 2, 1 worker(s) still running", id="workers-still-running"),
+        pytest.param("partial: removed 0, 3 run record(s) remain", id="records-remain"),
+        pytest.param("failed: run records may remain", id="store-unreadable"),
+    ],
+)
+async def test_unfinished_job_cleanup_is_an_unfinished_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    body = await _disable_with(
+        tmp_path, monkeypatch, {"cron_cleanup": "removed 1 job(s)", "job_cleanup": value}
+    )
+    assert body["warnings"] == [f"job cleanup incomplete: {value}"]
+    assert body["ok"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("2 worker(s) still running", id="unknown-prose"),
+        pytest.param("removed 0 run record(s)", id="zero-is-never-written"),
+        pytest.param("removed 1 run record(s) and then gave up", id="success-prefix-with-tail"),
+    ],
+)
+async def test_unknown_job_cleanup_value_still_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    body = await _disable_with(tmp_path, monkeypatch, {"job_cleanup": value})
+    assert body["warnings"] == [value]
+
+
+async def _job_cleanup_written_for(
+    monkeypatch: pytest.MonkeyPatch, cleanup: CleanupResult
+) -> dict[str, Any]:
+    """The ``job_cleanup`` note the real writer produces for *cleanup*."""
+
+    async def _remove_all() -> CleanupResult:
+        return cleanup
+
+    monkeypatch.setattr(hi, "get_sdk", lambda name: SimpleNamespace(remove_all_async=_remove_all))
+    monkeypatch.setattr(hi, "sel", lambda: MagicMock())
+    written: dict[str, Any] = {}
+    await hi._cleanup_app_jobs("demo", written)
+    return written
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cleanup", "note", "expected_warnings"),
+    [
+        pytest.param(CleanupResult(removed=3), "removed 3 run record(s)", None, id="clean"),
+        pytest.param(
+            CleanupResult(removed=2, failed=1, still_running=1),
+            "partial: removed 2, 1 run record(s) remain; 1 worker(s) still running",
+            [
+                "job cleanup incomplete: partial: removed 2, 1 run record(s) remain; "
+                "1 worker(s) still running"
+            ],
+            id="unfinished",
+        ),
+    ],
+)
+async def test_teardown_reads_the_job_writers_own_notes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cleanup: CleanupResult,
+    note: str,
+    expected_warnings: list[str] | None,
+) -> None:
+    """The notes the real job cleanup writes are the ones teardown classifies."""
+    written = await _job_cleanup_written_for(monkeypatch, cleanup)
+    assert written == {"job_cleanup": note}
+    body = await _disable_with(tmp_path, monkeypatch, written)
+    assert body.get("warnings") == expected_warnings, body
 
 
 @pytest.mark.asyncio

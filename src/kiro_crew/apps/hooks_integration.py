@@ -708,6 +708,21 @@ def is_cron_cleanup_removed_note(value: str) -> bool:
     return _CRON_CLEANUP_REMOVED_NOTE.fullmatch(value) is not None
 
 
+#: The ``job_cleanup`` note ``_cleanup_app_jobs`` writes when it removed run
+#: records and left nothing behind. Its other notes start with ``partial:`` or
+#: ``failed:``; a reader asks :func:`is_job_cleanup_removed_note` for this one.
+_JOB_CLEANUP_REMOVED_NOTE = re.compile(r"removed [1-9][0-9]* run record\(s\)")
+
+
+def _job_cleanup_removed_note(removed: int) -> str:
+    return f"removed {removed} run record(s)"
+
+
+def is_job_cleanup_removed_note(value: str) -> bool:
+    """True for the exact note a clean job cleanup wrote, nothing wider."""
+    return _JOB_CLEANUP_REMOVED_NOTE.fullmatch(value) is not None
+
+
 async def _cleanup_app_crons(
     app_name: str, result: dict[str, Any], *, keep_manifest_crons: bool = False
 ) -> None:
@@ -792,7 +807,7 @@ async def _cleanup_app_jobs(app_name: str, result: dict[str, Any]) -> None:
                 ),
             )
         elif cleanup.removed:
-            result["job_cleanup"] = f"removed {cleanup.removed} run record(s)"
+            result["job_cleanup"] = _job_cleanup_removed_note(cleanup.removed)
     except OSError as exc:
         logger.warning("App %s: job cleanup could not complete on disable: %s", app_name, exc)
         result["job_cleanup"] = "failed: run records may remain"
