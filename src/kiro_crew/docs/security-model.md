@@ -380,6 +380,15 @@ that should drive the host-versus-container decision at the end.
   `agent.sandbox_allow_unsandboxed_exec=false` refuses the unconfined spawns
   instead.
 
+- **On Windows, Codex, OpenCode and Copilot CLI run behind a credential mask,
+  not a sandbox.** They run at Low integrity: they cannot read the credential
+  files Kiro Crew masks (`.aws`, `.ssh`, `.netrc`, Kiro Crew's own secrets) and
+  can write only their project, state, scratch and temp folders. The rest of
+  your user folder stays readable, the network stays open, and Windows
+  Credential Manager is not covered. The
+  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-and-copilot-cli-the-harness-mask)
+  lists the limits.
+
 - **A denied-command rule can be waived by its owner.** Where the override card
   is offered, it lets you allow one refused call, or that rule for the rest of a
   chat, with your own dashboard click. The refusals listed above as never

@@ -394,10 +394,82 @@ while the other 503s. Concretely:
   an explicit `"off"` logs a one-time `SECURITY` warning where no OS-level
   isolation ends up active.
 
+### Codex, OpenCode and Copilot CLI: the harness mask
+
+These three harnesses approve some of their own file reads, so Kiro Crew starts
+them only where it can keep them away from your credential files. Windows still
+has no Kiro Crew sandbox backend. For these three, Kiro Crew uses a narrower
+mechanism, the Windows harness mask:
+
+- The harness, and everything it starts, runs as a standard user at **Low
+  integrity**, even when the gateway is elevated.
+- The credential paths Kiro Crew masks on Linux and macOS (`.aws`, `.ssh`,
+  `.netrc`, the Kiro Crew data folder's secrets, and the rest of that list) get a
+  Windows integrity label that refuses reads from below Medium integrity. Your
+  own programs run at Medium or higher and read them as before. No access list
+  on a credential file is edited.
+- The harness can write only its project folder, its own state folder
+  (`%USERPROFILE%\.codex`, `.copilot`, OpenCode's four folders), its session
+  scratch and its temp folder. Those folders get a Low label.
+
+What to know before you rely on it:
+
+- It hides the credential list and limits writes. It is not a full sandbox: the
+  harness can still read the rest of your user folder and use the network.
+- A credential file that another program creates or replaces at a masked path
+  while a session runs can be readable for up to a quarter of a second, until
+  Kiro Crew labels the new file. A file moved into a masked folder from elsewhere can
+  be readable for longer, thirty seconds at most. Files that exist when the
+  session starts are covered from the start.
+- A project file that is a hard link stays read-only for the harness. Package
+  managers such as uv and pnpm link packages from a shared store this way. The
+  harness can replace such a file with a new one, but not edit it in place.
+- Everything the harness starts ends when the harness does. A background
+  process it leaves running is stopped, because nothing would keep new
+  credential files hidden from it.
+- A masked folder that holds a link (a symlink or junction, as some dotfile
+  managers create) to a place outside the mask stops the session from starting:
+  the harness could read through the link. Replace the link with the file, or
+  keep the linked file inside a masked folder.
+- Once two of these harnesses have run, each can read the other's state folder,
+  sign-in file included: one integrity level cannot keep them apart.
+- `agent.sandbox` must not be `"off"`. With `"off"` the three harnesses are
+  refused, and the message names the setting.
+- A session whose project folder is your user folder, the Kiro Crew data folder, a
+  folder that contains either, or a drive root is refused. Start it in a folder
+  below.
+- So is a project folder that holds Kiro Crew's own program: the checkout Kiro Crew
+  is installed from, or a folder with Kiro Crew's Python environment inside it.
+  The harness could rewrite Kiro Crew there. Use another folder; a git worktree
+  of the checkout works.
+- Kiro Crew's own tools that call the gateway (schedules, messages to other
+  sessions) are refused inside these sessions: the channel that carries their
+  credential into a masked child exists on Linux and macOS only. The harness's own
+  tools, its shell and the MCP servers that need no gateway work.
+- **Kiro Crew writes these labels on your real files, and does not take them
+  off.** The first session of one of these harnesses labels every credential path
+  that exists on this machine: your own (`.aws`, `.ssh`, `.netrc` and the rest),
+  other agents' sign-in files, and Kiro Crew's secrets in its data folder. The
+  labels stay when the session ends, when Kiro Crew stops, after a crash and after
+  an uninstall. A crash in the middle leaves some paths labelled and the rest
+  untouched; the next session finishes the job. A hide label changes nothing for
+  you or for any program you start normally. It does refuse other Low-integrity
+  programs of your account, such as a browser's sandboxed helper. A Low label on a
+  project folder means any Low-integrity program you run can write there.
+- To take a label off by hand, as yourself:
+  `icacls "<path>" /setintegritylevel M /T` returns a folder and everything below
+  it to the default; leave out `/T` for a single file.
+- The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
+  Low-integrity process of your account can read. The mask does not cover it.
+
+Every other enforced harness (goose, pi, MiMo Code and the rest) is still refused
+on native Windows.
+
 ## Per-feature status on Windows
 
 | Feature | Status on Windows |
 |---------|-------------------|
+| OpenAI Codex, OpenCode and GitHub Copilot CLI harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-and-copilot-cli-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
 | Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); the Kiro CLI harness delegates to Kiro CLI's built-in sandbox only while the installed kiro-cli runs its v2 engine, and once kiro-cli offers v3 a Kiro CLI pick runs on KAS, unconfined or refused like any KAS chat (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |

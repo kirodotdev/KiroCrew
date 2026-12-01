@@ -3194,7 +3194,7 @@ On macOS the marker must additionally **agree with the kernel**, and the two cov
 
 Config: `agent.sandbox` in `config.json` — `"auto"` (standard), `"strict"`, or `"off"`. All three are admitted by the config enum (`config/sections_agent.py`), the CLI write gate (`kirocrew config set agent.sandbox strict`) and the Settings enum (`dashboard/handlers/core_config_schema.py`), which `test_sandbox_strict_selectable.py` pins equal; the loader keeps a hand-written `"strict"` rather than degrading it. `"strict"` is opt-in and tightens only a spawn Kiro Crew wraps itself: Windows has no OS backend, and a macOS spawn delegated to kiro-cli's internal sandbox is confined by that profile, so on those paths `"strict"` and `"auto"` produce the same child. The default stays `"auto"`; an operator who never wrote `"strict"` sees no change. `agent.sandbox` carries no `restart=True` mark and is in `_FACTORY_CONFIG_PATHS`, so a flip rebuilds the provider factory and drains the warm pool. A loosening leaves live sessions at the tier they were spawned with; a tightening ends each session spawned under a looser tier at its next claim or turn boundary (`SessionManager.recycle_if_sandbox_tightened`, `_sandbox_tightened`), so no in-flight turn is killed.
 
-**A per-harness floor, `agent.harness_sandbox`.** A map from a harness id to `"auto"` or `"strict"`, empty by default. `tool_gate.harness_sandbox_mode` raises a session's tier to its harness's floor, ranked on the governance `sandbox` scale through `_clamp_sandbox_mode_to_floor`, and only for an enforced harness (`is_enforced`): Kiro CLI, KAS and Claude Code keep `agent.sandbox`, and `"off"`, an absent entry or any other value sets no floor. It only raises, so it cannot lower `agent.sandbox` or a governance floor, and native Windows, with no backend to apply the mask, is still refused. The tier is chosen once, where the backend is chosen (the provider factory in `config/loader_config.py`, the background runtime in `session_background.py` and the knowledge pool's ACP worker in `knowledge/llm_pool.py`), so the credential-mask preflight and the wrap read the same value and the preflight cannot pass on a tier the wrap does not apply. Codex dictation keeps its own rule (`stt/codex_rpc.sandbox_mode`: at least standard), which the floor does not reach. The surfaces that judge a harness before a session (the Agent Harness row, the `agent.acp_backend` PATCH, a crewmate pin, first-run setup) read the same tier through `configured_harness_sandbox_mode`. The key is in `_FACTORY_CONFIG_PATHS`, so a change rebuilds the factory and drains the warm pool, and it reaches sessions started after it. The background runtime's recycle compares its spawn tier against the floored tier of the configured background backend (`BackgroundSessionRuntime._configured_bg_tier`), so a raised floor replaces a looser background process as a stricter `agent.sandbox` does; a foreground session's recycle compares against `agent.sandbox` only, so raising a floor does not restart a chat already running. The scratch-cwd check that runs before a session starts (`_stored_cwd_is_hidden_scratch`) resolves the backend the provider factory will select for that session and reads that backend's floor, so an OpenCode floor masks a cwd for an OpenCode session only.
+**A per-harness floor, `agent.harness_sandbox`.** A map from a harness id to `"auto"` or `"strict"`, empty by default. `tool_gate.harness_sandbox_mode` raises a session's tier to its harness's floor, ranked on the governance `sandbox` scale through `_clamp_sandbox_mode_to_floor`, and only for an enforced harness (`is_enforced`): Kiro CLI, KAS and Claude Code keep `agent.sandbox`, and `"off"`, an absent entry or any other value sets no floor. It only raises, so it cannot lower `agent.sandbox` or a governance floor, and on native Windows, with no backend to apply the mask, it admits only the harnesses the [Windows harness mask](#windows-harness-mask) covers; every other enforced harness is still refused there. The tier is chosen once, where the backend is chosen (the provider factory in `config/loader_config.py`, the background runtime in `session_background.py` and the knowledge pool's ACP worker in `knowledge/llm_pool.py`), so the credential-mask preflight and the wrap read the same value and the preflight cannot pass on a tier the wrap does not apply. Codex dictation keeps its own rule (`stt/codex_rpc.sandbox_mode`: at least standard), which the floor does not reach. The surfaces that judge a harness before a session (the Agent Harness row, the `agent.acp_backend` PATCH, a crewmate pin, first-run setup) read the same tier through `configured_harness_sandbox_mode`. The key is in `_FACTORY_CONFIG_PATHS`, so a change rebuilds the factory and drains the warm pool, and it reaches sessions started after it. The background runtime's recycle compares its spawn tier against the floored tier of the configured background backend (`BackgroundSessionRuntime._configured_bg_tier`), so a raised floor replaces a looser background process as a stricter `agent.sandbox` does; a foreground session's recycle compares against `agent.sandbox` only, so raising a floor does not restart a chat already running. The scratch-cwd check that runs before a session starts (`_stored_cwd_is_hidden_scratch`) resolves the backend the provider factory will select for that session and reads that backend's floor, so an OpenCode floor masks a cwd for an OpenCode session only.
 
 **Callers must pass the configured tier explicitly.** `wrap_argv`'s `mode` parameter defaults to `"auto"`, which coincides with the shipped `agent.sandbox` default but is **not** the same thing: it ignores what the operator actually configured. Where `agent.sandbox` is an explicit `"off"` (isolation deferred to kiro-cli's internal sandbox), a spawn that omits `mode` requests isolation the operator did not ask for. Explicitly classified Windows Kiro spawns delegate at either tier, but the configured value still keeps every one-shot read from being *stricter* than the long-lived chat session it accompanies across platforms. The interactive ACP spawns thread the value through their `sandbox_mode` constructor argument; one-shot `kiro-cli` reads call `sandbox.configured_sandbox_mode()` (owning module: `sandbox_tiers.py`) instead of relying on the default. This is deliberately **not** a change to `wrap_argv`'s own default, which must stay fail-secure for callers that genuinely want a tier independent of config — the prerequisite probes' `strict`, the credential-free registry clones. See `modules/acp-client.md` for the affected sites and the user-visible symptoms.
 
@@ -3242,6 +3242,192 @@ the original executable while preserving the outer sandbox; a platform
 composition failure propagates fail-closed. The capability probe
 (`_probe_sandbox_exec`) still runs only the trusted fixed `/usr/bin/true` target
 under `(allow default)`, never an edition-resolved or user-writable executable.
+
+#### Windows harness mask
+
+Native Windows has no sandbox backend: `detect_backend()` answers `none`,
+`credential_mask_applies` answers False and `wrap_argv` is unchanged, so every
+cron, hook, app backend and MCP probe keeps the Windows default described above.
+Three enforced harnesses are masked there by a narrower mechanism, so they can
+start: Codex, OpenCode and Copilot CLI, the keys of
+`tool_gate.WINDOWS_MASK_STATE_FOLDERS`. Membership is a claim that the harness was
+driven live under the mask on a Windows host; an enforced harness that is not
+listed keeps the refusal.
+
+**Mechanism.** Every child of such a harness is wrapped by one function,
+`acp.launch.wrap_harness_child`, and the harness's own adapter is what calls it:
+for the version and read-back children it starts first, and for the session host
+through the plan it returns (`SpawnPlan.wrap_child`, bound to
+`launch.wrap_harness_session`). Every other host keeps the plan's default, which
+hands the sandbox wrap its arguments as they are, so the launch tail has no
+branch for this mask and Kiro CLI reaches the wrap as before. A test reads each
+masked adapter's source and fails when a plan that hides credential homes leaves
+the hook out. On Windows the function calls `sandbox_windows.mask_argv`,
+which writes a plan to the run folder and returns
+`python -I -S sandbox_windows_launcher.py <plan> <argv>`. The plan is written
+off the loop under `shielded_prepare_off_loop`: a start cancelled while it is
+written removes the plan before the cancellation goes on, because a plan with no
+child would keep its exposed files readable to the other masked harnesses. The launcher is
+stdlib-only and does four things:
+
+1. It labels the plan's paths with Windows mandatory integrity labels. A path on
+   the credential mask (`adapter_hidden_credential_dirs`) gets "Medium, no read
+   up, no write up, no execute up", on the folder and on every entry below it. A
+   file this harness is granted on every platform (`~/.ssh/known_hosts` for all
+   three, `~/.aws/config` for Codex alone, the spawn's own hand-off files) gets
+   "Medium, no write up". Which files are exposed is
+   read from the plans of every live masked spawn in the run folder
+   (`exposed_by_plans`), so one session does not hide another's hand-off file;
+   a label already on a file exempts nothing, because an ordinary Medium label is
+   one any tool can leave on a credential. The gateway's run-folder sweep removes
+   a file an hour old whoever uses it, so a live launcher stamps its own plan
+   every ten minutes (`PLAN_REFRESH_S`); the plan of a launcher that is gone is
+   still reclaimed by age. The folders the harness writes
+   (its project, its state folders, its scratch) get "Low", inherited by what is
+   created in them, and are walked in full on every spawn so that a file moved
+   in since the last one is writable too. A file there with more than one name
+   (a hard link) is left as it is: its names share one label, and package
+   managers such as uv and pnpm link a project's packages to a shared store that
+   a gateway installed the same way runs from, so a Low label on the project's
+   name would make the gateway's own files writable (measured before the rule:
+   the harness wrote the file behind the other name). Such a file stays readable
+   and can be replaced by a new one. A write folder that is a hidden path,
+   or sits in one, is refused. Every label is read and written through a handle
+   on the entry itself (`open_entry`), opened without following a link, and a
+   folder's handle is held while its entries are walked: the harness can plant a
+   junction in a folder it may write, and a walk that labelled by path would
+   label what the junction points at. The handle that holds a folder lists it
+   and shares no delete, so the folder and every folder above it cannot be
+   renamed until the walk is done with it (measured: a handle that asks for none
+   of a folder's contents does not hold it). Each write folder is resolved to
+   where it really is before the rules below are asked about it, a state folder
+   named by a variable included, and `label_writable` checks that the folder it
+   holds sits at that path, so the folder labelled is the folder the rules
+   were asked about. A folder named the long way (`\\?\C:\work`) is brought to
+   its ordinary spelling first (`_plain`): it starts like any other, and the user
+   folder named that way is still refused. The kernel checks a label before the access list, and a
+   process below the level cannot change it. No access list on a hidden path is
+   edited.
+2. It builds the child's token from its own with `CreateRestrictedToken(LUA_TOKEN)`
+   and sets it to Low integrity: a standard user even under an elevated gateway,
+   with no restricting SID (a token that carries one cannot use Schannel).
+3. It starts the harness with that token, suspended, puts it in a Job of its
+   own (`hold_harness_tree`) and only then lets it run. Every process the
+   harness starts joins that Job and none can leave it: the Job allows no
+   breakaway. The Job ends, and every process in it, when its one handle
+   closes, which is when the launcher returns and when it is killed. So no
+   process of the harness's tree runs on without a keeper: without the Job,
+   three of four background children outlived the launcher on the development
+   host, and with it none does (measured). Stopping the harness below means
+   ending the Job. While the
+   harness runs the launcher waits, and a keeper (`Mask.keep`)
+   runs four times a second. A file created inside a labelled folder inherits the
+   label. Three things do not, and the keeper is what hides them. Every tick it
+   checks each hidden path itself, which finds a path that did not exist at
+   start and a file another program replaced by renaming a new one over it (how
+   a sign-in file is usually rewritten). A file moved into a hidden folder from
+   outside keeps the label it came with, and is found by walking the folders in
+   full: after a walk the next one is due after twenty times as long as it took,
+   two seconds at least and thirty at most (`tree_walk_delay`). A walk reads
+   about 32 microseconds per entry; on the development host's own profile, with
+   16,358 entries under 48 hidden paths, that is a walk every ten seconds. A
+   path that stays unlabelled for twenty ticks stops the harness, and while one is
+   unlabelled every tick walks in full.
+4. A link inside a hidden folder is not followed and not labelled. A Low process
+   can follow a link whatever label the link carries (measured), so a link whose
+   target is off the mask is a credential the mask does not cover: it refuses
+   the start, and stops a running harness after twenty ticks. A link whose target
+   is itself on the mask is covered where it really is.
+
+**Refusals.** `sandbox_windows.mask_refusal(mode)` is the host-side verdict, read
+through `tool_gate.sandbox_floor_refusal` by the session start, the Agent Harness
+rows and the saves: `agent.sandbox` resolves to `off`, the gateway already runs
+inside a Kiro Crew sandbox or below Medium integrity, or the profile's volume keeps
+no access lists. The launcher refuses with exit code 126 when a label cannot be
+written, when a hidden path is a link or a hidden folder holds a link that leaves
+the mask, or when a folder the harness would write is a drive root or is or
+contains the user folder or the data home (a Low label there would make them
+writable). That rule covers the project and every state folder alike: a state
+folder's place comes from a variable such as `CODEX_HOME`, which can point
+anywhere. The same rule refuses a folder that holds, or sits in, the program this
+gateway runs (`program_folders`): its `kiro_crew` package, its interpreter's
+environment, and the launcher's own folder. The launcher and the gateway run
+above Low integrity from those folders, so a harness that could write one would
+run its own code outside the mask at the next start. A checkout the gateway is
+installed from, and a project with the gateway's Python environment inside it,
+are refused; a worktree of that checkout is another folder and works. What else
+the interpreter loads at start-up from the operator's own setup (a `PYTHONPATH`
+entry, the working folder of `python -m`) is not on that list, as on the other
+platforms.
+
+**What stays on disk.** The launcher writes labels on the owner's real files.
+Every existing path on the credential mask gets the hide label: the user's own
+credential folders, other agents' sign-in files and data folders, and Kiro Crew's
+secrets in the data home. The project and the harness state folders get the Low
+label. Nothing takes them off again: not the end of the session, not
+`kirocrew stop`, not an uninstall. One label is written in one call, so a launcher
+or a gateway that dies in the middle of a walk leaves each path either labelled or
+untouched, and the next spawn walks the list again. A crash can therefore leave
+labels behind; it cannot leave a path more readable than it was. While a hide
+label stays, the owner's programs at Medium or High integrity read and write the
+path as before, and every Low-integrity program of the same user is refused. By
+hand, `icacls "<path>" /setintegritylevel M /T` returns a folder and everything
+below it to the default label, and the same without `/T` one file (measured; the
+`(OI)(CI)M` spelling leaves the files below as they were).
+shortcut: no command removes the labels; add one when a user needs to hand a
+labelled folder to a Low-integrity program.
+
+**Git.** An elevated gateway's folders are owned by the Administrators group, which
+the harness holds as deny-only, so `git` answers "dubious ownership" in the
+session's project. The launcher adds `safe.directory` for the project folder and
+what is below it through the `GIT_CONFIG_*` variables of the harness's own
+environment (`trust_project_for_git`). No git config file is written, and `git` in
+any other folder keeps its check.
+
+**What it does not do.** These are accepted limits:
+
+- A label is not a mount. A credential file that appears at a hidden path while
+  the session runs is readable from the harness until the keeper labels it: up
+  to a quarter of a second for a new hidden path or a file replaced by rename
+  (0.13 s measured), and up to the next full walk for a file moved into a hidden
+  folder (ten seconds on the development host's profile, thirty at most). A
+  harness that polls the path can win that window. Files that exist at start,
+  and files created in place inside a hidden folder, have no window. No other
+  mechanism measured closes it without breaking the harness: a restricted token
+  breaks Schannel, AppContainer breaks the harnesses' shells.
+- The mask hides the credential list and limits writes. The rest of the user
+  folder stays readable and the network stays open, as on the standard tier.
+- Nothing the harness starts outlives it. A helper the harness means to leave
+  running after it exits ends with the launcher, because it would run with no
+  keeper. The Job holds what the harness starts as child processes; a process a
+  Windows service starts for it would not be in the Job. The two such routes
+  tried from the harness on the development host, WMI process creation and
+  creating a scheduled task, are both refused at Low integrity.
+- One integrity level cannot keep two masked harnesses apart: a state folder that
+  is already Low is left as it is, so harness A can read harness B's sign-in file.
+  For the same reason a file exposed to one live session is readable by every
+  other masked session while that one runs: `~/.aws/config` during a Codex
+  session.
+- Labels are host-wide and stay after the session. A hide label also refuses every
+  other sub-Medium process of the user (a browser's sandboxed helper). The data
+  home's `browser-harness` leaf holds the programs such helpers load (the
+  Browser Harness venv and its Chromium), so it is left unlabelled
+  (`WINDOWS_MASK_UNHIDDEN_LEAVES`); a Low process cannot write it either way.
+- Windows Credential Manager and DPAPI are per-user, not per-level: a Low process
+  of the same user reads them. Copilot CLI's own sign-in lives there.
+- The agent socket that carries a gateway capability into a masked child is
+  POSIX-only, and a Low process cannot open the gateway's owner-only pipe. So
+  `session_confinement.uses_shared_backends` is False for these sessions (their MCP
+  servers run per chat) and a Kiro Crew tool that calls the gateway is refused
+  with `internal_secret_missing`.
+- A hidden file that sits directly in a folder the harness may write (a masked
+  path inside the project folder) cannot be read or renamed from Low, but it can
+  be deleted or replaced through the folder's own delete right (measured). The
+  keeper hides the replacement on its next tick.
+
+`test_sandbox_windows_mask.py` pins the plan, the label rules, the predicate and
+the one wrap, and on a Windows runner starts the launcher against a planted
+secret.
 
 #### A sandbox that refuses to initialize is classified, never retried and never downgraded
 

@@ -1096,6 +1096,23 @@ def _windows_restrict_to_owner_stub(request, _floor_monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _windows_harness_mask_absent(request, _floor_monkeypatch):
+    """On Windows, start every test on a host the Windows harness mask says nothing about.
+
+    The enforced-harness floor tests pin "no sandbox backend" and expect a refusal.
+    On a Windows runner the harness mask (``kiro_crew.sandbox_windows``) would answer
+    for the real machine and admit three of those harnesses, so their verdict would
+    depend on the runner. ``test_sandbox_windows_mask`` owns the mask's coverage and
+    sets the verdict itself. Inert off Windows, where the verdict is ``None`` already.
+    """
+    if platform_compat.IS_WINDOWS and request.module.__name__ != "test_sandbox_windows_mask":
+        from kiro_crew import sandbox_windows
+
+        _floor_monkeypatch.setattr(sandbox_windows, "mask_refusal", lambda mode: None)
+    yield
+
+
 @per_test_guard
 def _no_inherited_admission_service(_floor_monkeypatch):
     """Start every test without a Shared Crew admission service another test built.

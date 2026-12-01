@@ -906,6 +906,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
             # credential homes.
             extra_hidden_dirs=plan.extra_hidden_dirs,
             extra_expose_files=plan.extra_expose_files,
+            wrap_child=plan.wrap_child,
             extra_private_dirs=(str(private_state_dir),) if private_state_dir is not None else (),
             internal_sandbox=internal_sandbox,
             pod_home_remap=self._harness.pod_home_remap,

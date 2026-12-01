@@ -17,6 +17,7 @@ refused before its process starts.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -215,7 +216,9 @@ async def _opencode_version_refusal(
     and runs off the loop like it.
     """
     tested = _OPENCODE_TESTED_MAJOR
-    version_argv, cleanup = await wrap_argv_async(
+    version_argv, cleanup = await launch_mod.wrap_harness_child(
+        wrap_argv_async,
+        ACP_BACKEND_OPENCODE,
         [opencode_bin, *_OPENCODE_VERSION_ARGS],
         mode=sandbox_mode,
         strip_python_env=True,
@@ -892,7 +895,9 @@ async def _wrapped_opencode_read_back(
     an unwrapped read-back would hand a third-party binary the credential homes the
     mask denies it, moments before the masked spawn.
     """
-    readback_argv, readback_cleanup = await wrap_argv_async(
+    readback_argv, readback_cleanup = await launch_mod.wrap_harness_child(
+        wrap_argv_async,
+        ACP_BACKEND_OPENCODE,
         [opencode_bin, *_OPENCODE_CONFIG_READBACK_ARGS],
         mode=sandbox_mode,
         strip_python_env=True,
@@ -1053,6 +1058,7 @@ class OpencodeLaunch(ProcessAdapter):
             stderr_label=stderr_label,
             extra_hidden_dirs=hidden,
             extra_expose_files=expose,
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, self.backend),
         )
 
     def apply_spawn_env(self, env: dict[str, str], *, spawned_binary: str | None = None) -> None:
