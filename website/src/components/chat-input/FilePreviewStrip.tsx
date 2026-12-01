@@ -6,7 +6,7 @@ import { useScrollEdges } from '../../hooks/useScrollEdges'
 import { IMG_EXT, buildFileLabels } from '../../utils/fileTokens'
 import type { ResizeInfo } from '../../utils/resizeImage'
 import { i18nT } from '../../i18n/t'
-import { pathBasename, backslashIsSeparator } from '../../utils/pathBasename'
+import { pathBasename, uploadDisplayName, displayPath, backslashIsSeparator } from '../../utils/pathBasename'
 
 /** Accent pill under a downscaled attachment chip. Hover (or focus) shows a
  *  styled tooltip with the resize details through the shared `InstantTip`
@@ -82,7 +82,8 @@ export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove,
   // pasted `report.txt` image and an attached `report.txt` file widen against
   // each other too. Basename-first, widened by parent segments only until
   // unique (same rule the folder chips below use via buildFileLabels). `title`
-  // and `aria-label` keep the full original path.
+  // and `aria-label` keep the full original path, except for a dashboard
+  // upload, which every one of them names as attached (`displayPath`).
   //
   // A Windows-shaped path's `\` separators are converted to `/` for the label
   // map's keys -- but ONLY when `\` actually IS a separator in that path
@@ -92,16 +93,18 @@ export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove,
   // buildFileLabels use to get that right.
   const normFile = (p: string) => (backslashIsSeparator(p) ? p.replace(/\\/g, '/') : p)
   const fileLabels = buildFileLabels(files.map(normFile))
-  // Fall back to pathBasename (Windows-aware) when a path is somehow absent
-  // from the map; this is also what a sole, un-widened tile resolves to.
-  const labelOf = (p: string) => fileLabels.get(normFile(p)) || pathBasename(p)
+  // Fall back to the file name (an upload's attached name, else the
+  // Windows-aware pathBasename) when a path is somehow absent from the map;
+  // this is also what a sole, un-widened tile resolves to.
+  const nameOf = (p: string) => uploadDisplayName(p) ?? pathBasename(p)
+  const labelOf = (p: string) => fileLabels.get(normFile(p)) || nameOf(p)
   // An image tile shows a caption ONLY when its name collides with another
   // staged file -- i.e. buildFileLabels had to widen it past the bare basename.
   // A unique image (the common case: one pasted screenshot with a long
   // generated name) stays caption-free, so the strip is not a row of
   // near-identical truncated captions. A non-image chip always shows its label
   // (it is the chip's only text), so this gating is image-only.
-  const isWidened = (p: string) => labelOf(p) !== pathBasename(p)
+  const isWidened = (p: string) => labelOf(p) !== nameOf(p)
   if (!imgs.length && !nonImgs.length && !dirs.length) return null
   return (
     // The wrapper exists for the edge cues: absolutely-positioned children of
@@ -116,7 +119,7 @@ export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove,
         const src = `/api/file-raw?path=${encodeURIComponent(path)}`
         const resize = resizedInfo?.[path]
         return (
-          <div key={path} role="group" aria-label={path} className="group/preview shrink-0 flex flex-col items-start gap-0.5" title={path}>
+          <div key={path} role="group" aria-label={displayPath(path)} className="group/preview shrink-0 flex flex-col items-start gap-0.5" title={displayPath(path)}>
             {/* The corner controls anchor to the IMAGE, not to the chip: the chip
                 is as wide as the wider of tile and resize pill, so a locale
                 whose pill is wider than the 64px tile (de: 104px pill) would
@@ -126,7 +129,7 @@ export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove,
             <span className="absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full bg-accent text-accent-fg text-[10px] font-bold flex items-center justify-center z-10">{i + 1}</span>
             <button
               type="button"
-              aria-label={i18nT('components.chatInput.open_preview_of', { name: pathBasename(path) })}
+              aria-label={i18nT('components.chatInput.open_preview_of', { name: nameOf(path) })}
               className="block cursor-pointer"
               onClick={(e) => { const img = e.currentTarget.querySelector('img'); if (img) dispatchLightbox(img) }}
             >
@@ -141,7 +144,7 @@ export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove,
               {/* The listener refreshes the scroll cue; the image is inside the
                   actual preview button and is not itself interactive. */}
               {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
-              <img src={src} alt={path} className="w-16 h-16 rounded border border-border object-cover bg-bg-hover hover:opacity-80 transition-opacity"
+              <img src={src} alt={displayPath(path)} className="w-16 h-16 rounded border border-border object-cover bg-bg-hover hover:opacity-80 transition-opacity"
                 data-lightbox-image=""
                 // The tile's box is fixed, but chips mount before their bytes
                 // arrive and remove/add churns the strip's scrollWidth without
@@ -168,16 +171,17 @@ export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove,
                 widened past its basename) -- a lone pasted screenshot keeps a
                 clean caption-free tile. The widened label (src/a.png vs
                 docs/a.png) is clamped to the 64px tile and truncates with an
-                ellipsis; the full path stays in the group's title/aria-label. */}
+                ellipsis; the group's title/aria-label carry the full path (an
+                upload's attached name, see `displayPath`). */}
             {isWidened(path) && (
-              <span className="w-16 text-[10px] leading-tight text-muted truncate" title={path}>{labelOf(path)}</span>
+              <span className="w-16 text-[10px] leading-tight text-muted truncate" title={displayPath(path)}>{labelOf(path)}</span>
             )}
             {resize && <ResizeBadge resize={resize} />}
           </div>
         )
       })}
       {nonImgs.map(path => (
-        <div key={path} role="group" aria-label={path} title={path} className="relative group/preview shrink-0 flex items-center gap-1.5 px-2 py-1 rounded border border-border bg-bg-hover text-[12px] text-text">
+        <div key={path} role="group" aria-label={displayPath(path)} title={displayPath(path)} className="relative group/preview shrink-0 flex items-center gap-1.5 px-2 py-1 rounded border border-border bg-bg-hover text-[12px] text-text">
           <span>{labelOf(path)}</span>
           {onRemove && (
             <button className="text-muted hover:text-danger cursor-pointer bg-transparent border-none p-0" onClick={() => onRemove(path)} title={i18nT('components.chatInput.remove')} aria-label={i18nT('components.chatInput.remove')}><X size={12} /></button>

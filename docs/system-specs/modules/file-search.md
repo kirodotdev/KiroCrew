@@ -35,6 +35,33 @@ tooltip. With `pathTail` (`ChatEmbed` and a split pane's composer) rows show the
 start instead, and this rule does not apply.
 `website/src/test/FilePickerMenu.sameName.test.tsx` pins the rule.
 
+**An upload is shown by the name it was attached as.** The upload endpoint
+stores a file as `uploads/<32 hex>_<name>`. That prefix exists only to keep
+names unique on disk, and the folder is on the host, where a Shared Crew
+teammate cannot open it. `uploadDisplayName` and its `displayBasename` /
+`displayPath` / `withUploadNames` wrappers (`website/src/utils/pathBasename.ts`)
+turn such a path back into `<name>`. They apply only to a file directly in an
+`uploads` folder. The places that use them:
+
+- `buildFileLabels`: the label of every attachment chip and card. Every upload
+  takes its attached name, even when its stored name collided. An attached
+  name another label already holds gets a counter (`notes.txt (2)`).
+- The tooltips and accessible names of the composer tiles and the sent
+  message's chips and cards.
+- The file panel's tab title and tooltip.
+- `pickToolLabel`: the tool pill and the approval bar.
+- `ApprovalCard`'s shown title.
+
+In a title, `withUploadNames` rewrites only an absolute upload path that is a
+single whitespace-free token. A bare `<32 hex>_name` stays whole, because an
+ordinary file may carry that shape. It leaves a shell
+command (`Running: …`) exactly as it runs, so the person approving it reads
+every argument.
+
+These are display-only. A click opens the stored path, `meta.files` and the
+`[attached_file N]` markers carry it, and trust tiers read the raw title.
+`website/src/test/uploadDisplayName.test.tsx` pins the rule.
+
 **A spec pick lists the spec folders, not a fuzzy search.** An `@` query of
 `.kiro/specs/` or `.kiro/specs/<partial>` (`matchSpecQuery` in
 `website/src/components/composerTokens.ts`) asks for a spec, which is a folder

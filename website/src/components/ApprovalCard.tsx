@@ -7,6 +7,7 @@ import StatusNotice from './StatusNotice'
 import { ApiError } from '../api/client'
 import { isTerminalApprovalRefusal } from '../api/apiError'
 import { baseCommandLabel } from '../utils/trustPatterns'
+import { withUploadNames } from '../utils/pathBasename'
 import { haptic } from '../lib/haptic'
 
 import { Trans } from 'react-i18next'
@@ -123,8 +124,10 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
   // The showButtons branch is a pending request: it reads "<title> wants to
   // run", so a shell title is de-prefixed there -- a "Running:" verb would say
   // the command already runs (#28883). The wrench branch has no sentence, so
-  // the raw title keeps its verb ("Running: " / "Reading ") for context.
-  const displayTitle = showButtons && isShell ? normalized : title
+  // the raw title keeps its verb ("Running: " / "Reading ") for context. A
+  // dashboard upload reads as its attached name, except in a shell command,
+  // which is shown as it runs; the trust tiers keep the raw.
+  const displayTitle = isShell ? (showButtons ? normalized : title) : withUploadNames(title)
   const btnClass = 'px-2.5 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all'
 
   return (

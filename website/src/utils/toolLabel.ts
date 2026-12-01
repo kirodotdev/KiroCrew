@@ -27,6 +27,7 @@
  */
 
 import { isInformativeTitle } from './toolCallTitle'
+import { withUploadNames } from './pathBasename'
 
 type Script = 'latin' | 'han' | 'kana' | 'hangul' | 'cyrillic' | 'devanagari' | 'bengali'
 
@@ -276,6 +277,9 @@ export function deriveShellSummary(
  * base stays so the user never sees prose in a language other than their
  * interface. Callers without a derivation (`derivedTitle` omitted) get the
  * raw label as the base in both modes.
+ *
+ * Whichever wins, a dashboard upload in it reads as the name it was attached
+ * as (`withUploadNames`), not its stored `<32 hex>_name` or uploads path.
  */
 export function pickToolLabel(opts: {
   simplified: boolean
@@ -292,6 +296,6 @@ export function pickToolLabel(opts: {
         ? derivedTitle
         : rawLabel
   const trimmed = (purpose ?? '').trim()
-  if (!simplified || !trimmed) return base
-  return labelMatchesLanguage(trimmed, uiLang) ? trimmed : base
+  if (!simplified || !trimmed) return withUploadNames(base)
+  return withUploadNames(labelMatchesLanguage(trimmed, uiLang) ? trimmed : base)
 }
