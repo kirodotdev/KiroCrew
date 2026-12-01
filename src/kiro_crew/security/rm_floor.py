@@ -347,16 +347,28 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
         flags = {"recurse": False, "whatif": False, "force": False}
         operands: list[str] = []
         waiting = ""  # the role of a parameter whose value is the next word
+        waiting_param = ""  # the parameter that value belongs to
+        last: "str | None" = None  # the role of the word just read, while a comma may go on
+        last_comma = False  # that word ended in ``,``: the next word is the same array
+        filtered = False  # ``-Include`` / ``-Filter`` bind a value: a wildcard target is a filter
         done = False  # after ``--`` every word is a path, ``-WhatIf`` and ``-Exclude`` too
         for arg in args:
             if arg == "--" and not waiting and not done:
-                done = True
+                done, last = True, None
                 continue
             if done or waiting or arg[:1] != "-" or arg == "-":
-                if waiting in ("", "path"):
+                # ``-Exclude *.tmp, ~`` binds both words to -Exclude: a comma goes on with
+                # the array it ends or begins
+                joined = last is not None and not waiting and (last_comma or arg[:1] == ",")
+                role = last if joined and last is not None else waiting
+                if role in ("", "path"):
                     operands.extend(arg.split(","))  # ``C:\,D:\`` is a list of two paths
-                waiting = ""
+                filtered = filtered or waiting_param in ("include", "filter")
+                last, last_comma, waiting, waiting_param = role, arg.endswith(","), "", ""
+                if done:
+                    last = None
                 continue
+            last = None
             param, glued, value = arg[1:].partition(":")  # ``-Path:C:\``
             param = _ps_param(param.lower())
             if not param and "," in arg:  # an array its quotes made a word: ``"-x",C:\``
@@ -366,12 +378,24 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
                 flags[param] = _ps_preview_on(glued, value)
             elif role == "switch" and param in flags:
                 flags[param] = not glued or value.lower() not in ("$false", "0")
-            elif role == "path" and glued:
-                operands.extend(value.split(","))
-            elif role != "switch" and not glued:
-                waiting = role
+            elif role != "switch" and glued:
+                if role == "path":
+                    operands.extend(value.split(","))
+                filtered = filtered or (param in ("include", "filter") and value != "")
+                last, last_comma = role, value.endswith(",")
+            elif role != "switch":
+                waiting, waiting_param = role, param
         if flags["recurse"] and not flags["whatif"] and (flags["force"] or not ps_rm):
-            kinds |= {kind for arg in operands if (kind := _ps_target_kind(arg))}
+            # a wildcard under home or a root (``$HOME\*``) that ``-Include`` / ``-Filter``
+            # narrow deletes only the matches; the folder itself, ``-Exclude`` or none
+            # of them narrowing, is still a wipe
+            # shortcut: any -Include / -Filter value counts, even ``*``, which matches
+            # everything; read the pattern if a bare ``*`` has to stay refused.
+            kinds |= {
+                kind
+                for arg in operands
+                if (kind := _ps_target_kind(arg)) and not (filtered and arg.endswith("/*"))
+            }
     if name in _CMD_REMOVE_WORDS:
         switches = [arg for arg in args if _CMD_SWITCH_RE.fullmatch(arg)]
         if any(re.search(r"(?i)/s(?![a-z])", arg) for arg in switches):
