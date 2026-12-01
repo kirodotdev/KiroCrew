@@ -589,6 +589,9 @@ from kiro_crew.dashboard.handlers.telemetry import (  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.telemetry_app_view import (  # noqa: E402, F401
     api_app_view,
 )
+from kiro_crew.dashboard.handlers.telemetry_onboarding_step import (  # noqa: E402, F401
+    api_onboarding_step,
+)
 from kiro_crew.dashboard.handlers.telemetry_ui_control import (  # noqa: E402, F401
     api_ui_control_clicked,
 )
