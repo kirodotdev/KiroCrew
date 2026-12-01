@@ -257,7 +257,7 @@ class GithubCliSDK:
         if matched is None:
             _audit_denied(app, resource="", reason=COMMAND_NOT_ALLOWED)
             return GithubCliResult(refused=COMMAND_NOT_ALLOWED)
-        command, hostname = matched
+        command, hostname = matched.command, matched.hostname
         if command.id not in approved:
             _audit_denied(app, resource=command.id, reason=COMMAND_NOT_APPROVED)
             return GithubCliResult(command=command.id, refused=COMMAND_NOT_APPROVED)
@@ -278,8 +278,13 @@ class GithubCliSDK:
         ):
             _audit_denied(app, resource=command.id, reason=HOST_NOT_ALLOWED)
             return GithubCliResult(command=command.id, refused=HOST_NOT_ALLOWED)
+        # gh runs the argv the check accepted (``matched.args``), never the app's own.
         return self._spawn(
-            command.id, list(args), host, min(float(timeout), MAX_TIMEOUT_SECS), input_text
+            command.id,
+            list(matched.args),
+            host,
+            min(float(timeout), MAX_TIMEOUT_SECS),
+            input_text,
         )
 
     def _spawn(
@@ -288,10 +293,6 @@ class GithubCliSDK:
         from kiro_crew import github_runner
 
         target = _audit_target(command, host)
-        if "--hostname" in args:
-            # gh is handed the host that was checked: lowercased, never the app's spelling.
-            args = list(args)
-            args[args.index("--hostname") + 1] = host
         try:
             executable = github_runner.resolve_gh()
         except github_runner.SetupError:

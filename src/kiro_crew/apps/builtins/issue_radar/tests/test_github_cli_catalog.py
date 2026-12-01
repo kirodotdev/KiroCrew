@@ -132,7 +132,8 @@ def test_every_built_argv_is_a_declared_command(built) -> None:
     for args, stdin in built:
         matched = catalog.match(args, declared)
         assert matched is not None, f"not a declared command: {args}"
-        command, hostname = matched
+        command, hostname = matched.command, matched.hostname
+        assert matched.args == tuple(args), "the copy's argv is already canonical"
         assert hostname == ""
         assert stdin is None or command.reads_stdin, command.id
         used.add(command.id)
