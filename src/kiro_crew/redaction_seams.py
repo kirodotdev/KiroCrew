@@ -195,6 +195,10 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "_redacted: the output of a gh command the gateway ran for an app goes to the "
             "app's own code, never the owner alone"
         ),
+        "apps/workflows_sdk.py": (
+            "_redacted_snapshot and _redacted_text: a run an app started, and a refused "
+            "start's reason, go to the app's own code, never the owner alone"
+        ),
         "dashboard/chat_turn/segment_flush.py": (
             "_log_glued_footer_text: the SEL preview of text glued after an options footer; "
             "the security event log stays redacted"

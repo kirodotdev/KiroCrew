@@ -798,6 +798,44 @@ async def admit_background_run(
     return admission
 
 
+async def admit_app_workflow_run(workflow_service: Any, app: str) -> _gate.Admission:
+    """Admit a workflow run an app starts (``apps.workflows_sdk``); it starts now or is refused.
+
+    An app starts its run with no request, so the run is charged to the app's bounded
+    system principal, the one :func:`admit_app_spawn` charges, as the operation every
+    workflow run takes, with the probe and the deadline cancel
+    :func:`admit_background_run` registers. The caller attaches the started run or
+    abandons the slot. First use reads config off-loop; disabled admission builds no
+    service.
+    """
+    if _gate.installed_service() is None:
+        from kiro_crew.config.sections_shared_crew import load_shared_crew_config
+
+        config = await asyncio.to_thread(load_shared_crew_config)
+        if not config.admission_enabled:
+            return _gate.Admission(None, "passthrough")
+    service = await _gate.current_service()
+    if not service.enabled:
+        return _gate.Admission(service, "passthrough")
+    service.register_probe(OperationKind.WORKFLOW, workflow_probe(workflow_service))
+    cancel = getattr(workflow_service, "cancel", None)
+    if cancel is not None:
+        service.register_cancel(OperationKind.WORKFLOW, _cancel_hook(cancel))
+    from kiro_crew.shared_crew.contracts import Principal
+
+    owner = f"app:{app}"[:64]
+    admission = await service.admit(
+        budget_key=Principal.system(owner).id,
+        session_key=owner,
+        operation=OperationKind.WORKFLOW,
+        idempotency_key="",
+        allow_queue=False,
+    )
+    if admission.admitted and not admission.replayed and admission.work is not None:
+        await service.prepare_principal_slice(admission.work.budget_key)
+    return admission
+
+
 def background_replay_response(admission: _gate.Admission, *, execution_key: str = "run_id") -> Any:
     """Return the recorded run, or an accepted receipt while its start is in flight.
 
@@ -841,6 +879,7 @@ __all__ = [
     "refuse_if_slot_closed",
     "stamp_queued_work",
     "admit_app_spawn",
+    "admit_app_workflow_run",
     "admit_background_run",
     "admitted_chat_turn",
     "admitted_or_direct",

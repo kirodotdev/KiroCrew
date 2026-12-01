@@ -310,6 +310,19 @@ def _github_cli_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("githubCli",), _github_cli_grant_entries, explicit_only=True)
 
 
+def _workflows_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.app_workflows import workflows_grant_entries  # noqa: PLC0415
+
+    return workflows_grant_entries(permissions)
+
+
+#: ``app_workflows.GRANT_FAMILY`` (``permissions.workflows``), named here so registering
+#: it imports nothing. Explicit-only: a set stored before this host knew the key
+#: approves no workflow, because the owner was never shown one.
+register_permission_grants(("workflows",), _workflows_grant_entries, explicit_only=True)
+
+
 def _frame_source_grant_entries(ui: Any) -> dict[str, list[str]]:
     # Deferred: ``frame_sources`` stays off the path an MCP server walks before its
     # tool list, which has a module budget (``test_mcp_listing_import_budget``).

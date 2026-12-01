@@ -119,7 +119,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; awsCli?: string[] }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; awsCli?: string[]; workflows?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
@@ -158,24 +158,12 @@ export interface AppAdoptionRow {
   hostTooOld?: boolean
 }
 
-/** Installed app shape from ``GET /api/apps`` (mirrors app manager records). */
-export type InstalledApp = {
-  name: string
-  version: string
-  displayName: string
-  enabled: boolean
-  sessionApprovalConsentPending?: boolean
-  /** Approved api/events entries, present only while an update's new ones await approval. */
-  approvedGrants?: { api?: string[]; events?: string[]; bots?: string[] }
-  /** Approved link-preview hosts and text patterns, and the ones an update holds back. */
-  linkPreviewGrant?: LinkPreviewGrantRow
-  /** Approved message actions, and the entries an update holds back. */
-  messageActionGrant?: MessageActionGrantRow
-  /** Approved link-open hosts, and the ones an update holds back. */
-  linkOpenGrant?: LinkOpenGrantRow
-  composerActionGrant?: ComposerActionGrantRow
-  /** Approved selection-action items, and the changed ones an update holds back. */
-  selectionActionGrant?: SelectionActionGrantRow
+/**
+ * The grant rows an installed app's record carries (``manager_lookup``) for each grant family
+ * an update can hold back: what the owner approved and what waits for them. The store's
+ * `InstalledApp` and the detail page's `AppInfo` both read them.
+ */
+export type StagedGrantRows = {
   /** Whether the owner approved `permissions.workerAutoApprove`; absent when undeclared. */
   workerAutoApproveGrant?: { approved: boolean; staged: boolean }
   /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
@@ -192,12 +180,34 @@ export type InstalledApp = {
   githubCliGrant?: { approved: string[]; staged: string[] }
   /** `permissions.awsCli` operations: approved, and held for the owner (apps/aws_cli_operations.py). */
   awsCliGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.workflows` ids: approved, and held for the owner (apps/app_workflows.py). */
+  workflowsGrant?: { approved: string[]; staged: string[] }
   /** `permissions.browserRecipes` the owner approved, the ones waiting, the watch ones split by the separate run-by-itself yes, and whether the `app_browser_sdk` preview is on; grant entries, absent when undeclared. */
   browserRecipesGrant?: { approved: string[]; staged: string[]; watchOn?: string[]; watchOff?: string[]; preview?: boolean }
   /** Third-party `agentTools` the owner approved, the ones an install or update holds back, and the ones the owner turned off; absent when none. */
   agentToolsGrant?: { approved: AgentToolGrant[]; staged: AgentToolGrant[]; revoked?: AgentToolGrant[] }
   /** `permissions.browser` verbs the owner approved, the ones waiting, and whether the `app_browser_sdk` preview is on; absent when undeclared. */
   browserGrant?: { approved: string[]; staged: string[]; preview: boolean }
+}
+
+/** Installed app shape from ``GET /api/apps`` (mirrors app manager records). */
+export type InstalledApp = StagedGrantRows & {
+  name: string
+  version: string
+  displayName: string
+  enabled: boolean
+  sessionApprovalConsentPending?: boolean
+  /** Approved api/events entries, present only while an update's new ones await approval. */
+  approvedGrants?: { api?: string[]; events?: string[]; bots?: string[] }
+  /** Approved link-preview hosts and text patterns, and the ones an update holds back. */
+  linkPreviewGrant?: LinkPreviewGrantRow
+  /** Approved message actions, and the entries an update holds back. */
+  messageActionGrant?: MessageActionGrantRow
+  /** Approved link-open hosts, and the ones an update holds back. */
+  linkOpenGrant?: LinkOpenGrantRow
+  composerActionGrant?: ComposerActionGrantRow
+  /** Approved selection-action items, and the changed ones an update holds back. */
+  selectionActionGrant?: SelectionActionGrantRow
   installedAt: string
   source?: string
   origin?: string     // "builtin" | "registry" | "local" | "external"
@@ -303,6 +313,8 @@ export type InstalledApp = {
       githubCli?: string[]
       /** The AWS CLI operations it runs through the gateway's chokepoint (apps/aws_cli_sdk.py). */
       awsCli?: string[]
+      /** The workflows it ships and runs as itself (apps/app_workflows.py). */
+      workflows?: string[]
       /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */
       bots?: string[]
     }

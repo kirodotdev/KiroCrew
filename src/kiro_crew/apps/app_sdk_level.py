@@ -194,6 +194,14 @@ page calls it with the owner's session, through an exact ``permissions.api`` ent
 declares); and ``GET /api/gateway/live-target`` and ``.../removal-lease``, the pointer
 state and the removal lease that holds a cutover off, answered only to an app token
 whose app holds that route's approved exact entry.
+
+Level 35 adds ``permissions.workflows`` and ``ctx.workflows``: an app runs the Dynamic
+Workflows it ships (``workflows/<id>.py``, the ids it declares, shown at install, an added
+one held for the owner) as itself, each start checked against the live declaration, the
+approved set and the owner's enable, through the workflow service's own validation,
+ceilings, Shared Crew admission and audit, with its steps judged under the app's profile
+and given none of Kiro Crew's own tools; and it reads and cancels only the runs it
+started. The ``/api/workflows/*`` routes keep refusing every app-owned caller.
 """
 
-APP_SDK_LEVEL = 34
+APP_SDK_LEVEL = 35

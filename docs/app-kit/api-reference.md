@@ -2557,6 +2557,50 @@ update added the operation and the owner has not approved it yet), `not_enabled`
 your app, a refusal as a denial. The person's confirmation itself is recorded only on the
 Gateway's own consent card; an app cannot write it.
 
+### Workflows (`ctx.workflows`)
+
+Level 35. Your app runs the Dynamic Workflows it ships, as itself. Put each script at
+`workflows/<id>.py` beside your `app.json` and list the ids in
+[`permissions.workflows`](manifest-reference.md); the Gateway reads the script from your
+app's folder, so a source your code builds at run time cannot be started. The trust prompt
+and the CLI's install summary list the ids, an update that adds one waits for the owner's
+approval on your app's page, and `ctx.workflows` is `None` when you list none. Every start
+checks the declaration, the owner's approval and the owner's enable again, so an id the
+owner approves later runs with no restart.
+
+```python
+async def start(ctx, campaign):
+    workflows = getattr(ctx, "workflows", None)
+    if workflows is None:
+        raise RuntimeError("this host cannot run the app's workflows")  # older host
+    run = await workflows.run("research", args={"question": campaign.question}, name=campaign.key)
+    if run.refused:
+        raise RuntimeError(run.error or run.refused)
+    return run.run_id
+```
+
+A run goes through the Gateway's workflow service as any run does: the engine's checks and
+ceilings, Shared Crew admission (charged to your app), the task queue and the audit. Its
+agents' tool calls are judged under your app's limits, and its agents get none of the
+Gateway's own tools (memory, skills, sessions, crons, sub-agents, other runs), so nothing a
+step starts runs outside your app's limits. A run has no chat to report to: read its state
+with `status` or `result`.
+
+| Method | Returns | Description |
+|---|---|---|
+| `await run(workflow, *, args=None, name="")` | `AppWorkflowRun` | Starts the script `workflows/<workflow>.py` as a background run. `args` is the script's `ctx.args`, a JSON object of at most 256 KiB; `name` names the run (its `META["name"]` when empty), at most 200 printable characters. Answers `run_id`. Never raises: `refused` is `"invalid_arguments"`, `"not_declared"`, `"not_enabled"`, `"not_approved"`, `"workflow_unavailable"` (no readable script at that path), `"service_unavailable"`, `"admission_refused"` (`error` names the reason) or `"start_failed"` (`error` says why, for example the script's validation errors), and then nothing runs |
+| `await status(run_id)` | `AppWorkflowRun` | `snapshot` is the run as the Workflows page lists it: status, phase, last log line and error, without its events |
+| `await result(run_id)` | `AppWorkflowRun` | `snapshot` is the whole run: its events and, once it finished, its `result` |
+| `await cancel(run_id)` | `AppWorkflowRun` | Cancels the run; `cancelled` is whether a running run stopped |
+| `await workflows()` | `tuple[str, ...]` | The ids you may run now: listed, approved, and the app enabled |
+
+`status`, `result` and `cancel` answer only for a run your app started: another app's run
+and a person's run (a rerun the person started from one of yours included) are refused as
+`"not_own_run"`, a run whose owner cannot be read as
+`"ownership_unknown"` and an unknown id as `"run_not_found"`. Every snapshot is a copy with
+credentials removed. Every refusal writes a Security Event Log row under your app; a start
+and a cancel write one naming the run, never your `args`.
+
 ### Data home (`ctx.data_home`)
 
 Level 26. The absolute path of the Gateway's data home (`~/.kiro/crew`, or the
@@ -3077,7 +3121,8 @@ Knowledge Library, declare `=/api/knowledge/ingest` and post it as the multipart
 budget is spent. To save an artifact, declare `=/api/artifacts` and post it there; send
 the same `source_path` to save a new version of the artifact made from that file, and
 list with `?source_path=` to find it again. The workflow routes refuse every app token,
-and every cron job or subagent an app owns, whatever the manifest declares.
+and every cron job or subagent an app owns, whatever the manifest declares; run the
+workflows your app ships through [`ctx.workflows`](#workflows-ctxworkflows) instead.
 
 #### Live-target routes
 
@@ -3372,9 +3417,10 @@ the chat slots' crew log (`append_log_entry` and `read_log`), and level 31 adds
 JSON document from each of the `kirocrew pod` read verbs (`pod url --json` and
 `pod logs --json`, and the service unit and home in `pod status --json`), level 32 adds
 `permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli), level 33 adds
-the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`), and level
-34 adds the [live-target routes](#live-target-routes) under `/api/gateway/live-target`;
-each level
+the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`), level
+34 adds the [live-target routes](#live-target-routes) under `/api/gateway/live-target`,
+and level 35 adds `permissions.workflows` with your app's own
+[workflows](#workflows-ctxworkflows); each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one
