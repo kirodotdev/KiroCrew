@@ -108,6 +108,50 @@ describe('row colours (mock S2)', () => {
   })
 })
 
+describe('the list behind the filter sheet', () => {
+  const OTHER = { ...LESSON, id: 'lesson.other', key: 'lesson.other', value_json: JSON.stringify({ rule: 'Ask before a force push', category: 'tool', applies: 'always' }) }
+  // The answer to a narrower view: another row, and a count the sheet shows.
+  const narrower = () => api.memoryRecords.mockResolvedValue({ entries: [OTHER], total: 1, has_more: false, facets: { ...FACETS, category: { tool: 7, knowledge: 1 } } })
+
+  /** Opens the phone sheet, ticks a filter and waits until the narrower answer has landed. */
+  async function narrowUnderTheSheet() {
+    phone = true
+    renderWithProviders(<List />)
+    await screen.findByText('Work in a worktree')
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Filters' })
+    const tool = await within(sheet).findByRole('checkbox', { name: 'Tool' }, { timeout: 5000 })
+    narrower()
+    fireEvent.click(tool)
+    // The answer has landed: the sheet shows its count.
+    await waitFor(() => expect(within(within(sheet).getByRole('checkbox', { name: 'Tool' }).closest('[data-facet-row]') as HTMLElement).getByText('7')).toBeVisible())
+    return sheet
+  }
+
+  it('keeps its rows while the phone sheet covers it', async () => {
+    await narrowUnderTheSheet()
+    const list = screen.getByRole('list', { name: 'Memories' })
+    expect(within(list).getByText('Work in a worktree')).toBeInTheDocument()
+    expect(within(list).queryByText('Ask before a force push')).toBeNull()
+  })
+
+  it('shows the new answer once the phone sheet closes', async () => {
+    const sheet = await narrowUnderTheSheet()
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Show results' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Memories' })).getByText('Ask before a force push')).toBeInTheDocument())
+    expect(screen.queryByText('Work in a worktree')).toBeNull()
+  })
+
+  it('follows each answer on a wide screen, where the filters stay beside the list', async () => {
+    renderWithProviders(<List />)
+    await screen.findByText('Work in a worktree')
+    const rail = await screen.findByRole('complementary', { name: 'Filters' })
+    narrower()
+    fireEvent.click(within(rail).getByRole('checkbox', { name: 'Tool' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Memories' })).getByText('Ask before a force push')).toBeInTheDocument())
+  })
+})
+
 describe('the filter sheet', () => {
   it('searches the values of every group by label and keeps their counts', async () => {
     phone = true

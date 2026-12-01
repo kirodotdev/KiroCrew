@@ -6,7 +6,7 @@
  * The server does every filter, sort, search and count and sends one page at a
  * time; the next page loads as the end of the list scrolls near.
  */
-import { cloneElement, forwardRef, isValidElement, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type MutableRefObject, type ReactElement, type ReactNode, type Ref } from 'react'
+import { cloneElement, forwardRef, isValidElement, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type MutableRefObject, type ReactElement, type ReactNode, type Ref } from 'react'
 import { Virtuoso, type Components, type ContextProp, type ItemProps, type ListProps, type VirtuosoHandle } from 'react-virtuoso'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -97,6 +97,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   }, [])
   // The sheet holds its own open state, so opening it renders only the sheet.
   const openSheet = useRef<() => void>(() => {})
+  const [cover] = useState<ListCover>(() => ({ covered: false, release: () => {} }))
   const [railOpen, setRailOpenState] = useState(() => safeGetItem(FILTERS_COLLAPSED_KEY) !== '1')
   const setRailOpen = (open: boolean) => { setRailOpenState(open); savePrefExplicitly(FILTERS_COLLAPSED_KEY, open ? '0' : '1') }
   const [railWidth, setRailWidth] = useState(() => { const saved = Number(safeGetItem(FILTERS_WIDTH_KEY)); return saved ? clampRail(saved) : RAIL_DEFAULT })
@@ -393,26 +394,54 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
     onProposal={(proposal, operation) => { setDetailKey(null); edit.takeProposal(detail, proposal, operation) }} />
 
   return <div ref={rootRef} className="min-w-0" data-testid="memory-list">
-    {stacked ? <div className="space-y-4">{toolbar}{list}{detailPanel}</div> : <div className="flex gap-6">
+    {stacked ? <div className="space-y-4">{toolbar}<HeldUnderSheet cover={cover}>{list}</HeldUnderSheet>{detailPanel}</div> : <div className="flex gap-6">
       {/* The rail stays in view while the list scrolls, as tall as the window, and scrolls on its own. */}
       {!compact && <FilterRail open={railOpen} width={railWidth} onResize={resizeRail}>
         <FilterPanel bot={botName} capped view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range}
           trailing={railHide} />
       </FilterRail>}
-      <div className="min-w-0 flex-1 space-y-4">{toolbar}{list}</div>
+      <div className="min-w-0 flex-1 space-y-4">{toolbar}<HeldUnderSheet cover={cover}>{list}</HeldUnderSheet></div>
       <MemoryDetailSlide contentKey={detail ? detailKey : null}>{detailPanel}</MemoryDetailSlide>
     </div>}
-    {sheet && <FilterSheet openRef={openSheet} phone={phone} canClear={activeFilterCount(view.filters) > 0} onClear={stable.clear}><FilterPanel bot={botName} view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range} /></FilterSheet>}
+    {sheet && <FilterSheet cover={cover} openRef={openSheet} phone={phone} canClear={activeFilterCount(view.filters) > 0} onClear={stable.clear}><FilterPanel bot={botName} view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range} /></FilterSheet>}
     {edit.dialog}
   </div>
 }
 
 
+/** Whether the phone's filters sheet covers the list. Opening the sheet tells
+ *  no one: the list reads `covered` when it renders. Closing it calls `release`,
+ *  and the list then shows the latest answer. */
+type ListCover = { covered: boolean; release: () => void }
+
+/** The list, kept as it is while the phone's sheet covers it: a new answer or
+ *  filter leaves the rows behind the sheet alone, since laying them out on each
+ *  slider step would hold the sheet's frames. The sheet closing renders the
+ *  latest list, at transition priority so the close animation keeps its frames. */
+function HeldUnderSheet({ cover, children }: { cover: ListCover; children: ReactElement }) {
+  const held = useRef(children)
+  const [, setReleased] = useState(0)
+  useEffect(() => {
+    cover.release = () => startTransition(() => setReleased(n => n + 1))
+    return () => { cover.release = () => {} }
+  }, [cover])
+  if (!cover.covered) held.current = children
+  // The same element as last time: React leaves everything under it as it is.
+  return held.current
+}
+
 /** The Filters sheet on a narrow screen. It owns its open state: opening it
  *  through `openRef` renders the sheet alone, not the page and list behind it. */
-function FilterSheet({ openRef, phone, canClear, onClear, children }: { openRef: MutableRefObject<() => void>; phone: boolean; canClear: boolean; onClear: () => void; children: ReactNode }) {
+function FilterSheet({ cover, openRef, phone, canClear, onClear, children }: { cover: ListCover; openRef: MutableRefObject<() => void>; phone: boolean; canClear: boolean; onClear: () => void; children: ReactNode }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  // A phone's sheet covers the list; a wider screen's leaves it in view, so the list follows there.
+  const covers = open && phone
+  useLayoutEffect(() => {
+    if (!covers) return
+    cover.covered = true
+    return () => { cover.covered = false; cover.release() }
+  }, [covers, cover])
   // The dialog shell paints first and its body a frame later, so the tap
   // answers within one frame.
   const [body, setBody] = useState(false)
