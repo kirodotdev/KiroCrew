@@ -69,9 +69,10 @@ from kiro_crew.security.mcp_body_fields import (
     warn_body_field_matches,
 )
 from kiro_crew.security.paths_resolver import bounded_judgment
-from kiro_crew.security.readonly_bash import (
+from kiro_crew.security.readonly_bash import (  # noqa: F401 - the facade serves is_read_only_bash
     command_invokes_git,
     is_read_only_bash,
+    looks_read_only_off_windows,
     may_write_through_git_flag,
 )
 from kiro_crew.tool_gate_busy import hook_gate_busy
@@ -1055,7 +1056,12 @@ async def _resolve_permission(
         if (
             _git_command
             and command_invokes_git(_git_command)
-            and (is_read_only_bash(_git_command) or may_write_through_git_flag(_git_command))
+            # Refuses on a read verdict, so it reads the verdict without the
+            # Windows arm, which would otherwise let more through here.
+            and (
+                looks_read_only_off_windows(_git_command)
+                or may_write_through_git_flag(_git_command)
+            )
         ):
             _log("rejected", metadata={"reason": "git_read_headless_reject"})
             await _steer_host_deny(
