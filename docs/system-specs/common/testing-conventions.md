@@ -4972,6 +4972,7 @@ The same applies to `Event.wait()`, `Queue.get()`, `Condition.wait()`, and a
 matters when the property is broken); make it generous and keep it well under
 `--timeout`, so the failure is a named assertion and not a dead worker.
 
+<!-- docs-lint: wrong-on-purpose test_md_notebook_git_trust, test_ssrf_guard_fail_closed -->
 **On Windows, `subprocess.run(..., capture_output=True, timeout=N)` is not a bound
 either.** The stdlib kills only the child it started, then drains the pipes with no
 timeout; when that child is a launcher (Git for Windows' `cmd\git.exe`, a `.cmd` or exe
