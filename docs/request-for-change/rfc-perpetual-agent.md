@@ -164,7 +164,7 @@ firing:
 | `CronService` | `cron.py` (2865 lines) | **wall-clock deadline** | yes — `crons.json`, due-ness recomputed from `now` |
 | `AutoNudgeService` | `autonudge.py` (888 lines) | **session event** — `HOOK_EVENT_STOP` then idle | partially — loop persists, the pending sleep does not |
 | `HeartbeatService` | `heartbeat.py` (322 lines) | **process tick** — fixed 60s counter | no state to survive; counters restart |
-| Mochi pet | `_handle_presence` in `apps/builtins/mochi/backend/routes.py` | **client presence** — the Electron pet window polls every 30s | n/a — stops when the window closes, by design |
+| Mochi pet | `_handle_presence` in the Mochi app's `backend/routes.py` (KiroCrewCaptain/kirocrew-app-mochi) | **client presence** — the Electron pet window polls every 30s | n/a — stops when the window closes, by design |
 
 None of the four can host a perpetual agent as-is:
 
