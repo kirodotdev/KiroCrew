@@ -7141,7 +7141,11 @@ The ingested files live only until `receive`'s dispatch returns, so a busy
 session never steers a message whose text names one of them: a steer returns
 before the running turn reads it, which would hand the turn a deleted path. The
 sender gets `BUSY_NOTE` and resends; a voice note's text is its transcript, names
-no file, and still steers.
+no file, and still steers. Because they are deleted then, `_persist_turn` passes
+the pictures among them (`IngestResult.image_paths`, which the transport holds for
+the dispatch in its `pending_images` side table) to
+`ConversationLog.append(ingested_images=...)`, and the user row names a copy kept
+with the session ([history](history.md#inline-image-attachments-chat_attachmentspy)).
 Outbound, `whatsapp/files.py` runs the shared extractor at the seal and uploads
 each raster from BYTES, never by re-opening the path, because every security gate
 was applied to one inode. Its ceilings are this repo's policy, not sourced
