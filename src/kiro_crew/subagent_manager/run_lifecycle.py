@@ -20,7 +20,8 @@ The manager fields this module uses. Writes: ``_completion_keep``,
 ``_completion_keep_chars``, ``_process_handles``, ``_published_depths``, ``_running_count``,
 ``_run_task_owners``, ``_tasks``, ``_teardown_gates``. Reads: ``_admission``, ``_await_report``,
 ``_claim_finalize``, ``_default_timeout``, ``_default_turn_limit``, ``_drain_queue``,
-``_effective_turn_limit``, ``_fire_event``, ``_on_event``, ``_record_cost``,
+``_effective_turn_limit``, ``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``,
+``_on_event``, ``_record_cost``,
 ``_release_slot``, ``_retain_process_handles``, ``_run_inner``,
 ``_schedule_cancel_recovery``, ``_sessions``, ``_sessions_under``, ``_shutting_down``,
 ``_sigkill_sessions``, ``_spawn_terminal_report``, ``_taskq_dependency_coordinator``,
@@ -390,6 +391,23 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             owners.pop(completed, None)
 
         task.add_done_callback(forget_owner)
+    # A sub-agent's Kiro prompts wait behind the chats and crons at the request
+    # limit gate, and a wait there pauses its start clock as a start-queue wait
+    # does; this task is the run, so both marks end with it.
+    from kiro_crew.agent_sdk import request_limit as _request_limit_gate
+
+    _request_limit_gate.set_task_priority(_request_limit_gate.PRIORITY_BACKGROUND)
+    _mark, _reset = self._manager._gate_wait_mark(info), self._manager._gate_exit_reset(info)
+
+    def _request_limit_queued() -> None:
+        info._request_limit_waiting = True
+        _mark("kiro_request_limit")
+
+    def _request_limit_done(waited_ms: float) -> None:
+        info._request_limit_waiting = False
+        _reset(waited_ms, "kiro_request_limit")
+
+    _request_limit_gate.set_task_wait_watch(_request_limit_queued, _request_limit_done)
     session_key = info.conversation_key or f"subagent:{info.id}"
     # Read when this run's KAS session starts: it is held to its parent agent's denies,
     # anchored where a parent that is itself a run has its session bound.

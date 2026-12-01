@@ -860,6 +860,23 @@ def _live_adaptive_state() -> dict[str, Any] | None:
     return None
 
 
+def _live_request_limit_lines() -> list[str]:
+    """The Kiro request limit gate's lines, read from the gateway over loopback.
+
+    A tool server has no gate of its own; the gateway's ``/api/spawn/adaptive``
+    carries the snapshot. None when that read fails, logged at debug.
+    """
+    from kiro_crew.agent_sdk import request_limit as request_limit_gate
+
+    try:
+        payload = mcp_core._get("/api/spawn/adaptive", timeout=5)
+    except Exception:
+        logger.debug("request limit state read failed in transport", exc_info=True)
+        return []
+    state = payload.get("request_limit") if isinstance(payload, dict) else None
+    return request_limit_gate.status_lines(state if isinstance(state, dict) else None)
+
+
 def _caller_runs_remotely() -> bool:
     """Whether the calling session is bound to a remote workspace; False if unknown.
 
@@ -883,6 +900,7 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
     # OWNS the controller. It does not in a tool server, so fetch it and render
     # it with the same helper rather than a second formatting of the same facts.
     have_block = any(line.startswith("Adaptive concurrency") for line in out)
+    have_limit = any(line.startswith("Kiro request limit") for line in out)
     state = None if have_block else _live_adaptive_state()
     if state:
         out.extend(host_status.adaptive_summary_lines(state))
@@ -896,6 +914,8 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
                 f"  Sub-agent ceiling: {cap} (configured max; the cap actually in "
                 "force could not be read from the gateway)"
             )
+    if not have_limit:
+        out.extend(_live_request_limit_lines())
     out.extend(session_memory_lines())
     # The posture reads a looser figure than the spawn gate and knows nothing of
     # ``agent.spawn_min_memory_gb``, so it can read AMPLE while every start waits.

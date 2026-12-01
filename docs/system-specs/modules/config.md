@@ -3914,6 +3914,8 @@ class AgentConfig:
     dependency_wait_deadline_secs: int = 3600  # wall-clock ceiling on one dependency wait; 0 = attempts cap only. Load-time clamped to [0, 86400]
     dependency_wake_per_tick: int = 0          # waiters released per wake tick after the recovery probe; 0 = the current effective admission capacity. Load-time clamped to [0, 4096]
     dependency_wake_spacing_secs: float = 1.0  # pause between staged wake ticks. Load-time clamped to [0, 60]
+    request_limit_gate: bool = True            # one gate paces every Kiro prompt once Kiro sends its per-user limit (USER_REQUEST_RATE_EXCEEDED): one shared cool-down, a learned cap on prompts in flight (halved per throttled window, +1 per clean minute), typed turns first. false = every prompt sent at once. Live. See modules/acp-client.md § Kiro request limit gate
+    request_limit_wait_secs: float = 900.0     # how long a chat turn Kiro throttled for that limit keeps re-sending through the gate before the throttle row. Load-time clamped to [0, 86400]. Live
     interactive_command_policy: str = "cancel"  # "cancel" | "wait": what the tool-stall watchdog does when a stalled shell command is classified waiting_input -- cancel that call non-lethally and re-drive with a non-interactive hint, or announce waiting_input once and keep the turn open (bounded by the turn ceiling). Never answers the prompt. An unknown value loads as "cancel". Read by _load_watchdog_settings (new handles + hot-apply). See modules/acp-client.md § Interactive-command policy
 
 @dataclass

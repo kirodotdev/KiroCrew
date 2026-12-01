@@ -335,6 +335,11 @@ class _FirstVisibleClock:
             self.ms = int((self._clock() - self._t0) * 1000.0)
             self._t0 = None
 
+    def restart(self) -> None:
+        """Start again from now; nothing once the clock has stopped or never ran."""
+        if self._t0 is not None:
+            self._t0 = self._clock()
+
 
 def _turn_clock(
     slot: "_ChatSlot", t0: float | None, *, top_level: bool, recovery_turn: bool

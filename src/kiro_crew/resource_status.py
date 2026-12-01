@@ -770,6 +770,9 @@ class ResourceStatus:
             band = " — TIGHT" if self.slice_tasks_tight else ""
             lines.append(f"  Agent slice tasks: {tasks}{band}")
         lines.extend(adaptive_summary_lines())
+        from kiro_crew.agent_sdk import request_limit  # the acp package imports this module
+
+        lines.extend(request_limit.status_lines(request_limit.snapshot()))
         return lines
 
 

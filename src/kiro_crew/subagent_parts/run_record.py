@@ -619,6 +619,10 @@ class SubagentInfo:
     _gate_wait_started: float | None = None
     # ``_gate_wait_started`` on the monotonic clock, marked and cleared beside it.
     _gate_wait_started_mono: float | None = None
+    # True while one of this run's Kiro prompts waits at the request limit gate.
+    # The idle-stall check skips the run then: the gate holds the prompt on
+    # purpose, and the admission restarts the activity clock.
+    _request_limit_waiting: bool = False
     # Learned-cost high-water marks (dynamic-subagent-sizing.md §4.1), sampled
     # periodically by the reaper loop and folded into the cost store at exit.
     peak_rss_gb: float = 0.0

@@ -213,11 +213,10 @@ def posix_test_shell() -> str:
 
 
 # ── Windows and macOS CI ────────────────────────────────────────────────
-# The backend runs natively on Windows (kiro_crew.platform_compat), but a
-# handful of suites exercise POSIX-only-by-design features (OS-level
-# sandbox, process groups / PGID semantics, PTY, AF_UNIX sockets -- see
-# docs/guides/windows-install.md's per-feature table). Skip collecting them on
-# Windows rather than marking test-by-test: several fail at import or
+# The backend runs natively on Windows (kiro_crew.platform_compat), but a handful of suites
+# exercise POSIX-only-by-design features (OS-level sandbox, process groups / PGID semantics,
+# PTY, AF_UNIX sockets -- see docs/guides/windows-install.md's per-feature table). Skip
+# collecting them on Windows rather than marking test-by-test: several fail at import or
 # fixture time on win32.
 #
 # macOS reuses the same file-driven mechanism (macos-collect-ignore.txt). macOS is
@@ -381,6 +380,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _isolate_kas_approve_for_me,
     _isolate_kas_model_catalog_recording,
     _kas_projection_relays_no_runner_auth_env,
+    _no_request_limit_gate,
     _reset_kas_agent_config_error_reports,
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,

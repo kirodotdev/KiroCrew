@@ -30,6 +30,8 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_MACHINE_HELP,
     KAS_MACHINE_TOKEN_PATH_DEFAULT,
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
+    REQUEST_LIMIT_GATE_HELP,
+    REQUEST_LIMIT_WAIT_HELP,
     YOLO_UNTIL_SHUTDOWN,
     coerce_model_context_tokens,
     coerce_refusal_fallback_model,
@@ -1451,6 +1453,12 @@ class AgentConfig:
             "Pause between wake ticks while a recovered dependency's waiters are "
             "released in capacity-sized batches. Clamped to 0..60.",
         ),
+    )
+    request_limit_gate: bool = field(
+        default=True, metadata=_meta("Kiro Request Limit Gate", REQUEST_LIMIT_GATE_HELP)
+    )
+    request_limit_wait_secs: float = field(
+        default=900.0, metadata=_meta("Kiro Request Limit Wait (seconds)", REQUEST_LIMIT_WAIT_HELP)
     )
     interactive_command_policy: str = field(
         default="cancel",

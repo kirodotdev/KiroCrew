@@ -1,0 +1,442 @@
+"""Where Kiro's request limit gate meets the rest of the gateway.
+
+``test_request_limit_gate.py`` covers the gate's own rules. These tests cover the
+places that feed it and read it: the error frame that reports a throttle, the
+dependency scope a per-user throttle parks on, Stop while a prompt waits, the
+session handle's prompt, and the chat row a held turn shows.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import random
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from kiro_crew.acp import request_limit_gate as rlg
+from kiro_crew.acp.client import AcpError
+from kiro_crew.acp.transport_errors import _raise_acp_error
+from kiro_crew.testing.wait import async_wait_until, await_until
+
+# The frame this host's gateway log recorded for the limit (request id changed).
+_LIVE_FRAME = {
+    "code": -32000,
+    "message": (
+        "You're sending requests faster than your rate limit allows. Wait a moment "
+        "before trying again, or run fewer sessions at the same time. "
+        "(Request ID: 00000000-0000-4000-8000-000000000000)"
+    ),
+    "data": {
+        "errorType": "ClientThrottleError",
+        "retryErrorType": "THROTTLING",
+        "requestId": "00000000-0000-4000-8000-000000000000",
+    },
+}
+# A model's own capacity throttle: not the per-user limit.
+_MODEL_FRAME = {
+    "code": -32000,
+    "message": "claude-opus-5.5 is experiencing high traffic. Try again, or select another model.",
+    "data": {"errorType": "ModelThrottleError", "retryErrorType": "THROTTLING"},
+}
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.t = 5000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+@pytest.fixture
+def gate():
+    clock = _Clock()
+    installed = rlg.install(
+        rlg.RequestLimitGate(
+            clock=clock, wall=lambda: clock.t, rng=random.Random(3), enabled=lambda: True
+        )
+    )
+    installed.test_clock = clock  # type: ignore[attr-defined]
+    try:
+        yield installed
+    finally:
+        rlg.uninstall()
+
+
+def _raised(frame: dict) -> AcpError:
+    with pytest.raises(AcpError) as info:
+        _raise_acp_error(frame, None, backend="kas")
+    return info.value
+
+
+def test_the_live_frame_reports_one_throttle(gate):
+    err = _raised(_LIVE_FRAME)
+    assert err.user_rate_limit is True and err.throttle is True
+    assert gate.throttles_total == 1 and gate.cool_remaining() > 0
+
+
+def test_a_model_throttle_is_not_reported(gate):
+    err = _raised(_MODEL_FRAME)
+    assert err.throttle is True and err.user_rate_limit is False
+    assert gate.throttles_total == 0 and gate.cool_remaining() == 0
+
+
+def test_with_no_gate_the_frame_reads_as_before():
+    rlg.uninstall()
+    err = _raised(_LIVE_FRAME)
+    assert err.user_rate_limit is True and rlg.gate() is None
+
+
+def test_a_per_user_throttle_parks_on_one_scope_until_the_gate_opens(gate, monkeypatch):
+    from kiro_crew.taskq.adapters import acp_provider
+
+    monkeypatch.setattr(rlg, "gate_enabled", lambda: True)
+    err = _raised(_LIVE_FRAME)
+    err.model = "claude-opus-5.5"
+    signal = acp_provider.classify(err, "provider:acp")
+    assert signal is not None
+    assert signal.dependency_scope == acp_provider.SCOPE_USER_RATE == "provider:kiro-user"
+    assert signal.retry_at == pytest.approx(gate.cool_until_wall())
+
+
+def test_a_model_throttle_keeps_its_model_scope(gate):
+    from kiro_crew.taskq.adapters import acp_provider
+
+    err = _raised(_MODEL_FRAME)
+    err.model = "claude-opus-5.5"
+    signal = acp_provider.classify(err, "")
+    assert signal is not None and signal.dependency_scope == "provider:claude-opus-5.5"
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_a_wait_and_the_provider_reports_an_ack(gate):
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    gate.note_throttle()
+    handle = SimpleNamespace(is_turn_active=False)
+    task = asyncio.create_task(gate.admit(handle, "kas"))
+    await asyncio.sleep(0)
+    provider: Any = SimpleNamespace(_handle=handle)
+    assert await AcpSessionProvider.cancel(provider) == "acked"
+    ticket = await await_until(task, what="the wait ends")
+    assert ticket.aborted and gate.in_flight == 0
+    # Nothing waits now, and no turn runs: the next Stop is a plain no_turn.
+    assert await AcpSessionProvider.cancel(provider) == "no_turn"
+
+
+@pytest.mark.asyncio
+async def test_the_direct_provider_ends_its_clients_wait(gate):
+    from kiro_crew.providers import acp_turns
+
+    gate.note_throttle()
+    client = SimpleNamespace(has_active_turn=lambda: False)
+    task = asyncio.create_task(gate.admit(client, ""))
+    await asyncio.sleep(0)
+    assert await acp_turns.cancel(SimpleNamespace(_client=client)) == "acked"
+    assert (await await_until(task, what="the wait ends")).aborted
+
+
+class _Handle:
+    """Just what ``session_handle_turn.prompt`` reads before its turn starts."""
+
+    def __init__(self, events: list[Any]) -> None:
+        self._runtime = SimpleNamespace(acp_backend="kas", supports_image_prompt=False)
+        self._session_id = "sess-test"
+        self._events = events
+        self.turns = 0
+        self.in_flight_seen: list[int] = []
+
+    def _kas_compact_request(self, message: str) -> bool:
+        return False
+
+    def _run_turn(self, build, timeout, *, sign_in_ask="", prompt_gate=None):
+        handle = self
+
+        async def turn():
+            handle.turns += 1
+            current = rlg.gate()
+            handle.in_flight_seen.append(current.in_flight if current else -1)
+            for event in handle._events:
+                yield event
+
+        return turn()
+
+
+@pytest.mark.asyncio
+async def test_the_handle_prompt_holds_counts_and_releases(gate, monkeypatch):
+    from kiro_crew.acp import session_handle_turn
+    from kiro_crew.acp.types import EVENT_COMPLETE, STOP_REASON_END_TURN, AcpEvent
+
+    async def no_hold(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(session_handle_turn, "hold_untold_first_turn", no_hold)
+    handle = _Handle([AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)])
+    events = [e async for e in session_handle_turn.prompt(handle, "hi")]
+    assert handle.turns == 1 and handle.in_flight_seen == [1]
+    assert [e.stop_reason for e in events] == [STOP_REASON_END_TURN]
+    assert gate.in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_wait_sends_nothing_and_ends_cancelled(gate, monkeypatch):
+    from kiro_crew.acp import session_handle_turn
+    from kiro_crew.acp.types import STOP_REASON_CANCELLED
+
+    async def no_hold(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(session_handle_turn, "hold_untold_first_turn", no_hold)
+    gate.note_throttle()
+    handle = _Handle([])
+
+    async def run() -> list[Any]:
+        return [e async for e in session_handle_turn.prompt(handle, "hi")]
+
+    task = asyncio.create_task(run())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert gate.abort(handle) is True
+    events = await await_until(task, what="the wait ends")
+    assert handle.turns == 0
+    assert [e.stop_reason for e in events] == [STOP_REASON_CANCELLED]
+    assert gate.in_flight == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("close_subagent_managers")
+async def test_a_sub_agent_held_at_the_gate_is_not_flagged_stalled(gate):
+    import time
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
+
+    from kiro_crew.execution_context import execution_for_store
+    from kiro_crew.subagent import SubagentInfo, SubagentManager
+
+    sessions = _mock_sessions()
+    provider = sessions.get_or_create.return_value[0]
+
+    async def held_stream(*_a: object, **_k: object):
+        ticket = await rlg.admit(provider, "kas")
+        ticket.release()
+        return
+        yield  # noqa: unreachable - makes this an async generator
+
+    provider.stream = MagicMock(side_effect=lambda *a, **k: held_stream())
+    mgr = SubagentManager(
+        sessions=sessions, ctx_builder=_mock_ctx_builder_auto_spawn(), stall_idle_secs=120
+    )
+    mgr._fire_event = AsyncMock()
+    mgr._stall_verdict = AsyncMock(return_value=("unknown", ""))  # type: ignore[method-assign]
+    info = SubagentInfo(execution_context=execution_for_store(""), id="held-1", task="t", agent="")
+    mgr._log_spawned(info)
+    gate.note_throttle()
+    run = asyncio.create_task(mgr._run(info))
+    await async_wait_until(
+        lambda: info._request_limit_waiting or run.done(),
+        describe=lambda: "the gate holds the prompt",
+    )
+    assert info._request_limit_waiting, f"the run ended first: {info.status} {info.error}"
+    info._pid = 4242
+    later = time.time() + 600
+    with patch("kiro_crew.subagent.record_slow_command"):
+        for sweep in (later, later + 60):
+            await mgr._maybe_flag_stall(info.id, info, sweep)
+    assert info.stalled is False, "a prompt the gate holds is not a stall"
+    before = info.last_activity
+    gate.test_clock.t = gate.cool_until + 1.0
+    gate.poke()
+    await await_until(run, what="the run ends")
+    assert info._request_limit_waiting is False
+    assert info.last_activity >= before, "the admission restarts the activity clock"
+
+
+class _Slot:
+    def __init__(self) -> None:
+        self.key = "chat-test"
+        self.messages: list[dict] = []
+
+    def append(self, role, content, css="", meta=None):
+        row = {"role": role, "content": content, "meta": meta or {}}
+        self.messages.append(row)
+        return row
+
+
+def test_a_held_chat_turn_shows_the_throttle_row_once():
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_utils import (
+        TRANSIENT_NOTICE_META_KEY,
+        TRANSIENT_NOTICE_THROTTLE_RETRYING,
+    )
+
+    slot = _Slot()
+    turn: Any = SimpleNamespace(slot=slot, _prompt_depth=0, _directive_user_origin=True)
+    chat_runner._show_request_limit_hold(turn, 20.0)
+    chat_runner._show_request_limit_hold(turn, 10.0)
+    assert len(slot.messages) == 1
+    row = slot.messages[0]
+    assert row["role"] == "error"
+    assert row["meta"][TRANSIENT_NOTICE_META_KEY] == TRANSIENT_NOTICE_THROTTLE_RETRYING
+    nested: Any = SimpleNamespace(slot=_Slot(), _prompt_depth=1, _directive_user_origin=True)
+    chat_runner._show_request_limit_hold(nested, 20.0)
+    assert nested.slot.messages == []
+
+
+def test_a_typed_turn_binds_interactive_and_undoes_it():
+    from kiro_crew.dashboard import chat_runner
+
+    turn: Any = SimpleNamespace(slot=_Slot(), _prompt_depth=0, _directive_user_origin=True)
+    assert rlg.current_priority() == rlg.PRIORITY_NORMAL
+    tokens = chat_runner._bind_request_limit(turn)
+    assert rlg.current_priority() == rlg.PRIORITY_INTERACTIVE
+    chat_runner._unbind_request_limit(tokens)
+    assert rlg.current_priority() == rlg.PRIORITY_NORMAL
+    delivered: Any = SimpleNamespace(slot=_Slot(), _prompt_depth=0, _directive_user_origin=False)
+    tokens = chat_runner._bind_request_limit(delivered)
+    assert rlg.current_priority() == rlg.PRIORITY_NORMAL
+    chat_runner._unbind_request_limit(tokens)
+
+
+def _held_turn(monkeypatch, *, stopped: bool):
+    """A chat turn whose prompt the gate held long enough to show its row."""
+    from kiro_crew.dashboard import chat_runner
+
+    monkeypatch.setattr(chat_runner, "_stop_pressed", lambda turn: stopped)
+    monkeypatch.setattr(chat_runner, "_should_suppress_requeue", lambda slot: False)
+    turn: Any = SimpleNamespace(
+        slot=_Slot(), _prompt_depth=0, _directive_user_origin=True, _turn_emitted=False
+    )
+    binding = chat_runner._bind_request_limit(turn)
+    listener = rlg._hold_listener.get()
+    assert listener is not None
+    listener(20.0)
+    return chat_runner, turn, binding
+
+
+def _notices(slot) -> list[str]:
+    from kiro_crew.dashboard.chat_utils import TRANSIENT_NOTICE_META_KEY
+
+    return [row["meta"].get(TRANSIENT_NOTICE_META_KEY) for row in slot.messages]
+
+
+def test_a_stop_during_the_hold_settles_the_throttle_row(monkeypatch):
+    from kiro_crew.dashboard.chat_utils import (
+        TRANSIENT_NOTICE_THROTTLE_GIVE_UP,
+        TRANSIENT_NOTICE_THROTTLE_RETRYING,
+    )
+
+    chat_runner, turn, binding = _held_turn(monkeypatch, stopped=True)
+    chat_runner._unbind_request_limit(binding)
+    assert _notices(turn.slot) == [
+        TRANSIENT_NOTICE_THROTTLE_RETRYING,
+        TRANSIENT_NOTICE_THROTTLE_GIVE_UP,
+    ]
+    assert rlg.current_priority() == rlg.PRIORITY_NORMAL
+
+
+def test_a_hold_row_stays_for_an_unstopped_or_settled_turn(monkeypatch):
+    from kiro_crew.dashboard.chat_utils import TRANSIENT_NOTICE_THROTTLE_RETRYING
+
+    chat_runner, turn, binding = _held_turn(monkeypatch, stopped=False)
+    chat_runner._unbind_request_limit(binding)
+    assert _notices(turn.slot) == [TRANSIENT_NOTICE_THROTTLE_RETRYING]
+
+    chat_runner, turn, binding = _held_turn(monkeypatch, stopped=True)
+    turn.slot.append("assistant", "partial answer")
+    chat_runner._unbind_request_limit(binding)
+    assert [row["role"] for row in turn.slot.messages] == ["error", "assistant"]
+
+
+@pytest.mark.asyncio
+async def test_a_gate_hold_holds_back_the_first_event_notice(gate):
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_turn.turn_stats import _FirstVisibleClock
+
+    clock = gate.test_clock
+    turn: Any = SimpleNamespace(
+        slot=_Slot(),
+        _prompt_depth=0,
+        _directive_user_origin=False,
+        _turn_emitted=False,
+        _first_event_wait=None,
+        _first_event=_FirstVisibleClock(clock.t, clock=clock),
+    )
+    chat_runner._arm_first_event_notice(turn)
+    armed = turn._first_event_wait
+    gate.note_throttle()
+
+    async def run() -> Any:
+        binding = chat_runner._bind_request_limit(turn)
+        try:
+            ticket = await rlg.admit(object(), "kas")
+            ticket.release()
+        finally:
+            chat_runner._unbind_request_limit(binding)
+        return ticket
+
+    task = asyncio.create_task(run())
+    await async_wait_until(
+        lambda: turn._first_event_wait is None, describe=lambda: "the hold disarms the notice"
+    )
+    assert armed.cancelled(), "a prompt the gate holds is not sent yet"
+    clock.t = gate.cool_until + 1.0
+    gate.poke()
+    await await_until(task, what="the gate admits the prompt")
+    try:
+        rearmed = turn._first_event_wait
+        assert rearmed is not None and not rearmed.cancelled(), "the send arms it again"
+        clock.t += 2.0
+        turn._first_event.mark("event")
+        assert turn._first_event.ms == 2000, "first_event_ms starts at the send"
+    finally:
+        chat_runner._disarm_first_event_notice(turn)
+
+
+def test_status_lines_name_the_state():
+    assert rlg.status_lines(None) == []
+    lines = rlg.status_lines(
+        {
+            "enabled": True,
+            "state": "cooling",
+            "in_flight": 6,
+            "limit": 3,
+            "cool_remaining_secs": 41.2,
+            "waiting": {"interactive": 1, "normal": 4, "background": 2},
+            "throttles_10m": 5,
+            "throttles_total": 9,
+            "last_throttle_age_secs": 12,
+        }
+    )
+    assert lines[0].startswith("Kiro request limit")
+    assert "Cooling for 41 s" in lines[1] and "at most 3" in lines[1]
+    assert "In flight: 6   waiting: 7" in lines[2]
+    assert "5 in the last 10 min" in lines[3]
+    off = rlg.status_lines({"enabled": False})
+    assert "Off" in off[1]
+
+
+class _UserRate(Exception):
+    user_rate_limit = True
+
+
+def test_the_ladder_delay_waits_out_the_cool_down_at_any_attempt(gate):
+    from kiro_crew.dashboard import chat_runner
+
+    gate.note_throttle()
+    left = gate.cool_remaining()
+    assert chat_runner._throttle_retry_base_delay(_UserRate(), 5000) == pytest.approx(left)
+
+
+def test_with_no_gate_the_ladder_delay_is_its_capped_curve():
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.llm_helpers_parts.backend_errors import THROTTLE_RETRY_BASE_DELAY
+
+    rlg.uninstall()
+    third = THROTTLE_RETRY_BASE_DELAY * 4
+    for attempt in (3, 5000):
+        delay = chat_runner._throttle_retry_base_delay(_UserRate(), attempt)
+        assert third <= delay <= third * 1.25
+    assert chat_runner._throttle_retry_base_delay(Exception(), 1) < THROTTLE_RETRY_BASE_DELAY * 1.25

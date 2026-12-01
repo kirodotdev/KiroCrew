@@ -120,6 +120,8 @@
         "dependency_wait_deadline_secs": 3600,
         "dependency_wake_per_tick": 0,
         "dependency_wake_spacing_secs": 1.0,
+        "request_limit_gate": true,
+        "request_limit_wait_secs": 900.0,
         "interactive_command_policy": "cancel",
         "workflow_run_timeout_secs": 3600,
         "kas_workflows": false,
@@ -1969,6 +1971,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 1.0
+    },
+    {
+      "path": "agent.request_limit_gate",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Kiro Request Limit Gate",
+      "help": "Pace every Kiro prompt in the gateway together once Kiro answers with its per-user request limit (USER_REQUEST_RATE_EXCEEDED). One throttle opens one cool-down for every session (30 s, doubling to 120 s) and caps the prompts in flight at half of what was in flight, then the cap grows by one per clean minute. A turn a person typed is never held by the cap, and sub-agents start after chats and crons. False sends every prompt at once, as each session did before.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
+      "path": "agent.request_limit_wait_secs",
+      "kind": "core",
+      "type": "number",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Kiro Request Limit Wait (seconds)",
+      "help": "How long a chat turn that Kiro throttled for the per-user request limit keeps re-sending through the request limit gate before it ends on the throttle row with Resume. Applies only while request_limit_gate is on. Clamped to 0..86400.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 900.0
     },
     {
       "path": "agent.interactive_command_policy",

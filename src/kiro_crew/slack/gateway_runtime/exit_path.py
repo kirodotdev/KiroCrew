@@ -411,6 +411,11 @@ async def _stop_services_and_sessions(
 
     if cleanup_tasks:
         await asyncio.gather(*cleanup_tasks, return_exceptions=True)
+    # Every session above is closed, so no prompt waits at the request limit gate:
+    # drop it, and a later gateway in this process installs its own.
+    from kiro_crew.agent_sdk import request_limit
+
+    request_limit.uninstall()
 
     # An approval answered just before this stop may still be on its way to the
     # Owner approval record, written by a task nothing else awaits; the hard exit

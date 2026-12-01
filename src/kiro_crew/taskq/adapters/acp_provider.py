@@ -12,11 +12,16 @@ large and imports nothing from ``taskq``) so a third copy cannot drift.
 
 The scope is the caller's hint when it gives one, else ``provider:<model>``
 for the model the error names (a throttle on one model must not park tasks
-that use another), else ``provider:acp``.
+that use another), else ``provider:acp``. Kiro's per-user request limit is the
+exception: every model counts toward it, so its throttle always takes the one
+scope ``provider:kiro-user``, and its ``retry_at`` is no earlier than the end of
+the request limit gate's cool-down (``acp.request_limit_gate``), so a parked task
+wakes when the gate would admit its prompt.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import time
 from typing import Any
@@ -45,8 +50,14 @@ def _client() -> Any:
     return provider_error_client()
 
 
+#: Kiro's per-user request limit, shared by every model (``user_rate_limit``).
+SCOPE_USER_RATE = "provider:kiro-user"
+
+
 def scope_for(exc: BaseException, hint: str) -> str:
-    """The caller's hint wins; else the rejected model names the scope."""
+    """The per-user limit's one scope; else the caller's hint; else the rejected model."""
+    if getattr(exc, "user_rate_limit", False) is True:
+        return SCOPE_USER_RATE
     if hint:
         return hint
     model = getattr(exc, "rejected_model", None) or getattr(exc, "model", None)
@@ -194,16 +205,24 @@ def classify(exc: BaseException, scope: str = "") -> DependencySignal | None:
             detail=str(exc)[:200],
         )
     transient = getattr(exc, "transient", None)
-    return classify_text(
+    signal = classify_text(
         str(exc),
         scope=effective_scope,
         transient_hint=transient if isinstance(transient, bool) else None,
         now=_http.observed_now(exc),
     )
+    if signal is not None and effective_scope == SCOPE_USER_RATE:
+        from kiro_crew.agent_sdk.request_limit import cool_until_wall
+
+        gate_end = cool_until_wall()
+        if gate_end is not None and (signal.retry_at is None or signal.retry_at < gate_end):
+            signal = dataclasses.replace(signal, retry_at=gate_end)
+    return signal
 
 
 __all__ = [
     "SCOPE_DEFAULT",
+    "SCOPE_USER_RATE",
     "SOURCE",
     "classify",
     "classify_raw_error",

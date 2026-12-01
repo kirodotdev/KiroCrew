@@ -42,7 +42,13 @@ import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import batch_guard, kas_approve_for_me, kas_profile, kas_wire
+from kiro_crew.acp import (
+    batch_guard,
+    kas_approve_for_me,
+    kas_profile,
+    kas_wire,
+    request_limit_gate,
+)
 from kiro_crew.acp._dispatch import (
     classify_notification,
     is_unattributed_error_candidate,
@@ -349,6 +355,12 @@ async def prompt(
         # A trust or YOLO grant, or a policy deny, made since the last turn takes
         # approve-for-me off before this prompt runs under it.
         await kas_approve_for_me.settle(self)
+    # Kiro's per-user request limit: wait for the process's gate. A Stop that
+    # lands while the prompt waits ends the turn here, with nothing sent.
+    ticket = await request_limit_gate.admit(self, getattr(self._runtime, "acp_backend", ""))
+    if ticket.aborted:
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
+        return
     turn = self._run_turn(_build, timeout, sign_in_ask=sign_in_ask, prompt_gate=prompt_gate)
     try:
         async for event in turn:
@@ -360,7 +372,10 @@ async def prompt(
                 staged.commit()
             yield event
     finally:
-        await turn.aclose()
+        try:
+            await turn.aclose()
+        finally:
+            ticket.release()
 
 
 def command_is_native(self: AcpSessionHandle, command: str) -> bool:

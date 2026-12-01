@@ -22,7 +22,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew.acp import relaunch_reload, stale_compaction
+from kiro_crew.acp import relaunch_reload, request_limit_gate, stale_compaction
 from kiro_crew.acp.client import AcpClient, AcpError
 from kiro_crew.acp.launch_tuning import switch_barrier
 from kiro_crew.acp.types import (
@@ -491,7 +491,18 @@ async def compact(self: AcpProvider, context: str = "") -> None:
 
 
 async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
-    """Cancel in-flight operation via ACP session/cancel."""
+    """Cancel in-flight operation via ACP session/cancel.
+
+    A prompt still waiting at the request limit gate is ended there, with nothing
+    sent; the stream then ends on a cancelled completion, which is the ack.
+    """
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    # The prompt's owner at the gate: the shared handle, or this direct client.
+    client: Any = self._client
+    owner = client._handle if isinstance(client, AcpSessionProvider) else client
+    if request_limit_gate.abort_waiting(owner):
+        return "acked"
     if not self._client.has_active_turn():
         logger.debug("provider.cancel: no active turn, skip")
         return "no_turn"

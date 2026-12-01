@@ -96,6 +96,7 @@ from kiro_crew.agent_discovery import (
     session_skill_globs,
     warm_project_agent_names,
 )
+from kiro_crew.agent_sdk import request_limit as request_limit_gate  # noqa: F401  (owners read it)
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name  # noqa: F401
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout
@@ -244,6 +245,10 @@ from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.regenerate_swap import (  # noqa: F401
     RegenerateTarget,
     release_regenerate_on_done,
+)
+from kiro_crew.dashboard.chat_turn.request_limit_notice import (
+    _bind_request_limit,
+    _unbind_request_limit,
 )
 from kiro_crew.dashboard.chat_turn.segment_flush import (
     _commit_reveals,
@@ -1171,6 +1176,7 @@ async def _run_chat(
     # turn's task and context) hides the open record from every gate and phase
     # it reaches, and gives it back on the way out.
     _timing_hidden = None if _timed else turn_timing.suspend()
+    _request_limit_binding = None
     try:
         if _timed:
             turn_timing.mark("admit_start")
@@ -1254,6 +1260,10 @@ async def _run_chat(
         # behind this turn, so the session's background helpers (title, tags)
         # cannot delay it from here on: this is the mark they wait for.
         prompt_handed_off(slot)
+        # The request limit gate reads the turn's priority and hold row from this
+        # task's context, undone in ``finally``: a person's own send goes first.
+        # The ``finally`` also settles a hold row that a Stop left pending.
+        _request_limit_binding = _bind_request_limit(turn)
         async for event in event_stream:
             if _timed:
                 turn_timing.mark("first_event")
@@ -1566,6 +1576,7 @@ async def _run_chat(
     finally:
         running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
         _disarm_first_event_notice(turn)
+        _unbind_request_limit(_request_limit_binding)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
         if _timed:

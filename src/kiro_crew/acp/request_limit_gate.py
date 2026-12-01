@@ -1,0 +1,716 @@
+"""One gate, shared by every session in this process, for Kiro's per-user request limit.
+
+Kiro answers HTTP 429 with the reason ``USER_REQUEST_RATE_EXCEEDED`` when one user
+sends requests faster than the limit allows (``user_rate_limit_errors``). The limit
+counts every model and every session of that user, and Kiro publishes no number for
+it. A session that re-sends on its own clock spends the same allowance every other
+session waits for, so the pacing is one decision for the whole process.
+
+Every ``session/prompt`` to a Kiro backend (``kas`` and the kiro-cli harness) asks
+:func:`admit` before it is written. Until Kiro throttles, the gate only counts the
+prompts in flight and holds nothing. A throttle (:func:`note_throttle`, called where
+the error frame is read) does two things for the whole process:
+
+* it opens ONE cool-down, :data:`COOL_BASE_SECS` doubled for each throttled window in
+  a row up to :data:`COOL_MAX_SECS`, with equal jitter. The shared retry schedule
+  (``recovery.policy.LayerPolicy``) draws it. No prompt is admitted until it ends.
+* it caps the prompts in flight at half of what was in flight when the throttle came,
+  never below :data:`FLOOR` (multiplicative decrease). The limit is learned from
+  what the throttles show, not configured.
+
+After the cool-down, waiters start in priority order (:data:`PRIORITY_INTERACTIVE`,
+then :data:`PRIORITY_NORMAL`, then :data:`PRIORITY_BACKGROUND`, FIFO inside one),
+at most one every :data:`SPACING_SECS` while the cap applies, so a recovering limit
+sees a ramp and not the whole queue. A turn a person typed waits out the cool-down
+but is never held by the cap: a person waits only while Kiro refuses everyone.
+Each :data:`GROW_SECS` with no throttle, while the cap holds work back, the cap
+rises by one (additive increase). After :data:`OPEN_AFTER_SECS` with no throttle and
+nobody waiting, the gate forgets the cap and counts only.
+
+The cap is soft: a prompt it alone has held for :data:`MAX_CAP_HOLD_SECS` starts
+anyway, because a turn in flight can be waiting on a sub-agent that waits here.
+
+A throttle that lands inside an open cool-down came from a prompt that was already
+in flight. It does not cut the cap again, or the burst that one window ends would
+take the cap to the floor.
+
+The gate lives in this process, and only a gateway installs it (:func:`install`,
+once the gateway is ready); with none installed every call here holds and records
+nothing. A second
+gateway on the host (a pod) has its own gate. State is guarded by one lock because
+:func:`note_throttle` runs wherever an error frame is parsed; waiters are woken on
+their own event loop.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import logging
+import random
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.recovery.policy import LayerPolicy
+
+logger = logging.getLogger(__name__)
+
+#: A turn a person typed: never held by the cap, only by the cool-down.
+PRIORITY_INTERACTIVE = 0
+#: A chat delivery, fleet wake, cron or app turn: the default.
+PRIORITY_NORMAL = 1
+#: A sub-agent, workflow agent or helper call.
+PRIORITY_BACKGROUND = 2
+_PRIORITY_NAMES = {
+    PRIORITY_INTERACTIVE: "interactive",
+    PRIORITY_NORMAL: "normal",
+    PRIORITY_BACKGROUND: "background",
+}
+
+#: The lowest cap a throttle sets.
+FLOOR = 2
+#: The first cool-down; it doubles for each throttled window in a row.
+COOL_BASE_SECS = 30.0
+#: The longest cool-down drawn.
+COOL_MAX_SECS = 120.0
+#: The cool-down schedule: the shared retry schedule with the two values above. The
+#: throttled windows in a row are its attempt count. The gate never escalates, so
+#: ``max_attempts`` is not read.
+_COOL_SCHEDULE = LayerPolicy(
+    layer="request_limit_gate",
+    trigger="Kiro per-user request limit",
+    max_attempts=1,
+    base_secs=COOL_BASE_SECS,
+    max_secs=COOL_MAX_SECS,
+)
+#: A clean interval that grows the cap by one and ends a throttled streak.
+GROW_SECS = 60.0
+#: No throttle for this long, and nobody waiting: the cap is dropped.
+OPEN_AFTER_SECS = 900.0
+#: While the cap applies, at most one non-interactive start per this many seconds.
+SPACING_SECS = 2.0
+#: A hold this long tells the turn's listener once (a chat appends one notice row).
+NOTICE_AFTER_SECS = 3.0
+#: The cap is soft: a prompt the cap alone has held this long starts anyway. A turn
+#: in flight can wait on a sub-agent that waits at the gate, and a hard cap would
+#: hold both forever. The cool-down is never soft.
+MAX_CAP_HOLD_SECS = 180.0
+#: The longest a waiter sleeps before it reads the state again.
+_RECHECK_SECS = 5.0
+#: Throttle times kept for the status snapshot.
+_RECENT = 256
+
+#: How long a chat turn that Kiro throttled keeps re-sending through the gate
+#: (``agent.request_limit_wait_secs`` overrides it).
+DEFAULT_WAIT_SECS = 900.0
+
+#: Kiro backends: ``kas`` and the kiro-cli harness, whose runtime id is ``""``.
+GATED_BACKENDS = frozenset({ACP_BACKEND_KAS, ACP_BACKEND_KIRO})
+
+_priority: contextvars.ContextVar[int] = contextvars.ContextVar(
+    "kirocrew_request_priority", default=PRIORITY_NORMAL
+)
+_hold_listener: contextvars.ContextVar[Callable[[float], None] | None] = contextvars.ContextVar(
+    "kirocrew_request_hold_listener", default=None
+)
+#: ``(queued, done)``: ``queued()`` when a prompt starts to wait, ``done(waited_ms)``
+#: when it stops, however it stops. A sub-agent pauses its start clock with them.
+_wait_watch: contextvars.ContextVar[tuple[Callable[[], None], Callable[[float], None]] | None] = (
+    contextvars.ContextVar("kirocrew_request_wait_watch", default=None)
+)
+
+
+@contextmanager
+def request_priority(level: int) -> Iterator[None]:
+    """Run the block's Kiro prompts at *level* (a ``PRIORITY_*`` value)."""
+    token = _priority.set(int(level))
+    try:
+        yield
+    finally:
+        _priority.reset(token)
+
+
+@contextmanager
+def hold_listener(listener: Callable[[float], None] | None) -> Iterator[None]:
+    """Call *listener* with the expected wait once when the block's prompt is held."""
+    token = _hold_listener.set(listener)
+    try:
+        yield
+    finally:
+        _hold_listener.reset(token)
+
+
+def current_priority() -> int:
+    return _priority.get()
+
+
+def set_task_wait_watch(queued: Callable[[], None], done: Callable[[float], None]) -> None:
+    """Report the running task's waits at the gate to *queued* and *done*.
+
+    Task-scoped like :func:`set_task_priority`. Each is called on the loop, outside
+    the gate's lock, and an exception from either is logged and dropped.
+    """
+    _wait_watch.set((queued, done))
+
+
+def _call_watch(index: int, *args: Any) -> None:
+    watch = _wait_watch.get()
+    if watch is None:
+        return
+    try:
+        watch[index](*args)
+    except Exception:
+        logger.debug("request limit wait watch failed", exc_info=True)
+
+
+def set_task_priority(level: int) -> None:
+    """Set the priority for the rest of the running task.
+
+    For a task that is one unit of work, such as a sub-agent run: a task runs in its
+    own copy of the context, so the value never reaches the task that started it.
+    """
+    _priority.set(int(level))
+
+
+def bind(
+    level: int,
+    listener: Callable[[float], None] | None = None,
+    watch: tuple[Callable[[], None], Callable[[float], None]] | None = None,
+) -> tuple[Any, Any, Any]:
+    """Set this task's priority, hold listener and wait watch until :func:`unbind`.
+
+    For a caller whose prompts run across a long body that one ``with`` cannot wrap.
+    *watch* is a ``(queued, done)`` pair as :func:`set_task_wait_watch` takes.
+    """
+    return _priority.set(int(level)), _hold_listener.set(listener), _wait_watch.set(watch)
+
+
+def unbind(tokens: tuple[Any, Any, Any]) -> None:
+    priority_token, listener_token, watch_token = tokens
+    for var, token in (
+        (_wait_watch, watch_token),
+        (_hold_listener, listener_token),
+        (_priority, priority_token),
+    ):
+        try:
+            var.reset(token)
+        except ValueError:
+            # Made in another context (a copied one): nothing of this task to undo.
+            logger.debug("request limit gate: token from another context", exc_info=True)
+
+
+#: How long one read of the gate's config keys is reused. Admission runs on the
+#: event loop for every prompt, and a read stats the config files.
+_CONFIG_TTL_SECS = 5.0
+_config_cache: dict[str, tuple[float, Any]] = {}
+
+
+def _config_value(name: str, default: Any) -> Any:
+    """``agent.<name>`` from the live config, or *default* when it cannot be read.
+
+    Read through ``config.load_memo`` at most once per :data:`_CONFIG_TTL_SECS`.
+    """
+    now = time.monotonic()
+    cached = _config_cache.get(name)
+    if cached is not None and now - cached[0] < _CONFIG_TTL_SECS:
+        return cached[1]
+    try:
+        from kiro_crew.config import load_memo
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        value = load_memo.memoized(
+            f"agent.{name}", KiroCrewConfig.load, lambda cfg: getattr(cfg.agent, name, default)
+        )
+    except Exception:
+        logger.debug("request limit gate: agent.%s unreadable", name, exc_info=True)
+        value = default
+    _config_cache[name] = (now, value)
+    return value
+
+
+def gate_enabled() -> bool:
+    """``agent.request_limit_gate``; on when the config cannot be read."""
+    return _config_value("request_limit_gate", True) is not False
+
+
+def wait_secs() -> float:
+    """``agent.request_limit_wait_secs``, clamped to 0..86400."""
+    try:
+        value = float(_config_value("request_limit_wait_secs", DEFAULT_WAIT_SECS))
+    except (TypeError, ValueError):
+        return DEFAULT_WAIT_SECS
+    return min(max(value, 0.0), 86400.0)
+
+
+@dataclass(eq=False)
+class _Waiter:
+    priority: int
+    seq: int
+    owner: object
+    loop: asyncio.AbstractEventLoop
+    event: asyncio.Event
+    since: float
+    aborted: bool = False
+
+
+@dataclass
+class Ticket:
+    """One admitted (or aborted) prompt. :meth:`release` when the prompt ends."""
+
+    gate: RequestLimitGate | None
+    counted: bool = False
+    aborted: bool = False
+    waited_secs: float = 0.0
+    _released: bool = field(default=False, repr=False)
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        if self.counted and self.gate is not None:
+            self.gate._release()
+
+
+class RequestLimitGate:
+    """The process's admission state for Kiro prompts. See the module docstring."""
+
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        rng: random.Random | None = None,
+        enabled: Callable[[], bool] = gate_enabled,
+    ) -> None:
+        self._clock = clock
+        self._wall = wall
+        self._rng = rng or random.Random()
+        self._enabled = enabled
+        self._lock = threading.Lock()
+        self._seq = 0
+        self.in_flight = 0
+        self.limit: int | None = None
+        self.cool_until = 0.0
+        self.streak = 0
+        self.last_throttle_at: float | None = None
+        self._last_grow_at = 0.0
+        self._last_admit_at = float("-inf")
+        self._waiters: list[_Waiter] = []
+        self._throttle_walls: deque[float] = deque(maxlen=_RECENT)
+        self.throttles_total = 0
+
+    # -- reports -------------------------------------------------------------
+
+    def note_throttle(self) -> None:
+        """Kiro throttled one request for the per-user limit."""
+        with self._lock:
+            now = self._clock()
+            self._throttle_walls.append(self._wall())
+            self.throttles_total += 1
+            if now < self.cool_until:
+                # Same window: an in-flight prompt's throttle. The end does not move.
+                self.last_throttle_at = now
+                self._wake_all()
+                return
+            clean_since = max(self.cool_until, self.last_throttle_at or 0.0)
+            in_streak = self.last_throttle_at is not None and now - clean_since < GROW_SECS
+            self.streak = self.streak + 1 if in_streak else 1
+            basis = self.in_flight if self.limit is None else min(self.limit, self.in_flight)
+            self.limit = max(FLOOR, basis // 2)
+            self.cool_until = now + _COOL_SCHEDULE.backoff_secs(self.streak, rng=self._rng)
+            self.last_throttle_at = now
+            self._last_grow_at = self.cool_until
+            limit, cool_secs, streak, in_flight = (
+                self.limit,
+                self.cool_until - now,
+                self.streak,
+                self.in_flight,
+            )
+            self._wake_all()
+        logger.warning(
+            "Kiro per-user request limit: %d prompt(s) in flight; cooling for %.0fs, "
+            "then at most %d in flight (throttled window %d in a row)",
+            in_flight,
+            cool_secs,
+            limit,
+            streak,
+        )
+
+    # -- admission -----------------------------------------------------------
+
+    async def admit(self, owner: object, backend: str, priority: int | None = None) -> Ticket:
+        """Wait until a prompt of *owner* on *backend* may be written.
+
+        A backend outside :data:`GATED_BACKENDS` is never counted or held. A
+        :class:`Ticket` with ``aborted`` set means :meth:`abort` ended the wait:
+        nothing may be sent. Cancelling the awaiting task leaves the queue too.
+        """
+        if (backend or "") not in GATED_BACKENDS:
+            return Ticket(None)
+        level = current_priority() if priority is None else int(priority)
+        loop = asyncio.get_running_loop()
+        enabled = self._enabled()
+        with self._lock:
+            now = self._clock()
+            self._maintain(now)
+            queued_ahead = level != PRIORITY_INTERACTIVE and any(
+                w.priority != PRIORITY_INTERACTIVE and not w.aborted for w in self._waiters
+            )
+            if not enabled or (not queued_ahead and self._eligible_now(level, now)):
+                self._admit_locked(now, level)
+                return Ticket(self, counted=True)
+            self._seq += 1
+            waiter = _Waiter(level, self._seq, owner, loop, asyncio.Event(), now)
+            self._waiters.append(waiter)
+        listener = _hold_listener.get()
+        told = False
+        admitted = False
+        _call_watch(0)
+        try:
+            while True:
+                enabled = self._enabled()
+                with self._lock:
+                    now = self._clock()
+                    self._maintain(now)
+                    if waiter.aborted:
+                        return Ticket(self, aborted=True, waited_secs=now - waiter.since)
+                    if not enabled or self._may_go(waiter, now):
+                        self._waiters.remove(waiter)
+                        self._admit_locked(now, level)
+                        admitted = True
+                        return Ticket(self, counted=True, waited_secs=now - waiter.since)
+                    pause = self._next_check(waiter, now)
+                    expected = max(0.0, self.cool_until - now)
+                    waited = now - waiter.since
+                    waiter.event.clear()
+                if listener is not None and not told and waited >= NOTICE_AFTER_SECS:
+                    told = True
+                    try:
+                        listener(expected)
+                    except Exception:
+                        logger.debug("request limit hold listener failed", exc_info=True)
+                if not told and listener is not None:
+                    pause = min(pause, max(0.05, NOTICE_AFTER_SECS - waited))
+                try:
+                    await asyncio.wait_for(waiter.event.wait(), timeout=pause)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            if not admitted:
+                with self._lock:
+                    if waiter in self._waiters:
+                        self._waiters.remove(waiter)
+                    self._wake_all()
+            _call_watch(1, max(0.0, self._clock() - waiter.since) * 1000.0)
+
+    def abort(self, owner: object) -> bool:
+        """End the wait of *owner*'s prompt, if one waits; True when one did."""
+        with self._lock:
+            for waiter in self._waiters:
+                if waiter.owner is owner and not waiter.aborted:
+                    waiter.aborted = True
+                    self._wake(waiter)
+                    return True
+        return False
+
+    def is_waiting(self, owner: object) -> bool:
+        with self._lock:
+            return any(w.owner is owner and not w.aborted for w in self._waiters)
+
+    def poke(self) -> None:
+        """Make every waiter read the state again (a config flip, a test's clock step)."""
+        with self._lock:
+            self._wake_all()
+
+    def cool_remaining(self) -> float:
+        with self._lock:
+            return max(0.0, self.cool_until - self._clock())
+
+    def cool_until_wall(self) -> float | None:
+        """The cool-down's end in wall-clock seconds, or None when none is open."""
+        with self._lock:
+            left = self.cool_until - self._clock()
+            return self._wall() + left if left > 0 else None
+
+    def _release(self) -> None:
+        with self._lock:
+            self.in_flight = max(0, self.in_flight - 1)
+            self._wake_all()
+
+    # -- rules (lock held) ---------------------------------------------------
+
+    def _eligible_now(self, level: int, now: float) -> bool:
+        if now < self.cool_until:
+            return False
+        if level == PRIORITY_INTERACTIVE or self.limit is None:
+            return True
+        return self.in_flight < self.limit and now - self._last_admit_at >= SPACING_SECS
+
+    def _may_go(self, waiter: _Waiter, now: float) -> bool:
+        if now >= self.cool_until and now - max(waiter.since, self.cool_until) >= MAX_CAP_HOLD_SECS:
+            return True
+        if not self._eligible_now(waiter.priority, now):
+            return False
+        if waiter.priority == PRIORITY_INTERACTIVE:
+            return True
+        ahead = [w for w in self._waiters if w.priority != PRIORITY_INTERACTIVE and not w.aborted]
+        return min(ahead, key=lambda w: (w.priority, w.seq)) is waiter
+
+    def _next_check(self, waiter: _Waiter, now: float) -> float:
+        if now < self.cool_until:
+            return max(0.05, min(self.cool_until - now, _RECHECK_SECS))
+        if self.limit is not None and waiter.priority != PRIORITY_INTERACTIVE:
+            gap = SPACING_SECS - (now - self._last_admit_at)
+            if gap > 0:
+                return max(0.05, min(gap, _RECHECK_SECS))
+        return _RECHECK_SECS
+
+    def _admit_locked(self, now: float, level: int) -> None:
+        self.in_flight += 1
+        if level != PRIORITY_INTERACTIVE:
+            self._last_admit_at = now
+
+    def _maintain(self, now: float) -> None:
+        if self.limit is None or now < self.cool_until:
+            return
+        last = self.last_throttle_at or 0.0
+        if now - last >= OPEN_AFTER_SECS and not self._waiters:
+            self.limit = None
+            self.streak = 0
+            return
+        if now - self._last_grow_at >= GROW_SECS:
+            self._last_grow_at = now
+            held = any(w.priority != PRIORITY_INTERACTIVE for w in self._waiters)
+            if held or self.in_flight >= self.limit:
+                self.limit += 1
+            if now - last >= GROW_SECS:
+                self.streak = 0
+
+    def _wake(self, waiter: _Waiter) -> None:
+        try:
+            waiter.loop.call_soon_threadsafe(waiter.event.set)
+        except RuntimeError:
+            pass  # the waiter's loop is closed; its task is gone
+
+    def _wake_all(self) -> None:
+        for waiter in self._waiters:
+            self._wake(waiter)
+
+    # -- status --------------------------------------------------------------
+
+    def snapshot(self) -> dict[str, Any]:
+        """Plain numbers for ``resource_status`` and logs."""
+        enabled = self._enabled()
+        with self._lock:
+            now = self._clock()
+            self._maintain(now)
+            wall = self._wall()
+            waiting = {name: 0 for name in _PRIORITY_NAMES.values()}
+            for w in self._waiters:
+                if not w.aborted:
+                    waiting[_PRIORITY_NAMES.get(w.priority, "normal")] += 1
+            cool = max(0.0, self.cool_until - now)
+            if cool > 0:
+                state = "cooling"
+            elif self.limit is not None:
+                state = "capped"
+            else:
+                state = "open"
+            return {
+                "enabled": bool(enabled),
+                "state": state,
+                "in_flight": self.in_flight,
+                "limit": self.limit,
+                "cool_remaining_secs": round(cool, 1),
+                "waiting": waiting,
+                "throttles_10m": sum(1 for t in self._throttle_walls if wall - t <= 600),
+                "throttles_total": self.throttles_total,
+                "last_throttle_age_secs": (
+                    None if self.last_throttle_at is None else round(now - self.last_throttle_at)
+                ),
+            }
+
+
+_gate_lock = threading.Lock()
+_gate: RequestLimitGate | None = None
+
+
+def snapshot() -> dict[str, Any] | None:
+    """The installed gate's :meth:`RequestLimitGate.snapshot`, or None with no gate."""
+    current = _gate
+    if current is None:
+        return None
+    try:
+        return current.snapshot()
+    except Exception:
+        logger.debug("request limit gate: snapshot failed", exc_info=True)
+        return None
+
+
+def status_lines(state: dict[str, Any] | None) -> list[str]:
+    """The ``resource_status`` lines for one :func:`snapshot`; none for no state."""
+    if not state:
+        return []
+    head = "Kiro request limit (one gate for every Kiro prompt in the gateway):"
+    if not state.get("enabled", True):
+        return [head, "  Off (agent.request_limit_gate=false): every prompt is sent at once"]
+    waiting = state.get("waiting") or {}
+    queued = sum(int(v) for v in waiting.values() if isinstance(v, int))
+    in_flight = state.get("in_flight", 0)
+    if state.get("state") == "cooling":
+        now = (
+            f"  Cooling for {state.get('cool_remaining_secs', 0):.0f} s after a throttle; "
+            f"then at most {state.get('limit')} prompts in flight"
+        )
+    elif state.get("state") == "capped":
+        now = f"  At most {state.get('limit')} prompts in flight, learned from throttles"
+    else:
+        now = "  Open: no throttle seen recently, nothing is held"
+    lines = [head, now, f"  In flight: {in_flight}   waiting: {queued}"]
+    if queued:
+        lines[-1] += (
+            f" (typed {waiting.get('interactive', 0)}, other {waiting.get('normal', 0)}, "
+            f"sub-agents {waiting.get('background', 0)})"
+        )
+    age = state.get("last_throttle_age_secs")
+    if age is not None:
+        lines.append(
+            f"  Throttles: {state.get('throttles_10m', 0)} in the last 10 min, "
+            f"{state.get('throttles_total', 0)} since start; the last {age} s ago"
+        )
+    return lines
+
+
+def install(value: RequestLimitGate | None = None) -> RequestLimitGate:
+    """Install the process's one gate (the gateway does once it is ready) and return it.
+
+    Until a gate is installed, :func:`admit` holds nothing and :func:`note_throttle`
+    records nothing, so a library caller or a test that never boots a gateway keeps
+    today's sends exactly.
+    """
+    global _gate
+    with _gate_lock:
+        if value is not None or _gate is None:
+            _gate = value or RequestLimitGate()
+        return _gate
+
+
+def uninstall() -> None:
+    """Drop the installed gate and the cached config reads (gateway shutdown, tests)."""
+    global _gate
+    with _gate_lock:
+        _gate = None
+    _config_cache.clear()
+
+
+def gate() -> RequestLimitGate | None:
+    """The installed gate, or None."""
+    return _gate
+
+
+async def admit(owner: object, backend: str) -> Ticket:
+    """:meth:`RequestLimitGate.admit` on the installed gate; admits at once with none."""
+    current = _gate
+    if current is None:
+        return Ticket(None)
+    return await current.admit(owner, backend)
+
+
+def note_throttle() -> None:
+    """Report one per-user throttle; never raises into the error path."""
+    current = _gate
+    if current is None:
+        return
+    try:
+        current.note_throttle()
+    except Exception:
+        logger.warning("request limit gate: throttle report failed", exc_info=True)
+
+
+def abort_waiting(owner: object) -> bool:
+    """End *owner*'s wait at the gate; True when it was waiting."""
+    current = _gate
+    return False if current is None else current.abort(owner)
+
+
+def active() -> bool:
+    """Whether a gate is installed and ``agent.request_limit_gate`` is on."""
+    return _gate is not None and gate_enabled()
+
+
+def cool_until_wall() -> float | None:
+    """The open cool-down's end in wall-clock seconds, or None (none open, or no gate)."""
+    current = _gate
+    if current is None or not gate_enabled():
+        return None
+    return current.cool_until_wall()
+
+
+def recovery_open(
+    exc: BaseException, ladder_started_at: float, *, now: float | None = None
+) -> bool:
+    """Whether a chat turn Kiro throttled for the per-user limit keeps re-sending.
+
+    True while :func:`wait_secs` has not passed since the ladder's first retry
+    (*ladder_started_at*, ``time.monotonic()``; ``0.0`` is no ladder) and the gate is
+    active. Every re-send waits at the gate, so this extends only how long the turn
+    keeps its place, never how fast it sends.
+    """
+    if getattr(exc, "user_rate_limit", False) is not True or ladder_started_at <= 0.0:
+        return False
+    if not active():
+        return False
+    current = time.monotonic() if now is None else now
+    return (current - ladder_started_at) < wait_secs()
+
+
+def retry_delay(fallback: float) -> float:
+    """The chat ladder's pause before a re-send for the per-user limit.
+
+    With the gate active it holds the re-send for the rest of the cool-down, so the
+    ladder waits only what is left of it, at least 1 s; else *fallback*, the ladder's
+    own curve.
+    """
+    current = _gate
+    if current is None or not gate_enabled():
+        return fallback
+    return max(1.0, current.cool_remaining())
+
+
+__all__ = [
+    "DEFAULT_WAIT_SECS",
+    "FLOOR",
+    "GATED_BACKENDS",
+    "PRIORITY_BACKGROUND",
+    "PRIORITY_INTERACTIVE",
+    "PRIORITY_NORMAL",
+    "RequestLimitGate",
+    "Ticket",
+    "abort_waiting",
+    "active",
+    "admit",
+    "bind",
+    "cool_until_wall",
+    "current_priority",
+    "gate",
+    "gate_enabled",
+    "hold_listener",
+    "install",
+    "note_throttle",
+    "recovery_open",
+    "request_priority",
+    "retry_delay",
+    "set_task_priority",
+    "set_task_wait_watch",
+    "snapshot",
+    "status_lines",
+    "unbind",
+    "uninstall",
+    "wait_secs",
+]
