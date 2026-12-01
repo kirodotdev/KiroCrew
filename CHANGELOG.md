@@ -2,6 +2,36 @@
 
 All notable changes to KiroCrew are documented in this file.
 
+## [0.15.0] - 2026-11-30
+
+Kiro Crew 0.15.0 is a short line after 0.14.0 that brings Bot chats on Kiro CLI back, shows Claude thinking again and adds text styles to the canvas. Most of it is fixes for MCP servers, channels and Windows, plus new seams for app builders.
+
+### Canvas, memory and sign-ins
+
+- **Canvas styles**: on the Artifacts page's canvas, shapes and stickies gain Bold and Strikethrough buttons, Cmd+B, I, U and Shift+X (Ctrl on Windows and Linux) set bold, italic, underline and strikethrough on any box, and right-clicking a selection offers Set as default style and Reset default style, so new shapes, stickies and text boxes start in the style you chose.
+- **Memory stays current**: Settings > Memory reads itself again when you come back to it and every 30 seconds while it is shown, so changes made from a terminal appear without taking focus from an open draft.
+- **Sign in from the menu**: a Kiro Agent chat whose MCP server is waiting for a sign-in shows a Sign in item for that server in the session menu's MCP list, and when Feishu or Webex has no allowed user set the session's connect menu offers Add your Feishu open_id or Add your Webex email, which opens that channel in Settings > Messaging Channels at the allow list.
+
+### For app builders
+
+- **Wildcard API paths**: an app's `permissions.api` entry can use `*` as one path segment, such as `/api/crons/*/enable`, and the trust prompt and the app's page explain what it covers.
+- **More of the SDK**: App SDK levels 21 and 22 let app backends call the gateway's own file and path helpers, including retrying reads and renames on Windows, owner-only files, lock files, Node lookup and cleanup of git's leftover temporary pack files, and level 24 lets an app open chat slots on a named agent and folder, list them, read their status, switch their model and revoke their trust.
+- **Clearer refusals**: an app, or a cron job or sub-agent it owns, that calls the workflow routes gets a refusal that says why, and an app's goal loop that meets an unreadable install record skips that one run instead of stopping for good.
+
+### Notable fixes
+
+**Bots and harnesses.** On the Kiro CLI harness Bot chats start again instead of failing with "Agent mode 'kirocrew-mate-conductor' is not available", and on the Claude Code harness thinking shows again with claude-agent-acp 0.107.0. Sessions on the OpenAI Responses provider that mount the Bot tools answer again instead of replying empty, and a Bot's own chat on Claude Code, Codex or pi starts only the MCP servers Kiro Crew mounts, not the ones in that harness's own config. The first Bot is named Bot everywhere it is listed, and the Crew API reads a Bot as busy while a channel turn runs as it.
+
+**MCP servers.** Turning sharing on for several servers, or Enable all shareable, restarts the MCP broker once instead of once per server, and a server whose entry sets `"x-kirocrew-session-label": true` is never shared, with its MCP Servers row saying why. On Kiro Agent a server whose start failed on a shared engine is retried at the next turn, a `hooks.auto_deny_tools` rule on one tool no longer makes the server's other tools ask after a restart, and an agent spec that cannot be read fails with a message naming the agent, the harness and the fix.
+
+**Chat and the dashboard.** A chat turn whose request times out before any reply is retried and then moved to the fallback model instead of ending on an error, two tabs on one conversation share one model and reasoning effort, and a link to a closed session resumes it even while another session is open. Settings > About shows exactly one Restart, the Git panel says when Git refuses a repository another user owns and points to Git's safe.directory setting, and Escape clears every notification banner at once.
+
+**Channels and sharing.** A long reply split across Discord, Telegram, Feishu or Teams posts no longer cuts a link in half, a Slack reply with a table edited in after the stream stays a table, and a WeCom picture stays visible in the dashboard. While a person you share Slack access with drives a conversation, your other conversations, memory, lessons, artifacts, runs and schedules stay out of reach of that turn's tools, and in a Shared Crew chat a turn answers the message its own send wrote. A Conductor Mode chat on Codex gets its work ledger, and a channel Stop now cancels your own message still waiting for its turn.
+
+**Remote Crew and security.** Cancel or Skip sign-in on a Remote Crew launch is kept across a gateway restart, `kirocrew cloud launch -y` no longer starts a second sign-in code, and the Remote Crews list backs off while it is empty or failing. `tunnel.relay_lease_url` now accepts only the built-in Kiro lease hosts, hosts listed in `KIROCREW_RELAY_LEASE_HOSTS`, or loopback, and on Kiro Agent a chat no longer receives the skills of a checkout you have not trusted.
+
+**Windows and languages.** On Windows, Computer Use pressing a native button now clicks it, Kiro Crew's own commands start programs from PATH and never from the current folder, an `hooks.auto_approve_tools` entry no longer also approves the command with `/` swapped for `\`, and disabling or updating an app stops its whole backend tree. A knowledge library or `config.json` briefly held by a scanner no longer stops the gateway or marks the config degraded. German pages address you as du and Hindi, Bengali and French pages use the informal form in the places that still used the formal one, and the desktop app ships a third-party notices file listing its bundled Python packages and their licenses.
+
 ## [0.14.0] - 2026-11-24
 
 Kiro Crew 0.14.0 makes everything you have said findable with Search all chats and Search this chat, adds a canvas to Artifacts, gives memory its own page in Settings, and lets Kiro Crew run with no dashboard at all, through a headless gateway and a Crew API that answers OpenAI style clients and keeps conversations. Slack now folds a message you send mid-reply into the running reply, can hand a whole channel to one Bot and keeps a live board of a code channel's helper agents, Remote Crew is on by default, an update of your own channel installs with one click, and MCP servers are shared across chats on their own. Kiro Agent runs on its built-in engine once you sign in, an agent can ask you for short-lived AWS access instead of guessing at profiles, and Google Antigravity joins the harnesses.
