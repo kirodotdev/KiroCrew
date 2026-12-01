@@ -555,6 +555,12 @@ After the three gates, each provider has its own precondition and failure frame:
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and
   `stt_native_probe_crashed` ([Native preflight and the load fuse](#native-preflight-and-the-load-fuse)).
+  The detail of `stt_extra_missing` and `stt_no_wheel_for_platform`, which
+  `kirocrew doctor` prints as its fix, names the gateway's own interpreter
+  (`extras.pip_install_command`, `<python> -m pip install ...`), so it installs
+  where the gateway imports the recogniser. Where that command cannot run
+  (`extras.pip_install_channel_available` is false), it keeps the bare
+  `pip install ...` of `extras.install_hint`.
 - **apple**: `apple_speech.availability()` decides, and separates "this macOS
   cannot run it" from "the Swift toolchain is missing", because only the second
   has a fix. Past that, `StreamTranscribe.swift` checks the locale against the
