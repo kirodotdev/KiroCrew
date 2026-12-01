@@ -6195,7 +6195,35 @@ conductor, a Bot's or not, can also ask before it dispatches with
 conducting worker, else the named agent's spec in the caller's project -- the
 server names, or for a `query` a yes or no with the matching servers or tools
 and the switched-on gateway servers the worker lacks
-(`mate_capability_catalog.lookup`, names only, 30 per list then a count). No
+(`mate_capability_catalog.lookup`, names only, 30 per list then a count). A
+`query` is answered for skills too, because a conductor's own skill scope is its
+mapping and it cannot see a skill only its worker reaches: the matching skill
+keys in the worker's scope (`skills`) and the installed
+ones outside it (`gateway_only_skills`), with who adds one -- the Bot's own
+Abilities for a Bot's worker (`skill_added_by: bot`), else the agent whose
+mapping the worker runs on (`skill_agent`; the stock worker mirrors the default
+agent's). The worker's scope is read as `session_create(skills=...)` reads a
+child's (`agent_discovery.child_skill_globs`, then the loader's keys under it;
+`worker_capabilities._worker_skill_keys`), on the harness the worker starts on
+(a Bot's worker on its Bot's backend, `mate_worker.crewmate_worker_backend`,
+unless the caller names one). So the answer follows the worker's real scope: a
+Bot with no skill added reaches the whole catalog; an
+unmapped custom agent on Kiro CLI beside a `~/.kiro/skills` or trusted workspace
+tree reaches only those trees; a Bot with skills added reaches only those. A
+Bot's worker never runs on Kiro CLI (`mate_worker.worker_kit_backend_refusal`).
+On KAS the skills KAS loads by itself count too
+(`agent_sdk.harness_skills.self_loaded_skill_names`, read from the scope KAS's
+own deny rule is built from): the default trees for a worker no rule narrows,
+and for a mapped worker the skills its own `permissions` allow by name. KAS
+names a skill by its front matter and the catalog by its key, so a catalog skill
+KAS loads under that name is reached, never offered for mapping. `worker_has`
+stays the server and tool answer: a skill match is reported beside it and never
+turns a missing server into a yes. Keys only, 30 per list
+then a count, listed whole or counted (`skills_unlisted`), never a description,
+a path or a body, and no skill is loaded into the caller
+(`mate_capability_catalog.lookup_skills`). A scope that cannot be resolved, or a
+catalog still building, answers `skills_unread` instead of a "no"
+(`test/test_worker_capabilities_skills.py`). No
 prompt names it; its description is deferred like every tool's. The gateway
 adds nothing to a reply that says something is unavailable; the hand-off note
 above already shows the catalog. Once the catalog
