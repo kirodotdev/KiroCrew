@@ -463,13 +463,14 @@ finishes after its caller was cancelled is released there: the `Confined` fds
 closed, the folder removed.
 `workspace_tools` starts each command in a session of its own, which the group
 stop does not reach. It runs unchanged from every other remote workspace: its
-SIGTERM retirement unwinds a running command (`_unwind`, coreutils `timeout`
-signalling the command's group). A `run_command` also signals its own group
-(`_signal_group`: TERM, then KILL after the grace) on a host without `timeout`,
-such as stock macOS, so a background job it started does not outlive it; the
-guest file cannot import `platform_compat_kill`, so that one `os.killpg` site is
-counted in `test_kill_chokepoint_ratchet.py`. Whatever is left in the sandbox
-ends with the tool server's own PID namespace. Pinned by
+SIGTERM retirement unwinds a running command (`_unwind`). When a `run_command` is
+unwound (retired on any host, or timed out on a host without `timeout` such as
+stock macOS), it signals its own group (`_stop_group`: TERM, then KILL to whatever
+is left of the group after the grace, even when the shell itself exited on TERM),
+so a background job it started does not outlive it. The guest file cannot import
+`platform_compat_kill`, so that one `os.killpg` site is a maintainer-accepted
+entry in `test_kill_chokepoint_ratchet.py`. Whatever is left in the sandbox ends
+with the tool server's own PID namespace. Pinned by
 `test_connected_computers_broker.py`.
 
 A connected-computer workspace attachment that fails or is cancelled closes all
@@ -1294,7 +1295,8 @@ equal text. HEAD blobs are streamed with at most
 `MAX_READ_BYTES + 1` bytes retained; reaching that bound stops the read, and a
 timeout keeps the same 30-second cleanup as the other Git reads. Every Git read
 runs under coreutils `timeout`, as `run_command` does, so the stop reaches the
-read's whole process group; the guest itself calls no kill primitive. The status
+read's whole process group; a Git read never signals the group itself (only an
+unwound `run_command` does). The status
 and history reads are streamed to the same bound, so one huge commit subject or
 untracked list is never buffered whole. When `timeout` is present but `git` is
 not, the read still reports "git is not installed".

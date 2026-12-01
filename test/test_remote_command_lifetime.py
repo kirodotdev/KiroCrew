@@ -99,6 +99,24 @@ def test_a_group_that_ignores_term_is_killed_after_the_grace(
 
 
 @posix_groups
+def test_a_child_that_ignores_term_is_killed_after_the_shell_exits(
+    tmp_path, monkeypatch, no_coreutils_timeout
+):
+    # The shell exits on TERM; only its child ignores it, so only the group KILL ends it.
+    monkeypatch.setattr(wt, "_KILL_GRACE_SECS", 0.2)  # flake-ok: the grace must lapse to test KILL
+    marker = tmp_path / "bg.pid"
+    ws = wt.Workspace(str(tmp_path))
+    cmd = f"(trap '' TERM; sleep 300) & echo $! > {marker}; wait"
+    out = ws.run_command(cmd, timeout=1)  # flake-ok: the command must time out
+    assert out.endswith("[timed out after 1s]")
+    pid = _background_pid(marker)
+    try:
+        _wait_dead(pid)
+    finally:
+        _reap_leftover(pid)
+
+
+@posix_groups
 def test_a_retired_command_takes_its_whole_group_with_it(
     tmp_path, monkeypatch, no_coreutils_timeout
 ):
@@ -169,7 +187,7 @@ def test_the_tail_never_holds_more_than_its_limit():
 
 
 def test_a_command_runs_under_coreutils_timeout_when_present(tmp_path, monkeypatch):
-    # The guest calls no kill primitive: timeout signals the command's group itself.
+    # On expiry timeout signals the command's group; the guest signals it only on unwind.
     seen = []
     real_popen = subprocess.Popen
 
