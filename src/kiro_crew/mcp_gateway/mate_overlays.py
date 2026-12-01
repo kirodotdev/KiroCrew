@@ -205,10 +205,10 @@ def list_mate_sources(mate_dir: Path) -> MateSources:
     spec and that the crewmate owner record names (an id this instance wrote).
     Skipped with a log line, and treated as absent rather than as a doubt: a
     symlinked or non-folder *mate_dir*, a symlinked file, a name that is not its
-    Bot's own file, and an id the record does not name. The set stays complete (cacheable) and sets no
-    ``live_incomplete``, as the agents loop treats a source its hardened reader
-    refuses. Only an unreadable listing or owner record makes it incomplete.
-    Blocking.
+    Bot's own file, and an id the record does not name. The set stays complete
+    (cacheable) and sets no ``live_incomplete``, as the agents loop treats a
+    source its hardened reader refuses. Only an unreadable listing or owner
+    record makes it incomplete. Blocking.
     """
     from kiro_crew.agent_spec_format import iter_agent_spec_files_strict
 

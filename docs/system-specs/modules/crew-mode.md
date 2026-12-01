@@ -4729,8 +4729,9 @@ declares (the KAS projection, the worker merge). A reader that lists the folder
 maps each file name back to its id (`mate_config.mate_id_of_file`: the overlay
 pass, the platform-server repair) and skips an escaped name while a bare file
 holds its id (`test/test_mate_file_device_names.py`). Instances with separate
-data homes can share one Kiro home, so the writer records which data home wrote each file (`~/.kiro/mates/owners.json`)
-and never replaces one another instance wrote. The owner check and both writes
+data homes can share one Kiro home, so the writer records which data home wrote
+each file (`~/.kiro/mates/owners.json`) and never replaces one another instance
+wrote. The owner check and both writes
 run under one cross-process lock (`mates/owners.lock`), so two instances
 writing one name at once cannot both pass the check
 (`test/test_mate_owned_config.py`). A file with no entry at all was written
@@ -4743,9 +4744,11 @@ already on the conductor. A name the set does not know at all (a file another
 process wrote) is rescanned before the answer off the loop. On the loop a rescan
 is scheduled and the answer is two file stats, never a directory scan
 (`mate_worker._mate_file_on_disk`): mate-owned when the Bot's file
-(`mate_config.mate_config_path(<name>)`) exists and `~/.kiro/agents/<name>.json`
-does not, so a Bot created a moment ago chats on the conductor, never on its own file, and a user-level agent of that
-name stays itself. A `member` record whose `template_id` names the Bot's
+(`mate_config.mate_config_path(<name>)`) is a regular file and
+`~/.kiro/agents/<name>.json` is not (on Windows the user-level `Nul.json` stats as the NUL
+device, which is no file), so a Bot created a moment ago chats on the
+conductor, never on its own file, and a user-level agent of that name stays
+itself. A `member` record whose `template_id` names the Bot's
 own file is read as the conductor (`mate_worker.member_chat_template`) by the
 chat, the hand-off (`_dispatching_crewmate`) and `is_conductor_execution` alike
 (`test/test_mate_conductor_every_create_path.py`). With the config at hand, the
