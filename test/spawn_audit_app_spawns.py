@@ -550,15 +550,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # lifecycle scripts). Same class as npm_preflight.py::probe, whose npm
         # spawn is listed above.
         "apps/builtins/dev_fleet/npm_preflight.py::_frontend_tree_complete",
-        # Foreground last-resort restart (Make Live on hosts with no drivable
-        # service manager): a detached `kirocrew restart --port <marker port>`,
-        # fixed argv whose binary is validated (basenamed kirocrew, absolute,
-        # executable) from the gateway's own keystone-fenced run-marker or
-        # shutil.which — never agent input. Deliberately NOT sandboxed for the
-        # same reason as cli_server_restart.py::_spawn_detached_gateway above: the child
-        # must outlive and REPLACE the gateway (kill + respawn + own session),
-        # which a scoped/sandboxed child cannot do.
-        "apps/builtins/dev_fleet/gateway_service.py::default_detached_spawn",
         # TEST-ONLY, and the spawn IS the thing under test: the crew bundle
         # curator's contract (PACKAGING-CONTRACT T1) is a COMMAND -- `python -m
         # packaging.build ... ` printing `SMC_BUNDLE_JSON=<path>` as its last

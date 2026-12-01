@@ -149,7 +149,12 @@ _BOUNDED_CONTROL_FIELDS = (
     "body is a fixed set of control fields (an identifier, a flag, a number, a "
     "short name), so the shared 64 KB ceiling is right and is applied"
 )
+_BOUNDED_SIZED_TO_BODY = (
+    "body is a few short control fields, so a per-route cap sized to the largest "
+    "legitimate body, below the shared default, is applied"
+)
 _CAP_REASONS = {
+    _BOUNDED_SIZED_TO_BODY,
     _UNBOUNDED_USER_CONTENT,
     _CONTROL_FIELDS_CAP_PENDING,
     _BOUNDED_BY_DEFAULT,
@@ -185,6 +190,11 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "chat_voice.py::api_voice_synthesize": ("<default>", _BOUNDED_BY_DEFAULT),
     "chat_voice.py::api_voice_cancel": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/feedback.py::api_feedback_submit": ("<default>", _BOUNDED_BY_DEFAULT),
+    # The live-target cutover takes a path, two flags and an optional staged path;
+    # a removal lease call takes one path or one token. Both read at 32 KiB: two paths
+    # of up to 4096 characters, JSON-escaped, and two flags.
+    "handlers/gateway_cutover.py::api_gateway_cutover": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    "handlers/gateway_cutover.py::_lease_field": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     # One diagram source; 64 KB is four times the largest PlantUML source the
     # redactor decodes (``_PLANTUML_SOURCE_CAP``).
     "handlers/plantuml_render.py::api_plantuml_svg": ("<default>", _BOUNDED_BY_DEFAULT),

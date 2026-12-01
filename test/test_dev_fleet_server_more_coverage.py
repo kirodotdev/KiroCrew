@@ -889,7 +889,7 @@ async def test_restart_gateway_refuses_when_cutover_committed(monkeypatch):
     out = await live._restart_gateway()
 
     assert out["ok"] is False
-    assert "Make Live cutover is in progress" in out["error"]
+    assert "cutover is in progress" in out["error"]
 
 
 @pytest.mark.asyncio
@@ -902,7 +902,7 @@ async def test_restart_gateway_refuses_while_make_live_lock_held(monkeypatch):
         out = await live._restart_gateway()
 
     assert out["ok"] is False
-    assert "Make Live cutover is in progress" in out["error"]
+    assert "cutover is in progress" in out["error"]
 
 
 @pytest.mark.asyncio

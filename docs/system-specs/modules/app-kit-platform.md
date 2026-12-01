@@ -8630,7 +8630,10 @@ level 32 adds `permissions.githubCli` with `ctx.github_cli`, the gateway running
 own `gh` commands from a frozen catalog with the person's `gh` login (§50);
 level 33 adds `ctx.aws_cli`, the AWS CLI through the gateway's chokepoint with paid calls
 under the operator's recorded consent, behind `permissions.awsCli`, core's own transfer
-staging root, and the seam providers of a tree adopted under pin trust (§51, §30).
+staging root, and the seam providers of a tree adopted under pin trust (§51, §30);
+level 34 adds the live-target routes under `/api/gateway/live-target`, the cutover the
+machine owner's alone and the pointer state and removal lease an app token's exact
+entry reaches (§52).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -13496,6 +13499,112 @@ Nothing here names an app, and the only state is the SDK's own live staging hand
 tickets, per app context.
 
 Pinned by `test/test_app_aws_cli_sdk.py` and `test/test_deploy_transfer_staging.py`.
+
+## 52. The live-target cutover: core routes an app reaches by exact entry (seam level 34)
+
+The live-target pointer (`service/live_target.py`, its only writer) names the checkout
+the gateway runs at its next start. A cutover writes it, restages the service
+definition when the gateway runs under a manager it can drive, and restarts the gateway
+into that checkout. Dev Fleet's Make Live was that cutover, inside the built-in. The
+owner's ruling (D9, option A, "core ships generic owner-only routes") is: the cutover
+and restart become core's generic, owner-only routes, and an app's page calls them
+through exactly declared API. So the cutover is core's (`kiro_crew/gateway_cutover/`),
+no route names an app, and an app reaches each route only through its exact
+`permissions.api` entry.
+
+**Where it lives.** `host_tools.run_tool` is the one spawn path (the tool from the
+trusted system directories, the child's `PATH` pinned to them, the sandbox chokepoint
+at the standard tier, the process tree killed on a timeout or a cancel); `leases` the
+removal-lease and checkout-start registries; `service` which checkout and unit the gateway runs as, its
+probes and the drop-in; `plan` the dry-run plan, the operator's text and the undo
+binding; `target` the target check; `cutover` the single-flight cutover and its
+restart, the committed latch, staged cancel, undo and the pointer state. The systemd,
+launchd and foreground restart backends it drives are `service/gateway_backends.py`,
+beside the installer that writes their units. The pointer stays hidden from every
+sandboxed process, as before: a process that is not the
+gateway installs a pointer provider and reads the state from the gateway, and
+`cutover.make_live` refuses there with `wrong_process`. Dev Fleet's built-in copy
+delegates: its `live` is a facade over the six `gateway_cutover` modules (its
+`gateway_service`, `live_service`, `live_plan` and `live_leases` paths are aliases of
+`gateway_backends`, `service`, `plan` and `leases`), and its own
+in-gateway routes run the same cutover with its own target check until its wheel copy
+moves onto these routes.
+
+**The routes** (`dashboard/handlers/gateway_cutover.py`):
+
+| Route | Who | What |
+|---|---|---|
+| `POST /api/gateway/live-target/cutover` | the machine owner | The cutover, staged cancel and undo: `{path, dry_run?, expected_staged?, undo?}`, answered with the cutover's own result. The shared owner gate, with this path in `teammate_access.GATEWAY_CUTOVER_PATHS`, so a teammate, an app token, an internal-secret caller and every other session are refused `403 owner_only` |
+| `GET /api/gateway/live-target` | an app token holding `=/api/gateway/live-target` | The pointer state: `{ok, live, staged, staged_cancel_available, previous, live_verified}`, paths and no secret |
+| `POST`, `PUT`, `DELETE /api/gateway/live-target/removal-lease` | an app token holding `=/api/gateway/live-target/removal-lease` | Take (`{path}`, answers `{granted, token}`), renew and release (`{token}`) a lease that holds a cutover off while a worktree is removed |
+
+The app-token routes ask `apps/core_route_grants.app_holds_exact_entry`: the app's live
+manifest declares the exact entry, the app is enabled, its sealed owner-enable marker
+stands, and the entry is in its approved set, every read fresh and any failure holding
+nothing. The token middleware has already admitted the token through some approved
+entry that matches the path, and a broad one (`/api`, `/api/*`, `*`) matches too, so
+the route asks for the exact entry itself; the exact entry admits its own path and no
+other `/api/gateway/` route. The exact entries are `permissions.api` entries outside the
+app's namespace, so the trust prompt lists them in its host-path box at install, enable
+and update (§ 33, "The trust prompt names the host paths").
+
+**The target check** (`target.verify_cutover_target`) is the gateway's, never the
+app's: (a) a worktree that `git worktree list` lists for the repository of the
+checkout the gateway runs from, with the trusted git run by the gateway through the
+spawn path and the repository's config-defined hooks off; a gateway running from a
+packaged install has no such repository and refuses `no_live_checkout`; (b) a real
+directory the operator owns, opened with no link followed at its name
+(`platform_compat.pin_directory`), whose device and inode match the directory git
+lists; on Windows the owner is read from its security descriptor under
+`windows_acl.owner_is_trusted_allocator`; (c) `src/kiro_crew/__init__.py` inside it, no
+part a link. Codes: `invalid_path`, `unsafe_path`, `missing_package`,
+`no_live_checkout`, `git_failed`, `unknown_path`. The cutover then validates as it
+always has: in a pod or with pod status unknown it refuses, then `already_live`, the
+venv entry point `live_target.target_bin` names (`.venv/Scripts/kirocrew.exe` on
+Windows; the built-in had looked for `.venv/bin/kirocrew` there and refused every
+Windows checkout), the built dashboard, and `live_target.validate`.
+
+**The restart is a step of the cutover.** It runs under the cutover's lock and latch,
+and only after the pointer and the service definition are staged; there is no public
+restart route here. `POST /api/restart` is unchanged: it refuses an app token in its
+handler (the owner gate) whatever the app declares, and a teammate keeps it.
+
+**Unreachable from an agent.** A sandboxed agent holds no owner session (the dashboard
+token files are hidden from it), an internal-secret or agent-socket caller is no host
+owner, and an app token is refused by the gate, so the cutover is no wider than the
+built-in's owner-only route it replaces. The removal lease delays a cutover at most:
+it lapses 30 seconds after its last renewal, its holder's token renews and releases it,
+and the gateway holds at most 32.
+
+**Audited.** Every refusal writes a security event log row: the owner gate's own
+denial (`gateway.live_target.cutover`, `non_owner_block`) for the cutover, and
+`gateway.live_target.read` or `gateway.live_target.removal_lease` with outcome `denied`
+for the others, a malformed body included. An accepted call writes its outcome
+(`planned` for a dry run, `success`, `read`, `granted`, `refused`, `renewed`, `lapsed`,
+`released`); a lease token is never logged.
+
+**Level 34.** The three routes are the level's; `scripts/adoption_pin.py` counts a
+`permissions.api` entry under `/api/gateway` that admits one of them as a use of level
+34 (`_HOST_ROUTE_LEVELS`), so a pin cannot adopt onto a host without them. A broad
+entry names none of them and is not counted.
+
+`test/test_gateway_cutover_routes.py` pins the routes: the owner reaches the cutover and
+a teammate, an app token holding the cutover's own exact entry, an internal caller and
+another session are refused with one denial row each; a malformed body and a refused
+cutover are audited; a live lease holds the real cutover off; the pointer and lease
+answer an app holding their exact entries and refuse a broad entry the token check
+admits, a disabled or unrecorded app, an entry an update added before the owner approves
+it, and every caller without an app token; each exact entry admits no other
+`/api/gateway/` path; `POST /api/restart` refuses an app token holding `=/api/restart`
+server-side and a teammate keeps it; and the pin tool counts the entries at level 34.
+`test/test_gateway_cutover_target.py` pins the target check against stubbed and real
+repositories, `test/test_gateway_cutover_host_tools.py` the spawn path, and
+`test/test_gateway_cutover_engine.py` the entry point's own refusals. Dev Fleet's cutover
+tests run through its facade onto the same code.
+
+Writers: `gateway_cutover/`, `service/gateway_backends.py`, `dashboard/handlers/gateway_cutover.py`,
+`dashboard/route_access.py`, `shared_crew/teammate_access.py`,
+`apps/core_route_grants.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`.
 
 ## Windows stale-backend cleanup capacity
 
