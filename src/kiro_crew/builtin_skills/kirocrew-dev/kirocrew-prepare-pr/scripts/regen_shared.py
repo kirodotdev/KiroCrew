@@ -59,6 +59,8 @@ def _sibling(filename, name):
 _tool_argv = _sibling("_tool_argv.py", "_prepare_pr_regen_tool_argv")
 # How the base argument is read, the same in every prepare-pr script.
 _base_ref = _sibling("_base_ref.py", "_prepare_pr_regen_base_ref")
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _sibling("_bounded_run.py", "_prepare_pr_regen_bounded_run")
 
 # One entry per generator that exists today. ``files`` are the repo-relative paths it
 # writes (and the only ones it may write); ``requires`` are paths that must exist for
@@ -222,7 +224,7 @@ def run_entry(root, entry):
     if before is None:
         return "git status failed in {}".format(root), []
     try:
-        p = subprocess.run(
+        p = _bounded_run.run(
             argv,
             cwd=root,
             capture_output=True,
