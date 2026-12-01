@@ -673,6 +673,12 @@ A missing or foreign target raises and the SDK records an ownership denial.
 The transition preserves ID/history and the existing user/auto-pause semantics;
 a synchronous SDK call on the event loop refuses. App update methods reject
 `enabled` and direct callers to the toggle API. No new cron grant is introduced.
+An app deciding what to toggle reads its own jobs fresh with
+`CronSDK.list_jobs_async(include_disabled)` (App Kit seam level 27), the service's
+locked `list_jobs_async` held to the app's `created_by` stamp, and then asks
+`CronSDK.raise_if_store_unreadable()`, the service's `_load_failed` latch, so an
+unreadable `crons.json` that lists as empty raises `CronStoreUnreadable` instead of
+reading as nothing to change (app-kit-platform.md, the `CronSDK` paragraphs).
 
 Agent jobs capture an `execution_context` in the atomic schedule write. The
 record distinguishes stable member identity from execution template and retains

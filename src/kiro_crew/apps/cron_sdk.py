@@ -642,6 +642,36 @@ class CronSDK:
             if getattr(j, "created_by", "") == self._owner_prefix
         ]
 
+    async def list_jobs_async(self, include_disabled: bool = False) -> list[Any]:
+        """This app's own jobs, read fresh from the store (seam level 27).
+
+        The service's ``list_jobs_async``: the store is re-read under its lock on a
+        worker thread, so a pause the owner just made from the CLI or the dashboard
+        is seen, which :meth:`list_jobs`'s in-memory snapshot may miss for up to one
+        timer poll. Then held to the jobs this app owns (``created_by`` is
+        ``app:<name>``), like :meth:`list_jobs`. *include_disabled* keeps paused jobs,
+        as on the service, whose default leaves them out. A non-bool is
+        ``ValueError``. Follow it with :meth:`raise_if_store_unreadable` before
+        deciding there is nothing to change.
+        """
+        if type(include_disabled) is not bool:
+            raise ValueError("include_disabled must be a boolean")
+        jobs = await self._cron.list_jobs_async(include_disabled)
+        return [j for j in jobs if getattr(j, "created_by", "") == self._owner_prefix]
+
+    def raise_if_store_unreadable(self) -> None:
+        """Raise ``backend_sdk.CronStoreUnreadable`` when the last store load failed (level 27).
+
+        The service's own latch, read with no I/O, so it is safe on the event loop. An
+        unreadable ``crons.json`` loads as an EMPTY job list without raising, so an app
+        that compares its jobs with what it wants would otherwise report a no-op over a
+        corrupt store. Call it right after :meth:`list_jobs_async`, which refreshes the
+        latch under the store lock; asked first, it is one poll stale. It says only
+        whether the store this app's jobs live in could be read; the error is the
+        service's own, worded once for every caller.
+        """
+        self._cron.raise_if_store_unreadable()
+
     # ── Remove one ──
 
     def remove_job(self, job_id: str) -> bool:

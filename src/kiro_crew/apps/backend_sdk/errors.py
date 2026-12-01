@@ -1,16 +1,18 @@
-"""The exceptions ``ctx.job`` and ``ctx.spawn`` raise, under a public spelling (seam level 22).
+"""The exceptions ``ctx.job``, ``ctx.spawn`` and ``ctx.cron`` raise, under a public spelling.
 
-An in-process app that starts a job or a background agent catches what the context's
-SDK raises. These are the gateway's own classes, bound from their owners when this
-module is imported, not look-alikes, so an ``except`` written against either spelling
-catches both. Naming an exception grants nothing.
+An in-process app that starts a job or a background agent, or reads its cron jobs,
+catches what the context's SDK raises. These are the gateway's own classes, bound from
+their owners when this module is imported, not look-alikes, so an ``except`` written
+against either spelling catches both. Naming an exception grants nothing. The job and
+spawn classes are seam level 22, the cron store's level 27.
 """
 
 from __future__ import annotations
 
 from kiro_crew.apps import job_sdk, spawn_sdk
+from kiro_crew.cron_service import store as cron_store
 
-__all__ = ["JobError", "SpawnError", "UnknownJobKind"]
+__all__ = ["CronStoreUnreadable", "JobError", "SpawnError", "UnknownJobKind"]
 
 #: The base of every refusal ``ctx.job`` raises (``apps.job_sdk.JobError``), a
 #: ``RuntimeError``.
@@ -25,3 +27,9 @@ UnknownJobKind = job_sdk.UnknownJobKind
 #: host-pressure decline worth backing off on and ``False`` for a fault no wait fixes;
 #: gate a back-off on that flag, never on the class alone.
 SpawnError = spawn_sdk.SpawnError
+
+#: Raised by ``ctx.cron`` when the last load of the cron store could not read it
+#: (``cron_service.store.CronStoreUnreadable``, a ``ValueError``): by
+#: ``raise_if_store_unreadable`` and by a write refused so the empty in-memory list
+#: never overwrites records still on disk.
+CronStoreUnreadable = cron_store.CronStoreUnreadable

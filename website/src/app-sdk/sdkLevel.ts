@@ -82,5 +82,10 @@
  * the dashboard's model list and agent roster, the plugin admission answer for the
  * app's own entry points, the UI language and the model picker's id shape); the
  * dashboard gains nothing at that level.
+ *
+ * Level 27 adds backend file, process and cron helpers (the atomic write through a
+ * pinned parent, the identity-keyed liveness of a process a record names, and the
+ * cron SDK's fresh list of an app's own jobs with the unreadable-store probe); the
+ * dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 26
+export const APP_SDK_LEVEL = 27
