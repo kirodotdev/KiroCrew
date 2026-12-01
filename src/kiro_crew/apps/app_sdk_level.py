@@ -186,6 +186,15 @@ again right before the call, all shown at install. Level 33 also cuts that stagi
 directory under core's own root, which the MicroVM control calls use with no app, and
 loads the seam providers of a former built-in whose wheel copy is gone from its tree
 adopted under pin trust, in every process; neither adds a name.
+Level 34 adds ``ctx.turns.pool()``, an app's bounded pool of one-session-per-task
+turns: each task gated, admitted and asked of ``capabilities.spawn`` as ``ctx.turns.run``
+is, in a work dir inside the app's own data directory, at its own model and reasoning
+effort, with a redacted tool-event callback, under one per-app bound the app may lower
+but never raise past the host's ceiling. A task asked to stay resumable keeps its
+transcript, and the gateway records it as the app's own turn. ``ctx.chat_launch`` then
+prepares the person's chat a page opens under ``permissions.chatLaunch``: the declared
+folder, and a resume only of such a recorded turn, refused when its record is missing,
+unreadable or corrupt.
 """
 
 APP_SDK_LEVEL = 33

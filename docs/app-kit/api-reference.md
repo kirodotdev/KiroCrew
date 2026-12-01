@@ -2778,6 +2778,68 @@ Every turn is admitted as Crew
 automation; a refused one raises `TurnRefused` and never runs. No session manager (a bare test host) raises
 `RuntimeError`.
 
+#### A bounded pool of tasks (`ctx.turns.pool`, level 33)
+
+`ctx.turns.pool(max_concurrent=0)` returns your app's pool of one-session-per-task
+turns; read it with `getattr(ctx.turns, "pool", None)`, since an older host has none.
+Each task runs on a session of its own, `<app>-<label>-<hex>`, ended when the task
+ends, and passes the same spawn ceiling, tool gate and admission as `run`:
+
+```python
+pool = ctx.turns.pool(max_concurrent=4)
+done = await pool.run(
+    prompt,
+    agent="my-app--reviewer",
+    label="review",
+    work_dir=ctx.data_dir / "runs" / run_id,
+    model=settings.get("model", ""),
+    effort=settings.get("effort", ""),
+    on_event=lambda event: progress.note(event.title, event.step),
+    keep_transcript=True,
+)
+print(done.reply, done.resume)
+```
+
+| Argument | What it does |
+|----------|--------------|
+| `max_concurrent` | How many of your app's tasks may run at once, across every pool and context of your app: at most 30, whatever you ask; `0` keeps what you last set (5 at first). A task waits for a place before it does anything else |
+| `agent`, `timeout_secs`, `cancel_ack_secs` | As for `run` |
+| `label` | 1-32 of `a-z 0-9 _ -`, the middle of the session key |
+| `work_dir` | The session's directory: your `ctx.data_dir` or a directory under it (a relative path is taken under it), existing, and reached through no link or junction from `ctx.data_dir` down. Anything else raises `AgentTurnRefused`. `None` keeps the session's default |
+| `model` | `""` (the session's default) or a model id the person chose, in the shape every spawn surface accepts; never pick a model id yourself |
+| `effort` | `""` (the default) or one of `low`, `medium`, `high`, `xhigh`, `max` |
+| `on_event` | Called with a `TurnEvent(kind="tool", title, step)` for each tool the agent calls: the title through the credential redactor and cut to 200 characters, never the tool's input or output. An awaitable it returns is awaited for at most 5 seconds; an exception it raises is ignored |
+| `keep_transcript` | A task that ends with a reply keeps its transcript, and the Gateway records it as your app's own turn: `PooledTurn.resume` is that record's id, for `ctx.chat_launch.prepare`. `""` when the session keeps no transcript: one outside the persistent memory mode, or on a harness other than Kiro CLI, whose ended session leaves nothing a resume loads |
+
+It returns a `PooledTurn(reply, resume)`. A malformed `label`, `model` or `effort`
+raises `ValueError`, and a refused `work_dir` or agent `AgentTurnRefused`; each refusal
+leaves a Security Event Log row. `pool.max_concurrent` and `pool.in_flight` read the
+bound and the tasks holding a place.
+
+### Chat launch preparation (`ctx.chat_launch`, level 33)
+
+Present when the manifest declares a well-formed `permissions.chatLaunch` and `None`
+otherwise; read it with `getattr(ctx, "chat_launch", None)`. Your backend readies the
+chat your page then opens with `useChatLauncher().createChat`:
+
+```python
+prepared = await ctx.chat_launch.prepare(key, resume=done.resume)
+return web.json_response({"key": prepared.key, "agent": prepared.agent,
+                          "folder_id": prepared.folder_id})
+```
+
+`prepare(key, *, resume="")` checks *key* as the create does (your declared prefix and a
+key id, not reserved, held by no app-owned slot, its saved transcript not another app's),
+finds or makes your declared `folder` (once, even when two calls race; never a folder in
+a Bot's home) and answers its id. With `resume`, the id must be one a pooled task of your
+app answered: the chat's first turn then loads that task's transcript, and
+`prepared.agent` is the agent the task ran as, which must be one your declaration names.
+A chat that already carries a conversation keeps it. Any refusal raises
+`ChatLaunchRefused` (a `PermissionError` with a `code`: `not_declared`, `prefix_shared`,
+`bad_key`, `key_taken`, `not_recorded`, `ownership_unreadable`, `ownership_corrupt`,
+`agent_not_declared`, `transcript_gone`, `gateway_unavailable`) after a Security Event
+Log row. A session id your code or your agent supplies is never resumed.
+
 ### Chat slots (`ctx.chat_slots`)
 
 Present when the manifest declares `permissions.chatSlots` and `None` otherwise. A
@@ -3327,8 +3389,10 @@ the chat slots' crew log (`append_log_entry` and `read_log`), and level 31 adds
 [`ctx.is_local_internal_caller`](#local-internal-caller-ctxis_local_internal_caller) and one
 JSON document from each of the `kirocrew pod` read verbs (`pod url --json` and
 `pod logs --json`, and the service unit and home in `pod status --json`), level 32 adds
-`permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli), and level 33 adds
-the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`); each level
+`permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli), level 33 adds
+the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`), and level
+34 adds [`ctx.turns.pool`](#a-bounded-pool-of-tasks-ctxturnspool-level-34) and
+[`ctx.chat_launch`](#chat-launch-preparation-ctxchat_launch-level-34); each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one

@@ -1548,6 +1548,7 @@ class SessionMap:
     _claim_for_flush = _store._claim_for_flush
     flush = _store.flush
     aflush = _store.aflush
+    seed_if_unmapped = _store.seed_if_unmapped
     aclose = _store.aclose
     _write = _store._write
     _write_payload = _store._write_payload

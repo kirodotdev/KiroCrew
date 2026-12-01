@@ -1180,6 +1180,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "`s3 presign`'s stdout, the signed share link the app asked for.",
     ),
     (
+        "A pooled agent turn's tool titles",
+        "apps/agent_turn_pool.py",
+        "The title of each tool an app's pooled agent turn calls, on its way to the app's "
+        "event callback (App Kit seam level 34). The whole title runs through the active "
+        "credential policy (`redact_via_context`, both scanners) under `always_scan`, and "
+        "only then is it cut to 200 characters, so a credential the cut would split is "
+        "still masked. The tool's input and output never reach the callback.",
+    ),
+    (
         "A Bot's held limits on its Profile tab",
         "mate_held_rules.py",
         "The stored text of each limit a Bot's move held for a person, on its way "

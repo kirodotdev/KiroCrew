@@ -670,6 +670,19 @@ def seed_conversation(
     self._allocation_boundary().seed_conversation(key, sid, provider=provider, cwd=cwd)
 
 
+def seed_conversation_if_unmapped(
+    self: SessionManager, key: str, sid: str, *, provider: str = "", cwd: str = ""
+) -> tuple[str, bool]:
+    """Seed a conversation mapping only while *key* maps none, in one step.
+
+    ``(the id *key* maps after, whether this call mapped it)``; await :meth:`aflush`
+    for the write to be durable.
+    """
+    return self._allocation_boundary().seed_conversation_if_unmapped(
+        key, sid, provider=provider, cwd=cwd
+    )
+
+
 def forget_conversation(self: SessionManager, key: str) -> str | None:
     """Delete a persisted conversation and continuable mark."""
     return self._allocation_boundary().forget_conversation(key)

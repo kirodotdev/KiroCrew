@@ -418,6 +418,26 @@ def _claim_for_flush(self: SessionMap) -> tuple[str, int] | None:
 
 
 @_guarded
+def seed_if_unmapped(
+    self: SessionMap, key: str, sid: str, *, provider: str = "", cwd: str = ""
+) -> tuple[str, bool]:
+    """Map *key* to *sid* only while it maps no conversation, in one step under the lock.
+
+    ``(the id *key* maps after, whether this call mapped it)``. The check is the
+    in-memory :meth:`SessionMap.mapped_sid`, so no other writer, an ordinary allocation's
+    :meth:`SessionMap.set` included, lands between it and the write. Nothing here
+    touches the disk on the event loop: :func:`_save` defers the write there, and a
+    caller that needs it durable awaits :func:`aflush` after this returns, outside the
+    lock.
+    """
+    current = self.mapped_sid(key)
+    if current:
+        return current, False
+    self.set(key, sid, provider=provider, cwd=cwd)
+    return sid, True
+
+
+@_guarded
 def flush(self: SessionMap) -> None:
     """Force any pending deferred write to disk, synchronously.
 

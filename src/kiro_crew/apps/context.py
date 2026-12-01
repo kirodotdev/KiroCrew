@@ -26,6 +26,7 @@ from kiro_crew.apps.aws_cli_operations import declared_aws_operations
 from kiro_crew.apps.aws_cli_sdk import AwsCliSDK
 from kiro_crew.apps.browser_sdk import BrowserSDK, browser_sdk_for
 from kiro_crew.apps.browser_sdk import preview_on as browser_preview_on
+from kiro_crew.apps.chat_launch_sdk import ChatLaunchSDK
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
 from kiro_crew.apps.crewmate_sdk import CrewmateSDK
 from kiro_crew.apps.cron_sdk import CronSDK
@@ -179,6 +180,11 @@ class AppContext:
     # manifest declares an operation in ``permissions.awsCli``; every call re-reads
     # that declaration and the owner's enable.
     aws_cli: AwsCliSDK | None = None
+    # The person's chat this app's page is about to open, made ready on the backend: the
+    # declared folder, and a resume of a transcript the gateway recorded as this app's
+    # own pooled turn (seam level 34, ``chat_launch_sdk``). None unless the manifest
+    # declares a well-formed ``permissions.chatLaunch``.
+    chat_launch: ChatLaunchSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -595,7 +601,7 @@ def build_app_context(
 
     turns = None
     if perms.get("agentTurns") is True and turn_host is not None:
-        turns = AgentTurnSDK.for_http_app(app_name, turn_host)
+        turns = AgentTurnSDK.for_http_app(app_name, turn_host, data_dir=data_dir)
 
     chat_slots = (
         ChatSlotSDK(app_name, http_app=http_app) if perms.get("chatSlots") is True else None
@@ -619,6 +625,15 @@ def build_app_context(
         if declared_commands(perms.get("githubCli")):
             github_cli = GithubCliSDK(app_name)
     aws_cli = AwsCliSDK(app_name) if declared_aws_operations(perms.get("awsCli")) else None
+    # Deferred like the manifest's own reader: the parser stays off an MCP server's
+    # pre-list import budget. The gateway's Application is the one ``ctx.turns`` reads.
+    from kiro_crew.apps.chat_launch import parse_chat_launch
+
+    chat_launch = (
+        ChatLaunchSDK(app_name, http_app=turn_host or http_app)
+        if parse_chat_launch(perms.get("chatLaunch")) is not None
+        else None
+    )
 
     return AppContext(
         name=app_name,
@@ -644,4 +659,5 @@ def build_app_context(
         mcp_inventory=mcp_inventory,
         github_cli=github_cli,
         aws_cli=aws_cli,
+        chat_launch=chat_launch,
     )

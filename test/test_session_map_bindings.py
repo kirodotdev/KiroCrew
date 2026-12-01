@@ -134,6 +134,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "prune": ("function", False, "fa6cfecd5574", "session_map"),
     "replace_mirror_link_if": ("function", False, "7cf643151494", "session_map_links"),
     "reserve_generation": ("function", False, "57eca86d38c3", "session_map"),
+    "seed_if_unmapped": ("function", False, "33f5dd1098b9", "session_map_store"),
     "set": ("function", False, "dff5acdd12f4", "session_map"),
     "set_agent_override": ("function", False, "f98e4973c29b", "session_map"),
     "set_flag": ("function", False, "d2eaf01aaf84", "session_map"),

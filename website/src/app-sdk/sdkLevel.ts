@@ -114,5 +114,9 @@
  * granted by `permissions.awsCli`), with paid calls only under the person's recorded
  * consent. The dashboard shows the grant at the trust prompt; a page gains nothing at
  * that level.
+ * Level 34 adds the backend's bounded turn pool (`ctx.turns.pool()`) and
+ * `ctx.chat_launch.prepare`, which readies the chat a page's `createChat` then opens:
+ * its declared folder, and a resume of a turn the gateway recorded as the app's own.
+ * The page's create is unchanged; the dashboard gains nothing at that level.
  */
 export const APP_SDK_LEVEL = 33

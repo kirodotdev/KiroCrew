@@ -8630,7 +8630,11 @@ level 32 adds `permissions.githubCli` with `ctx.github_cli`, the gateway running
 own `gh` commands from a frozen catalog with the person's `gh` login (§50);
 level 33 adds `ctx.aws_cli`, the AWS CLI through the gateway's chokepoint with paid calls
 under the operator's recorded consent, behind `permissions.awsCli`, core's own transfer
-staging root, and the seam providers of a tree adopted under pin trust (§51, §30).
+staging root, and the seam providers of a tree adopted under pin trust (§51, §30);
+level 34 adds `ctx.turns.pool()`, the bounded one-session-per-task turn pool with a work
+dir, model, effort and tool feed (§32a), and `ctx.chat_launch`, whose `prepare` makes the
+declared folder and resumes only a transcript the gateway recorded as the app's own turn
+(§44).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -8854,6 +8858,46 @@ row on the turn's key), and the refusals lead the reply. Nothing is applied. The
 reply loses each line that only quotes a directive marker
 (`session_directive.strip_quoted_markers`), which the model read in a tool result.
 
+**The turn pool (level 33).** `ctx.turns.pool(max_concurrent=0)`
+(`apps/agent_turn_pool.AgentTurnPool`) is the public form of what a former built-in's
+review pool reached by private name (its own `AcpRuntime`, `build_acp_provider`, the
+effort overlay under `workspace_cli_settings_lock`, `register_protected_pid` and its own
+auto-approval). `pool.run(text, *, agent, label, work_dir, model, effort, on_event,
+timeout_secs, cancel_ack_secs, keep_transcript)` runs one task on its own session
+`<app>-<label>-<uuid hex>` through `AgentTurnSDK._gated_turn`, the body `run()` now calls,
+so the spawn ceiling, the recorded-agent check, the own-agent verdict, `HOOK_BASED` with
+the gateway's approver, admission as `OperationKind.BACKGROUND` and the person-only
+directive refuser are the level-2 turn's own; the only additions are session-open options
+handed to `get_or_create`: `cwd`, `model` and `reasoning_effort_override`. The session is
+released and destroyed on every path, and its `_own_agent_by_session` entry dropped. The
+checks come first, before a place is taken or a session opens, each refusal writing one
+`agent_turn` denial row through `spawn_sdk._audit_spawn_denied`: `label` against the
+one-shot label grammar; `model` empty (the session's own default) or a
+`validation_parts.input_bounds._MODEL_NAME_RE` id, the shape the spawn surfaces accept, as
+the caller's explicit pick, never a value this module chooses; `effort` empty or
+`effort.is_valid_effort`; `work_dir` through `agent_turn_pool.work_dir_refusal`, off the
+loop: the app's `data_dir` itself, or a directory under it (relative is taken under it),
+with the data directory and every component below it tested root-first by
+`platform_compat.is_link_or_junction`, then resolved strictly and required inside the
+resolved data directory; any OS error refuses. `AgentTurnSDK` takes the context's
+`data_dir` for this (`for_http_app(..., data_dir=)`), and without one a work dir is
+refused. The bound is one `_AppBound` per app name in a module map, shared by every pool
+and every rebuilt context of the app: its width is `DEFAULT_MAX_CONCURRENT` (5) until the
+app sets one, never above `MAX_CONCURRENT_CEILING` (30); a task waits on a loop future for
+a place, and a waiter cancelled after its wake hands the place on. `on_event` receives one
+frozen `TurnEvent(kind="tool", title, step)` per new tool call id of `CONTEXT_EVENT_TOOL`,
+the title through `redact_via_context` under `always_scan` and only then cut to 200
+characters (registered in `security_posture_sinks_gateway`); an awaitable result is
+awaited for at most five seconds, and any failure is logged and ignored. With
+`keep_transcript`, a task whose turn returned reads the session manager's own
+`mapped_sid`, `conversation_provider` and `get_agent` for its key and the provider's `cwd`,
+and, only for a provider in the `persistent` memory mode with an id and an agent, on a
+session the map labels `PROVIDER_LABEL_DEFAULT` (Kiro CLI's, the harness whose ended
+session leaves a transcript a resume loads; the built-in offered a follow-up on it alone), sets
+`set_keep_transcript(True)` before the destroy and writes the record
+(`app_turn_transcripts.record`, see §44) whose id `PooledTurn.resume` answers; a failed
+write loses the resume, never the task.
+
 **Untrusted text** (`apps/untrusted_text_sdk.UntrustedTextSDK`, `ctx.untrusted`).
 Always present, built in `AppContext.__post_init__` from `name`, because it adds no
 reach and an app refused it would ship its own patterns. `flagged` is
@@ -8883,12 +8927,13 @@ manifest-declared HIDDEN leaf under the app's own data directory is the credenti
 seam and the adopted Meetings does not declare one. Its `notes/` and Spec Builder's
 decision record under `trust/` are `agentReadOnlyDirs` declarations (§ 39).
 
-Writers: `apps/agent_turn_sdk.py`, `apps/untrusted_text_sdk.py`, `apps/context.py`,
+Writers: `apps/agent_turn_sdk.py`, `apps/agent_turn_pool.py`, `apps/untrusted_text_sdk.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
 `test/test_app_agent_turn_approval.py`, `test/test_app_agent_turn_spec_gate.py`,
-`test/test_app_agent_turn_own_agents.py`, `test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_own_agents.py`, `test/test_app_agent_turn_pool.py`,
+`test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 
@@ -12688,6 +12733,51 @@ uninstall drop the chat's resume pointer, which the follow-up has never done. Th
 prefix rule above is what keeps another app off those chats. Its own test pins the declaration to the
 follow-up's key derivation, both review agents, the folder name and the memory mode.
 
+**Preparing the chat, and a resume only of the app's own turn (level 33).** Ruling D6
+(option A): an app resumes only a session the gateway recorded as its own run. A session id
+an app or its agent supplies proves only the form of an id (the agent can read where
+transcripts live), so the gateway keeps the proof itself. `apps/app_turn_transcripts.py`
+writes `member-records/app-turn-transcripts/<app>.json` (a `member_records.RECORD_KINDS`
+kind, so the leaf the OS sandbox masks in every mode): `record(app, *, sid, provider, cwd,
+agent)` under a per-app `protected_app_state._exclusive_lock`, keyed by a minted 32-hex
+id, at most `MAX_RECORDS` (512) records, each dropped `MAX_AGE_SECS` (14 days) after its
+turn and naming the install record's `installedAt` it was written under; every text field
+is bounded (`_FIELD_MAX_CHARS`: provider 64, cwd 4096, agent 256, `installedAt` the
+`execution.INSTALLED_AT_MAX_CHARS` every reader keeps, since the install record is
+app-writable), a longer value refused at the write and read as corrupt, never cut; an
+unparsable file is replaced at the next write. Its one writer is the turn pool
+(§32a); an uninstall drops the file (`manager_uninstall`, `forget_app`). `lookup(app, id)`
+fails closed with `OwnershipUnknown`: `not_recorded` for a malformed id, a missing file,
+a missing or expired record, or one of another install (an uninstall cleanup that did not
+land resumes nothing for a later app of the name); `ownership_unreadable` for a file, or
+the install record, that cannot be read or parsed; `ownership_corrupt` for a record
+without every field. `ctx.chat_launch`
+(`apps/chat_launch_sdk.ChatLaunchSDK`, built in `build_app_context` only for a manifest
+whose `chatLaunch` parses, with the gateway Application `ctx.turns` reads) offers one
+call, `prepare(key, *, resume="")`, in order: the live declaration and the overlapping
+declarers (`app_chat_launch._declaration`); the key in slot-key form under the declared
+prefix (`covers_key`) and not `slot_ownership.app_reserved_key_reason`; the dashboard
+state; `app_chat_launch._live_slot_reason` and the saved transcript's
+`_transcript_reason`, the create's own checks. With `resume`, the record is looked up,
+its agent must be one the declaration names, and its transcript must still be on disk
+(`session_map.session_files_resumable`, read off the loop before any lock). The seed is
+then one step under the session map's own lock: `SessionManager.seed_conversation_if_unmapped`
+(through `SessionAllocationService` to `SessionMap.seed_if_unmapped`, a `_guarded` method of
+`session_map_store`) reads the in-memory mapping of `dashboard:<key>` and, only when it maps
+nothing, sets the record's id, provider and directory, so no binding (another prepare, or the
+person's first turn through an ordinary `set`) lands between the check and the seed, and a
+conversation the chat already maps is never replaced. On the loop that `set` defers its
+write, so no disk write is made under the lock; the prepare then awaits `sessions.aflush()`
+outside it, and a write that fails withdraws the seed (`forget_conversation_if_sid`) and
+refuses with `resume_not_saved`. A seed
+writes one `_audit_app_allow` row and each refusal one `_audit_app_denial` row under
+`chat_launch` before `ChatLaunchRefused` (a `PermissionError` with a `code`). Last, a
+declared `folder` is found or created in one `state.mutate_folders` transaction: a hidden
+folder of that name is shown again, one in a Bot's home (`mate_folders.home_owner_of`)
+is never taken, and a write failure answers no folder id. The answer is
+`PreparedLaunch(key, folder_id, agent)`. The create that follows is the page's
+`createChat`, held to the declaration as above and unchanged by this.
+
 **Adopted onto its own repository.** The wheel pins Code Review Sage
 (`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-code-review-sage`
 with `minAppSdkLevel` 10, the level of the `chatLaunch` declaration above, so a host
@@ -12709,7 +12799,8 @@ wheel copy needs its `App repo:` line. The pin names release 0.9.6, which keeps 
 GitHub Enterprise host on a pinned repository (#38781) and declares the same
 `permissions` and `minAppSdkLevel` as 0.9.5.
 
-Writers: `apps/chat_launch.py`, `apps/manifest_sections.py`,
+Writers: `apps/chat_launch.py`, `apps/chat_launch_sdk.py`, `apps/app_turn_transcripts.py`,
+`apps/manager_uninstall.py`, `member_records.py`, `apps/manifest_sections.py`,
 `apps/builtin_adoption_checks.py`, `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/app_sdk_level.py`, `dashboard/app_chat_launch.py`,
 `dashboard/chat_api/slot_create.py`, `scripts/adoption_pin.py`,
@@ -12723,7 +12814,7 @@ Writers: `apps/chat_launch.py`, `apps/manifest_sections.py`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_launch.py`,
 `test/test_code_review_sage_permission_parity.py`, `test/test_builtin_adoption_pins.py`,
 `apps/builtins/code_review_sage/tests/test_manifest_chat_launch.py`,
-`website/src/test/appChatLaunch.test.tsx`,
+`test/test_app_turn_transcripts.py`, `website/src/test/appChatLaunch.test.tsx`,
 `website/src/apps/code-review-sage/CodeReviewSageReviewChat.test.tsx`.
 
 ## 45. An app's own agent browses the pages the owner approved (seam level 10)
