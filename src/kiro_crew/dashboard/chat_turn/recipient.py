@@ -35,6 +35,7 @@ from kiro_crew.messaging.renderer import MIRROR_ECHO_LABEL, split_options_traile
 from kiro_crew.messaging.upload_gate import uploads_restricted
 from kiro_crew.mirror_admission import admission_required, verify_mirror_admission
 from kiro_crew.platform import redact_via_context
+from kiro_crew.span_rewrite import rewrite_spans
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -682,11 +683,11 @@ def _label_local_images(text: str) -> str:
     (``outbound_files.iter_local_refs``), so inline code, fences and remote
     destinations are left as written. Blocking; call it off the event loop.
     """
-    for ref in reversed(iter_local_refs(text)):
+    labels: list[tuple[int, int, str]] = []
+    for ref in iter_local_refs(text):
         name = _local_file_name(strip_url_syntax(ref.dest))
-        label = f"{_ECHO_IMAGE_PREFIX}{name}" if name else ""
-        text = text[: ref.start] + label + text[ref.end :]
-    return text
+        labels.append((ref.start, ref.end, f"{_ECHO_IMAGE_PREFIX}{name}" if name else ""))
+    return rewrite_spans(text, labels)
 
 
 async def _mirror_upload_roots(state: Any, session_key: str) -> tuple[str, str]:

@@ -4078,6 +4078,10 @@ Contract:
   reclaimed, overwrite the good persisted path with the dead one. The live UI
   reads the image from disk at view time either way.
 - **Content-addressed**, so one image referenced by many messages is stored once.
+- **Every destination is rewritten where it stands.** The scan reports a reference
+  written inside another's title as well as the outer one, so each destination is
+  edited at its offsets in the text as given (`span_rewrite.rewrite_spans`), and
+  `same_text_modulo_images` compares every one of them, the outer one included.
 - **The slot save remembers what the row was written as.** When it commits the
   rewrite it keeps the row's earlier text by row id, and
   `message_entries.text_as_written(mid, content)` answers it while the row still
