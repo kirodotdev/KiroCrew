@@ -9441,7 +9441,7 @@
       "enter_your_dev_server_url_above_e_g_a_vite_or_st": "Saisissez ci-dessus l'URL de votre serveur de développement (par ex. un serveur Vite ou statique sur localhost) pour\n              prévisualiser le site sur lequel vous travaillez — il se recharge en direct pendant que vous éditez.",
       "exit_expanded_preview": "Réduire",
       "expand_preview": "Agrandir l’aperçu",
-      "unfold_to_expand_preview": "Dépliez l’écran pour agrandir l’aperçu",
+      "unfold_to_expand_preview": "Déplie l’écran pour agrandir l’aperçu",
       "expand_preview_hide_nav_sessions": "Agrandir (masquer la navigation et les sessions)",
       "forward": "Suivant",
       "load_preview": "Charger l'aperçu",

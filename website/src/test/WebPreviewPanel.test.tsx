@@ -218,6 +218,7 @@ describe('WebPreviewPanel', () => {
       act(() => { setFoldCompanionShown(true) })
       const locked = screen.getByRole('button', { name: reason })
       expect(locked).toHaveAttribute('aria-disabled', 'true')
+      // The title says why on hover, as the rail's locked toggle does; on touch the tap note is the cue.
       expect(locked).toHaveAttribute('title', reason)
       // The rail's lock cue (the same Lock glyph), so the locked state does not read as the idle button.
       expect(locked.querySelector('[data-testid="preview-expand-locked-cue"] svg')).not.toBeNull()

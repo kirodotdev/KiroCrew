@@ -52,6 +52,10 @@ interface DragInternal {
  * Attach the returned handlers to a drag handle:
  *   const drag = usePointerDrag({ onMove: ({ dx }) => setWidth(w0 - dx), threshold: 10 })
  *   <div {...drag} />
+ *
+ * A drag also ends, at its last tracked position, when the element it started
+ * on leaves the document (each ancestor's child list is observed while the drag
+ * runs). This holds for every resizer, not only one beside a fold.
  */
 export function usePointerDrag(opts: PointerDragOptions) {
   const st = useRef<DragInternal>({
