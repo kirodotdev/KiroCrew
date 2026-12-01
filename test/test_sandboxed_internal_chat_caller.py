@@ -356,6 +356,62 @@ async def test_sandboxed_cron_reaches_a_slot_it_created(tmp_path, method, path, 
     assert data.get("code") not in ("owner_only", "session_required"), (status, data)
 
 
+def _held_cron_state(tmp_path):
+    """A genuine cron tab as a restart leaves it: held (`unverified:creator`), with
+    the gateway witness written (`cron-held`), plus one held tab with no witness
+    (`cron-held-unwitnessed`), indistinguishable on the transcript from a forgery."""
+    from kiro_crew import cron_slot_witness
+    from kiro_crew.dashboard.session_control_parts.session_revive import UNVERIFIED_CREATOR
+
+    state = _make_state(tmp_path)
+    held = state.get_or_create_slot("cron-held")
+    held._created_by = UNVERIFIED_CREATOR
+    held._unconfirmed_creator = "cron:job1"
+    cron_slot_witness.record_cron_slot_creator("cron-held", "cron:job1")
+    unwitnessed = state.get_or_create_slot("cron-held-unwitnessed")
+    unwitnessed._created_by = UNVERIFIED_CREATOR
+    unwitnessed._unconfirmed_creator = "cron:job1"
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_a_witnessed_held_cron_tab_is_admitted_after_restart(tmp_path, method, path, body):
+    # After a restart the cron's own tab is held; the own-slot guard runs the
+    # witness repair before its creator check, so the cron's FIRST action on it (a
+    # non-send: project/workspace/agent/fork/close) is admitted, not refused until a
+    # send runs cron_creator_admission (R6-2 interaction with the own-slot guard).
+    state = _held_cron_state(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k="cron-held"),
+            body,
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_a_held_cron_tab_with_no_witness_stays_refused(tmp_path, method, path, body):
+    # No gateway witness names this cron for the slot, so the fence is NOT lifted and
+    # the held tab is refused exactly as a forged stamp is (R6-2).
+    state = _held_cron_state(tmp_path)
+    before = set(state._slots)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k="cron-held-unwitnessed"),
+            body,
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+    assert set(state._slots) == before  # nothing forked
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target", ["cron-other", "cron-prefix", "agent-made", "unowned", "nope"])
 @pytest.mark.parametrize(("method", "path", "body"), _ROUTES)

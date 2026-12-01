@@ -128,6 +128,16 @@ async def own_slot_route_refusal(
     if slot is not None and effective_session_key(slot) == session:
         request[OWN_SESSION_KEY] = session
         return None
+    if slot is not None and session.startswith("cron:"):
+        # After a restart a cron's own tab is held (unverified:creator) until its
+        # next send runs cron_creator_admission's repair; lift that fence here so
+        # the cron's first non-send action on a slot it opened is admitted, not
+        # refused until a send (session_revive.restore_held_cron_slot, R6-2).
+        from kiro_crew.dashboard.session_control_parts.session_revive import (
+            restore_held_cron_slot,
+        )
+
+        await restore_held_cron_slot(slot, name, session)
     if slot is not None and session.startswith("cron:") and not _created_by_other(slot, session):
         # A script cron's own slots are the ones it opened (``cron_creator_admission``).
         request[OWN_SESSION_KEY] = effective_session_key(slot)

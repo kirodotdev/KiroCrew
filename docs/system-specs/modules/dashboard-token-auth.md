@@ -1658,7 +1658,13 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   `…/fork` and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
   attested `cron:` key equals the slot's `_created_by` (the slots that script cron
-  opened, the same fence `cron_creator_admission` applies on its other routes). A
+  opened, the same fence `cron_creator_admission` applies on its other routes).
+  Before that `_created_by` check the checkpoint runs the held-tab repair
+  (`session_revive.restore_held_cron_slot`): after a restart a genuine cron tab is
+  held (`unverified:creator`) until the cron's next send, so without this a cron's
+  first non-send action on a slot it opened would be refused until that send; the
+  repair lifts the fence off the event loop only when the gateway witness names the
+  same cron (R6-2). A
   cron's fork of a slot it opened carries the cron as the child's `_created_by`,
   so the cron keeps reaching the child, and is a cron-origin slot that is not
   counted as a person's session, as `slot_create` makes one. A cron admitted on
