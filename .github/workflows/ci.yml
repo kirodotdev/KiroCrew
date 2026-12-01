@@ -252,6 +252,9 @@ jobs:
               # Run by build_backend to write the bundle's Python notices.
               - 'packaging/python_notices.py'
               - 'packaging/python-licenses/**'
+              # Run by stage_kas_bundle to write the bundled engine's notices.
+              - 'packaging/kas_notices.py'
+              - 'packaging/kas-licenses/**'
               - 'scripts/stamp-distribution.sh'
               # The smoke install itself: a change to it must run it once.
               - 'scripts/smoke-linux-packages.sh'
@@ -2540,9 +2543,13 @@ jobs:
           python -m pytest -p scripts.ci_pytest_progress -p scripts.ci_file_shards -p scripts.ci_main_red_skip \
             -p scripts.ci_shard_retry \
             --ci-progress-dir "$RUNNER_TEMP/pytest-progress" \
-            -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+            -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv and not static_scan" \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
             --file-shard-pins scripts/ci_file_shard_pins_windows.txt
+        # The full-suite run deselects `static_scan` (test/static-scan-tests.txt): a test
+        # that reads the checkout as text gives Linux's verdict here too, and Linux runs it.
+        # The reduced and leaf runs above keep it. They hold only a PR's own files, so a
+        # shard of them could be left with nothing to run, and pytest's exit 5 would fail it.
         # Ordinary shards plus backend-test-ipv6 retain every Windows test.
         # Windows has no namespace sandbox, so `userns_available()` is False and every
         # sandbox-dependent test skips. Residual POSIX assumptions in

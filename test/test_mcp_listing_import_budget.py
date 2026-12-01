@@ -156,11 +156,22 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``security`` import reads for its static rows loads the same loader
 #: (``credential_masks.pin_table_may_freeze``) on every server; that one file is the whole
 #: rise, and ``mcp-core``, which already loads it for ``agentTools``, does not move.
+#: Raised by 1 for each server: the manifest's ``l10n`` block lives in its own
+#: ``kiro_crew.apps.manifest_l10n``, which ``manifest_sections`` imports back (that file
+#: stood at the 1,600-line split threshold); that one file is the whole rise.
+#: Raised by 1 more for ``mcp-core`` (510 to 511): its list asks the gateway for the
+#: third-party agent tools the owner approved (``GET /api/app-tools/list``), through
+#: ``kiro_crew.mcp_core_parts.gateway``, the client the small servers use; every module
+#: that client imports was loaded already, so the count rose by that one file.
+#: Raised by 1 for each server: the line-cap split of ``security.argv_floor_ssh`` moved
+#: its same-line variable-assignment reader into the owner ``security.argv_floor_ssh_assign``,
+#: which the facade imports with the rest of its owners; the module count rose by that one
+#: file and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 509,
-    "mcp-cron": 374,
-    "mcp-guide": 368,
-    "mcp-mate": 371,
+    "mcp-core": 512,
+    "mcp-cron": 376,
+    "mcp-guide": 370,
+    "mcp-mate": 373,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
@@ -219,7 +230,8 @@ _REQUESTS = "".join(
 
 
 class _Policy(http.server.BaseHTTPRequestHandler):
-    """The one gateway read a listing makes: this session's tool policy."""
+    """The gateway reads a listing makes: this session's tool policy, and core's approved
+    third-party agent tools, which an answer with no ``tools`` lists none of."""
 
     def do_GET(self) -> None:  # noqa: N802 - the handler protocol's name
         body = b'{"exclude": []}'

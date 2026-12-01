@@ -39,6 +39,9 @@ from kiro_crew.acp_backends import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
     EVENT_TOOL_CALL_UPDATE,
     STOP_REASON_CANCEL_UNACKED,
@@ -48,7 +51,8 @@ from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.llm_helpers import ToolApprovalPolicy, provider_last_turn_usage, stream_and_collect
-from kiro_crew.security import redact
+from kiro_crew.security import StreamRedactor, redact
+from kiro_crew.security.redaction_switch import always_scan
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.workflows import WorkflowStepInterrupted, shared_nodes
 from kiro_crew.workflows.shared_nodes import acquire_step_session
@@ -68,6 +72,9 @@ _MAX_TURNS_PER_STEP = 200
 #: timeout cancels the awaiting task instead -- so text collected before one of
 #: these is a cut-off answer, not the step's result.
 _INTERRUPTED_STOP_REASONS = frozenset({STOP_REASON_CANCELLED, STOP_REASON_CANCEL_UNACKED})
+
+#: The streamed text a step's transcript keeps, by the entry kind it keeps it as.
+_TRANSCRIPT_TEXT_KINDS = {EVENT_TEXT_CHUNK: "text", EVENT_THINKING_CHUNK: "thinking"}
 
 
 class StepStopWatch:
@@ -124,6 +131,13 @@ def step_on_event(
     On a harness that names a call generically first and refines its title in a
     ``tool_call_update`` (``refines_tool_call_titles``, claude), the refined title
     of the newest call replaces it without counting another call.
+
+    It also fills the call's ``_transcript`` (``step_transcripts``): reply text and
+    reasoning, each redacted as a stream (released at any other frame, flushed at
+    the turn's end or by the transcript's ``on_close`` when the call settles without
+    one), and each tool call with its status and that same title. Every pass runs in
+    full whatever the owner's redaction setting: a teammate reads the transcript,
+    and its bound cuts it.
     """
     # Local import: the dashboard-side module is not loaded at this adapter's import time.
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
@@ -132,20 +146,58 @@ def step_on_event(
     report = opts.get("_on_progress")
     if report is None:
         return refuse
+    transcript: Any = opts.get("_transcript")
     refines = capabilities_of(provider).refines_tool_call_titles
     started: set[str] = set()
     newest = ""
+    streams: dict[str, StreamRedactor] = {}
+
+    def _keep(event: Any, title: str, new_call: bool) -> None:
+        if event.runtime_global:
+            return  # another session's frame on a shared process, as the sub-agent card skips it
+        kind = _TRANSCRIPT_TEXT_KINDS.get(event.kind)
+        for other, stream in streams.items():
+            if other != kind:
+                # Any frame between two chunks is a boundary: release, never flush, so
+                # a credential split around it is still read whole. The turn's end flushes.
+                held = (
+                    stream.flush() if event.kind == EVENT_COMPLETE else stream.release_at_boundary()
+                )
+                transcript.add_text(other, held, tail=True)
+        if kind is not None:
+            if kind not in streams:
+                streams[kind] = StreamRedactor()
+            stream = streams[kind]
+            # A sentence's last plain word goes with its chunk, as on the sub-agent card.
+            transcript.add_text(kind, stream.feed(event.text or "") + stream.release_sentence_end())
+        elif event.tool_call_id:
+            transcript.tool(event.tool_call_id, title, event.tool_status, start=new_call)
+
+    def _close() -> None:
+        with always_scan():
+            for kind, stream in streams.items():
+                transcript.add_text(kind, stream.flush(), tail=True)
+
+    if transcript is not None:
+        transcript.close()  # an earlier attempt of this call (a dependency re-run) ends here
+        transcript.on_close = _close
 
     async def _on_event(event: Any) -> None:
         nonlocal newest
         await refuse(event)
         call_id = event.tool_call_id
+        new_call, title = False, ""
         if event.kind == EVENT_TOOL_CALL and call_id and call_id not in started:
             started.add(call_id)
             newest = call_id
-            report(event.title or event.tool_name or "")
+            new_call, title = True, event.title or event.tool_name or ""
+            report(title)
         elif refines and event.kind == EVENT_TOOL_CALL_UPDATE and event.title and call_id == newest:
-            report(event.title, new_call=False)
+            title = event.title
+            report(title, new_call=False)
+        if transcript is not None:
+            with always_scan():
+                _keep(event, title, new_call)
 
     return _on_event
 

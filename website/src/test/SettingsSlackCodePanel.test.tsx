@@ -7,7 +7,7 @@
  * read the restart badges make.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, renderHook, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, cleanup, renderHook, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
@@ -16,9 +16,11 @@ import { renderWithProviders } from './helpers'
 import { api, type SlackConfigData, type SlackManifestStatus } from '../api/client'
 import { SlackPanel } from '../pages/settings/SlackPanel'
 import { slackCodePayload, slackCodeDraftFrom } from '../pages/settings/SlackCodePanel'
+import { conductorModeFromEarlierKey } from '../pages/settings/slackCodeDraft'
 import { forgetSlackInstallReading, useInstallRecheckFailed } from '../pages/settings/SlackManifestUpdate'
 import { markModelsDegraded } from '../providers/modelListHealth'
 import { turnOffCrewModeAsLts } from './crewModeOff'
+import { slackConfigServer } from './slackConfigServer'
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async () => ({
@@ -87,12 +89,14 @@ function config(over: Partial<SlackConfigData> = {}): SlackConfigData {
 }
 
 function seed(cfg: Partial<SlackConfigData> = {}, st: SlackManifestStatus = status(), folders: unknown[] = FOLDERS) {
-  vi.spyOn(api, 'getSlackConfig').mockResolvedValue(config(cfg))
+  // GET answers what the saves stored, as the gateway does: the page shows it.
+  const server = slackConfigServer(config(cfg), { ok: true, restart_required: true, verify_warning: '' })
+  vi.spyOn(api, 'getSlackConfig').mockImplementation(server.get)
   vi.spyOn(api, 'getSlackManifest').mockResolvedValue({ alias: 'kirocrew', manifest: 'display_information: {}\n', create_url: 'https://example.invalid/new' })
   const getStatus = vi.spyOn(api, 'getSlackManifestStatus').mockResolvedValue(st)
   vi.spyOn(api, 'chatFolders').mockResolvedValue(folders as never)
   vi.spyOn(api, 'chatTags').mockResolvedValue([] as never)
-  const save = vi.spyOn(api, 'saveSlackConfig').mockResolvedValue({ ok: true, restart_required: true, verify_warning: '' })
+  const save = vi.spyOn(api, 'saveSlackConfig').mockImplementation(server.put)
   const { rerender, queryClient } = renderWithProviders(<SlackPanel />)
   return { save, getStatus, rerender, queryClient }
 }
@@ -100,11 +104,16 @@ function seed(cfg: Partial<SlackConfigData> = {}, st: SlackManifestStatus = stat
 const hydrated = () => screen.findByRole('heading', { name: 'Slack', level: 3 })
 /** The page's own save at the bottom (the pending note offers the same save inline). */
 const saveBtn = () => screen.getAllByRole('button', { name: 'Save Slack settings' }).at(-1)!
+/** Type a slash command: an unrelated field, so the Save button has one to store. */
+const editCommand = () => fireEvent.change(screen.getByPlaceholderText('kirocrew'), { target: { value: 'crew' } })
 /** The manifest panel and the capability lines appear only after a chain of
  *  queries: the Slack config, the effect that seeds the draft from it, then the
  *  manifest-status query. A loaded coverage runner can take longer than the
  *  implicit one-second find deadline over that chain, so the waits on it name
- *  their own. */
+ *  their own. The code-channel defaults card ('slack-code-defaults') is its own
+ *  React.lazy chunk (pages/settings/SlackCodePanel.tsx) that loads once per file,
+ *  after the switches above it render, so a test waits for that card before it
+ *  reads or rules out anything inside it. */
 const CHAINED = { timeout: 5000 }
 
 describe('Slack Code payload', () => {
@@ -112,10 +121,8 @@ describe('Slack Code payload', () => {
     const saved = slackCodeDraftFrom(config({ code_channel_defaults: { folder: 'aaaaaaaaaaaa', agent: null, model: 'gone-model', reasoning_effort: null } }))
     expect(slackCodePayload(saved, saved)).toEqual({})
     expect(slackCodePayload({ ...saved, effort: 'high' }, saved)).toEqual({ code_channel_defaults: { reasoning_effort: 'high' } })
-    expect(slackCodePayload({ ...saved, folder: '', switches: { agent_sessions: false, code_channels: true, slack_mcp: false } }, saved)).toEqual({
-      code_channels: true,
-      // An enabling save always carries the helper-agents value the card shows.
-      code_channel_dispatch: false,
+    // The pickers only: a switch saves when it is flipped, never with them.
+    expect(slackCodePayload({ ...saved, folder: '', dispatch: true, conductorMode: true, switches: { agent_sessions: false, code_channels: true, slack_mcp: false } }, saved)).toEqual({
       code_channel_defaults: { folder: null },
     })
   })
@@ -125,41 +132,21 @@ describe('Slack Code payload', () => {
     expect(slackCodePayload({ ...saved, model: 'auto' }, saved)).toEqual({ code_channel_defaults: { model: null } })
   })
 
-  it('leaves out a conductor mode edit config.local.json locks, keeping the rest', () => {
-    const saved = slackCodeDraftFrom(config())
-    const edited = { ...saved, conductorMode: true, effort: 'high' }
-    expect(slackCodePayload(edited, saved)).toEqual({ conductor_mode: true, code_channel_defaults: { reasoning_effort: 'high' } })
-    // An off is sent as false, which the server stores over the earlier key too.
-    expect(slackCodePayload(saved, { ...saved, conductorMode: true })).toEqual({ conductor_mode: false })
-    // Pinned or unreadable: the switch is shown disabled, so a draft edit made
-    // before the lock landed is never sent (it would refuse the whole save).
-    expect(slackCodePayload(edited, saved, true)).toEqual({ code_channel_defaults: { reasoning_effort: 'high' } })
-    expect(slackCodePayload({ ...saved, conductorMode: true }, saved, true)).toEqual({})
-  })
-
-  it('reads the earlier code-channel key alone as on for code channels only, and sends only a choice', () => {
-    const saved = slackCodeDraftFrom(config({
+  it('reads the switch as on only when slack.conductor_mode itself is on', () => {
+    const earlierKeyOnly = config({
       conductor_mode: null,
       code_channel_defaults: { folder: null, agent: null, model: null, reasoning_effort: null, conductor_mode: true },
-    }))
-    expect(saved).toMatchObject({ conductorMode: true, conductorCodeOnly: true })
-    // Untouched: the switch stays unchosen.
-    expect(slackCodePayload(saved, saved)).toEqual({})
-    // Widened to threads, or turned off: one save each.
-    expect(slackCodePayload({ ...saved, conductorCodeOnly: false }, saved)).toEqual({ conductor_mode: true })
-    expect(slackCodePayload({ ...saved, conductorMode: false, conductorCodeOnly: false }, saved)).toEqual({ conductor_mode: false })
-    expect(slackCodePayload({ ...saved, conductorCodeOnly: false }, saved, true)).toEqual({})
-    // A chosen switch wins over the earlier key.
-    expect(slackCodeDraftFrom(config({
-      conductor_mode: false,
-      code_channel_defaults: { folder: null, agent: null, model: null, reasoning_effort: null, conductor_mode: true },
-    }))).toMatchObject({ conductorMode: false, conductorCodeOnly: false })
-  })
-
-  it('leaves out a helper-agents edit config.local.json locks, keeping the rest', () => {
-    const saved = slackCodeDraftFrom(config({ code_channels: true }))
-    // The lock was read after the draft turned helper agents on.
-    expect(slackCodePayload({ ...saved, dispatch: true, effort: 'high' }, saved, false, true)).toEqual({ code_channel_defaults: { reasoning_effort: 'high' } })
+    })
+    // The earlier code-channel key alone: a new thread gets no Conductor, so the switch is off.
+    expect(slackCodeDraftFrom(earlierKeyOnly).conductorMode).toBe(false)
+    expect(conductorModeFromEarlierKey(earlierKeyOnly)).toBe(true)
+    // A chosen switch decides, on or off, and the earlier key no longer counts.
+    const chosenOff = config({ ...earlierKeyOnly, conductor_mode: false })
+    expect(slackCodeDraftFrom(chosenOff).conductorMode).toBe(false)
+    expect(conductorModeFromEarlierKey(chosenOff)).toBe(false)
+    const chosenOn = config({ ...earlierKeyOnly, conductor_mode: true })
+    expect(slackCodeDraftFrom(chosenOn).conductorMode).toBe(true)
+    expect(conductorModeFromEarlierKey(chosenOn)).toBe(false)
   })
 
   it('reads an unset or unknown approval mode as Ask and stores Ask as unset', () => {
@@ -193,10 +180,9 @@ describe('Agent sessions switch', () => {
     // The switch does not repeat the permanence warning in a box of its own.
     expect(screen.queryAllByText(/Chat and History tabs/)).toHaveLength(0)
 
-    fireEvent.click(saveBtn())
+    // The flip is the save: only its own key goes.
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ agent_sessions: true })
-    expect(save.mock.calls[0][0]).not.toHaveProperty('code_channels')
+    expect(save.mock.calls[0][0]).toEqual({ agent_sessions: true })
   })
 
   it('turns off without asking', async () => {
@@ -206,9 +192,8 @@ describe('Agent sessions switch', () => {
     await waitFor(() => expect(toggle).toBeChecked())
     fireEvent.click(toggle)
     expect(screen.queryByRole('dialog')).toBeNull()
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ agent_sessions: false })
+    expect(save.mock.calls[0][0]).toEqual({ agent_sessions: false })
   })
 
   it('puts the permanent-step warning at the manifest update steps', async () => {
@@ -307,9 +292,8 @@ describe('Code channels card', () => {
     expect(sub).toHaveTextContent('unless that channel is set to approve automatically (Trust).')
     expect(sub).not.toHaveTextContent('conductor')
     expect(screen.queryByTestId('slack-code-dispatch-off')).toBeNull()
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ code_channels: true, code_channel_dispatch: false })
+    expect(save.mock.calls[0][0]).toEqual({ code_channels: true, code_channel_dispatch: false })
   })
 
   it('turning Code channels on while config.local.json owns helper agents sends no helper value', async () => {
@@ -317,10 +301,8 @@ describe('Code channels card', () => {
     await hydrated()
     fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
     await screen.findByTestId('slack-code-dispatch')
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ code_channels: true })
-    expect(save.mock.calls[0][0]).not.toHaveProperty('code_channel_dispatch')
+    expect(save.mock.calls[0][0]).toEqual({ code_channels: true })
   })
 
   it('a first enable of Code channels turns helper agents on with it', async () => {
@@ -330,93 +312,61 @@ describe('Code channels card', () => {
     const sub = await screen.findByTestId('slack-code-dispatch')
     expect(within(sub).getByRole('switch', { name: 'Let code channels start helper agents' })).toBeChecked()
     expect(sub).toHaveTextContent('On by default when you first turn on Code channels.')
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ code_channels: true, code_channel_dispatch: true })
+    expect(save.mock.calls[0][0]).toEqual({ code_channels: true, code_channel_dispatch: true })
   })
 
-  it('an off chosen in the enabling save is sent, so it is stored as an explicit off', async () => {
+  it('helper agents turned off after a first enable are stored as an explicit off', async () => {
     const { save } = seed({ code_channel_dispatch_on_enable: true })
     await hydrated()
     fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
     const toggle = await screen.findByRole('switch', { name: 'Let code channels start helper agents' })
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
     fireEvent.click(toggle)
     expect(toggle).not.toBeChecked()
-    fireEvent.click(saveBtn())
-    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ code_channels: true, code_channel_dispatch: false })
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    expect(save.mock.calls[1][0]).toEqual({ code_channel_dispatch: false })
   })
 
-  it('turning Code channels back off before saving leaves helper agents as saved', async () => {
+  it('turning Code channels off after the flip that enabled them leaves helper agents as saved', async () => {
     const { save } = seed({ code_channel_dispatch_on_enable: true })
     await hydrated()
     const cc = screen.getByRole('switch', { name: 'Code channels' })
     fireEvent.click(cc)
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ code_channels: true, code_channel_dispatch: true })
     await screen.findByTestId('slack-code-dispatch')
     fireEvent.click(cc)
-    fireEvent.click(saveBtn())
-    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).not.toHaveProperty('code_channels')
-    expect(save.mock.calls[0][0]).not.toHaveProperty('code_channel_dispatch')
-  })
-
-  it('turning Code channels off after the save that enabled them leaves helper agents as saved', async () => {
-    const { save } = seed({ code_channel_dispatch_on_enable: true })
-    await hydrated()
-    const cc = screen.getByRole('switch', { name: 'Code channels' })
-    fireEvent.click(cc)
-    // The enabling save stored both, so the server no longer reads a first
-    // enable. The refetch also reads the workspace as disconnected: that pill is
-    // the signal this read rendered, and the draft takes it in that render's effect.
-    vi.mocked(api.getSlackConfig).mockResolvedValue(config({
-      connected: false, code_channels: true, code_channel_dispatch: true, code_channel_dispatch_on_enable: false,
-    }))
-    fireEvent.click(saveBtn())
-    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ code_channels: true, code_channel_dispatch: true })
-    await screen.findByText('Not connected', undefined, CHAINED)
-    fireEvent.click(cc)
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
-    expect(save.mock.calls[1][0]).toMatchObject({ code_channels: false })
-    expect(save.mock.calls[1][0]).not.toHaveProperty('code_channel_dispatch')
+    expect(save.mock.calls[1][0]).toEqual({ code_channels: false })
   })
 
-  it('a helper-agents lock read after a save keeps the next enabling save from sending them', async () => {
+  it('a helper-agents lock read after a save keeps the next enabling flip from sending them', async () => {
     const { save } = seed()
     await hydrated()
     // config.local.json starts setting helper agents while the panel is open;
     // the save's refetch is the first read that says so (and, as the pill
-    // shows, the read the draft takes in that render's effect).
+    // shows, the read the form takes in that render's effect).
     vi.mocked(api.getSlackConfig).mockResolvedValue(config({
       connected: false, code_channel_dispatch_overlay: true, code_channel_dispatch_overlay_state: 'pinned',
     }))
     fireEvent.click(screen.getByRole('switch', { name: 'Show thinking' }))
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
     await screen.findByText('Not connected', undefined, CHAINED)
     fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
-    expect(save.mock.calls[1][0]).toMatchObject({ code_channels: true })
-    expect(save.mock.calls[1][0]).not.toHaveProperty('code_channel_dispatch')
+    expect(save.mock.calls[1][0]).toEqual({ code_channels: true })
   })
 
-  it('does not resend a saved switch on the next, unrelated save', async () => {
+  it('a flip of another switch sends only that switch, never one saved before', async () => {
     const { save } = seed()
     await hydrated()
     fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
-    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ code_channels: true }))
-    const cfgBefore = vi.mocked(api.getSlackConfig).mock.calls.length
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ code_channels: true })
-    await waitFor(() => expect(vi.mocked(api.getSlackConfig).mock.calls.length).toBeGreaterThan(cfgBefore), CHAINED)
+    expect(save.mock.calls[0][0]).toEqual({ code_channels: true, code_channel_dispatch: false })
     fireEvent.click(screen.getByRole('switch', { name: 'Show thinking' }))
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
-    expect(save.mock.calls[1][0]).toMatchObject({ show_thinking: false })
-    expect(save.mock.calls[1][0]).not.toHaveProperty('code_channels')
+    expect(save.mock.calls[1][0]).toEqual({ show_thinking: false })
   })
 
   it('saves the dispatch sub-toggle on its own and drops the off note', async () => {
@@ -426,10 +376,8 @@ describe('Code channels card', () => {
     fireEvent.click(toggle)
     expect(toggle).toBeChecked()
     expect(screen.queryByTestId('slack-code-dispatch-off')).toBeNull()
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ code_channel_dispatch: true })
-    expect(save.mock.calls[0][0]).not.toHaveProperty('code_channels')
+    expect(save.mock.calls[0][0]).toEqual({ code_channel_dispatch: true })
   })
 
   it('reads a saved opt-in back as on', async () => {
@@ -519,61 +467,124 @@ describe('Code channels card', () => {
       expect(row).toHaveTextContent('Every new Slack thread starts as a Conductor thread, and every new code channel starts on kirocrew-conductor, which plans the work and hands it to helper agents.')
       // The info tip (the glyph's title while hidden) names the gates a thread needs.
       expect(within(row).getByTitle(/slack\.thread_conductor\).*slack\.thread_conductor_public_channels/)).toBeInTheDocument()
-      expect(screen.queryByTestId('slack-conductor-mode-earlier-key')).toBeNull()
+      expect(screen.queryByRole('radiogroup', { name: 'Always use conductor mode' })).toBeNull()
+      expect(row).not.toHaveAttribute('data-state')
       expect(toggle).not.toBeChecked()
       fireEvent.click(toggle)
-      fireEvent.click(saveBtn())
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-      expect(save.mock.calls[0][0]).toMatchObject({ conductor_mode: true })
-      expect(save.mock.calls[0][0]).not.toHaveProperty('code_channel_defaults')
+      expect(save.mock.calls[0][0]).toEqual({ conductor_mode: true })
     })
 
-    const EARLIER_KEY_ONLY: Partial<SlackConfigData> = {
+    // The owner's setup after the update to 0.16.0: the earlier code-channel key
+    // on, Conductor threads allowed everywhere, and the new key never chosen.
+    // (The GET does not carry the two thread keys; they are named because they
+    // are part of that setup, and they change nothing the page shows.)
+    const EARLIER_KEY_ONLY = {
       code_channels: true,
       code_channel_dispatch: true,
       conductor_mode: null,
       code_channel_defaults: { folder: null, agent: 'reviewer', model: null, reasoning_effort: null, conductor_mode: true },
-    }
-    const CODE_ONLY_TEXT = 'Only new code channels follow this so far. It was turned on before it also covered Slack threads.'
+      thread_conductor: true,
+      thread_conductor_public_channels: true,
+    } as Partial<SlackConfigData>
+    const OFF = 'Off'
+    const CODE_ONLY = 'Code channels only'
+    const EVERYWHERE = 'Threads and code channels'
+    const conductorChoices = () => screen.getByRole('radiogroup', { name: 'Always use conductor mode' })
+    const conductorChoice = (name: string) => within(conductorChoices()).getByRole('radio', { name })
+    const conductorSwitch = () => screen.getByRole('switch', { name: 'Always use conductor mode' })
+    /** What the gateway answers for the switch right now. */
+    const gatewayConductorMode = async () => (await api.getSlackConfig()).conductor_mode
 
-    it('an install with only the earlier code-channel key on reads on for code channels, and one click covers threads too', async () => {
+    it('with the earlier code-channel key on and slack.conductor_mode unset, shows what the gateway uses at every step', async () => {
       const { save } = seed(EARLIER_KEY_ONLY)
-      const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
-      expect(toggle).toBeChecked()
-      const row = screen.getByTestId('slack-conductor-mode')
-      expect(row).toHaveTextContent(CODE_ONLY_TEXT)
-      expect(row).not.toHaveTextContent('Every new Slack thread starts as a Conductor thread')
+      // Loaded: the gateway has the switch unset, so new code channels run in
+      // conductor mode and a new thread is a normal chat. The row shows that
+      // half-on state as three choices, with code channels only selected.
+      const choices = await screen.findByRole('radiogroup', { name: 'Always use conductor mode' }, CHAINED)
+      expect(await gatewayConductorMode()).toBeNull()
+      expect(screen.queryByRole('switch', { name: 'Always use conductor mode' })).toBeNull()
+      expect(screen.getByTestId('slack-conductor-mode')).toHaveAttribute('data-state', 'code-only')
+      expect(within(choices).getAllByRole('radio').map(r => r.textContent)).toEqual([OFF, CODE_ONLY, EVERYWHERE])
+      expect(conductorChoice(CODE_ONLY)).toHaveAttribute('aria-checked', 'true')
+      expect(conductorChoice(OFF)).toHaveAttribute('aria-checked', 'false')
+      expect(conductorChoice(EVERYWHERE)).toHaveAttribute('aria-checked', 'false')
+      expect(screen.getByTestId('slack-conductor-mode')).toHaveTextContent('Your pick is saved at once. Code channels: a new code channel starts on kirocrew-conductor')
+      expect(screen.getByTestId('slack-conductor-mode')).not.toHaveTextContent('Every new Slack thread starts as a Conductor thread')
       // New code channels run the conductor, so the card says and previews that.
       const card = await screen.findByTestId('slack-code-defaults', {}, CHAINED)
       await waitFor(() => expect(within(card).getByLabelText('Default agent')).toBeDisabled())
       expect(screen.getByTestId('slack-code-preview')).toHaveTextContent(/Agent\s*kirocrew-conductor\s*Conductor mode/)
-      // An unrelated save leaves the switch unchosen.
-      fireEvent.click(screen.getByRole('switch', { name: 'Show thinking' }))
-      fireEvent.click(saveBtn())
-      await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-      expect(save.mock.calls[0][0]).not.toHaveProperty('conductor_mode')
-      // The button is the choice: the row reads as the plain on state and the save carries it.
-      fireEvent.click(within(screen.getByTestId('slack-conductor-mode-earlier-key')).getByRole('button', { name: 'Cover new Slack threads too' }))
-      expect(screen.queryByTestId('slack-conductor-mode-earlier-key')).toBeNull()
-      expect(row).not.toHaveTextContent(CODE_ONLY_TEXT)
-      expect(toggle).toBeChecked()
-      fireEvent.click(saveBtn())
-      await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
-      expect(save.mock.calls[1][0]).toMatchObject({ conductor_mode: true })
-    })
+      // Picking the selected choice stores nothing.
+      fireEvent.click(conductorChoice(CODE_ONLY))
+      expect(save).not.toHaveBeenCalled()
 
-    it('an install with only the earlier code-channel key on turns off in one save', async () => {
-      const { save } = seed(EARLIER_KEY_ONLY)
+      // Changed: the pick is stored at once, and the row becomes the switch, which says so.
+      fireEvent.click(conductorChoice(EVERYWHERE))
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+      expect(save.mock.calls[0][0]).toEqual({ conductor_mode: true })
+      expect(await gatewayConductorMode()).toBe(true)
       const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
       expect(toggle).toBeChecked()
-      fireEvent.click(toggle)
+      const row = toggle.closest('[data-setting-label]') as HTMLElement
+      expect(await within(row).findByTestId('slack-switch-saved', undefined, CHAINED)).toHaveTextContent('Saved.')
+      expect(within(screen.getByTestId('slack-save-bar')).queryByText(/Saved/)).toBeNull()
+      expect(screen.queryByRole('radiogroup', { name: 'Always use conductor mode' })).toBeNull()
+      expect(screen.getByTestId('slack-conductor-mode')).not.toHaveAttribute('data-state')
+      expect(screen.getByTestId('slack-conductor-mode')).toHaveTextContent('Every new Slack thread starts as a Conductor thread')
+      expect(screen.queryByTestId('slack-unsaved')).toBeNull()
+
+      // Reloaded: a new page, with nothing cached, opens on what the gateway has.
+      cleanup()
+      renderWithProviders(<SlackPanel />)
+      await waitFor(() => expect(conductorSwitch()).toBeChecked(), CHAINED)
+      expect(await gatewayConductorMode()).toBe(true)
+
+      // Changed back: stored at once as an explicit off, which the page shows.
+      fireEvent.click(conductorSwitch())
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+      expect(save.mock.calls[1][0]).toEqual({ conductor_mode: false })
+      expect(await gatewayConductorMode()).toBe(false)
+      await waitFor(() => expect(conductorSwitch()).not.toBeChecked())
+      // The switch is chosen now, so the earlier key no longer decides anything.
+      expect(screen.queryByRole('radiogroup', { name: 'Always use conductor mode' })).toBeNull()
+    })
+
+    it('with only the earlier code-channel key on, a flip of another switch leaves the conductor switch unchosen', async () => {
+      const { save } = seed(EARLIER_KEY_ONLY)
+      await screen.findByRole('radiogroup', { name: 'Always use conductor mode' }, CHAINED)
+      fireEvent.click(screen.getByRole('switch', { name: 'Show thinking' }))
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+      expect(save.mock.calls[0][0]).toEqual({ show_thinking: false })
+      expect(await gatewayConductorMode()).toBeNull()
+      expect(conductorChoice(CODE_ONLY)).toHaveAttribute('aria-checked', 'true')
+      expect(screen.queryByRole('switch', { name: 'Always use conductor mode' })).toBeNull()
+    })
+
+    it('with only the earlier code-channel key on, picking Off stops conductor mode for code channels too', async () => {
+      const { save } = seed(EARLIER_KEY_ONLY)
+      await screen.findByRole('radiogroup', { name: 'Always use conductor mode' }, CHAINED)
+      fireEvent.click(conductorChoice(OFF))
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+      // An off is stored as false, which wins over the earlier key.
+      expect(save.mock.calls[0][0]).toEqual({ conductor_mode: false })
+      const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
       expect(toggle).not.toBeChecked()
-      expect(screen.queryByTestId('slack-conductor-mode-earlier-key')).toBeNull()
+      expect(screen.queryByRole('radiogroup', { name: 'Always use conductor mode' })).toBeNull()
       const card = await screen.findByTestId('slack-code-defaults', {}, CHAINED)
       await waitFor(() => expect(within(card).getByLabelText('Default agent')).not.toBeDisabled())
-      fireEvent.click(saveBtn())
+    })
+
+    it('with only the earlier code-channel key on, picking Threads and code channels turns conductor mode on for new Slack threads too', async () => {
+      const { save } = seed(EARLIER_KEY_ONLY)
+      await screen.findByRole('radiogroup', { name: 'Always use conductor mode' }, CHAINED)
+      fireEvent.click(conductorChoice(EVERYWHERE))
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-      expect(save.mock.calls[0][0]).toMatchObject({ conductor_mode: false })
+      expect(save.mock.calls[0][0]).toEqual({ conductor_mode: true })
+      expect(await gatewayConductorMode()).toBe(true)
+      const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
+      expect(toggle).toBeChecked()
+      expect(screen.queryByRole('radiogroup', { name: 'Always use conductor mode' })).toBeNull()
     })
 
     it('a stored on is inert where conductor mode is not offered: the default agent stays usable', async () => {
@@ -596,6 +607,7 @@ describe('Code channels card', () => {
         code_channel_defaults: { folder: 'bbbbbbbbbbbb', agent: 'reviewer', model: null, reasoning_effort: null },
       })
       const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
+      await screen.findByTestId('slack-code-defaults', {}, CHAINED)
       // The info tip (the glyph's title while hidden) names the helpers switch.
       expect(within(screen.getByTestId('slack-conductor-mode')).getByTitle(/“Let code channels start helper agents”/)).toBeInTheDocument()
       const agentField = within(screen.getByTestId('slack-code-defaults')).getByLabelText('Default agent')
@@ -609,14 +621,12 @@ describe('Code channels card', () => {
       expect(screen.queryByTestId('slack-code-conductor-helpers-off')).toBeNull()
       const preview = screen.getByTestId('slack-code-preview')
       expect(preview).toHaveTextContent(/Agent\s*kirocrew-conductor\s*Conductor mode/)
-      fireEvent.click(saveBtn())
+      // The flip stored the switch alone: no default and no helper value with it.
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-      expect(save.mock.calls[0][0]).toMatchObject({ conductor_mode: true })
-      expect(save.mock.calls[0][0]).not.toHaveProperty('code_channel_defaults')
-      expect(save.mock.calls[0][0]).not.toHaveProperty('code_channel_dispatch')
+      expect(save.mock.calls[0][0]).toEqual({ conductor_mode: true })
     })
 
-    it('warns, without saving anything, while it is on and helper agents are off', async () => {
+    it('warns while it is on and helper agents are off, and never turns them on itself', async () => {
       const { save } = seed({
         code_channels: true,
         code_channel_dispatch: false,
@@ -637,15 +647,18 @@ describe('Code channels card', () => {
       const helpersSwitch = screen.getByRole('switch', { name: 'Let code channels start helper agents' })
       expect(helpersSwitch).toHaveFocus()
       expect(scroll).toHaveBeenCalled()
-      // Turning helpers on in the draft clears it; the switch itself never sets them.
-      fireEvent.click(screen.getByRole('switch', { name: 'Let code channels start helper agents' }))
-      await waitFor(() => expect(screen.queryByTestId('slack-code-conductor-helpers-off')).toBeNull())
-      fireEvent.click(screen.getByRole('switch', { name: 'Let code channels start helper agents' }))
+      // Nothing was stored by reading the warning or following its link.
+      expect(save).not.toHaveBeenCalled()
+      // Turning the conductor switch off clears the warning; the flip stores that
+      // switch alone and never sets helper agents.
       fireEvent.click(screen.getByRole('switch', { name: 'Always use conductor mode' }))
-      expect(screen.queryByTestId('slack-code-conductor-helpers-off')).toBeNull()
-      fireEvent.click(saveBtn())
+      await waitFor(() => expect(screen.queryByTestId('slack-code-conductor-helpers-off')).toBeNull())
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-      expect(save.mock.calls[0][0]).not.toHaveProperty('code_channel_dispatch')
+      expect(save.mock.calls[0][0]).toEqual({ conductor_mode: false })
+      // Turning helper agents on is its own flip.
+      fireEvent.click(helpersSwitch)
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+      expect(save.mock.calls[1][0]).toEqual({ code_channel_dispatch: true })
     })
 
     it('hides the stale-agent warnings while it decides the agent', async () => {
@@ -657,6 +670,7 @@ describe('Code channels card', () => {
         code_channel_warnings: ['agent_missing'],
       })
       await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
+      await screen.findByTestId('slack-code-defaults', {}, CHAINED)
       expect(screen.queryByText(/“ghost” is no longer installed/)).toBeNull()
       // Turned off, the dormant pick is live again and the warning is back.
       fireEvent.click(screen.getByRole('switch', { name: 'Always use conductor mode' }))
@@ -683,6 +697,7 @@ describe('Code channels card', () => {
       // show and preview the pinned value the bind and the save use.
       const { queryClient } = seed({ code_channels: true, code_channel_dispatch: true })
       const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
+      await screen.findByTestId('slack-code-defaults', {}, CHAINED)
       expect(toggle).not.toBeChecked()
       vi.mocked(api.getSlackConfig).mockResolvedValue(config({
         code_channels: true,
@@ -697,32 +712,23 @@ describe('Code channels card', () => {
       expect(within(screen.getByTestId('slack-code-defaults')).getByLabelText('Default agent')).toBeDisabled()
     })
 
-    it('sends an edit a pin held back once the pin is gone, after an unrelated save', async () => {
-      // Off when the page opened and turned on here; then config.local.json pins
-      // it off and the config is read again (Check again).
-      const { save, queryClient } = seed({ code_channels: true, code_channel_dispatch: true })
+    it('takes back a flip the gateway refuses because config.local.json now sets the switch, and shows the pin', async () => {
+      // Off when the page opened; config.local.json pins it off before the click,
+      // so the gateway refuses the save, and the read after it says why.
+      const { save } = seed({ code_channels: true, code_channel_dispatch: true })
       const conductor = () => screen.getByRole('switch', { name: 'Always use conductor mode' })
-      fireEvent.click(await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED))
-      const stored = { code_channels: true, code_channel_dispatch: true }
-      vi.mocked(api.getSlackConfig).mockResolvedValue(config({ ...stored, conductor_mode_overlay_state: 'pinned' }))
-      await act(async () => { await queryClient.refetchQueries() })
-      await waitFor(() => expect(conductor()).toHaveAttribute('aria-disabled', 'true'))
-      // The save's refetch still reads the pin, and the workspace as disconnected.
+      await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
+      save.mockRejectedValue(new Error(JSON.stringify({ error: 'Always use conductor mode is set in config.local.json' })))
       vi.mocked(api.getSlackConfig).mockResolvedValue(config({
-        ...stored, connected: false, show_thinking: false, conductor_mode_overlay_state: 'pinned',
+        code_channels: true, code_channel_dispatch: true, conductor_mode_overlay_state: 'pinned',
       }))
-      fireEvent.click(screen.getByRole('switch', { name: 'Show thinking' }))
-      fireEvent.click(saveBtn())
+      fireEvent.click(conductor())
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-      expect(save.mock.calls[0][0]).not.toHaveProperty('conductor_mode')
-      await screen.findByText('Not connected', undefined, CHAINED)
-      // The pin is removed with the switch still stored off: the card shows the edit.
-      vi.mocked(api.getSlackConfig).mockResolvedValue(config({ ...stored, connected: false, show_thinking: false }))
-      await act(async () => { await queryClient.refetchQueries() })
-      await waitFor(() => expect(conductor()).toBeChecked())
-      fireEvent.click(saveBtn())
-      await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
-      expect(save.mock.calls[1][0]).toMatchObject({ conductor_mode: true })
+      expect(save.mock.calls[0][0]).toEqual({ conductor_mode: true })
+      expect(await screen.findByText('Always use conductor mode is set in config.local.json')).toBeInTheDocument()
+      await waitFor(() => expect(conductor()).toHaveAttribute('aria-disabled', 'true'))
+      expect(conductor()).not.toBeChecked()
+      expect(screen.getByTestId('slack-conductor-mode-overlay')).toHaveAttribute('data-state', 'pinned')
     })
 
     it('is disabled with an error when config.local.json cannot be read', async () => {
@@ -735,6 +741,7 @@ describe('Code channels card', () => {
         code_channel_dispatch_overlay_path: '~/.kiro/crew/config.local.json',
       })
       const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
+      await screen.findByTestId('slack-code-defaults', {}, CHAINED)
       await waitFor(() => expect(toggle).toHaveAttribute('aria-disabled', 'true'))
       const note = screen.getByTestId('slack-conductor-mode-overlay')
       expect(note).toHaveAttribute('data-state', 'unreadable')
@@ -759,9 +766,8 @@ describe('Code channels card', () => {
       const toggle = await screen.findByRole('switch', { name: 'Always use conductor mode' }, CHAINED)
       await waitFor(() => expect(toggle).toBeChecked())
       fireEvent.click(toggle)
-      fireEvent.click(saveBtn())
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-      expect(save.mock.calls[0][0]).toMatchObject({ conductor_mode: false })
+      expect(save.mock.calls[0][0]).toEqual({ conductor_mode: false })
     })
   })
 
@@ -815,10 +821,8 @@ describe('Code channels card', () => {
     await hydrated()
     // The saved config now has the switch on, but the manifest refetch fails:
     // React Query keeps the old YAML, which must not be copyable.
-    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ code_channels: true }))
     manifest.mockRejectedValue(new Error('down'))
     fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
-    fireEvent.click(saveBtn())
     // Wait for the refetch to settle as failed, then the old YAML stays uncopyable.
     expect(await screen.findByText(/Could not load the Slack app manifest/, {}, CHAINED)).toBeInTheDocument()
     const panel = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
@@ -900,6 +904,21 @@ describe('Code channels card', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
+  it('sends the Chat expiry time typed in the New folder… dialog', async () => {
+    seed({ code_channels: true }, status(), [])
+    const create = vi.spyOn(api, 'createChatFolder').mockResolvedValue({ id: 'dddddddddddd', name: 'Cron runs', order: 0 } as never)
+    await hydrated()
+    const card = await screen.findByTestId('slack-code-defaults', {}, CHAINED)
+    await userEvent.click(within(card).getByLabelText('Default folder'))
+    await userEvent.click(await screen.findByRole('option', { name: 'New folder…' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.type(within(dialog).getByLabelText('Name'), 'Cron runs')
+    fireEvent.change(within(dialog).getByRole('spinbutton', { name: 'Chat expiry time (hours)' }), { target: { value: '12' } })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create folder' }))
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+    expect(create.mock.calls[0][2]).toMatchObject({ chat_expiry_hours: 12 })
+  })
+
   it('reveals the defaults, previews the folder resolution and saves the picks', async () => {
     const { save } = seed()
     await hydrated()
@@ -914,14 +933,17 @@ describe('Code channels card', () => {
     expect(preview).toHaveTextContent('/repo/app')   // inherited from the parent folder
     expect(preview).toHaveTextContent('builder')     // the folder's default agent
     expect(preview).toHaveTextContent('Inherited from folder')
+    // The switch stored itself when it was flipped; the pick waits for Save,
+    // and says so at the picker.
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls[0][0]).toEqual({ code_channels: true, code_channel_dispatch: false })
+    const folderField = within(card).getByLabelText('Default folder').closest('div.flex-col')
+    expect(within(folderField as HTMLElement).getByTestId('slack-unsaved')).toHaveTextContent('Not saved yet')
 
     fireEvent.click(saveBtn())
-    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({
-      code_channels: true,
-      code_channel_defaults: { folder: 'bbbbbbbbbbbb' },
-    })
-    expect(save.mock.calls[0][0]).not.toHaveProperty('agent_sessions')
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    expect(save.mock.calls[1][0]).toEqual({ code_channel_defaults: { folder: 'bbbbbbbbbbbb' } })
+    await waitFor(() => expect(screen.queryByTestId('slack-unsaved')).toBeNull())
   })
 
   it('explains a saved folder that was deleted since', async () => {
@@ -976,9 +998,10 @@ describe('Code channels card', () => {
     expect(preview).not.toHaveTextContent('Unfiled')
     expect(within(screen.getByTestId('slack-code-defaults')).getByLabelText('Default folder')).toHaveTextContent('Dev › Slack Code')
 
+    editCommand()
     fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).not.toHaveProperty('code_channel_defaults')
+    expect(save.mock.calls[0][0]).toEqual({ command: 'crew' })
   })
 
   it('explains a saved agent that was removed since', async () => {
@@ -1215,10 +1238,8 @@ describe('Update your Slack app', () => {
     await screen.findByTestId('slack-manifest-update', {}, CHAINED)
     // Saved on, and the status refetch under the new switch set fails: the
     // leftovers were read under "all off" and are not true any more.
-    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ code_channels: true }))
     getStatus.mockResolvedValue(status({ status: 'unknown', reason: 'ConnectionError' }))
     fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
-    fireEvent.click(saveBtn())
     const after = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
     expect(await within(after).findByText(/Slack could not be reached to check the app/, {}, CHAINED)).toBeInTheDocument()
     expect(within(after).queryByText(/still holds permissions these switches no longer need/)).toBeNull()
@@ -1228,10 +1249,8 @@ describe('Update your Slack app', () => {
     // Read with every switch off: up to date, nothing left over.
     const { getStatus } = seed({ code_channels: false }, status({}, { features: [] }))
     await hydrated()
-    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ code_channels: true }))
     getStatus.mockRejectedValue(new Error('down'))
     fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
-    fireEvent.click(saveBtn())
     const panel = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
     expect(await within(panel).findByText(/Could not check the installed Slack app/, {}, CHAINED)).toBeInTheDocument()
     // The cached reading was for "all off": it says nothing about the scopes
@@ -1245,14 +1264,12 @@ describe('Update your Slack app', () => {
     // The install already holds the Code channels scope from an earlier time.
     const { getStatus } = seed({ code_channels: false }, LEFTOVER_ONLY)
     await screen.findByTestId('slack-manifest-update', {}, CHAINED)
-    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ code_channels: true }))
     getStatus.mockReturnValue(new Promise(() => {}))
     fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
-    fireEvent.click(saveBtn())
     // The saved config lands; the status refetch for the new set does not.
-    await waitFor(() => expect(screen.queryByTestId('slack-manifest-pending')).toBeNull(), CHAINED)
+    await screen.findByTestId('slack-code-dispatch', {}, CHAINED)
     const panel = screen.getByTestId('slack-manifest-update')
-    expect(within(panel).queryByTestId('slack-manifest-status')).toBeNull()
+    await waitFor(() => expect(within(panel).queryByTestId('slack-manifest-status')).toBeNull(), CHAINED)
     expect(panel).not.toHaveTextContent('Permissions are up to date.')
     // The old set's leftover is a scope the new set needs: not "no longer needed".
     expect(panel).not.toHaveTextContent('still holds permissions these switches no longer need')
@@ -1333,29 +1350,50 @@ describe('Update your Slack app', () => {
     expect(within(panel).getByRole('link', { name: /Open App Manifest/ })).toBeInTheDocument()
   })
 
-  it('offers nothing to copy or open while a switch change is unsaved', async () => {
-    // The manifest on offer is the saved switches'. Copying it before the save
-    // would hand over the old one, so Copy and Open wait for the save, as the
-    // steps do.
-    seed({ agent_sessions: true }, status({ status: 'needs_update', missing_scopes: ['assistant:write'] }))
+  it('offers no manifest to copy while a flipped switch is still being saved', async () => {
+    // The YAML on hand was rendered with Agent sessions on. Copied now, and
+    // saved in Slack, it would make the one-way change the flip just turned off.
+    const { save } = seed({ agent_sessions: true, code_channels: true }, status({ status: 'needs_update', missing_scopes: ['assistant:write'] }, { features: ['agent_sessions', 'code_channels'] }))
     const panel = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
-    expect(await within(panel).findByRole('button', { name: 'Copy manifest' })).toBeInTheDocument()
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Copy manifest' })).toBeEnabled(), CHAINED)
+    save.mockReturnValue(new Promise(() => {}))
     fireEvent.click(screen.getByRole('switch', { name: 'Agent sessions' }))
-    await within(panel).findByTestId('slack-manifest-pending')
-    expect(within(panel).queryByRole('button', { name: 'Copy manifest' })).toBeNull()
-    expect(within(panel).queryByRole('link', { name: /Open App Manifest|Open your Slack apps/ })).toBeNull()
-    // Flipped back: nothing unsaved, so the update is offered again.
-    fireEvent.click(screen.getByRole('switch', { name: 'Agent sessions' }))
-    expect(await within(panel).findByRole('button', { name: 'Copy manifest' })).toBeInTheDocument()
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Copy manifest' })).toBeDisabled())
+    for (const btn of screen.getAllByRole('button', { name: /^Copy manifest( YAML)?$/ })) expect(btn).toBeDisabled()
+    expect(screen.getByRole('link', { name: /Create Slack app/ })).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('offers nothing to copy on a first flip that is not saved yet', async () => {
-    seed({}, status({}, { features: [] }))
+  it('neither marks nor stores a default picked before Code channels was turned off', async () => {
+    const { save } = seed({ code_channels: true })
+    const card = await screen.findByTestId('slack-code-defaults', {}, CHAINED)
+    await userEvent.click(within(card).getByLabelText('Default folder'))
+    await userEvent.click(await screen.findByRole('option', { name: /Slack Code/ }))
+    expect(screen.getAllByTestId('slack-unsaved').length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ code_channels: false })
+    // The card is gone, so nothing on the page claims an unsaved change.
+    await waitFor(() => expect(screen.queryByTestId('slack-code-defaults')).toBeNull())
+    expect(screen.queryByTestId('slack-unsaved')).toBeNull()
+    // Nothing waits for Save, and a later save of another field stores none of it.
+    expect(saveBtn()).toBeDisabled()
+    editCommand()
+    fireEvent.click(saveBtn())
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    expect(save.mock.calls[1][0]).toEqual({ command: 'crew' })
+  })
+
+  it('shows no update panel for a switch whose flip did not save', async () => {
+    // The panel speaks for the saved switches only. A flip the gateway refused
+    // is taken back, so nothing of it is previewed or offered to copy.
+    const { save } = seed({}, status({}, { features: [] }))
     await hydrated()
+    save.mockRejectedValue(new Error(JSON.stringify({ error: 'config.json is corrupt' })))
     fireEvent.click(screen.getByRole('switch', { name: 'Agent sessions' }))
-    const panel = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
-    await within(panel).findByTestId('slack-manifest-pending')
-    expect(within(panel).queryByRole('button', { name: 'Copy manifest' })).toBeNull()
+    expect(await screen.findByText('config.json is corrupt')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Agent sessions' })).not.toBeChecked())
+    expect(screen.queryByTestId('slack-manifest-update')).toBeNull()
   })
 
   it('offers Copy and Open again when a re-check of an up-to-date app fails', async () => {
@@ -1465,37 +1503,26 @@ describe('Update your Slack app', () => {
     expect(within(panel).getByRole('link', { name: /Open App Manifest/ })).toBeInTheDocument()
   })
 
-  it('previews an unsaved switch as pending', async () => {
-    seed({}, status({}, { features: [] }))
+  it('gives the update steps right after a flip, with no save step in between', async () => {
+    // The reading taken once the flip is stored: the switch is on, its scope is missing.
+    const { save, getStatus } = seed({}, status({}, { features: [] }))
     await hydrated()
+    getStatus.mockResolvedValue(status({ status: 'needs_update', missing_scopes: ['code_channels:manage'] }))
     fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
-    expect(await screen.findByTestId('slack-manifest-pending', {}, CHAINED)).toBeInTheDocument()
-    expect(screen.getByTestId('slack-manifest-update')).toHaveTextContent('after you save')
-    expect(screen.getByTestId('slack-manifest-pending')).toHaveTextContent('Save Slack settings')
-    // The install reading is about the saved manifest: the pill does not
-    // call the on-screen one up to date.
-    expect(screen.getByTestId('slack-manifest-status')).toHaveAttribute('data-status', 'pending')
-    // The update steps wait for the save: the reading is about the saved
-    // manifest, so neither its detail line nor the steps show yet.
-    expect(screen.getByTestId('slack-manifest-update')).not.toHaveTextContent('reinstall the app')
-    expect(screen.getByTestId('slack-manifest-update')).not.toHaveTextContent('has every permission')
-  })
-
-  it('saves from the pending note, so the step after a flip is right there', async () => {
-    const { save } = seed({}, status({}, { features: [] }))
-    await hydrated()
-    fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
-    const pending = await screen.findByTestId('slack-manifest-pending', {}, CHAINED)
-    fireEvent.click(within(pending).getByRole('button', { name: 'Save Slack settings' }))
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ code_channels: true })
+    const panel = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
+    await waitFor(() => expect(within(panel).getByTestId('slack-manifest-status')).toHaveAttribute('data-status', 'needs_update'), CHAINED)
+    expect(within(panel).getByRole('list')).toBeInTheDocument()
+    expect(within(panel).getByRole('button', { name: 'Copy manifest' })).toBeInTheDocument()
+    // The only Save button is the page's own.
+    expect(screen.getAllByRole('button', { name: 'Save Slack settings' })).toHaveLength(1)
   })
 
   it('keeps a default set elsewhere after a background refetch, on an unrelated save', async () => {
     const { save } = seed({ code_channels: true })
     const panel = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
     // The CLI sets the default agent while the page is open; a refetch (here
-    // the one Check again triggers) picks it up without reseeding the draft.
+    // the one Check again triggers) picks it up, and the picker shows it.
     vi.mocked(api.getSlackConfig).mockResolvedValue(config({
       code_channels: true,
       code_channel_defaults: { folder: null, agent: 'builder', model: null, reasoning_effort: null },
@@ -1503,10 +1530,28 @@ describe('Update your Slack app', () => {
     const cfgBefore = vi.mocked(api.getSlackConfig).mock.calls.length
     fireEvent.click(within(panel).getByRole('button', { name: /Check again/ }))
     await waitFor(() => expect(vi.mocked(api.getSlackConfig).mock.calls.length).toBeGreaterThan(cfgBefore), CHAINED)
+    await waitFor(() => expect(within(screen.getByTestId('slack-code-defaults')).getByLabelText('Default agent')).toHaveTextContent('builder'))
+    expect(screen.queryByTestId('slack-unsaved')).toBeNull()
+    editCommand()
     fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    // The draft never touched the defaults, so the save sends none of them.
-    expect(save.mock.calls[0][0]).not.toHaveProperty('code_channel_defaults')
+    // Nobody here touched the defaults, so the save sends none of them.
+    expect(save.mock.calls[0][0]).toEqual({ command: 'crew' })
+  })
+})
+
+describe('Slack Code switch saved mark', () => {
+  it('says "Saved." beside the Slack Code switch that stored its flip, not in the save bar', async () => {
+    const { save } = seed()
+    await hydrated()
+    const toggle = screen.getByRole('switch', { name: 'Agent sessions' })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ agent_sessions: true })
+    const row = toggle.closest('[data-setting-label]') as HTMLElement
+    expect(await within(row).findByTestId('slack-switch-saved', undefined, CHAINED)).toHaveTextContent('Saved.')
+    expect(screen.getAllByTestId('slack-switch-saved')).toHaveLength(1)
+    expect(within(screen.getByTestId('slack-save-bar')).queryByText(/Saved/)).toBeNull()
   })
 })
 
@@ -1521,7 +1566,7 @@ describe('Slack Code section placement', () => {
     expect(section.compareDocumentPosition(behavior) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // The switch, its defaults and the update panel live in this one card.
     expect(within(section).getByRole('switch', { name: 'Code channels' })).toBeInTheDocument()
-    expect(within(section).getByTestId('slack-code-defaults')).toBeInTheDocument()
+    expect(await within(section).findByTestId('slack-code-defaults', {}, CHAINED)).toBeInTheDocument()
     expect(await within(section).findByTestId('slack-manifest-update', {}, CHAINED)).toBeInTheDocument()
   })
 })
@@ -1769,12 +1814,11 @@ describe('Slack tools for your agents (Slack MCP) switch', () => {
     // Off: nothing at warning weight is left on the switch.
     expect(screen.queryByTestId('slack-mcp-before')).toBeNull()
     expect(screen.queryByTestId('slack-mcp-no-card')).toBeNull()
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ slack_mcp: false })
+    expect(save.mock.calls[0][0]).toEqual({ slack_mcp: false })
   })
 
-  it('says what turning it on commits to before it is on, then saves it', async () => {
+  it('says what it gives before it is on, stores the flip, then says what to know before the manifest is saved in Slack', async () => {
     const { save } = seed({ slack_mcp_card: true })
     await hydrated()
     const toggle = screen.getByRole('switch', { name: 'Slack tools for your agents' })
@@ -1833,10 +1877,8 @@ describe('Slack tools for your agents (Slack MCP) switch', () => {
     // Tested in a live Slack workspace: no "not yet tested" caveat.
     expect(before).not.toHaveTextContent("haven't been tested")
     expect((screen.getByTestId('slack-code-switches').textContent ?? '').replace(details.textContent ?? '', '')).not.toMatch(/PKCE|MCP server/)
-    fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ slack_mcp: true })
-    expect(save.mock.calls[0][0]).not.toHaveProperty('code_channels')
+    expect(save.mock.calls[0][0]).toEqual({ slack_mcp: true })
   })
 
   it('lists its user scopes and settings as lines a bot-token reading cannot confirm', async () => {

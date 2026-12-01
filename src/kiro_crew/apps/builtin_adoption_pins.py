@@ -59,13 +59,28 @@ _NAV_KEYS = frozenset({"route", "icon"})
 #: (``builtin_adoption_baseline``).
 DELETED_COPY_KEY = "deletedCopy"
 _DELETED_COPY_KEYS = frozenset({"permissions", "grants"})
+#: The optional key of a :data:`DELETED_COPY_KEY` object that carries the copy's own
+#: ``host_grants`` data (app-kit-platform.md § 33 row 6): its ``HOST_GRANTS`` mapping,
+#: the fields it set and no others, which ``builtin_host_grants`` reads once the copy is
+#: gone. Held to that module's own row rules for the row's name
+#: (``builtin_host_grants.frozen_host_grants_error``); any other value drops the row.
+HOST_GRANTS_KEY = "hostGrants"
 #: The optional keys of a :data:`DELETED_COPY_KEY` object, each the input of a limit only
-#: a wheel copy supplies (app-kit-platform.md § 33 rows 1-4 and 9), present only when the
-#: copy declared one. Each is the copy's manifest key, but for ``agentNames``: the names
-#: its ``agents`` files declare.
+#: a wheel copy supplies (app-kit-platform.md § 33 rows 1-4, 6 and 9), present only when
+#: the copy declared one. Each is the copy's manifest key, but for ``agentNames`` (the
+#: names its ``agents`` files declare) and :data:`HOST_GRANTS_KEY`.
 DELETED_COPY_LIMIT_KEYS = frozenset(
-    {"mcpServers", "agentNames", "agentTools", "credentialMasks", "agentReadOnlyDirs"}
+    {
+        "mcpServers",
+        "agentNames",
+        "agentTools",
+        "credentialMasks",
+        "agentReadOnlyDirs",
+        HOST_GRANTS_KEY,
+    }
 )
+#: The keys of :data:`DELETED_COPY_LIMIT_KEYS` whose value is an object, not a list.
+_OBJECT_LIMIT_KEYS = frozenset({"mcpServers", "agentTools", HOST_GRANTS_KEY})
 #: The optional key of a :data:`DELETED_COPY_KEY` object that is no limit: how the copy's
 #: ``agent_placeholders`` module spelled each name it added in host placeholders alone, so
 #: a tree adopted at a pin whose agents still name them keeps registering once the module
@@ -77,6 +92,15 @@ PLACEHOLDER_SPELLINGS_KEY = "placeholderSpellings"
 #: creates its worker slots under that mode keeps creating them once the module is gone
 #: (``seams._register_frozen_worker_slot_modes``).
 WORKER_SLOT_MODES_KEY = "workerSlotModes"
+#: The optional key of a shipped row that is no limit either: the slot-key prefixes the
+#: built-in's worker slots were opened under before ``ctx.chat_slots`` existed (each
+#: ``<word>-``, never the app's own ``<name>-``), so the app's ``ctx.chat_slots`` keeps
+#: reaching the slots it already holds under them (app-kit-platform.md § 41, "Legacy
+#: keys"). Ownership is still the slot's ``_app``: a prefix only lets the key be spelled.
+LEGACY_SLOT_KEY_PREFIXES_KEY = "legacySlotKeyPrefixes"
+_LEGACY_SLOT_KEY_PREFIX_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*-")
+_LEGACY_SLOT_KEY_PREFIX_MAX = 32
+_LEGACY_SLOT_KEY_PREFIXES_MAX = 4
 #: An agent-template placeholder, as ``bridges_agents`` matches one.
 PLACEHOLDER_RE = re.compile(r"\{[A-Z][A-Z0-9_]*\}")
 #: ``agent_template_values.HOST_PLACEHOLDERS``, restated because this module loads while
@@ -124,6 +148,8 @@ class AdoptionPin:
     #: The row's :data:`DELETED_COPY_KEY` object as canonical JSON text, so the cached
     #: pin stays immutable; ``""`` when the row has none.
     deleted_copy: str = ""
+    #: The row's :data:`LEGACY_SLOT_KEY_PREFIXES_KEY`; ``()`` when the row has none.
+    legacy_slot_key_prefixes: tuple[str, ...] = ()
 
     @property
     def owner_repo(self) -> tuple[str, str]:
@@ -164,16 +190,30 @@ def _row_error(row: Any, *, harness: bool = False) -> str:
         if error:
             return error
         keys.discard(DELETED_COPY_KEY)
+    legacy_prefixes = keys & {LEGACY_SLOT_KEY_PREFIXES_KEY}
+    keys -= legacy_prefixes
     if keys != _ROW_KEYS:
         return f"keys {sorted(keys ^ _ROW_KEYS)} are unknown or missing"
     name = row["name"]
     if not isinstance(name, str) or app_name_error(name) is not None:
         return "name is not an admissible app name"
+    if legacy_prefixes:
+        error = legacy_slot_key_prefixes_error(row[LEGACY_SLOT_KEY_PREFIXES_KEY], name)
+        if error:
+            return f"{LEGACY_SLOT_KEY_PREFIXES_KEY}: {error}"
     frozen = row.get(DELETED_COPY_KEY)
     if isinstance(frozen, dict) and WORKER_SLOT_MODES_KEY in frozen:
         error = worker_slot_modes_error(frozen[WORKER_SLOT_MODES_KEY], name)
         if error:
             return f"{DELETED_COPY_KEY}.{WORKER_SLOT_MODES_KEY}: {error}"
+    if isinstance(frozen, dict) and HOST_GRANTS_KEY in frozen:
+        # The light module, as ``manifest_names`` above: it imports nothing of the app
+        # manager, so this table still loads while ``security`` imports.
+        from kiro_crew.apps.builtin_host_grants import frozen_host_grants_error
+
+        error = frozen_host_grants_error(frozen[HOST_GRANTS_KEY], name)
+        if error:
+            return f"{DELETED_COPY_KEY}.{HOST_GRANTS_KEY}: {error}"
     repository = row["repository"]
     if (
         not isinstance(repository, str)
@@ -220,10 +260,12 @@ def deleted_copy_error(value: Any) -> str:
 
     ``permissions`` is the deleted copy's own ``permissions`` object and ``grants`` maps
     a grant family to the entries the copy declared in it. Of
-    :data:`DELETED_COPY_LIMIT_KEYS`, ``mcpServers`` and ``agentTools`` are objects and the
-    rest are lists of names or entries, :data:`PLACEHOLDER_SPELLINGS_KEY` is held to
-    :func:`placeholder_spellings_error`, and :data:`WORKER_SLOT_MODES_KEY` is a list of
-    names here and the row's own name alone in the row (:func:`worker_slot_modes_error`).
+    :data:`DELETED_COPY_LIMIT_KEYS`, ``mcpServers``, ``agentTools`` and
+    :data:`HOST_GRANTS_KEY` are objects and the rest are lists of names or entries,
+    :data:`PLACEHOLDER_SPELLINGS_KEY` is held to :func:`placeholder_spellings_error`, and
+    :data:`WORKER_SLOT_MODES_KEY` is a list of names here and the row's own name alone in
+    the row (:func:`worker_slot_modes_error`), as :data:`HOST_GRANTS_KEY` is held to the
+    row's name there.
     Only the shape is checked here; what the object must equal is ``adoption_pin.py
     verify``'s.
     """
@@ -249,7 +291,7 @@ def deleted_copy_error(value: Any) -> str:
         return f"{DELETED_COPY_KEY}.grants is not a map of grant families to entry lists"
     for key in sorted((DELETED_COPY_LIMIT_KEYS | {WORKER_SLOT_MODES_KEY}) & set(value)):
         frozen = value[key]
-        if key in ("mcpServers", "agentTools"):
+        if key in _OBJECT_LIMIT_KEYS:
             if (
                 not isinstance(frozen, dict)
                 or not frozen
@@ -272,6 +314,42 @@ def worker_slot_modes_error(value: Any, name: str) -> str:
     if value != [name]:
         return f"is not [{name!r}], the row's own name"
     return ""
+
+
+def legacy_slot_key_prefixes_error(value: Any, name: str) -> str:
+    """Why *value* is not app *name*'s :data:`LEGACY_SLOT_KEY_PREFIXES_KEY` list, or ``""``.
+
+    One to four distinct prefixes, each lowercase words joined by ``-`` and ending in
+    ``-``, at most 32 characters. None may be or extend the app's own ``<name>-``,
+    which ``ctx.chat_slots`` already accepts, so a row only ever names a prefix the
+    app's slots were opened under before it had one.
+    """
+    if (
+        not isinstance(value, list)
+        or not 1 <= len(value) <= _LEGACY_SLOT_KEY_PREFIXES_MAX
+        or len(set(map(str, value))) != len(value)
+    ):
+        return f"is not a list of 1 to {_LEGACY_SLOT_KEY_PREFIXES_MAX} distinct prefixes"
+    for prefix in value:
+        if (
+            not isinstance(prefix, str)
+            or len(prefix) > _LEGACY_SLOT_KEY_PREFIX_MAX
+            or not _LEGACY_SLOT_KEY_PREFIX_RE.fullmatch(prefix)
+        ):
+            return f"{prefix!r} is not a <word>- prefix of at most {_LEGACY_SLOT_KEY_PREFIX_MAX}"
+        if prefix.startswith(f"{name}-"):
+            return f"{prefix!r} is the app's own {name}- prefix"
+    return ""
+
+
+def legacy_slot_key_prefixes(name: str) -> tuple[str, ...]:
+    """The legacy slot-key prefixes *name*'s pin row carries, or ``()``. Never raises."""
+    try:
+        pin = adoption_pin(name)
+    except Exception:  # noqa: BLE001 - an unreadable table carries no prefix
+        logger.warning("adoption pins: legacy slot-key prefixes unreadable", exc_info=True)
+        return ()
+    return pin.legacy_slot_key_prefixes if pin is not None else ()
 
 
 def placeholder_spellings_error(value: Any) -> str:
@@ -385,6 +463,7 @@ def parse_adoption_pins(document: Any, *, harness: bool = False) -> dict[str, Ad
             deleted_copy=(
                 json.dumps(row[DELETED_COPY_KEY], sort_keys=True) if DELETED_COPY_KEY in row else ""
             ),
+            legacy_slot_key_prefixes=tuple(row.get(LEGACY_SLOT_KEY_PREFIXES_KEY) or ()),
         )
     for name in sorted(duplicated):
         logger.error("adoption pins: %r is pinned more than once; every row dropped", name)

@@ -432,6 +432,12 @@ def _register_config_watch(
 
         await apply_voice_reply_change(change)
 
+    def _install_memory_index(change: ConfigChange) -> None:
+        # Turning the index on, from any writer, installs usearch in the background.
+        from kiro_crew.dashboard import memory_index_install
+
+        memory_index_install.schedule(state, change.new)
+
     subs = [
         live.subscribe(
             "agent.acp_backend",
@@ -447,6 +453,7 @@ def _register_config_watch(
             name="browser.settings",
         ),
         live.subscribe("agent.provider", callback=_apply_provider, name="agent.provider"),
+        live.subscribe("memory.index", callback=_install_memory_index, name="memory.index.install"),
         live.subscribe(
             "agent.role_models.background",
             callback=_apply_background_model,
@@ -614,12 +621,19 @@ def _kick_config_watch(app: web.Application, state: DashboardState) -> None:
         watcher.prime(initial)
 
     async def _start() -> None:
+        current = initial
         try:
             current = live.snapshot() or initial
             if current is not None:
                 state.set_dynamic_cards_enabled(current.dashboard.dynamic_dashboard_cards)
         except Exception:  # noqa: BLE001 — optional cards must not disable live configuration
             logger.warning("Automatic dashboard cards failed to start", exc_info=True)
+        if current is not None:
+            # An index that was already on gets its dependency now; a switch-on
+            # later comes through the `memory.index` applier.
+            from kiro_crew.dashboard import memory_index_install
+
+            memory_index_install.schedule(state, current)
         try:
             await live.watch().start(initial=initial)
         except Exception:  # noqa: BLE001 — a dead watcher must not take the gateway down

@@ -1909,6 +1909,16 @@ class AcpSessionProvider(LLMProvider):
         err = getattr(self._handle, "last_infra_error", None)
         return err if isinstance(err, InfraError) else None
 
+    @property
+    def undelivered_host_refusals(self) -> tuple[tuple[str, str, str], ...]:
+        """The live handle's refusals of this turn that no steer delivered, read THROUGH.
+
+        A copy, so no consumer can add to or clear the handle's record. Anything but
+        the handle's list (a stand-in that auto-creates attributes) reads as none.
+        """
+        refusals = getattr(self._handle, "undelivered_host_refusals", None)
+        return tuple(refusals) if isinstance(refusals, list) else ()
+
     # ── Streaming (AcpClient-compatible method name) ──
 
     def stream_events(

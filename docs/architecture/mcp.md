@@ -749,6 +749,15 @@ state after the merge minus every entry in `~/.kiro/crew/mcp.json` whose
 (`mcp_cleanup.mcp_entry_is_muted`, which fails closed); the other badges are raw
 membership in that scope's file.
 
+An app reads this inventory only through `ctx.mcp_inventory` (seam level 25,
+`apps/mcp_inventory_sdk.py`), declared as `permissions.mcpInventory` and shown at
+install: its read answers each row's name and the tool names the probe cache holds,
+built field by field so no command, argument, environment value, URL or header
+reaches the app, and its probe runs `probe_server` only for a server no scope
+switches off, with every scope file read strictly (one that cannot be read refuses
+the probe), under `same_process_lock`. Every call leaves one Security Event Log row
+under the app (app-kit-platform §49).
+
 Probes run from `POST /api/mcp/probe`. A server is probed as HTTP when
 `mcp_cleanup.mcp_transport_is_remote` reads it as remote (a `url` with a `type`
 of `http` or `sse`, or a `url` with a blank or absent `command`), the same rule
@@ -1445,7 +1454,16 @@ global `mcp.json` or a provider global; it is `null` when the row is enabled.
 `disabledReason` is `"invalid"` when the mute comes from a non-boolean `disabled`
 value, so the table asks for the value to be repaired rather than toggled.
 `builtin` is `true` on a row for one of Kiro Crew's own servers: the table locks
-its Kiro Crew switch on and offers no Uninstall.
+its Kiro Crew switch on and offers no Uninstall. `switchedOffWhileOn` is `true` on a
+`"kirocrew"` row that the batch apply switched off while the store did not mute it
+and whose store entry still has the launch it had then: the apply records the
+entry's launch digest (`project_mcp_approvals.fingerprint`, of the store entry
+together with every shared declaration under a key for the row, so an edit in either
+file ends the match) in a top-level `x-kirocrew-switched-off` map of
+`~/.kiro/crew/mcp.json`, beside `mcpServers` so no rebuild, copy or launch comparison
+reads it, never for an installed app's server, and drops it when the server is
+switched on or uninstalled.
+The table's All on reads it.
 
 `GET /api/mcp` and both `/api/mcp/probe` responses also say when the default
 agent does not have a server. After each rebuild that lands the spec,
@@ -1508,7 +1526,13 @@ the process that ran it, the path and SHA-256 of every file it merged, taken
 before the merge reads them (`mcp_sources.sources_fingerprint`: the Kiro global
 `mcp.json`, each provider global, the `~/.kiro/crew/mcp.json` store).
 `ensure_agent_materialized` reruns the rebuild before a default-agent session
-when one of those files no longer matches. A server added to
+when one of those files no longer matches. The digest
+(`agent_spec_format.mcp_file_digest`) leaves out the value of a per-launch env
+nonce (`agent_spec_format.volatile_env_keys()`): a launcher that re-stamps one
+into such a file on every launch has not edited it, so no session start and no
+poll of the MCP declaration watch, which takes the same digest, rebuilds for
+it. The key itself, every other `env` value and the rest of the file still
+count. A server added to
 `~/.kiro/settings/mcp.json` by hand or with `kiro-cli mcp add` while the gateway
 runs therefore reaches the next new chat without a sync or a restart; on KAS the
 projection would otherwise exclude it, because a stale spec does not declare it.
@@ -1760,7 +1784,12 @@ watch retries it each poll, since gatewayd reads the store on disk at every
 spawn. On
 Linux and macOS gatewayd spawns it inside the one global `standard` sandbox each
 chat's agent runs in, and refuses the share (the server then runs per chat)
-where none can be built; on Windows it runs unsandboxed
+where none can be built. gatewayd runs no platform boot, so before each wrap it
+composes the edition's policy slots through `compose_policy_context_unbooted`
+and applies them to that wrap only; it installs no context
+(`docs/system-specs/modules/platform-context.md`). The wrap applies the
+edition's governed tier; an edition that will not compose refuses the share.
+On Windows it runs unsandboxed
 (`backend._sandboxed_backend_argv`, `docs/system-specs/modules/security.md`). The
 rules below are what the store records, and what a pass without `auto` (the
 dashboard's resolution, the app-refresh probe) still applies.
@@ -2490,7 +2519,17 @@ looked up by full path only in the absolute entries of the server env's `PATH`
 `CreateProcess` both try the current directory first. A name found nowhere
 starts nothing: the launcher exits unstartable and the fallback raises
 `FileNotFoundError`. A command with a directory part is used as given, and
-POSIX keeps `os.execvpe`.
+POSIX keeps `os.execvpe`. Before starting the child, both put their own process
+in an anonymous Windows job with kill-on-close
+(`kas_env_shim.windows_bind_children_to_self`), so a launcher that is
+terminated without cleanup takes its server's whole tree with it instead of
+leaving it running with no parent. Windows does not end a child when its parent
+exits, so the launcher also waits on the process that started it (the engine,
+one hop above a venv's `python.exe` redirector) from a daemon thread and ends itself, and so its job, once that process is
+gone; a parent already gone when the launcher looks ends the launcher before
+any server starts. A server may still detach a process by
+asking for `CREATE_BREAKAWAY_FROM_JOB`, and a host that cannot make the job
+starts the server without it. Pinned by `test/test_kas_env_shim.py`.
 
 ### Stub argument transport
 
@@ -2694,7 +2733,8 @@ the Bot's own file live in `~/.kiro/mates/agents/`, which the agents loop
 above reads for two files only (the conductor and worker specs, below). So the gateway start
 passes that folder to the same pass (`rewrite_kwargs`' `mate_source_dir`), and
 `mcp_gateway/mate_overlays.py` writes one overlay per Bot file to
-`<overlay_dir>/mates/<id>.json`. That subdirectory
+`<overlay_dir>/mates/`, named like the file (`<id>.json`, or `_<id>.json` for a
+Bot named after a Windows device; `mate_config.mate_config_path`). That subdirectory
 is never read by an agent-name lookup, so a Bot id cannot answer a session of
 an `~/.kiro/agents` agent of the same name, or the reverse.
 
@@ -2722,13 +2762,15 @@ which an app overlay refresh, or the refresh a change card or Add abilities runs
 when it adds or changes a gateway-routed server on a Bot, may see change; a new
 target still makes the refresh wait for a restart, and the card or pane then
 says so). It differs
-in four places. The stub's `--agent` identity is `crewmate:<id>`, never the
+in four places. The stub's `--agent` identity is `crewmate:<id>`, the Bot id the
+file name maps back to (`mate_config.mate_id_of_file`), never the
 file's own `name`, so the sidecar
 (`env_sidecar_name(agent, server)`) and caller identity are the Bot's own. A
 file gets no settings injection: the worker's servers are its Bot file's. A
-file is taken only when it is a plain file (no symlink) in a plain folder, is not
-the Bot conductor or worker spec, and is named by this instance's Bot owner
-record. A file that predates the record and has no entry is recorded as this
+file is taken only when it is a plain file (no symlink) in a plain folder, is
+its Bot's own file (not an escaped name while a bare file an earlier build wrote
+holds that id), is not the Bot conductor or worker spec, and is named by this
+instance's Bot owner record. A file that predates the record and has no entry is recorded as this
 instance's at that check when this instance's roster binds it, and is off the
 record otherwise. A symlinked or non-folder `~/.kiro/mates/agents`, a symlinked Bot
 file and a file off the record are skipped with a log line and treated as
@@ -2814,7 +2856,10 @@ mutes, codex's withhold rules and session-bound stub shape, claude's deny rules.
 That read also re-checks them as KAS does (`withdrawn_worker_stubs`): a stub whose
 server it drops, mutes or marks registry-governed leaves the array, and its name
 stays withheld, so neither half mounts it. So a Codex worker reaches
-`kirocrew-work` through a stub bound to its own session token.
+`kirocrew-work` through a stub bound to its own session token when that lookup
+returns one, and through the managed launch bound to its own session when it
+returns none
+([providers](../system-specs/modules/providers.md#codex-dashboard-session-mount)).
 On pi, `AcpClient._resolve_session_mcp_servers` withholds from the
 worker's spec mounts the names of the stubs that keyed lookup returned, so the
 gateway, not pi, starts a Bot-added server and resolves its `secret://` values;
@@ -2906,7 +2951,7 @@ Containment for app agents has three layers:
 
 | Layer | Mechanism | Where enforced |
 |-------|-----------|----------------|
-| Agent config | `managedToolPolicy` renders as `disabledTools`; a `neutralize` entry re-declares a server with every tool disabled and does not add it to `tools` | Written at registration, no network |
+| Agent config | `managedToolPolicy` renders as `disabledTools`; a `neutralize` entry re-declares a server with every tool disabled and does not add it to `tools`; `neutralizeAmbient` adds one for every global `mcp.json` server the entry does not grant and the agent does not declare | Written at registration, no network |
 | kiro-cli | Reads `disabledTools` and filters before the model sees the list | In-process, no network |
 | MCP server | `GET /api/session-tool-policy` returns the calling session's `managedToolPolicy.exclude`, plus each `excludedTools` entry that starts with `@`, `*` or `?` (an entry starting so is matched against `@<server>/<tool>` with `*` and `?`, as KAS matches it; any other is a bare tool name), and the server filters `tools/list` and `tools/call`. A spec that sets `managedToolPolicy.honourToolRefs: true` also gets an `include` entry for each Kiro Crew managed server it grants only through `@<server>/<tool>` refs (`include: {"kirocrew-dashboard": [...]}`): that server lists only those tools and refuses any other call (`rejected_not_included`). Each server named in `managedToolPolicy.excludeServers` is answered as an empty include entry (`include: {"<server>": []}`), overriding any per-tool entry: that server lists nothing and refuses every call; a present `excludeServers` that is not a list of server names makes the policy unreadable. A malformed `include` is `unresolved` like a malformed `exclude`. When that read fails the policy is `unresolved`: `tools/call` refuses with an audited error, `tools/list` still lists everything. A server that names itself in the read's `listing` parameter is answered its `initialize` result and filtered tool list beside the policy, or the reason it must build them itself ("The gateway builds, the server relays") | Gateway round-trip |
 
@@ -2933,7 +2978,11 @@ exclude list, which the framework would then faithfully preserve forever.
 
 `neutralize` uses explicit tool lists rather than a wildcard, because the app
 discovers the real tool names, so a server that grows a tool cannot quietly slip
-past a stale pattern.
+past a stale pattern. `neutralizeAmbient: true` on an agent's entry (seam level 28)
+needs no list: the server-level `disabled: true` is the deny, and an explicit
+`neutralize` list for a server is kept. A policy file, `agents` map or entry that
+cannot be read grants nothing and neutralizes every ambient server
+(app-kit-platform §3.2).
 
 The third layer is defense in depth for hosts that ignore `disabledTools`. When the
 policy cannot be read, what it does depends on WHY, because the reasons differ in
@@ -2950,7 +2999,11 @@ control plane), so the read could only refuse every call. The app's tools stay g
 by its spec's `tools` / `allowedTools` and kiro-cli's `disabledTools`. The check runs
 inside the server's own process and is not a boundary against the app; what it must
 not do is let a Kiro Crew server out, so a handler whose code location cannot be read
-keeps the policy.
+keeps the policy. A wrapper that checks and audits calls for another module's handler
+names that handler as `run_mcp_stdio_loop`'s `tools_owner`, and the check reads it
+instead of the wrapper: the backend SDK's `serve_mcp_tools` (seam level 28), whose
+wrapper is gateway code, passes the app's own `call_tool`, so an installed app's tools
+are classified as they are when the app hands the loop its handler itself.
 
 `tools/call` fails **closed** on the five reasons in `_UNRESOLVED_REFUSES_CALL`
 (`mcp_shared_policy.py`): `policy_unreadable`, `identity_unattested`, `identity_unattestable`,
@@ -3954,7 +4007,8 @@ answers `tools/list` from):
   `workflow_library_list`, `workflow_status`, `workflow_result`, `workflow_list`,
   `workflow_cancel`, `workflow_rerun_subtree`, `register_hook`
 - **App-declared tools:** whatever a first-party app declares in its manifest
-  `agentTools` block, such as Design Tweak's `design_tweak_update_thread`, Issue
+  `agentTools` block, and the tools of a third-party app's block that the owner
+  approved, such as Design Tweak's `design_tweak_update_thread`, Issue
   Radar's `issue_radar_record_investigation`, `issue_radar_crew_read` and
   `issue_radar_crew_record`, Dev Fleet's `pod_up`, `pod_restart`, `pod_down`,
   `pod_status` and `pod_ls` (declared under the namespace `pod`, so they keep the
@@ -4000,14 +4054,19 @@ answers `tools/list` from):
 
 - **App-declared tools (credentialed, app-served):** the `app_tools` domain
   (`mcp_tools/app_tools.py`, the last in `DOMAIN_MODULES`) lists each tool a
-  first-party app declares in its manifest `agentTools` block (a third-party app
-  would inherit this server's whole-server auto-approval, so its block lists
-  nothing; app-kit-platform.md section 30.1), validates a call
+  first-party app declares in its manifest `agentTools` block, and each tool of a
+  third-party app's block that the owner approved (the `agentTools` grant family;
+  this server's whole-server auto-approval then covers it, so the approval is the
+  owner's one decision; app-kit-platform.md section 30.1). The server cannot read
+  those approvals inside the session sandbox, so it asks the strict internal route
+  `GET /api/app-tools/list` for them. It validates a call
   against the declared schema, and posts `{tool, arguments}` to the strict
   internal route `POST /api/app-tools/call`. The gateway checks the call again
   against the declaration and hands it to the declaring app's own route, through
   the signed app proxy or the app route registry, so no app code runs in this
-  server and no app route is admitted to internal-secret callers. A name another
+  server and no app route is admitted to internal-secret callers. A third-party
+  text response carrying `credential` is rejected without echoing its body; only
+  first-party text tools may use credential passthrough. A name another
   domain declares is never an app's. Design Tweak's `design_tweak_update_thread`
   is served this way: `status` is restricted to `done` and every string is
   bounded by its declaration. So are Issue Radar's three tools; its two crew tools
@@ -6513,6 +6572,15 @@ publisher (`messaging/identity.py`, the same boundary that rewrites
 `AcpSessionProvider.stream` covers the sessions no surface publishes for — which
 is where a subagent's turns live, the session type the token exists to protect.
 
+**And replayed when the gateway spawns a daemon.** A turn can run for a long time,
+and a daemon restarted in the middle of it would leave every identity-bound tool
+call of that turn refused. So the gateway keeps the last claim frame it built for
+each live session (`claim._SENT_CLAIMS`, dropped with the session's agent binding
+at teardown) and sends them again once a daemon it spawned is serving
+(`GatewayManager._replay_bindings_when_ready`: `claim.replay_claims`, then
+`claim.replay_agent_bindings`). The frame is replayed as built, with the runtime's
+start token read when the claim was made, so a recycled pid is not named.
+
 A claim carries a session key or gatewayd discards it, so every provider is told
 which session it serves when it is CONSTRUCTED rather than only at `rekey()`: that
 is a warm-pool event, and a cold start (pool miss, pooling off, a subagent's own
@@ -6684,7 +6752,8 @@ reports the outage instead.
 The kiro-backend element list carries one population `CONTROL_PLANE_BACKENDS`
 does not: the builtin app servers that run Kiro Crew's own code
 (`session_mcp.builtin_app_identity_launches`). A shipped, builtin-owned manifest
-that declares `command: "kirocrew"` (Mochi's `mochi:mochi`) is pinned by
+that declares `command: "kirocrew"` (none ships one today; a record that never
+adopted may still carry the frozen `mochi:mochi` entry) is pinned by
 `bridges._pin_host_cli_command` to the gateway's interpreter and serves through
 `mcp_shared`, so it reads the same attested tool policy. kiro-cli mounts it
 straight from the spec, and without its own element every call refuses as

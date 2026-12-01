@@ -21,9 +21,11 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FuturesTimeoutError
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Generic, NamedTuple, TypeVar
 
@@ -43,6 +45,7 @@ from .paths_resolver import (
     PathResolutionStalled,
     StallCause,
     StallStage,
+    _expanded_spellings,
     _fold_windows_alias,
     _realpath_or_none,
     _realpaths_or_none,
@@ -54,6 +57,37 @@ from .paths_resolver import (
 )
 
 logger = logging.getLogger("kiro_crew.security.paths")
+
+#: The one spelling the running gate call's caller resolved itself, or ``None``.
+#: Set only by :func:`caller_canonicalised`, for the length of its block.
+_caller_canonical: ContextVar[str | None] = ContextVar("_caller_canonical", default=None)
+
+
+@contextmanager
+def caller_canonicalised(resolved: str) -> Iterator[None]:
+    """Mark *resolved* as the caller's own ``realpath`` output for the gates in this block.
+
+    Inside the block, a gate asked about exactly *resolved* (the same string, which
+    expanding ``~`` and variables leaves as it is) matches it as given instead of resolving
+    it again on the ``mc-pathres`` pool: the child would return ``realpath`` and
+    ``Path.resolve`` of a path with no link left to follow, which is that path. Every other
+    path a gate is asked about inside the block is resolved as usual, and the anchors as
+    that gate always resolves them, so on the bounded gate an anchor stall still refuses.
+    The marked spelling is never sent, so the refusals that guard sending a candidate do not
+    apply to it; the anchor request each bounded decision sends still meets them, so a spent
+    wait allowance or judgment budget, or a saturated pool, still refuses the read.
+
+    *resolved* MUST come from a strict ``os.path.realpath`` that completed (or the kernel's
+    path for an open descriptor) on this thread, as the read floor's is before the open: a
+    non-strict one can stop at a link loop with a link left in what it returns. Marking a
+    spelling that was never resolved lets a link in it pass unfollowed. A relative string
+    is never honoured, because ``realpath`` does not return one.
+    """
+    token = _caller_canonical.set(resolved if os.path.isabs(resolved) else None)
+    try:
+        yield
+    finally:
+        _caller_canonical.reset(token)
 
 
 def _candidate_forms(
@@ -75,9 +109,21 @@ def _candidate_forms(
     input and its ``normpath``, which is exactly what :func:`_resolved_spellings`
     returns for a path that has no link left to follow. Reserved for
     :func:`is_sensitive_resolved_path`; see there for why a caller may claim it.
+    The spelling a :func:`caller_canonicalised` block marks gets the same
+    treatment, with the anchors still resolved by the calling gate.
     """
-    # Expand ~ and $HOME
-    raw = os.path.expanduser(os.path.expandvars(path_str))
+    spellings = _expanded_spellings(path_str)
+    # A caller_canonicalised spelling is canonical too, unless expanding ~ or a variable changed it.
+    if not pre_resolved:
+        pre_resolved = spellings == [path_str] and path_str == _caller_canonical.get()
+    candidates: set[str] = set()
+    for raw in spellings:
+        candidates |= _spelling_forms(raw, base_dir, pre_resolved=pre_resolved)
+    return candidates
+
+
+def _spelling_forms(raw: str, base_dir: str | None, *, pre_resolved: bool) -> set[str]:
+    """The candidate forms of one expanded spelling (see :func:`_candidate_forms`)."""
     # Fold before resolving (a ``\\?\`` spelling would skip resolution as UNC-shaped);
     # the raw spelling stays a lexical candidate, so folding only adds candidates.
     expanded = _fold_windows_alias(raw)

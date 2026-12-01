@@ -36,6 +36,8 @@ import { sessionMemoryTag } from '../../../lib/agentMemorySource'
 import { dismissFollowupItem, type FollowupItem } from '../../../store/chatSlice'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { FOLLOWUP_START_SENDS_KEY } from '../followupStartSends'
+import type { OfferedAction } from '../../../app-sdk/protocol/optionActionTag'
+import { closeAskFor, closeSessionAsking } from '../../../hooks/useSessionActions'
 import { Input } from '../../../components/ui'
 import { KnowledgeBubbleChip } from '../ChatPageMessageContent'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
@@ -82,6 +84,18 @@ import { fmtDateFields, fmtNumber } from '../../../i18n/format'
 import { useSlotRunsHere } from '../../../components/sessionEnvironmentHooks'
 import { stagedProjectTurnKey } from '../../../components/chat-input/stagedProject'
 import type { QueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
+import { lazyRetry } from '../../../components/lazyRetry'
+
+// The running-turn clock and its toast offer, loaded after the first paint so
+// they stay out of the dashboard's first load; it renders nothing while no turn
+// runs, so nothing stands in. No hand-off: this sits above the chat composer,
+// whose draft is unsaved local state the hand-off's navigation would discard.
+const TurnClock = lazyRetry(() => import('../TurnClock'), {
+  layout: 'inline',
+  title: () => i18nT('pages.chat.turnClock.load_failed'),
+  scope: 'turn-clock',
+  askAgent: false,
+})
 
 /**
  * The main composer, with its callback props held at stable identities. This
@@ -205,6 +219,8 @@ interface ComposerDockViewProps {
   followUpPicked: Set<string>
   followUpPickedRef: MutableRefObject<Set<string>>
   followUpSourceKey: string | null
+  /** The zero-turn action the newest reply offers, or `null`. */
+  followUpAction: OfferedAction | null
   toggleFollowUpOption: (o: string) => void
   dashCfg: ReturnType<typeof usePageFlags>['dashCfg']
   jevAutoConsented: boolean
@@ -262,7 +278,7 @@ interface ComposerDockViewProps {
   fastUnavailable?: string
   /** The active slot's KAS approve-for-me (the read's `approve_for_me` field). */
   approveForMe?: boolean
-  modelMarker: 'auto' | 'default' | null
+  modelMarker: 'auto' | 'default' | 'agent' | null
   pinModelToAgentMut: ReturnType<typeof useComposerChips>['pinModelToAgentMut']
   projectBranch: string
   projectGit: ReturnType<typeof useComposerChips>['projectGit']
@@ -355,7 +371,7 @@ export default function ComposerDockView({
   automationSnapshotFailed, setAutomationOpen, prefillHint, setPrefillHint, pasteSlice, pendingFiles, pendingSessions, resizedInfo, unstageSessionRef, uploading, agentBtnRect, anchorAgentBtn,
   projectPickerOpen, setProjectPickerOpen, anchorProjectBtn, projectBtnRect, pendingDirs, composerRef, composerVoiceOptions, isMac, composerUploadFiles, dropTargetProps, handleCapture,
   handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, composerBandRef, scrollBottom, handleResumeSession, composerRootChange, composerUserEdit, followUpMulti,
-  followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
+  followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, followUpAction, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
   currentSlot, activeFolderName, anchorSessionControl, openSessionControl, refreshSessionControlStatuses, sessionControlKey, sessionControlRect, sessionControls, setOpenSessionControl,
   activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, replacePendingFiles, selectPickedFile, followupAddToSession,
   followupStartInNewChat, followupStartInWorktree, displayMode, _modelPinActive, _modelPinAgent, _modelPinPinned, _pinShownModel, _slotProject, defaultEffort, effectiveEffort, effortNotOffered, effortLevelsOverride,
@@ -474,6 +490,8 @@ export default function ComposerDockView({
               {/* Not gated on activityOpen (unlike the two bars below): the
                   activity sidebar has no TODO view, so hiding it there would
                   lose the information rather than de-duplicate it. */}
+              {/* How long the running turn has taken, beside the step pill below it. */}
+              <TurnClock slot={activeSlot} />
               <TaskProgressBar slot={activeSlot} />
               {/* De-duplicate ONLY against the matching sidebar tab (#728): each
                   bar is redundant when the activity sidebar is actually SHOWING
@@ -763,6 +781,7 @@ export default function ComposerDockView({
               modelName={shownModel}
               modelIsInheritedDefault={modelMarker === 'default'}
               modelIsAutoChosen={modelMarker === 'auto'}
+              modelIsAgentSet={modelMarker === 'agent'}
               // The turn's model is Jev's to pick exactly when the routing gate
               // says so: the slot names no model, and the preview is on. Reads the
               // slot's RAW model, not `shownModel` -- that one substitutes the
@@ -884,6 +903,12 @@ export default function ComposerDockView({
               followUpLayout={chatConfig.followUpLayout}
               followUpSourceKey={followUpSourceKey}
               followUpMulti={followUpMulti}
+              // Only the main chat page offers the close; an embedded panel's host owns its lifetime.
+              followUpAction={embedded ? null : followUpAction}
+              // The close's own final check decides: where it would ask nothing, the chip arms.
+              onFollowUpAction={(_action, armInstead) => closeSessionAsking(dispatch, activeSlot, armInstead)}
+              // Click twice only where the shared close would not ask on its own.
+              followUpActionNeedsSecondClick={() => closeAskFor(activeSlot) === null}
               onFollowUpSelect={(o: string, e: React.MouseEvent, _key: string | null | undefined, sendNow: (text: string) => void) => {
                 // One-click: enabled + no shift + not busy + not already in multi-select.
                 // `sendNow` is the composer's chip send: it steers or queues per the slot's busy-send mode.

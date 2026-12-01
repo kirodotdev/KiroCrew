@@ -3,17 +3,17 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 160,
-    "native-only": 13,
+    "nightly": 159,
+    "native-only": 12,
     "needs-secret": 25,
-    "excluded": 24,
-    "total": 264
+    "excluded": 23,
+    "total": 261
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
-    "P2": 155,
-    "P3": 62
+    "P2": 154,
+    "P3": 60
   },
   "per_feature": {
     "chat": {
@@ -123,10 +123,10 @@
     },
     "apps": {
       "smoke": 3,
-      "nightly": 7,
-      "native-only": 2,
+      "nightly": 6,
+      "native-only": 1,
       "needs-secret": 5,
-      "excluded": 2
+      "excluded": 1
     },
     "task-runner": {
       "smoke": 1,
@@ -3433,32 +3433,6 @@
       "component": "website/src/apps/file-explorer/FileExplorerPage.tsx"
     },
     {
-      "id": "app-spec-builder-requirements",
-      "feature": "apps",
-      "title": "Spec Builder: pick a project, generate requirements, and approve",
-      "user_story": "As an engineer, I want to turn a feature idea into Requirements -> Design -> Tasks with an embedded agent and approve each stage, so that an execution session builds the approved plan.",
-      "start_url": "/spec-builder",
-      "entry_path": "Enable Spec Builder > Rail > Spec Builder > New spec > choose project folder and mode > chat idea > review docs card > Approve",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Embeds ChatEmbed scoped to /api/chat; optional fresh worktree creation touches git in the chosen project. Generated markdown comes from the agent over the ACP backend."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 7,
-      "rationale": "Local project + embedded chat run headless with a fake backend that returns markdown; multi-stage approval flow is too long for smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/spec_builder/app.json",
-        "website/src/apps/spec-builder/SpecBuilderPage.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-spec-builder-requirements"
-      ],
-      "component": "website/src/apps/spec-builder/SpecBuilderPage.tsx"
-    },
-    {
       "id": "app-workflows-validate-run",
       "feature": "apps",
       "title": "Workflows: load an example script, validate it, and run it",
@@ -3709,33 +3683,6 @@
       "component": "website/src/apps/issue-radar/IssueRadarPage.tsx"
     },
     {
-      "id": "app-mochi-dashboard",
-      "feature": "apps",
-      "title": "Mochi: enable the desktop pet and view activity, watchlist, and plan",
-      "user_story": "As a desktop user, I want a pet that floats on my screen and watches pages for me, so that I am tapped only when something changed.",
-      "start_url": "/mochi",
-      "entry_path": "Kiro Crew Desktop > enable Mochi > Rail > Mochi > status row > Activity / Watchlist / Plan tabs",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "platform.requiresDesktopApp=true; pet/panel/settings windows are Electron HTML windows. Dashboard page shows an offline landing with Enable CTA when disabled."
-      },
-      "runnable": "native-only",
-      "estimated_steps": 5,
-      "rationale": "Pet window, click-through transparency, and panel windows need Electron, which the target lacks; the dashboard data page alone is degradable to web-only.",
-      "source": [
-        "src/kiro_crew/apps/builtins/mochi/app.json",
-        "website/src/apps/mochi/MochiPage.tsx",
-        "website/src/apps/mochi/README.md"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-mochi-dashboard"
-      ],
-      "component": "website/src/apps/mochi/MochiPage.tsx"
-    },
-    {
       "id": "app-ops-mission-control-board",
       "feature": "apps",
       "title": "Ops Mission Control: configure a provider and work an incident on the board",
@@ -3762,33 +3709,6 @@
         "app-ops-mission-control-board"
       ],
       "component": "website/src/apps/ops-mission-control/OpsMissionControlPage.tsx"
-    },
-    {
-      "id": "app-papyrus-create-compile",
-      "feature": "apps",
-      "title": "Papyrus: create a paper, edit LaTeX, and compile to PDF",
-      "user_story": "As an author, I want to write LaTeX beside a live PDF preview and compile on save, so that errors jump to the offending line.",
-      "start_url": "/papyrus",
-      "entry_path": "Enable Papyrus > Rail > Papyrus > New paper > edit source > Cmd/Ctrl+S to compile > view PDF",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Compile needs tectonic or pdflatex preinstalled on PATH in the nightly image (the one-click managed Tectonic install needs network and is unavailable). Clone/push needs non-interactive git credentials and is out of scope."
-      },
-      "runnable": "excluded",
-      "estimated_steps": 5,
-      "rationale": "Excluded: compiling to PDF needs a TeX toolchain the lane's runner image does not install, so the asserted end state is unreachable; a create-and-edit-only scenario without compile could be nightly. Paper creation and editing are local; compile needs a TeX toolchain preinstalled in the nightly image, and git remote flows would be needs-secret.",
-      "source": [
-        "src/kiro_crew/apps/builtins/papyrus/app.json",
-        "website/src/apps/papyrus/PapyrusPage.tsx",
-        "website/src/apps/papyrus/ProjectList.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-papyrus-create-compile"
-      ],
-      "component": "website/src/apps/papyrus/PapyrusPage.tsx"
     },
     {
       "id": "apps-migration",

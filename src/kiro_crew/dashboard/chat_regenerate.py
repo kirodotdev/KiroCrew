@@ -20,6 +20,7 @@ from kiro_crew.dashboard.chat_runner import (
 )
 from kiro_crew.dashboard.chat_utils import (
     GATEWAY_PROMPT_INJECT_KINDS,
+    TEXT_INJECTED_META_KEY,
     adopt_variant_text,
     effective_session_key,
     reject_if_slot_under_construction,
@@ -41,6 +42,7 @@ from kiro_crew.dashboard.slot_ownership import (
 )
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, DashboardState, _ChatSlot
 from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
@@ -343,8 +345,20 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         if _card_row:
             _regen_kwargs["_card_origin"] = True
         # A gateway prompt or the synthesis kick-off is the gateway's text: it re-runs
-        # as the synthetic payload it first ran as, never as words the person typed.
+        # as the synthetic payload it first ran as, never as words the person typed,
+        # and as injected context, so a picture it names stays a path.
         _gateway_prompt = opener_kind is not None
+        # A gateway prompt a restart handed back drained as a user row, which keeps the
+        # mark, so it re-runs as the gateway's text, the way its first run did. A card's
+        # row is a page's text whatever else its meta holds.
+        _text_injected = (
+            _gateway_prompt
+            or _card_row
+            or (msgs[u_idx].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
+        )
+        # The person can send that kept card again with its words unchanged: the row
+        # keeps the mark and its first run was theirs, so the regenerate is theirs too.
+        _person_sent = (msgs[u_idx].get("meta") or {}).get(HUMAN_TURN_META_KEY) is True
         # A hold a restart restored into this idle slot is owed to this turn.
         # Regenerate writes no row of its own, so the notes land after the reply it
         # replaces, above the new one, and stay when the swap retires that reply:
@@ -358,8 +372,11 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 user_msg,
                 regenerate_hint=hint,
                 _synthetic_payload=_gateway_prompt,
+                _text_injected=_text_injected,
                 _directive_user_origin=(
-                    not bool(request.get("app", "")) and not _card_row and not _gateway_prompt
+                    not bool(request.get("app", ""))
+                    and not _card_row
+                    and (not _text_injected or _person_sent)
                 ),
                 # A regenerated row is not new typed text (it may be an API
                 # request's flattened prompt), so it never starts an MCP sign-in.

@@ -32,7 +32,6 @@ const SEEDED_CAPTURES = {
   'auto-improvement': fileURLToPath(new URL('../../temp-screenshots/auto-improvement/01-dashboard.png', import.meta.url)),
   'command-bar': fileURLToPath(new URL('../../temp-screenshots/command-bar/2-command-bar-root.png', import.meta.url)),
   'crew-companion': fileURLToPath(new URL('../../temp-screenshots/crew-companion/dashboard-app-page.png', import.meta.url)),
-  mochi: fileURLToPath(new URL('../public/app-assets/mochi/shot-1-gallery.png', import.meta.url)),
 }
 
 const APPS = [
@@ -44,10 +43,7 @@ const APPS = [
   ['dev-fleet', 'dev_fleet', 'dev-fleet', '/dev-fleet'],
   ['file-explorer', 'file_explorer', 'file-explorer', '/file-explorer'],
   ['issue-radar', 'issue_radar', 'issue-radar', '/issue-radar'],
-  ['mochi', 'mochi', 'mochi', '/mochi', 'shot-1-gallery.png'],
   ['ops-mission-control', 'ops_mission_control', 'ops-mission-control', '/ops-mission-control'],
-  ['papyrus', 'papyrus', 'papyrus', '/papyrus'],
-  ['spec-builder', 'spec_builder', 'spec-builder', '/spec-builder'],
   ['workflows', 'workflows', 'workflows', '/workflows'],
 ]
 
@@ -102,8 +98,6 @@ const FIXTURES = {
   '/api/apps/ops-mission-control/ledger': {
     entries: [], stats: { total: 0, promoted: 0, demoted: 0 },
   },
-  '/api/apps/papyrus/projects': { projects: [] },
-  '/api/apps/spec-builder/specs': { specs: [] },
   '/api/apps/workflows/runs': { runs: [] },
   '/api/workflows': { workflows: [] },
   '/api/projects': { projects: [] },

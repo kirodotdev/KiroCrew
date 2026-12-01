@@ -14,7 +14,8 @@ chose, which can recur:
   the ``mid`` of the permission row the slot registered it with.
 
 :class:`ApprovalIndex` gives each such request one ``apr_`` id, the first time an Owner
-route sees it. An answer goes to the request the id was given to, through the
+route sees it, or a ``POST /v1/responses`` turn reads its own tool prompt
+(:func:`record_raised`). An answer goes to the request the id was given to, through the
 resolvers the dashboard uses, and never to a later request under the same caller id.
 
 The id, its state, its times, why it expired and its session are also kept on disk
@@ -35,7 +36,7 @@ import json
 import logging
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -63,6 +64,9 @@ _STATES = ("pending", "allowed", "denied", "expired")
 _BODY_MAX = 1024
 #: Why a row still pending on disk reads ``expired`` after a gateway restart.
 RESTARTED = "gateway_restart"
+#: Why a request reads ``expired`` when ``POST /v1/responses/{response_id}/cancel``
+#: cancelled the turn that was waiting on it.
+TURN_CANCELLED = "turn_cancelled"
 _UNAVAILABLE = (503, "instance_unavailable", "the approval record is unavailable")
 
 #: Where a request lives: ``(origin, slot key, instance)``.
@@ -399,6 +403,12 @@ class ApprovalIndex:
         )
         return record
 
+    def turn_cancelled(self, approval_id: str) -> None:
+        """Record that the cancel route ended the request, before yielding the event loop."""
+        self._records[approval_id].update(
+            state="expired", expired_reason=TURN_CANCELLED, decided_at=int(self._clock())
+        )
+
 
 def gateway_approval_index(state: Any) -> ApprovalIndex:
     """The gateway's own index, created on the event loop, one per *state*."""
@@ -495,6 +505,29 @@ def _records(state: Any) -> tuple[ApprovalIndex, dict[str, dict[str, Any]]]:
     index = gateway_approval_index(state)
     live = live_approvals(state)
     return index, index.sync(live, index.observe(live))
+
+
+async def record_raised(state: Any, slot_key: str) -> list[tuple[dict[str, Any], Any]]:
+    """Give the requests waiting now their records and write them, as a list does.
+
+    A ``POST /v1/responses`` turn calls this when it reads its own tool prompt, so the
+    prompt has its ``apr_`` id when it is raised and the turn can announce it
+    (``crew_api_responses``). Returns, once the records are written, each pending
+    record of a prompt waiting on *slot_key*, with that request's future. Raises when
+    the record file cannot be read or written.
+    """
+    index = gateway_approval_index(state)
+    await index.load()
+    live = live_approvals(state)
+    records = index.sync(live, index.observe(live))
+    by_target = {(r["origin"], r["slot"], r["instance"]): r for r in records.values()}
+    raised = [
+        (by_target[item.target], item.future)
+        for item in live
+        if item.target[:2] == ("native", slot_key)
+    ]
+    await index.store()
+    return raised
 
 
 async def _file_step(step: Callable[[], Any], what: str) -> bool:
@@ -612,6 +645,56 @@ def _answer(state: Any, request: web.Request, record: dict[str, Any], allow: boo
             state, request, slot, request_id, future, approved=allow, rejected_once=not allow
         )
     return reply is not None and reply[0] == 200
+
+
+async def stop_turn_refusing_its_approvals(
+    state: Any,
+    request: web.Request,
+    slot_key: str,
+    stop: Callable[[], Awaitable[Any]],
+    refused: Callable[[ApprovalIndex, dict[str, Any]], None] | None = None,
+) -> None:
+    """Refuse every tool prompt the turn in the session *slot_key* waits on, then run
+    *stop*: how the cancel route stops a turn.
+
+    These are the requests a Stop ends too. A background request that names the
+    session (a subagent's) is left waiting, as a Stop leaves it. Each request it
+    refuses reads ``expired`` with reason ``turn_cancelled``. The
+    refusal, its record and the start of *stop* are one step on the event loop. So
+    no answer can allow a request this has recorded: the dashboard's answer finds
+    it settled, and the decision route finds its record not pending. And the turn
+    cannot ask again before *stop* reaches it. *refused* is called in that step
+    with the index and each record refused, and must not raise: the turn's event
+    stream is told through it. A request something else settled
+    first keeps the ending it was given. The records are written once *stop*
+    returns, or sooner by a turn that announces the ending on its conversation's
+    event stream; a process that ends before that write reads them
+    ``gateway_restart``.
+
+    When the record file cannot be read nothing is refused here, and *stop* ends
+    the requests as it does for any other caller.
+    """
+    index = gateway_approval_index(state)
+    ended = False
+    if await _file_step(index.load, "read"):
+        _, records = _records(state)
+        for record in list(records.values()):
+            if (
+                record["origin"] == "native"
+                and record["slot"] == slot_key
+                and record["state"] == "pending"
+                and _answer(state, request, record, False)
+            ):
+                index.turn_cancelled(record["id"])
+                ended = True
+                if refused is not None:
+                    refused(index, record)
+    try:
+        await stop()
+    finally:
+        if ended:
+            # The requests are refused already, so a failed write changes no answer.
+            await _file_step(index.store, "write for a cancelled turn")
 
 
 async def decide_approval(request: web.Request) -> web.Response:

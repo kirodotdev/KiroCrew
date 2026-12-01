@@ -263,7 +263,8 @@ names an entry of `SYSTEM_NOTE_TITLE_KEY` and `SYSTEM_NOTE_BODY_KEY` in
 `notifMeta.tsx`, two `as const` maps of literal catalog keys under
 `components.notifications.systemNote` (`en.manual.json`), and the string and
 number values of `params` fill their placeholders through `i18nT`, which shows
-each value literally. A producer passes it as `state.notify(..., i18n=...)`. It
+each value literally. A `heartbeat_result` note has a title entry only: its
+body is the user's task and the agent's result, shown as stored. A producer passes it as `state.notify(..., i18n=...)`. It
 is a schema field in `_RESERVED_NOTE_KEYS`, so neither an app push nor an agent's
 `meta` can name a gateway copy. It is not validated: a malformed one reads as no
 copy, and dropping the note over it would lose the alert. The note keeps its
@@ -291,6 +292,9 @@ and the two Team Crew notes on `system.relay` (`relay_crew_added`, `relay_crews_
 and the conductor mode migration notes, chats that stayed on their own agent
 (`crew_mode_chats_not_moved`) and an `agent.crew_mode_agent` that names no agent
 template (`crew_mode_agent_unusable`), in `dashboard/crew_mode_migration.py::NOTE_COPY`;
+and a heartbeat result on `heartbeat` (`heartbeat_result`,
+`slack/gateway_runtime/result_egress.py::_deliver_result`), whose title is the copy
+and whose body, the task and its result, stays as written;
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -300,6 +304,7 @@ producer, its English against the catalog and the meta refusal;
 `test_folder_agent_member_key.py` pins the folder Default agent notes (`folder_agent_label`, `folder_agent_key`) and their English;
 `test_slot_retention.py` pins both History ids, their params and their English;
 `test_crew_mode_migration_edges.py` pins both conductor mode ids, their params and their English;
+`test_heartbeat_deliver_default.py` pins the heartbeat id and its English title;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 
@@ -858,8 +863,9 @@ live one), so a click during the overlap reaches the card sliding in, never
 the one flying out. Under `prefers-reduced-motion`
 (`useReducedMotion`) enter and exit are plain fades (the exit still drops
 pointer events) and neither the slot fill nor the deck/list switch does any
-layout animation. Escape dismisses the topmost card; arrival never moves
-focus.
+layout animation. Escape dismisses the whole stack, so one press clears every
+card off the page controls under it (each note stays unread in the bell);
+arrival never moves focus.
 
 ### Setting
 

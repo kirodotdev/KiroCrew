@@ -64,14 +64,15 @@ from kiro_crew.security import (
 )
 from kiro_crew.security.mcp_body_fields import (
     body_field_keys,
+    body_field_match_refusal,
     is_kirocrew_server,
     named_size_refusal,
-    warn_body_field_matches,
 )
 from kiro_crew.security.paths_resolver import bounded_judgment
-from kiro_crew.security.readonly_bash import (
+from kiro_crew.security.readonly_bash import (  # noqa: F401 - the facade serves is_read_only_bash
     command_invokes_git,
     is_read_only_bash,
+    looks_read_only_off_windows,
     may_write_through_git_flag,
 )
 from kiro_crew.tool_gate_busy import hook_gate_busy
@@ -167,7 +168,7 @@ def note_approval_expired() -> None:
 
 async def _steer_host_deny(
     provider: Any, event: Any, reason: str, *, cause: str, title: str = ""
-) -> None:
+) -> str:
     """Tell the model, in-band, that the HOST denied this call -- not the person.
 
     A rejected permission reaches the model as kiro-cli's fixed "User denied tool
@@ -208,7 +209,8 @@ async def _steer_host_deny(
     bare colon. Best-effort by
     construction: ``steer_refusal_notice`` probes ``supports_refusal_steer`` and swallows
     every failure, so a backend without a steer channel behaves exactly as before
-    and the caller's reject always runs.
+    and the caller's reject always runs. Returns the notice that reached the turn,
+    or ``""`` when none did, so a caller can tell whether the model was told.
 
     Cancellation mid-steer (a timed background turn, a stalled pipe hitting the
     turn deadline) must still answer the wire: a stranded
@@ -235,7 +237,7 @@ async def _steer_host_deny(
     safe_reason, _ = redact_credentials(safe_reason)
     title = title or str(getattr(event, "title", "") or "") or "unnamed tool call"
     try:
-        await steer_refusal_notice(provider, title, safe_reason, cause=cause)
+        return await steer_refusal_notice(provider, title, safe_reason, cause=cause)
     except asyncio.CancelledError:
         reject = asyncio.ensure_future(provider.reject_tool(event.request_id))
         _orphan_rejects.add(reject)
@@ -793,7 +795,14 @@ async def _resolve_permission(
             if body_hit is not None:
                 return (*body_hit, "always_deny_input")
         if field_bodies:
-            warn_body_field_matches(field_bodies, _body_field_server, _body_field_tool)
+            field_refusal = body_field_match_refusal(
+                field_bodies,
+                _body_field_server,
+                _body_field_tool,
+                _MAX_SCANNABLE_TOOL_INPUT_CHARS,
+            )
+            if field_refusal is not None:
+                return ("body_field", field_refusal, "", "always_deny_input")
         return None
 
     def _named_size_refusal(hit: tuple[str, str, str], params: dict) -> tuple[str, str, str]:
@@ -1055,7 +1064,12 @@ async def _resolve_permission(
         if (
             _git_command
             and command_invokes_git(_git_command)
-            and (is_read_only_bash(_git_command) or may_write_through_git_flag(_git_command))
+            # Refuses on a read verdict, so it reads the verdict without the
+            # Windows arm, which would otherwise let more through here.
+            and (
+                looks_read_only_off_windows(_git_command)
+                or may_write_through_git_flag(_git_command)
+            )
         ):
             _log("rejected", metadata={"reason": "git_read_headless_reject"})
             await _steer_host_deny(

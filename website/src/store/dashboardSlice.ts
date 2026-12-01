@@ -1088,8 +1088,8 @@ const dashboardSlice = createSlice({
         relayUnreadIfHolding(state)
       }
       // Every add site routes through this reducer (resume, fork, companion
-      // chat, Papyrus), so stamping membership here covers them all by
-      // construction: a `fetchSlots` serialized before the add omits the key,
+      // chat, an app's chat panel), so stamping membership here covers them all
+      // by construction: a `fetchSlots` serialized before the add omits the key,
       // and the stamp lets `membersOutranking` re-add the row the whole-list
       // replace would drop (issue #14831). Stamped even when the row is already
       // present — the add still asserts the key is current as of now.

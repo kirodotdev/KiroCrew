@@ -462,6 +462,46 @@ class TestLaunchResume:
         assert len(recovery) == 2
         assert all(login_cmd in ln for ln in recovery)
 
+    def test_an_unapproved_sign_in_under_yes_starts_no_second_code(self, monkeypatch, capsys):
+        """With ``-y``, once the first code goes unapproved the launch points
+        at ``cloud login`` and does not start a second code on its own."""
+        cfg = LaunchState(profile="dev", region="us-west-2", last_tag="kc-old")
+        _patch_post_launch(monkeypatch, logged_in=False)
+        monkeypatch.setattr(wizard.LaunchState, "load", classmethod(lambda cls, *a: cfg))
+        monkeypatch.setattr(wizard.LaunchState, "record", classmethod(lambda cls, **k: None))
+        monkeypatch.setattr(
+            ec2,
+            "describe",
+            lambda tag, *_a, **_k: {
+                "tag": tag,
+                "exists": True,
+                "stack_name": "kirocrew-kc-old",
+                "stack_status": "CREATE_COMPLETE",
+                "instance_id": "i-old",
+                "public_dns": "",
+                "region": "us-west-2",
+                "instance_state": "running",
+            },
+        )
+        monkeypatch.setattr(login, "remote_identity_state", lambda *a, **k: "absent")
+        started: list[str] = []
+
+        def start(*a, **k):
+            started.append("code")
+            return login.LoginPrompt(url="https://device.example/x", code="ABCD-EFGH")
+
+        monkeypatch.setattr(login, "start_device_login", start)
+        monkeypatch.setattr(login, "wait_until_logged_in", lambda *a, **k: False)
+
+        rc = wizard.launch(profile="dev", region="us-west-2", assume_yes=True)
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert started == ["code"]
+        assert "and approve the code." not in out
+        assert out.count("Sign-in not approved within") == 1
+        recovery = [ln for ln in out.splitlines() if "kirocrew cloud login" in ln]
+        assert len(recovery) == 2
+
     def test_stale_saved_tag_failed_stack_is_not_resumed(self, monkeypatch):
         # A new launch saves last_tag before provisioning, so the saved tag may
         # point at a FAILED / no-instance stack: `launch` must NOT resume it

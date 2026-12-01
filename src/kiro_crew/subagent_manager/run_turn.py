@@ -634,7 +634,7 @@ async def _run_inner_impl(
         is_finished_child_call as _child_call_finished,
     )
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, post_tool_identity
-    from kiro_crew.hook_output import bounded_hook_output
+    from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
     from kiro_crew.hooks import pre_tool_match_names
     from kiro_crew.subagent_manager.card_tool_titles import CardToolTitles
 
@@ -960,6 +960,12 @@ async def _run_inner_impl(
                         # through the stop-recovery path.
                         self.lane_wait_for_status(info, _ev)
                     if _ev.kind == EVENT_COMPLETE:
+                        # The transport's own refusals that no steer delivered
+                        # are owed the same bounded resume as this run's.
+                        _host_refused = getattr(client, "undelivered_host_refusals", ())
+                        if isinstance(_host_refused, tuple) and _host_refused:
+                            _refused_call.extend(_host_refused)
+                            _refusal_answered[0] = False
                         _stop_c = classify_stop_reason(getattr(_ev, "stop_reason", ""))
                         if self._manager._stop_recovery_wanted(info, _stop_c):
                             _withheld = _ev
@@ -1644,10 +1650,18 @@ async def _run_inner_impl(
                     _named = _pending_tool_ids.pop(event.tool_call_id, None)
                     # The child's own ACP session id, for its spec hooks only.
                     _sid = getattr(client, "session_id", "") if _spec.hooks else ""
+                    _post_output = _redact(event.tool_output or "")
+                    # The spec's hooks get the longer copy of a result the ACP hold cut.
+                    _spec_output = (
+                        _redact(event.hook_tool_output) if event.hook_tool_output else _post_output
+                    )
                     await self._manager.hook_store.fire(
                         HOOK_EVENT_POST_TOOL_USE,
                         tool_name=_tool_name,
-                        tool_response=bounded_hook_output(_redact(event.tool_output or "")),
+                        tool_response=bounded_hook_output(_post_output),
+                        extra_hooks_tool_response=spec_hook_output(
+                            _spec_output, event.hook_tool_output_cut
+                        ),
                         # This child's own key, for per-session attribution;
                         # parent_session_key below names who spawned it.
                         session_key=session_key,

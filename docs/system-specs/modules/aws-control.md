@@ -12,11 +12,15 @@ builtin is declared by `kiro_crew.apps.builtins` and mounted by
 The whole app is meant to leave this repository intact: `backend/`, `hooks.py`,
 `crew/packaging/` (the bundle builder), `crew/runtime/` (the container runtime) and
 `crew/scripts/` (the image producers and planner). Kiro Crew core does not import any
-of it. The three core features that need the app's code ask the seams in
+of it. The core features that need the app's code ask the seams in
 `kiro_crew.apps.seams` (`app-kit-platform.md`, "A core feature that needs an app's
-code asks a seam"), and `seams.py` at the package root fills all three: `crew_runtime` from `crew/runtime/` and `crew/packaging/build.py`,
-`aws_account_policy` from `backend/accounts.py`, and `transfer_staging` from
-`backend/storage.py`. Each provider method looks its target up on the owning module at
+code asks a seam"), and `seams.py` at the package root fills them: `crew_runtime` from `crew/runtime/` and `crew/packaging/build.py`,
+and `aws_account_policy` from `backend/accounts.py`. It also registers
+`transfer_staging` from `backend/storage.py`, which no core caller asks any more: the
+MicroVM lane cuts its staging directory under core's own root
+(`deploy/transfer_staging.py`), the same `aws-control-staging` leaf. Once the copy is
+deleted, the adopted tree's `backend.seams:register` hook registers the same providers in every
+process, under pin trust (`app-kit-platform.md` § 33, row 5). Each provider method looks its target up on the owning module at
 call time, so a patch of that module reaches core's callers. The package `__init__`
 serves `register_routes` lazily, so importing `seams.py` does not load the backend.
 

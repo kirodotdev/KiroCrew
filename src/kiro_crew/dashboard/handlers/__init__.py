@@ -497,6 +497,9 @@ from kiro_crew.dashboard.handlers.sessions import (  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.skill_budget import (  # noqa: E402, F401
     api_skills_budget,
 )
+
+# ── Skill overlap audit (handlers/skills_audit.py) ──
+from kiro_crew.dashboard.handlers.skills_audit import api_skills_audit  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.sso_login import (  # noqa: E402, F401
     api_sso_login_ws,
 )
@@ -588,6 +591,9 @@ from kiro_crew.dashboard.handlers.telemetry import (  # noqa: E402, F401
 )
 from kiro_crew.dashboard.handlers.telemetry_app_view import (  # noqa: E402, F401
     api_app_view,
+)
+from kiro_crew.dashboard.handlers.telemetry_onboarding_step import (  # noqa: E402, F401
+    api_onboarding_step,
 )
 from kiro_crew.dashboard.handlers.telemetry_ui_control import (  # noqa: E402, F401
     api_ui_control_clicked,

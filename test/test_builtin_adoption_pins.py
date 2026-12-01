@@ -178,12 +178,23 @@ _SHIPPED_PINS = [
     {
         "name": "papyrus",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-papyrus",
-        "commit": "36e0bc725796e37240fc854eaf905948ab1c4c7a",
-        "version": "0.2.2",
-        "treeSha256": "86a7e60af8e5b6947fe9d4cc062d35a61908feac17a0cebbbc9cea48d79917ba",
-        "archiveSha256": "022184b4062cf639f0380aa339322fdd7be90a4dfc7228bb6701c5958dd533a6",
-        "minAppSdkLevel": 1,
+        "commit": "ffc0d1c247452018009353b796a78ae0d95b757a",
+        "version": "0.2.3",
+        "treeSha256": "d206cd24769a3a259b8ae45795df11eda9468dd4aacd69897f451a4135a4c8f2",
+        "archiveSha256": "60764a84feec50d500a3365e53f9a05096a1a707ba1e5ffb971ab857e05ba7fd",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/papyrus", "icon": "ScrollText"},
+        # ``adoption_pin.py freeze papyrus``: the copy at the parent of the commit that
+        # deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/papyrus", "/api/apps/papyrus/*"],
+                "storage": True,
+                "network": True,
+                "cron": False,
+            },
+            "grants": {"api": ["/api/apps/papyrus", "/api/apps/papyrus/*"]},
+        },
     },
     {
         "name": "file-explorer",
@@ -240,10 +251,10 @@ _SHIPPED_PINS = [
     {
         "name": "pptx-maker",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-pptx-maker",
-        "commit": "9364340f4f755d2cbf18f36b45d1cda3c6d743a6",
-        "version": "0.3.7",
-        "treeSha256": "1524b0a3c5e8b9004eb28635efc7e9254942d1fc28fd03f0d9820e70fb873e5f",
-        "archiveSha256": "d56db8e1332e738633ab83d419808b02f82179ca3049ae291a3e6cc9ef230c0a",
+        "commit": "1928fde9dd1b7008d1ed8656c0b8898d4b5a3bf0",
+        "version": "0.3.8",
+        "treeSha256": "1f4ef9f5eae637124092f2459587d312b8f0f9775161b70e2bff4b14ea460d2d",
+        "archiveSha256": "92f0d4b15e4ac461e0078f735e1c36c9d7ce5f7b83e81345b2070096cebdd0c6",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/pptx-maker", "icon": "Presentation"},
         # ``adoption_pin.py freeze pptx-maker``: the copy at the parent of the commit
@@ -410,12 +421,39 @@ _SHIPPED_PINS = [
     {
         "name": "spec-builder",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-        "commit": "efd6cdae32c0dfdc5d68f1adbdf7f438db186f58",
-        "version": "0.1.2",
-        "treeSha256": "bee38b7c4098e38d75253f6d3e2db659085532bf0694051f02cce24a61285065",
-        "archiveSha256": "1026117076b932436e49fcd0527f6e6dd5787788e825fbbfb7fea4317b4765c9",
-        "minAppSdkLevel": 7,
+        "commit": "519b8a6dc49e7d39a23801838ec5ed12ec41781a",
+        "version": "0.1.3",
+        "treeSha256": "b6f8fff28ff0a2a48808becbcbb37086c14d772c9e5993f6a21208b85670c0f4",
+        "archiveSha256": "5c6ca15efd2c3a8f17ae602c030ca3321f4dfd5fab476223ff5497d41536b804",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/spec-builder", "icon": "ClipboardList"},
+        # ``adoption_pin.py freeze spec-builder``: the copy at the parent of the commit
+        # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/spec-builder",
+                    "/api/apps/spec-builder/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "=/api/models",
+                    "=/api/recent-projects",
+                ],
+                "storage": True,
+                "chatSlots": True,
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/spec-builder",
+                    "/api/apps/spec-builder/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "=/api/models",
+                    "=/api/recent-projects",
+                ]
+            },
+            "agentReadOnlyDirs": ["trust"],
+        },
     },
     {
         "name": "auto-research",
@@ -521,10 +559,10 @@ _SHIPPED_PINS = [
     {
         "name": "code-review-sage",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-code-review-sage",
-        "commit": "711261d196f5ea4fa8027bbaa0e4991b11f3d402",
-        "version": "0.9.5",
-        "treeSha256": "f7ca3019c2768e8a1860a19c3b42f56b2772724611816606701dea06323103bd",
-        "archiveSha256": "10946e4f8263ae64f3a866b76e9fc045feaf2cfdc53c207c77937ee6910dcf32",
+        "commit": "a86efecafdb25e4af99eda28e5d3ba2c560f9a07",
+        "version": "0.9.6",
+        "treeSha256": "38903b6621bd127e6b7879a7234480950da740e016452b12d71f9aadfaec3081",
+        "archiveSha256": "e3c6b1ce46fcf018d5c8dbd400827a88922d7ca8030106d07d5a35d188c0f0c9",
         "minAppSdkLevel": 10,
         "legacyNav": {"route": "/code-review-sage", "icon": "ScanSearch"},
     },
@@ -567,10 +605,10 @@ _SHIPPED_PINS = [
     {
         "name": "ops-mission-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-        "commit": "92e26de80e09f5ce1cbb2051eab43bd5c919eb31",
+        "commit": "0872a9ddb9eb9d04ac9a0083eb54f14a7ede2e78",
         "version": "0.1.2",
-        "treeSha256": "d87d3c89a5473ccacade61b1ccf6d8d6d0d936dd7f666309eaae850584bf310e",
-        "archiveSha256": "7c509880e56284bc7788d19e6562f514a6884bfc1686989a9d7bc12cdd028474",
+        "treeSha256": "7f600663fda23d705c784347fd72e473c3bee535a78ca56b1a88bc9d68fdfc47",
+        "archiveSha256": "363a24f2f8300e16c1961e8dd8c279f46de725c28d9769dba4b60e8270428214",
         "minAppSdkLevel": 10,
         "legacyNav": {"route": "/ops-mission-control", "icon": "Radio"},
     },
@@ -587,12 +625,91 @@ _SHIPPED_PINS = [
     {
         "name": "mochi",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-mochi",
-        "commit": "5db17b967894c411621ea6dcfba294da262d4173",
-        "version": "0.1.1",
-        "treeSha256": "86986e6822b953c9fa77b0427f4e899b536233863d935474fcf2aff3881af76f",
-        "archiveSha256": "4e1fd8798ca469d02f698ecedf79c56d5352a4a2b96d95686e0847d5efa99b63",
-        "minAppSdkLevel": 7,
+        "commit": "692a8053cd06914ba5bb0266647e3d4a6945721e",
+        "version": "0.1.2",
+        "treeSha256": "9b928161b5c78f006a14caadcd01299fba3b6b96c17b1b8df51a26440c4b4f43",
+        "archiveSha256": "4077abff58161922013cedd3bd590d001edba4bdb35cca45cdf9b79c06412c00",
+        "minAppSdkLevel": 28,
         "legacyNav": {"route": "/mochi", "icon": "Cat"},
+        # ``adoption_pin.py freeze mochi``: the copy at the parent of the commit
+        # that deleted it, its stdio server and agent names included.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/mochi",
+                    "/api/apps/mochi/*",
+                ],
+                "storage": True,
+                "events": [
+                    "mochi:move",
+                    "mochi:mood",
+                    "mochi:notify",
+                    "mochi:chat-push",
+                    "mochi:quiet",
+                    "mochi:peeking",
+                    "mochi:idle",
+                    "mochi:force-replan",
+                    "mochi:watchlist-changed",
+                    "mochi:gallery-packs-changed",
+                    "mochi:color-map-changed",
+                    "pet:state-change",
+                    "pinned:files-changed",
+                    "pinned:file-updated",
+                    "pinned:file-deleted",
+                ],
+                "cron": True,
+                "spawn": True,
+                "mcpInventory": True,
+                "desktopCapabilities": [
+                    "screenCapture",
+                    "localFiles",
+                    "gatewayChoice",
+                ],
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/mochi",
+                    "/api/apps/mochi/*",
+                ],
+                "events": [
+                    "mochi:move",
+                    "mochi:mood",
+                    "mochi:notify",
+                    "mochi:chat-push",
+                    "mochi:quiet",
+                    "mochi:peeking",
+                    "mochi:idle",
+                    "mochi:force-replan",
+                    "mochi:watchlist-changed",
+                    "mochi:gallery-packs-changed",
+                    "mochi:color-map-changed",
+                    "pet:state-change",
+                    "pinned:files-changed",
+                    "pinned:file-updated",
+                    "pinned:file-deleted",
+                ],
+                "desktopCapabilities": [
+                    "screenCapture",
+                    "localFiles",
+                    "gatewayChoice",
+                ],
+            },
+            "mcpServers": {
+                "mochi": {
+                    "command": "kirocrew",
+                    "args": [
+                        "app",
+                        "mcp",
+                        "mochi",
+                    ],
+                    "disabled": False,
+                },
+            },
+            "agentNames": [
+                "mochi",
+                "mochi-bg",
+            ],
+        },
     },
 ]
 
@@ -690,8 +807,9 @@ def test_no_wheel_copy_a_security_limit_reads_is_deleted():
     """A pinned app may lose its wheel copy only if every limit reading it there keeps a source.
 
     The tests above skip a pinned app with no wheel copy, so this is what stops a
-    deletion that drops a limit: the relay credential refusal (§ 33 row 6) fails open.
-    A limit in ``limits.FROZEN`` keeps the app when its row carries the frozen input, so
+    deletion that drops a limit: without its frozen row the relay credential refusal
+    (§ 33 row 6) would fail open. A limit in ``limits.FROZEN`` keeps the app when its row
+    carries the frozen input, so
     such a deletion passes only with ``adoption_pin.py freeze``'s ``deletedCopy`` in the
     row. The apps are pinned by name, so deleting one copy while another starts
     supplying the same limit still fails.
@@ -730,6 +848,15 @@ def test_the_seam_scan_holds_every_seam_but_the_tombstone(tmp_path):
         assert limits._registers_a_limit(tombstone), body
 
 
+#: A fixture copy's ``host_grants`` data module, as a shipped built-in writes one.
+_FIXTURE_HOST_GRANTS = (
+    "HOST_GRANTS = {\n"
+    f'    "app": "{NAME}",\n'
+    f'    "relay_credential_paths": ("/apps/{NAME}/api/mint",),\n'
+    "}\n"
+)
+
+
 def test_a_deleted_copy_keeps_its_limits_only_through_its_frozen_row(tmp_path, monkeypatch):
     """The derivation behind the list above, on a fixture wheel and table.
 
@@ -751,6 +878,7 @@ def test_a_deleted_copy_keeps_its_limits_only_through_its_frozen_row(tmp_path, m
             agentTools={"route": "agent-tools", "tools": [{"name": "fixture_former_x"}]},
             credentialMasks=["secrets.json"],
         ),
+        {"host_grants.py": _FIXTURE_HOST_GRANTS},
     )
     table = tmp_path / "adoption-pins.json"
     monkeypatch.setattr(limits, "_BUILTINS", builtins)
@@ -1126,6 +1254,11 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"app.json ui.pages opensPathParam": 21},
         ),
         (
+            {"permissions": {"sandboxedChildren": True}},
+            {},
+            {"app.json permissions.sandboxedChildren": 29},
+        ),
+        (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},
             {"ctx.webhook_source": 7},
@@ -1159,6 +1292,18 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {},
             {"backend/policy.py": "async def f(ctx):\n    return await ctx.refresh_agents()\n"},
             {"ctx.refresh_agents": 22},
+        ),
+        (
+            {},
+            {
+                "backend/runner.py": "async def f(ctx):\n    return await ctx.start_sandboxed_child([])\n"
+            },
+            {"ctx.start_sandboxed_child": 29},
+        ),
+        (
+            {},
+            {"backend/routes.py": "def f(r, ctx):\n    return ctx.is_local_internal_caller(r)\n"},
+            {"ctx.is_local_internal_caller": 31},
         ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),

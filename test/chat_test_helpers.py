@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from aiohttp import web
 
+from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
@@ -74,7 +75,11 @@ def close_before_resume(log: ConversationLog, key: str) -> None:
 
     A resume clears ``closed`` only when ``closed_at`` is strictly earlier; a tie answers
     ``resume_conflict``. ``time.time()`` ticks every ~15.6 ms on Windows, so it ties there.
+    The write's rename gets no Windows retry on the event loop, so a coroutine awaits
+    ``asyncio.to_thread(close_before_resume, log, key)``.
     """
+    if on_event_loop():
+        raise RuntimeError("close_before_resume called on the event loop: use asyncio.to_thread")
     meta = log.get_metadata(key)
     assert meta.get("closed"), f"{key} is not closed"
     assert meta.get("closed_at") is not None, f"{key} is closed but carries no closed_at stamp"

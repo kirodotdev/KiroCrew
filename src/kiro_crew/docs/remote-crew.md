@@ -358,8 +358,12 @@ or light mode. With an SSH Crew in front,
 that Crew's own switcher lists the same group. Rows are sorted by name, so a Crew stays in place from one read
 to the next whatever order the control plane answers in. The list
 is read again each time you open the switcher (unless it was read in the last
-few seconds), every 15 seconds while a listed Crew isn't online, and about once
-a minute otherwise, and it never carries an access token. The control plane can
+few seconds), about once a minute while it lists a Crew, and every 15 seconds
+while a listed Crew isn't online for a few minutes after you open the switcher
+or open a Crew; it never carries an access token. An empty list, or a read that
+fails, is read again after a minute, then after twice as long each time, up to
+every 15 minutes, until a read lists a Crew, you sign in or out, or you open the
+switcher. Coming back to the window does not read it by itself. The control plane can
 itself take a minute or two after a host connects to report its tunnel
 connected, so a Crew can read offline for that long whatever the dashboard
 does. The group appears once your relay list has at least one Crew, or when
@@ -415,8 +419,11 @@ opens it there.
   nothing else. A copy of the header set by the page is dropped.
 - The page gets no preload script, so its JavaScript can't read the token.
 - Permission prompts (camera, notifications and the like) are refused.
-- A link to another site opens in your browser. A pop-up window on the Crew's own
-  address is refused.
+- A link to another site opens in your browser. A window the Crew opens on its own
+  address, such as **Pop out to window**, opens as a desktop window with the same
+  session and the same rules as its tab: the token is added the same way, and the
+  page gets no preload script. When the Crew's tab closes, or the Crew is
+  unloaded, its pop-out windows close too.
 - One tab per Crew. Opening a Crew from its row when it is already open brings
   its tab forward.
 - The five Crews you opened most recently, SSH and relay together, stay loaded

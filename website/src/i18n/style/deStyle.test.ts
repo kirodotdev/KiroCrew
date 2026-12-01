@@ -169,6 +169,16 @@ describe('de terminology (style/de.md §7)', () => {
     expect(bad, report(bad)).toEqual([])
   })
 
+  it("renders 'turn' as Durchlauf, never Runde, outside the apps' own strings", () => {
+    // Judged only where the English says "turn", so a conductor's discussion
+    // "round" keeps its Runde. Keys under `apps.` are left out: nearly all are a
+    // built-in app's own strings, which leave core with the app.
+    const bad = Object.keys(de)
+      .filter(key => !key.startsWith('apps.') && /\bturns?\b/i.test(en[key] ?? '')
+        && /(?<!\p{L})Runden?(?!\p{L})/u.test(de[key]))
+    expect(bad, report(bad)).toEqual([])
+  })
+
   it("renders 'colour theme' as Farb-Theme, never Farbthema", () => {
     // The onboarding appearance step shows its description beside its
     // "Farb-Theme" label, so a second spelling reads as a second setting.

@@ -12,6 +12,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import ChatInput from '../components/ChatInput'
+import { pressMouse } from './mousePress'
 
 beforeEach(() => {
   vi.restoreAllMocks()
@@ -144,7 +145,7 @@ describe('ChatInput: Tab indents list lines', () => {
     const ta = typeWithCaret('- item|')
     const dismiss = screen.getByTestId('list-indent-hint-dismiss')
     // A pointer press must not blur the textarea, or the button unmounts first.
-    expect(fireEvent.mouseDown(dismiss)).toBe(false)
+    expect(pressMouse(dismiss)).toBe(false)
     // Nothing is stored before the click, so no mount default can reach the host backup.
     expect(localStorage.getItem('kirocrew:list-indent-hint-dismissed')).toBeNull()
     fireEvent.click(dismiss)

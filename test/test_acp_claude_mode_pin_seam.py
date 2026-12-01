@@ -262,6 +262,8 @@ class TestUnrequestedModePin:
 
         ``auto`` is the only mode Crew requests, so this is also the case of a
         requested mode that differs from the approving mode the adapter reports.
+        The pin moves it to ``default`` and returns that, and
+        ``_apply_claude_requested_mode`` then moves it on to the ``auto`` it asked for.
         """
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
         client = self._seeded(
@@ -276,7 +278,8 @@ class TestUnrequestedModePin:
         assert client._session_id == ("s-old" if path == "load" else "s-new")
         assert killed == []
         assert [p for m, p in sent if m == "session/set_mode"] == [
-            {"sessionId": client._session_id, "modeId": "default"}
+            {"sessionId": client._session_id, "modeId": "default"},
+            {"sessionId": client._session_id, "modeId": "auto"},
         ]
 
     @pytest.mark.asyncio
@@ -441,7 +444,7 @@ class TestResolveCcPinInheritedMode:
     def test_unset_is_off_and_quiet(self, caplog):
         with caplog.at_level("WARNING"):
             assert backends.resolve_cc_pin_inherited_mode() is False
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.backends"] == []
 
     @pytest.mark.parametrize(
         "value", ["1", "true", "TRUE", "yes", "on", pytest.param(" 1\n", id="spaced-1")]
@@ -455,7 +458,7 @@ class TestResolveCcPinInheritedMode:
         monkeypatch.setenv(_PIN_SETTING_ENV, value)
         with caplog.at_level("WARNING"):
             assert backends.resolve_cc_pin_inherited_mode() is False
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.backends"] == []
 
     @pytest.mark.parametrize("value", ["2", "enabled", "auto", "default"])
     def test_an_unrecognised_value_is_off_and_reported(self, monkeypatch, caplog, value):

@@ -216,6 +216,11 @@ export function TeamsPanel() {
   const secretRef = useRef({ appPassword, pwClear })
   useEffect(() => { secretRef.current = { appPassword, pwClear } }, [appPassword, pwClear])
   const [saved, setSaved] = useState(false)
+  // The timer that hides the Saved line. One handle, so a later save restarts the
+  // six seconds instead of the first save's timer cutting the second one short,
+  // and so leaving the panel cancels it.
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(savedTimer.current), [])
   const [restartHint, setRestartHint] = useState(false)
   const [error, setError] = useState('')
 
@@ -279,7 +284,8 @@ export function TeamsPanel() {
           : d.session_folder
         return appId === d.app_id && folder === d.session_folder ? d : { ...d, app_id: appId, session_folder: folder }
       })
-      setTimeout(() => setSaved(false), 6000)
+      clearTimeout(savedTimer.current)
+      savedTimer.current = setTimeout(() => setSaved(false), 6000)
       qc.invalidateQueries({ queryKey: ['teams-config'] })
     },
   })
@@ -287,6 +293,10 @@ export function TeamsPanel() {
   const handleSave = useCallback(() => {
     if (!draft) return
     setError('')
+    // The last save's line is about that save. This one has not answered yet, and
+    // may be rejected, so the old "Saved." must not stand beside its error.
+    clearTimeout(savedTimer.current)
+    setSaved(false)
     const payload: Partial<TeamsConfigSave> = {
       enabled: draft.enabled,
       tenant_id: draft.tenant_id.trim(),

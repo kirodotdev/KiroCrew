@@ -252,9 +252,13 @@ Notable terminal (non-retryable) classes:
   effect was observed; subagents use one shared-to-dedicated retry.
 - **Malformed request**: a structural rejection (backend "Improperly formed
   request"). Classified TERMINAL: the identical payload cannot succeed on
-  retry, so the message states the request was malformed and points at a repair
-  affordance (`/compact` to shrink and repair the conversation, or starting a new
-  conversation) rather than suggesting a retry. The reset affordance is PROSE,
+  retry, so the message states the request was malformed and points at starting
+  a new conversation rather than suggesting a retry. It also says `/compact`
+  will not help: the engine summarizes by sending the model the same stored
+  history and tool list, and falls back to a text-only summary only on a
+  context-limit error, so the summary request is refused the same way (read in
+  the KAS 0.66.117 engine; Kiro CLI's own compaction likewise retries only a
+  context overflow). The reset affordance is PROSE,
   not a command: this formatter does not know which surface renders the string,
   and the reset command differs per surface (`/new` on Telegram and Discord, a
   new tab on the dashboard), so naming one spelling hands every other surface's
@@ -265,9 +269,8 @@ Notable terminal (non-retryable) classes:
   prompt-busy branch, which for the same reason names no command at all.
   The claude adapter's `API Error: 400 The request body is not valid JSON`
   (matched at the start of the JSON-RPC `message`) is the same class of
-  rejection with one difference in the remedy: `/compact` re-sends the
-  unparsable history to be summarized, so it is not offered, and the message
-  names only a fresh session.
+  rejection with the same remedy: `/compact` re-sends the unparsable history to
+  be summarized, so the message names only a fresh session.
 - **Lost backend session**: when `acp_error_is_session_not_found` matches, the
   turn resets the session binding and queues ONE `SYNTHETIC_RECOVERY_KIND` retry
   with a reconnect notice, armed as `ReplayFamily.SESSION_NOT_FOUND`. A Stop that
@@ -470,7 +473,15 @@ the text keeps "throttling" for the same `_TRANSIENT_MARKERS` reason.
 `_raise_acp_error` also stamps `AcpError.user_rate_limit` on such a throttle, and
 `AcpError.server_error` on a transient provider 5xx (`acp_error_is_server_error` reads
 it, with the same text fallback as `acp_error_is_throttle`); the dashboard model
-fallback reads both (`modules/model-fallback.md`).
+fallback reads both (`modules/model-fallback.md`). On Kiro CLI and KAS a
+per-user frame also starts a minute (`USER_RATE_LIMIT_PAUSE_SECS`, the minute the text
+says to wait, restarted by every later frame) in which the dashboard's automatic
+chat title, title refresh, tips and welcome suggestions send nothing while the
+background runtime is on Kiro CLI or KAS (`agent_sdk/user_rate_limit_pause.py`): the
+automatic title takes its failed-call path, while the title refresh, tips and
+suggestions stand down and keep their milestone or cache; the chat's own retry
+ladders, the user's "Regenerate title" and every other background caller are
+unchanged (`modules/learn-cron-dashboard.md`).
 
 **Model-switch advice is per row.** The throttle, 5xx and two kiro-cli wrapper rows
 tell the user to switch model because the failure each one matches can belong to the

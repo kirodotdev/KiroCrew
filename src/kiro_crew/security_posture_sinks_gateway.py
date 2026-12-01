@@ -673,14 +673,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "output-boundary reason as the sibling subagent-task text.",
     ),
     (
-        "Mochi notify + pin egress",
-        "apps/builtins/mochi/hooks.py",
-        "Agent-authored notify text (perform_pet_action summary/chatMessage) crosses to "
-        "the browser via the `mochi:notify` broadcast and the chat push; `redact_tree` "
-        "scrubs credentials, inside URLs too, before publish, the same "
-        "output-boundary reason as the app plan/activity-log sinks.",
-    ),
-    (
         "Session transfer bundle",
         "dashboard/session_transfer.py",
         "Transcript content copied to another Kiro Crew instance over an Instances "
@@ -1160,6 +1152,32 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "row. The row's text passes both redactors (exfiltration URLs and "
         "credentials) whole before URLs are shortened and the excerpt is cut, so "
         "a credential inside a long URL never reaches the excerpt.",
+    ),
+    (
+        "An app's sandboxed child output",
+        "apps/backend_sdk/children.py",
+        "Each line a long-lived sandboxed child writes to stdout or stderr, on its way to "
+        "the app that started it (App Kit seam level 29). Each pipe is decoded and passed "
+        "through `StreamRedactor` over the active credential policy (`redact_via_context`, "
+        "both scanners) under `always_scan`, so a credential split across reads is masked "
+        "whole. Output the pass cannot redact is dropped and the child stopped.",
+    ),
+    (
+        "An app's gh output",
+        "apps/github_cli_sdk.py",
+        "The stdout and stderr of a gh command the gateway ran for an app through "
+        "`ctx.github_cli` (App Kit seam level 32), on their way to the app. Both are "
+        "passed through `redact_via_context` (both scanners) under `always_scan`, so a "
+        "token gh printed is replaced before the app reads it. The token itself is never "
+        "in the app's environment: the gateway spawns gh and passes the app no env.",
+    ),
+    (
+        "An app's AWS CLI output",
+        "apps/aws_cli_sdk.py",
+        "The stdout and stderr of each AWS CLI call an app runs through `ctx.aws_cli`, on "
+        "their way to the app (App Kit seam level 33). Both pass `security.redact` before "
+        "the app reads them and are withheld when it cannot run; the one exception is "
+        "`s3 presign`'s stdout, the signed share link the app asked for.",
     ),
     (
         "A Bot's held limits on its Profile tab",

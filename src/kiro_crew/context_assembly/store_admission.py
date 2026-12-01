@@ -290,10 +290,11 @@ def session_memory_parts(
                 query=query_text,
                 inject_activity=inject_activity,
             ) or read_session_memory(memory, caps, query_text, inject_activity=inject_activity)
-            from kiro_crew import context_omissions, injection_receipts
+            from kiro_crew import context_omissions, injection_receipts, memory_usage
 
             context_omissions.replay(reads.omissions)
             injection_receipts.replay(reads.receipts)
+            memory_usage.replay(reads.uses)
             memory_ctx = reads.memory_ctx
             if memory_ctx:
                 protected_so_far = len(essentials) + sum(
@@ -414,6 +415,8 @@ class SessionMemoryReads:
     #: Injection-receipt records the reads made (a stage's shadow ids), replayed
     #: into the build's own collection like *omissions*.
     receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The memories the reads used (``memory_usage.collect``), replayed the same way.
+    uses: dict[int, Any] = field(default_factory=dict)
 
     def chars(self) -> int:
         """The text this result holds, for the size bound on a held prefetch."""
@@ -468,12 +471,17 @@ def read_session_memory(
     """
     from kiro_crew import context_omissions, injection_receipts
     from kiro_crew import memory_relevance_rule as _relevance_rule
+    from kiro_crew import memory_usage
 
     relevance = _relevance_rule.configured_mode()
     gated: dict[str, str] = (
         {} if relevance == _relevance_rule.MODE_OFF else {"relevance_rule": relevance}
     )
-    with context_omissions.collect() as omissions, injection_receipts.collect() as receipts:
+    with (
+        context_omissions.collect() as omissions,
+        injection_receipts.collect() as receipts,
+        memory_usage.collect() as uses,
+    ):
         memory_ctx = memory.get_context(
             prefs_cap=caps.prefs,
             projects_cap=caps.projects,
@@ -498,7 +506,13 @@ def read_session_memory(
             )
             activity_ranked = memory.ranks_activity_against(query)
     return SessionMemoryReads(
-        memory_ctx, activity, activity_ctx, activity_ranked, dict(omissions), dict(receipts)
+        memory_ctx,
+        activity,
+        activity_ctx,
+        activity_ranked,
+        dict(omissions),
+        dict(receipts),
+        dict(uses),
     )
 
 

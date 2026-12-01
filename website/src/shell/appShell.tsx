@@ -439,7 +439,7 @@ export function useAppShell() {
     const perform = (intent: NavIntent) =>
       applyNavIntentInMain(intent, {
         navigate,
-        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true })) },
+        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true })) },
         mayLeave: mayLeaveForNavigation,
         appendToOpenComposer: (slotKey, text) => {
           const path = pathnameRef.current

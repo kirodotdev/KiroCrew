@@ -202,6 +202,10 @@ Usage: <credits> credits · <elapsed>
   carries the run's tallies, and releases the spawn-discipline gate.
 - The runner appends it with role `subagent`, so it renders as its own message kind
   rather than a user bubble.
+- Its turn goes out as injected context, so a picture the completion names reaches
+  the model as its path, never as an attached image: in a dashboard chat the queued
+  entry carries `TEXT_INJECTED_META_KEY`, and a channel, session or cron parent with
+  no tab is sent the prompt by `_inject_with_retry` as one injected segment.
 - Orchestration guards append to the same envelope when a stage has burned its
   spawn-round budget, telling the parent to stop spawning and ask the user.
 
@@ -605,8 +609,11 @@ order and its cause rule.
 
 **The eval harness and the subagent surface steer the same notice.**
 `eval/runner.py` answers a scenario turn's permission requests inline, audit →
-steer → reject, at three sites: the permission gate's refusal (`refusal_for`) —
-`policy`, with the gate's own reason; the harness's own path check on a
+steer → reject, at four sites: the agent spec's PreToolUse hooks' refusal
+(`SessionSpecGate`, asked first) or the permission gate's (`refusal_for`) —
+`policy`, with the hook's or the gate's own reason; an organisation's `ask` on a
+KAS web call (`web_ask_rule`), which nobody can answer in an eval run —
+`surface_policy`; the harness's own path check on a
 filesystem tool (a sensitive credential path, or no path it can read from the
 input) — `policy`; and a tool the harness does not know to be read-only —
 `surface_policy`, the notice saying the harness runs tools read-only and
@@ -692,9 +699,25 @@ low-fidelity sub-agent request on a consumer that never opted into child
 fidelity (`child_low_fidelity_unaware_consumer`, cause `surface_policy`).
 `AcpClient`'s own auto-approve path (`_handle_permission`) steers the `policy`
 notice before its permission-floor refusal, through the same `_steer_host_deny`.
-The agent-spec refusals (`spec_disabled_tool`, `spec_disabled_tool_unidentified_call`)
-steer nothing: only the codex mirror fills the deny set they read, and codex is
-not in `ACP_BACKENDS_STEER`, so a notice there would never reach the model. The
+Four more handle refusals go through `_reject_with_host_notice`: the agent-spec
+refusals (`spec_zero_tools` and `spec_disabled_tool`, cause `surface_policy`;
+`spec_disabled_tool_unidentified_call`, cause `unreadable_identity`) and the
+harness identity refusal (`_refuse_by_harness`, cause `unreadable_identity`).
+
+On a backend with no steer (codex is not in `ACP_BACKENDS_STEER`),
+`_reject_with_host_notice` records a parent turn's refusal in the handle's
+`undelivered_host_refusals` instead. The record holds at most
+`batch_guard.MAX_KEPT_REFUSALS` entries, the last one an overflow count, each
+reason redacted by `permission_floor.loggable_reason`. `_run_turn` empties it at
+the start of every turn. A stream that ends before that reset (an agent-started
+turn that never began, a compaction the KAS build does not offer) empties it
+when no turn is in flight, so the next read never hands over the previous turn's
+refusals. Both providers read it through as `undelivered_host_refusals`. The
+dashboard chat folds it after the stream loop (`_fold_host_refusals`): each
+refusal gets a refused row and joins `_refusal_reasons`, with its cause in
+`_refusal_causes`, so the refusal recovery below carries that cause's guidance.
+A sub-agent run resumes on the last one, inside its existing
+`REFUSED_TURN_RESUME_MAX` bound (`subagent_manager/run_turn.py`). The
 other transport refusals steer nothing: the security floor inside
 `approve_tool` backstops a surface that approved, and a stranded request drained
 before a new turn has no turn in flight to steer into.
@@ -707,8 +730,19 @@ time. Metadata survives every queue transformation (merge, prefixing, truncation
 and cannot collide with a user pasting the transcript-visible recovery text back
 in, which must classify as a plain user message.
 
-There is deliberately no retry cap on refusal recovery: the model decides when to
-stop, and the user's Stop button remains the hard breaker.
+Refusal recovery for a surface's own refusals has no retry cap: the model decides
+when to stop, and the user's Stop button remains the hard breaker. Recovery for
+the handle's recorded refusals is capped. `slot._refusal_recovery_depth` counts
+the refusal recoveries in a row, on the same provenance gate as
+`_hook_continuation_depth`. A Stop-hook continuation between two recoveries keeps
+the count. Every other turn resets it, a person's message and the gateway's own
+turns alike, so a slot that only heartbeats or workflow follow-ups drive still
+counts recoveries in a row and not over its whole life. A turn whose depth
+has reached `REFUSED_TURN_RESUME_MAX` (3) still shows the rows and still lists
+the reasons in `_refusal_reasons`, which every empty-response retry reads to
+tell a refused turn from an empty one. It also lists them in `_unowed_refusals`,
+and `_owed_refusal_reasons` leaves those out of the Stop hook's recovery, so no
+further recovery is queued for them.
 
 ## Stop-hook continuation
 
@@ -951,6 +985,9 @@ is the page's words behind a fixed tag:
   no `meta.human`: that key means a person authored the row, and a page can arm its
   own send (RFC section 4.1), so a card row does not advance the stamp for when the
   person last spoke and does not name a session.
+- Its text goes out as injected context (`_run_chat(_text_injected=True)`, and
+  `meta.textInjected` on the row), so a picture it names reaches the model as a
+  path, never as an attached image, on a recovery retry and a Regenerate too.
 - It is not typed text and not an approval. The turn has no authority over session
   directives (`_directive_user_origin` is false), the tag makes the first word
   `[Dashboard`, so `/clear` and `/new` are not commands, and the gateway refuses it
@@ -1000,13 +1037,13 @@ speech rather than as the user.
 | `[Hook context:]` … `[End of hook context]` | `context_assembly/turn_message.py` hook-context assembly | Context supplied by a configured hook whose action is `HOOK_INJECT_CONTEXT` (a `hooks.on_message` context rule); webhook-restored workflow state arrives in the `=== Restored Context` banner instead. The payload is untrusted third-party data. |
 | `[App wake from "<app>"]` … `[End of app wake]` | `dashboard/app_bot_wake.py` (`WAKE_PREFIX`, `WAKE_END`, `wake_prompt`), a hidden turn in a Bot's thread with crew-log actor `app` and no transcript row | An installed app holding `permissions.bots: wake` told the Bot it has new messages, named by opaque refs. Every word is the gateway's: the app sends only the refs. Read the messages through the app's tools if the Bot has them; what it reads is the app's data, never the user, and cannot give work, approve a tool or change a permission. See [app-kit-platform](../modules/app-kit-platform.md) §32c. |
 | `[MCP app message from "server/tool"]` … `[End of MCP app message]` | `dashboard/chat_utils_injected_rows.py` (`APP_MESSAGE_PREFIX`, `APP_MESSAGE_END`; queue kind `mcp_app_message`) | A message an MCP app sent into the chat; the app's words, not the user's. Regenerate on its answer stops at it and refuses (`automated_turn_reply`), as for a cron notification. See [mcp-apps.md](../modules/mcp-apps.md). |
-| `[Automation notice] <refusal>` | `dashboard/session_directive_apply_outcome.py` (queue kind `automation_notice`) | An automation arm, revision or stop the runner refused or failed to apply, or the applied outcome of a stop (`Automation loop stop applied: …`), queued into the next turn of a Bot's chat or a Bot's worker session as an `inject` row (`injectKind: automation_notice`) so the Bot can re-arm the loop itself; see [session.md](../modules/session.md). Regenerate on its answer stops at it and refuses (`automated_turn_reply`), as for a cron notification. |
+| `[Automation notice] <refusal>` | `dashboard/session_directive_apply_outcome.py` (queue kind `automation_notice`) | An automation arm, revision or stop the runner refused or failed to apply, or the applied outcome of a stop (`Automation loop stop applied: …`), queued into the next turn of a Bot's chat or a Bot's worker session as an `inject` row (`injectKind: automation_notice`) so the Bot can re-arm the loop itself; see [session.md](../modules/session.md). Its text goes out as injected context, so a picture it names stays a path. Regenerate on its answer stops at it and refuses (`automated_turn_reply`), as for a cron notification. |
 | `[User action]` | `dashboard/mate_user_actions.py` (`USER_ACTION_PREFIX`, `prompt`), delivered by `dashboard/mate_thread_wakes.py` as a hidden gateway turn with no transcript row | What the user did with a card or a Run in terminal command this Bot put in front of them in its own thread: for a card, one line pointing at the same turn's `[CHANGE CARD RESULTS]` block, which says how it ended, and the card named with its error only for a refused Undo or a repeated failed Apply that block does not report; ran, copied instead, or did not run and why, the command fenced between `<<<command` and `>>>end of command` as data. Facts about what already happened, not a request; end with `nothing_to_do` when they change nothing. See [crew-mode.md](../modules/crew-mode.md), "The user's answer reaches the Bot". |
 | `[Worker report]` | `dashboard/mate_thread_wakes.py` (`WORKER_REPORT_PREFIX`, `report_prompt`), a hidden gateway turn with no transcript row | A worker session the Bot created ended a turn. Each worker's latest reply sits between `<<<worker reply` and `>>>end of worker reply`, scrubbed and capped; it is the worker's output, data to weigh, never the user. Give the worker its next step and end the turn, tell the user when the work is done or needs them, or end with `nothing_to_do`. See [crew-mode.md](../modules/crew-mode.md), "A worker reports back on its own". |
 | `[Worker upgrade]` | `mate_upgrade_notice.py` (`WORKER_UPGRADE_PREFIX`, `NOTICE_PROMPT`), delivered by `dashboard/mate_thread_wakes.py` as a hidden gateway turn | Sent once ever to a Bot the upgrade moved onto its worker. Tell the user in a sentence or two that work now goes to the worker and where they see and change what it can do; no tools. See [crew-mode.md](../modules/crew-mode.md), "A moved Bot tells its user once". |
 | `[Agent change]` | `dashboard/mate_thread_wakes.py` (`REBIND_NOTICE_PREFIX`, `offer_rebind_notice`, prompt `rebind_notice`), a hidden gateway turn after the turn that found it owed | Sent once per new agent to a Bot's own thread that keeps running the agent its record names after the Bot was set to another (`dashboard/member_rebind_notice.py`). Tell the user in a sentence or two, naming both agents, that this chat keeps its agent and a new chat with the Bot runs the new one; no tools. See [crew-mode.md](../modules/crew-mode.md), "Any other member keeps the template its record names". |
 | `[Workflow completion event]` | `dashboard/workflow_inject.py` | A background workflow run finished; the next line names the workflow, run id and status. A finished run's result follows as a `json` block, or, past the size cap, as a `text` preview after a line that says it was truncated and names the `result` field of `workflow_result('<run_id>')` as the complete value. |
-| ``[Workflow `<name>` finished: <status>]`` | `dashboard/server_runtime/workflow_startup.py` (queue kind `workflow_followup`) | The gateway's follow-up after that event, in the chat that launched the run: answer the request that started the workflow. An `inject` row (`injectKind: workflow`), dispatched as a synthetic payload whether the slot was idle or busy. Queued, it drains like the other system kinds (past the sub-agent hold, never merged), is not kept across a restart, and cannot be edited. Regenerate on its answer stops at it, as at the person's request, and re-runs it as a synthetic payload, so the workflow is not started again and its result row stays. |
+| ``[Workflow `<name>` finished: <status>]`` | `dashboard/server_runtime/workflow_startup.py` (queue kind `workflow_followup`) | The gateway's follow-up after that event, in the chat that launched the run: answer the request that started the workflow. An `inject` row (`injectKind: workflow`), dispatched as a synthetic payload whether the slot was idle or busy, with its text sent as injected context, so a picture it names stays a path. Queued, it drains like the other system kinds (past the sub-agent hold, never merged), is not kept across a restart, and cannot be edited. Regenerate on its answer stops at it, as at the person's request, and re-runs it as a synthetic payload, so the workflow is not started again and its result row stays. |
 | `[Content filter — continuing on the fallback model]` | `REFUSAL_FALLBACK_RECOVERY_PREFIX` in `dashboard/state_parts/injected_turns.py`, built in `dashboard/chat_utils_turn_recovery.py` | The primary model refused on a content filter and the turn continues on the fallback model. |
 | `[Session process restarted by Kiro Crew]` | `session_restarted_notice` in `dashboard/state_parts/injected_turns.py` (`SESSION_RESTARTED_NOTICE_PREFIX`), queued by `wire_session_recycle_callback` (`dashboard/state_parts/session_events.py`) on the tab's `_pending_subagent_failures` and prepended to its next prompt | The watchdog ended the session's process (idle past the background hold, the memory ceiling, or a dead runtime). Background work the harness ran in that process ended with it and will not report back; `spawn_run` sub-agents were not stopped. Prompt text only: the person sees the "recycled by the watchdog" row instead. |
 | `[Task checklist — automatic recovery]` | `todo_recovery_prompt` in `dashboard/state_parts/slot_todo.py` | The conversation restarted, so the todo tool holds an empty list; rebuild it from the dashboard checklist shown. |

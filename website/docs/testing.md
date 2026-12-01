@@ -437,9 +437,28 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   a test that turns such inherited fake timers OFF leaves them off for the tests after
   it, so restore them yourself.
   `unstubEnvs` resets every `vi.stubEnv` before each test, a `beforeAll` one included,
-  so stub env in `beforeEach` or the test. Globals are not restored, so undo your own
-  `vi.stubGlobal`. A test that reads storage an earlier test wrote fails here; the one
+  so stub env in `beforeEach` or the test. `restoreMocks` does the same for every
+  `vi.spyOn` spy, so a spy never carries its calls into the next test: create spies
+  in `beforeEach` or the test, never in `beforeAll` or at module level. Globals are
+  not restored, so undo your own `vi.stubGlobal`. A test that reads storage an earlier test wrote fails here; the one
   file that still does is listed in `STORAGE_CARRYOVER_FILES` until it is fixed.
+- **A test waits for the focus moves it scheduled.** A Radix menu, select or dialog
+  hands focus back on a zero-delay timer after it closes, and a menu mock or a
+  composer hand-back does it on an animation frame. A test that ends first lets that
+  move land in the next test. `integration/setup.ts` runs every pending frame and
+  zero-delay timer after each test and fails the test when one it scheduled calls
+  `focus()` or `blur()`; a restore that RTL's cleanup caused by unmounting an open
+  menu just runs there. After a close, wait for the restored focus with `waitFor`, or
+  `await waitForMenuFocusRestore()` from `src/test/focusRestore.ts` when focus goes
+  back to the page body.
+- **Every mouse press ends.** A `mousedown` with no `mouseup` after it leaves React
+  DOM's onSelect plugin believing the mouse is still down, so every later `onSelect`
+  in the file is dropped. `integration/setup.ts` fails a test that ends with a press
+  open and names the line that fired it. Use `pressMouse(el)` from
+  `src/test/mousePress.ts` for a press-and-release, or fire `mouseUp` yourself after
+  the gesture, for example at the end of a drag. A release on the window or the
+  document, or on an element the press removed, counts: a browser sends it to the
+  pressed element.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
   the host. Assert the work (calls, items, frames) instead.
@@ -558,6 +577,8 @@ floor (`engines.node >=22.12.0`), while CI runs 24 — and added two rules:
   `node --require`, which sets `ELECTRON_OVERRIDE_DIST_PATH` before any source loads;
   with that variable set `index.js` returns a path without touching the network. A test
   never needs the real binary — if yours seems to, it is testing Electron, not our code.
+  The same preload exits 2 before any spec loads when a package `electron/package.json`
+  declares is not installed, and names the `npm ci` to run in `website/electron`.
 
 ### What a second set of full runs found
 

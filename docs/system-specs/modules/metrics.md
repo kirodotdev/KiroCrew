@@ -1,5 +1,7 @@
 # Metrics Telemetry Module
 
+<!-- docs-lint: defines bytes_saved -->
+
 ## Overview
 
 Local-first metrics telemetry built on the OpenTelemetry SDK (Apache-2.0 / CNCF).
@@ -1413,6 +1415,14 @@ monitor/heartbeat/webhook/taskrunner/workflow) retain their canonical source;
 `context_occupancy` normalizes the historical `task_runner` spelling to
 `taskrunner` when rows are read. Zero-token surfaces (cron `script=`/`command=`
 modes, heartbeat maintenance ticks) never call a model and must not write a row.
+
+**The Bot's Usage reader.** The Goals tab's Usage section
+(`dashboard/handlers/member_usage.py`, `GET /api/members/{slug}/usage`) reads the
+shards of its period (`usage_store._shards_in_window`, `bounded_records`, bad lines
+skipped) and sums `credits`, `cost`, `turns`, `input` and `output` over the rows whose
+`slot` is the Bot's thread slot or one of its bound worker sessions, stamped inside
+the period and at or after the thread binding's `created_ts`; it decides each figure
+with `usage_series._report_cell`'s not-reported rule (crew-mode, Goals tab).
 
 **Per-turn injection breakdown (`context/composed`).** Recorded in the crew log
 rather than on this row (see above). Its `sources` are
@@ -3258,6 +3268,7 @@ Shared attributes (`metrics/usage_attrs.py`):
 | `kirocrew.app.foreground_time` | counter, unit `s` | `app` and `entity_version` as on `opened`; `surface`: `page` / `popout` / `other`; `duration`: the span's bucket, `le_10s` / `le_1m` / `le_5m` / `le_15m` / `le_1h` / `le_4h` / `gt_4h` / `other` | **owner views only**: the same route (`event=foreground`), once per span the page was visible (Page Visibility, and not behind another Crew's pane: `useLocalCrewHidden`), sent when it ends (hidden, another Crew in front, a zero-size viewport such as a `display:none` remote Crew pane frame, unmount, `pagehide`) with `keepalive`; adds the span's whole seconds, cut to 24 h; a span under 1 s adds nothing. A tab that is killed or crashes before `pagehide` sends nothing for its last span, so this undercounts and never overcounts |
 | `kirocrew.channel.message.received` | counter | `channel`, `admitted`, `automation` | `run_channel_turn`, once admission decides |
 | `kirocrew.ui.control.clicked` | counter | `control` (8 values) | `POST /api/telemetry/ui-control`, owner only, from the dashboard's option chips, question card and follow-up card |
+| `kirocrew.onboarding.step` | counter | `step`: `start` / `import` / `tour` / `first_message` / `other`; `action`: `sign_in` / `kiro_cli` / `own_harness` / `skip` / `done` / `other` | one first-run step a person finished. `start` (the first page), `import` and `tour`: `POST /api/telemetry/onboarding-step`, owner only, from the first-run screens; `start` is counted only while `dashboard.onboarded` is false, and the dashboard reports `import` and `tour` only from a first-run chapter, never a replay, and never for an Import setup that passes by itself with nothing to import. `first_message`: `milestones`, when the `turns-sent` counter goes from 0 to 1, so it is not counted where a policy denies `capabilities.milestones` |
 | `kirocrew.tips.feedback` | counter | `action`: `shown` / `ack` / `dismiss` / `snooze` / `helpful` / `optout` / `optin` / `other`; `source`: `curated` / `catalog` / `generated` / `exploratory` / `other`; `feature`: a curated tip's id when the tip ships in `data/tips_curated.json` or is listed in the edition pool's `TipsPool.metric_tip_ids`, an exploratory tip's id when it ships in `data/tips_exploratory.json`, else the tip's doc when it is in `TIP_DOC_ALLOWLIST`, else `other` | `POST /api/tips/feedback`, after the tips state is saved (`tips_metrics.record_tip_feedback_metric`) |
 | `kirocrew.feature_video.status` | counter | `status`: `seen` / `dismissed` / `other`; `feature`: the video's feature key when it is an Explore feature id, an allowlisted doc or the stem of one, else `other` | `feature_videos.record_status`, after the status is saved |
 | `kirocrew.milestone.*` (`panel_opened`, `starter_clicked`, `reached`, `skipped`, `mark_all_done`, `notice_shown`, `features_completed`) | counter | `group`, `milestone` (catalog keys, tier keys, `all`), `surface`, `send`, `via`; `reached` adds `recommended_by` | the Explore panel and the milestone hooks (`milestones.py`); every value is checked by `milestones.closed_attrs` at the emit site |
@@ -3266,13 +3277,13 @@ Recording is an in-memory add after the measured action commits, and a recording
 failure never changes that action's result.
 
 The attributes above are what the emit sites pass. The nine `kirocrew.app.*` lifecycle, session,
-run-time, credits, presence and view rows and the last three rows are the behavioral metrics (`BEHAVIORAL_METRICS` in `metrics/behavioral_metrics.py`, a
+run-time, credits, presence and view rows, the `kirocrew.onboarding.step` row and the last three rows are the behavioral metrics (`BEHAVIORAL_METRICS` in `metrics/behavioral_metrics.py`, a
 subset of `PRODUCT_METRICS`). On the live provider `MetricsRecorder` creates them on
 a second meter with scope `kiro.crew` (every other metric uses `kiro_crew`) and
 reshapes their attributes on the way in, so every sink sees: `Feature` (`tips`,
-`feature_video`, `milestone` or `app`), `Activity` (the tip `action`, the video
-`status`, or the metric's last name segment), and `Entity` in place of `feature` /
-`milestone` / `app`. Other keys are kept. The reshape renames keys and adds constants only,
+`feature_video`, `milestone`, `app` or `onboarding`), `Activity` (the tip `action`, the video
+`status`, the onboarding `action`, or the metric's last name segment), and `Entity` in place of `feature` /
+`milestone` / `app` / `step`. Other keys are kept. The reshape renames keys and adds constants only,
 so it cannot add a value the emit site did not close. A collector can then admit
 user behavior by scope with no per-metric rule.
 

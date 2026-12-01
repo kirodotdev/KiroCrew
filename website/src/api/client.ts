@@ -221,6 +221,9 @@ export type {
   MemberActivityEntry,
   MemberGoals,
   MemberGoal,
+  MemberUsage,
+  MemberUsageAnswer,
+  UsagePeriod,
   GoalKeyResult,
   GoalSchedules,
   GoalReport,
@@ -488,12 +491,16 @@ export function __resetAuthRecoveryStateForTests(): void {
  * still denied; resolving an owner denial needs both. A gateway that predates
  * either field leaves it false, which keeps the prompt up rather than dismissing
  * one it cannot vouch for.
+ *
+ * `code` is the refusal body's machine-readable code on a non-2xx, `''` when the
+ * body is not JSON or carries none.
  */
 type PasteExchange = {
   reached: boolean
   ok: boolean
   tokenAccepted: boolean
   ownerOk: boolean
+  code?: string
 }
 
 const EXCHANGE_UNREACHABLE: PasteExchange = {
@@ -508,7 +515,11 @@ async function exchangePastedToken(token: string): Promise<PasteExchange> {
     const r = await fetch('/api/auth/me?token=' + encodeURIComponent(token), {
       credentials: 'include',
     })
-    if (!r.ok) return { reached: true, ok: false, tokenAccepted: false, ownerOk: false }
+    if (!r.ok) {
+      const body = (await r.json().catch(() => null)) as { code?: unknown } | null
+      const code = typeof body?.code === 'string' ? body.code : ''
+      return { reached: true, ok: false, tokenAccepted: false, ownerOk: false, code }
+    }
     try {
       const body = (await r.json()) as
         | { token_accepted?: unknown; owner_ok?: unknown }
@@ -614,7 +625,7 @@ function showSessionExpiredBanner(lead?: string): void {
     // Drop the previous attempt's refusal now, so the next one is visibly a
     // new answer rather than text that was already on screen.
     failure.textContent = ''
-    exchange = exchangePastedToken(t).then(({ reached, ok, tokenAccepted, ownerOk }) => {
+    exchange = exchangePastedToken(t).then(({ reached, ok, tokenAccepted, ownerOk, code }) => {
       input.disabled = false
       if (!reached) {
         // The request never got an answer, so nothing judged the token. Saying
@@ -625,7 +636,13 @@ function showSessionExpiredBanner(lead?: string): void {
         return
       }
       if (!ok) {
-        failure.textContent = signInSentence(i18nT('api.client.token_not_accepted'))
+        // A link this gateway cannot verify may belong to another Kiro Crew this
+        // address reaches, which minting another link here cannot fix.
+        failure.textContent = signInSentence(
+          code === 'invalid_signature'
+            ? i18nT('api.client.sign_in_url_not_verified_here')
+            : i18nT('api.client.token_not_accepted'),
+        )
         input.focus()
         return
       }
@@ -779,7 +796,8 @@ function showSessionExpiredBanner(lead?: string): void {
   })
   el.append(dismiss)
   document.body.prepend(el)
-  requestAnimationFrame(() => input.focus())
+  // A banner a 2xx or the dismiss removed before this frame takes no focus.
+  requestAnimationFrame(() => { if (input.isConnected) input.focus() })
 }
 
 /**
@@ -1368,6 +1386,24 @@ const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)
 const KAS_LOGIN_READ_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
 
+/**
+ * The eleventh: the crew proxy answering `proxy_peer_not_connected` to the sidebar's
+ * folder poll (`GET /api/instances/{id}/proxy/api/chat/folders`). The poll runs every
+ * minute while the hub still calls the crew connected, so a crew whose host just went
+ * down answers it this way until the hub's status catches up. The hook keeps the
+ * `ApiError` and shows the failure in that crew's own group, so journaling it filed a
+ * dashboard-wide error report on whatever route was open, for a crew the person can
+ * see is offline. Named for the route, not the denial: only the folder poll
+ * (`crewPeerFolders`) uses it, and `crewPeerGet`, which backs the reads a person starts
+ * (opening a crew chat window), keeps `j`. Only this one code is opted
+ * out, because it is the one the poll is known to get while the hub still calls the
+ * crew connected. The proxy's other refusals still journal from the poll:
+ * `proxy_no_credential` and `proxy_unauthorized` need a person, and
+ * `proxy_peer_unreachable` is a crew the hub believes it can reach failing to answer.
+ */
+const CREW_PEER_FOLDERS_NOT_CONNECTED: BenignDenial = { status: 503, code: 'proxy_peer_not_connected' }
+const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_PEER_FOLDERS_NOT_CONNECTED)
+
 /** Add transport failures that have no HTTP Response to the same journal as apiFailure.
  *
  *  The journaled report is also PINNED to the rejection (`attachReport`). Every deadline here
@@ -1722,6 +1758,7 @@ const transport: ClientTransport = {
   jRelayViewer,
   jConfigPending,
   jKasLoginRead,
+  jCrewPeerFolders,
   sessionKeyHeader: _sk,
   checkSessionExpired,
   removeAuthBanner,

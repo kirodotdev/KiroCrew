@@ -632,7 +632,7 @@ def _resolved_hook_command(command: object) -> str | None:
         )
         return None
     try:
-        return str(Path(os.path.expanduser(command)).resolve())
+        return str(platform_compat.resolve_refusing_loops(Path(os.path.expanduser(command))))
     except (OSError, ValueError, RuntimeError):
         agent_mod.logger.debug("kiro_hooks: cannot resolve a hook command", exc_info=True)
         return None

@@ -167,10 +167,10 @@ _ENV_PI_MCP_KEY = "KIROCREW_PI_MCP_KEY"
 _ENV_PI_MCP_WAIT_MS = "KIROCREW_PI_MCP_WAIT_MS"
 PI_MCP_STARTUP_WAIT_MS = 8_000
 
-# Set for the spawn of a Bot's worker or a Bot's own chat alone, whose grant is the
-# handed-off servers: the gate extension then runs pi's MCP support with no config of
-# its own in place of pi's built-in one, which reads pi's ``mcp.json`` files
-# (``kiro_crew_tool_gate.ts``).
+# Set for the spawn of a Bot's worker, a Bot's own chat or a conductor alone, whose
+# grant is the handed-off servers: the gate extension then runs pi's MCP support with
+# no config of its own in place of pi's built-in one, which reads pi's ``mcp.json``
+# files (``kiro_crew_tool_gate.ts``).
 _ENV_PI_MCP_GRANT_ONLY = "KIROCREW_PI_MCP_GRANT_ONLY"
 
 # The handoff file's marker, beside the session nonce it is bound to.
@@ -991,7 +991,10 @@ class PiLaunch(ProcessAdapter):
         session = ctx.session
         assert session is not None, "pi is launched for one session"
         self._session = session
-        self._worker = ctx.agent in (MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT)
+        from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
+
+        crew_only = (MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES)
+        self._worker = ctx.agent in crew_only
         # The refuse-then-mask preflight every enforced host runs, keyed on the
         # routing rather than on this harness's identity, and FIRST: before the
         # binary lookups, so a host that refuses the session never names an install

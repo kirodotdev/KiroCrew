@@ -7,10 +7,15 @@ like one that did. A Slack challenge link is the case that hurts: its window ope
 when the link itself is exchanged, so the person is challenged again with nothing
 saying why. These tests pin the SEL row that says why, and pin that the refused link
 still grants nothing: no session exchange and no token-consumed observer call.
+
+The tests at the end pin the code a refused link answers with when no cookie stands
+in: ``invalid_signature`` for a link another install signed, and the unchanged code
+for an expired link, a cookie, an app token and a Crew API bearer.
 """
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -23,6 +28,7 @@ from token_auth_helpers import (  # noqa: F401 -- the autouse fixture registers 
 )
 
 import kiro_crew.dashboard.token_auth as token_auth_mod
+from kiro_crew.dashboard.crew_api_errors import CREDENTIAL_HINT
 from kiro_crew.dashboard.token_auth import (
     bind_token_ip,
     generate_token,
@@ -209,3 +215,78 @@ async def test_a_crlf_in_the_path_stays_on_one_log_line(monkeypatch, caplog, bre
     assert len(lines) == 1, caplog.records
     assert len(lines[0].splitlines()) == 1
     assert "fake: owner signed in" in lines[0]
+
+
+# -- The code a refused pasted link answers with ------------------------------------
+#
+# The sign-in banner exchanges a pasted link at ``GET /api/auth/me?token=``. A link
+# signed with another install's key (a forwarded port reaching a different gateway)
+# cannot be fixed by minting another link here, so it alone answers
+# ``invalid_signature``; every other refusal keeps the code it had.
+
+_ME = "/api/auth/me"
+
+
+def _foreign(mint, *args, **kwargs) -> str:
+    """A token minted by *mint* under another install's signing key."""
+    with patch.object(token_auth_mod, "_get_secret", return_value=b"another-install-key"):
+        return mint(*args, **kwargs)
+
+
+async def _refusal(**request_fields):
+    resp = await token_auth_middleware()(_make_request(**request_fields), _ok_handler)
+    return resp, json.loads(resp.body)
+
+
+@pytest.mark.asyncio
+async def test_a_link_signed_by_another_install_answers_invalid_signature() -> None:
+    resp, body = await _refusal(path=_ME, query={"token": _foreign(generate_token, "owner")})
+
+    assert resp.status == 403
+    assert body == {"error": "invalid signature", "code": "invalid_signature"}
+    assert resp.headers["X-Auth-Required"] == "true"
+    assert _COOKIE not in resp.cookies
+
+
+@pytest.mark.asyncio
+async def test_an_expired_link_of_this_gateway_keeps_forbidden() -> None:
+    resp, body = await _refusal(path=_ME, query={"token": _expired_challenge_link("owner")})
+
+    assert resp.status == 403
+    assert body == {"error": "token expired", "code": "forbidden"}
+
+
+@pytest.mark.asyncio
+async def test_a_foreign_session_cookie_keeps_forbidden() -> None:
+    cookie = _foreign(_session_token, "owner")
+    resp, body = await _refusal(path=_ME, cookies={_COOKIE: cookie})
+
+    assert resp.status == 403
+    assert body == {"error": "invalid signature", "code": "forbidden"}
+
+
+@pytest.mark.asyncio
+async def test_a_failing_app_token_link_keeps_forbidden() -> None:
+    app_token = _foreign(generate_token, "appsub", app="someapp")
+    resp, body = await _refusal(path=_ME, query={"token": app_token})
+
+    assert resp.status == 403
+    assert body == {"error": "invalid signature", "code": "forbidden"}
+
+
+@pytest.mark.asyncio
+async def test_a_foreign_bearer_on_a_crew_api_path_keeps_invalid_token() -> None:
+    bearer = _foreign(_session_token, "owner")
+    resp, body = await _refusal(path="/v1/models", headers={"Authorization": f"Bearer {bearer}"})
+
+    assert resp.status == 401
+    assert resp.headers["WWW-Authenticate"] == 'Bearer error="invalid_token"'
+    assert body == {
+        "error": {
+            "type": "authentication_error",
+            "code": "invalid_token",
+            "message": f"invalid signature {CREDENTIAL_HINT}",
+            "param": None,
+            "request_id": body["error"]["request_id"],
+        }
+    }

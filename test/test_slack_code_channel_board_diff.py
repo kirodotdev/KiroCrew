@@ -824,8 +824,8 @@ def test_a_withdrawal_slack_refuses_stays_owed_backs_off_and_tells_the_owner_onc
     clock = {"now": 1000.0}  # pinned: real time must not run out the backoff
     h.svc._clock = lambda: clock["now"]
     try:
-        asyncio.run(h.svc.refresh(binding))
-        asyncio.run(h.svc.refresh(binding))  # inside the backoff: no second try
+        suite.run_holding_rearms(h.svc.refresh(binding))
+        suite.run_holding_rearms(h.svc.refresh(binding))  # inside the backoff: no second try
         assert len(tries) == 1 and told == ["Code tab not withdrawn"]
         assert h.svc.store.get("T1", "C1").diff_workers  # still owed
         assert "C1" in board_pkg._timers  # re-armed, under settle's backoff
@@ -988,7 +988,7 @@ def test_a_worker_tab_owed_after_a_refused_read_is_retried_until_it_goes(
 
     h.client.remove_view = flaky
     try:
-        asyncio.run(h.svc.refresh(binding))
+        suite.run_holding_rearms(h.svc.refresh(binding))
         assert "C1" in board_pkg._timers  # owed: re-armed although no board was read
         assert h.svc.store.get("T1", "C1").diff_workers
         asyncio.run(h.svc.refresh(binding))  # the re-armed pass
@@ -1011,7 +1011,7 @@ def test_a_diff_step_that_raises_with_a_board_leaves_the_pass_unsent(tmp_path, r
 
     monkeypatch.setattr(h.svc, "_build_diff", timeout)
     try:
-        asyncio.run(h.svc.refresh(binding))
+        suite.run_holding_rearms(h.svc.refresh(binding))
         assert len(h.published) == 1  # the board still goes out
         assert "T1:C1" not in h.svc._board_refreshed and "C1" in board_pkg._timers
     finally:
@@ -1028,7 +1028,7 @@ def test_a_transient_build_failure_keeps_an_admitted_worker_tab(tmp_path, repo, 
     asyncio.run(h.svc.refresh(binding))
     monkeypatch.setattr(h.svc, "_build_diff", lambda record, board_arg=None, trees=None: None)
     try:
-        asyncio.run(h.svc.refresh(binding))
+        suite.run_holding_rearms(h.svc.refresh(binding))
         assert not any(m == "remove_view" for m, _kw in h.client.calls)
         # GPT on 145472dbc9: the tab is owed its rebuild, so the pass is re-armed.
         assert "C1" in board_pkg._timers
@@ -1051,7 +1051,7 @@ def test_a_failed_tab_removal_leaves_the_board_unsent_and_re_armed(tmp_path, rep
 
     h.client.remove_view = refused
     try:
-        asyncio.run(h.svc.refresh(binding))
+        suite.run_holding_rearms(h.svc.refresh(binding))
         assert h.svc.store.get("T1", "C1").view_id == "V1"  # the tab is still up
         assert "T1:C1" not in h.svc._board_refreshed  # so the pass is not counted as sent
         assert "C1" in board_pkg._timers and board_pkg._unsent["C1"] == 1  # one re-publish

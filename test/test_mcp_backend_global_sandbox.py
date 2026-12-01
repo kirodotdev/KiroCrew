@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import sandbox as sandbox_facade
 from kiro_crew.mcp_gateway import backend
 
 #: Opts this module out of the conftest guard that spawns backends unwrapped.
@@ -47,7 +48,7 @@ def wraps(monkeypatch, launcher):
 
     calls: list[dict] = []
 
-    async def _wrap(argv, **kwargs):
+    async def _wrap(argv, _prepare=None, **kwargs):
         calls.append({"argv": list(argv), **kwargs})
         return ["/launcher", *argv], launcher
 
@@ -131,6 +132,317 @@ def test_no_sandbox_on_a_host_that_needs_one_refuses_the_share(monkeypatch):
 
     with pytest.raises(backend.BackendSandboxRefused, match="no sandbox"):
         _run("weather")
+
+
+@pytest.fixture
+def unbooted_enterprise(monkeypatch):
+    """gatewayd's state on an edition host: the enterprise profile, one companion, no boot."""
+    import dataclasses
+
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.platform import bootstrap
+    from kiro_crew.platform.context import PROFILE_ENTERPRISE
+
+    default = bootstrap.build_default_context(KiroCrewConfig(), profile=PROFILE_ENTERPRISE)
+    composed = dataclasses.replace(default)
+    monkeypatch.setenv("KIROCREW_PROFILE", "enterprise")
+    monkeypatch.setattr(bootstrap, "plugin_entry_points", lambda: [object()])
+    monkeypatch.setattr(
+        bootstrap, "discover_companion_context", lambda profile, cfg, **_kwargs: composed
+    )
+    return composed
+
+
+def _governed_wrap(monkeypatch, launcher, seen: list) -> None:
+    """A ``wrap_argv`` that reads the governance floor as the real one does, then records.
+
+    The real ``wrap_argv_async`` runs it, on the worker thread it builds the wrap on.
+    """
+    from kiro_crew import sandbox_tiers
+    from kiro_crew.platform.context import current_context
+
+    def _wrap(argv, **kwargs):
+        sandbox_tiers._governance_sandbox_floor()
+        seen.append(current_context())
+        return ["/launcher", *argv], launcher
+
+    monkeypatch.setattr(sandbox_facade, "wrap_argv", _wrap)
+    monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: ["scope", *argv])
+
+
+def test_an_unbooted_edition_daemon_shares_under_the_editions_policy(
+    unbooted_enterprise, monkeypatch, launcher
+):
+    """gatewayd runs no boot; the wrap still reads the edition's governance, so it shares."""
+    from kiro_crew.platform import bootstrap
+
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+
+    argv, _cleanup, sandboxed = _run("weather")
+
+    assert sandboxed is True and argv[:2] == ["scope", "/launcher"]
+    assert seen[0].governance is unbooted_enterprise.governance
+    assert seen[0].sandbox is unbooted_enterprise.sandbox
+    # Only the policy slots: none of boot's registrations ran in the daemon.
+    assert bootstrap._BOOTED is False
+
+
+def test_an_edition_that_will_not_compose_still_refuses_the_share(
+    unbooted_enterprise, monkeypatch, launcher
+):
+    """Fail-closed: no permissive default stands in; the server runs per chat."""
+    from kiro_crew.platform import bootstrap
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    def _refuse(profile, cfg, **_kwargs):
+        raise PlatformCompositionError("companion refused")
+
+    monkeypatch.setattr(bootstrap, "discover_companion_context", _refuse)
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+
+    with pytest.raises(backend.BackendSandboxRefused, match="companion refused"):
+        _run("weather")
+    assert seen == []
+
+
+def test_each_unbooted_wrap_reads_the_ceiling_composed_now(
+    unbooted_enterprise, monkeypatch, launcher
+):
+    """A ceiling tightened after the first wrap binds the next one, not the first one's."""
+    import dataclasses
+
+    from kiro_crew.platform import bootstrap
+    from kiro_crew.platform import governance as gov
+
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+    _run("weather")
+
+    ceiling = gov.GovernanceCeiling(
+        version=gov.POLICY_VERSION, boot=gov.BootControls(), controls={}
+    )
+    tightened = dataclasses.replace(unbooted_enterprise, governance=ceiling)
+    monkeypatch.setattr(
+        bootstrap, "discover_companion_context", lambda profile, cfg, **_kwargs: tightened
+    )
+    _run("weather")
+
+    assert seen[0].governance is unbooted_enterprise.governance
+    assert seen[1].governance is tightened.governance
+
+
+def test_a_context_installed_elsewhere_is_kept_across_wraps(
+    unbooted_enterprise, monkeypatch, launcher
+):
+    """An installed context is the one every wrap reads; nothing is composed over it."""
+    from kiro_crew.platform import bootstrap
+    from kiro_crew.platform.context import set_context
+
+    def _no_discovery(profile, cfg, **_kwargs):
+        raise AssertionError("discovery ran for an installed context")
+
+    monkeypatch.setattr(bootstrap, "discover_companion_context", _no_discovery)
+    set_context(unbooted_enterprise)
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+
+    _run("weather")
+    _run("weather")
+
+    assert seen[0] is unbooted_enterprise and seen[1] is unbooted_enterprise
+
+
+def test_a_recompose_that_is_refused_refuses_the_share(unbooted_enterprise, monkeypatch, launcher):
+    """Fail-closed after a success: the earlier context never stands in for a refused one."""
+    from kiro_crew.platform import bootstrap
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+    _run("weather")
+
+    def _refuse(profile, cfg, **_kwargs):
+        raise PlatformCompositionError("companion refused")
+
+    monkeypatch.setattr(bootstrap, "discover_companion_context", _refuse)
+    with pytest.raises(backend.BackendSandboxRefused, match="companion refused"):
+        _run("weather")
+    assert len(seen) == 1
+
+
+def test_the_wraps_policy_reaches_no_reader_outside_the_wrap(
+    unbooted_enterprise, monkeypatch, launcher
+):
+    """Nothing is installed process-wide: every other reader keeps the fail-closed refusal."""
+    import threading
+
+    import kiro_crew.sandbox_spawn as spawn
+    from kiro_crew.platform.context import (
+        PlatformCompositionError,
+        current_context,
+        installed_context,
+    )
+
+    outside: list = []
+
+    def _read_elsewhere():
+        try:
+            outside.append(current_context())
+        except PlatformCompositionError as exc:
+            outside.append(exc)
+
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+    inner = spawn.wrap_argv
+
+    def _wrap_and_read_elsewhere(argv, **kwargs):
+        reader = threading.Thread(target=_read_elsewhere)
+        reader.start()
+        reader.join(timeout=30)
+        return inner(argv, **kwargs)
+
+    monkeypatch.setattr(sandbox_facade, "wrap_argv", _wrap_and_read_elsewhere)
+
+    _argv, _cleanup, sandboxed = _run("weather")
+
+    assert sandboxed is True and seen[0].governance is unbooted_enterprise.governance
+    assert len(outside) == 1 and isinstance(outside[0], PlatformCompositionError)
+    assert installed_context() is None
+    with pytest.raises(PlatformCompositionError):
+        current_context()
+
+
+def test_a_ceiling_cache_is_not_carried_across_the_wraps_scope(
+    unbooted_enterprise, monkeypatch, launcher
+):
+    """Inside the wrap a ceiling-keyed cache reads its own key; outside, the key never moves."""
+    import kiro_crew.sandbox_spawn as spawn
+    from kiro_crew.platform.context import governance_generation
+
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+    inner = spawn.wrap_argv
+    generations = [governance_generation()]
+
+    def _wrap_and_record(argv, **kwargs):
+        generations.append(governance_generation())
+        return inner(argv, **kwargs)
+
+    monkeypatch.setattr(sandbox_facade, "wrap_argv", _wrap_and_record)
+
+    _run("weather")
+    generations.append(governance_generation())
+
+    before, inside, after = generations
+    assert inside != before and before == after
+
+
+def test_the_wraps_profile_reads_never_reach_the_process_wide_store(
+    unbooted_enterprise, monkeypatch, launcher
+):
+    """A profile read under the wrap's ceiling loads the scope's own store, not the shared one.
+
+    Were the shared store reloaded under that ceiling, an app call outside the wrap
+    that met the reload lock would be served the scoped snapshot.
+    """
+    import kiro_crew.sandbox_spawn as spawn
+    from kiro_crew.platform import governance_profiles as gp
+
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+    inner = spawn.wrap_argv
+    shared_before = gp._STORE.snapshot()
+    generation_before = gp._profile_generation()
+    read_inside: list = []
+
+    def _wrap_and_read_profiles(argv, **kwargs):
+        read_inside.append(gp.resolve_active_scope("dashboard:chat-1"))
+        return inner(argv, **kwargs)
+
+    monkeypatch.setattr(sandbox_facade, "wrap_argv", _wrap_and_read_profiles)
+
+    _argv, _cleanup, sandboxed = _run("weather")
+
+    assert sandboxed is True and len(read_inside) == 1
+    assert gp._STORE.snapshot() is shared_before
+    assert gp._profile_generation() == generation_before
+
+
+def test_a_standalone_wrap_reads_the_process_wide_profile_store(monkeypatch, launcher):
+    """With the process's own context answering, the wrap runs unscoped and warms the shared store.
+
+    A scope there would load profiles only into its own store and leave the shared one
+    cold for the next app call.
+    """
+    import kiro_crew.sandbox_spawn as spawn
+    from kiro_crew.platform import governance_profiles as gp
+    from kiro_crew.platform.context import active_scope
+
+    gp.reset_store()
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+    inner = spawn.wrap_argv
+    inside: list = []
+
+    def _wrap_and_read_profiles(argv, **kwargs):
+        gp.resolve_active_scope("dashboard:chat-1")
+        inside.append(active_scope())
+        return inner(argv, **kwargs)
+
+    monkeypatch.setattr(sandbox_facade, "wrap_argv", _wrap_and_read_profiles)
+
+    _argv, _cleanup, sandboxed = _run("weather")
+
+    assert sandboxed is True and inside == [None]
+    assert gp._STORE.snapshot().loaded is True
+    gp.reset_store()
+
+
+def test_a_profile_dir_that_cannot_be_read_keeps_the_bound_profile_in_the_wrap(
+    unbooted_enterprise, monkeypatch, launcher, tmp_path
+):
+    """The scope's store starts from the shared snapshot, so a read failure is not a cold load."""
+    import json
+
+    import kiro_crew.sandbox_spawn as spawn
+    from kiro_crew.platform import governance_profiles as gp
+
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "dash-tight.json").write_text(
+        json.dumps(
+            {
+                "name": "dash-tight",
+                "bind": {"type": "surface", "id": "dashboard"},
+                "tools": {"mode": "allow", "allow": ["fs_read"]},
+            }
+        )
+    )
+    monkeypatch.setattr(gp, "_PROFILES_DIR", profiles)
+    gp.reset_store()
+    outside = gp.resolve_active_scope("dashboard:chat-1")
+    assert outside is not None and outside.name == "dash-tight"
+    # The profiles path stops being a readable directory before the wrap reads it.
+    unreadable = tmp_path / "not-a-dir"
+    unreadable.write_text("")
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+    inner = spawn.wrap_argv
+    read_inside: list = []
+
+    def _wrap_and_read_profiles(argv, **kwargs):
+        monkeypatch.setattr(gp, "_PROFILES_DIR", unreadable)
+        read_inside.append(gp.resolve_active_scope("dashboard:chat-1"))
+        return inner(argv, **kwargs)
+
+    monkeypatch.setattr(sandbox_facade, "wrap_argv", _wrap_and_read_profiles)
+
+    _run("weather")
+
+    assert read_inside[0] is not None and read_inside[0].name == "dash-tight"
+    gp.reset_store()
 
 
 def test_a_plain_declared_key_the_launcher_drops_keeps_the_server_per_chat(wraps, launcher):

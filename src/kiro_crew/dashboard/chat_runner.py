@@ -31,6 +31,7 @@ from kiro_crew import (  # noqa: F401
     context_omissions,
     injection_receipts,
     mcp_apps_render,
+    memory_usage,
     model_registry,
     prompt_segments,
     prompt_trace,
@@ -68,6 +69,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_END_TURN,
+    STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
@@ -97,6 +99,7 @@ from kiro_crew.agent_discovery import (
 )
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name  # noqa: F401
 from kiro_crew.agent_sdk.capabilities import capabilities_of
+from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout
 from kiro_crew.agent_sdk.spec_hooks import (
     invalidate_stale_kas_session,
     refuse_stale_switch,
@@ -148,6 +151,8 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _on_acp_transient_exhausted,
     _on_acp_transient_retry,
     _on_process_died,
+    _on_request_timeout,
+    _pre_token_transient_step,
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
@@ -292,6 +297,7 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
     _auto_approve_reason,
+    _fold_host_refusals,
     _on_permission_request,
     _operator_confirms_call,
     _persistable_session_policy,
@@ -724,12 +730,15 @@ def _segment_user_span(turn: Any, full_message: str) -> str:
     ``build_message`` marked its prompt's provenance (``turn._prompt_segments``)
     and every later step is a pure prepend, so the new prefix is injected and the
     marked segments follow it unchanged. A prompt that no context builder
-    assembled is the user's own message and goes out as it is.
+    assembled is the user's own message and goes out as it is. A turn whose text
+    the person did not write (``turn._text_injected``) is injected throughout.
 
     Never a plain string once segments exist: a plain string reads as all user,
     which would upgrade every injected path. If the sent tail differs from what
     was assembled, the whole prompt is marked injected and nothing is upgraded.
     """
+    if getattr(turn, "_text_injected", False) is True:
+        return prompt_segments.SegmentedPrompt([(prompt_segments.SOURCE_INJECTED, full_message)])
     segments = getattr(turn, "_prompt_segments", ())
     if not segments:
         return full_message
@@ -800,6 +809,11 @@ def _hands_off_queue_on_exit(
         )
         if card_mark is not None:
             card_mark.__enter__()
+        # The owner's own dashboard words end a Slack shared user's hold on the
+        # session's owner-data tools (slack.turn_requester).
+        from kiro_crew.slack.turn_requester import note_dashboard_turn
+
+        note_dashboard_turn(state, slot, kwargs)
         # A Stop pressed while fair admission or the turn's preparation waits
         # finds this runner here and ends it (``_preparing_turn``). An
         # agent-started turn is left out: its cycle already runs natively, and
@@ -911,6 +925,8 @@ async def _run_chat(
     # list. Optional so the many existing callers and test doubles stay valid.
     _attachment_meta: "dict[str, list[str]] | None" = None,
     _synthetic_payload: bool = False,
+    # Text the person did not write: it goes out as injected context (_segment_user_span).
+    _text_injected: bool = False,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -1061,6 +1077,7 @@ async def _run_chat(
         _attachments=_attachments,
         _attachment_meta=_attachment_meta,
         _synthetic_payload=_synthetic_payload,
+        _text_injected=_text_injected,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
@@ -1411,6 +1428,8 @@ async def _run_chat(
 
         # A stream that ended with no terminal event still ends the segment.
         await _settle_echo_hold(turn)
+        # Before every arm that reads ``_refusal_reasons``.
+        _fold_host_refusals(turn)
         _flow = await _turn_stop_recovery(turn)
         if _flow is _Flow.END:
             return
@@ -1506,27 +1525,8 @@ async def _run_chat(
             )
         ):
             await _on_acp_image_unsupported(turn, exc, _image_replay_owed)
-        elif (
-            not turn._turn_emitted
-            and acp_error_is_transient(exc)
-            and (
-                slot._transient_5xx_retries < TRANSIENT_RETRIES
-                or connection_recovery_open(exc, slot._transient_ladder_started)
-            )
-        ):
-            await _on_acp_transient_retry(turn, exc)
-        elif (
-            not turn._turn_emitted
-            and acp_error_is_transient(exc)
-            and slot._transient_5xx_retries >= TRANSIENT_RETRIES
-            and _prompt_depth == 0
-            # Kiro's per-user rate limit is shared by every model: a swap cannot
-            # clear it, so the turn ends on its own error row instead.
-            and getattr(exc, "user_rate_limit", False) is not True
-            and not _should_suppress_requeue(slot)
-            and (_fb_candidate := await _fallback_swap_for_turn(slot, turn.client)) is not None
-        ):
-            await _on_acp_transient_exhausted(turn, exc, _fb_candidate)
+        elif await _pre_token_transient_step(turn, exc):
+            pass
         elif turn._turn_emitted and acp_error_is_transient(exc) and not slot._posttoken_retry_used:
             await _on_acp_posttoken_transient(turn, exc)
         elif (
@@ -1558,6 +1558,9 @@ async def _run_chat(
             await _on_acp_model_access(turn, exc, _rejected_id, _access_fb_candidate)
         else:
             await _on_acp_error_card(turn, exc)
+    except AcpRequestTimeout as exc:
+        turn._msg = str(exc)
+        await _on_request_timeout(turn, exc, agent_started=_agent_started)
     except _AppAgentNotLoaded as exc:
         await _on_app_agent_not_loaded(turn, exc)
     except SessionClosingError:

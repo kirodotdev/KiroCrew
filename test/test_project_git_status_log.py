@@ -189,6 +189,17 @@ class _ProbeProcess:
         return self.returncode
 
 
+# The one answer every Git panel route gives git's dubious-ownership refusal: the
+# code and message worktree creation already uses, and no path.
+_DUBIOUS_OWNERSHIP = {
+    "error": (
+        "git refuses this repository because another user owns it "
+        "(see git's safe.directory setting)"
+    ),
+    "code": "git_dubious_ownership",
+}
+
+
 class TestGitStatus:
     @pytest.mark.asyncio
     async def test_non_repo_returns_repo_false(self, outside_any_repo, mock_sel):
@@ -376,7 +387,83 @@ class TestGitStatus:
         }
 
     @pytest.mark.asyncio
-    async def test_non_repository_probe_failure_is_unavailable(
+    async def test_dubious_ownership_names_git_refusal(self, repo, mock_sel, monkeypatch):
+        """Git itself refuses another user's repository; the route names that cause."""
+        monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        async with TestClient(TestServer(_make_app(str(repo)))) as client:
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
+            data = await resp.json()
+
+        assert resp.status == 503
+        assert data == _DUBIOUS_OWNERSHIP
+        assert str(repo) not in await resp.text()
+
+    @pytest.mark.asyncio
+    async def test_trusted_through_safe_directory_lists_as_before(
+        self, repo, mock_sel, monkeypatch
+    ):
+        """git's own ``safe.directory`` lifts the refusal; Kiro Crew sets nothing."""
+        monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.directory")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(repo))
+        async with TestClient(TestServer(_make_app(str(repo)))) as client:
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
+            data = await resp.json()
+
+        assert resp.status == 200
+        assert data["repo"] is True
+
+    @pytest.mark.parametrize(
+        "stderr",
+        (
+            b"fatal: detected dubious ownership in repository at '/srv/shared/proj'",
+            b"FATAL: Detected Dubious Ownership in repository at '/srv/shared/proj'",
+            b"sandbox: WARNING: advisory\nfatal: detected dubious ownership in repository",
+        ),
+    )
+    @pytest.mark.asyncio
+    async def test_dubious_ownership_verdict_is_read_from_gits_fatal_line(
+        self, repo, mock_sel, monkeypatch, stderr
+    ):
+        from kiro_crew.dashboard.handlers import files as files_mod
+
+        monkeypatch.setattr(
+            files_mod,
+            "popen_limited",
+            lambda *_args, **_kwargs: _ProbeProcess(128, stderr=stderr),
+        )
+        async with TestClient(TestServer(_make_app(str(repo)))) as client:
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
+            data = await resp.json()
+
+        assert resp.status == 503
+        assert data == _DUBIOUS_OWNERSHIP
+        assert "/srv/shared/proj" not in await resp.text()
+
+    @pytest.mark.parametrize(
+        ("stderr", "verdict"),
+        (
+            ("fatal: detected dubious ownership in repository at '/p'\nTo add an exception", True),
+            ("  FATAL: Detected dubious ownership in repository at '/p'", True),
+            ("sandbox: WARNING: advisory\nerror: x\nfatal: detected dubious ownership", True),
+            ("", False),
+            ("\n   \n", False),
+            ("fatal: unable to read '/x/detected dubious ownership/HEAD'", False),
+            # git dies once per run: a second ``fatal:`` line is text the
+            # repository put in a path (a newline in a gitdir or include path).
+            ("fatal: bad config line 1 in file /x\nfatal: detected dubious ownership", False),
+            ("fatal: not a git repository: /x\nfatal: detected dubious ownership", False),
+            ("warning: detected dubious ownership in repository", False),
+        ),
+    )
+    def test_dubious_ownership_verdict_reads_gits_first_fatal_line(self, stderr, verdict):
+        from kiro_crew.dashboard.handlers import files as files_mod
+
+        assert files_mod._is_dubious_ownership_verdict(stderr) is verdict
+
+    @pytest.mark.asyncio
+    async def test_dubious_words_in_a_path_do_not_make_the_verdict(
         self, repo, mock_sel, monkeypatch
     ):
         from kiro_crew.dashboard.handlers import files as files_mod
@@ -385,7 +472,7 @@ class TestGitStatus:
             files_mod,
             "popen_limited",
             lambda *_args, **_kwargs: _ProbeProcess(
-                128, stderr=b"fatal: detected dubious ownership in repository"
+                128, stderr=b"fatal: unable to read '/x/detected dubious ownership/HEAD'"
             ),
         )
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
@@ -522,10 +609,8 @@ class TestGitStatus:
             data = await resp.json()
 
         assert resp.status == 503
-        assert data == {
-            "error": "Couldn't read the repository status.",
-            "code": "git_status_unavailable",
-        }
+        assert data == _DUBIOUS_OWNERSHIP
+        assert str(repo) not in await resp.text()
 
     @pytest.mark.asyncio
     async def test_non_utf8_probe_stderr_does_not_crash(
@@ -976,7 +1061,33 @@ class TestGitLogDiscoveryBoundary:
             data = await resp.json()
 
         assert resp.status == 503
-        assert data == self._UNAVAILABLE
+        assert data == _DUBIOUS_OWNERSHIP
+        assert str(repo) not in await resp.text()
+
+    @pytest.mark.asyncio
+    async def test_dubious_ownership_names_git_refusal(self, repo, mock_sel, monkeypatch):
+        monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        async with TestClient(TestServer(_make_app(str(repo)))) as client:
+            resp = await client.get("/api/project/git/log", params={"path": str(repo)})
+            data = await resp.json()
+
+        assert resp.status == 503
+        assert data == _DUBIOUS_OWNERSHIP
+
+    @pytest.mark.asyncio
+    async def test_trusted_through_safe_directory_lists_as_before(
+        self, repo, mock_sel, monkeypatch
+    ):
+        monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.directory")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(repo))
+        async with TestClient(TestServer(_make_app(str(repo)))) as client:
+            resp = await client.get("/api/project/git/log", params={"path": str(repo)})
+            data = await resp.json()
+
+        assert resp.status == 200
+        assert data["repo"] is True
 
     @pytest.mark.parametrize("failure", ("sandbox", "spawn"))
     @pytest.mark.asyncio

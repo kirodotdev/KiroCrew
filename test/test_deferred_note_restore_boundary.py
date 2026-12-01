@@ -528,7 +528,9 @@ class TestRestoreTrustBoundary:
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         name = f"lazy-{seam}"
-        restored = self._restore_lazy_row_whose_hold_awaits_settling(state, name)
+        restored = await asyncio.to_thread(
+            self._restore_lazy_row_whose_hold_awaits_settling, state, name
+        )
         lazy_window = restored._lazy_window
         assert lazy_window is not None
 
@@ -587,7 +589,9 @@ class TestRestoreTrustBoundary:
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         name = f"empty-{seam}"
-        restored = self._restore_lazy_row_whose_hold_awaits_settling(state, name)
+        restored = await asyncio.to_thread(
+            self._restore_lazy_row_whose_hold_awaits_settling, state, name
+        )
         lazy_window = restored._lazy_window
         assert lazy_window is not None
         # The hold retires without this object: a save elsewhere committed the
@@ -648,7 +652,9 @@ class TestRestoreTrustBoundary:
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         name = "unloadable-handover"
-        restored = self._restore_lazy_row_whose_hold_awaits_settling(state, name)
+        restored = await asyncio.to_thread(
+            self._restore_lazy_row_whose_hold_awaits_settling, state, name
+        )
         lazy_window = restored._lazy_window
         assert lazy_window is not None
         assert restored._deferred_notes
@@ -686,8 +692,10 @@ class TestRestoreTrustBoundary:
             "session": "app:some-other-session",
         }
         # A sibling's merge writer committed the whole live list first...
-        state.conversation_log.update_metadata(
-            key, {"deferred_notes": serialize_deferred_notes([note])}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            key,
+            {"deferred_notes": serialize_deferred_notes([note])},
         )
         # ...then the turn-end flush dropped the note at its seam.
         slot._dropped_note_ids.add("dropdurable1")
