@@ -352,6 +352,14 @@ structured wakes, so a wedged dispatcher cannot hold the scheduler forever. A
 timeout before the structured completion hook is accepted returns
 `UNAVAILABLE`; a timeout after acceptance remains `DISPATCHED`, and the durable
 completion-evidence deadline owns recovery for the correlated turn.
+A wake's text on these channels, a plain nudge or a structured wake, goes out as
+injected context, so a picture it names reaches the model as its path: the Slack fire
+path marks the prompt it built injected, and a Discord or Webex DM wake, the first
+admitted turn of its `turn_ceiling.generated_turn` span, is built with `text_injected`.
+A plain DM nudge that finds the session held where the dispatcher would steer or queue
+it is refused there (`turn_ceiling.refuse_generated_turn`), as a structured wake is,
+and `_fire_dm_nudge` reports the cycle as a skip, so the nudge never joins a person's
+queued messages.
 
 ### The empty-turn verdict
 

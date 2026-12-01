@@ -54,7 +54,9 @@ async def run_admitted(
             # Declared for the session release's idle timeout only: admission
             # still charges a plain nudge as it did before.
             set_current_trigger(TRIGGER_MONITOR)
-        return await turns._run(asker, text, source, **kwargs)
+        # The gateway wrote a generated turn's text, so it goes out as context, not
+        # as the person's words.
+        return await turns._run(asker, text, source, text_injected=generated, **kwargs)
 
     return await run_channel_turn(
         session_key=asker.session_key,
