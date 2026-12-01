@@ -12708,6 +12708,7 @@
         "update_existing": "更新已有工作流…",
         "update_format_mismatch": "此运行与已保存的工作流格式不同，无法成为它的修订。",
         "update_help": "将此已完成运行的工作流原样添加为某个已保存工作流的下一个修订。之前的修订会保留。",
+        "update_load_failed": "无法加载更新对话框。",
         "update_pick": "选择一个已保存的工作流",
         "update_revision": "修订 {{from}} → {{to}}",
         "update_stale": "对话框打开期间，已保存的工作流或此运行发生了变化。请查看新的差异，然后再次应用。",

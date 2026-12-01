@@ -375,7 +375,8 @@ describe('WorkflowRunCard rendering', () => {
       { store },
     )
     fireEvent.click(screen.getByRole('button', { name: 'Update existing…' }))
-    expect(screen.getByTestId('update-modal')).toHaveTextContent(RUN_ID)
+    // The dialog is a lazy chunk, so it mounts after its import resolves.
+    expect(await screen.findByTestId('update-modal')).toHaveTextContent(RUN_ID)
     fireEvent.click(screen.getByRole('button', { name: 'mock-updated' }))
     expect(
       await screen.findByText('Updated /workflow deep-dive-bug-hunt to revision 4'),

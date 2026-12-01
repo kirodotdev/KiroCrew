@@ -13370,6 +13370,7 @@
         "update_existing": "Mettre à jour un existant…",
         "update_format_mismatch": "Cette exécution et le workflow enregistré n'ont pas le même format, donc elle ne peut pas en devenir une révision.",
         "update_help": "Ajoute le workflow exact de cette exécution terminée comme prochaine révision d'un workflow enregistré. Les révisions précédentes sont conservées.",
+        "update_load_failed": "La boîte de dialogue de mise à jour n’a pas pu être chargée.",
         "update_pick": "Choisir un workflow enregistré",
         "update_revision": "Révision {{from}} → {{to}}",
         "update_stale": "Le workflow enregistré ou cette exécution a changé pendant que la boîte de dialogue était ouverte. Vérifie le nouveau diff, puis applique à nouveau.",

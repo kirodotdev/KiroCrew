@@ -31,7 +31,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn, Input } from '../../components/ui'
 import { useRunSnapshot } from '../../components/workflows/useRunSnapshot'
 import WorkflowSourceCode from '../../components/workflows/WorkflowSourceCode'
-import UpdateFromRunModal from '../../components/workflows/UpdateFromRunModal'
+import { lazyRetry } from '../../components/lazyRetry'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { openActivityToTab, switchSlot } from '../../store/chatSlice'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
@@ -39,6 +39,15 @@ import type { ChatMessage } from '../../types'
 
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+
+/** Loaded on Update existing… only, so the chat's first-load chunk stays in
+ *  budget. A chunk that fails to load shows one line in the card's footer. */
+const UpdateFromRunModal = lazyRetry(() => import('../../components/workflows/UpdateFromRunModal'), {
+  layout: 'inline',
+  title: () => i18nT('pages.chat.workflowRunCard.update_load_failed'),
+  scope: 'workflow-update-from-run',
+})
+
 /** The `workflow_run` tool result reads "Started workflow run `wf_NNNNNN`…"
  *  (see the workflow_run handler in mcp_core.py). Matching that phrase both
  *  identifies the call as a launch and captures its run id — and works for

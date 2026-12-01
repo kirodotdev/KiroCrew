@@ -13370,6 +13370,7 @@
         "update_existing": "Aggiorna esistente…",
         "update_format_mismatch": "Questa esecuzione e il workflow salvato usano formati diversi, quindi non può diventarne una revisione.",
         "update_help": "Aggiungi il workflow esatto di questa esecuzione completata come prossima revisione di un workflow salvato. Le revisioni precedenti restano.",
+        "update_load_failed": "Impossibile caricare la finestra di aggiornamento.",
         "update_pick": "Scegli un workflow salvato",
         "update_revision": "Revisione {{from}} → {{to}}",
         "update_stale": "Il workflow salvato o questa esecuzione è cambiato mentre la finestra era aperta. Controlla il nuovo diff, poi applica di nuovo.",
