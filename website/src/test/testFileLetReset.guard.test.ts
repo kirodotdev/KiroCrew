@@ -22,7 +22,12 @@ import { readSource } from './readSource'
  *    `beforeEach` whose `describe` encloses the reader (a hook in a sibling
  *    `describe` runs for neither), or
  *  - the writer restoring it, in a `finally` block or `onTestFinished`, or
- *  - the reader assigning it too, so it never sees another test's value.
+ *  - the reader assigning it with a plain `=` before it reads it or calls
+ *    anything, so it never sees another test's value.
+ * A writer that reads the value first (`count++`, `expect(mobile)…` then
+ * `mobile = true`) is a reader of every other writer's value, and of its own
+ * when it runs more than once (`it.each`, or inside a `describe.each`). A write
+ * in a `beforeAll`/`afterAll` runs once per `describe`, so it resets nothing.
  *
  * Not covered: a binding assigned only through a helper function (a render
  * helper that sets `qc`), which cannot be told apart statically from a helper
@@ -44,7 +49,9 @@ function walk(dir: string): string[] {
 
 const TEST_CALLS = new Set(['it', 'test'])
 const RESET_HOOKS = new Set(['beforeEach', 'afterEach'])
+const ONCE_HOOKS = new Set(['beforeAll', 'afterAll'])
 const RESTORE_CALLS = new Set(['onTestFinished', 'onTestFailed'])
+const REPEATING_MODIFIERS = new Set(['each', 'for'])
 
 type Callback = ts.ArrowFunction | ts.FunctionExpression
 
@@ -112,6 +119,8 @@ function classifyWrite(node: ts.Node, scope: ts.Node): Write {
     if (call && RESET_HOOKS.has(call)) {
       return { test: null, hook: { kind: call, describe: enclosingDescribes(p.parent, scope)[0] }, inHelper, restores }
     }
+    // A beforeAll/afterAll runs once for its describe, so its write resets nothing between tests.
+    if (call && ONCE_HOOKS.has(call)) return { test: null, hook: null, inHelper, restores }
     if (ts.isFunctionLike(p) && !call) inHelper = true
   }
   return { test: null, hook: null, inHelper: true, restores }
@@ -150,6 +159,62 @@ function writeTarget(node: ts.Node): ts.Expression | null {
     return node.initializer
   }
   return null
+}
+
+/** True when `node` names the binding `name` (not a property key or member name), outside any scope that shadows it. */
+function mentions(node: ts.Node, name: string): boolean {
+  if (ts.isIdentifier(node)) {
+    const parent = node.parent
+    const isMemberName = (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+      ((ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent)) &&
+        parent.name === node)
+    return node.text === name && !isMemberName
+  }
+  if (declares(node, name)) return false
+  return !!ts.forEachChild(node, child => mentions(child, name) || undefined)
+}
+
+/** True when evaluating `node` can run other code, such as a mock factory or stub that reads a shared binding. */
+function runsCode(node: ts.Node): boolean {
+  if (ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isAwaitExpression(node) ||
+      ts.isTaggedTemplateExpression(node) || ts.isYieldExpression(node)) return true
+  if (ts.isFunctionLike(node)) return false
+  return !!ts.forEachChild(node, child => runsCode(child) || undefined)
+}
+
+/**
+ * True when `test` assigns `name` with a plain `=` before it reads the binding or
+ * runs any other statement's code, so it never sees the value an earlier test left. A test
+ * that reads first, or writes with `+=`/`++`, or writes only on some path, still
+ * reads what the test before it left.
+ */
+function assignsBeforeReading(test: Callback, name: string): boolean {
+  const steps: ts.Node[] = ts.isBlock(test.body) ? [...test.body.statements] : [test.body]
+  for (const step of steps) {
+    const expression = ts.isExpressionStatement(step) ? skipOuterExpressions(step.expression) : step
+    if (ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        assignedNames(expression.left).includes(name)) {
+      // shortcut: a call in the right-hand side (`current = usage(...)`) builds the new value and is taken not to
+      // read the binding through a stub; widen this to `runsCode(expression)` if a file is found that does.
+      return !mentions(expression.right, name)
+    }
+    if (mentions(step, name) || runsCode(step)) return false
+  }
+  return false
+}
+
+/** True when `test` runs more than once for one binding: an `it.each` row, or a test inside a `describe.each` below the binding's scope. */
+function repeats(test: Callback, scope: ts.Node): boolean {
+  for (let p: ts.Node = test; p && p !== scope; p = p.parent) {
+    const call = callbackOf(p)
+    if (!call || !(TEST_CALLS.has(call) || call === 'describe')) continue
+    let callee: ts.Expression = (p.parent as ts.CallExpression).expression
+    while (ts.isPropertyAccessExpression(callee) || ts.isCallExpression(callee)) {
+      if (ts.isPropertyAccessExpression(callee) && REPEATING_MODIFIERS.has(callee.name.text)) return true
+      callee = callee.expression
+    }
+  }
+  return false
 }
 
 /** Every `let` binding that a test can leave changed for the next test in its scope. */
@@ -195,9 +260,12 @@ function unresetTestLets(source: string, fileName = 'probe.test.ts'): string[] {
       const around = new Set(enclosingDescribes(test, scope))
       return writes.some(w => w.hook?.kind === kind && around.has(w.hook.describe))
     }
+    // A writer that assigns first never sees an earlier test's value; one that reads first is a reader too.
+    const readsLeftValue = (reader: Callback, writer: Callback) =>
+      !(writers.has(reader) && assignsBeforeReading(reader, name)) && (reader !== writer || repeats(reader, scope))
     const leaks = [...writers].some(writer =>
       !writes.some(w => w.test === writer && w.restores) && !resetsAround(writer, 'afterEach') &&
-      tests.some(reader => !writers.has(reader) && !resetsAround(reader, 'beforeEach')))
+      tests.some(reader => readsLeftValue(reader, writer) && !resetsAround(reader, 'beforeEach')))
     if (leaks) found.push(`${fileName}:${line} let ${name}`)
   }
   return found
@@ -266,6 +334,77 @@ describe('test-file lets are reset between tests', () => {
         it('a', () => { ${write} })
         it('b', () => { render() })`
       expect(unresetTestLets(source), write).toEqual(['probe.test.ts:2 let mobile'])
+    }
+  })
+
+  const readThenWriteLeaks = [
+    { name: 'a writer that reads before it writes', tests: `
+        it('a', () => { mobile = true })
+        it('b', () => { expect(mobile).toBe(false); mobile = true })` },
+    { name: 'a compound write in every test', tests: `
+        it('a', () => { mobile += 1 })
+        it('b', () => { mobile++ })` },
+    { name: 'a writer that runs code before it writes', tests: `
+        it('a', () => { mobile = true })
+        it('b', () => { render(); mobile = true })` },
+    { name: 'a writer that writes only on one path', tests: `
+        it('a', () => { mobile = true })
+        it('b', () => { if (wide) mobile = true; render() })` },
+    { name: 'a writer whose new value reads the old one', tests: `
+        it('a', () => { mobile = true })
+        it('b', () => { mobile = !mobile })` },
+    { name: 'an it.each row that reads the row before it', tests: `
+        it.each([1, 2])('a %s', n => { mobile += n })` },
+    { name: 'a describe.each below the binding that repeats its writer', tests: `
+        describe.each([1, 2])('d %s', n => { it('a', () => { mobile += n }) })` },
+  ]
+  it.each(readThenWriteLeaks)('flags a test that reads the value before it writes it: $name', ({ tests }) => {
+    expect(unresetTestLets(`
+      let mobile = 0
+      ${tests}`)).toEqual(['probe.test.ts:2 let mobile'])
+  })
+
+  const onceHookLeaks = [
+    { name: 'a beforeAll write', hook: `beforeAll(() => { mobile = false })` },
+    { name: 'an afterAll write', hook: `afterAll(() => { mobile = false })` },
+    { name: 'a beforeAll write in the describe', hook: `describe('d', () => { beforeAll(() => { mobile = false }) })` },
+  ]
+  it.each(onceHookLeaks)('still checks a let that a hook running once per describe writes: $name', ({ hook }) => {
+    expect(unresetTestLets(`
+      let mobile = false
+      ${hook}
+      it('a', () => { mobile = true })
+      it('b', () => { render() })`)).toEqual(['probe.test.ts:2 let mobile'])
+  })
+
+  it('accepts a writer that assigns first, a reset reader-writer, a per-row binding, and once-hook-only writes', () => {
+    const assignsFirstFromAHelper = `
+      let current = usage(null)
+      it('a', () => { current = usage({ used: 1 }); mount() })
+      it('b', () => { current = usage({ used: 2 }); mount() })`
+    const readerWriterResetFirst = `
+      let mobile = 0
+      beforeEach(() => { mobile = 0 })
+      it('a', () => { mobile++ })
+      it.each([1, 2])('b %s', n => { expect(mobile).toBe(0); mobile += n })`
+    const bindingPerDescribeRow = `
+      describe.each([1, 2])('d %s', n => {
+        let mobile = 0
+        it('a', () => { mobile += n; expect(mobile).toBe(n) })
+      })`
+    const onlyOnceHooksWrite = `
+      let server
+      beforeAll(() => { server = start() })
+      afterAll(() => { server = undefined })
+      it('a', () => { render(server) })`
+    const helperInOnceHook = `
+      let qc
+      beforeAll(() => { setup = () => { qc = new QueryClient() } })
+      it('a', () => { qc = null })
+      it('b', () => { render() })`
+    for (const source of [assignsFirstFromAHelper, readerWriterResetFirst, bindingPerDescribeRow, onlyOnceHooksWrite,
+      helperInOnceHook]) {
+      expect(unresetTestLets(source)).toEqual([])
     }
   })
 
