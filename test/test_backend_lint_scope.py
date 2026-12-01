@@ -387,7 +387,14 @@ def _merge_repo(tmp_path: Path, pr_paths: list[str], base_moves: tuple[str, ...]
     return repo
 
 
-def _run(repo: Path, tmp_path: Path, event: str = "pull_request", full_run: str = "false") -> str:
+def _run_logged(
+    repo: Path,
+    tmp_path: Path,
+    event: str = "pull_request",
+    full_run: str = "false",
+    **env_extra: str,
+) -> tuple[str, str]:
+    """Run the scope step in ``repo``: what it wrote to GITHUB_OUTPUT, and its stderr."""
     out = tmp_path / "github_output"
     out.write_text("", encoding="utf-8")
     env = {
@@ -397,6 +404,7 @@ def _run(repo: Path, tmp_path: Path, event: str = "pull_request", full_run: str 
         "GITHUB_OUTPUT": str(out),
         # Never let git find a repository above the test's own directory.
         "GIT_CEILING_DIRECTORIES": str(tmp_path),
+        **env_extra,
     }
     proc = subprocess.run(
         [sys.executable, "-I", str(_SCRIPT)],
@@ -410,7 +418,11 @@ def _run(repo: Path, tmp_path: Path, event: str = "pull_request", full_run: str 
     )
     # Shown with a failing test: the script's reason and any git error.
     print(proc.stdout, proc.stderr)
-    return out.read_text(encoding="utf-8")
+    return out.read_text(encoding="utf-8"), proc.stderr
+
+
+def _run(repo: Path, tmp_path: Path, event: str = "pull_request", full_run: str = "false") -> str:
+    return _run_logged(repo, tmp_path, event, full_run)[0]
 
 
 @needs_linux
@@ -460,6 +472,21 @@ def test_a_checkout_that_is_not_a_merge_commit_lints(tmp_path: Path) -> None:
     empty = tmp_path / "not-a-repo"
     empty.mkdir()
     assert _run(empty, tmp_path) == "lint=true\n"
+
+
+@needs_linux
+def test_a_diff_git_cannot_read_lints_and_says_why(tmp_path: Path) -> None:
+    # Every way the merge's diff can go unread ends as lint=true, never as a
+    # skip, and the job log carries git's own reason.
+    empty = tmp_path / "not-a-repo"
+    empty.mkdir()
+    output, err = _run_logged(empty, tmp_path)
+    assert output == "lint=true\n"
+    assert "HEAD^1 is not in this checkout" in err
+    repo = _merge_repo(tmp_path, ["website/src/b.tsx"])
+    output, err = _run_logged(repo, tmp_path, PATH="")
+    assert output == "lint=true\n"
+    assert "git could not be run" in err
 
 
 @needs_linux
