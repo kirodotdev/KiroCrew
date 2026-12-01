@@ -877,7 +877,7 @@ class TestCredentialsAreStagedUnderTheMaskedRoot:
     """A same-UID sandboxed agent can read a 0600 file in the shared temp dir.
 
     So the control secret and the run-hook payload are written under the
-    ``aws-control-staging`` root, which every agent sandbox masks, and only the
+    ``transfer-staging`` root, which every agent sandbox masks, and only the
     one AWS CLI child is granted that directory.
     """
 
