@@ -3010,6 +3010,72 @@ was installed; its message names hosts and local folders, never the url's path. 
 for the whole transfer and raises `RuntimeError` when called on the event loop, so run it
 through `asyncio.to_thread`.
 
+### Sandboxed children (`ctx.start_sandboxed_child`)
+
+Level 29. A program your app keeps running while it reads the output, such as a build
+or an agent runner: started in the Gateway's sandbox under the Gateway's own resource
+limits, read a line at a time, and stopped with its whole process tree. Declare
+`permissions.sandboxedChildren` (the trust prompt names it); the declaration and your
+app's enable are checked on every start. Feature-detect it with
+`getattr(ctx, "start_sandboxed_child", None)`. A spawned backend makes the same call
+through the [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s
+`start_sandboxed_child`.
+
+```python
+async def build(ctx, worktree: str) -> int | None:
+    start = getattr(ctx, "start_sandboxed_child", None)
+    if start is None:
+        return None  # an older host: refuse rather than run it unsandboxed
+    child = await start(["make", "build"], cwd=worktree, merge_stderr=True, timeout=1800)
+    async for line in child:
+        ctx.logger.info("build: %s", line.text)
+    return await child.wait()
+```
+
+`await ctx.start_sandboxed_child(argv, **options)` returns a `SandboxedChild`:
+
+- `argv` is a list of strings. `mode` is `"standard"` (the default) or `"strict"`; no
+  option lifts a mask. `extra_hidden_dirs` and `hide_data_home_secrets` hide more, as
+  for `run_sandboxed_async`. `env` is the environment the sandbox scrubs, and defaults to
+  `minimal_env()`, never your process's whole environment. `cwd` is the working folder.
+  `input` (bytes) is written to the program's input, which is then closed; without it
+  the input is empty.
+- The resource limits are the ones your app's own backend runs under; you choose none.
+- `await child.read_line()` returns the next `ChildLine` (`stream` is `"stdout"` or
+  `"stderr"`, `text` the line without its line break, `truncated` when it was longer
+  than `max_line_chars` and was cut), or `None` once the output has ended;
+  `async for line in child` reads them all. Every line is redacted as tool output is;
+  output that cannot be redacted is dropped and the program stopped (`stop_reason`
+  `"redaction_failed"`). `merge_stderr=True` sends stderr into stdout.
+- Up to `max_buffered_lines` lines wait for you; past that the program is held back
+  until you read, so read while it runs. Past `max_output_bytes` in all, it is stopped
+  (`stop_reason` `"output_limit"`). `max_line_chars` is at most 1,048,576,
+  `max_buffered_lines` at most 4,096 and their product at most 16,777,216;
+  `max_output_bytes` (64 MiB by default) at most 1 GiB.
+- `await child.wait()` returns the exit code once the program has exited and its output
+  has ended. `await child.stop()` ends its whole tree and returns the code, or `None`
+  when the tree did not confirm it was gone; on Linux every process in the program's
+  group gets SIGTERM, then SIGKILL after `stop_grace` seconds (5 by default, at most 30),
+  and on Windows the program's Job is terminated. `timeout` (seconds) stops it for you
+  (`stop_reason` `"timeout"`). `child.returncode` is `None` while it runs, and
+  `child.stop_reason` says why the handle ended it (`""` when it exited on its own).
+- When the program exits, whatever it left running is ended. When your app is disabled
+  or removed, or the process that started the program exits for any reason, the program
+  is ended too.
+- The handle has no process id, no signal, no listening port and no port forward. A
+  process the program moves out of its own process group with `setsid()` is not ended by
+  a stop, so do not rely on that.
+
+It raises `SandboxedChildRefused` (a `PermissionError`, from `kiro_crew.apps.backend_sdk`)
+when the manifest does not declare the grant (`reason` `"not_declared"`), the owner has
+not enabled your app (`"not_enabled"`), the grant cannot be read (`"grant_unreadable"`),
+or the host cannot stop a program's tree safely (`"unsupported_host"`: macOS, a Linux
+host that refuses `pidfd_open`, or a Windows host where no Job could hold it); each
+refusal is in the Security Event Log, and so is each start, by your app's name and
+never by the program, its arguments or its input. A host that cannot sandbox the program raises
+`SandboxUnavailableError`, and a refused argument `ValueError` or `TypeError`, before
+anything starts.
+
 ### Appearance packs (`ctx.appearance_packs`)
 
 Level 21. The Gateway's own appearance-pack library (the art and sounds a crew or an avatar
@@ -3137,7 +3203,10 @@ the backend SDK's `parent_dir_fd` on `atomic_write` with `pinned_parent_replace_
 `current_process_identity`, `pid_identity_alive` and `CronStoreUnreadable`, and
 `ctx.cron`'s `list_jobs_async` and `raise_if_store_unreadable`, and level 28 adds
 the backend SDK's `serve_mcp_tools` and `neutralizeAmbient` in your
-[agent MCP policy](#agent-mcp-policy-agent_mcp_policyjson); each level includes
+[agent MCP policy](#agent-mcp-policy-agent_mcp_policyjson), and level 29 adds
+the [sandboxed children](#sandboxed-children-ctxstart_sandboxed_child)
+(`ctx.start_sandboxed_child` and the backend SDK's `start_sandboxed_child`,
+`SandboxedChild` and `SandboxedChildRefused`, behind `permissions.sandboxedChildren`); each level includes
 every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one
@@ -3307,6 +3376,9 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `agent_template_host_values()` | Level 18. `{"{UV_BIN}": ..., "{HOST_PATH}": ..., "{PATH_SEP}": ...}`: what the Gateway renders for the agent-template placeholders that name no app, from the same function its renderer calls, with a value it cannot compute left out. `{APP_ROOT}` and `{APP_DATA}` are your own checkout and `ctx.data_dir`. |
 | `verified_download(url, dest, *, sha256, size)` | Level 20. In a spawned backend, the same call as [`ctx.verified_download`](#verified-download-ctxverified_download), into the data directory of the app the Gateway spawned (`KIROCREW_APP_NAME`). It takes no app name, and raises `LookupError` outside a spawned backend. |
 | `VerifiedDownloadError` | Level 20. Raised by the verified download when nothing was installed. An `OSError`. |
+| `start_sandboxed_child(argv, **options)` | Level 29. In a spawned backend, the same call as [`ctx.start_sandboxed_child`](#sandboxed-children-ctxstart_sandboxed_child), for the app the Gateway spawned (`KIROCREW_APP_NAME`): a long-lived program in the sandbox whose output you read a line at a time and whose `stop()` ends only its own tree. It takes no app name, and raises `LookupError` outside a spawned backend. |
+| `SandboxedChild` | Level 29. What `start_sandboxed_child` returns: `read_line()`, `wait()`, `stop()`, `returncode`, `stop_reason` and `dropped_lines`, and nothing that names a process or a port. |
+| `SandboxedChildRefused` | Level 29. Raised when the grant, your app's enable or the host refuses a start; `.reason` says which. A `PermissionError`. |
 | `JobError`, `UnknownJobKind` | Level 22. The classes [`ctx.job`](#durable-jobs-ctxjob) raises: `JobError` for a refused start, `UnknownJobKind` (a `JobError`) for a kind with no runner. |
 | `SpawnError` | Level 22. The class [`ctx.spawn`](#background-agents-ctxspawn) raises. Back off when `.declined` is `True`; any other refusal is a fault that waiting does not fix. |
 | `publish_denied_reason(request, provider_name)` | Level 22. Why publishing to your own destination `provider_name` is denied for this request, or `None`: the same decision the Gateway's own publish routes take (the policy ceiling for the request's session, then the operator's allowed destinations). It fails closed, and a refusal is always a non-empty string, so stop on any answer that is not `None`. It reads the policy from disk, so call it off the event loop. |

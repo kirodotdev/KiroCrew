@@ -66,15 +66,20 @@ describe('trustGrants', () => {
     expect(trustGrants({
       sessionApproval: true, memberThreads: true, workerAutoApprove: true, chatSlots: true,
       hiddenSessions: true, reachableByUserSessions: ['read'], webhookSource: true,
+      sandboxedChildren: true,
     })).toEqual({
       sessionApproval: true, memberThreads: true, workerAutoApprove: true, chatSlots: true,
       hiddenSessions: true, reachableByUserSessions: ['read'], webhookSource: true, mcpInventory: false,
+      sandboxedChildren: true,
     })
-    const loose = { chatSlots: 'true', workerAutoApprove: 1 } as never
-    expect(trustGrants(loose)).toMatchObject({ chatSlots: false, workerAutoApprove: false })
+    const loose = { chatSlots: 'true', workerAutoApprove: 1, sandboxedChildren: 'true' } as never
+    expect(trustGrants(loose)).toMatchObject({
+      chatSlots: false, workerAutoApprove: false, sandboxedChildren: false,
+    })
     expect(trustGrants(undefined)).toEqual({
       sessionApproval: false, memberThreads: false, workerAutoApprove: false, chatSlots: false,
       hiddenSessions: false, reachableByUserSessions: undefined, webhookSource: false, mcpInventory: false,
+      sandboxedChildren: false,
     })
   })
 })

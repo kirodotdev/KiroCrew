@@ -685,14 +685,17 @@ def _submodule(module: str) -> ModuleType:
     otherwise reroute every read of every security gate here to that patch for as
     long as it is installed.
 
+    An owner whose spec is still ``_initializing`` goes to ``import_module`` too: on
+    another thread its names may be unbound, and the import system waits that out.
+
     A mapping of resolved owners kept in this module would be the second storage
     location this package exists to remove.
     """
     module_name = f"{__name__}.{module}"
-    try:
-        return sys.modules[module_name]
-    except KeyError:
+    stored = sys.modules.get(module_name)
+    if stored is None or getattr(getattr(stored, "__spec__", None), "_initializing", False):
         return importlib.import_module(module_name)
+    return stored
 
 
 def _owner(name: str) -> ModuleType:

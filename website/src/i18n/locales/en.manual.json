@@ -1908,6 +1908,8 @@
         "desktop_shortcuts": "Keyboard shortcuts that work in every program while the app is on.",
         "chat_slots_heading": "This app also runs its own chat sessions",
         "chat_slots_desc": "It can start chats it owns, listed under the app in the sidebar, send them work, stop or archive them, and keep them going on a timer. Never your chats. Their tool calls follow your approval rules for this app.",
+        "sandboxed_children_heading": "This app also runs long-running programs of its own",
+        "sandboxed_children_desc": "It can start programs, such as a build, that keep running in the sandbox under resource limits. It reads their output and can stop them, and they end when the app is turned off or removed.",
         "hidden_sessions_heading": "Its chats stay out of your session list",
         "hidden_sessions_desc": "Chats it creates as its own private chats do not appear in your sidebar or Older sessions; open them from the app's page. Its other chats stay listed under the app. Approvals and questions from hidden chats still reach you.",
         "chat_launch_heading": "This app can also open chats for you",

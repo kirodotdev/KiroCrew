@@ -453,6 +453,26 @@ the commit is refused with `RuntimeTeardownCommitted` rather than granted. The
 barrier is dropped on every exit from the signal path, including a raise — a pid
 left committed is one no tenant can claim for the life of the gateway.
 
+### Kill paths outside the runtime gate
+
+An app's long-lived sandboxed child (App Kit seam level 29,
+[app-kit-platform](app-kit-platform.md) section 40, "Sandboxed child") is not an
+agent runtime, so no lease or tenancy covers it and `authorize_runtime_kill` is not
+asked, as for the host memory guard's tool trees. It follows the same shape with one
+holder: the handle that started it owns it, the claim is a descriptor or a handle only
+that owner holds, and the claim's end is the kernel's. On POSIX the child's
+process-group supervisor holds the read end of a control pipe whose write end only the
+handle has; the handle closing it, or its process exiting, makes the supervisor end its
+own group, each member pinned by a pidfd (`_process_group_supervisor._wait_under_control`).
+On Windows the child is in a `KILL_ON_JOB_CLOSE` Job whose only handle the handle holds
+(`platform_compat.open_kill_on_close_job`). Neither side ever signals by pid, and the
+handle exposes none. A host where the supervisor cannot pin a member refuses the child
+rather than start one it could only stop by number. The in-process registry
+(`apps/sandboxed_child_host.py`) is for the app's teardown, uninstall and the gateway's
+shutdown, which stop the children with their grace; a start that races a stop is
+refused through the app's stop fence, read before the grant and again as it registers;
+it is not what keeps them from outliving their owner.
+
 ## A death is a process event
 
 `runtime_death.announce` is called ONCE, where the death is detected, and records

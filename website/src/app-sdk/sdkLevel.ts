@@ -91,5 +91,10 @@
  * Level 28 adds the backend SDK's stdio MCP server for an app's own tools and the
  * `neutralizeAmbient` key of an agent's MCP policy; the dashboard gains nothing at that
  * level.
+ *
+ * Level 29 adds the backend's long-lived sandboxed child (`ctx.start_sandboxed_child`
+ * and `start_sandboxed_child`, granted by `permissions.sandboxedChildren`): bounded,
+ * redacted output and a stop that ends only that child's tree. The dashboard shows the
+ * grant at the trust prompt; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 28
+export const APP_SDK_LEVEL = 29

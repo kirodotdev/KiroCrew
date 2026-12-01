@@ -156,11 +156,14 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``security`` import reads for its static rows loads the same loader
 #: (``credential_masks.pin_table_may_freeze``) on every server; that one file is the whole
 #: rise, and ``mcp-core``, which already loads it for ``agentTools``, does not move.
+#: Raised by 1 for each server: the manifest's ``l10n`` block lives in its own
+#: ``kiro_crew.apps.manifest_l10n``, which ``manifest_sections`` imports back (that file
+#: stood at the 1,600-line split threshold); that one file is the whole rise.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 509,
-    "mcp-cron": 374,
-    "mcp-guide": 368,
-    "mcp-mate": 371,
+    "mcp-core": 510,
+    "mcp-cron": 375,
+    "mcp-guide": 369,
+    "mcp-mate": 372,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

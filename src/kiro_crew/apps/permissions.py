@@ -427,6 +427,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  Chat:      runs its own chat sessions, listed under the app")
     if perms.hiddenSessions:
         lines.append("  Chat list: keeps its own chats out of your session list")
+    if perms.sandboxedChildren:
+        lines.append(
+            "  Programs:  runs long-lived programs of its own, sandboxed and resource-limited"
+        )
     if perms.chatLaunch is not None:
         launch = perms.chatLaunch
         where = f" in the {launch.folder!r} folder" if launch.folder else ""

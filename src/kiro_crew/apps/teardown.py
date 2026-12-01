@@ -206,6 +206,34 @@ def port_released(port: int) -> bool:
     return completed and not listeners
 
 
+async def stop_sandboxed_children(name: str) -> str | None:
+    """Stop the long-lived sandboxed children this process started for *name*.
+
+    ``sandboxed_child_host.stop_app_children``: each child's own tree is ended
+    (``apps/backend_sdk/children.py``). Returns a failure note naming how many trees
+    did not confirm they were gone, else ``None``. Residual third-party execution, so
+    a caller reports it as a failure. A spawned backend's children are not in this
+    process: stopping the backend ends them, since their supervisor or Job outlives no
+    owner. Never raises.
+    """
+    from kiro_crew.apps.sandboxed_child_host import stop_app_children
+
+    try:
+        left = await stop_app_children(name)
+    except Exception as exc:  # noqa: BLE001 - the teardown must complete regardless
+        logger.warning("stopping sandboxed children of %r failed", name, exc_info=True)
+        return f"sandboxed children stop failed: {exc}"
+    if left:
+        return f"{left} sandboxed child process tree(s) did not confirm they stopped"
+    return None
+
+
+async def _note_children_left(name: str, failures: list[str]) -> None:
+    """Stop *name*'s sandboxed children here, whatever its hooks did; note what is left."""
+    if (note := await stop_sandboxed_children(name)) is not None:
+        failures.append(redact(note))
+
+
 async def teardown_app_runtime(
     name: str,
     record: dict[str, Any],
@@ -474,6 +502,13 @@ async def teardown_app_runtime(
         logger.warning("shutdown hooks failed for app %r: %s", name, exc, exc_info=True)
         _fail(f"hooks disable failed: {exc}")
 
+    # After the app's own shutdown code, which may stop its children itself: whatever
+    # long-lived sandboxed child it still holds in this process is third-party code
+    # running, so one that does not confirm its stop is a failure.
+    children_note = await stop_sandboxed_children(name)
+    if children_note is not None:
+        _fail(children_note)
+
     # The backend process is stopped for EVERY app, self-managed included: it is the
     # thing actually executing third-party code.
     #
@@ -573,7 +608,10 @@ async def stop_app_hooks_for_uninstall(name: str, *, state: Any = None) -> Teard
         )
     except Exception as exc:  # noqa: BLE001 - uninstall must still remove the app
         logger.warning("in-process teardown failed for app %r: %s", name, exc, exc_info=True)
-        return TeardownResult(warnings=[], failures=[redact(f"hooks disable failed: {exc}")])
+        failures.append(redact(f"hooks disable failed: {exc}"))
+        await _note_children_left(name, failures)
+        return TeardownResult(warnings=[], failures=failures)
+    await _note_children_left(name, failures)
     for key, value in (result.items() if isinstance(result, dict) else ()):
         if key == "hooks_shutdown":
             if value == "failed":

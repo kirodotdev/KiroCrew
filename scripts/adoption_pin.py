@@ -102,6 +102,7 @@ _CONTEXT_SEAMS = {
     "model_list": 26,
     "agent_roster": 26,
     "entry_point_admission": 26,
+    "start_sandboxed_child": 29,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -206,8 +207,9 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     ``credentialMasks``, a shortcut's ``platformAccelerators`` and
     ``contributes.memoryProviders`` at level 8, and at level 10
     ``permissions.chatLaunch`` and any ``credentialMasks`` again, where the agent tool
-    gate fences an installed app's masks as it fences the built-ins', and a page's
-    ``opensPathParam`` at level 21, and ``permissions.mcpInventory`` at level 25), the context
+    gate fences an installed app's masks as it fences the built-ins', a page's
+    ``opensPathParam`` at level 21, ``permissions.mcpInventory`` at level 25 and
+    ``permissions.sandboxedChildren`` at level 29), the context
     seams any non-test ``.py`` file reaches, the backend SDK package (level 7) any of
     them names, and, once one of them names the package, each backend SDK name or
     keyword published above level 7 that any of them mentions, at that name's level,
@@ -274,6 +276,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         isinstance(p, dict) and "opensPathParam" in p for p in pages
     ):
         uses["app.json ui.pages opensPathParam"] = 21
+    if permissions.get("sandboxedChildren") is True:
+        uses["app.json permissions.sandboxedChildren"] = 29
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)

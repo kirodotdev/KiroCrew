@@ -1058,7 +1058,8 @@ async def on_gateway_startup(
 #: ``GRACEFUL_SHUTDOWN_SECS`` caps at 10s before the supervisor force-exits;
 #: each individual stop can spend up to the 5s SIGTERM grace before its SIGKILL
 #: escalation, so the stops run concurrently and this bound keeps the sweep as
-#: a whole from consuming the budget the rest of cleanup still needs.
+#: a whole from consuming the budget the rest of cleanup still needs. The
+#: sandboxed-child sweep runs beside it and is cut at the same bound.
 _BACKEND_STOP_BUDGET_SECS = 6.0
 
 
@@ -1104,8 +1105,14 @@ async def on_gateway_shutdown() -> None:
         # the sweep from the finally block means that cancellation still stops
         # the spawned backends (a task may keep awaiting during cleanup after
         # a single cancel request), instead of force-exiting with every one of
-        # them orphaned — the exact defect this function exists to fix.
-        await _stop_spawned_backends()
+        # them orphaned — the exact defect this function exists to fix. The
+        # sandboxed-child sweep runs beside it under the same bound, so the two
+        # together take no more of the graceful budget than the backend sweep.
+        backends, _ = await asyncio.gather(
+            _stop_spawned_backends(), _stop_sandboxed_children(), return_exceptions=True
+        )
+        if isinstance(backends, BaseException):
+            raise backends
 
     # Shutdown hooks have run (they needed the cached on_shutdown callables while
     # the cache was still valid) and backends are stopped. Drop the whole shutdown
@@ -1113,6 +1120,31 @@ async def on_gateway_shutdown() -> None:
     # without this a callable captured this generation would survive into an
     # in-process gateway restart and be selected to stop a NEWLY loaded worker.
     clear_all_shutdown_callables()
+
+
+async def _stop_sandboxed_children() -> None:
+    """Stop every long-lived sandboxed child an in-process app started here.
+
+    ``stop_all_children`` asks every tree to end before it waits on any, so a stop
+    ends each through its own SIGTERM grace. The wait for them to confirm is cut at
+    ``_BACKEND_STOP_BUDGET_SECS``: one child's grace may be 30s, and the graceful
+    shutdown has 10s for everything. A tree still ending at the cut ends with this
+    process anyway (``apps/backend_sdk/children.py``: the supervisor's control pipe on
+    Linux, the Job's last handle on Windows). The wait is shielded, so the cut releases
+    shutdown without cancelling it. Never raises: shutdown goes on.
+    """
+    try:
+        from kiro_crew.apps.sandboxed_child_host import stop_all_children
+
+        await asyncio.wait_for(asyncio.shield(stop_all_children()), _BACKEND_STOP_BUDGET_SECS)
+    except asyncio.TimeoutError:
+        logger.warning(
+            "sandboxed children did not confirm their stop within %.0fs at gateway "
+            "shutdown; they end with this process",
+            _BACKEND_STOP_BUDGET_SECS,
+        )
+    except Exception:  # noqa: BLE001 - shutdown must still finish
+        logger.warning("stopping sandboxed children at shutdown failed", exc_info=True)
 
 
 async def _stop_spawned_backends() -> None:

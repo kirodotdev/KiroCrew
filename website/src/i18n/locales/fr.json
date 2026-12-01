@@ -5359,6 +5359,8 @@
         "desktop_shortcuts": "Des raccourcis clavier qui fonctionnent dans tous les programmes tant que l'application est activée.",
         "chat_slots_heading": "Cette app exécute aussi ses propres sessions de chat",
         "chat_slots_desc": "Elle peut démarrer ses propres chats, listés sous l'app dans la barre latérale, leur envoyer du travail, les arrêter ou les archiver, et les relancer avec un minuteur. Jamais tes chats. Leurs appels d'outils suivent tes règles d'approbation pour cette app.",
+        "sandboxed_children_heading": "Cette app exécute aussi ses propres programmes de longue durée",
+        "sandboxed_children_desc": "Elle peut lancer des programmes, comme une compilation, qui continuent de tourner dans le bac à sable avec des limites de ressources. Elle lit leur sortie et peut les arrêter, et ils s'arrêtent quand l'app est désactivée ou supprimée.",
         "hidden_sessions_heading": "Ses chats n’apparaissent pas dans ta liste de sessions",
         "hidden_sessions_desc": "Les discussions qu'elle crée comme ses propres discussions privées n'apparaissent ni dans ta barre latérale ni dans Sessions plus anciennes ; ouvre-les depuis la page de l'application. Ses autres discussions restent listées sous l'application. Les approbations et questions des discussions masquées te parviennent toujours.",
         "chat_launch_heading": "Cette app peut aussi ouvrir des chats pour toi",

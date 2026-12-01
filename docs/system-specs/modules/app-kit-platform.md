@@ -8498,7 +8498,10 @@ names and a probe of a server the operator turned on (§49); level 26 adds
 the backend SDK's file and process helpers, `parent_dir_fd` on `atomic_write` among them
 (§40), and `ctx.cron`'s `list_jobs_async` and `raise_if_store_unreadable`; level 28 adds
 the backend SDK's `serve_mcp_tools`, an app's own stdio MCP server (§40), and
-`neutralizeAmbient` in an agent's `agent_mcp_policy.json` entry (§3.2). Several seams
+`neutralizeAmbient` in an agent's `agent_mcp_policy.json` entry (§3.2); level 29 adds the long-lived
+sandboxed child, `ctx.start_sandboxed_child` with the backend SDK's `start_sandboxed_child`,
+`SandboxedChild` and `SandboxedChildRefused`, behind `permissions.sandboxedChildren` (§40).
+Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
@@ -9153,7 +9156,7 @@ for the seams above level 1 it uses (`_seam_level_uses`): `agentTools`,
 shortcut's `platformAccelerators` and `contributes.memoryProviders` (level 8),
 `permissions.chatLaunch` and any `credentialMasks` again (level 10), a `ui.pages[]`
 `opensPathParam` (level 21), a `permissions.api` entry with a `*` part before its last part
-(level 23), and `ctx.turns`,
+(level 23), `permissions.sandboxedChildren` (level 29), and `ctx.turns`,
 `ctx.untrusted`, `ctx.lifecycle` or
 `ctx.auto_approve` in any `.py` file outside a `tests/` or `test/` directory, a `test_*.py` or a
 `conftest.py` (level 2), `ctx.app_token` or `ctx.gateway_origin` there (level 5), and
@@ -10981,6 +10984,7 @@ that wants one helper does not pay for the security stack.
 | Sandboxed children (level 18) | `extra_hidden_dirs` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | the chokepoint's own `extra_hidden_dirs`, each entry made absolute once in `spawn._normalized_hidden_dirs`; refused when it overlaps `sandbox._CREW_READONLY_TARGETS` or `sandbox._relocated_crew_targets(_CREW_READONLY_LEAVES)`, or when `sandbox.credential_mask_applies` is `False` |
 | Sandboxed children (level 21) | `hide_data_home_secrets=True` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | `spawn._data_home_secret_dirs`: `security.sensitive_home_dirs()` joined to the home directory, plus its data-home leaves through `sandbox._relocated_crew_targets`, plus every `sandbox._CREW_READONLY_LEAVES` leaf at both data-home spellings and a relocated home, less every entry that overlaps one of the four `spawn.READABLE_CEILING_LEAVES`, forwarded after the caller's `extra_hidden_dirs` as the chokepoint's own `extra_hidden_dirs`; refused when `sandbox.credential_mask_applies` is `False` |
 | Sandbox tier (level 22) | `configured_sandbox_mode()`, `effective_sandbox_mode(mode)` | `sandbox.configured_sandbox_mode`, `sandbox.effective_sandbox_mode` |
+| Sandboxed child (level 29) | `start_sandboxed_child(argv, *, mode, env, strip_python_env, cwd, input, merge_stderr, timeout, stop_grace, max_line_chars, max_buffered_lines, max_output_bytes, extra_hidden_dirs, hide_data_home_secrets)`, `SandboxedChild`, `SandboxedChildRefused`; `ctx.start_sandboxed_child(...)` in-process | `apps.backend_sdk.children.start_child`: the grant `apps.sandboxed_child_host.denial_cause`, then `sandbox.sandboxed_spawn_argv_async` and `sandbox.create_subprocess_limited` under `_process_group_supervisor`'s control pipe (POSIX) or in a `platform_compat.open_kill_on_close_job` Job (Windows) |
 | Git hooks (level 17) | `git_hook_disable_args(cwd, *, mode, env)`, `git_hook_disable_args_async(cwd, *, mode, env)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
@@ -11480,6 +11484,117 @@ confine (the URL check's one `getaddrinfo` is a lookup any backend can make, and
 pinned copy writes nothing a plain copy by the same process could not), and an
 in-process app could call the private names anyway.
 
+**Sandboxed child** (level 29, ruling D12 A on #26967: "provide a restricted handle").
+`start_sandboxed_child` in a spawned backend and `ctx.start_sandboxed_child` in-process are
+one call, `apps.backend_sdk.children.start_child`, for the `KIROCREW_APP_NAME` the gateway
+set (a blank or malformed one raises `LookupError`; the attribution is cooperative, as it is
+for `audit_log()`) or the context's own `name`. It starts
+a program that keeps running while the app reads its output, and hands back a
+`SandboxedChild`. What the handle can do, and nothing else:
+
+- *Gated, on every start.* `permissions.sandboxedChildren` as the literal `true` in the
+  app's live manifest (`manager.get_app_manifest`), and the owner's enable read from the
+  sandbox-sealed marker (`host_exec_grants.host_exec_granted`), never `installed.json`
+  (`apps/sandboxed_child_host.py`, `denial_cause`). A manifest that cannot be read
+  refuses. So does a host that cannot stop a tree safely: on POSIX the supervisor must be
+  able to pin a member with a pidfd (`_process_group_supervisor.can_reap`, false on macOS
+  and on a Linux host whose seccomp profile refuses `pidfd_open`, the CodeBuild case of
+  #45138), and on Windows the child must join its Job. Each refusal raises
+  `SandboxedChildRefused` with its `reason` (`not_declared`, `not_enabled`,
+  `grant_unreadable`, `unsupported_host`) after one `app_execution_admission` denial row
+  with the app as the caller, source `app_context` or `app_backend` and resources
+  `action='sandboxed_child'`, the form `ctx.refresh_agents` writes; nothing is prepared
+  or started. A start that passes every check writes the same row with the outcome
+  `allowed` before it runs (`sandboxed_child_host.admitted`); neither row names the
+  program, its arguments or its input. Every argument is checked before the grant, the hidden paths (a ceiling among them) and the environment's names and values included, so a refused argument writes no row. The grant is shown at install
+  (the `format_permissions_summary` line and the trust prompt's box, through
+  `official_catalog._DISCLOSED_PERMISSIONS` and `trustGrants`), and E9 refuses an adopted
+  copy that declares it while its wheel copy does not.
+- *Same sandbox, fixed ceiling.* The spawn goes through the chokepoint as
+  `run_sandboxed_async`'s does, at `standard` or `strict` with `extra_hidden_dirs` and
+  `hide_data_home_secrets` checked by the same functions, and with none of the
+  chokepoint's lifting options, so the child gets the backend's own sandbox or a
+  narrower one. `env` defaults to `minimal_env()`. The rlimit profile is the one the
+  app's backend spawns with (`builtin_host_grants.build_rlimit_apps`: `build` for a
+  built-in whose shipped grant asks for it, else `tool`, and `tool` when the grants
+  cannot be read), applied after `exec` by the spawn shim; Linux adds the chokepoint's
+  cgroup scope, and Windows the Job's `ActiveProcessLimit` and `JobMemoryLimit` from
+  `resource_limits` (`sandbox._cgroup_limits_from_config`). No option picks a profile.
+- *Bounded, redacted output.* Each pipe is read in 64 KiB steps, decoded, passed through
+  `security.StreamRedactor(platform.redact_via_context)` under
+  `redaction_switch.always_scan` (an app is never the owner alone, so no owner view or
+  seam the start ran in can stand the credential pass down), and cut into `ChildLine`s
+  of at most `max_line_chars` (the rest of a longer line is dropped and the line marked
+  `truncated`). The CPU work runs off the event loop. Output the pass cannot redact (a
+  companion that cannot compose raises) never reaches the app: the child is stopped
+  (`redaction_failed`) and the rest of the pipe is read and dropped, and a reader that
+  fails for any other reason stops the child too. At most `max_buffered_lines` lines
+  are queued; a full queue stops that pipe's reads, so the child is held back by the
+  pipe's flow control and memory is bounded by the two caps (their product at most
+  `MAX_BUFFERED_CHARS`). Past `max_output_bytes` in all, the child is stopped
+  (`output_limit`) and the rest of its output is read and dropped. Once a stop is
+  asked, a full queue drops a line (counted in `dropped_lines`) instead of holding the
+  reads, so the pipes drain to their end.
+- *A stop that ends only its own tree.* On POSIX the child runs under the process-group
+  supervisor as the group leader (`start_new_session`), with `--control-fd` naming the
+  read end of a pipe whose write end only the handle holds (non-inheritable, so no other
+  child of the process gets it). `stop()`, the `timeout` and the output cap close that
+  end; the owner process exiting for any reason closes it too, the kernel's doing. The
+  supervisor then ends every member of its own group (SIGTERM, `stop_grace`, SIGKILL),
+  each pinned by a pidfd and its membership re-read before the signal
+  (`_terminate_survivors`), repeating the SIGKILL sweep on every poll until the group is
+  empty (`_kill_stragglers`), and with `--reap-survivors` it ends what the command left
+  in the group once the command exits. The handle's own process signals nothing. On
+  Windows the child starts suspended and joins a Job with `KILL_ON_JOB_CLOSE` and no
+  `BREAKAWAY_OK` before it is resumed (`platform_compat.open_kill_on_close_job`); a stop
+  and the child's own exit terminate the Job, and the owner exiting closes its only
+  handle, which ends it. A child that cannot be put in its Job is killed through its own
+  process handle and the start refused. `stop()` waits `stop_grace` plus
+  `platform_compat.REAP_TIMEOUT_SECS` and answers `None` when the tree did not confirm it
+  was gone.
+- *No pid and no port.* The handle's public surface is `read_line`, iteration, `wait`,
+  `stop`, `returncode`, `stop_reason` and `dropped_lines`, on a `__slots__` class. It
+  names no process id, sends no signal, lists no listening port and forwards none: the
+  level-18 note below asked for the ports of the child's tree, and the ruling withheld
+  them.
+- *Reaped with its owner.* Every live child is in its process's registry
+  (`sandboxed_child_host._REGISTRY`) by app name, and so is a start that is past the
+  grant and still launching. An in-process app's are stopped by
+  `teardown_app_runtime` after the app's own shutdown hooks (and by
+  `stop_app_hooks_for_uninstall`), a child that does not confirm its stop being a
+  teardown failure, and by the gateway's shutdown (`hooks_integration.on_gateway_shutdown`),
+  which asks every tree to end and waits for them beside the backend sweep, cut at the
+  same `_BACKEND_STOP_BUDGET_SECS` so the two take no more of the graceful budget than
+  that sweep alone; a tree still ending at the cut ends with the process.
+  Every operation that stops an app's code (disable, uninstall, trust revoke, the
+  blanket-trust sweep, session re-consent) holds the app's stop fence
+  (`bot_chat_app_tools.app_stop_fence`) from before its teardown until the stopped
+  state is on disk, and sweeps the registry inside it. A start reads the fence
+  (`sandboxed_child_host.stop_state`: the spans opened, and whether one is open) before
+  it asks the grant, refusing while one is open, and registers only if none opened
+  since, the check and the add in one stretch with no await, as the fence's opening is;
+  the Bot chat mounts stamp the same pair for the same race. So a start that races a
+  stop is either in the live set the sweep reads or refused (`not_enabled`, one row),
+  and a launch already registered is asked to stop and hands that to the child it
+  produces. It reads the fence and not `app_lifecycle_lock`: install, update and enable
+  run the app's own hooks under that lock, and a hook that started a child would wait
+  on its own caller.
+  A child whose output ends while it runs on is waited for until it exits; only a
+  stop, the timeout, the cap, the teardown or its owner's exit ends it.
+  A spawned backend's live in that backend's process, so the gateway's stop of the
+  backend ends them through the control pipe or the Job. That is the runtime-ownership
+  shape for a process that is not an agent runtime: its one owner holds the only claim,
+  and the claim's end is the kernel closing a descriptor or a handle, so no orphan
+  outlives it ([runtime-ownership](runtime-ownership.md), "Kill paths outside the
+  runtime gate").
+
+The residual is a descendant that leaves the child's process group with `setsid()`:
+it is outside the group, as it is for `run_sandboxed_async`, so a stop does not reach
+it, and while it holds the output open the handle reads it for `_EXIT_DRAIN_SECS` after
+the child exits (not counting time spent waiting for the app to take a line), then
+closes its end of the pipes. On Windows the Job holds every descendant, so there is no
+such residual there.
+
 **Audit attribution.** `audit_log()` returns the `ctx.audit` writer for the name in
 `KIROCREW_APP_NAME`, which the gateway sets on every spawned backend, or for an
 explicit `app_name`. With neither it raises `LookupError` when the writer is built,
@@ -11555,7 +11670,9 @@ the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
 `pinned_parent_replace_supported`, `current_process_identity`, `pid_identity_alive` and
 `CronStoreUnreadable`, plus the keyword `parent_dir_fd` on `atomic_write`
 (`_KEYWORD_LEVELS`). Level 28 adds
-`serve_mcp_tools`. A host from level 7
+`serve_mcp_tools`. Level 29 is the sandboxed child: `start_sandboxed_child`,
+`SandboxedChild` and `SandboxedChildRefused`, plus the context method
+`ctx.start_sandboxed_child` (`_CONTEXT_SEAMS`). A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -11620,9 +11737,10 @@ Vetted for level 18 and left out: `platform_compat.find_port_listeners`, `get_pp
 signals processes the app did not start, the gateway's own and, on Windows, other
 users' included, and a parent-pid check cannot tell an in-process app's child from the
 gateway's. The safe shape answers only about a child the SDK itself started: a
-long-lived sandboxed child handle whose stop kills that child's tree and whose answer
-names the loopback ports that tree listens on. The SDK starts no long-lived child yet
-(that is the open `popen_limited` ruling), so neither shape ships. The uploads root
+long-lived sandboxed child handle whose stop kills that child's tree. It ships at level
+29 (the **Sandboxed child** paragraph above) without the answer that would name the
+loopback ports the tree listens on, which ruling D12 A withheld with every other pid
+and port power. The uploads root
 (`<data home>/uploads`, which `/api/upload/file` writes) is left out too: it holds every
 picture a person pasted into any chat, so a path to it is a path outside the app's own
 data. An app that keeps work files there moves them to `ctx.data_dir`; reading a file
@@ -11660,12 +11778,17 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/download.py`, `apps/backend_sdk/git_scope.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
 `apps/backend_sdk/git_packs.py`, `apps/backend_sdk/git_checkout.py`,
-`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `mcp_shared.py` and
+`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/children.py`, `apps/sandboxed_child_host.py`,
+`_process_group_supervisor.py` (`--control-fd`, `--stop-grace`), `platform_compat_winproc.py`
+(`open_kill_on_close_job`), `apps/teardown.py` (`stop_sandboxed_children`),
+`apps/hooks_integration.py` (`_stop_sandboxed_children`), `apps/manifest_sections.py`
+(`permissions.sandboxedChildren`), `apps/permissions.py`, `apps/official_catalog.py`,
+`apps/builtin_adoption_checks.py`, `mcp_shared.py` and
 `mcp_shared_dispatch.py` (`tools_owner`), `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
 (`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
 `ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`,
 `ctx.refresh_agents`, `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster`,
-`ctx.entry_point_admission`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
+`ctx.entry_point_admission`, `ctx.start_sandboxed_child`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
 `apps/host_lists_sdk.py`, `apps/entry_point_admission_sdk.py`, `apps/lifecycle_sdk.py`
 (`host_exec_granted`),
 `apps/agent_template_values.py` (`host_values`), `apps/backend_sdk/errors.py`,
@@ -11685,7 +11808,9 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
 `test/test_app_backend_sdk_mcp_server.py`,
-`test/test_audit_sdk.py` and `test/test_builtin_adoption_pins.py`.
+`test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
+`test/test_app_sandboxed_child_handle.py`, `test/test_app_sandboxed_child_windows.py`,
+`test/test_process_group_supervisor_control.py`, `test/test_audit_sdk.py` and `test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 
 ## 41. App-owned chat slots (seam level 7)

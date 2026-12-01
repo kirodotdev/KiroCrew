@@ -5359,6 +5359,8 @@
         "desktop_shortcuts": "Scorciatoie da tastiera che funzionano in ogni programma mentre l'app è attiva.",
         "chat_slots_heading": "Questa app esegue anche le proprie sessioni di chat",
         "chat_slots_desc": "Può avviare chat proprie, elencate sotto l'app nella barra laterale, inviare loro lavoro, fermarle o archiviarle e mantenerle attive con un timer. Mai le tue chat. Le loro chiamate agli strumenti seguono le tue regole di approvazione per questa app.",
+        "sandboxed_children_heading": "Questa app esegue anche programmi propri di lunga durata",
+        "sandboxed_children_desc": "Può avviare programmi, come una build, che continuano a funzionare nella sandbox con limiti di risorse. Ne legge l'output e può arrestarli, e terminano quando l'app viene disattivata o rimossa.",
         "hidden_sessions_heading": "Le sue chat non compaiono nel tuo elenco delle sessioni",
         "hidden_sessions_desc": "Le chat che crea come proprie chat private non compaiono nella barra laterale né in Sessioni precedenti; aprile dalla pagina dell'app. Le sue altre chat restano elencate sotto l'app. Approvazioni e domande delle chat nascoste ti arrivano comunque.",
         "chat_launch_heading": "Questa app può anche aprire chat per te",

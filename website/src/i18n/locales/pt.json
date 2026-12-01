@@ -5359,6 +5359,8 @@
         "desktop_shortcuts": "Atalhos de teclado que funcionam em qualquer programa enquanto o aplicativo está ativado.",
         "chat_slots_heading": "Este app também executa as próprias sessões de chat",
         "chat_slots_desc": "Ele pode iniciar chats próprios, listados sob o app na barra lateral, enviar trabalho a eles, pará-los ou arquivá-los e mantê-los ativos com um temporizador. Nunca os seus chats. As chamadas de ferramentas deles seguem as suas regras de aprovação para este app.",
+        "sandboxed_children_heading": "Este app também executa os próprios programas de longa duração",
+        "sandboxed_children_desc": "Ele pode iniciar programas, como um build, que continuam em execução no sandbox com limites de recursos. Ele lê a saída deles e pode interrompê-los, e eles terminam quando o app é desativado ou removido.",
         "hidden_sessions_heading": "Os chats dele não aparecem na sua lista de sessões",
         "hidden_sessions_desc": "Os chats que ele cria como chats privados próprios não aparecem na sua barra lateral nem em Sessões anteriores; abra-os pela página do app. Os outros chats dele continuam listados sob o app. Aprovações e perguntas dos chats ocultos continuam chegando até você.",
         "chat_launch_heading": "Este app também pode abrir chats para você",
