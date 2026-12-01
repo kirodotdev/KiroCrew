@@ -206,6 +206,8 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         MODELS,
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
+        ("GET", "/v1/crew/bots/{bot_id}/goals"),
+        ("GET", "/v1/crew/bots/{bot_id}/reports"),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
     }

@@ -1876,10 +1876,22 @@ paths:
       x-crew-tier: public
       x-crew-scope: bots:read
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/member_goals.py:177 (api_member_goals_get)
       x-crew-coverage: done
-      description: A Bot outside the grant's bots is 404
+      description: 'A Bot outside the grant''s bots is 404. bot_id is the Bot''s id in GET /v1/crew/bots. Proposed
+        amendment, 2026-12-01, waiting for a maintainer''s sign-off: for an app credential, a goal''s text and a
+        key result''s text, target, current and history values that hold something shaped like a credential are
+        each replaced by a fixed mask. The owner is sent them with that part cut out.'
       x-crew-stability: preview
   /v1/crew/bots/{bot_id}/reports:
     get:
@@ -1927,6 +1939,8 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/BotReportList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
@@ -1942,10 +1956,27 @@ paths:
       x-crew-tier: public
       x-crew-scope: bots:read
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/member_goals.py:648 (where reports are written; the read side is new work)
       x-crew-coverage: done
-      description: Read only; bots:read includes the report body. A Bot outside the grant's bots is 404.
+      description: 'Read only; bots:read includes the report body. A Bot outside the grant''s bots is 404. bot_id is
+        the Bot''s id in GET /v1/crew/bots. Proposed amendments, 2026-12-01, waiting for a maintainer''s sign-off:
+        (1) The list is oldest first. (2) A report whose saved page was deleted is not listed. (3) content is a
+        string in the JSON body, for an html report too. (4) For an app credential, a title or a content that
+        holds something shaped like a credential is replaced by a fixed mask. The owner is sent it with that
+        part cut out. (5) A query value the parameters do not allow, or an after that names no report of the
+        list, is 400 invalid_request. (6) Read only describes the Bot''s goals and reports: opening a saved
+        report can write to that page''s own record. The reports the call opens are those of the Bot the
+        caller named.'
       x-crew-stability: preview
   /v1/crew/bots/{bot_id}/wake:
     post:

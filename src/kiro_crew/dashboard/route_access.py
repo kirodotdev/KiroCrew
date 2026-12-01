@@ -273,6 +273,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and then the machine owner alone, who lists every Bot. Reads only.
     # Contract test: test_crew_api_bots.py.
     ("GET", "/v1/crew/bots"): RouteAccess("crew_api.bots.list", PREVIEW),
+    # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
+    # checks as the Bot list: a verified app credential reads a Bot of its grant, the
+    # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.
+    ("GET", "/v1/crew/bots/{bot_id}/goals"): RouteAccess("crew_api.bots.goals.read", PREVIEW),
+    ("GET", "/v1/crew/bots/{bot_id}/reports"): RouteAccess(
+        "crew_api.bots.reports.resolve", PREVIEW
+    ),
     # Owner dashboard only (handlers/project_mcp_approve.py); the mcp.project_server
     # card's Apply. Records the approval and restarts open chats.
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(
