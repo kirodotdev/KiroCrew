@@ -840,6 +840,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from urllib.request import url2pathname  # noqa: F401
 
+    from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP  # noqa: F401
     from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_NODES  # noqa: F401
 
 

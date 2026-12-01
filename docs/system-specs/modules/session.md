@@ -6578,8 +6578,9 @@ a trust root on its own; publication therefore also writes a
   plus one previous generation — and history older than
   the kept generation is discarded at each rotation. Where Kiro Crew runs the
   hook itself (KAS and the other harnesses it runs spec hooks for), a record
-  carries up to the about 8,000 characters Kiro Crew holds of a shell result, as
-  kiro-cli hands that hook the whole result, so the cap keeps less history on an
+  carries up to 30,000 characters of a shell result
+  (`hook_output.SPEC_HOOK_OUTPUT_CHAR_CAP`), as kiro-cli hands that hook the
+  whole result, so the cap keeps less history on an
   install whose shell results run long. The step runs on every
   cleanup tick, under the same `MAX_TICK_INTERVAL_SECS` ceiling as the sweeps
   above, so an oversized file is bounded by the first tick after the loop starts;

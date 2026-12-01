@@ -74,8 +74,8 @@ SHELL_AUDIT_LOG_NAME = "audit.log"
 #: of shell history in the live file before the first rotation, and with the
 #: one kept generation roughly four months on disk; fewer where shell results
 #: run long, since a record carries the result as the hook got it: whole on
-#: kiro-cli, up to about 8,000 characters where Kiro Crew runs the hook
-#: (``hook_output.spec_hook_output``). The steady-state bound on
+#: kiro-cli, up to ``hook_output.SPEC_HOOK_OUTPUT_CHAR_CAP`` characters where Kiro
+#: Crew runs the hook (``hook_output.spec_hook_output``). The steady-state bound on
 #: disk is this cap plus one cleanup-tick interval (at most
 #: ``SessionCleanup.MAX_TICK_INTERVAL_SECS``) of shell activity of overshoot on
 #: the live file, times the two generations kept.
