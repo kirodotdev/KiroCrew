@@ -442,6 +442,7 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                 const created = await api.createChatFolder(d.name, undefined, {
                   project_dir: d.projectDir || undefined,
                   default_agent: d.defaultAgent || undefined,
+                  chat_expiry_hours: d.chatExpiryHours.trim() ? Number(d.chatExpiryHours) : undefined,
                   color: d.color || undefined,
                   icon: d.icon || undefined,
                   tags: d.tags.length > 0 ? d.tags : undefined,

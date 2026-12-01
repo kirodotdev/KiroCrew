@@ -745,6 +745,27 @@ describe('FolderConfigModal', () => {
       })
     })
 
+    it('seeds the chat expiry time, reports an edit, and holds Save on hours the server refuses', async () => {
+      const cronFolder = folder('f4', { name: 'Cron runs', chat_expiry_hours: 24 })
+      const onSubmit = vi.fn().mockResolvedValue(undefined)
+      render(
+        <FolderConfigModal open={true} mode="edit" folder={cronFolder} folders={[cronFolder]}
+          installedAgents={AGENTS} onClose={vi.fn()} onSubmit={onSubmit} />
+      )
+      const hours = screen.getByRole('spinbutton', { name: 'Chat expiry time (hours)' })
+      expect(hours).toHaveValue(24)
+      const save = screen.getByTestId('folder-config-submit')
+      for (const bad of ['0', '1.5', '87601']) {
+        fireEvent.change(hours, { target: { value: bad } })
+        expect(save).toBeDisabled()
+      }
+      fireEvent.change(hours, { target: { value: '12' } })
+      expect(save).not.toBeDisabled()
+      fireEvent.click(save)
+      await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+      expect(onSubmit.mock.calls[0][0]).toMatchObject({ chatExpiryHours: '12', touched: ['chatExpiryHours'] })
+    })
+
     it('seeds the icon from the folder and reports an icon edit', async () => {
       const iconFolder = folder('f2', { name: 'Rockets', icon: '🚀' })
       const onSubmit = vi.fn().mockResolvedValue(undefined)
@@ -874,6 +895,17 @@ describe('FolderConfigModal', () => {
     // inheritance link that resolveFolderProjectDir provides.
     expect(dir.value).toBe('')
     expect(dir.placeholder).toContain('/projects/root')
+  })
+
+  it('shows the chat expiry time a subfolder would inherit as a placeholder, never a value', () => {
+    const folders = [
+      folder('a', { name: 'Cron runs', chat_expiry_hours: 12 }),
+      folder('b', { name: 'Nightly', parent_id: 'a' }),
+    ]
+    open({ folders, parentId: 'b' })
+    const hours = screen.getByTestId('folder-config-chat-expiry') as HTMLInputElement
+    expect(hours.value).toBe('')
+    expect(hours.placeholder).toBe('12')
   })
 
   it('inherits through a grandparent', () => {
