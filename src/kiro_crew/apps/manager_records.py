@@ -1443,7 +1443,9 @@ def held_back_app_grants(name: str, family: str, declared: Sequence[str]) -> lis
 
 def _approved_grants_row(name: str) -> dict[str, Any]:
     """The ``approvedGrants`` key for an app row, absent when no set is stored."""
-    grants = _effective_approved_grants(name, _read_installed(name))
+    # The protected store alone decides what an app holds, so the row reads the store
+    # and not the install record its caller has already read.
+    grants = _read_approved_grants(name)
     if grants is None:
         return {}
     # An empty link-preview family says nothing an app row needs: the row's
