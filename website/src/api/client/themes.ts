@@ -45,7 +45,15 @@ export function createThemesEndpoints({ post, put, del, j, jfetch: fetch, sessio
     deleteTheme: (slug: string) => del('/api/themes/' + encodeURIComponent(slug)).then(j),
     themeDetail: (slug: string) => fetch('/api/themes/' + encodeURIComponent(slug)).then(j),
     // Workspace theme config (server-authoritative)
-    themeBoot: () => fetch('/api/theme/boot').then(j),
+    // A fresh browser asked already, from index.html's head; that answer is taken
+    // once, and a request that failed there is sent again here.
+    themeBoot: () => {
+      const w = window as { __mcThemeBoot?: Promise<Response> }
+      const early = w.__mcThemeBoot
+      if (!early) return fetch('/api/theme/boot').then(j)
+      w.__mcThemeBoot = undefined
+      return early.catch(() => fetch('/api/theme/boot')).then(j)
+    },
     updateThemeConfig: (body: {
       mode?: string
       color?: string
