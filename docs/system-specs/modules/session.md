@@ -2361,7 +2361,12 @@ against sweep completeness, and are torn down at `close_all`.
   which reads the releasing turn's declared trigger
   (`metrics.usage_attrs.current_trigger`) and is true only for a declared
   trigger other than `user`, so a context that declared none keeps
-  `session.timeout_secs`. A Slack thread's auto-nudge wake
+  `session.timeout_secs`. A release that ends no turn runs inside
+  `session_idle_clock.releasing_without_a_turn()` and leaves the mark as the last turn set it: the
+  eager start's release of a session another creator already registered (the
+  `not is_new` branch of `_spawn_admitted_prefetch`). The flag covers that one
+  release only: `release` reads and clears it first, so the observer and queue
+  drains it schedules run their turns with it off. A Slack thread's auto-nudge wake
   (`_fire_slack_nudge`) declares `monitor` for its turn and restores the
   caller's trigger after it; a Discord or Webex DM nudge, the first admitted
   turn of its `turn_ceiling.generated_turn` span (`claim_generated_turn`),

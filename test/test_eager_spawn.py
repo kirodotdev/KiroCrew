@@ -33,6 +33,7 @@ from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat_runner import _eager_spawn, schedule_eager_spawn
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.session import FirstTurnState, SessionManager
+from kiro_crew.session_idle_clock import release_ends_a_turn
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import await_until, until_parked
 
@@ -630,12 +631,18 @@ class TestEagerSpawn:
             return (MagicMock(), False, False)
 
         state.sessions.get_or_create = AsyncMock(side_effect=_lose_race_and_switch)
+        ends_a_turn: list[bool] = []
+        state.sessions.release = MagicMock(
+            side_effect=lambda *a, **kw: ends_a_turn.append(release_ends_a_turn())
+        )
         with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
             await _eager_spawn(state, slot)
         state.sessions.remove.assert_not_awaited()
-        # Semaphore still released so the winner's next turn isn't blocked.
+        # Semaphore still released so the winner's next turn isn't blocked, and
+        # the winner's idle-timeout mark is kept: this release ends no turn.
         key = state.sessions.get_or_create.await_args.args[0]
         state.sessions.release.assert_called_once_with(key)
+        assert ends_a_turn == [False]
 
 
 class TestTtftMetric:
