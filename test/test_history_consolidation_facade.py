@@ -129,7 +129,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         True,
         False,
-        "(self, key: 'str', include_history: 'bool' = True, *, prefs_window: 'PrefsWindow | None' = None) -> '_ConsolidationRefusedSentinel | None'",
+        "(self, key: 'str', include_history: 'bool' = True, *, prefs_window: 'PrefsWindow | None' = None, defer_unattended: 'bool' = False) -> '_ConsolidationRefusedSentinel | None'",
     ),
     "_count_off_loop": (
         "function",

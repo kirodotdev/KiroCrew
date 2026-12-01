@@ -3236,6 +3236,7 @@
         "extraction_instructions": "",
         "lesson_origin_gate": "off",
         "fact_origin_gate": "off",
+        "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
         "lesson_topic_index": "off",
@@ -3894,6 +3895,20 @@
         "enforce"
       ],
       "defaultValue": "off"
+    },
+    {
+      "path": "memory.defer_unattended_consolidation",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Wait for Your Message to Consolidate",
+      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "memory.lesson_tier_policy",

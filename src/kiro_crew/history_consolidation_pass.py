@@ -60,6 +60,7 @@ from kiro_crew.history_consolidation_memory import (
 )
 from kiro_crew.history_consolidation_span import (
     _CONSOLIDATION_BUSY,
+    _CONSOLIDATION_DEFERRED,
     _CONSOLIDATION_EMPTY,
     _CONSOLIDATION_MAX_HEAD_SLICES,
     _CONSOLIDATION_REFUSED,
@@ -109,6 +110,7 @@ async def _consolidate(
     include_history: bool = True,
     *,
     prefs_window: PrefsWindow | None = None,
+    defer_unattended: bool = False,
 ) -> _ConsolidationRefusedSentinel | None:
     """Run LLM consolidation for a session.
 
@@ -126,6 +128,11 @@ async def _consolidate(
     *prefs_window* is the preference-only caller's in-memory window: the pass
     prompts from its ``start`` and records the absolute count it covered in its
     ``end`` (see :class:`PrefsWindow`). Ignored by a history pass.
+
+    *defer_unattended* is set by the automatic entry points only: with
+    ``memory.defer_unattended_consolidation`` on, a span no person sent a row of
+    returns :data:`_CONSOLIDATION_DEFERRED` before anything is prompted
+    (:mod:`kiro_crew.consolidation_defer`).
     """
     # Every store pass below runs on the background memory pool (mc-membg), so a
     # backlog of consolidations never holds an mc-embed worker a turn needs.
@@ -359,6 +366,21 @@ async def _consolidate(
                 # and the window is covered (``end`` is already ``total``).
                 return None
             chunk = _consolidation_chunk(prefs_rows)
+        # Every refusal above comes first; nothing before this line can bill a
+        # turn. The rows read are all this pass would prompt (the whole durable
+        # span, or the prefs window), not only the first budget-sized chunk.
+        if defer_unattended:
+            # Function-local: a module-level name here would join the facade's surface.
+            from kiro_crew.consolidation_defer import defer_unattended_span
+
+            span_rows = unconsolidated if include_history else unconsolidated[prefs_skip:]
+            if defer_unattended_span(key, span_rows):
+                self._logger.info(
+                    "consolidation deferred for %s: %d row(s), none sent by a person",
+                    key,
+                    len(span_rows),
+                )
+                return _CONSOLIDATION_DEFERRED
         # A prefs-only chunk that is one message larger than the budget is
         # prompted as that message's first budget-sized slice. Whole, it
         # breaks the bound; refused, it wedges the window behind it. The
