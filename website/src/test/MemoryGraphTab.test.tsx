@@ -63,7 +63,8 @@ const cosmos = vi.hoisted(() => {
       this.ready = state.deviceFails ? Promise.reject(new Error('no WebGL device')) : Promise.resolve()
     }
     drawnCounts: number[] = []
-    setPointPositions(p: Float32Array) { this.positions = p; this.drawnCounts.push(p.length / 2) }
+    positionHistory: Float32Array[] = []
+    setPointPositions(p: Float32Array) { this.positions = p; this.drawnCounts.push(p.length / 2); this.positionHistory.push(p) }
     colorUploads = 0
     sizes = new Float32Array()
     sizeUploads = 0
@@ -217,6 +218,59 @@ describe('the memory graph over every memory', () => {
       expect(api.memoryGraphOverview).toHaveBeenCalledTimes(2)
       await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2), LAZY_INIT)
       await drawn()
+    } finally {
+      tab.unmount()
+      client.clear()
+    }
+  })
+
+  it('keeps the last picture while a new layout is read, then moves every mark from where it was', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    try {
+      const g = await drawn()
+      const before = [...g.positions]
+      const moved = NODES.map(n => ({ ...n, x: n.x + 10, y: n.y - 5 }))
+      let answer: (v: unknown) => void = () => {}
+      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'L2' } as never)
+      vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(r => { answer = r }) as never)
+      g.positionHistory.length = 0
+      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2), LAZY_INIT)
+      // Nothing of the old picture goes while the new tiles are on their way.
+      expect(g.positionHistory.every(p => p.length === before.length)).toBe(true)
+      expect([...g.positions]).toEqual(before)
+      g.renders.length = 0
+      await act(async () => { answer({ status: 'ready', layout: 'L2', nodes: moved, cursor: null }) })
+      await waitFor(() => expect([...g.positions]).toEqual(moved.flatMap(n => [n.x, n.y])), LAZY_INIT)
+      // The marks start where they were drawn and move to their new places.
+      const starts = g.positionHistory.at(-2)!
+      expect([...starts]).toEqual(before)
+      expect(g.renders).toContain(900)
+    } finally {
+      tab.unmount()
+      client.clear()
+    }
+  })
+
+  it('does not count a box drawn over the held picture on the new layout', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    try {
+      await drawn()
+      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'L2' } as never)
+      vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
+      vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L2', count: 9 } as never)
+      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2), LAZY_INIT)
+      const canvas = screen.getByTestId('memory-graph-canvas')
+      pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+      pointer('pointermove', window, { clientX: 200, clientY: 150 })
+      pointer('pointerup', window, { clientX: 200, clientY: 150 })
+      // The box was drawn over L1's marks, so L2 cannot count it.
+      await act(async () => {})
+      expect(api.memoryGraphSelect).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('memory-graph-box')).toBeNull()
     } finally {
       tab.unmount()
       client.clear()

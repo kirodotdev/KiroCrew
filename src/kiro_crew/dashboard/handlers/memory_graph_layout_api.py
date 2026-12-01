@@ -17,14 +17,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import threading
-from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable
 
 from aiohttp import web
 
 from kiro_crew import memory_edit
+from kiro_crew import memory_graph_redact as graph_redact
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers._shared import (
     _redact_memory_field,
@@ -36,8 +35,6 @@ from kiro_crew.dashboard.handlers._shared import (
 # with the dashboard (no-new-work-on-gateway-boot-path).
 from kiro_crew.memory_graph_files import LABEL_CHARS, PAGE_CAP, STATUS_READY
 from kiro_crew.memory_record_facets import BOX_KINDS, FacetError, parse_box, record_ref
-from kiro_crew.security.exfil import _exempt_exact_hosts
-from kiro_crew.security.redaction import _token_param_exempt_prefixes
 
 logger = logging.getLogger(__name__)
 
@@ -65,58 +62,17 @@ _RECORD_KIND = {"episode": "episode", "fact": "fact", "lesson": "directive"}
 SEARCH_CAP = 50_000
 
 
-#: Redacted strings remembered, keyed by a digest of the text so a long memory
-#: is not kept whole: about a store's ids, labels and link ids twice over.
-_REDACTED_CAP = 1 << 17
-_redacted_cache: OrderedDict[bytes, str] = OrderedDict()
-_redacted_lock = threading.Lock()
-
-
-def _redaction_exemptions() -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The installed context's two exemption sets, the chain's only input besides the text.
-
-    Both are read live from ``installed_context()`` and can change while the process
-    runs (a companion loads, a test installs another context), so they are part of
-    the cache key.
-    """
-    return _token_param_exempt_prefixes(), tuple(sorted(_exempt_exact_hosts()))
-
-
-def _redacted_key(text: str, cut: int | None, exemptions: object) -> bytes:
-    # repr() escapes NUL, so the separator cannot occur in the first part.
-    digest = hashlib.blake2b(repr((cut, exemptions)).encode(), digest_size=16)
-    digest.update(b"\0")
-    digest.update(text.encode())
-    return digest.digest()
-
-
 def _redacted(text: str, cut: int | None = None) -> str:
-    """*text* through the memory redaction chain, cut to *cut* characters after.
+    """*text* through the memory redaction chain, cut to *cut* characters after
+    (remembered by :mod:`kiro_crew.memory_graph_redact`)."""
+    return graph_redact.redact(text, cut)
 
-    Besides the text, the chain reads only fixed patterns and the context's
-    exemption sets (:func:`_redaction_exemptions`, in the key), and it costs about
-    0.25 ms a string: a 23,000-memory store's node pages cost seconds of CPU per
-    read without this, enough to starve the gateway past its 50 s proxy timeout.
-    The graph re-reads the same ids and labels on every pan, so most are hits.
-    The whole text is redacted before the cut, so a secret across it goes whole.
-    An answer is stored only when the exemptions read the same after the chain
-    ran as before it, so it is never filed under a set it was not computed under.
-    """
-    exemptions = _redaction_exemptions()
-    key = _redacted_key(text, cut, exemptions)
-    with _redacted_lock:
-        hit = _redacted_cache.get(key)
-        if hit is not None:
-            _redacted_cache.move_to_end(key)
-            return hit
-    out = _redact_memory_field(text)[:cut]
-    if _redaction_exemptions() != exemptions:
-        return out
-    with _redacted_lock:
-        _redacted_cache[key] = out
-        while len(_redacted_cache) > _REDACTED_CAP:
-            _redacted_cache.popitem(last=False)
-    return out
+
+def _salted(raw: str, shown: str, salt: bytes) -> str:
+    """*shown* (the redacted *raw*), with the digest :func:`_graph_id` adds when they differ."""
+    if shown == raw:
+        return shown
+    return f"{shown}#{hashlib.blake2b(raw.encode(), digest_size=4, key=salt).hexdigest()}"
 
 
 def _graph_id(raw: str, salt: bytes) -> str:
@@ -129,10 +85,7 @@ def _graph_id(raw: str, salt: bytes) -> str:
     the digest cannot be checked against a guessed id. An id the chain leaves
     alone is sent as it is.
     """
-    shown = _redacted(raw)
-    if shown == raw:
-        return shown
-    return f"{shown}#{hashlib.blake2b(raw.encode(), digest_size=4, key=salt).hexdigest()}"
+    return _salted(raw, _redacted(raw), salt)
 
 
 def _bad(message: str) -> web.Response:
@@ -218,25 +171,40 @@ async def api_memory_graph_nodes(request: web.Request) -> web.Response:
         labels = node_labels(graph.db_path, nodes)
         links = graph.sidecar.links([n["id"] for n in nodes])
         salt = graph.sidecar.id_salt()
-        # Every string in the reply is redacted on its own, through the cache: the
-        # numbers, the kind and the cursor (weights:weight:rowid) carry no memory text.
-        for n in nodes:
+        # Every string in the reply is redacted on its own, in one batch through the
+        # process cache and the layout file's: the numbers, the kind and the cursor
+        # (weights:weight:rowid) carry no memory text.
+        raws = [n["id"] for n in nodes]
+        ids = sorted({*raws, *(o for r in raws for o, _sim in links.get(r, []))})
+        store = graph.sidecar.redaction_store
+        shown_ids = graph_redact.redact_many(
+            [(i, None) for i in ids], store, [(i, "id") for i in ids]
+        )
+        shown = dict(zip(ids, shown_ids))
+        shown_labels = graph_redact.redact_many(
+            [(labels.get(r, ""), LABEL_CHARS) for r in raws], store, [(r, "label") for r in raws]
+        )
+        for n, label in zip(nodes, shown_labels):
             raw = n["id"]
-            n["id"] = _graph_id(raw, salt)
+            n["id"] = _salted(raw, shown[raw], salt)
             # Its related memories, ``[other id, cosine]``: the canvas joins the ones it holds.
-            n["links"] = [[_graph_id(other, salt), sim] for other, sim in links.get(raw, [])]
-            n["label"] = _redacted(labels.get(raw, ""), LABEL_CHARS)
+            n["links"] = [[_salted(o, shown[o], salt), sim] for o, sim in links.get(raw, [])]
+            n["label"] = label
             # The Memories list's identity of the row, so a click opens it there.
             kind = _RECORD_KIND[n["kind"]]
             # The list redacts ids on its own, without the digest the graph adds.
-            n["record"] = {"kind": kind, "id": _redacted(raw)}
+            n["record"] = {"kind": kind, "id": shown[raw]}
             n["ref"] = record_ref(kind, raw)
         return {"status": STATUS_READY, "nodes": nodes, "cursor": nxt}
 
     try:
-        return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
+        response = web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
     except ValueError:
         return _bad("cursor is not one this route returned")
+    # A page is up to 2,000 nodes, about 1.3 MB of JSON that gzip takes to a quarter:
+    # a whole 23,000-memory store is 15 MB to a phone over a tunnel without it.
+    response.enable_compression()
+    return response
 
 
 async def api_memory_graph_search(request: web.Request) -> web.Response:
