@@ -130,6 +130,14 @@ the dashboard's own model list and agent roster answered for the app's route;
 ``ctx.entry_point_admission``, the fleet's read-only, fail-closed plugin admission answer
 for a package in the app's own entry-point group; and the backend SDK's ``ui_language``,
 ``normalize_ui_language_tag`` and ``is_model_picker_id``.
+
+Level 27 adds the file, process and cron helpers the remaining former built-ins took by
+private name: the backend SDK's ``parent_dir_fd`` on ``atomic_write`` with
+``pinned_parent_replace_supported``, the atomic write through a pinned parent;
+``current_process_identity`` and ``pid_identity_alive``, the liveness of the process a
+record names, keyed on its start identity; and, on ``ctx.cron``, ``list_jobs_async``, the
+app's own jobs read fresh from the store, and ``raise_if_store_unreadable``, the store's
+unreadable latch, whose class the backend SDK names as ``CronStoreUnreadable``.
 """
 
-APP_SDK_LEVEL = 26
+APP_SDK_LEVEL = 27
