@@ -40,6 +40,7 @@ from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
 from kiro_crew.providers.mirrors import claude_code as claude_mirror
 from kiro_crew.providers.mirrors import registry as mirrors_registry
 from kiro_crew.providers.mirrors.claude_code import ClaudeCodeMirror
+from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 
 #: What a claude session asks for beside its options (``acp.raw_sdk_tasks``).
 _RAW_SDK_FILTER = list(RAW_SDK_MESSAGE_FILTER)
@@ -1340,13 +1341,19 @@ class TestClientSeam:
 
     @pytest.mark.parametrize(
         ("agent", "strict"),
-        [(MATE_CONDUCTOR_AGENT, True), ("kirocrew", False)],
-        ids=["bot-chat", "chat"],
+        [
+            (MATE_CONDUCTOR_AGENT, True),
+            *((conductor, True) for conductor in sorted(INSTALLER_MERGED_TEMPLATES)),
+            ("kirocrew-team-lead", False),
+            ("kirocrew", False),
+        ],
     )
-    def test_a_bots_own_chat_keeps_the_harness_own_servers_out(self, tmp_path, agent, strict):
-        """A Bot's own chat runs only Crew's servers, which the wire array carries, so the
-        user's own, the project's and plugins' servers stay out. Another chat with a
-        session key keeps the adapter's default."""
+    def test_a_bots_own_chat_and_a_conductor_keep_the_harness_own_servers_out(
+        self, tmp_path, agent, strict
+    ):
+        """A Bot's own chat and a conductor run only Crew's servers, which the wire array
+        carries, so the user's own, the project's and plugins' servers stay out. Another
+        chat with a session key keeps the adapter's default."""
         client = ClaudeAcpClient(
             work_dir=tmp_path,
             agent=agent,

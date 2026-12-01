@@ -1564,8 +1564,10 @@ servers its spec's `tools` allowlist grants; without the option the harness also
 added the user's, the project's and plugins' servers, including ones the spec leaves
 out. A Bot's own chat (its conductor agent, `kirocrew-mate-conductor`, with a session
 key) is started with `strictMcpConfig` as well: it runs only Crew's servers, which
-the wire array carries. Ordinary chats, and member chats on another agent, keep the
-adapter's default.
+the wire array carries. So is a chat on a conductor whose spec Crew rebuilds to its
+own servers (`template_mcp_additions.INSTALLER_MERGED_TEMPLATES`: the conductor, the
+pipeline and security conductors and the ledger alias). Ordinary chats, the team
+lead's, and member chats on another agent keep the adapter's default.
 
 ### An incognito or temporary chat
 

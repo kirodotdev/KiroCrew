@@ -27,7 +27,10 @@ to custom agents, needs an explicit owner decision.
   so a server installed on the MCP page does not reach it. The one way to add
   a server is an approved per-template addition, kept outside the spec file in
   `src/kiro_crew/template_mcp_additions.py` and merged ADD-only by
-  `_merge_template_additions` in the same installer.
+  `_merge_template_additions` in the same installer. On claude, codex and pi a
+  chat on one of these conductors (`INSTALLER_MERGED_TEMPLATES`: the pipeline and
+  security conductors too) also starts none of the servers in that harness's own
+  user or project config, as a Bot's own chat does (below).
 - **Told its worker's servers.** Each turn's context can carry a `[WORKER MCP]`
   block naming the worker's MCP servers with one short description each
   (`src/kiro_crew/context_assembly/worker_mcp.py`). That is text only: no
