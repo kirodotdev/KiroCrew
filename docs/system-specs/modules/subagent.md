@@ -1,5 +1,7 @@
 # Subagent Module
 
+<!-- docs-lint: wrong-on-purpose auto_approve_spawn -->
+
 ## Overview
 
 The subagent module (`kiro_crew/subagent.py`) spawns isolated background agents for parallel task execution. Each subagent gets its own LLM session via `SessionManager`, runs a focused task, and announces the result via callback.
@@ -3517,8 +3519,10 @@ session actually served, read via the provider's public `served_model` accessor
 = unknown). `resolved_model` is captured at spawn (ACP reports it immediately),
 refreshed on a text chunk while it is still `""` (covers the CC path), and rewritten
 when Crew's own fallback ladder swaps the session's model (`_record_fallback_model`).
-Only that swap sets a known value back to `""`: one onto a model the session cannot
-name (`auto`).
+Only two writers set a known value back to `""`. One is that swap, when it lands on a
+model the session cannot name (`auto`). The other is a run-time `agent.acp_failover` hop
+(`take_runtime_hop`). The model the refused backend served is not the successor's, so the
+successor's spawn read or first text chunk fills in its own.
 
 A per-spawn `model` the session will not serve never runs under that name. A
 session that withholds its startup pin, and a warm-pool claim that cannot switch

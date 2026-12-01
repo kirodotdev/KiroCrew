@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { NotificationsPanel } from '../pages/settings/NotificationsPanel'
 import { __resetForTests, playPreset, loadSoundSettings, customSoundId } from '../hooks/useNotificationSound'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 vi.mock('../hooks/useNotificationSound', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../hooks/useNotificationSound')>()
@@ -269,7 +270,7 @@ describe('Custom sounds settings', () => {
     expect(back.perCategory.all).toBe(customSoundId('__proto__'))
   })
 
-  it('says so when a category choice cannot be saved, and plays nothing', () => {
+  it('says so when a category choice cannot be saved, and plays nothing', async () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ enabled: true, volume: 0.5, perCategory: { all: 'chime' } }))
     render('percategory')
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError') })
@@ -283,6 +284,7 @@ describe('Custom sounds settings', () => {
     expect(screen.getByRole('alert').textContent).toContain('Could not save the sound setting')
     expect(vi.mocked(playPreset)).not.toHaveBeenCalled()
     expect(loadSoundSettings().perCategory.all).toBe('chime')
+    await waitForMenuFocusRestore()
   })
 
   it('labels the starter tones as an example until they are changed', () => {

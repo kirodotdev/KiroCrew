@@ -761,8 +761,21 @@ same way). Key details:
   to the bundle root), and fails the build on a distribution with no license
   text. A wheel that carries no license file (`rjieba` 0.2.1) takes its source
   distribution's license file from `packaging/python-licenses/<normalized name>-<version>/`,
-  whose text the notices file includes. The Windows installer job in
-  `.github/workflows/build.yml` runs the same step on its payload.
+  whose text the notices file includes. The runtime also links native libraries
+  into its own extension modules (OpenSSL, SQLite, Tcl/Tk and others, per
+  platform) and ships no license file for them: `_RUNTIME_LIBRARIES` in the
+  generator names each one by the module that links it, and each one whose
+  module ships is listed with its license text from
+  `packaging/python-licenses/runtime/<folder>/`, copied from the license files
+  of the python-build-standalone release, or from the library's own source
+  release when that release ships none for it (Tk, Itcl, Thread). A library whose
+  text the runtime's own `LICENSE.txt` carries (bzip2, Tcl and Tk on Windows) or
+  that the OS provides (zlib, libedit and ncurses on macOS) has no entry. The
+  table is read from `python/PYTHON.json` in the release's full archive; on
+  Windows it also lists the modules that compile CPython's own copies of Expat,
+  mpdecimal and zlib, which `PYTHON.json` gives no license data for.
+  The Windows installer job in `.github/workflows/build.yml` runs the same step
+  on its payload.
   `test/test_python_notices.py` pins the generator and its wiring.
 - **Self-containment verified** — the build script runs
   `PYTHONNOUSERSITE=1 bin/python3.12 -s -P -m kiro_crew --version` (the

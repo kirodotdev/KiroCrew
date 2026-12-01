@@ -11889,7 +11889,10 @@ sandbox chokepoint; `publish_denied_reason`, the publish ceiling) first call
 `platform.bootstrap.resolve_context_unbooted` (the async names on a worker thread),
 after their own argument checks and before the control runs. An installed context
 (the gateway's, an in-process app's, a backend that booted itself) and the standalone
-default are kept as they are. Otherwise the context is composed and checked by boot's
+default are kept as they are; only the context `resolve_context_unbooted` installed
+itself is composed again, on the first call after one of the policy's source files
+changed, and a refused recompose keeps it
+([platform-context](platform-context.md#boot-sequence)). Otherwise the context is composed and checked by boot's
 own steps (`_composed_and_checked`: companion discovery behind the admission gate, the
 contract version, the security floor and every ceiling gate), because the edition's
 sandbox dirs, credential patterns and ceiling are the companion's and come from nowhere
@@ -13199,8 +13202,11 @@ enablePullRequestAutoMerge`), which is also what the trust prompt shows. `match(
 allowed)` holds an argv (the words after `gh`) to one command whole: the subcommand words;
 for `gh api`, the `--method` (absent for a read; an explicit `GET` where the copy passed
 one) and one endpoint matched against the shape's pattern, every placeholder one path
-segment in GitHub's own characters, never `.` or `..` once decoded and never a `{` that
-`gh` would fill from the working directory, and the query string the copy's literal with
+segment in GitHub's own characters, never a `{` that `gh` would fill from the working
+directory, and no segment `.` or `..` once the path is percent-decoded until it stops
+changing (four passes at most, refused past them) and split, so `..%2F..` or
+`%252e%252e` in a name placeholder refuses while a real name with an encoded slash
+(`area%2Fui`) still matches, and the query string the copy's literal with
 only its own variable parts open; then every flag the copy passes, each once unless the
 copy repeats it, with only the values it passes. A `--jq` filter is one of the copy's
 literals (one read's filter embeds a lowercase login), because `gh`'s jq reads the
@@ -13235,7 +13241,8 @@ the approved set holds (`command_not_approved`); stdin for, and only for, a comm
 reads `--input -`, at most 1 MiB, since with none `gh` would read the gateway's own stdin
 (`invalid_arguments`); and a `--hostname`, or a `pin_host` for
 an argv without one, names `github.com` or an exact entry of the operator's
-`dashboard.github_hosts` (`source_providers.hosts.github_hosts_blocking`; an unreadable
+`dashboard.github_hosts` (which the config loader stores lowercased), the `--hostname`
+or `pin_host` lowercased first since a host name is case-insensitive (`source_providers.hosts.github_hosts_blocking`; an unreadable
 config lists none), the two equal when both are given (`host_not_allowed`); with neither
 the host is `github.com`, so a call never reaches the default host `gh` would pick from its
 own login or an ambient `GH_HOST`. The admitted call is `github_runner.run_gh` with the

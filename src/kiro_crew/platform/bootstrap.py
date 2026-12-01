@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
@@ -95,6 +96,16 @@ _BOOTED = False
 _BOOT_LOCK = threading.RLock()
 
 
+# The context :func:`resolve_context_unbooted` composed and installed itself, with the
+# stamp of the policy's source files taken BEFORE that compose, and whether the last
+# compose failed (the stamp then also covers the central cache's metadata file).
+# ``None`` until that function installs one; only the context it records is ever
+# recomposed, so a context boot, an in-process app or a direct ``set_context``
+# installed is never touched. Cleared by :func:`_reset_boot_state`.
+_UnbootedRecord = tuple[PlatformContext, tuple[object, ...], bool]
+_UNBOOTED_INSTALL: Optional[_UnbootedRecord] = None  # process-cache-ok: _reset_boot_state clears it
+
+
 def boot_platform(cfg: "KiroCrewConfig") -> PlatformContext:
     """Idempotently bootstrap + install the platform context (call at startup).
 
@@ -139,6 +150,104 @@ def _policy_only(composed: PlatformContext, cfg: "KiroCrewConfig") -> PlatformCo
     return dataclasses.replace(default, **kept)
 
 
+def _file_stamp(path: "os.PathLike[str] | str") -> tuple[object, ...]:
+    """One ``stat`` of *path*: identity, mtime, size and ctime, or a distinct sentinel.
+
+    An absent and an unreadable file answer different sentinels, so a file that
+    becomes readable, or is deleted after being unreadable, still moves the stamp.
+    """
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return ("<absent>", str(path))
+    except (OSError, ValueError):
+        return ("<unreadable>", str(path))
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, st.st_ctime_ns)
+
+
+def _policy_source_stamp(*, with_meta: bool) -> tuple[object, ...]:
+    """The stamp of every file the unbooted policy is composed from.
+
+    The home policy, the file ``KIROCREW_SECURITY_POLICY`` names, the central policy
+    cache document and the admission trust root. The cache's metadata file is added
+    last when *with_meta*: a torn document/metadata pair only ever shows as a failed
+    compose, while after a success a metadata-only rewrite (every unchanged poll)
+    cannot change the ceiling.
+    """
+    # deferred: the policy-distribution facade pulls the fetch engine in behind it.
+    from kiro_crew.platform import governance
+    from kiro_crew.platform.admission import policy_trust_root_path
+    from kiro_crew.platform.policy_distribution import (
+        _CACHE_DOC_LEAF,
+        _CACHE_META_LEAF,
+        cache_dir,
+    )
+
+    env_policy = os.environ.get(governance._POLICY_ENV, "").strip()
+    cache = cache_dir()
+    stamp: tuple[object, ...] = (
+        _file_stamp(governance._policy_home_path()),
+        _file_stamp(env_policy) if env_policy else ("<unset>",),
+        _file_stamp(cache / _CACHE_DOC_LEAF),
+        _file_stamp(policy_trust_root_path()),
+    )
+    if with_meta:
+        stamp += (_file_stamp(cache / _CACHE_META_LEAF),)
+    return stamp
+
+
+def _compose_unbooted() -> PlatformContext:
+    """The policy-only context for this process, composed and checked as boot does it."""
+    # deferred (not a cycle): the config loader stays off this module's import path.
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig.load()
+    return _policy_only(_composed_and_checked(cfg), cfg)
+
+
+def _installed_or_none() -> Optional[PlatformContext]:
+    try:
+        return current_context()
+    except PlatformCompositionError:
+        return None
+
+
+def _stamp_moved(ctx: PlatformContext) -> bool:
+    """Is *ctx* the context this module installed, with a source file changed since?"""
+    record = _UNBOOTED_INSTALL
+    if record is None or record[0] is not ctx:
+        return False
+    return _policy_source_stamp(with_meta=record[2]) != record[1]
+
+
+def _recompose_unbooted(installed: PlatformContext) -> PlatformContext:
+    """Recompose after a source file changed; keep *installed* when that fails.
+
+    Installed only when the governance differs, the gateway's own
+    adopt-only-when-different rule. A refusal keeps the policy already in force and
+    warns once per stamp with the exception class only: a composition error can quote
+    a source URL, and this log line is served to the dashboard.
+    """
+    global _UNBOOTED_INSTALL
+    stamp = _policy_source_stamp(with_meta=True)
+    try:
+        fresh = _compose_unbooted()
+    except Exception as exc:
+        _UNBOOTED_INSTALL = (installed, stamp, True)
+        logger.warning(
+            "rebuilding this process's governance policy after a policy file changed "
+            "failed (%s); the policy composed earlier stays in force",
+            type(exc).__name__,
+        )
+        return installed
+    if fresh.governance != installed.governance:
+        set_context(fresh)
+        installed = fresh
+        logger.info("a policy file changed; installed the recomposed governance policy")
+    _UNBOOTED_INSTALL = (installed, stamp[:-1], False)
+    return installed
+
+
 def resolve_context_unbooted() -> PlatformContext:
     """The active context for a process that runs no boot, composing it if needed.
 
@@ -155,25 +264,31 @@ def resolve_context_unbooted() -> PlatformContext:
     ACP backend, no ``agent_backend`` narrowing and no publish provider, and
     ``_BOOTED`` stays unset: a later :func:`boot_platform` still boots in full. A composition boot
     would refuse raises the same ``PlatformCompositionError``, and nothing is
-    installed. Blocking (it loads config and may load the companion): call it off
-    the event loop.
-    """
-    try:
-        return current_context()
-    except PlatformCompositionError:
-        pass
-    with _BOOT_LOCK:
-        # Another thread may have installed one while this one waited.
-        try:
-            return current_context()
-        except PlatformCompositionError:
-            pass
-        # deferred (not a cycle): the config loader stays off this module's import path.
-        from kiro_crew.config.loader import KiroCrewConfig
+    installed.
 
-        cfg = KiroCrewConfig.load()
-        ctx = _policy_only(_composed_and_checked(cfg), cfg)
+    The context this function installed is remembered with a stamp of the policy's
+    source files (:func:`_policy_source_stamp`). A later call that finds a stamp
+    moved composes again the same way and installs the result when its governance
+    differs, so a central push, a local policy edit or a trust-root change binds the
+    process's next call without a restart. A recompose that fails keeps the
+    installed context and logs one warning. A context anything else installed is
+    never recomposed. Blocking (it loads config and may load the companion) on the
+    first call and on the first call after a policy file changed: call it off the
+    event loop.
+    """
+    global _UNBOOTED_INSTALL
+    ctx = _installed_or_none()
+    if ctx is not None and not _stamp_moved(ctx):
+        return ctx
+    with _BOOT_LOCK:
+        # Another thread may have installed or recomposed one while this one waited.
+        ctx = _installed_or_none()
+        if ctx is not None:
+            return _recompose_unbooted(ctx) if _stamp_moved(ctx) else ctx
+        stamp = _policy_source_stamp(with_meta=False)
+        ctx = _compose_unbooted()
         set_context(ctx)
+        _UNBOOTED_INSTALL = (ctx, stamp, False)
         return ctx
 
 
@@ -372,9 +487,10 @@ def _checked_companion(
 
 def _reset_boot_state() -> None:
     """Test helper — clear the one-shot boot guard so a test can boot again."""
-    global _BOOTED
+    global _BOOTED, _UNBOOTED_INSTALL
     with _BOOT_LOCK:
         _BOOTED = False
+        _UNBOOTED_INSTALL = None
 
 
 def _public_tunnel_provider(cfg: "KiroCrewConfig") -> "TunnelProvider":

@@ -894,6 +894,10 @@ recover.
 
 ## Known gaps
 
+- **A Windows tree whose root exited is kept, not ended.** The sweeps keep such a row
+  while a process that may be its child runs, and end none of it: a new gateway holds no
+  exact identity for those processes ([session](session.md), "Reclaim identity").
+
 - **A session token binds only where the tables can speak.** `X-Session-Token` is
   a bearer: a same-uid process that can read `/proc/<pid>/environ` can present a
   neighbour's token. On a shared pid, a declared key is refused

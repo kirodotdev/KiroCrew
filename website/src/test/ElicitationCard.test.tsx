@@ -12,8 +12,10 @@ import ElicitationCard, {
   linkHost,
   type ElicitationField,
 } from '../pages/chat/ElicitationCard'
+import { clearElicitationDrafts, ELICITATION_DRAFT_LIMIT, elicitationDraftKey, readElicitationDraft, writeElicitationDraft } from '../pages/chat/elicitationDrafts'
 import { defaultMessageRenderers, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import type { ChatMessage } from '../types'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 const post = vi.fn()
 vi.mock(import('../api/apiTransport'), async (importOriginal) => {
@@ -132,7 +134,9 @@ describe('draft helpers', () => {
 })
 
 describe('ElicitationCard', () => {
-  beforeEach(() => { post.mockReset(); post.mockResolvedValue(new Response('{"ok":true}')) })
+  // The draft store is reset BEFORE each test: by then the previous test's
+  // cards are unmounted, so the reset notifies no subscriber outside act().
+  beforeEach(() => { clearElicitationDrafts(); post.mockReset(); post.mockResolvedValue(new Response('{"ok":true}')) })
 
   it('hands an unset enum a value no option carries, so "" stays a real choice', () => {
     const fields: ElicitationField[] = [{ name: 'tier', kind: 'enum', required: true, title: 'Tier', options: [{ value: '', label: 'None' }] }]
@@ -258,5 +262,117 @@ describe('ElicitationCard', () => {
     render(<>{entry!.render(row({}), ctx)}</>)
     // Slot-less: the ask is drawn but cannot be answered from here.
     expect(screen.getByRole('button', { name: /submit/i })).toBeDisabled()
+  })
+})
+
+describe('ElicitationCard unsent draft across a remount', () => {
+  // The reported case: a Codex-style ask with a choice and a free-text note.
+  // Switching to another session and back unmounts the transcript row and
+  // mounts a fresh card for the SAME pending ask.
+  const ASK: ElicitationField[] = [
+    { name: 'focus', kind: 'enum', required: true, title: 'Which part matters most?', options: [{ value: 'events', label: 'Event-driven automation' }, { value: 'cron', label: 'Scheduling' }] },
+    { name: 'note', kind: 'string', required: false, title: 'Additional answer or note' },
+  ]
+  const ask = (meta: Record<string, unknown> = {}) => row({ fields: ASK, ...meta })
+  const NOTE = 'I have more to say but the re-render ate it'
+
+  beforeEach(() => { clearElicitationDrafts(); post.mockReset(); post.mockResolvedValue(new Response('{"ok":true}')) })
+
+  const fillAsk = async () => {
+    fireEvent.click(screen.getByRole('combobox', { name: 'Which part matters most?' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Event-driven automation' }))
+    // The closed select hands focus back to its trigger on a zero-delay timer.
+    await waitForMenuFocusRestore()
+    fireEvent.change(screen.getByLabelText('Additional answer or note'), { target: { value: NOTE } })
+  }
+  const noteValue = () => (screen.getByLabelText('Additional answer or note') as HTMLInputElement).value
+
+  it('keeps the typed note and the picked option when the same pending card mounts again', async () => {
+    const first = render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    await fillAsk()
+    first.unmount()
+    render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    expect(noteValue()).toBe(NOTE)
+    expect(screen.getByRole('combobox', { name: 'Which part matters most?' })).toHaveTextContent('Event-driven automation')
+  })
+
+  it('submits the preserved answer once, then a later mount of the answered ask starts clean', async () => {
+    const first = render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    await fillAsk()
+    first.unmount()
+    const second = render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    expect(post.mock.calls[0][1]).toEqual({ request_id: 'rid-1', request_mid: 'mid-1', action: 'accept', content: { focus: 'events', note: NOTE } })
+    await waitFor(() => expect(readElicitationDraft(elicitationDraftKey('dashboard:main', 'mid-1')!)).toBeUndefined())
+    second.unmount()
+    render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    expect(noteValue()).toBe('')
+  })
+
+  it.each([
+    ['decline', /^decline$/i],
+    ['cancel', /^close without answering$/i],
+  ])('drops the draft once the gateway takes a %s', async (action, name) => {
+    render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    await fillAsk()
+    expect(readElicitationDraft(elicitationDraftKey('dashboard:main', 'mid-1')!)).toMatchObject({ note: NOTE })
+    fireEvent.click(screen.getByRole('button', { name }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    expect(post.mock.calls[0][1]).toEqual({ request_id: 'rid-1', request_mid: 'mid-1', action })
+    await waitFor(() => expect(readElicitationDraft(elicitationDraftKey('dashboard:main', 'mid-1')!)).toBeUndefined())
+  })
+
+  it('keeps the draft for a retry when the answer fails, across a remount', async () => {
+    post.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'gateway restarting' }), { status: 503 }))
+    const first = render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    await fillAsk()
+    fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('gateway restarting'))
+    first.unmount()
+    render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    expect(noteValue()).toBe(NOTE)
+    fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(post.mock.calls[1][1]).toMatchObject({ action: 'accept', content: { focus: 'events', note: NOTE } })
+  })
+
+  it('never shows one ask\'s draft on another ask, another session, or a reused request id', async () => {
+    const first = render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    await fillAsk()
+    first.unmount()
+    // Same request id, later row (a backend reused the ACP id): a new ask.
+    const reused = render(<ElicitationCard message={ask({ mid: 'mid-2' })} slot="dashboard:main" />)
+    expect(noteValue()).toBe('')
+    reused.unmount()
+    // Same row identity in another session's transcript.
+    const other = render(<ElicitationCard message={ask()} slot="dashboard:other" />)
+    expect(noteValue()).toBe('')
+    other.unmount()
+    render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    expect(noteValue()).toBe(NOTE)
+  })
+
+  it('drops the draft when the card is drawn resolved, whoever answered', async () => {
+    const first = render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    await fillAsk()
+    first.unmount()
+    expect(readElicitationDraft(elicitationDraftKey('dashboard:main', 'mid-1')!)).toMatchObject({ note: NOTE })
+    render(<ElicitationCard message={ask({ resolved: 'accept', answer: { focus: 'events' } })} slot="dashboard:main" />)
+    await waitFor(() => expect(readElicitationDraft(elicitationDraftKey('dashboard:main', 'mid-1')!)).toBeUndefined())
+  })
+
+  it('keeps a slot-less card\'s draft to that card alone and forgets it on unmount', async () => {
+    const first = render(<ElicitationCard message={ask()} slot={null} />)
+    await fillAsk()
+    first.unmount()
+    render(<ElicitationCard message={ask()} slot={null} />)
+    expect(noteValue()).toBe('')
+  })
+
+  it('keeps at most ELICITATION_DRAFT_LIMIT drafts, dropping the oldest', () => {
+    for (let i = 0; i <= ELICITATION_DRAFT_LIMIT; i++) writeElicitationDraft(elicitationDraftKey('dashboard:main', `m${i}`)!, { note: String(i) })
+    expect(readElicitationDraft(elicitationDraftKey('dashboard:main', 'm0')!)).toBeUndefined()
+    expect(readElicitationDraft(elicitationDraftKey('dashboard:main', `m${ELICITATION_DRAFT_LIMIT}`)!)).toEqual({ note: String(ELICITATION_DRAFT_LIMIT) })
   })
 })

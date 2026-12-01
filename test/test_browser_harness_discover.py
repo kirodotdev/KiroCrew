@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -135,3 +138,59 @@ def test_a_refusal_for_a_browser_no_longer_found_keeps_the_headless_default(
 ) -> None:
     picked = choose_browser(None, "linux", facts=facts, refused=frozenset({"user_chrome"}))
     assert (picked.kind, picked.headless) == ("kiro_chromium", True)
+
+
+_EDGE_POLICY = r"SOFTWARE\Policies\Microsoft\Edge"
+
+
+def _fake_winreg(policies: dict[tuple[str, str], object]) -> types.ModuleType:
+    """A ``winreg`` holding only *policies*: (hive, key) to ``RemoteDebuggingAllowed``."""
+    mod = types.ModuleType("winreg")
+    mod.HKEY_LOCAL_MACHINE = "HKLM"  # type: ignore[attr-defined]
+    mod.HKEY_CURRENT_USER = "HKCU"  # type: ignore[attr-defined]
+
+    def open_key(hive: str, key: str) -> contextlib.nullcontext[tuple[str, str]]:
+        if (hive, key) not in policies:
+            raise FileNotFoundError(key)
+        return contextlib.nullcontext((hive, key))
+
+    def query(handle: tuple[str, str], _name: str) -> tuple[object, int]:
+        value = policies[handle]
+        if isinstance(value, OSError):
+            raise value
+        return value, 4
+
+    mod.OpenKey = open_key  # type: ignore[attr-defined]
+    mod.QueryValueEx = query  # type: ignore[attr-defined]
+    return mod
+
+
+@pytest.mark.parametrize(
+    ("policies", "with_chrome", "kind"),
+    [
+        ({("HKLM", _EDGE_POLICY): 0}, False, "kiro_chromium"),
+        ({("HKCU", _EDGE_POLICY): 0}, False, "kiro_chromium"),
+        ({("HKLM", _EDGE_POLICY): 0}, True, "user_chrome"),
+        ({("HKLM", _EDGE_POLICY): PermissionError("denied")}, False, "edge"),
+    ],
+    ids=["machine-policy", "user-policy", "chrome-still-first", "unreadable-policy"],
+)
+def test_edges_own_policy_off_skips_edge_on_windows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    policies: dict[tuple[str, str], object],
+    with_chrome: bool,
+    kind: str,
+) -> None:
+    installs = ["Microsoft/Edge/Application/msedge.exe"]
+    if with_chrome:
+        installs.append("Google/Chrome/Application/chrome.exe")
+    for rel in installs:
+        exe = tmp_path / "pf" / rel
+        exe.parent.mkdir(parents=True)
+        exe.write_text("", encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(policies))
+    facts = discover.probe_host("win32", home=tmp_path, env={"PROGRAMFILES": str(tmp_path / "pf")})
+    assert facts.policy_off is False
+    picked = choose_browser(None, "win32", facts=facts, kiro_chromium=_KIRO)
+    assert (picked.kind, picked.headless) == (kind, False)

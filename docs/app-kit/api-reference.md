@@ -3315,8 +3315,12 @@ It works the same in a hooks backend (in the Gateway process) and in an `entryPo
 backend the Gateway spawns on its own interpreter. A backend on its own venv
 interpreter cannot import it. From level 21 a spawned backend does not boot the
 platform itself: the spawn, git hook, `scrub_outbound` and `audit_log` names resolve
-the edition's policy on their first call, and raise `PlatformCompositionError` when
-the host's edition cannot be composed, so refuse the action when one does. On an older
+the edition's policy on their first call. On an edition host other than the open-source
+one they resolve it again on the first call after one of its files changed; that call
+blocks. A spawned backend on the open-source edition, or one that boots the platform
+itself, keeps its first ceiling until it restarts. The names raise `PlatformCompositionError` when
+the host's edition cannot be composed on their first call, so refuse the action when one
+does; a later rebuild that fails keeps the policy already in force. On an older
 Gateway, an edition host other than the open-source one raises that error from those
 names unless your backend booted the platform first. Feature-detect the package, and
 keep your own refusal when it is absent or older than level 7:

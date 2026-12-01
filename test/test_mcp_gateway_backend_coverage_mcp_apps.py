@@ -7,7 +7,8 @@ blob), with a non-object ``_meta.ui`` yielding no CSP or permissions;
 method, on a non-object result or on a tool with no UI association, and records the ``ui://``
 declarations a ``tools/list`` result carries while a non-object one leaves the recorded map alone;
 and ``_read_ui_resource``, whose ``resources/read`` raises on an error reply (clearing its pending
-entry), a malformed result or empty contents, and returns the contents on success. A topic of the
+entry), a malformed result or empty contents, returns the contents on success, and reads the
+failure a backend-gone broadcast set while its write was still draining. A topic of the
 ``test_mcp_gateway_backend_coverage`` family: ``test_mcp_gateway_backend_coverage.py`` keeps the
 client-extension injection, the other siblings are
 ``test_mcp_gateway_backend_coverage_route_backend_line.py``,
@@ -23,11 +24,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 from typing import Any
 
 import pytest
 from mcp_gateway_backend_coverage_helpers import _no_real_metrics_file  # noqa: F401 -- autouse
 from mcp_gateway_backend_coverage_helpers import _frames, _line, _make_backend
+from unread_future_helpers import unread_failures
 
 from kiro_crew.mcp_gateway import apps
 from kiro_crew.mcp_gateway.apps import parse_ui_contents
@@ -232,6 +235,41 @@ class TestReadUiResource:
         )
         assert await backend._read_ui_resource("ui://x/y.html") == [entry]
         await await_until(task, what="reply task after the read")
+
+    @pytest.mark.asyncio
+    async def test_a_backend_that_exits_while_the_read_drains_leaves_no_unread_failure(
+        self,
+    ) -> None:
+        """The backend stopped reading, so the ``resources/read`` write parks in ``drain()``.
+
+        It then exits: the backend-gone broadcast fails the parked read's future, and the
+        broken pipe reaches the drain next. The read raises the pipe error, and the
+        failure the broadcast set must have been read, or asyncio reports it as never
+        retrieved once the future is collected.
+        """
+        backend = _make_backend()
+        parked, broken = asyncio.Event(), asyncio.Event()
+
+        async def _drain_until_the_pipe_breaks() -> None:
+            parked.set()
+            await broken.wait()
+            raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+        backend.stdin.drain = _drain_until_the_pipe_breaks
+        with unread_failures() as unread:
+            read = asyncio.ensure_future(backend._read_ui_resource("ui://x/y.html"))
+            await await_until(parked, what="the read's write to park in drain")
+            (pending,) = backend._pending_requests.values()
+            assert pending.apps_future is not None
+            unread.watch(pending.apps_future)
+            del pending
+            await backend._broadcast_backend_gone("exited")
+            assert not read.done(), "the read left its drain before the pipe broke"
+            broken.set()
+            with pytest.raises(BrokenPipeError):
+                await await_until(read, what="the read the backend hung up on")
+            del read
+            assert unread.collect() == []
 
 
 async def _deferred_route(backend: Backend, payload: dict[str, Any]) -> None:

@@ -372,7 +372,9 @@ class TestCommandFailureReachesTheUser:
         job = _command_job()
         await _run_command(gw, job, {"status": "ok", "output": "42 widgets", "exit_code": 0})
         assert job.last_status == "ok"
-        gw.slack.post_message.assert_not_awaited()
+        # The one post is the output itself, delivered to the job's channel.
+        [post] = gw.slack.post_message.await_args_list
+        assert "42 widgets" in post.args[1]
         assert not any("Run failed" in b for b in _bodies(gw))
 
 

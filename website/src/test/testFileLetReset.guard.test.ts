@@ -15,10 +15,14 @@ import { readSource } from './readSource'
  *
  * The rule, checked on every test file under `src/` and `integration/`: a `let`
  * declared at module scope or directly in a `describe` body, that an `it`/`test`
- * body assigns, needs one of
- *  - an assignment in a `beforeEach`/`afterEach`, or
- *  - every writing test restoring it, in a `finally` block or `onTestFinished`, or
- *  - every test in its scope assigning it, so no test can see another's value.
+ * body assigns (plainly, compound, `++`/`--`, through an array or object pattern,
+ * or as a `for…of` target), needs, for each writing test and each test that
+ * reads it, one of
+ *  - an assignment in an `afterEach` whose `describe` encloses the writer, or in a
+ *    `beforeEach` whose `describe` encloses the reader (a hook in a sibling
+ *    `describe` runs for neither), or
+ *  - the writer restoring it, in a `finally` block or `onTestFinished`, or
+ *  - the reader assigning it too, so it never sees another test's value.
  *
  * Not covered: a binding assigned only through a helper function (a render
  * helper that sets `qc`), which cannot be told apart statically from a helper
@@ -82,9 +86,21 @@ function declares(scope: ts.Node, name: string): boolean {
     ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name?.text === name))
 }
 
-type Write = { test: Callback | null; inResetHook: boolean; inHelper: boolean; restores: boolean }
+/**
+ * The `describe` bodies around `node`, innermost first, ending with the binding's
+ * own scope. A hook registered in one of them runs for every test inside it and
+ * for no other test.
+ */
+function enclosingDescribes(node: ts.Node, scope: ts.Node): ts.Node[] {
+  const chain: ts.Node[] = []
+  for (let p = node.parent; p && p !== scope; p = p.parent) if (isDescribeBody(p)) chain.push(p)
+  return [...chain, scope]
+}
 
-/** Where an assignment sits: which test it belongs to, and whether it resets or restores. */
+type ResetHook = { kind: string; describe: ts.Node }
+type Write = { test: Callback | null; hook: ResetHook | null; inHelper: boolean; restores: boolean }
+
+/** Where an assignment sits: which test or reset hook it belongs to, and whether it restores. */
 function classifyWrite(node: ts.Node, scope: ts.Node): Write {
   let inHelper = false
   let restores = false
@@ -92,11 +108,48 @@ function classifyWrite(node: ts.Node, scope: ts.Node): Write {
     if (p.parent && ts.isTryStatement(p.parent) && p.parent.finallyBlock === p) restores = true
     const call = callbackOf(p)
     if (call && RESTORE_CALLS.has(call)) restores = true
-    if (call && TEST_CALLS.has(call)) return { test: p as Callback, inResetHook: false, inHelper: false, restores }
-    if (call && RESET_HOOKS.has(call)) return { test: null, inResetHook: true, inHelper, restores }
+    if (call && TEST_CALLS.has(call)) return { test: p as Callback, hook: null, inHelper: false, restores }
+    if (call && RESET_HOOKS.has(call)) {
+      return { test: null, hook: { kind: call, describe: enclosingDescribes(p.parent, scope)[0] }, inHelper, restores }
+    }
     if (ts.isFunctionLike(p) && !call) inHelper = true
   }
-  return { test: null, inResetHook: false, inHelper: true, restores }
+  return { test: null, hook: null, inHelper: true, restores }
+}
+
+function skipOuterExpressions(node: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isAsExpression(node) ||
+         ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node)) node = node.expression
+  return node
+}
+
+/** The names an assignment target writes: a plain name, or every name in an array or object pattern. */
+function assignedNames(target: ts.Expression): string[] {
+  const node = skipOuterExpressions(target)
+  if (ts.isIdentifier(node)) return [node.text]
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) return assignedNames(node.left)
+  if (ts.isSpreadElement(node)) return assignedNames(node.expression)
+  if (ts.isArrayLiteralExpression(node)) return node.elements.flatMap(el => (ts.isOmittedExpression(el) ? [] : assignedNames(el)))
+  if (ts.isObjectLiteralExpression(node)) {
+    return node.properties.flatMap(prop =>
+      ts.isShorthandPropertyAssignment(prop) ? [prop.name.text]
+        : ts.isPropertyAssignment(prop) ? assignedNames(prop.initializer)
+          : ts.isSpreadAssignment(prop) ? assignedNames(prop.expression)
+            : [])
+  }
+  return []
+}
+
+/** The target `node` assigns to, when it is an assignment, `++`/`--`, or a `for…of`/`for…in` over an existing binding. */
+function writeTarget(node: ts.Node): ts.Expression | null {
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return node.left
+  if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+      (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) return node.operand
+  if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) {
+    return node.initializer
+  }
+  return null
 }
 
 /** Every `let` binding that a test can leave changed for the next test in its scope. */
@@ -128,25 +181,24 @@ function unresetTestLets(source: string, fileName = 'probe.test.ts'): string[] {
     const visit = (node: ts.Node) => {
       if (callbackOf(node) && TEST_CALLS.has(callbackOf(node)!)) tests.push(node as Callback)
       if (node !== scope && declares(node, name)) return
-      const target =
-        ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-          node.operatorToken.kind <= ts.SyntaxKind.LastAssignment ? node.left
-          : (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
-            (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) ? node.operand
-            : null
-      if (target && ts.isIdentifier(target) && target.text === name) writes.push(classifyWrite(node, scope))
+      const target = writeTarget(node)
+      if (target && assignedNames(target).includes(name)) writes.push(classifyWrite(node, scope))
       ts.forEachChild(node, visit)
     }
     ts.forEachChild(scope, visit)
 
-    if (writes.some(w => w.inResetHook)) continue
     // A binding a helper writes is out of scope (see the header).
     if (writes.some(w => w.inHelper)) continue
     const writers = new Set(writes.flatMap(w => (w.test ? [w.test] : [])))
     if (writers.size === 0) continue
-    const leavesValue = [...writers].some(t => !writes.some(w => w.test === t && w.restores))
-    const someTestNeverWrites = tests.some(t => !writers.has(t))
-    if (leavesValue && someTestNeverWrites) found.push(`${fileName}:${line} let ${name}`)
+    const resetsAround = (test: Callback, kind: string) => {
+      const around = new Set(enclosingDescribes(test, scope))
+      return writes.some(w => w.hook?.kind === kind && around.has(w.hook.describe))
+    }
+    const leaks = [...writers].some(writer =>
+      !writes.some(w => w.test === writer && w.restores) && !resetsAround(writer, 'afterEach') &&
+      tests.some(reader => !writers.has(reader) && !resetsAround(reader, 'beforeEach')))
+    if (leaks) found.push(`${fileName}:${line} let ${name}`)
   }
   return found
 }
@@ -169,6 +221,79 @@ describe('test-file lets are reset between tests', () => {
         it.each([1, 2])('b %s', () => { render() })
       })`
     expect(unresetTestLets(describeScoped)).toEqual(['probe.test.ts:3 let mobile'])
+  })
+
+  it('flags a reset hook that runs for neither the writer nor the reader', () => {
+    const siblingHook = `
+      let mobile = false
+      describe('writer', () => { it('a', () => { mobile = true }) })
+      describe('reader', () => { it('b', () => { render() }) })
+      describe('other', () => {
+        beforeEach(() => { mobile = false })
+        it('c', () => { render() })
+      })`
+    expect(unresetTestLets(siblingHook)).toEqual(['probe.test.ts:2 let mobile'])
+
+    const beforeOnlyTheWriter = `
+      let mobile = false
+      describe('writer', () => {
+        beforeEach(() => { mobile = false })
+        it('a', () => { mobile = true })
+      })
+      it('b', () => { render() })`
+    expect(unresetTestLets(beforeOnlyTheWriter)).toEqual(['probe.test.ts:2 let mobile'])
+
+    const nestedInDescribeScope = `
+      describe('d', () => {
+        let mobile = false
+        describe('inner', () => {
+          afterEach(() => { mobile = false })
+          it('a', () => { render() })
+        })
+        it('b', () => { mobile = true })
+        it('c', () => { render() })
+      })`
+    expect(unresetTestLets(nestedInDescribeScope)).toEqual(['probe.test.ts:3 let mobile'])
+  })
+
+  it('flags a let a test writes through an array or object pattern', () => {
+    const forms = ['[mobile] = [true]', '[, mobile] = [0, true]', '[...mobile] = [true]', '[[mobile]] = [[true]]',
+      '({ mobile } = { mobile: true })', '({ m: mobile } = { m: true })', '({ ...mobile } = {})',
+      '(mobile as boolean) = true', 'for (mobile of [true]) render()']
+    for (const write of forms) {
+      const source = `
+        let mobile = false
+        it('a', () => { ${write} })
+        it('b', () => { render() })`
+      expect(unresetTestLets(source), write).toEqual(['probe.test.ts:2 let mobile'])
+    }
+  })
+
+  it('accepts a hook whose describe encloses the writer (afterEach) or the reader (beforeEach)', () => {
+    const ancestorHook = `
+      let mobile = false
+      describe('all', () => {
+        beforeEach(() => { mobile = false })
+        describe('writer', () => { it('a', () => { mobile = true }) })
+        describe('reader', () => { it('b', () => { render() }) })
+      })`
+    const afterTheWriter = `
+      let mobile = false
+      describe('writer', () => {
+        afterEach(() => { [mobile] = [false] })
+        it('a', () => { mobile = true })
+      })
+      it('b', () => { render() })`
+    const beforeTheReader = `
+      let mobile = false
+      it('a', () => { mobile = true })
+      describe('reader', () => {
+        beforeEach(() => { mobile = false })
+        it('b', () => { render() })
+      })`
+    for (const source of [ancestorHook, afterTheWriter, beforeTheReader]) {
+      expect(unresetTestLets(source)).toEqual([])
+    }
   })
 
   it('accepts a reset hook, a restore, every test writing, and a shadowing local', () => {
