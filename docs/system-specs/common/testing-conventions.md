@@ -161,9 +161,9 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   A `sys.modules` eviction restores the entry AND its parent package's attribute in the
   same scope (the rootdir package-attribute floor puts back a `kiro_crew` one a test
   left changed, and names the test), and a new process-global ships its floor entry
-  (`test/test_process_cache_floor_ratchet.py` fails a new module-level cache, or a
-  module-level `None` a function fills through `global`, in `src/kiro_crew` that no
-  floor resets).
+  (`test/test_process_cache_floor_ratchet.py` fails a new module-level cache, a
+  module-level `None` a function fills through `global`, or a module-level empty dict
+  a function stores keys into, in `src/kiro_crew` that no floor resets).
   Never fake a spawn or kill by patching an attribute of a module other code shares
   (a module's `subprocess` alias's `Popen` is `subprocess.Popen` for the whole worker, the
   subprocess pool's helper child included): rebind the name in the module under test
@@ -4552,7 +4552,22 @@ route's checkout discovery resolves `git` with no `.exe` suffix and caches `None
 later `test_git_config_hooks.py` dev_fleet test on that Windows worker got "no trusted
 executable for 'git'". Both are cleared by one floor entry, `_forget_resolved_bins` in
 `test/conftest_resets_launcher.py` (#44659, #45151): a cache that keeps a resolved program path
-goes there, whether it is a scalar or a dict.
+goes there, whether it is a scalar or a dict. The same entry unloads
+`runtime._GIT_TRUSTED_HELPERS`, the credential helpers Dev Fleet reads from `git config`
+once per process: a test whose stubbed `git config` answered with helpers would otherwise
+hand them to every later Dev Fleet git env on the worker.
+
+**A dict memo is counted whatever its name.** The cache-name pattern caught
+`_TRUSTED_BIN_CACHE` only because of its name, so the ratchet also counts a module-level
+empty dict (`{}`, `dict()`, `OrderedDict()`, `defaultdict(...)`, annotated or not) that a
+function in the same module writes with `_NAME[key] = ...` (or `+=` and its kin) or
+`_NAME.setdefault(...)`. A dict with keys at import, one no function writes, one filled by
+module-level statements, and a function's own local of the same name are not counted. A
+registry a decorator fills only at import time is, so its line carries
+`# process-cache-ok: <reason>`. A key stored from another module (`mod._NAME[k] = v`) or
+through `update` is not seen: the review rule still covers it. The dicts with no reset when
+the dict shape was first counted are in the same baseline, which only shrinks. The extra
+pass reads only files with an unindented empty-dict line and an indented write to that name.
 
 **Sharding does not just scatter this class, it hides it — so a full-suite run is the wrong
 place to be finding it.** `ci.yml` assigns whole files to Linux/Windows shards
