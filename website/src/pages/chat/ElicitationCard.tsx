@@ -1,4 +1,4 @@
-import { Fragment, memo, useContext, useId, useState, type ReactNode } from 'react'
+import { Fragment, memo, useContext, useEffect, useId, useState, type ReactNode } from 'react'
 import { ReactReduxContext } from 'react-redux'
 import { Ban, Check, CheckCircle, Clock, ExternalLink, Loader2, MessageSquareMore, X } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -10,6 +10,7 @@ import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { ChatMessage } from '../../types'
 import { resolveElicitationRow } from '../../store/chatSlice'
+import { clearElicitationDraft, elicitationDraftKey, readElicitationDraft, useElicitationDraft, writeElicitationDraft } from './elicitationDrafts'
 
 /**
  * One field of an elicitation form, as the gateway normalised it
@@ -330,7 +331,15 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
   const meta = elicitationMetaOf(message)
   const fields = meta.fields ?? []
   const isForm = meta.mode !== 'url'
-  const [draft, setDraft] = useState<ElicitationDraft>(() => initialDraft(fields))
+  const requestId = meta.approval_id
+  const requestMid = typeof meta.mid === 'string' ? meta.mid : ''
+  // The draft outlives this mount (see elicitationDrafts): a session switch or
+  // a regrouped row remounts the card while the ask still waits. A card that
+  // cannot name its ask keeps a draft of its own, as every card used to.
+  const localKey = `local:${useId()}`
+  const draftKey = elicitationDraftKey(slot, requestMid) ?? localKey
+  const [seed] = useState<ElicitationDraft>(() => initialDraft(fields))
+  const draft = useElicitationDraft(draftKey) ?? seed
   const [busy, setBusy] = useState<ElicitationAction | null>(null)
   // Two different things a person reads under the form: a client-side hint
   // that a required field is still empty (plain text beside the field it
@@ -342,11 +351,21 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
   const summary = resolved === 'accept' ? answerSummary(fields, meta.answer) : null
   const asker = askerOf(meta)
   const host = linkHost(meta.url)
-  const requestId = meta.approval_id
-  const requestMid = typeof meta.mid === 'string' ? meta.mid : ''
   // Optional: an embed that draws this card without the dashboard store has no
   // row to stamp, and the gateway's frame is then its only resolution.
   const store = useContext(ReactReduxContext)?.store
+  const setDraft = (update: (d: ElicitationDraft) => ElicitationDraft) => {
+    writeElicitationDraft(draftKey, update(readElicitationDraft(draftKey) ?? seed))
+  }
+  // An ask answered anywhere (this card, another tab, the window running out)
+  // has nothing left to draft.
+  useEffect(() => {
+    if (resolved) clearElicitationDraft(draftKey)
+  }, [resolved, draftKey])
+  // A card-local draft has no ask to outlive: it goes with the mount.
+  useEffect(() => () => {
+    if (draftKey === localKey) clearElicitationDraft(localKey)
+  }, [draftKey, localKey])
 
   const answer = async (action: ElicitationAction) => {
     if (!slot || !requestId || !requestMid) return
@@ -387,6 +406,10 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
       // post would miss it, and a later refresh (whose bounded page leaves an
       // answered ask out) would then retire the card as "Not answered".
       store?.dispatch(resolveElicitationRow({ id: requestId, slot, decision: action, mid: requestMid, ...(content ? { answer: content } : {}) }))
+      // Dropped only once the gateway took the answer: a refused or failed
+      // post leaves the draft for the retry, even if the card has since
+      // unmounted.
+      clearElicitationDraft(draftKey)
     } catch (err) {
       setRequestError(answerErrorText(err))
     } finally {
@@ -449,8 +472,8 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
         {hint && <div className="pl-6 text-[12px] text-muted" role="status">{hint}</div>}
         {requestError && (
           <div className="pl-6">
-            {/* No hand-off: the form draft above is unsaved local state the
-                hand-off's navigation would discard. */}
+            {/* No hand-off: the retry belongs on this card, which keeps the
+                typed answer for it, not in the other chat a hand-off opens. */}
             <ErrorNotice variant="inline" message={requestError} onDismiss={() => setRequestError(null)} testId="elicitation-answer-error" />
           </div>
         )}
