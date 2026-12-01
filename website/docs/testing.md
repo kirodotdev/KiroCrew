@@ -437,8 +437,10 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   a test that turns such inherited fake timers OFF leaves them off for the tests after
   it, so restore them yourself.
   `unstubEnvs` resets every `vi.stubEnv` before each test, a `beforeAll` one included,
-  so stub env in `beforeEach` or the test. Globals are not restored, so undo your own
-  `vi.stubGlobal`. A test that reads storage an earlier test wrote fails here; the one
+  so stub env in `beforeEach` or the test. `restoreMocks` does the same for every
+  `vi.spyOn` spy, so a spy never carries its calls into the next test: create spies
+  in `beforeEach` or the test, never in `beforeAll` or at module level. Globals are
+  not restored, so undo your own `vi.stubGlobal`. A test that reads storage an earlier test wrote fails here; the one
   file that still does is listed in `STORAGE_CARRYOVER_FILES` until it is fixed.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
