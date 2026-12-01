@@ -183,8 +183,13 @@ dashboard chats; Kiro Crew sends nothing for it in `session/new` or `session/loa
   `workflow_launch_pick.json` in the data home's `pinned-order` directory, which
   only the gateway reads and writes and the sandbox masks (`sandbox_leaves`), so an
   agent cannot rewrite it. A live pick is remembered only when the agent's
-  read-back is the picked value. A value the agent reports or restores is never
-  written.
+  read-back is the picked value; when the file write then fails, the session runs
+  the pick but neither the chat's earlier pick nor the new-chat value changes. A
+  value the agent reports or restores is never written.
+- The value new chats start on is one file per gateway, not per person: on a
+  shared crew every teammate who passes the owner gate writes it, so the last pick
+  made by anyone is where every person's next new chat starts. Per-person storage
+  is not built.
 - Every new session of a dashboard chat started with the surface on
   (`runtime_session_create._finish_create_session`, while the session is still
   unclaimed) runs `apply_pick`: when the session offers the option and the chat's

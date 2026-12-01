@@ -135,7 +135,7 @@ def cold_kas_chat(monkeypatch, workflows_on):
     "option",
     [
         _option("large-tasks"),
-        # The desktop dashboard also matches it by category; a write names the own id.
+        # Another Kiro client also matches it by category; a write names the own id.
         _option("large-tasks", option_id="workflowUse", category="workflowLaunch"),
     ],
 )

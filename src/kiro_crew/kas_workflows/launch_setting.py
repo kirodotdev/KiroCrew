@@ -108,7 +108,7 @@ class LaunchOption:
 def offered_option(config_options: object) -> LaunchOption | None:
     """The ``workflowLaunch`` select in *config_options*, or None when the session offers none.
 
-    Matched by id, or by a ``category`` of that name as the desktop dashboard also
+    Matched by id, or by a ``category`` of that name as another Kiro client also
     matches it. A value that is not a value id is skipped, and a name is cut to
     :data:`MAX_NAME_CHARS`.
     """

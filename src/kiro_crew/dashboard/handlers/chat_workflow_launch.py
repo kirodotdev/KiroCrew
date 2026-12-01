@@ -142,7 +142,9 @@ async def api_chat_slot_workflow_launch(request: web.Request) -> web.Response:
         try:
             await launch_setting.record_pick(session_key, value)
         except OSError as exc:
-            # The chat runs the new value; only the default for new chats is unchanged.
+            # The session runs the new value, but nothing is remembered: the chat's
+            # earlier pick and the value new chats start on stay as they were, so a
+            # later new session of this chat starts on those, not on this value.
             logger.warning("Workflow use pick for new chats not saved: %s", exc)
     logger.info(
         "Slot %s workflow use set to %s", name, option.value if option is not None else "(none)"
