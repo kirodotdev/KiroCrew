@@ -675,7 +675,7 @@ _ADOPTION_PIN_CACHES: tuple[tuple[str, str], ...] = (
     # The agent-tool deny universe, which holds the tools a pin row froze.
     ("kiro_crew.apps.app_agent_tools", "shipped_tools"),
     # The host grants a pin row froze, the relay refusal among them; after the table.
-    ("kiro_crew.apps.builtin_host_grants", "frozen_host_grants"),
+    ("kiro_crew.apps.builtin_host_grants", "_read_frozen_host_grants"),
 )
 
 
