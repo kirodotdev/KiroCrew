@@ -691,15 +691,15 @@ export function createTranscriptRenderers(
       id: 'conversation_card',
       roles: [CARD_ROLE],
       // In a crewmate's chat the card is the crewmate's own message: it joins
-      // the run of the reply that explains it, in the same column and exactly
-      // as wide as a reply.
+      // the run of the reply that explains it, in the same column, and spans
+      // that column.
       render: (m, ctx) => {
         const shownAgainBelow = changeCardShownAgainBelow(m, ctx.messages, ctx.index)
         if (!crewmate) return ctx.row(<ConversationCard message={m} slot={o.slot} shownAgainBelow={shownAgainBelow} />)
         const pos = crewmateRunPosition(ctx.messages, ctx.index, crewmateTranscriptOf())
         return ctx.row(
           <CrewmateMessage pos={pos}>
-            {/* As wide as a crewmate bubble: the content column (--mc-content-width). */}
+            {/* The content column (--mc-content-width): the card takes no intrinsic width. */}
             <div className="max-w-full" style={{ fontSize: 'var(--mc-message-font-size, 14px)' }}>
               <CardCornersContext.Provider value={crewmateCornerClass(pos)}>
                 <CardAuthorContext.Provider value={crewmate.label || crewmate.name}>
