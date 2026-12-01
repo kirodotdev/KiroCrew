@@ -53,6 +53,7 @@ option, config-entry source, URL scheme or remote shape goes in
 
 from __future__ import annotations
 
+import itertools
 import re
 import shlex
 from contextvars import ContextVar
@@ -67,6 +68,7 @@ from .argv_floor_git_grammar import (
     _git_alias_bodies,
     _git_ext_command,
     _git_glued_short_values,
+    _git_grep_pagers,
     _git_may_dial,
     _git_remote_candidates,
     _git_remote_targets_self,
@@ -144,7 +146,9 @@ if TYPE_CHECKING:
 #     (``-c``) or ``GIT_SSH`` / ``GIT_SSH_COMMAND`` / ``GIT_PROXY_COMMAND``
 #     environment override, ``tar --rsh-command=<command>``, an
 #     ``--upload-pack`` / ``--receive-pack`` / ``--exec`` (fetch-family ``-u``)
-#     program and an invoked ``!`` alias.  Every one goes through
+#     program, an invoked ``!`` alias, the editor, pager and external-diff
+#     command git reads from the environment on any verb
+#     (``_GIT_COMMAND_ENV_NAMES``) and a ``git grep -O`` pager.  Each goes through
 #     ``_command_value_dials_self``: a literal self host with no DNS, then the
 #     whole argv-floor dispatcher re-entered on the command
 #     (``_reenter_floors``).  An invoked ordinary alias is rebuilt into the
@@ -163,6 +167,15 @@ if TYPE_CHECKING:
 _GIT_SSHCOMMAND_CONFIG_PREFIX = "core.sshcommand="
 _GIT_SSH_ENV_NAMES: frozenset[str] = frozenset(
     {"git_proxy_command", "git_ssh", "git_ssh_command", "svn_ssh"}
+)
+# The variables git runs through a shell in place of ``core.editor``, ``sequence.editor``,
+# ``core.pager`` and ``diff.external``, with its fallbacks ``VISUAL``, ``EDITOR`` and
+# ``PAGER``; apart from ``_GIT_SSH_ENV_NAMES``, whose names are also a substring signal.
+_GIT_COMMAND_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        *("editor", "git_editor", "git_external_diff", "git_pager"),
+        *("git_sequence_editor", "pager", "visual"),
+    }
 )
 
 
@@ -391,19 +404,20 @@ def _env_for_reentry(env: "dict[str, list[str]]", *referencing: str) -> "dict[st
     A rebuilt alias command or a carried command line re-enters the whole
     dispatcher as text, so the environment leading it is re-parsed on every
     re-entry.  Only a variable that STEERS a transport -- the ``GIT_SSH*``
-    commands, the numbered and ``GIT_CONFIG_PARAMETERS`` git config, tar's
-    ``TAR_OPTIONS``/``TAPE`` -- or a variable the command NAMES (``$VAR`` or a
-    ``--config-env`` target, found by its lower-cased name in *referencing*) can
-    change a self-dial verdict.  An unreferenced ordinary export (a ``PATH``-like
-    value) cannot, so dropping it keeps every real self-dial while bounding the
-    work: a large unrelated ``export`` is not re-parsed once per alias (the
-    ~27 s nine-alias worst case).
+    commands, the editor and pager commands git runs, the numbered and
+    ``GIT_CONFIG_PARAMETERS`` git config, tar's ``TAR_OPTIONS``/``TAPE`` -- or a
+    variable the command NAMES (``$VAR`` or a ``--config-env`` target, found by
+    its lower-cased name in *referencing*) can change a self-dial verdict.  An
+    unreferenced ordinary export (a ``PATH``-like value) cannot, so dropping it
+    keeps every real self-dial while bounding the work: a large unrelated
+    ``export`` is not re-parsed once per alias (the ~27 s nine-alias worst case).
     """
     haystack = " ".join(referencing).lower()
     return {
         name: values
         for name, values in env.items()
         if name in _GIT_SSH_ENV_NAMES
+        or name in _GIT_COMMAND_ENV_NAMES
         or name in ("git_config_parameters", "git_config_count", "tar_options", "tape")
         or name.startswith(("git_config_key_", "git_config_value_"))
         or name in haystack
@@ -618,20 +632,23 @@ def _git_command_targets_self(tokens: "list[str]", env: "dict[str, list[str]]") 
     child_env = {**env, "git_config_parameters": [*parameters, *carried]} if carried else env
 
     # ``GIT_SSH_COMMAND`` is read on every verb (a partial clone's local verb lazily fetches
-    # through it), ``GIT_SSH`` / ``GIT_PROXY_COMMAND`` on a transport verb, ``SVN_SSH`` on svn.
+    # through it), ``GIT_SSH`` / ``GIT_PROXY_COMMAND`` on a transport verb, ``SVN_SSH`` on svn,
+    # and an editor, pager or external-diff command on every verb (git can page on any).
     opens_transport, inspect_remotes = _git_transport_modes(verb, command_tokens)
-    for name in _GIT_SSH_ENV_NAMES:
-        if name != "git_ssh_command" and not (
-            verb == "svn" if name == "svn_ssh" else opens_transport
-        ):
+    for name in (*_GIT_SSH_ENV_NAMES, *_GIT_COMMAND_ENV_NAMES):
+        gated = name in _GIT_SSH_ENV_NAMES and name != "git_ssh_command"
+        if gated and not (verb == "svn" if name == "svn_ssh" else opens_transport):
             continue
         # Not this name, which a nested git re-reads; git's ssh-variant probe gets the -c config.
         sent = {**child_env, name: []}
         if any(_command_value_dials_self(_unmasked(v), env=sent) for v in env.get(name, ())):
             return True
-    # The lines ``bisect run`` / ``submodule foreach`` hand a shell inherit the -c config.
-    for line in _git_shell_lines(verb, command_tokens):
-        if _command_value_dials_self(line, env=child_env):
+    # The lines ``bisect run`` / ``submodule foreach`` hand a shell, and a ``grep -O``
+    # pager, inherit the -c config.
+    for line in itertools.chain(
+        _git_shell_lines(verb, command_tokens), _git_grep_pagers(verb, command_tokens)
+    ):
+        if line and _command_value_dials_self(line, env=child_env):
             return True
 
     # ``rebase`` keeps a local verb's alias read: git runs a ``Rebase`` alias.
