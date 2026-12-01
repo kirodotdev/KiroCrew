@@ -1829,15 +1829,18 @@ def _no_leaked_interleave_hook():
         )
 
 
-#: Markers Kiro Crew sets on the processes it spawns for an agent, which
-#: ``cloud.aws._in_agent_session`` reads to refuse cloud mutations. When an agent
-#: session runs the suite they are inherited from it, so the guard would read
-#: every "human terminal" test as an agent. CI never has them; hiding them here
-#: makes a local agent-run suite see what CI sees.
+#: Markers Kiro Crew sets on the processes it spawns for an agent or a cron job's
+#: script. ``cloud.aws._in_agent_session`` reads the session key, runtime agent and
+#: host pid to refuse cloud mutations, and the MCP identity checks read the session
+#: token as an identity channel the gateway wired. A suite run from such a process
+#: inherits them, so the cloud guard would read every "human terminal" test as an
+#: agent and the identity checks would find a channel in every "no channel" test.
+#: CI never has them; hiding them here makes a local agent-run suite see what CI sees.
 _INHERITED_AGENT_MARKERS = (
     "KIROCREW_SESSION_KEY",
     "KIROCREW_RUNTIME_AGENT",
     "KIROCREW_HOST_PID",
+    "KIROCREW_STUB_SESSION_TOKEN",
 )
 
 
