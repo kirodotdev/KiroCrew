@@ -1255,9 +1255,7 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
 
     raw = _RAW_COMMAND.get()
     # Pass the submitted command (original case) so same-line variable names
-    # resolve case-sensitively. It aligns only for the outermost, as-typed read; a
-    # carried command's text does not match it, so that read falls to the fail-closed
-    # resolution. An all-lowercase line aligns too, so it reads as on main.
+    # resolve case-sensitively. An all-lowercase line reads as on main.
     unmasked = _ssh_floor_unmasked_text(text_lower, raw if _EXACT_VARS.get() else None)
     text_lower = _mask_quoted_separators(unmasked)
     # A quick gate that is a SUPERSET of every spelling the walk below can read as

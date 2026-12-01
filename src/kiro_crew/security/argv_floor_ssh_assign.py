@@ -4,8 +4,8 @@ Split out of ``argv_floor_ssh`` to keep that file under the 2,000-line cap. This
 holds the one definition of a shell variable name and of the literal value the floors
 read, the resolver that substitutes ``$name`` / ``${name}`` from same-line assignments
 (case-exact when the caller passes the submitted-case text, lowered otherwise), and the
-flat-sequence check that decides when the exact-case reading runs. A change to how a
-variable name or its value is read goes here.
+line check the exact-case reading uses. A change to how a variable name or its value is
+read goes here.
 
 ``kiro_crew.security.argv_floor`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads only the standard
@@ -46,8 +46,7 @@ _VAR_REFERENCE_RE = re.compile(r"\$\{(" + _SHELL_NAME_CLASS + r")\}|\$(" + _SHEL
 #: ordinary command, ASCII tokens split by spaces/tabs and segments by
 #: ``;``/newline, ``name`` non-special, ``value`` only the assignment parser's
 #: chars. Gates ONLY the exact-case reading; the lowered (main) read always runs,
-#: so a gap here can at most over-refuse (a decoy ``echo H=v``, ``H=v cmd``,
-#: ``printf -v H v`` reads as main), never let a bypass through.
+#: so the exact read can only add a refusal.
 _FLAT_ASSIGN_RE = re.compile(_SHELL_NAME_CLASS + "=" + _SHELL_VALUE_CLASS + "*")
 _FLAT_WORD_RE = re.compile(_SHELL_VALUE_CLASS + "+")
 #: A command argument: value chars plus the ``$ { } "`` a ``${name}`` or

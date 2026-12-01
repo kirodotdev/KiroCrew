@@ -53,8 +53,8 @@ def test_a_self_dial_hidden_in_a_case_twin_is_refused(cmd, rule):
 
 # The same twin in the braced ``${H}`` and double-quoted ``"$H"`` / ``"${H}"``
 # reference spellings, remote assigned last to the lower twin. The resolver reads
-# these references, so the flat gate accepts them and the exact pass refuses the
-# self-dial. (github.com resolves remote via the module's resolver stub.)
+# these references, so the exact pass refuses the self-dial. (github.com resolves
+# remote via the module's resolver stub.)
 @pytest.mark.parametrize(
     ("cmd", "rule"),
     [
@@ -112,10 +112,7 @@ def test_a_single_variable_self_dial_stays_refused(cmd, rule=None):
     assert is_denied(cmd) is not None, cmd
 
 
-# On a line a source transform rewrites, or a nested carried line, the submitted
-# case does not align, so the resolver matches the name lowered. That shape reads
-# as the base floor does, so an all-lowercase reassignment to a real remote stays
-# allowed.
+# Lines whose variables all name remotes read as main does and stay allowed.
 @pytest.mark.parametrize(
     "cmd",
     [
@@ -128,11 +125,8 @@ def test_a_rewritten_line_keeps_mains_reading(cmd):
     assert is_denied(cmd) is None, cmd
 
 
-# Exact-case resolution runs only on a simple flat line. A line that carries a
-# conditional, a group, or a name rebinding is not flat, so the floors read it
-# exactly as before this change. Each line below dials this host, which main
-# already refuses; the point is that leaving the line to main's reading never
-# turns that refusal into an allow.
+# Each line below dials this host, which main already refuses; the exact-case read
+# only adds refusals, so each stays refused.
 @pytest.mark.parametrize(
     "cmd",
     [
@@ -146,12 +140,9 @@ def test_a_non_flat_line_keeps_its_refusal(cmd):
     assert is_denied(cmd) is not None, cmd
 
 
-# A segment that is not pure assignment words is not flat: a name=value that is
-# an argument to a command (`echo H=github.com`), or a prefix assignment scoped
-# to one command (`H=github.com true`), is not an assignment bash keeps for the
-# rest of the line. Each line below dials this host, which the base floor already
-# refuses; exact-case resolution must not read the scoped/argument value and turn
-# that refusal into an allow.
+# A name=value that is an argument to a command, or a prefix assignment scoped to
+# one command, is not an assignment bash keeps for the rest of the line. Each line
+# below dials this host, which main already refuses; it stays refused.
 @pytest.mark.parametrize(
     "cmd",
     [
@@ -165,11 +156,8 @@ def test_a_segment_that_is_not_pure_assignment_keeps_its_refusal(cmd):
     assert is_denied(cmd) is not None, cmd
 
 
-# Only the last segment may be a command, and no value is read from it. A builtin
-# that assigns a variable with no name=value word (`printf -v H v`, `read H`), and
-# a quoted or commented separator that bash never splits on, both reach this code
-# before quoted separators are masked. Each line below dials this host, which the
-# base floor already refuses; exact-case resolution must leave it refused.
+# Each line below dials this host, which main already refuses; the exact-case read
+# must leave it refused.
 @pytest.mark.parametrize(
     "cmd",
     [
@@ -198,7 +186,7 @@ def test_a_non_bash_whitespace_separator_keeps_its_refusal(ws):
 
 
 # An IFS reassignment changes word splitting, so a value the resolver reads as one
-# token can be two words to bash. The line keeps the lowered read and stays refused.
+# token can be two words to bash. The line stays refused.
 @pytest.mark.parametrize(
     "cmd",
     [
@@ -224,9 +212,7 @@ def test_a_special_variable_assignment_keeps_its_refusal(name):
     assert is_denied(cmd) is not None, cmd
 
 
-# A value the assignment parser cannot read (one with `+`, `,` or `%`) must not
-# let the exact-case read resolve a reference to a stale earlier value. The line
-# dials this host, which the base floor refuses.
+# Each line below dials this host, which main already refuses; it stays refused.
 @pytest.mark.parametrize(
     "cmd",
     [
@@ -240,11 +226,8 @@ def test_a_value_the_parser_cannot_read_keeps_its_refusal(cmd):
     assert is_denied(cmd) is not None, cmd
 
 
-# A reference can concatenate with literal text (`${H}host`), so a write bash
-# makes but the resolver cannot see (`printf -v`, `read`) must not let the
-# exact-case value replace the lowered value and break the concatenation that
-# forms this host. The union (deny if the lowered OR the exact read dials self)
-# keeps the refusal here.
+# Each line below dials this host, which main already refuses. The union (deny if
+# the lowered OR the exact read dials self) keeps it refused.
 @pytest.mark.parametrize(
     "cmd",
     [
@@ -258,12 +241,8 @@ def test_a_concatenated_reference_keeps_mains_refusal(cmd):
     assert is_denied(cmd) is not None, cmd
 
 
-# A decoy assignment word -- a name=value argument (`echo H=v`), a prefix
-# assignment (`H=v cmd`), a builtin that assigns (`printf -v H v`), or a value the
-# parser cannot read -- makes the line not a flat simple sequence, so the
-# exact-case reading is skipped and the line reads exactly as main: a genuine
-# remote there is allowed, not over-refused. (github.com resolves remote via the
-# module's resolver stub.)
+# Each line below names a genuine remote. It reads as main does and stays allowed,
+# not over-refused. (github.com resolves remote via the module's resolver stub.)
 @pytest.mark.parametrize(
     "cmd",
     [

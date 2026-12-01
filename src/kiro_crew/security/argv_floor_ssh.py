@@ -952,9 +952,9 @@ def _ssh_floor_source_text(text_lower: str, cased: "str | None" = None) -> str:
 def _ssh_floor_unmasked_text(text_lower: str, cased: "str | None" = None) -> str:
     """:func:`_ssh_floor_source_text` before its quoted separators are masked.
 
-    *cased* is *text_lower* in its submitted case; it reaches the same-line assignment
-    resolver so a name is matched case-sensitively, but only when the two source
-    transforms below leave the text unchanged. Otherwise names match lowered, as on main.
+    *cased*, when given, is *text_lower* in its submitted case; the same-line assignment
+    resolver uses it to match a name case-sensitively. Without it, names match lowered,
+    as on main.
     """
     # Collapse empty expansions in the SOURCE so the gate and tokenization both
     # read the spliced-out spelling (``s$()sh localhost`` -> ``ssh localhost``).
@@ -972,10 +972,7 @@ def _ssh_floor_unmasked_text(text_lower: str, cased: "str | None" = None) -> str
     # escaped backtick stays unspliced here; one level down the ``_MAIN_READING``
     # pass splices it.
     spliced = _splice_static_substitutions(text_lower)
-    # Aligned text reaches the resolver only when no transform rewrote the line
-    # AND it is a flat simple sequence (see ``_FLAT_ASSIGN_RE``): not a safety
-    # boundary -- the caller's lowered pass always runs -- it only keeps the
-    # exact read off decoy shapes so a genuine remote there reads as main.
+    # The caller's lowered pass always runs, so this exact read can only add a refusal.
     aligned = (
         cased
         if cased is not None
