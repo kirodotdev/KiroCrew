@@ -4933,7 +4933,17 @@ below. On Windows, where kiro-cli's
 glob set reads `\` as a separator, entries and targets are matched in one form
 (`allowed_paths.to_glob_path`: `\` as `/`, ASCII letters case-folded, as NTFS
 compares them) and a drive root (`c:/`) is absolute; an entry with `%VAR%` or
-`$env:`, a UNC entry, and one whose `..` climbs off its drive cover nothing. The
+`$env:`, a UNC entry, and one whose `..` climbs off its drive cover nothing. A target
+spelled with a local-drive alias (`\\?\C:\...`, `\\.\C:\...`, `//?/C:/...`) is judged
+as its plain spelling (`_fold_windows_alias`) only when Win32 reads that plain spelling
+as written (`os.path.abspath` returns it unchanged), it is not a bare drive, and none of
+its names is reachable only through the verbatim spelling (`names_a_verbatim_only_file`).
+Otherwise it keeps its spelling and stays refused: a device name, a trimmed dot or space,
+a `.` or `..` (Win32 normalizes a `\\.\` path from the device root, so `\\.\C:\.` is the
+volume and `\\.\C:\..\D:\x` is on `D:`), `\\.\C:`, the volume rather than the folder
+`C:\`, a `/` after the verbatim `\\?\` or `\??\` (Win32 passes it on as a name character,
+not a separator), and `\??/`, which Win32 reads as a path rooted on the current drive. A
+UNC target is never resolved and stays refused. The
 `kirocrew chat` CLI gate passes both spec allowlists (shell and write) to
 `on_tool_call`, so answering its prompt cannot run what they refuse.
 
