@@ -84,6 +84,7 @@ VALUE_KEYS = frozenset(
         "governanceGeneration",
         "last_active",
         "last_activity",
+        "run_started_ts",
         "tags_revision",
         "ts",
         "ttft_ms",
