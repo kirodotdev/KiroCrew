@@ -1155,13 +1155,14 @@ class HistoryConsolidator:
     def _session_end_eligibility(self, key: str) -> tuple[int, int, bool]:
         """Worker thread: ``(total, unconsolidated, sensitive)`` for *key*.
 
-        One cold parse at most: the sensitive scan reuses the entry the count
-        just published. ``sensitive`` is only computed when there is a tail.
+        The count keeps no rows, and ``sensitive`` is only computed when there
+        is a tail, by a scan that does not hold a long transcript in memory.
         """
         total, unconsolidated = self._log.consolidation_counts(key)
         if unconsolidated < 1:
             return total, unconsolidated, False
-        return total, unconsolidated, _session_touched_sensitive(self._log._read_messages(key))
+        sensitive = self._log.read_newest_first(key, _session_touched_sensitive)
+        return total, unconsolidated, sensitive
 
     async def _session_end_pass(self, key: str, claim: _CountClaim) -> None:
         """Check *key*'s eligibility off the loop, then run its history pass.
