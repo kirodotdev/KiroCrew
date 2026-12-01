@@ -164,9 +164,13 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   // while only the confidence range changed: that answer is the same list,
   // narrower, so its rows stay (dimmed) until the new ones arrive.
   const listKey = JSON.stringify([query.q, query.kind, Object.entries(query.filters || {}).filter(([key]) => key !== 'conf_min' && key !== 'conf_max'), sort, view.order, meaning, weak])
-  const shownKey = useRef<string | null>(null)
-  useEffect(() => { if (records.data && !records.isPlaceholderData) shownKey.current = listKey })
-  const narrowing = records.isPlaceholderData && !selecting && shownKey.current === listKey
+  const low = query.filters?.conf_min ?? 0
+  const high = query.filters?.conf_max ?? 1
+  const shown = useRef<{ key: string; low: number; high: number } | null>(null)
+  useEffect(() => { if (records.data && !records.isPlaceholderData) shown.current = { key: listKey, low, high } })
+  // Only a range inside the shown one is that list, narrower. A wider range can
+  // hold rows the shown answer has not, so it loads as a new list.
+  const narrowing = records.isPlaceholderData && !selecting && shown.current?.key === listKey && low >= shown.current.low && high <= shown.current.high
   const searching = input.trim() !== view.q || records.isPending || (records.isPlaceholderData && !narrowing)
   const pages = records.data?.pages
   // A write between two page reads can shift a row onto the next page too; it is shown once.

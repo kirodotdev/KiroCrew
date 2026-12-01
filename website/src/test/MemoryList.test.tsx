@@ -226,3 +226,37 @@ describe('the memory list', () => {
     }
   })
 })
+
+describe('a confidence change while its answer loads', () => {
+  // Answers the first list and counts reads; every later read stays in flight.
+  function answerOnceThenHold(first: object) {
+    let calls = 0
+    api.memoryRecords.mockImplementation(() => (calls++ < 2 ? Promise.resolve(first) : new Promise(() => {})))
+  }
+  const savedRange = (conf_min: number) => sessionStorage.setItem(`kirocrew:memory-page-view:${STORE}`, JSON.stringify({ q: '', kind: 'all', sort: 'updated', order: 'desc', filters: { conf_min }, mode: 'words' }))
+
+  it('loads a wider range as a new list, not as the empty one it replaces', async () => {
+    savedRange(0.9)
+    answerOnceThenHold({ entries: [], total: 0, has_more: false, facets: FACETS })
+    renderWithProviders(<List />)
+    expect(await screen.findByText('No memories match your search')).toBeInTheDocument()
+    const reads = api.memoryRecords.mock.calls.length
+    fireEvent.keyDown(screen.getAllByRole('slider')[0], { key: 'ArrowLeft' })
+    await waitFor(() => expect(api.memoryRecords.mock.calls.length).toBeGreaterThan(reads))
+    // The wider range can hold rows the empty answer has not: it shows loading, not the empty state.
+    expect(screen.queryByText('No memories match your search')).toBeNull()
+    expect(screen.getByRole('status', { name: 'Loading…' })).toBeInTheDocument()
+  })
+
+  it('keeps the rows of a wider range while a narrower one loads', async () => {
+    savedRange(0.1)
+    answerOnceThenHold({ entries: [LESSON], total: 1, has_more: false, facets: FACETS })
+    renderWithProviders(<List />)
+    await screen.findByText('Work in a worktree')
+    const reads = api.memoryRecords.mock.calls.length
+    fireEvent.keyDown(screen.getAllByRole('slider')[0], { key: 'ArrowRight' })
+    await waitFor(() => expect(api.memoryRecords.mock.calls.length).toBeGreaterThan(reads))
+    expect(screen.getByText('Work in a worktree')).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Memories' })).toHaveAttribute('aria-busy', 'true')
+  })
+})
