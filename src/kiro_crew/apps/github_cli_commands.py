@@ -167,6 +167,10 @@ def _match_one(command: GhCommand, args: Sequence[str]) -> tuple[bool, str]:
             value = rest[i + 1]
             if token == "--hostname":
                 # A host name is case-insensitive; it is matched and returned lowercased.
+                # ASCII only: ``str.lower`` folds some non-ASCII letters (U+212A KELVIN SIGN)
+                # into ASCII, so the name checked would not be the name gh is handed.
+                if not value.isascii():
+                    return False, ""
                 value = value.lower()
             if not _value_ok(rule, value):
                 return False, ""

@@ -271,7 +271,11 @@ class GithubCliSDK:
         # Every call names its host: with neither spelling it is github.com, never the
         # default host gh would otherwise pick from its own login or environment.
         host = hostname or pin_host.lower() or GITHUB_COM
-        if (hostname and pin_host and hostname != pin_host.lower()) or host not in _listed_hosts():
+        if (
+            not pin_host.isascii()
+            or (hostname and pin_host and hostname != pin_host.lower())
+            or host not in _listed_hosts()
+        ):
             _audit_denied(app, resource=command.id, reason=HOST_NOT_ALLOWED)
             return GithubCliResult(command=command.id, refused=HOST_NOT_ALLOWED)
         return self._spawn(
@@ -284,6 +288,10 @@ class GithubCliSDK:
         from kiro_crew import github_runner
 
         target = _audit_target(command, host)
+        if "--hostname" in args:
+            # gh is handed the host that was checked: lowercased, never the app's spelling.
+            args = list(args)
+            args[args.index("--hostname") + 1] = host
         try:
             executable = github_runner.resolve_gh()
         except github_runner.SetupError:

@@ -355,9 +355,26 @@ def test_a_host_matches_whatever_its_case(granted, rows, spawned) -> None:
     result = _sdk().run(["api", "repos/o/r/pulls/7", "--hostname", "GHE.Example.Test"])
     assert result.ok
     assert spawned[-1]["env"]["GH_HOST"] == "ghe.example.test"
+    # gh is handed the host that was checked, not the app's spelling of it.
+    assert spawned[-1]["argv"][1:] == ["api", "repos/o/r/pulls/7", "--hostname", "ghe.example.test"]
     assert rows[0]["resources"] == f"{PULL} host=ghe.example.test"
     assert _sdk().run(["api", "user", "--jq", ".login"], pin_host="GitHub.com").ok
     assert spawned[-1]["env"]["GH_HOST"] == "github.com"
+
+
+#: ``"\u212a".lower()`` is ASCII ``k``: a host that only lowercases into the listed one.
+_KELVIN_HOST = "ghe.example.tes\u212a"
+
+
+def test_a_host_that_is_not_ascii_is_refused(granted, rows, spawned) -> None:
+    assert _KELVIN_HOST.lower() == "ghe.example.test"
+    args = ["api", "repos/o/r/pulls/7", "--hostname", _KELVIN_HOST]
+    assert catalog.match(args, catalog.COMMAND_IDS) is None
+    assert _sdk().run(args).refused == gh_sdk.COMMAND_NOT_ALLOWED
+    pinned = _sdk().run(["api", "user", "--jq", ".login"], pin_host=_KELVIN_HOST)
+    assert pinned.refused == gh_sdk.HOST_NOT_ALLOWED
+    assert spawned == []
+    assert [r["outcome"] for r in rows] == ["denied", "denied"]
 
 
 def test_a_pin_host_of_github_com_pins_the_child_host(granted, spawned) -> None:
