@@ -9653,6 +9653,39 @@ last copy's `permissions`, `grants` and `agentTools` (§ 33), and the repository
 `app.json` declares the same `permissions`, `agentTools` and `skills`, so E9 holds
 nothing back. A fix to the app lands in that repository.
 
+Research Lab (`auto-research`) declares the host services its backend reaches the same
+way, so its repository can drop the private objects its `_host.py` looks up for them
+(the knowledge store and pipeline off the dashboard state, `artifacts.ArtifactStore`
+and `knowledge.llm_pool.LLMPool`, § 40). No seam is added: each already has a public
+spelling, and the wheel copy declares it. `=/api/knowledge/ingest` is the Knowledge
+Library upload. It admits an app token on its grant (`require_owner_for_dashboard_caller`
+judges only the dashboard-user class) and runs its own type, content, size, archive and
+import-budget checks, so a campaign's findings reach the person's library through the
+route instead of through rows the app writes into the store. `=/api/artifacts` is the
+artifact create: its `source_path` dedup bumps the one artifact that holds the app's own
+report file, and the list's `source_path` filter answers whether that artifact still
+exists. `permissions.agentTurns` gives the backend `ctx.turns.run_oneshot` (§ 32a) in
+place of the Knowledge Library's pool, so the question planner and the report draft run
+as tool-less `kirocrew-lite` turns under the app's `capabilities.spawn` row and turn
+admission, with no model id named. Both host entries are exact: `/api/artifacts/*` would
+admit the edit, delete, publish and sharing routes of every artifact, and `/api/knowledge`
+every library route. Holding `=/api/artifacts` also admits what that path offers any app
+token that declares it: the list returns the library's records, and a `source_path` the
+create is given is read into the artifact when `_promote_verdict` admits it (home, the
+data home, a project folder or a relocate root, sensitive paths refused). The workflow
+routes are not declared. They refuse every app-owned caller ([workflows](workflows.md),
+"App-owned callers"), so an entry would reach nothing, and the campaign's Dynamic
+Workflow mode keeps its private `workflow_service` reach until a ruling gives an app a
+run of its own. The built-in approves the entries at every start, so a builtin-owned
+record, the one an adoption compares with, holds them, and the app repository declares
+the same list. A record already adopted at the current pin no longer registers the
+wheel copy (`builtin_released`); it updates from the repository like any installed app,
+so an update that adds these entries holds them back until the owner approves them on
+the app's page (§ 13).
+`test/test_auto_research_host_paths.py` pins the entries, the routes they reach and the
+neighbours they do not, the approved and frozen sets, E9 against the repository's list,
+and `ctx.turns` on the backend's context.
+
 **The trust prompt names the host paths.** `TrustAppModal` lists the manifest's
 `permissions.api` entries outside the app's own namespace in a box of their own, as
 declared, beside the boxes of the other declared grants. The box opens in plain words,
@@ -11329,7 +11362,14 @@ verified download is the public form of `download_to`), `executors.subprocess_ex
 `config.loader.config_dir` and `KiroCrewConfig`, `platform.boot_platform`,
 and the domain modules
 (`crew_log`, `knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron`,
-`notifications.bus`). `platform.boot_platform` was vetted for level 17 and left out: it
+`notifications.bus`). Three such reaches are closed outside this package, with no name
+in it: a Knowledge Library upload is the declared `=/api/knowledge/ingest` route, an
+artifact is made through `=/api/artifacts`, and a one-shot model call is
+`ctx.turns.run_oneshot` (§ 32a) in place of `knowledge.llm_pool.LLMPool`, as Research
+Lab's wheel copy declares them (§ 33, "Permission parity of the wheel copies"). The
+workflow service is not offered: every workflow route refuses an app-owned caller
+([workflows](workflows.md)), and a seam that ran one for an app would open what those
+routes close. `platform.boot_platform` was vetted for level 17 and left out: it
 is no predicate, constant or argv builder but the edition's composition root, which
 reads the operator's config, runs companion discovery and the companion's code,
 registers ACP backends and speech providers and installs the whole platform context,

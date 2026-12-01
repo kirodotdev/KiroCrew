@@ -2823,6 +2823,15 @@ source `app_context`. Do not read an `.app_secret` file in your app's folder: an
 version left it there, the Gateway never accepts it, and the first load of your hooks
 removes it. Both methods need `ctx.sdk_level >= 5`.
 
+The token reaches a Gateway route outside your namespace only through an entry your
+manifest declares, so declare the narrowest one. To add a document to the person's
+Knowledge Library, declare `=/api/knowledge/ingest` and post it as the multipart field
+`file`; the route checks its type, content and size and answers `429` while the import
+budget is spent. To save an artifact, declare `=/api/artifacts` and post it there; send
+the same `source_path` to save a new version of the artifact made from that file, and
+list with `?source_path=` to find it again. The workflow routes refuse every app token,
+and every cron job or subagent an app owns, whatever the manifest declares.
+
 ### Verified download (`ctx.verified_download`)
 
 Level 20. One file your app installs from the internet (a compiler, an engine archive),
