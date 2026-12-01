@@ -92,6 +92,9 @@ class _Log:
     def read_messages(self, session_key: str) -> list[dict]:
         return list(self._rows)
 
+    def read_newest_first(self, session_key, consume, *, chained=False):
+        return consume(reversed(self._rows))
+
 
 def _png(tmp_path, name="shot.png"):
     p = tmp_path / name
