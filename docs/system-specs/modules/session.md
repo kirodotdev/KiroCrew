@@ -3789,7 +3789,10 @@ repair) leaves it, so it goes only with the entry. `SessionMap.app_owner(key)` r
 in memory: `None` for no entry, `""` for an entry that names none (one written before
 the field, or by an allocation that names no app), and `<unreadable>` for a value that
 is not a string, which matches no app; it raises while `writes_refused()` holds, because
-the entries in memory are then not the file's. The app agent-turn SDK asks it before it
+the entries in memory are then not the file's. `SessionMap.claim_app_owner(key, app)` is
+the claim for an owner a caller decided rather than recorded beside a new id: it stamps an
+entry that names no app and awaits `aflush` before it answers, and a write that fails
+takes the stamp back and raises, so the claim counts only once the file holds it. The app agent-turn SDK asks it before it
 allocates and decides an entry that names none
 ([app-kit-platform](app-kit-platform.md), "Agent turns").
 
@@ -3821,7 +3824,7 @@ binds its other members by name from three owner modules:
 |---|---|
 | `session_map_store.py` | `_MAP_LOCK` and `_guarded`, the load and the refuse-writes state it can leave (`writes_refused`), the deferred flush's scheduling and snapshot claims, and the atomic write (`batched_save`, `_save`, `flush`, `aflush`, `aclose`, `_write_payload`); the debounced task itself, `_flush_async`, stays in the facade, where tests patch its debounce |
 | `session_map_links.py` | the Slack thread link and its reverse index, the channel-neutral mirror binding, the session's own link, the compare-and-clear unlinks, the mutes, the binding nonces and `ConversationOwnershipConflict` |
-| `session_map_selection.py` | whom a conversation belongs to and what it runs as: the `owning_app` field (`OWNING_APP_FIELD`, read by `app_owner`, written once by `stamp_app_owner`) and the per-thread agent and project overrides |
+| `session_map_selection.py` | whom a conversation belongs to and what it runs as: the `owning_app` field (`OWNING_APP_FIELD`, read by `app_owner`, written once by `stamp_app_owner` or, saved before it answers, `claim_app_owner`), the allocation's refusal (`require_app_conversation`, `AppConversationRefused`) and the per-thread agent and project overrides |
 
 New work goes to the module that owns its responsibility. A bound member reads as a method of
 the class: its `__qualname__`, `__module__` and signature are the ones it had when the class

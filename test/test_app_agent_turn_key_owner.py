@@ -176,6 +176,26 @@ def test_an_unowned_entry_resolves_only_to_the_longest_covering_app(smap, denial
     assert _turn(LONG, manager) == "reply"
     assert smap.app_owner(KEY) == LONG
     assert len(denials) == 1
+    # The claim was on disk before the turn ran: a restart reads it back.
+    assert SessionMap().app_owner(KEY) == LONG
+
+
+def test_a_legacy_claim_that_cannot_be_saved_refuses_and_stays_unclaimed(
+    smap, denials, installed, monkeypatch
+):
+    installed(LONG)
+    smap.set(KEY, "sid-legacy")
+
+    def _disk_full(_payload: str, _seq: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(smap, "_write_payload", _disk_full)
+    manager = _Manager(smap)
+
+    _refused(LONG, manager, "could not be saved")
+
+    _one_denial(denials, LONG)
+    assert smap.app_owner(KEY) == ""
 
 
 def test_an_unowned_entry_goes_to_the_shorter_app_when_it_is_the_only_one_covering(

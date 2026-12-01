@@ -8815,7 +8815,10 @@ for one fresh key cannot leave one app's session recorded under the other's owne
 only when this app is the longest installed app whose `<name>-` prefix covers the
 key (`_legacy_owner_denial`: every covering name is probed for a regular
 `installed.json`, this app's included, and an unreadable record refuses), and it is
-stamped this app's before the session opens; any other caller is refused. Each
+claimed this app's before the session opens (`SessionMap.claim_app_owner`, which awaits
+the map's write and takes the stamp back when it fails, so the turn is then refused and
+the entry stays unclaimed; a claim held only in memory would come back unowned after a
+restart for a longer-named app installed later to claim); any other caller is refused. Each
 refusal writes one `agent_turn` SEL denial row. `run_oneshot` is not asked: its key
 ends in fresh random hex and the session is destroyed after the call. The live
 session of another app's key is refused already by the recorded-agent check, since

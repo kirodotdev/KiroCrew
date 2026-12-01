@@ -9,9 +9,9 @@ once, beside the session id, when an allocation that names its app records that 
 turn on a key whose entry names another app. The allocation itself refuses such a key too
 (:func:`require_app_conversation`), before it reads the key's saved session id and again under its
 registration lock before it records one. An entry without the field predates it; the SDK decides
-which app such an entry is and stamps it (:func:`stamp_app_owner`). The per-thread agent
-and project overrides a channel command records live here too. New work on what a conversation
-is recorded as belonging to, or running as, goes here.
+which app such an entry is and claims it, on disk before the turn runs (:func:`claim_app_owner`).
+The per-thread agent and project overrides a channel command records live here too. New work on
+what a conversation is recorded as belonging to, or running as, goes here.
 
 Each function here whose first parameter is ``self`` is a ``SessionMap`` method: the class
 binds it by name, so it reads and writes the map's own state on the instance, and a patch of
@@ -27,7 +27,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from kiro_crew.messaging.link import canonical_key
-from kiro_crew.session_map_store import _guarded
+from kiro_crew.session_map_store import _MAP_LOCK, _guarded
 
 if TYPE_CHECKING:
     from kiro_crew.session_map import SessionMap
@@ -89,6 +89,33 @@ def stamp_app_owner(self: SessionMap, key: str, app: str) -> bool:
         return owner == app
     entry[OWNING_APP_FIELD] = app
     self._save()
+    return True
+
+
+async def claim_app_owner(self: SessionMap, key: str, app: str) -> bool:
+    """Stamp *key*'s entry, which names no app, *app*'s, and land that on disk first.
+
+    For an owner a caller decided rather than recorded beside a new session id (the
+    agent-turn SDK's rule for an entry from before the field): the claim counts only once
+    the file holds it, so a restart cannot hand the entry back unowned for another app to
+    claim. True when *app* owns the entry, False when another app does or there is none.
+    A write that fails takes this call's stamp back, so the entry stays unowned for a later
+    call to decide again, and raises. Raises as :func:`app_owner` does on an unread map.
+    """
+    owner = self.app_owner(key)
+    if owner == app:
+        return True
+    if owner != "" or not self.stamp_app_owner(key, app):
+        return False
+    try:
+        await self.aflush()
+    except BaseException:
+        with _MAP_LOCK:
+            _matched, entry = self._resolve_alias(key)
+            if entry is not None and entry.get(OWNING_APP_FIELD) == app:
+                entry.pop(OWNING_APP_FIELD, None)
+                self._save()
+        raise
     return True
 
 

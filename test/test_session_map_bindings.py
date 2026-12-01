@@ -89,6 +89,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "app_owner": ("function", False, "4b576121a346", "session_map_selection"),
     "batched_save": ("function", False, "c323b5c58041", "session_map_store"),
     "channel_key_for_stem": ("function", False, "99b8e84a3315", "session_map"),
+    "claim_app_owner": ("function", True, "6c66d4561e00", "session_map_selection"),
     "clear_mirror_link": ("function", False, "e17394b73cfb", "session_map_links"),
     "clear_mirror_link_if": ("function", False, "1dd34978d404", "session_map_links"),
     "clear_mirror_links_at": ("function", False, "daeb9edbe83d", "session_map_links"),

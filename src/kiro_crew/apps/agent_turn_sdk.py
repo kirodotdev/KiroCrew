@@ -55,7 +55,7 @@ it fixes the parts an app must not choose:
   session id), and :meth:`AgentTurnSDK.run` refuses, before any session opens,
   a key whose entry names another app. An entry that names none predates the
   field: only the longest installed app whose prefix covers the key may resume
-  it, and it is stamped that app's (:func:`_legacy_owner_denial`). The session
+  it, and it is claimed that app's on disk first (:func:`_legacy_owner_denial`). The session
   allocation checks the owner again before it reads the saved session id and
   before it records a new one, so a race with another app's start refuses too.
   The SDK is not a boundary against the app's own in-gateway Python, which could
@@ -190,10 +190,14 @@ def _entry_owner(sessions: Any, key: str) -> str | None:
     return owner
 
 
-def _claim_entry(sessions: Any, key: str, app: str) -> bool:
-    """Stamp *key*'s entry, which names no app, as *app*'s; whether *app* owns it now."""
-    stamp = getattr(getattr(sessions, "_session_map", None), "stamp_app_owner", None)
-    return bool(callable(stamp) and stamp(key, app))
+async def _claim_entry(sessions: Any, key: str, app: str) -> bool:
+    """Claim *key*'s entry, which names no app, as *app*'s, saved; whether *app* owns it.
+
+    Raises when the claim could not be written (``SessionMap.claim_app_owner`` takes it
+    back first), so the caller refuses.
+    """
+    claim = getattr(getattr(sessions, "_session_map", None), "claim_app_owner", None)
+    return bool(callable(claim) and await claim(key, app))
 
 
 def _covering_apps(key: str) -> list[str]:
@@ -413,8 +417,9 @@ class AgentTurnSDK:
         cannot be read. No entry is a new conversation, which the session's start
         stamps this app's. An entry that names no app is refused unless this app is the
         longest installed one covering the key (:func:`_legacy_owner_denial`), and is
-        then stamped this app's first. Each refusal raises :class:`AgentTurnRefused`
-        after one SEL denial row.
+        then claimed this app's, on disk, before the session opens; a claim that cannot
+        be saved refuses. Each refusal raises :class:`AgentTurnRefused` after one SEL
+        denial row.
         """
         try:
             owner = _entry_owner(sessions, key)
@@ -429,8 +434,15 @@ class AgentTurnSDK:
         if not denial and owner == "":
             legacy = await asyncio.to_thread(_legacy_owner_denial, self._app, key)
             denial = legacy or ""
-            if not denial and not _claim_entry(sessions, key, self._app):
-                denial = f"session key {key!r} was claimed by another app"
+            if not denial:
+                try:
+                    claimed = await _claim_entry(sessions, key, self._app)
+                except Exception:
+                    logger.warning("%s: claim on %s not saved", self._app, key, exc_info=True)
+                    denial = f"the claim on session key {key!r} could not be saved"
+                else:
+                    if not claimed:
+                        denial = f"session key {key!r} was claimed by another app"
         if denial:
             raise self._refuse(agent, denial, by="key ownership")
 

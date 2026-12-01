@@ -1555,6 +1555,7 @@ class SessionMap:
     # Whom a conversation belongs to and what it runs as: ``kiro_crew.session_map_selection``.
     app_owner = _selection.app_owner
     stamp_app_owner = _selection.stamp_app_owner
+    claim_app_owner = _selection.claim_app_owner
     set_agent_override = _selection.set_agent_override
     get_agent_override = _selection.get_agent_override
     set_project_override = _selection.set_project_override
