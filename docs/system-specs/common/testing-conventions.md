@@ -4562,7 +4562,8 @@ hand them to every later Dev Fleet git env on the worker.
 empty dict (`{}`, `dict()`, `OrderedDict()`, `defaultdict(...)`, annotated or not) that a
 function in the same module writes with `_NAME[key] = ...` (or `+=` and its kin) or
 `_NAME.setdefault(...)`. A dict with keys at import, one no function writes, one filled by
-module-level statements, and a function's own local of the same name are not counted. A
+module-level statements, and a function's own local or parameter of the same name are not
+counted. A
 registry a decorator fills only at import time is, so its line carries
 `# process-cache-ok: <reason>`. A key stored from another module (`mod._NAME[k] = v`) or
 through `update` is not seen: the review rule still covers it. The dicts with no reset when

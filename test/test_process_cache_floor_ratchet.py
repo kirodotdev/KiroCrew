@@ -224,10 +224,14 @@ _DICTS = {"dict", "OrderedDict", "defaultdict"}
 # Cheap text passes first: a file is parsed only when an unindented line binds an
 # empty dict and an indented line stores into, or ``setdefault``s, a name.
 _EMPTY_DICT_LINE = re.compile(
-    r"^(\w+)[ \t]*(?::[^=\n]*)?=[ \t]*(?:\{\}|(?:collections\.)?(?:dict|OrderedDict|defaultdict)\()",
+    r"^((?:\w+[ \t]*(?::[^=\n]*)?=[ \t]*)+)"
+    r"(?:\{\}|(?:collections\.)?(?:dict|OrderedDict|defaultdict)\()",
     re.M,
 )
-_DICT_WRITE = r"^[ \t]+({names})\[[^\n]*?\][ \t]*[-+|&]?=(?!=)|\b({names})\.setdefault\("
+_DICT_WRITE = (
+    r"^[ \t]+({names})[ \t]*\[[^\n]*?\][ \t]*(?:[-+*/%@&|^]|//|\*\*|<<|>>)?=(?!=)"
+    r"|\b({names})\.setdefault\("
+)
 
 
 def _is_empty_dict(value: ast.expr | None) -> bool:
@@ -250,6 +254,7 @@ def _dict_writes(func: ast.AST, candidates: set[str]) -> set[str]:
         for n in own
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id in candidates
     } - {name for st in own if isinstance(st, ast.Global) for name in st.names}
+    local.update(n.arg for n in own if isinstance(n, ast.arg))
     written: set[str] = set()
     for n in own:
         if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Store):
@@ -272,15 +277,15 @@ def dict_fills_in(source: str) -> list[tuple[int, str]]:
 
     Any name: ``dev_fleet.runtime._TRUSTED_BIN_CACHE`` is caught by its name above,
     and the same leak under a name without ``cache`` in it is caught here. A dict
-    with keys at import, one no function writes, and a function's own local of the
-    same name are not counted. A registry filled only at import time is, so its line
+    with keys at import, one no function writes, and a function's own local or
+    parameter of the same name are not counted. A registry filled only at import time is, so its line
     says ``# process-cache-ok: <reason>``.
 
     shortcut: a key stored from another module (``mod._X[k] = v``), through
     ``update``/``|=`` on the bare name, or by a subscript split over lines is not
     counted; widen the scanner when one of those leaks between tests.
     """
-    declared = set(_EMPTY_DICT_LINE.findall(source))
+    declared = {n for chain in _EMPTY_DICT_LINE.findall(source) for n in re.findall(r"\w+", chain)}
     if not declared:
         return []
     names = "|".join(sorted(map(re.escape, declared)))
@@ -465,6 +470,9 @@ def test_the_scanner_counts_dict_memos_a_function_stores_keys_into() -> None:
             "_SHADOWED = {}",
             "_ok = {}  # process-cache-ok: a registry filled only at import time",
             "_REBOUND = {}",
+            "_FIRST = _CHAINED = {}",
+            "_SCALED = {}",
+            "_PARAM = {}",
             "def resolve(name):",
             "    if name in _trusted:",
             "        return _trusted[name]",
@@ -488,6 +496,11 @@ def test_the_scanner_counts_dict_memos_a_function_stores_keys_into() -> None:
             "    global _REBOUND",
             "    _REBOUND = {}",
             "    _REBOUND[k] = 1",
+            "def chained(k):",
+            "    _CHAINED[k] = 1",
+            "    _SCALED [k] *= 2",
+            "def takes(_PARAM, k):",
+            "    _PARAM[k] = 1",
         ]
     )
     assert [name for _, name in dict_fills_in(source + "\n")] == [
@@ -497,6 +510,8 @@ def test_the_scanner_counts_dict_memos_a_function_stores_keys_into() -> None:
         "_groups",
         "_NESTED",
         "_REBOUND",
+        "_CHAINED",
+        "_SCALED",
     ]
 
 
