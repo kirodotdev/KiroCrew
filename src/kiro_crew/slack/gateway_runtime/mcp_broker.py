@@ -11,7 +11,7 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Collection
 
 if TYPE_CHECKING:
     from kiro_crew.slack.gateway import (
@@ -223,7 +223,11 @@ async def _watch_mcp_declarations(
     stdio launches. A changed launch set re-runs the auto-share pass and
     restarts the broker through :func:`_apply_mcp_stub` (``launch_approved``,
     so an edited command or args takes effect, as the next start would), which
-    also resets the open chats so they pick the new stubs up. An unrelated spec
+    also resets the open chats so they pick the new stubs up. A routed server
+    that only moved between declaring files (the same launch in one more agent
+    spec, or one fewer) has its overlays rewritten in place
+    (:func:`_refresh_mcp_overlays`) and restarts nothing, unless that refresh
+    says a restart is needed. An unrelated spec
     edit leaves the broker alone. It runs for the gateway's lifetime: while
     sharing is off a poll does nothing, and the first poll after sharing is
     turned back on runs the pass once, so a server added while it was off is
@@ -242,15 +246,20 @@ async def _watch_mcp_declarations(
         changed_launch_names,
         declaration_files_stat,
         declared_launches,
+        edited_launch_names,
         mcp_sources_fingerprint,
         refresh_agent_specs,
         share_declared_servers,
     )
+    from kiro_crew.mcp_hot_reload import mark_sessions_for_mcp_change
     from kiro_crew.mcp_utils import mcp_server_alias
 
     def _sharing_enabled() -> bool:
         # The config on disk, as the Settings switch writes it: this task holds no reload.
         return bool(KiroCrewConfig.load().mcp_gateway.enabled)
+
+    def _routed_among(names: Collection[str], routed: set[str]) -> list[str]:
+        return sorted({mcp_server_alias(n) for n in names} & routed)
 
     if baseline is None:
         baseline = (
@@ -322,12 +331,52 @@ async def _watch_mcp_declarations(
             # to a per-chat server, or sharing turned back on by the Settings
             # switch (whose applier already started the broker), applies without
             # a forced restart; a no-op apply changes nothing.
-            moved = changed_launch_names(launches, current)
             routed = {
                 mcp_server_alias(n)
                 for n in (await asyncio.to_thread(KiroCrewConfig.load)).mcp_gateway.stub_servers
             }
-            force = retry or bool(shared_now) or bool({mcp_server_alias(n) for n in moved} & routed)
+            why: list[str] = []
+            if retry:
+                why.append("an earlier apply did not land")
+            if shared_now:
+                why.append(f"shared or dropped: {', '.join(shared_now)}")
+            if edited := _routed_among(edited_launch_names(launches, current), routed):
+                why.append(f"launch changed: {', '.join(edited)}")
+            if not why and (
+                moved := _routed_among(changed_launch_names(launches, current), routed)
+            ):
+                # Only WHICH agents declare a routed server moved: the daemon
+                # already holds that launch, so the overlays are rewritten in
+                # place and no chat is reset. Another program that takes turns
+                # with the rebuild on a spec would otherwise restart the broker
+                # on every turn. A refresh that did not rewrite them keeps the
+                # restart: it refused, or no broker is up yet to refresh for, and
+                # the restart's own pass is then what writes the overlays.
+                refreshed = await self._refresh_mcp_overlays()
+                if not refreshed.get("applied"):
+                    why.append(f"overlays not refreshed in place for: {', '.join(moved)}")
+                else:
+                    logger.info(
+                        "mcp auto-share: %s moved between agent specs; no broker restart",
+                        ", ".join(moved),
+                    )
+                    # An open chat whose backend applies an MCP change at its
+                    # next turn takes the rewritten overlay then, as after an
+                    # MCP Servers write; no chat is reset.
+                    try:
+                        if self.sessions is not None:
+                            mark_sessions_for_mcp_change(self.sessions)
+                    except Exception:  # noqa: BLE001 -- the overlays already landed
+                        logger.warning(
+                            "mcp auto-share: could not mark live sessions for the change",
+                            exc_info=True,
+                        )
+            force = bool(why)
+            if force:
+                logger.warning(
+                    "mcp auto-share: a declaration change needs a broker restart (%s)",
+                    "; ".join(why),
+                )
             # Reloads config itself; with nothing routed before or after it is a no-op.
             result = await self._apply_mcp_stub(launch_approved=force)
             # A broker start that failed and is being retried (``_mcp_gateway_pending``)
