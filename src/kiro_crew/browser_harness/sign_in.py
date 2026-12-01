@@ -88,7 +88,7 @@ async def run_op(
             except asyncio.TimeoutError:
                 result = harness_ops.refusal("nav_timeout", f"{host} did not open again in time")
             await guard.settle(target)
-            outcomes += guard.take(target)
+            outcomes += [_not_reopened(o) for o in guard.take(target)]
     finally:
         # Also when the op was cut (a takeover): a tab it opened ends with it.
         new_tabs += guard.take_new()
@@ -99,6 +99,15 @@ async def run_op(
     if block is None or not isinstance(result, dict):
         return result
     return {**result, "sign_in": block}
+
+
+def _not_reopened(outcome: dict[str, Any]) -> dict[str, Any]:
+    """A sign that the re-open itself bounced for (a second site its redirect led to)
+    is not followed by another: the op's budget holds one sign and one re-open, so the
+    agent is told to open the page itself."""
+    if outcome.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN and outcome.get("during_navigate"):
+        return {**outcome, "reason": outcome.get("reason") or "nav_failed"}
+    return outcome
 
 
 async def _tab(ctx: harness_ops.OpContext) -> str:

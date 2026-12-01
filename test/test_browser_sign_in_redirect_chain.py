@@ -8,6 +8,7 @@ browser, no network, no sleeps.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,7 +25,9 @@ from test_browser_sign_in_guard import (
     _request,
 )
 
-from kiro_crew.browser_harness import credentials, sign_in_guard
+from kiro_crew.browser_harness import credentials
+from kiro_crew.browser_harness import ops as harness_ops
+from kiro_crew.browser_harness import sign_in, sign_in_guard
 
 
 def _loaded(url: str, *, frame: str = TAB) -> dict[str, Any]:
@@ -193,8 +196,22 @@ async def test_an_earlier_pages_navigation_during_the_navigate_adds_nothing() ->
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
     assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
-    await guard.on_event(TAB, SID, _hop("https://EXAMPLE.com:443/safe#top", PAGE))
+    await guard.on_event(TAB, SID, _hop("https://example.com/safe", PAGE))
     assert guard._requested[TAB] == {"example.com", "app.example.com"}
+
+
+@pytest.mark.asyncio
+async def test_a_url_as_typed_and_as_the_browser_sends_it_are_one_chain() -> None:
+    # The agent typed a space and a non-ASCII letter, which the browser sends encoded,
+    # and the host's case, a default port and a fragment do not count. A Location
+    # written the same way matches the request the browser then makes for it.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, "https://Example.com/café?q=a b#top")
+    sent = "https://example.com:443/caf%C3%A9?q=a%20b"
+    await guard.on_event(TAB, SID, _hop(sent, "https://www.example.com/ü"))
+    await guard.on_event(TAB, SID, _hop("https://www.example.com/%C3%BC", PAGE))
+    assert guard._requested[TAB] == {"example.com", "www.example.com", "app.example.com"}
 
 
 @pytest.mark.asyncio
@@ -240,3 +257,40 @@ async def test_a_redirect_judged_as_its_op_ends_leaves_the_next_op_alone() -> No
     # The first op's redirect named PAGE; in the next op an answer to PAGE is no hop.
     await guard.on_event(TAB, SID, _hop(PAGE, "https://www.example.com/"))
     assert guard._requested[TAB] == {"example.com"}
+
+
+@pytest.mark.asyncio
+async def test_a_second_site_the_reopen_signs_tells_the_agent_to_open_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # example.com bounces and is signed; the op opens it again, and it now redirects to
+    # app.example.com, which bounces too. That sign stands, and since the op re-opens
+    # once, the agent is told to open the page itself.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    opened: list[str] = []
+
+    async def run_op(op: str, args: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        await guard.on_event(TAB, SID, _hop("https://example.com/", SIGN_IN_URL))
+        return {"ok": False, "code": "nav_error", "error": "aborted"}
+
+    async def navigate_to(ctx: Any, url: str, *, label: str) -> dict[str, Any]:
+        opened.append(url)
+        await guard.on_event(TAB, SID, _hop("https://example.com/", PAGE))
+        await guard.on_event(TAB, SID, _redirect())
+        return {"ok": False, "code": "nav_error", "error": "aborted"}
+
+    async def helper(name: str, **_k: Any) -> Any:
+        return {"targetId": TAB} if name == "current_tab" else None
+
+    monkeypatch.setattr(harness_ops, "run_op", run_op)
+    monkeypatch.setattr(harness_ops, "navigate_to", navigate_to)
+    ctx = harness_ops.OpContext(helper=helper, step=lambda _s: None)
+    supervisor = SimpleNamespace(active_sign_in_guard=lambda: guard)
+    result = await sign_in.run_op("navigate", {"url": "https://example.com/"}, ctx, supervisor)
+    assert opened == ["https://example.com/"]
+    origins = [asked[1] for asked in provider.asked]
+    assert origins == ["https://example.com", "https://app.example.com"]
+    block = result["sign_in"]
+    assert (block["outcome"], block["host"]) == ("signed_in", "app.example.com")
+    assert block["reason"] == "nav_failed" and "open it yourself" in block["note"]

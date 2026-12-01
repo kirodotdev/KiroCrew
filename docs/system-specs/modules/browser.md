@@ -639,7 +639,10 @@ loads, a main-frame document the caller's gate refuses (a redirect off its sites
 is failed, as an op's committed-URL check would refuse it; a `navigate` (`browser_harness/sign_in.py`)
 opens its URL again through `navigate_to` (bounded by `budgets.SIGN_IN_NAV_S`), so
 the agent gets a judged landing; only a sign whose bounce happened during that
-navigate re-runs it, never a renewal already in flight.
+navigate re-runs it, never a renewal already in flight. It re-runs once, since the
+route's budget holds one sign and one re-open: a sign the re-open itself bounced
+for (a second site that redirect led to) is reported `signed_in` with `nav_failed`,
+and the agent opens the page again.
 After every op and every sign, each cookie on a sign-in host, or a parent-domain cookie
 one would be sent on a domain outside both domain lists, is deleted from every
 context (`SignInGuard.sweep`), and the bulk `cookies()` pull never sets one, nor a
