@@ -205,9 +205,10 @@ def _is_drive_root(word: str) -> bool:
     return platform_compat.IS_WINDOWS and _DRIVE_ROOT_RE.fullmatch(word) is not None
 
 
-def _target_kind(word: str) -> "str | None":
+def _target_kind(word: str, git_bash: bool = True) -> "str | None":
     """``root`` / ``home`` when *word* is that dir itself, with an optional ``/`` or ``/*``.
-    On Windows a drive root counts as ``root``."""
+    On Windows a drive root counts as ``root``, and with *git_bash* so does ``/c``, which
+    only a Git Bash ``rm`` spells that way (PowerShell and cmd read it as a folder)."""
     if _is_drive_root(word):
         return "root"
     base = word[:-2] if word.endswith("/*") else word
@@ -215,7 +216,7 @@ def _target_kind(word: str) -> "str | None":
     if word.startswith("/") and base == "":
         return "root"
     drive = len(base) == 2 and base[0] == "/" and base[1].isascii() and base[1].isalpha()
-    if drive and platform_compat.IS_WINDOWS:  # Git Bash spells the C: drive root ``/c``
+    if drive and git_bash and platform_compat.IS_WINDOWS:
         return "root"
     return "home" if base in _HOME_WORDS else None
 
@@ -332,7 +333,7 @@ def _rm_wipe_targets(command: str) -> "set[str]":
 def _ps_target_kind(word: str) -> "str | None":
     """:func:`_target_kind` for PowerShell, whose variable names ignore case: ``$home``
     and ``${Home}/*`` are home there, while the rm reading keeps ``$HOME`` exact."""
-    return _target_kind(word.upper() if word[:1] == "$" else word)
+    return _target_kind(word.upper() if word[:1] == "$" else word, git_bash=False)
 
 
 def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
@@ -375,7 +376,11 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
         switches = [arg for arg in args if _CMD_SWITCH_RE.fullmatch(arg)]
         if any(re.search(r"(?i)/s(?![a-z])", arg) for arg in switches):
             # cmd never expands ``~``: only a drive root is a root there
-            kinds |= {"root" for arg in args if arg not in switches and _target_kind(arg) == "root"}
+            kinds |= {
+                "root"
+                for arg in args
+                if arg not in switches and _target_kind(arg, git_bash=False) == "root"
+            }
     return kinds
 
 

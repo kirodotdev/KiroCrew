@@ -1472,6 +1472,10 @@ class TestWindowsRespellings:
         r"remove-item -r -fo c:",
         r"rd /s /q D:",
         r"rm -rf D:*",
+        r"Remove-Item -Recurse -Force /a",  # /a is a folder to PowerShell, a drive to Git Bash rm
+        r"Remove-Item -Recurse -Force /a/",
+        r"Remove-Item -Recurse -Force /c",
+        r"rm -Recurse -Force /a",
         "bash -c 'rm -fr \\\n/tmp/x'",  # a line continuation is not a path separator
         "bash -c 'rm -r -f ~\\\n/.cache'",  # bash folds it into ~/.cache, not home
         "bash -c 'rm -r -f C:\\\n/build'",
