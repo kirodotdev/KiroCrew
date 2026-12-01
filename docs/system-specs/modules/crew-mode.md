@@ -255,7 +255,12 @@ An app's session never runs as a Bot. The owner approves the paths an app may
 call (`permissions.api`), never a Bot, so owning a session gives an app no claim
 on what is a Bot's own: its memory store, and its chat with the Permissions
 that chat takes. `apps.cron_sdk` and `apps.spawn_sdk` hold the same rule for a
-job and a background run, and the HTTP entries hold it for every caller with an
+job and a background run, and `apps.agent_turn_sdk` for an app's agent turn:
+`ctx.turns.run` refuses, before any session opens and with one `agent_turn` denial
+row, every agent that is not one of the app's own (`<app>--<agent>.json`), a Bot's
+key included, and every session `ctx.turns` opens claims `crew_agent=""`, so a name an app's
+agent shares with a Bot's row stays the app's template
+([app-kit-platform](app-kit-platform.md), "Agent turns"). The HTTP entries hold it for every caller with an
 app claim (an app token, or an agent running in an app's session, scheduled run
 or background run): `POST /api/crons` and the `cron_add` tool behind
 `POST /api/crons/tools` refuse a create whose `agent` or `member_id` selects a

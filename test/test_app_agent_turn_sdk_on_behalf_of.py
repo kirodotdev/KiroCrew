@@ -119,7 +119,7 @@ def test_control_without_a_request_the_oneshot_stays_crew_automation(streamed, a
     assert admission["budget_key"] == ""
     assert admission["automation"] is True
     assert admission["operation"] is OperationKind.BACKGROUND
-    assert manager.opened == [{}]
+    assert manager.opened == [{"crew_agent": ""}]
 
 
 def test_the_oneshot_is_charged_to_the_person_who_made_the_request(monkeypatch, streamed, admitted):
@@ -163,7 +163,7 @@ def test_the_start_takes_the_priority_the_dashboard_gives_that_request(
     _oneshot(manager, on_behalf_of=request)
 
     assert asked == [request]
-    assert manager.opened == [{"start_priority": priority}]
+    assert manager.opened == [{"crew_agent": "", "start_priority": priority}]
     key = admitted[0]["session_key"]
     assert manager.events == [("get_or_create", key), ("release", key), ("destroy", key)]
 
