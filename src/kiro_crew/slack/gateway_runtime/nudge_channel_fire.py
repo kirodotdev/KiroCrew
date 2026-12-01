@@ -268,6 +268,11 @@ async def _fire_slack_inner_nudge(
             resumed=_resumed,
             skill_trigger_text=trigger_text,
         )
+        from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
+
+        # A wake's text is the runtime's, not the person's words, so the whole prompt
+        # goes out as context and a picture it names stays a path.
+        full_msg = SegmentedPrompt([(SOURCE_INJECTED, full_msg)])
         _completion_hook = self._monitor_completion_hook(loop)
         if wake_message is not None and _completion_hook is None:
             return MonitorDispatchResult.UNAVAILABLE
@@ -554,7 +559,10 @@ async def _fire_dm_nudge(
        find this loop. Retire instead of firing into the wrong generation.
 
     Then a busy session is a SKIP rather than a queue, so a cycle is not
-    counted while the human's own turn is running.
+    counted while the human's own turn is running. A person's turn can take the
+    session after that check, so the dispatcher refuses the nudge where it would
+    steer or queue it (``turn_ceiling.refuse_generated_turn``), and that is a
+    SKIP too: the nudge never joins the person's queued messages.
 
     A retirement only happens for a plain nudge (``wake_message is None``).
     A structured monitor wake reports ``UNAVAILABLE`` and leaves the
@@ -684,6 +692,7 @@ async def _fire_dm_nudge(
                 dispatcher.handle_message(synthetic, **dispatch_kwargs),
                 timeout=_NUDGE_TURN_TIMEOUT,
             )
+            refused = turn_ceiling.generated_turn_refused()
         if wake_message is not None:
             return (
                 dispatch_result
@@ -692,7 +701,9 @@ async def _fire_dm_nudge(
             )
         if completion_hook is not None and isinstance(dispatch_result, MonitorDispatchResult):
             return dispatch_result is MonitorDispatchResult.DISPATCHED
-        return True
+        # A turn took the session after the busy check above, so the dispatcher
+        # refused the nudge at its own: the same skip.
+        return not refused
     except Exception:
         logger.exception(
             "AutoNudge: %s nudge failed for %s (loop %s)",
