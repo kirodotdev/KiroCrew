@@ -10700,7 +10700,7 @@
         "status_unavailable_provider": "unavailable",
         "unavailable_provider_off": "Voice is on, but the provider is set to Off, so nothing is listening. Pick another provider from the Provider menu below.",
         "unavailable_extra_missing": "The voice packages are not installed in the gateway's Python environment.",
-        "unavailable_no_wheel": "There is no prebuilt speech recogniser for this platform. Install a C++ compiler and CMake, then reinstall the voice packages.",
+        "unavailable_no_wheel": "There is no prebuilt speech recogniser for this computer. Pick \"Transcribe (AWS)\" as the provider (your audio goes to AWS and is billed to your AWS account), or turn voice off. Installed {{productName}} with pip rather than the desktop app? You can instead install a C++ compiler and CMake, then reinstall the voice packages.",
         "unavailable_import_failed": "The speech recogniser is installed but could not be loaded on this machine.",
         "unavailable_unsupported_cpu": "The speech recogniser can't run on this computer's processor, so it is not loaded. Pick \"Transcribe (AWS)\" in the Provider menu below (your audio goes to AWS and is billed to your AWS account), or switch off \"Enabled\" above. Installed {{productName}} with pip rather than the desktop app? You can instead rebuild the recogniser from source on this machine.",
         "unavailable_load_crashed": "The last attempt to load the speech model crashed {{productName}}, so it is not loaded again until the voice packages are reinstalled. Reinstall the voice packages, or pick another provider or Off from the Provider menu below.",

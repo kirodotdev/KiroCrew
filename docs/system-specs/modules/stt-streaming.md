@@ -549,6 +549,10 @@ After the three gates, each provider has its own precondition and failure frame:
 - **local**: the recogniser must import (`stt.engine.probe`) and the configured
   model must be on disk. Supported desktop releases bundle the recogniser and
   fail their build if it is missing; macOS Intel is the unsupported exception.
+  On a platform with no prebuilt recogniser (the macOS Intel desktop release
+  included), the `stt_no_wheel_for_platform` sentence names another provider
+  (Transcribe) or turning voice off first, and the source build only for a pip
+  install.
   The model remains an explicit one-click download, and first dictation can join
   the same transfer. Source/PyPI installs can still add the `voice` extra without
   a gateway restart. What cannot be fixed by waiting arrives as an `error` frame
