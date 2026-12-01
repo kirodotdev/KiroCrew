@@ -593,17 +593,21 @@ redirect of that `navigate` led to, or a host already signed in that browser
 context (`origin_not_requested` otherwise). A redirect adds the host it leads to
 only while it is part of the navigation the agent started: a main-frame
 `Document` answer of 301, 302, 303, 307 or 308 with a `Location` (the redirect
-signal `Fetch.requestPaused` carries), answered by the host the op asked for or a
-host an earlier redirect in it added, where both hosts are `https` and each passes
+signal `Fetch.requestPaused` carries), where both hosts are `https` and each passes
 the same check a sign makes now (both domain lists, not a sign-in host, the live
-settings, the governance ceiling). So only a listed host picks which listed host
-is signed. The first main-frame answer that does not extend that chain ends it for
-the rest of the op: a page that loads (whatever its script does next), a redirect
-from or to a host off the lists, or one over plain `http`. The redirect to a
-sign-in host leaves the chain as it is, since it is failed and the navigation goes
-nowhere, so the op's re-open of the same URL follows the same chain. A page that
-moves itself by script, a frame, a `tabs new`, any other op, and the next op add
-nothing. A page's own `fetch` or XHR to a sign-in host is failed and signs nothing. The sign is
+settings, the governance ceiling). The chain is bound by URL: its answers are the
+one to the URL the op asked for (its first request, or the op's re-open of it after
+a sign) and then, hop by hop, the one to the exact URL the last redirect named
+(scheme and host case, a default port and a fragment aside). An answer to any other
+URL belongs to another navigation, such as one the earlier page's script starts
+before the agent's own request goes out, and adds nothing. So only a listed host,
+answering this navigation's own request, picks which listed host is signed. The
+first answer of the chain that does not extend it ends it for the rest of the op:
+a page that loads (whatever its script does next), a redirect from or to a host off
+the lists, or one over plain `http`. The redirect to a sign-in host leaves the chain
+as it is, since it is failed and the navigation goes nowhere. A page that moves
+itself by script, a frame, a `tabs new`, any other op, and the next op add nothing.
+A page's own `fetch` or XHR to a sign-in host is failed and signs nothing. The sign is
 registered before its request is answered, so the op that waits for it
 (`settle`) always sees it. One sign runs per context and host; a host
 signed under 30 s ago that bounces again is not signed again

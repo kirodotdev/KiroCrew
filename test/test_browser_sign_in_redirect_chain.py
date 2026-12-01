@@ -181,9 +181,42 @@ async def test_a_redirect_outside_the_agents_navigate_gets_no_cookies() -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_earlier_pages_navigation_during_the_navigate_adds_nothing() -> None:
+    # The agent asked for example.com/safe. Before its own request goes out, the page the
+    # tab was on sends the tab to example.com/bounce, which redirects to app.example.com:
+    # that answer is another navigation's, so app.example.com is not added by it. The
+    # agent's own request, answered with the same redirect, adds it.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, "https://example.com/safe")
+    await guard.on_event(TAB, SID, _hop("https://example.com/bounce", PAGE))
+    await guard.on_event(TAB, SID, _redirect())
+    assert provider.asked == [] and relay.methods("Storage.setCookies") == []
+    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    await guard.on_event(TAB, SID, _hop("https://EXAMPLE.com:443/safe#top", PAGE))
+    assert guard._requested[TAB] == {"example.com", "app.example.com"}
+
+
+@pytest.mark.asyncio
+async def test_the_ops_reopen_of_the_url_it_asked_for_follows_the_chain_again() -> None:
+    # example.com bounces to sign-in first. Signed, the op opens the same URL again, and
+    # example.com now redirects to app.example.com, which bounces in turn.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, "https://example.com/")
+    await guard.on_event(TAB, SID, _hop("https://example.com/", SIGN_IN_URL))
+    await guard.on_event(TAB, SID, _hop("https://example.com/", PAGE))
+    await guard.on_event(TAB, SID, _redirect())
+    origins = [asked[1] for asked in provider.asked]
+    assert origins == ["https://example.com", "https://app.example.com"]
+    assert [o["outcome"] for o in guard.take(TAB)] == ["signed_in", "signed_in"]
+
+
+@pytest.mark.asyncio
 async def test_a_redirect_judged_as_its_op_ends_leaves_the_next_op_alone() -> None:
-    # The op ends, and the next navigate starts, while a redirect off the lists is still
-    # being judged: that answer neither adds to nor ends the next op's chain.
+    # The op ends, and the next navigate starts, while a redirect of the first op is
+    # still being judged: that answer neither adds to the next op's hosts nor tells its
+    # chain which URL comes next.
     import asyncio
 
     relay, provider = Relay(), Provider()
@@ -197,12 +230,13 @@ async def test_a_redirect_judged_as_its_op_ends_leaves_the_next_op_alone() -> No
 
     guard.browse_denied = slow_ceiling
     guard.begin(TAB, "https://example.com/")
-    off_list = _hop("https://example.com/", "https://example.org/")
-    judged = asyncio.ensure_future(guard.on_event(TAB, SID, off_list))
+    judged = asyncio.ensure_future(guard.on_event(TAB, SID, _hop("https://example.com/", PAGE)))
     await asyncio.wait_for(asked.wait(), _HANG)
     guard.end(TAB)
     guard.begin(TAB, "https://example.com/")
     release.set()
     await asyncio.wait_for(judged, _HANG)
-    assert guard._requested[TAB] == {"example.com"} and TAB in guard._redirecting
     assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
+    # The first op's redirect named PAGE; in the next op an answer to PAGE is no hop.
+    await guard.on_event(TAB, SID, _hop(PAGE, "https://www.example.com/"))
+    assert guard._requested[TAB] == {"example.com"}
