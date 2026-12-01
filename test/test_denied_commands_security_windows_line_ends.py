@@ -54,9 +54,21 @@ _SECOND_LINE_TO_SELF = [
     'Write-Output "$(echo a \\\nssh -p 22 localhost id)"',
     'echo "`echo a \\\nssh -p 22 localhost id`"',
     # A PowerShell backtick escapes the ``)`` so the ``$( )`` is still open and the next line
-    # runs inside it; the floor does not parse that boundary, it refuses on the ``$`` in the
-    # double-quoted span so the escape cannot matter.
+    # runs inside it; the Windows reading splits every continuation outside single quotes, so the
+    # escape cannot matter.
     'Write-Output "$(Write-Output x`) \\\nssh -p 22 localhost id)"',
+    # A bash backslash before ``$(`` is literal to PowerShell, which still runs the subexpression;
+    # the Windows reading splits it anyway because the continuation is not inside single quotes.
+    'echo "\\$(echo a \\\nssh -p 22 localhost id)"',
+    # An inner ``(echo x)`` group does not end PowerShell's ``$( )``; the continuation after it is
+    # still outside single quotes, so the Windows reading splits and refuses it.
+    'echo "$( (echo x); echo "x"; echo a \\\nssh -p 22 localhost id)"',
+    # DECLARED Windows-only over-refusals: a self-shaped program on the line after a continuation
+    # inside a ``bash -c`` double-quoted payload. bash folds the continuation and the program is a
+    # printf operand, so Linux allows it; the Windows reading refuses every continuation outside
+    # single quotes, so these are refused on Windows and documented in the PR body.
+    'bash -c "printf x\\\ns?h localhost"',
+    'bash -c "printf x\\\nssh -p 22 localhost id"',
 ]
 
 
@@ -82,16 +94,13 @@ def test_on_windows_the_line_after_a_trailing_backslash_is_refused(cmd, _floor_m
     + [
         (True, "echo a \\\nssh -p 22 example.com id"),
         (True, "echo 'a \\\nssh -p 22 localhost id'"),
-        # A continuation INSIDE double quotes is folded by bash on every OS, and PowerShell
-        # and cmd keep it as string content, not a new statement, so the line after it is a
-        # command on no OS and stays allowed on Windows too. The executed-scripts row
-        # ``bash -c "printf x\<newline>s?h localhost"`` is the same shape: the self-shaped glob
-        # is a printf operand once the quoted continuation folds, not a program.
+        # The Windows reading splits a continuation after a double-quoted OPERAND too, but the
+        # self reference then stays a quoted argument of ``echo``, a command on no OS: when the
+        # split line is not itself run, the floor still allows it. (A ``bash -c`` payload, by
+        # contrast, IS run, so its printf rows are refused above.)
         (True, 'echo "a \\\nssh -p 22 localhost id"'),
-        (True, 'bash -c "printf x\\\ns?h localhost"'),
-        (True, 'bash -c "printf x\\\nssh -p 22 localhost id"'),
-        # A plain ``$`` expansion in a double-quoted operand (no command substitution) runs no
-        # command on any shell, so the line stays allowed, the same verdict live main gives.
+        # A plain ``$`` expansion in a double-quoted ``echo`` operand runs no command on any
+        # shell, so the line stays allowed, the same verdict live main gives.
         (True, 'echo "$x \\\nssh -p 22 localhost id"'),
         # Single quotes hand the script to bash, which joins the lines.
         (True, "bash -c 'echo a \\\nssh -p 22 localhost id'"),

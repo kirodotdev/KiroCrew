@@ -37,7 +37,7 @@ from kiro_crew.sel import SecurityEvent, SecurityEventLog
 
 from .deny_gate_nesting import _DEPTH_NOTE, _DEPTH_REFUSAL, _nested_past_cap
 from .redaction_switch import always_scan
-from .shell_commands import heredoc_text_spans, sharing_views
+from .shell_commands import _double_quoted_substitution_spans, heredoc_text_spans, sharing_views
 from .text_redaction import redact_and_truncate
 
 if TYPE_CHECKING:
@@ -524,13 +524,9 @@ def _reentered_floor_hit(command: str) -> "tuple[str, str | None] | None":
 
 
 def _windows_line_ends(text: str) -> str:
-    """*text* with a newline after each backslash-newline continuation PowerShell and cmd read
-    as a statement break where bash joins the lines. A continuation is left joined only inside a
-    double-quoted span that holds no ``$`` and no backtick: that is a plain operand bash folds
-    on every OS and the shells keep as string, so no OS runs the next line as a command. A ``$``
-    or backtick in the span (a live expansion or substitution), an unquoted continuation, or a
-    span that never closes all split, so the floor refuses the next line. A body the joined
-    reading reads as data (``_heredoc_data_view``) is blanked; each body is walked on its own."""
+    """*text* with a newline after each backslash that escapes a newline outside single quotes,
+    where PowerShell and cmd end a statement and bash joins the lines. A body the joined reading
+    reads as data (``_heredoc_data_view``) is blanked; each body's quotes pair only inside it."""
     held = "\r" in text or any("<<" in ln and ln.endswith("\\") for ln in text.split("\n"))
     view = text if held else _submodule("argv_floor")._heredoc_data_view(text)
     spans = sorted(heredoc_text_spans(text))
@@ -538,79 +534,13 @@ def _windows_line_ends(text: str) -> str:
     for start, end in spans:  # a nested body lies in its outer one
         outside[start:end] = [c if c == "\n" else " " for c in text[start:end]]
     parts = [(0, "".join(outside))] + [(start, text[start:end]) for start, end in spans]
-    ends: "set[int]" = set()
-    for a, p in parts:
-        ends |= _windows_split_offsets(p, a)
+    walk, ends = _submodule("shell_normalizer")._iter_shell_chars, set()
+    for a, p in parts:  # appended to: bash reads a double-quoted ``$( )`` body in new quotes
+        for at, end, proven in _double_quoted_substitution_spans(p):
+            parts.append((a + at + 2, p[at + 2 : end - proven]))
+            p = p[: at + 2] + " " * len(parts[-1][1]) + p[end - proven :]
+        ends |= {a + s.offset for s in walk(p) if s.text == "\\\n" and s.state != 1}
     return "".join(c + "\n" * (c == "\\" and i in ends) for i, c in enumerate(view))
-
-
-def _windows_split_offsets(p: str, base: int) -> "set[int]":
-    """Offsets (into the whole text, via *base*) of the backslash of each backslash-newline
-    continuation the Windows reading must SPLIT, in one linear forward pass over part *p*.
-
-    A continuation stays JOINED only inside a top-level double-quoted span that holds no ``$`` and
-    no backtick: a plain operand bash folds on every OS and PowerShell and cmd keep as string. A
-    depth stack keeps a ``$( )`` or backtick substitution body OPAQUE for the outer quote parity,
-    so a quote inside it does not toggle the outer span. A continuation inside any substitution,
-    in a double-quoted span that holds a ``$`` or backtick, unquoted, or in a span the pass cannot
-    close all SPLIT (refuse). No substitution boundary is matched against PowerShell's escaping:
-    the test is the PRESENCE of ``$``/backtick, not the body's extent, so it fails closed."""
-    out: "set[int]" = set()
-    stack: "list[list]" = (
-        []
-    )  # frames, innermost last: [kind, has_sub]; kind in {'"', "'", '$(', '`'}
-    i, n = 0, len(p)
-    while i < n:
-        ch = p[i]
-        top = stack[-1][0] if stack else None
-        if top == "'":  # single quotes: nothing is special, not even a backslash
-            if ch == "'":
-                stack.pop()
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:  # a backslash escapes the next char outside single quotes
-            if p[i + 1] == "\n":  # a continuation: joined only in a clean top-level operand
-                clean = (
-                    bool(stack)
-                    and stack[-1][0] == '"'
-                    and not stack[-1][1]
-                    and not any(f[0] in ("$(", "`") for f in stack)
-                )
-                if not clean:
-                    out.add(base + i)
-            i += 2
-            continue
-        if ch == "'":
-            if top != '"':  # a ``'`` inside double quotes is literal
-                stack.append(["'", False])
-            i += 1
-            continue
-        if ch == '"':
-            stack.pop() if top == '"' else stack.append(['"', False])
-            i += 1
-            continue
-        if ch == "`":
-            if top == '"':
-                stack[-1][1] = True
-            stack.pop() if top == "`" else stack.append(["`", False])
-            i += 1
-            continue
-        if ch == "$":
-            if top == '"':
-                stack[-1][1] = True
-            if i + 1 < n and p[i + 1] == "(":
-                stack.append(["$(", False])
-                i += 2
-                continue
-            i += 1
-            continue
-        if ch == ")":
-            if top == "$(":
-                stack.pop()
-            i += 1
-            continue
-        i += 1
-    return out
 
 
 def _windows_ssh_self_hit(
