@@ -36,6 +36,7 @@ AUTO_SHARE = True
 
 #: The real rebuild hook, kept before the fixture below replaces it for every test.
 _REAL_REFRESH = auto_share.refresh_agent_specs
+_REAL_FINGERPRINT = auto_share.mcp_sources_fingerprint
 
 
 @pytest.mark.parametrize(
@@ -685,6 +686,50 @@ def test_a_failed_rebuild_is_retried_on_the_next_poll(tmp_path, toggle_home, mon
     _run_watch(orch, _wait)
 
     assert rebuilds == ["rebuild", "rebuild"]
+
+
+@pytest.mark.parametrize(
+    ("after", "rebuilds"),
+    [
+        ({"PROBE_URL": "${PROBE_URL}", "AIM_CREDS_AGENT_INJECTION": "launch-2"}, 0),
+        ({"PROBE_URL": "${OTHER_URL}", "AIM_CREDS_AGENT_INJECTION": "launch-2"}, 1),
+        ({"PROBE_URL": "${PROBE_URL}"}, 1),
+    ],
+    ids=["the-launch-nonce-alone", "another-env-value-too", "the-nonce-key-removed"],
+)
+def test_only_a_real_edit_to_an_mcp_file_rebuilds_the_specs(
+    tmp_path, toggle_home, monkeypatch, after, rebuilds
+):
+    """A launcher re-stamps one env value on every launch; only a real edit rebuilds."""
+    from kiro_crew import agent
+
+    _agents(toggle_home, a={"srv": {"command": _APPROVED_CMD, "args": []}})
+    source = tmp_path / "settings-mcp.json"
+
+    def _write(env: dict) -> None:
+        entry = {"command": "probe-mcp", "env": env}
+        source.write_text(json.dumps({"mcpServers": {"probe": entry}}), encoding="utf-8")
+
+    _write({"PROBE_URL": "${PROBE_URL}", "AIM_CREDS_AGENT_INJECTION": "launch-1"})
+    rebuilt: list[str] = []
+    monkeypatch.setattr(agent, "user_mcp_files", lambda: [source])
+    monkeypatch.setattr(auto_share, "mcp_sources_fingerprint", _REAL_FINGERPRINT)
+    monkeypatch.setattr(
+        auto_share, "refresh_agent_specs", lambda: rebuilt.append("rebuild") or True
+    )
+    orch = _watch_orch([])
+    polls = {"n": 0}
+
+    async def _wait(_secs):
+        polls["n"] += 1
+        if polls["n"] == 1:
+            _write(after)
+        elif polls["n"] == 3:
+            raise _StopWatch
+
+    _run_watch(orch, _wait)
+
+    assert len(rebuilt) == rebuilds
 
 
 def test_a_rebuild_that_never_writes_does_not_stop_the_watch(tmp_path, toggle_home, monkeypatch):
