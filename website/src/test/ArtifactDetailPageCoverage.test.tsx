@@ -76,6 +76,7 @@ vi.mock('../hooks/useArtifactPopouts', () => ({
     bringBack: (s: string) => { popoutCalls.push(`back:${s}`) },
   }),
 }))
+beforeEach(() => { poppedOut = false })
 
 // Monaco never mounts under jsdom, so stand in a textarea for the editable body
 // and one activate button per comment (the real overlay's click target).

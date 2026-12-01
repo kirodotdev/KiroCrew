@@ -406,6 +406,7 @@ beforeEach(() => {
   gridProps = null
   memoryChipProps = null
   chatSettings = { contentWidth: 'compact' }
+  mockTerminalPopoutOpen = false
   localStorage.clear()
   sessionStorage.clear()
   for (const k of Object.keys(apiMocks)) delete apiMocks[k]
