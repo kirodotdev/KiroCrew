@@ -303,6 +303,9 @@ def _list_tools() -> list[dict[str, Any]]:
                         "refuses a closed session as unknown slot. "
                         "ctx.send_to_session() on a name no session uses yet "
                         "opens a new session for this cron. "
+                        "ctx.close_session() closes a session this cron created "
+                        "once its work is done (archived to History, its agent "
+                        "session ended; a running turn is stopped). "
                         "When set, 'message' is passed to the script as ctx.message "
                         "(used for arguments) rather than being sent to an LLM.",
                     },
