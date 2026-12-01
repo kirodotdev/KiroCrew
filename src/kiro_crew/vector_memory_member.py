@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import memory_lesson_dedup as lesson_dedup
 from kiro_crew import memory_record_metadata as record_meta
+from kiro_crew import memory_record_position as record_position
 from kiro_crew import memory_schema, memory_stores, platform_compat, sqlite_wal
 from kiro_crew.lesson_validation import (
     contains_volatile_lesson_fact,
@@ -533,6 +534,7 @@ def apply_consolidation(
     facets: memory_schema.MemoryFacets | None = None,
     kind_routing: KindRouting | None = None,
     lesson_dedup_mode: str = "off",
+    generation: int = 0,
 ) -> dict:
     """Publish one extracted span, its provenance and retry receipt atomically.
 
@@ -550,6 +552,11 @@ def apply_consolidation(
     (:mod:`kiro_crew.memory_lesson_dedup`): a lesson that is a textual copy of a
     live one is counted, and under ``enforce`` not written; every new lesson row
     is queued for the vector step the embedding backfill runs.
+
+    *generation* is the transcript's ``rotation_generation`` when the span was
+    read. With the first and last rows of *messages* it is stored as each written
+    record's position (:mod:`kiro_crew.memory_record_position`), in the same
+    transaction, so ``memory_recall`` ``open`` can find the span again.
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
@@ -826,6 +833,17 @@ def apply_consolidation(
                 lesson_dedup.record_in_transaction(
                     self.db, dedup, session_key=session_key, kept=new_lessons
                 )
+            record_position.record_in_transaction(
+                self.db,
+                record_position.span_position(
+                    source_id=source_id,
+                    session_key=session_key,
+                    generation=generation,
+                    messages=messages,
+                ),
+                [f"key:{key}" for key in fresh["fact"] + fresh["directive"]] + fresh["episode"],
+                _now_iso(),
+            )
             self.db.execute(
                 "INSERT INTO memory_consolidations VALUES (?,?,?,?,?,?)",
                 (

@@ -65,6 +65,7 @@ class _RecordingStore:
             facets,
             kind_routing=None,
             lesson_dedup_mode="off",
+            generation=0,
         ):  # noqa: ANN001
             receipts[source_id] = {
                 "source_total": source_total,

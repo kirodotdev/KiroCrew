@@ -2970,6 +2970,9 @@ archived instead of being permanently deleted:
   stat signature. Retention still applies: archives past
   `session.archive_retention_days` are deleted, and the history behind them
   becomes unreachable again — pageable-rotated-history is best-effort by design.
+  The same corpus is what `memory_recall` `open` reads to find a member memory's
+  source span by its stored first and last `ts`, so a rotation between the write
+  and the read does not move the span, and rows a rewrite discarded are not found.
 
 ### Pairing a session key with its files
 

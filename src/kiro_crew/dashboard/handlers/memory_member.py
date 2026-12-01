@@ -339,6 +339,10 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             return _error("The member's recorded memory is unavailable.", "store_unavailable", 503)
     if refusal is not None:
         return refusal
+    if request.query.get("mode") == "open":
+        from .memory_recall_open_route import open_response
+
+        return await open_response(request, state, name, vector_memory_for_store)
     query = request.query.get("q", "").strip()
     if not query or len(query) > MAX_RECALL_QUERY:
         return _error("A query of 1–2000 characters is required.", "invalid_memory_query")

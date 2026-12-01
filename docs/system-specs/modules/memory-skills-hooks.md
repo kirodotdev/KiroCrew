@@ -587,7 +587,38 @@ the process serving HTTP and the websocket would starve the event loop.
 For V2, `VectorMemoryStore.apply_consolidation` is the publication boundary.
 The original transcript snapshot determines a stable source span; the caller
 revalidates it after extraction. One immediate SQLite transaction publishes facts,
-correction proposals, episodes, lessons, history revisions, FTS and its receipt.
+correction proposals, episodes, lessons, history revisions, FTS, each written
+record's span position and its receipt.
+
+#### Opening a memory's source turns
+
+The span position (`memory_record_position.py`, table `memory_record_positions`,
+created on first write) is one row per record: the session key, the transcript's
+`rotation_generation` when the span was read, and the `ts` and `meta.mid` (where
+present) of the span's first and last rows. It holds no row index, because a
+size rotation renumbers rows; `ts` survives rotation and archiving. A later span
+that writes the same record moves its row. The model-authored `source_ref` quote
+stays in `memory_record_meta` and never replaces the span link. Memories written
+before the table existed, and all V1 memories, have no position.
+
+`memory_recall` `open` (`memory_recall_open.py`, behind `/api/memory/recall`, so
+the route's caller auth, temporary and read-block refusals, shared-user refusal and
+session-derived store all apply first) returns the live, eligible record, its
+quote, and the turns around its span: two recall-role turns of context on each
+side, at most 20 turns, each cut to 600 characters, a longer span keeping its
+first and last turns with the gap counted. A Bot's worker sessions carry the
+Bot's member and store in their own execution record, so their memories are the
+Bot's and their sessions are sources it may open. Turns are shown only when the
+SOURCE session still has a live transcript, is persistent (checked on the
+metadata line and again by `derive_messages_chained_full_with_keys` under the
+lock), is in the caller's workspace bucket, has an execution record naming the
+caller's store, and still holds the span's first and last rows. Otherwise the
+answer is the record and quote with "The original conversation is no longer
+available": a deleted or trashed session (archive segments left by a delete are
+never read for it), a rewritten span (regenerate, rewind and fork drops are not
+in the corpus), a temporary or incognito source, another Bot's or another
+workspace's session. A V1 store answers only that turns are shown for a Bot's
+own memory.
 Storage failure rolls back the whole pass, but a fact whose model-authored
 metadata fails validation affects only that fact
 (`memory_record_metadata.normalize_extracted_metadata`).

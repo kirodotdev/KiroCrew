@@ -33,6 +33,8 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
     from kiro_crew.memory_recall import recall_json
     from kiro_crew.memory_recall_filters import parse_filters
 
+    if args.get("mode") == "open":
+        return _memory_open(args)
     query = args.get("query")
     if not isinstance(query, str) or not query.strip() or len(query) > 2000:
         return "Error: query must contain 1–2000 characters"
@@ -61,6 +63,23 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
         result, ensure_ascii=False, context_cap=3000, mcp_envelope=True, model_facing=True
     )
     return f"{text}\n{warning}" if warning else text
+
+
+def _memory_open(args: dict[str, Any]) -> str:
+    """``memory_recall`` ``mode: open``: one memory and the turns it was recorded from."""
+    from kiro_crew.memory_recall_open_render import render_open
+
+    record_id = args.get("id")
+    if not isinstance(record_id, str) or not record_id.strip() or len(record_id) > 512:
+        return "Error: open needs the id of one memory, as shown in [memory:<id>]"
+    session, refusal = mcp_core.require_strict_session_key(
+        "Error: memory recall requires an established session"
+    )
+    if not session:
+        return refusal
+    params = {"mode": "open", "id": record_id.strip()}
+    result = mcp_core._get("/api/memory/recall?" + urlencode(params), session_key=session)
+    return render_open(result)
 
 
 # Leaked tool-call markup leaves tags like ``</rule></invoke>`` at the ends of an

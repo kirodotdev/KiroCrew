@@ -1204,6 +1204,7 @@ async def _consolidate(
                         facets=facets,
                         kind_routing=kind_routing,
                         lesson_dedup_mode=lesson_dedup_mode,
+                        generation=generation_at_snapshot,
                     )
                     publication.mark_committed()
                     return applied

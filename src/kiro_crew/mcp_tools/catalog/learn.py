@@ -67,7 +67,11 @@ def schemas() -> list[dict[str, Any]]:
                 "latest, rows about a subject, newest first, when you need the most "
                 "recent record (the newest row is not proof it is still true); browse, "
                 "fact and lesson keys starting with the query, to see what is stored "
-                "under a topic."
+                "under a topic. "
+                "mode open with the id of one result ([memory:<id>]) returns that "
+                "memory, its quote and the conversation turns it was recorded from; "
+                "use it for why something was decided or what exactly was said. "
+                "Turns are shown for a Bot's own memory only."
             ),
             "inputSchema": {
                 "type": "object",
@@ -75,14 +79,14 @@ def schemas() -> list[dict[str, Any]]:
                     "query": {"type": "string", "minLength": 1, "maxLength": 2000},
                     "mode": {
                         "type": "string",
-                        "enum": ["auto", "words", "meaning", "exact", "latest", "browse"],
+                        "enum": ["auto", "words", "meaning", "exact", "latest", "browse", "open"],
                     },
+                    "id": {"type": "string", "minLength": 1, "maxLength": 512},
                     "kind": {"type": "string", "enum": ["fact", "episode", "lesson"]},
                     "since": {"type": "string", "maxLength": 64},
                     "until": {"type": "string", "maxLength": 64},
                     "as_of": {"type": "string", "maxLength": 64},
                 },
-                "required": ["query"],
                 "additionalProperties": False,
             },
         },
