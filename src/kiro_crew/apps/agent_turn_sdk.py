@@ -210,18 +210,14 @@ def _covering_apps(key: str) -> list[str]:
 def _app_installed(name: str) -> bool:
     """Whether app *name* has an install record. Blocking; raises when that cannot be told.
 
-    The record test ``apps.manager_records._recorded_app_names`` lists an app by: a
+    The record test ``apps.manager._recorded_app_names`` lists an app by: a
     regular ``installed.json`` in its folder. A missing record is no app; any other
     error reading it is not an answer.
     """
     import os
     import stat
 
-    from kiro_crew.apps.manager_records import (
-        _MISSING_RECORD_ERRNOS,
-        INSTALLED_META_FILENAME,
-        app_dir,
-    )
+    from kiro_crew.apps.manager import _MISSING_RECORD_ERRNOS, INSTALLED_META_FILENAME, app_dir
 
     try:
         record = os.stat(app_dir(name) / INSTALLED_META_FILENAME)
