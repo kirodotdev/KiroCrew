@@ -249,6 +249,12 @@ jobs:
               - 'packaging/desktop-bytecode.sh'
               # Run by build_backend to make bin/ console scripts relocatable.
               - 'packaging/relocate_posix_scripts.py'
+              # Run by build_backend to write the bundle's Python notices.
+              - 'packaging/python_notices.py'
+              - 'packaging/python-licenses/**'
+              # Run by stage_kas_bundle to write the bundled engine's notices.
+              - 'packaging/kas_notices.py'
+              - 'packaging/kas-licenses/**'
               - 'scripts/stamp-distribution.sh'
               # The smoke install itself: a change to it must run it once.
               - 'scripts/smoke-linux-packages.sh'
@@ -2198,11 +2204,6 @@ jobs:
         group: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       SHARD_COUNT: 8
-      # windows-latest subprocess spawn + filesystem latency is slow and
-      # highly variable; the md_notebook git-ops default (30s) intermittently
-      # times out on plain `git add` here (#1673). Give git invocations a
-      # wider budget on this job only.
-      MDNB_GIT_TIMEOUT_SEC: 120
       KIROCREW_TMP_RESIDUE_STRICT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2345,6 +2346,25 @@ jobs:
           CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
         run: python scripts/ci_main_red_skip.py summary
 
+      - name: List the files this pull request changed
+        # For the shard retry: a pull request's own test must pass without a
+        # retry, so the plugin retries nothing when a failed test is in one of
+        # these files, or is set up by a conftest.py or a helper module among
+        # them. HEAD is the pull request's merge commit and HEAD^1 its base,
+        # which the checkout keeps. If the list cannot be written there is no
+        # file, and the plugin then retries nothing.
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          CHANGED_FILE: ${{ runner.temp }}/ci-shard-retry-changed.txt
+        run: |
+          # The first line is the marker the plugin requires, so an empty list
+          # is told from a file that was never written.
+          if ! { echo "# files this pull request changed"; git -c core.quotepath=off diff --no-renames --name-only HEAD^1 HEAD; } > "$CHANGED_FILE"; then
+            rm -f "$CHANGED_FILE"
+            echo "::warning::could not list the changed files; the shard retry is off for this shard."
+          fi
+
       # Same experiment and contract as backend-test's prewarm step (#39368),
       # with the Windows pin file and the test step's shell. --compile-product
       # also compiles every module under src/ to the import cache under the same
@@ -2409,6 +2429,19 @@ jobs:
           REDUCED_SHA256: ${{ needs.changes.outputs.reduced_windows_sha256 }}
           # Node ids red on main, deselected by scripts.ci_main_red_skip.
           CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
+          # The shard retry (scripts/ci_shard_retry.py): 1 to 5 failed tests are
+          # run once more in a serial pass, and the job is green only when each
+          # of them passes it. The plugin does nothing unless the event is
+          # `pull_request`, so push and merge-queue runs show every failure.
+          # Removing the CI_SHARD_RETRY line turns the retry off.
+          CI_SHARD_RETRY: "1"
+          CI_SHARD_RETRY_EVENT: ${{ github.event_name }}
+          CI_SHARD_RETRY_RECORD: ${{ runner.temp }}/ci-shard-retry.jsonl
+          CI_SHARD_RETRY_SHARD: windows-${{ matrix.group }}
+          CI_SHARD_RETRY_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Written by "List the files this pull request changed". A failed test
+          # in one of those files is never retried, and with no list nothing is.
+          CI_SHARD_RETRY_CHANGED_FILES: ${{ runner.temp }}/ci-shard-retry-changed.txt
         run: |
           # Same as backend-test (#7296): the `python` matcher annotates any
           # traceback in the log, including one printed inside a warning, and
@@ -2450,6 +2483,12 @@ jobs:
           PROGRESS=(-p scripts.ci_pytest_progress --ci-progress-dir "$RUNNER_TEMP/pytest-progress")
           # Every invocation below also deselects the tests red on main, if any.
           PROGRESS+=(-p scripts.ci_main_red_skip)
+          # The shard retry (see CI_SHARD_RETRY above) is loaded by the corpus
+          # gates, the reduced run and the full suite. The leaf changed-files
+          # loop does not load it: on a test-only pull request that loop, run on
+          # every shard, is the flake check for the changed tests, and a retry
+          # would turn a test that fails on some shards green.
+          RETRY=(-p scripts.ci_shard_retry)
           # Reduced and leaf arms as in backend-test: subset lists reach pytest
           # as --file-shard-targets=PATH, never as arguments; the changed leaf
           # files run unsharded on every job, the corpus gates sharded once.
@@ -2478,7 +2517,7 @@ jobs:
             if [ "${#GATES[@]}" -gt 0 ]; then
               printf '%s\n' ${GATES[@]+"${GATES[@]}"} > "$RUNNER_TEMP/leaf-gates.txt"
               echo "::group::leaf corpus gates (${#GATES[@]} file(s), shard ${{ matrix.group }}/$SHARD_COUNT)"
-              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
                 --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
                 --file-shard-targets="$RUNNER_TEMP/leaf-gates.txt" \
                 --file-shard-targets-sha256="$LEAF_GATES_SHA256"
@@ -2495,17 +2534,22 @@ jobs:
             exit 0
           fi
           if [ "$REDUCED" = "true" ]; then
-            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
               --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
               --file-shard-targets="$TARGETS_FILE" \
               --file-shard-targets-sha256="$REDUCED_SHA256"
             exit 0
           fi
           python -m pytest -p scripts.ci_pytest_progress -p scripts.ci_file_shards -p scripts.ci_main_red_skip \
+            -p scripts.ci_shard_retry \
             --ci-progress-dir "$RUNNER_TEMP/pytest-progress" \
-            -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+            -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv and not static_scan" \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
             --file-shard-pins scripts/ci_file_shard_pins_windows.txt
+        # The full-suite run deselects `static_scan` (test/static-scan-tests.txt): a test
+        # that reads the checkout as text gives Linux's verdict here too, and Linux runs it.
+        # The reduced and leaf runs above keep it. They hold only a PR's own files, so a
+        # shard of them could be left with nothing to run, and pytest's exit 5 would fail it.
         # Ordinary shards plus backend-test-ipv6 retain every Windows test.
         # Windows has no namespace sandbox, so `userns_available()` is False and every
         # sandbox-dependent test skips. Residual POSIX assumptions in
@@ -2528,6 +2572,26 @@ jobs:
         with:
           name: windows-pytest-progress-${{ matrix.group }}
           path: ${{ runner.temp }}/pytest-progress/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Summarize the shard retry
+        # Both counts and one line per retried test, on the job summary page.
+        if: ${{ always() }}
+        shell: bash
+        env:
+          CI_SHARD_RETRY_RECORD: ${{ runner.temp }}/ci-shard-retry.jsonl
+        run: python scripts/ci_shard_retry.py summary
+
+      - name: Upload the shard retry record
+        # One JSON line per retried test with its outcome, for the test
+        # selection ledger. Uploaded from a red shard too; a shard that retried
+        # nothing has no file.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-shard-retry-${{ matrix.group }}
+          path: ${{ runner.temp }}/ci-shard-retry.jsonl
           if-no-files-found: ignore
           retention-days: 7
 
@@ -2607,7 +2671,7 @@ jobs:
           for pass in $(seq 1 "$REPEAT"); do
             python -m pytest -q -n0 --timeout=120 -m ipv6_required \
               ${COVERAGE[@]+"${COVERAGE[@]}"} --junitxml="$RUNNER_TEMP/ipv6.xml" \
-              test/test_meetings_providers.py test/test_platform_compat.py test/test_platform_compat_listening_ports.py \
+              test/test_platform_compat.py test/test_platform_compat_listening_ports.py \
               2>&1 | tee "$COVERAGE_LOG"
             if [ "${COVERAGE[0]}" != "--no-cov" ]; then
               python scripts/ci/coverage_core.py check "$COVERAGE_LOG"
@@ -2619,7 +2683,7 @@ jobs:
 
           report = Path(os.environ["RUNNER_TEMP"]) / "ipv6.xml"
           cases = ElementTree.parse(report).findall(".//testcase")
-          assert len(cases) == 5, f"Expected five native IPv6 cases, got {len(cases)}"
+          assert len(cases) == 2, f"Expected two native IPv6 cases, got {len(cases)}"
           skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
           expected_skips = [] if os.environ["RUNNER_OS"] == "Windows" else [
               "test_windows_finds_real_ipv6_loopback_listener"
@@ -3163,12 +3227,6 @@ jobs:
       - name: Install dependencies
         run: uv pip install --system -e ".[voice,desktop]" --group dev
 
-      - name: Widen git-operation timeout (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          echo "MDNB_GIT_TIMEOUT_SEC=120" >> "$GITHUB_ENV"
-
       - name: Select test files to repeat
         id: scope
         env:
@@ -3339,6 +3397,8 @@ jobs:
             test/test_session_masks_real_sandbox.py \
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
+            test/test_scratch_root_seal_real_sandbox.py \
+            test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             src/kiro_crew/apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py \
             src/kiro_crew/apps/builtins/ops_mission_control/tests/test_schedule_file.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \

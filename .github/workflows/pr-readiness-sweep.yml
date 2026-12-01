@@ -104,10 +104,10 @@ on:
   schedule:
     # Every 5 minutes, which is the shortest cadence GitHub schedules. This is
     # the verdict's delivery latency: a lane that completes waits at most one
-    # tick plus the publish lag below before its recompute is dispatched. The
-    # cost is bounded by the heads that CHANGED, not by the open set -- the
-    # GraphQL scan is a handful of requests on its own pool, and a recompute is
-    # dispatched only where a monitored check completed after the verdict.
+    # tick plus the publish lag below before its recompute is dispatched.
+    # Dispatches are bounded by the heads whose verdict the stale test below
+    # finds out of date; the GraphQL scan, on its own pool, reads the whole
+    # open set on every run.
     - cron: "*/5 * * * *"
   workflow_dispatch: {}
 
@@ -147,9 +147,13 @@ jobs:
     # organization, so a fork running its own copy cannot reach it and would
     # wait forever for a runner. The `||` leg keeps a fork on the hosted image.
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
-    # Headroom for the larger dispatch volume: a real backlog can now be drained
-    # in a single sweep (see MAX_DISPATCH), so the job may fire many recomputes.
-    timeout-minutes: 15
+    # Sized from measured runs. At about 750 open pull requests the GraphQL scan
+    # takes 6-12 minutes and the per-PR pass 3-5 more, both growing with the
+    # open set, and a full MAX_DISPATCH drain of 200 adds about 6-7 at ~2 s a
+    # dispatch. Recomputes are dispatched only after the scan and the pass, so a
+    # run cut off before then dispatches none; the cap sits well above the
+    # slowest run.
+    timeout-minutes: 30
     steps:
       # Measurement only: counts this job's GitHub API calls by kind so the
       # shared GITHUB_TOKEN quota can be attributed per workflow. Every later
@@ -516,7 +520,7 @@ jobs:
           # had nothing else left to correct it.
           #
           # GraphQL bills against a SEPARATE pool and carries all three facts in
-          # one query, so the whole scan is now a handful of requests and the
+          # one query, so the whole scan stays off the REST pool and the
           # sweep no longer competes with the lanes it exists to unfreeze. The
           # scanner pages 25 pull requests at a time, which is measured rather
           # than tidy: with each PR's rollup contexts attached, `first: 100` and

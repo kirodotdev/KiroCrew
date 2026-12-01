@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew.config.resolution as _resolution
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.aws_project_profiles import coerce_project_profiles
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config import migration as _migration
@@ -190,7 +190,8 @@ def _recording_config_reader(
     exactly as ``config_content_stamp`` reads it. A name that does not exist reads as
     missing without opening it, as the plain loader did. For the *overlay*, a name that
     is not a regular file reads as missing (no overlay), and a world-writable one is
-    reported.
+    reported. The read retries the Windows sharing-violation window, so only a read
+    still refused after it reaches the caller's ``_mark_file_degraded``.
     """
 
     def _read(p: Path) -> bytes:
@@ -207,7 +208,7 @@ def _recording_config_reader(
                     st_mode & 0o777,
                     p,
                 )
-        seen.append(read_config_text(p).encode("utf-8"))
+        seen.append(retry_read_sharing_window(lambda: read_config_text(p), p).encode("utf-8"))
         return seen[-1]
 
     return _read

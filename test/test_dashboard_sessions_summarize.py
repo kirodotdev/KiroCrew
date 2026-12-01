@@ -175,7 +175,7 @@ class TestSessionsSummarizeHandler:
         sig = log.session_mtime("alpha")
         assert sig is not None
         log.set_cached_summary("alpha", "Private cached summary", sig)
-        log.update_metadata("alpha", {"memory_mode": "incognito"})
+        await asyncio.to_thread(log.update_metadata, "alpha", {"memory_mode": "incognito"})
         created: list = []
 
         async with TestClient(TestServer(_make_app(log, "unused", created))) as c:

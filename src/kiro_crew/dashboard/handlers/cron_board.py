@@ -267,6 +267,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # persistent session on a job the user set to ephemeral.
                 "persistent_session": j.persistent_session,
                 "new_chat_per_run": j.new_chat_per_run,
+                # Same reason: the edit form's switch would read "resume" and a
+                # save would turn a "fresh" job back.
+                "on_tab_close": j.on_tab_close,
                 # The edit form's auto-pause field reads it so a save shows the
                 # job's real limit; 0 means the job never auto-pauses.
                 "auto_pause_after_failures": j.auto_pause_after_failures,

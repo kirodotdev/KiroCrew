@@ -50,6 +50,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.tailnet import (
     POLICY_OFF_DETAIL,
     _cli_env,
@@ -269,8 +270,9 @@ def _classify(output: str) -> ResultCode:
     streams in view, incidental stdout text containing "operator" would flip a
     daemon-down failure to ``no_permission`` and attach a confidently wrong
     remedy. The two codes worth separating are the ones with different remedies:
-    a permission problem needs ``sudo`` or an ``--operator`` grant, while an
-    unreachable daemon needs it started or logged in.
+    a permission problem needs ``sudo`` or an ``--operator`` grant (possibly an
+    Administrator terminal on Windows), while an unreachable daemon needs it
+    started or logged in.
     """
     low = output.lower()
     if any(
@@ -295,6 +297,25 @@ def _classify(output: str) -> ResultCode:
     ):
         return "daemon_unavailable"
     return "failed"
+
+
+def _no_permission_hint() -> str:
+    """The remedy appended to a ``no_permission`` refusal, in this OS's terms.
+
+    Serve config is daemon state, so changing it needs root or a standing grant
+    for this user on Linux and macOS, and may need an elevated terminal on
+    Windows, where there is no ``sudo`` and PowerShell leaves ``$USER`` unset.
+    """
+    if platform_compat.IS_WINDOWS:
+        return (
+            " Changing serve configuration may need administrator rights: try "
+            "`tailscale serve …` from an Administrator terminal."
+        )
+    return (
+        " Changing serve configuration needs root or a standing grant: try "
+        "`sudo tailscale serve …`, or grant this user once with "
+        "`sudo tailscale set --operator=$USER`."
+    )
 
 
 def _find_proxy_target(node: Any, needles: tuple[str, ...]) -> bool:
@@ -683,14 +704,7 @@ def publish(
         code = _classify(err.strip() or out.strip())
         hint = ""
         if code == "no_permission":
-            # The single most likely refusal on Linux, and the one an operator
-            # cannot guess: serve config is daemon state, so it needs root or a
-            # standing grant for this user.
-            hint = (
-                " Changing serve configuration needs root or a standing grant: try "
-                "`sudo tailscale serve …`, or grant this user once with "
-                "`sudo tailscale set --operator=$USER`."
-            )
+            hint = _no_permission_hint()
         elif code == "daemon_unavailable":
             hint = " Check `tailscale status`; the daemon may be stopped or logged out."
         return ServeResult(False, code, (said or f"tailscale serve exited {rc}") + hint)
@@ -855,11 +869,7 @@ def unpublish(
         # appended to — never replace — the daemon's words.
         hint = ""
         if code == "no_permission":
-            hint = (
-                " Nothing was withdrawn. Changing serve configuration needs root "
-                "or a standing grant: try `sudo tailscale serve …`, or grant this "
-                "user once with `sudo tailscale set --operator=$USER`."
-            )
+            hint = " Nothing was withdrawn." + _no_permission_hint()
         elif code == "daemon_unavailable":
             hint = (
                 " Nothing was withdrawn. Check `tailscale status`; the daemon may "

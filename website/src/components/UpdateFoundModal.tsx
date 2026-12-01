@@ -274,7 +274,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
 
   // Gateway notes are fetched only when the modal actually opens: the status
   // frame deliberately omits the changelog blob, and GET /api/update/check
-  // runs a real check per call — affordable once per shown version, not per
+  // can run a real check per call — affordable once per shown version, not per
   // status tick.
   const { data: gwCheck } = useQuery({
     queryKey: ['update-found-notes', candidate?.version ?? ''],

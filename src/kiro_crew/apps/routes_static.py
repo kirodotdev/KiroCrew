@@ -84,10 +84,10 @@ _CONTENT_TYPES = {
 #: so the checked bytes are the bytes sent. The verified buffer and its response
 #: reader each hold at most this cap per permit; record validation is separate.
 #: Measured reality: the
-#: largest UI asset a bundled app in this tree ships is ~9 KB
-#: (``website/public/apps/agent-worlds/ui/index.mjs`` — the scaffold's vite
+#: largest UI asset a bundled app in this tree ships is ~4 KB
+#: (``website/public/apps/demo-app/ui/index.mjs``; the scaffold's vite
 #: config externalizes react/react-dom/the SDK, so bundles stay small). 8 MiB
-#: is ~900x that, matches the posture already accepted for ``_ART_MAX_BYTES``
+#: is ~2000x that, matches the posture already accepted for ``_ART_MAX_BYTES``
 #: in routes_art.py, and still clears any plausible self-bundled entry chunk. The one
 #: class it can refuse is the sourcemap of an app that bundles a very heavy
 #: dependency — a ``.map`` 404 degrades only devtools debugging of that app,

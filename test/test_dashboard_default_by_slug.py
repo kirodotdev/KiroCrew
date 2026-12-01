@@ -152,7 +152,7 @@ class TestTheSeam:
         """Its tab polls this read, so the no-page answer must not log on every poll."""
         with caplog.at_level(logging.WARNING, logger=instance.__name__):
             assert instance.default_instance("mate") is None
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == instance.__name__]
 
     def test_a_session_without_the_default_still_warns(
         self, builtin: Path, caplog: pytest.LogCaptureFixture

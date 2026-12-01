@@ -6,10 +6,10 @@ read/write path, namespace create/delete, the learnings view, the
 comment-posting background task, and the notification helpers a finished run
 pushes to the bell feed.
 
-Harness matches the app suite's ``test_run_endpoints.py`` exactly: the routes
-module is loaded by file path (the app dir is hyphenated and cannot be imported
-as a package), ``KIROCREW_HOME`` is pointed at a per-test tmp dir so nothing
-touches the operator's real data root, and the handlers are driven with a
+Harness matches the app suite's ``test_run_endpoints.py`` exactly: each test
+runs a private copy of the routes module (``backend_routes_helpers``), so its
+in-memory run registry starts empty, ``KIROCREW_HOME`` is pointed at a per-test
+tmp dir so nothing touches the operator's real data root, and the handlers are driven with a
 minimal fake request rather than a live aiohttp client -- they only read
 ``request.method`` / ``request.query`` / ``request.match_info`` /
 ``request.json()``, so no socket is ever bound.
@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import importlib.util
 import json
 import os
 import sys
@@ -32,25 +31,17 @@ from pathlib import Path
 import pytest
 from aiohttp import web
 
+from kiro_crew.apps.builtins.code_review_sage.tests.backend_routes_helpers import (
+    _load_routes_module,
+)
 from kiro_crew.apps.builtins.code_review_sage.tests.fixtures import OwnerRequest
 
 _APP_ROOT = Path(__file__).resolve().parent.parent
-_ROUTES = _APP_ROOT / "backend" / "routes.py"
 if str(_APP_ROOT) not in sys.path:
     sys.path.insert(0, str(_APP_ROOT))
 
 from sage_lib import learning  # noqa: E402  (app root added to sys.path above)
 from sage_lib import store  # noqa: E402
-
-
-def _load_routes_module():
-    """Fresh module instance so the in-memory run registry starts empty."""
-    spec = importlib.util.spec_from_file_location(
-        "sage_backend_routes_cov_under_test", str(_ROUTES))
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 class _Req(OwnerRequest):

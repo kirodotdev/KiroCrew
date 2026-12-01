@@ -207,7 +207,7 @@ export function useWebSocket() {
             slot, role: 'permission',
             content: `[${a.source || 'agent'}] ${a.tool || 'Unknown'}`,
             ts: String(a.ts || Date.now() / 1000),
-            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}) },
+            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}), ...(a.aws_first_use ? { aws_first_use: '1' } : {}) },
           }))
         }
       })
@@ -347,9 +347,12 @@ export function useWebSocket() {
             // A skill candidate (new or an update proposal) was just staged for
             // review. Refresh the pending queue so an already-open Skills tab
             // shows it without a reload; ['skills'] is invalidated too because
-            // the panel's visibility depends on the pending count.
+            // the panel's visibility depends on the pending count. The overlap
+            // audit is re-read as well, so the new candidate gets its
+            // related-skill hints and existing rows drop stale ones.
             queryClient.invalidateQueries({ queryKey: ['skills-pending'] })
             queryClient.invalidateQueries({ queryKey: ['skills'] })
+            queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
             break
           }
           case 'guide_update': {
@@ -529,7 +532,7 @@ export function useWebSocket() {
                 role: 'permission',
                 content: `[${data.source || 'agent'}] ${data.tool || 'Unknown'}`,
                 ts: String(data.ts || Date.now() / 1000),
-                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}) },
+                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}), ...(data.aws_first_use ? { aws_first_use: '1' } : {}) },
               }))
               // For spawn approvals, create a pending subagent entry instead of a toolLog approval.
               // Require an explicit slot from the event: falling back to activeSlot would
@@ -1224,7 +1227,7 @@ export function useWebSocket() {
 
     ws.onclose = (ev) => {
       if (socket.wsRef.current === ws) reconnectSnapshot.disarm()
-      socket.handleClose(ws, dispatch, voice.releaseVoiceOnSocketLoss, connect, ev?.code)
+      socket.handleClose(ws, dispatch, voice.releaseVoiceOnSocketLoss, connect, ev?.code, ev?.reason, ev?.wasClean)
     }
 
     ws.onerror = () => { /* onclose will fire */ }

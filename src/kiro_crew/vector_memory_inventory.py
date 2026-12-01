@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from kiro_crew import memory_schema
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 
@@ -150,22 +151,28 @@ def count_by_facet(
 def memory_stats(self: VectorMemoryStore) -> dict:
     """Return counts and sizes for dashboard display."""
 
+    from kiro_crew import memory_self_repair
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
     _HAS_FAISS = vm._HAS_FAISS
     _HAS_NUMPY = vm._HAS_NUMPY
 
-    row = self._fetch_one_locked(
-        "SELECT "
-        "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted=0) AS sem_active, "
-        "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted=1) AS sem_deleted, "
-        "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=0) AS ep_active, "
-        "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=1) AS ep_deleted, "
-        "(SELECT COUNT(*) FROM memory_events) AS events_count, "
-        "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=0 AND embedding IS NOT NULL) AS ep_with_vec, "
-        "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted=0 AND embedding IS NOT NULL) AS sem_with_vec"
-    )
-    assert row is not None  # a scalar-subquery SELECT always returns one row
+    def count() -> tuple[int, ...]:
+        row = self._fetch_one_locked(
+            "SELECT "
+            "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted=0) AS sem_active, "
+            "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted=1) AS sem_deleted, "
+            "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=0) AS ep_active, "
+            "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=1) AS ep_deleted, "
+            "(SELECT COUNT(*) FROM memory_events) AS events_count, "
+            "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=0 AND embedding IS NOT NULL) AS ep_with_vec, "
+            "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted=0 AND embedding IS NOT NULL) AS sem_with_vec"
+        )
+        assert row is not None  # a scalar-subquery SELECT always returns one row
+        return tuple(row)
+
+    # Kept until a write moves the change token; the index size below is read live.
+    row = _count_cache.cached_count(self, "stats", count)
     faiss_size = len(self._faiss_id_map) if self._faiss_id_map else 0
     return {
         "semantic_active": row[0],
@@ -182,4 +189,6 @@ def memory_stats(self: VectorMemoryStore) -> dict:
         # faiss and numpy); without it, retrieval falls back to an exact
         # stdlib cosine scan over the same stored embeddings.
         "faiss_available": _HAS_FAISS and _HAS_NUMPY,
+        # What the gateway's model-free row repairs have done in this store.
+        "self_repair": memory_self_repair.stats(self),
     }

@@ -24,7 +24,7 @@
  */
 import type { ChatMessage } from '../types'
 import { normalizeModelKey } from './model'
-import { canonicalKey } from '../providers/modelRegistry'
+import { canonicalKey, isFamilyAliasOf } from '../providers/modelRegistry'
 
 const SINGLE_PREFIX = '[Subagent completion event]'
 const BATCH_PREFIX = '[Subagent batch completion event]'
@@ -121,8 +121,11 @@ function headerOutcome(rest: string): { outcome: SubagentOutcome; note: string }
  * the canonical registry (#5339): a canonical key, an alias, or a
  * provider-prefixed id all fold to one key, so a config pin `claude-opus-4.8`
  * and a served `global.anthropic.claude-opus-4-8[1m]` are equal, while distinct
- * 1M/200K entries stay distinct. When both ids are in the registry, `reqKey ===
- * resKey` is the whole answer.
+ * 1M/200K entries stay distinct. When both ids are in the registry, they name
+ * the same model when their keys are equal, or when one side is a version-less
+ * family alias (`opus`) that the other side's registry row lists: the claude
+ * backend serves a `claude-opus-5-5` pin as `opus`, which the alias index files
+ * under the older Opus 4.8 row.
  *
  * UNREGISTERED IDS (GPT/DeepSeek/Qwen, future models) are absent from the
  * Anthropic-only registry, so `normalizeModelKey` leaves them at the lossless
@@ -148,7 +151,8 @@ export function isModelDowngrade(requestedModel: string, resolvedModel: string):
   if (reqKey === resKey) return false
   // The registry fold is authoritative when it recognizes BOTH sides: two
   // different canonical keys name genuinely different models (a real 1M/200K or
-  // kiro-distinct downgrade). When only ONE side resolves, comparing the
+  // kiro-distinct downgrade), bar the bare family alias handled below. When only
+  // ONE side resolves, comparing the
   // registry canonical key against the other side's raw string fold would mix
   // normal forms and can never match (e.g. pin `opus-4.8-1m` vs served
   // `us-anthropic-claude-opus-4-8-v1:0`), turning an honored version-suffixed pin
@@ -158,7 +162,14 @@ export function isModelDowngrade(requestedModel: string, resolvedModel: string):
   // form) — a missed downgrade is safer than a false one (#5394).
   const reqCanon = canonicalKey(req)
   const resCanon = canonicalKey(res)
-  if (reqCanon !== null && resCanon !== null) return reqCanon !== resCanon
+  if (reqCanon !== null && resCanon !== null) {
+    // A bare family alias (`opus`) resolves to the first row that lists it, so
+    // a pin whose own row lists the served alias, or a bare pin served a row
+    // that lists it, names the same model under two keys. The backend folds a
+    // pin onto that alias on the wire (`resolve_wire_model_id`).
+    if (isFamilyAliasOf(res, reqCanon) || isFamilyAliasOf(req, resCanon)) return false
+    return reqCanon !== resCanon
+  }
   // Raw string fold (lowercase, `.`->`-`), NOT the registry-canonical key, so
   // both sides share one normal form for the prefix/version-tail comparison.
   const rawFold = (s: string): string => s.toLowerCase().replace(/\./g, '-')
@@ -218,6 +229,12 @@ export interface ParsedSingleCompletion {
    *  the backend `resolvedModel` meta key; the card shows this and flags a
    *  downgrade when it differs from `requestedModel`. */
   resolvedModel: string
+  /** Cumulative credits as accounted, unrounded. Absent means "not reported",
+   *  not zero. Mirrors the backend `credits` meta key. */
+  credits?: number
+  /** Elapsed seconds, unrounded. Absent means "not reported". Mirrors the
+   *  backend `elapsed` meta key. */
+  elapsed?: number
   /** Everything after the header block — the agent's own output. */
   body: string
 }
@@ -237,6 +254,9 @@ export interface ParsedBatchCompletion {
   /** Results delivered so far (equals `total` on the final chunk). */
   delivered: number
   running: number
+  /** Sum of credits for the members this chunk delivers, not the whole wave.
+   *  Absent when no member reported a figure. A digest has no `elapsed`. */
+  credits?: number
   /** The per-agent digest lines, failures first. */
   body: string
 }
@@ -290,6 +310,12 @@ function splitAgentHeadBody(content: string): { head: string; body: string } {
 const OUTCOMES: ReadonlySet<string> = new Set<SubagentOutcome>(['ok', 'failed', 'stopped', 'interrupted'])
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const isStr = (v: unknown): v is string => typeof v === 'string'
+/** The backend presence rule (`emit_credits` / `emit_elapsed`): `credits` is a
+ *  finite number above zero, `elapsed` a finite number of zero or more. */
+const emittedCredits = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined
+const emittedElapsed = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
 
 /**
  * Reconstruct a parsed completion from the structured `meta.subagentCompletion`
@@ -321,6 +347,8 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
     // path so a status word the chip already renders is not repeated in-body.
     const note = isStr(d.note) ? d.note.trim() : ''
     const keptNote = note && !REDUNDANT_STATUS_RE.test(note) ? note : ''
+    const credits = emittedCredits(d.credits)
+    const elapsed = emittedElapsed(d.elapsed)
     return {
       kind: 'single',
       agentId: d.agentId,
@@ -329,6 +357,8 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
       task: isStr(d.task) ? d.task.trim() : '',
       requestedModel: isStr(d.requestedModel) ? d.requestedModel : '',
       resolvedModel: isStr(d.resolvedModel) ? d.resolvedModel : '',
+      ...(credits !== undefined ? { credits } : {}),
+      ...(elapsed !== undefined ? { elapsed } : {}),
       body: keptNote ? [keptNote, body].filter(Boolean).join('\n\n') : body,
     }
   }
@@ -337,6 +367,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
     if (!isInt(d.chunk) || !isInt(d.chunks) || !isInt(d.total)) return null
     if (typeof d.final !== 'boolean') return null
     const { body } = splitHeadBody(content)
+    const chunkCredits = emittedCredits(d.credits)
     if (d.final) {
       if (!isInt(d.ok) || !isInt(d.failed) || !isInt(d.stopped)) return null
       return {
@@ -350,6 +381,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
         total: d.total,
         delivered: d.total,
         running: 0,
+        ...(chunkCredits !== undefined ? { credits: chunkCredits } : {}),
         body,
       }
     }
@@ -365,6 +397,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
       total: d.total,
       delivered: d.delivered,
       running: d.running,
+      ...(chunkCredits !== undefined ? { credits: chunkCredits } : {}),
       body,
     }
   }

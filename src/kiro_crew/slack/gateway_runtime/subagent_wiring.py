@@ -353,13 +353,28 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         )
         return slot
 
-    _approve_subagent = self._interactive_approval("subagent", slot_resolver=_spawn_slot_resolver)
-    # A SECOND instance of the same callback, differing only in the
+    async def _approve_subagent(
+        event: LLMEvent, parent_session_key: str = ""
+    ) -> bool | HostSpawnDecision:
+        # A running child's tool prompt. An answer given with nobody asked comes
+        # back as the host's, so the parent's crew log does not record it as a
+        # person's. Built per request: a tool request's id is counted per
+        # connection, so two children can ask with the same one at once.
+        causes: list[str] = []
+        approve = self._interactive_approval(
+            "subagent",
+            slot_resolver=_spawn_slot_resolver,
+            on_host_decision=lambda _request_id, cause: causes.append(cause),
+        )
+        approved = await approve(event, parent_session_key)
+        return HostSpawnDecision(approved, causes[0]) if causes else approved
+
+    # The spawn gate's instance of the same callback, differing in the
     # unreachable behaviour. It is a separate closure because the one above is
-    # also wired as ``on_tool_approval``: a mid-run tool prompt has no
-    # terminal path that could report the refusal, so raising there would turn
-    # a recoverable park into a lost turn. It also reports the answers it gave
-    # with nobody asked, keyed by the request's unique ``spawn:<id>``.
+    # wired as ``on_tool_approval``: a mid-run tool prompt has no terminal path
+    # that could report the refusal, so raising there would turn a recoverable
+    # park into a lost turn. Its answers given with nobody asked are keyed by
+    # the request's unique ``spawn:<id>``.
     _host_decided: dict[str, str] = {}
     _approve_spawn_gate = self._interactive_approval(
         "subagent",

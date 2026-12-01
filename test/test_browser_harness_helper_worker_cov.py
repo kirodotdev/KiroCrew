@@ -420,3 +420,31 @@ def test_http_get_returns_the_page_text(site: str) -> None:
 def test_http_get_reads_at_most_its_cap_of_a_gzip_body(site: str) -> None:
     result = _http_get(f"{site}/big")["result"]
     assert result == "x" * helper_worker.HTTP_BODY_CAP_BYTES
+
+
+def _pinned_get(url: str, addresses: list[str]) -> dict[str, Any]:
+    kwargs = {"url": url, "timeout": 5.0, "addresses": addresses}
+    return helper_worker._handle(object(), {"id": 1, "helper": "http_get", "kwargs": kwargs})
+
+
+def test_http_get_dials_only_the_addresses_the_gateway_approved(site: str) -> None:
+    """The name is never looked up here: ``.invalid`` cannot resolve, the pin reaches the site."""
+    port = site.rsplit(":", 1)[1]
+    reply = _pinned_get(f"http://pinned.invalid:{port}/", ["::1", "127.0.0.1"])
+    assert reply["ok"] is True and reply["result"] == "<title>Example</title>"
+
+
+def test_http_get_with_no_approved_address_makes_no_direct_connection(site: str) -> None:
+    port = site.rsplit(":", 1)[1]
+    reply = _pinned_get(f"http://127.0.0.1:{port}/", [])
+    assert reply["ok"] is False and "approved address" in reply["error"]
+
+
+def test_http_get_through_a_proxy_is_not_pinned(site: str, monkeypatch: Any) -> None:
+    """A proxy reaches the host, so the pin does not redirect the proxy's own socket."""
+    for name in ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", site)
+    monkeypatch.setenv("HTTP_PROXY", site)
+    reply = _pinned_get("http://pinned.invalid/", [])
+    assert reply["ok"] is True and reply["result"] == "<title>Example</title>"

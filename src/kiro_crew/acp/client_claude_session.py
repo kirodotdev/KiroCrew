@@ -12,7 +12,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_held_project_servers``, ``_claude_inline_settings``, ``_claude_project_mcp_unreadable``,
 ``_claude_project_memory_loaded``, ``_claude_local_settings_excluded``, ``_claude_side_read_denies``,
-``_claude_tools_withheld_reason``,
+``_claude_start_response``, ``_claude_tools_withheld_reason``,
 ``_claude_worker_builtin_tools``, ``_last_substitution_model``, ``_model``,
 ``_resolved_model_id``, ``_session_mcp_cache``, ``claude_mode_pinned_notice``.
 
@@ -31,7 +31,7 @@ import logging
 import os
 import re
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew.acp.claude_settings_sources import (
     CLAUDE_SETTINGS_MAX_BYTES,
@@ -96,12 +96,14 @@ _CLAUDE_GATE_ESCAPING_MODES = frozenset({"bypassPermissions", "auto"})
 
 #: The chat notice for a session that asked for one of
 #: :data:`_CLAUDE_GATE_ESCAPING_MODES` and runs in :data:`_CLAUDE_PINNED_MODE`
-#: because its folder's ``settings.local.json`` is not Crew's. Shown once, on the
-#: session's first turn (``AcpProvider.mode_pinned_notice``).
+#: because its folder's ``settings.local.json`` is not Crew's: whether Crew leaves
+#: that file out (:meth:`_exclude_foreign_local_settings`) or could not, and so
+#: does not govern the session (:meth:`_apply_claude_requested_mode`). Shown once,
+#: on the session's first turn (``AcpProvider.mode_pinned_notice``).
 _CLAUDE_MODE_PINNED_NOTICE = (
     "ℹ This chat runs in Default mode (it asks before tools run), not the {mode} "
     "mode chosen for it. This folder has a .claude/settings.local.json that Crew "
-    "does not own, so Crew leaves that file out and cannot keep {mode} without it. "
+    "does not own, and Crew cannot keep {mode} without a file of its own. "
     "To get {mode} back, remove that file from this folder (or let Crew own it), "
     "or switch to the Kiro CLI harness, then start a new session."
 )
@@ -127,12 +129,24 @@ _CLAUDE_WITHHELD_PROJECT_FILE = (
     "folder, then start a new session.",
 )
 
+#: The ``permissions.ask`` rules every seed, and every claude session envelope but a
+#: zero-tool or Side Chat one (``_claude_session_meta``), carries for Claude Code's own
+#: scheduler tools. The seed keeps its copy because an adapter too old to take the
+#: session options reads only the seed. In ``default`` and ``auto`` mode these calls
+#: run without asking the host, so Crew's approval path would never see them.
+#: ``CronCreate`` and
+#: ``ScheduleWakeup`` start work later that Crew's cron service has no record of (a
+#: ``durable`` cron can be written to ``<work dir>/.claude/scheduled_tasks.json`` and
+#: later fire in another Claude Code session in that project); ``CronDelete``
+#: removes such work. ``CronList`` only reads Claude's own job list, so it is left out.
+_CLAUDE_SCHEDULER_ASK_RULES: tuple[str, ...] = ("CronCreate", "CronDelete", "ScheduleWakeup")
+
 #: The ``permissions.ask`` rules a claude Side Chat session carries inline: one per
 #: read built-in it keeps. They send every call to the host gate even where an
 #: allow would pre-approve it, so each gets a READ_ONLY decision and an SEL row.
 #: Without the file-read rules, ``default`` mode runs Read, Grep and Glob inside
 #: the session's cwd with no ``session/request_permission`` at all (captured on
-#: claude-agent-acp 0.94.0, ``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl``).
+#: claude-agent-acp 0.107.0, ``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl``).
 _CLAUDE_SIDE_READ_ONLY_ASK_RULES: tuple[str, ...] = (
     "Read",
     "Grep",
@@ -211,9 +225,9 @@ CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION = (0, 84, 0)
 
 #: The claude-agent-acp release the Real Adapter Contract lane pins in
 #: ``test/real_adapters/package.json``, which the live claude captures report. Its
-#: releases are 0.x, where each minor line can break, so the tested range is 0.94.x.
-CLAUDE_ACP_TESTED_VERSION = "0.94.0"
-CLAUDE_ACP_TESTED_RANGE = ((0, 94, 0), (0, 95, 0))
+#: releases are 0.x, where each minor line can break, so the tested range is 0.107.x.
+CLAUDE_ACP_TESTED_VERSION = "0.107.0"
+CLAUDE_ACP_TESTED_RANGE = ((0, 107, 0), (0, 108, 0))
 #: The command that installs it, which the tested-version notice and the withheld
 #: tools' remedy both name, so a chat never shows two upgrade commands.
 CLAUDE_ACP_TESTED_INSTALL = f"npm i -g {claude_mod.CLAUDE_ACP_NPM_PKG}@{CLAUDE_ACP_TESTED_VERSION}"
@@ -665,9 +679,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     """The ``_meta`` envelope for a claude ``session/new`` or ``session/load``.
 
     Held project servers ride ``settings.disabledMcpjsonServers`` independently
-    of the seed's ownership and the session's setting sources.
+    of the seed's ownership and the session's setting sources, and so do the
+    scheduler ask rules (:data:`_CLAUDE_SCHEDULER_ASK_RULES`) on every session but a
+    zero-tool or Side Chat one, which mounts no scheduler tool.
 
-    Empty options, unless this session leaves a project-owned
+    Otherwise empty options, unless this session leaves a project-owned
     ``settings.local.json`` out: then ``settingSources`` is ``user`` alone,
     Crew's payload rides ``settings``, and ``allowDangerouslySkipPermissions``
     is off so no settings file can start the session in
@@ -690,7 +706,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     of the native tools it keeps (``SessionProjection.builtin_tools``).
 
     A ``spawn_run`` sub-agent (session key ``subagent:<id>``) gets ``strictMcpConfig``
-    too, for the same reason.
+    too, for the same reason, and so do a Bot's own chat (its conductor agent with a
+    session key) and a conductor's chat, which run only Crew's servers.
 
     A Side Chat session (``side_read_only``) also gets the read-only shape:
     ``tools`` limited to the read built-ins, ``strictMcpConfig``, bypass off,
@@ -750,16 +767,21 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     # The spec's shell and write allowlists' ask rules ride the envelope whether or
     # not ``settings.local.json`` is Crew's: a declined project file still loads,
     # and its allow rules would otherwise approve those calls without a request.
-    # Built from the allowlists this session's requests are stamped with.
-    allowlist_asks = claude_ask_rules_for_allowlists(
+    # Built from the allowlists this session's requests are stamped with. The
+    # scheduler rules ride it as well: those tools run unasked by default, so a
+    # session whose seed Crew could not write or share would otherwise run them
+    # with no request.
+    carried_asks = claude_ask_rules_for_allowlists(
         getattr(self, "_spec_shell_allowlist", None),
         getattr(self, "_spec_write_allowlist", None),
     )
-    if allowlist_asks:
+    if not getattr(self, "_spec_zero_tools", False) and not getattr(self, "_side_read_only", False):
+        carried_asks = [*carried_asks, *_CLAUDE_SCHEDULER_ASK_RULES]
+    if carried_asks:
         carried_settings = dict(options.get("settings") or {})
         carried_permissions = dict(carried_settings.get("permissions") or {})
         ask = list(carried_permissions.get("ask") or [])
-        ask.extend(rule for rule in allowlist_asks if rule not in ask)
+        ask.extend(rule for rule in carried_asks if rule not in ask)
         carried_permissions["ask"] = ask
         carried_settings["permissions"] = carried_permissions
         options["settings"] = carried_settings
@@ -786,6 +808,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         options["tools"] = []
         options["strictMcpConfig"] = True
         options["allowDangerouslySkipPermissions"] = False
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
     from kiro_crew.members import is_crewmate_worker_session
 
     if is_crewmate_worker_session(getattr(self, "_session_key", None)):
@@ -800,14 +823,21 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # the harness also adds the user's, the project's and plugins' servers,
         # including ones the spec leaves out.
         options["strictMcpConfig"] = True
+    from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
+
+    conductor = getattr(self, "_agent", None) in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES)
+    if conductor and getattr(self, "_session_key", None):
+        # A Bot's own chat and a conductor run only Crew's servers, their spec's and
+        # the ones mounted for this session, which the wire array already carries.
+        options["strictMcpConfig"] = True
     if getattr(self, "_claude_held_mcp", False):
         # The held ``mcp__<server>`` asks name only the servers Crew sends: a
         # server from the user's own config, the project's or a plugin's, which
         # an allow rule there may pre-approve, would run unasked beside them.
         options["strictMcpConfig"] = True
     if getattr(self, "_claude_project_mcp_unreadable", False):
-        # The folder's ``.mcp.json`` cannot be read, so no server in it can be
-        # checked: the whole file is held.
+        # A ``.mcp.json`` Claude Code reads for the folder cannot be read or names
+        # a server Crew cannot hold by name: the whole file is held.
         options["strictMcpConfig"] = True
     # Read off the loop before the envelope is built (_prepare_claude_held_asks).
     held_asks = getattr(self, "_claude_held_asks", ())
@@ -925,15 +955,28 @@ async def _claude_set_mode(self: ClaudeAcpClient, session_id: str | None, mode_i
     await self._wait_for_response(req_id, timeout=_INIT_TIMEOUT, method=METHOD_SET_MODE)
 
 
-async def _claude_stop_session(self: ClaudeAcpClient) -> None:
+async def _claude_stop_session(
+    self: ClaudeAcpClient,
+    *,
+    process: Any = None,
+    start_time: str | None = None,
+    child_pids: dict[int, Any] | None = None,
+) -> None:
     """Stop THIS session before its first prompt, because a check it depends on failed.
 
     The pin and the project-deny re-read call this and never stop anything
     themselves, so what "stop" reaches is the driver's choice. ``AcpClient``
     runs one process per session, so stopping the session is killing that
-    process.
+    process. A caller that awaited after it read the process passes that
+    ``process`` with its ``start_time`` and ``child_pids``, so the kill reaches
+    that process and never a replacement (:meth:`_kill_process_ending_leftovers`).
     """
-    await self._kill_process_ending_leftovers(force=True)
+    if process is None:
+        await self._kill_process_ending_leftovers(force=True)
+        return
+    await self._kill_process_ending_leftovers(
+        force=True, process=process, start_time=start_time, child_pids=child_pids
+    )
 
 
 async def _verify_claude_project_denies_unchanged(self: ClaudeAcpClient) -> None:
@@ -970,7 +1013,7 @@ async def _verify_claude_project_denies_unchanged(self: ClaudeAcpClient) -> None
     )
 
 
-async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> None:
+async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | None:
     """Hold a claude session that carries Crew's tools to the asking mode.
 
     The mode is read back from the response, never from the file: the
@@ -1030,6 +1073,11 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> None:
     On the exclusion path the project files' deny and ask rules are first
     re-read (:meth:`_verify_claude_project_denies_unchanged`), closing the
     window between the writer's read and the session's creation.
+
+    Returns :data:`_CLAUDE_PINNED_MODE` when it moved the session, and ``None``
+    when it sent nothing. ``resp`` still reports the starting mode after a pin,
+    so :meth:`_track_claude_starting_mode` takes this value as the mode the
+    session is in.
     """
     excludes_local = self._claude_session_excludes_local()
     side = getattr(self, "_side_read_only", False)
@@ -1039,7 +1087,7 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> None:
     # Narrowed built-ins and a held project server also ride the options, so they
     # reach the floor check below even though they need no mode pin.
     if not (pin_inherited or self._claude_session_needs_options()):
-        return
+        return None
     below_floor = self._claude_adapter_below_setting_sources_floor()
     if below_floor and self._claude_session_needs_options():
         # The adapter that answered the handshake is below the floor, or named no
@@ -1055,10 +1103,10 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> None:
     if not depends_on_options and (
         below_floor or not pin_inherited or not getattr(self, "_mcp_mount_servers", None)
     ):
-        return
+        return None
     if zero_tools and not (excludes_local or side):
         # A zero-tool session mounts no tool, so its mode has nothing to approve.
-        return
+        return None
     if excludes_local:
         await self._verify_claude_project_denies_unchanged()
     session_id = resp.get("sessionId") or self._session_id
@@ -1068,22 +1116,61 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> None:
     if isinstance(current, str) and (
         current not in _CLAUDE_GATE_ESCAPING_MODES or current == requested
     ):
-        return
+        return None
     logger.warning(
         "claude session started in mode %r, which approves calls without asking "
         "Crew's gate or was not reported; pinning %r before the first prompt",
         _scrub_observed(current if isinstance(current, str) else ""),
         _CLAUDE_PINNED_MODE,
     )
+    await _set_claude_pinned_mode_or_stop(
+        self,
+        session_id,
+        "could not pin the asking permission mode on a claude session that "
+        "started in a mode which approves on its own, or reported none; the "
+        "session was stopped",
+    )
+    return _CLAUDE_PINNED_MODE
+
+
+async def _set_claude_pinned_mode_or_stop(
+    client: ClaudeAcpClient,
+    session_id: str | None,
+    stopped: str,
+    *,
+    stop: Callable[..., Awaitable[None]] | None = None,
+) -> None:
+    """Move the session to :data:`_CLAUDE_PINNED_MODE`, or stop the harness.
+
+    ``session/set_mode`` must be answered; a refusal or no answer stops the session
+    through ``stop`` when supplied, otherwise through the session driver's
+    :meth:`_claude_stop_session`, and raises ``AcpError(stopped)``. Either stop gets
+    the process, start identity and child snapshot read before ``set_mode`` was sent,
+    so it never reaches a process that replaced it during the wait. The session never
+    reaches its first prompt in a mode that approves on its own.
+    """
+    stop_process = getattr(client, "_process", None)
+    stop_start_time = getattr(client, "_start_time", None)
+    stop_child_pids = dict(getattr(client, "_child_pids", {}))
     try:
-        await self._claude_set_mode(session_id, _CLAUDE_PINNED_MODE)
+        await client._claude_set_mode(session_id, _CLAUDE_PINNED_MODE)
     except (AcpError, AcpTimeoutError) as exc:
-        await self._claude_stop_session()
-        raise AcpError(
-            "could not pin the asking permission mode on a claude session that "
-            "started in a mode which approves on its own, or reported none; the "
-            "session was stopped"
-        ) from exc
+        if stop is None and stop_process is None:
+            await client._claude_stop_session()
+        elif stop is None:
+            await client._claude_stop_session(
+                process=stop_process,
+                start_time=stop_start_time,
+                child_pids=stop_child_pids,
+            )
+        else:
+            await stop(
+                client,
+                stop_process,
+                start_time=stop_start_time,
+                child_pids=stop_child_pids,
+            )
+        raise AcpError(stopped) from exc
 
 
 def _claude_session_mcp_servers(self: ClaudeAcpClient) -> list:
@@ -1354,8 +1441,17 @@ def _note_harness_adapter_version(self: ClaudeAcpClient) -> None:
 
 async def _pin_starting_mode(self: ClaudeAcpClient, resp: dict) -> None:
     """Pin the asking mode on a session that started in one that approves on its own
-    (:meth:`_pin_claude_starting_mode`)."""
-    await self._pin_claude_starting_mode(resp)
+    (:meth:`_pin_claude_starting_mode`), then record the mode the session is in and,
+    for a requested ``auto``, follow its reports (:meth:`_track_claude_starting_mode`).
+
+    The pin runs first and reports where it put the session, so a requested ``auto``
+    it moved to ``default`` is still applied after the startup model. The response is
+    retained for the Claude-owned drain override, the existing seam the shared start
+    reaches after that model step.
+    """
+    pinned = await self._pin_claude_starting_mode(resp)
+    self._track_claude_starting_mode(resp, pinned)
+    self._claude_start_response = resp
 
 
 def _session_excludes_local_settings(self: ClaudeAcpClient) -> bool:

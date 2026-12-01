@@ -229,7 +229,7 @@ def test_a_literal_env_server_mounts_with_its_tool(backend, tmp_path_factory):
     )
     if expected != "Y":
         pytest.xfail(
-            f"{backend} mounts none of the spec's servers here: {ISSUES['pi_spec_servers']}"
+            f"{backend} mounts none of the spec's own servers here: {ISSUES['pi_spec_servers']}"
         )
 
 

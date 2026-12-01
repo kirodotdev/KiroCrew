@@ -203,6 +203,8 @@ The detail panel's hand-off buttons ("Continue in Chat", and "View last result" 
 
 Settings › Notifications › "Mark sessions unread only when they need you" (`localStorage` key `mc-unread-on-attention`, default off, `hooks/unreadOnAttention.ts`) limits which `chat_message` rows mark a background session unread: with it on, only a `permission` row does, while a finished turn and a question card badge on their own paths. A row carrying the watchdog's `session_recycled` notice (`meta.notice`, written by `wire_session_recycle_callback` in `dashboard/state_parts/session_events.py` when an idle session is recycled) never marks the session unread, regardless of this opt-in: `chatMessageMarksUnread` (and `noteMemberThreadRow`) short-circuit it because the notice lands in a session that is not running and has nothing new to read. A slot's `last_ts` is its newest durable row (`slot_projection.py` skips transient roles). The unread watermark is never taken from a transient-role row, because a restarted gateway never again reports a `last_ts` that high and the badge could never clear. The client's role set (`UNSAVED_ROLES`) mirrors `dashboard/state_parts/transcript_rows.py` `_TRANSIENT_ROLES`; `test_to_dict_board_fields.py` pins the mirror.
 
+A row in the active chat is not unread while that chat is on screen (`isSlotOnScreen`, `hooks/websocket/attention.ts`): on a chat route, or on another route while a `ChatPage` (an app's `ChatPanel`, the artifact companion) renders it. Each mounted `ChatPage` registers its pane element in `lib/mountedChatTranscript.ts`, and it counts only while `checkVisibility()` (with `visibilityProperty` and `opacityProperty`) says that element can be seen, read each time the gate asks: on a row's arrival and on each slot-list frame (`badgeMissed`). So while an app keeps its `ChatPanel` hidden (`display: none`), its session is badged for every reply the gateway has not recorded as read, as when the panel is unmounted (a panel off the chat routes relays no read while shown); showing the pane again reads nothing by itself. A pane whose element is not attached yet, or a browser without `checkVisibility`, counts as shown. `ChatPage.transcriptMount.test.tsx` pins it.
+
 A member DM thread (`slot.mode === 'member'`, key prefix `member-`, which `slot_registry.py` reserves for that mode) is narrower in both modes: `memberThreadRowMarksUnread` badges it only on a row the Bot wrote to the user, `assistant` or `permission`, with the opt-in still applied on top. Its `tool_call`, `tool_result`, `inject` and streaming rows never badge it: the Bots rail dot means "a Bot said something to you", not "a Bot ran a tool". `isMemberThreadSlot` reads the mode from `dashboard.slots` and falls back to the reserved prefix for a thread the list has not caught up to. Its `chat_done` is narrowed the same way (`turnCompletion.ts`): `chatStream` records every such row on the thread's running turn (`noteMemberThreadRow`, on or off screen), and the finished turn badges only when the turn delivered one (`takeMemberThreadSpoke`, which also clears the record) or paused for input (`needs_input` / a live question card). A patrol turn that only ran tools and ended quietly badges nothing. The question-card path is unchanged.
 
 `GET /api/notifications` returns `{"notifications": [...], "unread": N}`, and `unread` is counted from the notes it returns on every read (`notification_coordinator.unread_count`): a note counts while it is not `acked`, not `passive` and not `silenced`, the bell badge's rule (`shell/topbar/shellHeader.tsx`). So an ack, Mark all read and a delete each lower it, and a restarted gateway reports the persisted feed's true count rather than zero. `test_notification_unread_count.py` pins the ack, ack-all and restart cases.
@@ -261,7 +263,8 @@ names an entry of `SYSTEM_NOTE_TITLE_KEY` and `SYSTEM_NOTE_BODY_KEY` in
 `notifMeta.tsx`, two `as const` maps of literal catalog keys under
 `components.notifications.systemNote` (`en.manual.json`), and the string and
 number values of `params` fill their placeholders through `i18nT`, which shows
-each value literally. A producer passes it as `state.notify(..., i18n=...)`. It
+each value literally. A `heartbeat_result` note has a title entry only: its
+body is the user's task and the agent's result, shown as stored. A producer passes it as `state.notify(..., i18n=...)`. It
 is a schema field in `_RESERVED_NOTE_KEYS`, so neither an app push nor an agent's
 `meta` can name a gateway copy. It is not validated: a malformed one reads as no
 copy, and dropping the note over it would lose the alert. The note keeps its
@@ -286,6 +289,12 @@ and the note that a Bot's carried-over limits now ask a person
 Bot's `name` param and a link to its profile);
 the paused MCP share note (`mcp_share_paused`, `notifications/mcp_share_paused_note.py`);
 and the two Team Crew notes on `system.relay` (`relay_crew_added`, `relay_crews_available`);
+and the conductor mode migration notes, chats that stayed on their own agent
+(`crew_mode_chats_not_moved`) and an `agent.crew_mode_agent` that names no agent
+template (`crew_mode_agent_unusable`), in `dashboard/crew_mode_migration.py::NOTE_COPY`;
+and a heartbeat result on `heartbeat` (`heartbeat_result`,
+`slack/gateway_runtime/result_egress.py::_deliver_result`), whose title is the copy
+and whose body, the task and its result, stays as written;
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -294,6 +303,8 @@ producer, its English against the catalog and the meta refusal;
 `test_turn_died_notify.py` pins each `chat_stopped_*` id and its English;
 `test_folder_agent_member_key.py` pins the folder Default agent notes (`folder_agent_label`, `folder_agent_key`) and their English;
 `test_slot_retention.py` pins both History ids, their params and their English;
+`test_crew_mode_migration_edges.py` pins both conductor mode ids, their params and their English;
+`test_heartbeat_deliver_default.py` pins the heartbeat id and its English title;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 
@@ -852,8 +863,9 @@ live one), so a click during the overlap reaches the card sliding in, never
 the one flying out. Under `prefers-reduced-motion`
 (`useReducedMotion`) enter and exit are plain fades (the exit still drops
 pointer events) and neither the slot fill nor the deck/list switch does any
-layout animation. Escape dismisses the topmost card; arrival never moves
-focus.
+layout animation. Escape dismisses the whole stack, so one press clears every
+card off the page controls under it (each note stays unread in the bell);
+arrival never moves focus.
 
 ### Setting
 

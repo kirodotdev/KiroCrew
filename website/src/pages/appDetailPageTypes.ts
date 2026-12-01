@@ -9,6 +9,7 @@
  * runtime code and never imports the page.
  */
 import type { AppLink } from './AppDetailLinks'
+import type { AgentToolGrant } from '../components/appstore/agentTools'
 import type {
   AppAdoptionRow,
   ComposerActionGrantRow,
@@ -88,8 +89,14 @@ type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & {
   browserSitesGrant?: { approved: string[]; staged: string[] }
   /** `permissions.kiroOperations` the owner approved, and the ones waiting; absent when undeclared. */
   kiroOperationsGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
+  githubCliGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.awsCli` operations: approved, and held for the owner (apps/aws_cli_operations.py). */
+  awsCliGrant?: { approved: string[]; staged: string[] }
   /** `permissions.browserRecipes` the owner approved, the ones waiting, the watch ones split by the separate run-by-itself yes, and whether the `app_browser_sdk` preview is on; grant entries, absent when undeclared. */
   browserRecipesGrant?: { approved: string[]; staged: string[]; watchOn?: string[]; watchOff?: string[]; preview?: boolean }
+  /** Third-party `agentTools` the owner approved, and the ones an update holds back; absent when none. */
+  agentToolsGrant?: { approved: AgentToolGrant[]; staged: AgentToolGrant[]; revoked?: AgentToolGrant[] }
   /** `permissions.browser` verbs the owner approved, the ones waiting, and whether the `app_browser_sdk` preview is on; absent when undeclared. */
   browserGrant?: { approved: string[]; staged: string[]; preview: boolean }
   managed?: string
@@ -139,6 +146,10 @@ interface AppPermissions {
   /** `permissions.browser` verbs, `"view"`, `"read"` and `"act"`. */
   browser?: string[]
   webhookSource?: boolean
+  /** `permissions.mcpInventory`: the person's MCP server and tool names, and a probe. */
+  mcpInventory?: boolean
+  /** `permissions.awsCli`: the AWS CLI operations it runs with the person's profiles. */
+  awsCli?: string[]
   /** Bot scopes, `"read"` and `"wake"`. */
   bots?: string[]
   [key: string]: unknown
@@ -194,6 +205,8 @@ interface AppManifest {
   crons?: { name: string }[]
   mcpServers?: Record<string, McpServerConfig>
   permissions?: AppPermissions
+  /** The manifest `agentTools` block, as written: the install card lists its tools. */
+  agentTools?: unknown
   minKiroCrewVersion?: string
 }
 

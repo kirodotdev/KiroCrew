@@ -73,6 +73,7 @@ def test_exchange_writer_writes_answers_off_loop_and_drops_failures() -> None:
 def _channel_turn(renderer: Any, **kw: Any) -> ChannelTurn:
     kw.setdefault("session_key", KEY)
     kw.setdefault("approval_mode", "auto")
+    kw.setdefault("owner", "")
     return ChannelTurn(
         channel_type="weixin",
         conversation_id=CONV,

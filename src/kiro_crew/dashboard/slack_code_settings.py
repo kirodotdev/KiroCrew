@@ -40,8 +40,11 @@ from kiro_crew.slack import scope_probe
 # registering one there needs nothing here.
 #: The ``code_channel_defaults`` keys the PUT accepts.
 DEFAULT_KEYS: tuple[str, ...] = ("folder", "agent", "model", "reasoning_effort", "approval_mode")
-#: ``code_channel_defaults.conductor_mode`` ("Always use conductor mode"): a boolean, so it
-#: is validated apart from the text keys above. Stored only when on.
+#: ``slack.conductor_mode`` ("Always use conductor mode"): a basic Slack switch that
+#: opens new threads as Conductor threads and runs new code channels in conductor
+#: mode. An off is stored as ``false``, never as unset: while the key is unset new
+#: code channels follow the earlier ``code_channel_defaults.conductor_mode``
+#: (``slack_features.code_channel_defaults``), a key this page never writes.
 CONDUCTOR_MODE_KEY = "conductor_mode"
 #: ``slack.code_channel_dispatch``: the sub-toggle under Code channels ("Let code
 #: channels start helper agents"). Off when unset; a save that newly turns Code
@@ -115,39 +118,18 @@ def _dispatch_overlay_state() -> str:
     return _overlay_state("slack", DISPATCH_KEY)
 
 
-def _conductor_overlay_read() -> tuple[str, object]:
-    """:func:`_overlay_read` for ``slack.code_channel_defaults.conductor_mode``.
-
-    A ``code_channel_defaults`` the overlay sets to a non-object (``null``, a
-    string) replaces the base one whole in the merge (``_deep_merge``), and the
-    reader takes it as all-unset: the overlay pins the switch off, so it reads
-    ``("pinned", None)``, not unreadable.
-    """
-    return _conductor_overlay_from(*_overlay_read("slack", "code_channel_defaults"))
-
-
-def _conductor_overlay_from(state: str, section: object) -> tuple[str, object]:
-    """:func:`_conductor_overlay_read` from one read of ``slack.code_channel_defaults``."""
-    if state != "pinned":
-        return state, None
-    if not isinstance(section, dict):
-        return "pinned", None
-    if CONDUCTOR_MODE_KEY not in section:
-        return "absent", None
-    return "pinned", section[CONDUCTOR_MODE_KEY]
-
-
 def _conductor_overlay_state() -> str:
-    """The *state* half of :func:`_conductor_overlay_read`."""
-    return _conductor_overlay_read()[0]
+    """:func:`_overlay_state` for ``slack.conductor_mode``."""
+    return _overlay_state("slack", CONDUCTOR_MODE_KEY)
 
 
 def conductor_overlay_unreadable() -> bool:
     """Whether ``config.local.json`` cannot be read, so whether it sets "Always use
     conductor mode" is unknown.
 
-    The one rule every reader of the switch applies (the bind, the settings GET,
-    the save, and the card through ``code_channel_conductor_mode_overlay_state``):
+    The one rule every reader of the switch applies (the bind, a new thread's
+    start, the settings GET, the save, and the page through
+    ``conductor_mode_overlay_state``):
     while the file is unreadable the switch counts as OFF, read from the file at
     the moment of the decision. Fail-closed, as the helper-agents switch is, and
     independent of whether the loader dropped the file or the live watcher kept
@@ -425,17 +407,19 @@ async def code_settings_view(cfg: Any, state: Any) -> dict[str, Any]:
             "model": defaults.model,
             "reasoning_effort": defaults.reasoning_effort,
             "approval_mode": defaults.approval_mode,
+            # "Always use conductor mode" as a new code channel reads it: the
+            # switch below, or the earlier code-channel key while that is unset.
             "conductor_mode": defaults.conductor_mode,
         },
+        # "Always use conductor mode" as chosen: true, false, or null while unset.
+        CONDUCTOR_MODE_KEY: slack_features.always_conductor(cfg),
         # The agent "Always use conductor mode" runs (``agent.crew_mode_agent``), so
         # the switch can name it; shown only where conductor mode is offered.
         "code_channel_conductor_agent": crew_mode.crew_mode_agent(cfg),
         # ``config.local.json`` sets the switch ("pinned"), may (``"unreadable"``),
-        # or does not (``"absent"``): the card disables it unless absent, and the
+        # or does not (``"absent"``): the page disables it unless absent, and the
         # PUT refuses a change, as for the dispatch switch.
-        "code_channel_conductor_mode_overlay_state": await asyncio.to_thread(
-            _conductor_overlay_state
-        ),
+        f"{CONDUCTOR_MODE_KEY}_overlay_state": await asyncio.to_thread(_conductor_overlay_state),
         "code_channel_effective": {
             "folder": _folder_view(folders, folder),
             "agent": resolved.agent,
@@ -559,59 +543,76 @@ async def validate_code_settings(
         staged[DISPATCH_KEY] = True
         applied.append(DISPATCH_KEY)
 
-    if "code_channel_defaults" not in body:
+    if CONDUCTOR_MODE_KEY not in body and "code_channel_defaults" not in body:
         return staged, applied
-    raw = body.get("code_channel_defaults")
+    raw = body.get("code_channel_defaults", {})
     if not isinstance(raw, dict):
         raise CodeSettingsError("code_channel_defaults must be an object")
-    unknown = sorted(set(raw) - set(DEFAULT_KEYS) - {CONDUCTOR_MODE_KEY})
+    unknown = sorted(set(raw) - set(DEFAULT_KEYS))
     if unknown:
         raise CodeSettingsError(f"code_channel_defaults has unknown key(s): {', '.join(unknown)}")
     prior = stored.get("code_channel_defaults")
     prior = prior if isinstance(prior, dict) else {}
-    # config.local.json's ``slack.code_channel_defaults``, read ONCE for this save,
-    # so the refusal, the switch state and the agent check below cannot disagree.
-    overlay_defaults = await asyncio.to_thread(_overlay_read, "slack", "code_channel_defaults")
-    overlay_state, overlay_value = _conductor_overlay_from(*overlay_defaults)
-    conductor_changed: dict[str, object] = {}
-    if CONDUCTOR_MODE_KEY in raw:
-        conductor = raw[CONDUCTOR_MODE_KEY]
-        if conductor is not None and not isinstance(conductor, bool):
-            raise CodeSettingsError(f"code_channel_defaults.{CONDUCTOR_MODE_KEY} must be a boolean")
+    # config.local.json, read ONCE for this save, so the refusal, the switch state
+    # and the agent check below cannot disagree.
+    overlay_state, overlay_value = await asyncio.to_thread(
+        _overlay_read, "slack", CONDUCTOR_MODE_KEY
+    )
+    section_state, overlay_section = await asyncio.to_thread(
+        _overlay_read, "slack", "code_channel_defaults"
+    )
+    # The earlier code-channel key as the runtime reads it: config.local.json's over
+    # config.json's. A ``code_channel_defaults`` the overlay sets to a non-object
+    # replaces the base one whole in the merge (``_deep_merge``) and is all-unset.
+    earlier = prior.get(CONDUCTOR_MODE_KEY)
+    if section_state == "pinned":
+        if not isinstance(overlay_section, dict):
+            earlier = None
+        elif CONDUCTOR_MODE_KEY in overlay_section:
+            earlier = overlay_section[CONDUCTOR_MODE_KEY]
+    if CONDUCTOR_MODE_KEY in body:
+        conductor = body[CONDUCTOR_MODE_KEY]
+        if not isinstance(conductor, bool):
+            raise CodeSettingsError(f"{CONDUCTOR_MODE_KEY} must be a boolean")
         # Refused, not acknowledged, as the dispatch switch is: the save writes
         # config.json and the overlay deep-merges over it, so a change saved here
         # would report success while the overlay's value stayed in force.
         if overlay_state == "pinned":
             raise CodeSettingsError(
                 "Always use conductor mode is set in config.local.json "
-                f"(slack.code_channel_defaults.{CONDUCTOR_MODE_KEY}), which overrides this "
-                "setting; change it there",
+                f"(slack.{CONDUCTOR_MODE_KEY}), which overrides this setting; change it there",
                 status=409,
             )
         if overlay_state == "unreadable":
             raise CodeSettingsError(
                 "config.local.json cannot be read, so whether it sets Always use conductor "
-                f"mode (slack.code_channel_defaults.{CONDUCTOR_MODE_KEY}) is unknown; fix the "
-                "file and try again",
+                f"mode (slack.{CONDUCTOR_MODE_KEY}) is unknown; fix the file and try again",
                 status=409,
             )
-        # Stored only when on; off is unset, the one spelling the builder reads.
-        if (conductor is True) != (prior.get(CONDUCTOR_MODE_KEY) is True):
-            conductor_changed[CONDUCTOR_MODE_KEY] = True if conductor is True else None
-    # Conductor mode decides the agent after this save: the stored default agent is
-    # dormant (kept for when it goes off), so a folder change alone does not judge
-    # it against the new folder's project. An explicit agent edit still is checked.
-    # Read with the overlay applied, as the runtime reads it: a pinned value wins
-    # over config.json (and a change to it was refused above). While the overlay
-    # is unreadable the switch counts as off (``conductor_overlay_unreadable``),
-    # so the stored agent is judged as live.
-    after = (
-        overlay_value
-        if overlay_state == "pinned"
-        else (raw.get(CONDUCTOR_MODE_KEY, prior.get(CONDUCTOR_MODE_KEY)))
-    )
+        # An off is stored too: unset would hand new code channels back to the
+        # earlier key.
+        if stored.get(CONDUCTOR_MODE_KEY) is not conductor:
+            staged[CONDUCTOR_MODE_KEY] = conductor
+            applied.append(CONDUCTOR_MODE_KEY)
+
+    def _for_code_channels(value: object) -> bool:
+        # As a new code channel reads the switch: while it is unset, the earlier key.
+        return value if isinstance(value, bool) else earlier is True
+
+    # Conductor mode decides a new code channel's agent after this save: the stored
+    # default agent is dormant (kept for when it goes off), so a folder change alone
+    # does not judge it against the new folder's project. An explicit agent edit
+    # still is checked. Read as the runtime reads it: a value config.local.json pins
+    # wins over config.json (and a change to it was refused above). While the
+    # overlay is unreadable the switch counts as off
+    # (``conductor_overlay_unreadable``), so the stored agent is judged as live.
+    in_force = overlay_value if overlay_state == "pinned" else stored.get(CONDUCTOR_MODE_KEY)
+    after = _for_code_channels(body.get(CONDUCTOR_MODE_KEY, in_force))
+    # Whether this save changes what new code channels run on, which a first
+    # explicit off over an unset switch does not.
+    conductor_changed = after != _for_code_channels(in_force)
     conductor_on = (
-        overlay_state != "unreadable" and after is True and slack_features.conductor_mode_offered()
+        overlay_state != "unreadable" and after and slack_features.conductor_mode_offered()
     )
     stored_defaults = {k: _stored_default(prior, k) for k in DEFAULT_KEYS}
     # A key the body omits keeps its stored value; null or "" clears it.
@@ -630,20 +631,21 @@ async def validate_code_settings(
         merged["folder"] = str(folder.get("id"))
     project_dir = _defaults_project_dir(folders, merged["folder"])
 
-    # Judged when this save edits it, or when it is live after this save and the
-    # save moved the folder or turned conductor mode off (the dormant agent runs
-    # again, so a missing one is refused rather than saved silently). A request
-    # that resends the switch unchanged turns nothing off.
-    reawakened = ("folder" in raw or CONDUCTOR_MODE_KEY in conductor_changed) and not conductor_on
+    # Explicit agent edits are always judged; folder changes judge the stored
+    # agent while conductor mode is off, even with Code channels off. Turning
+    # conductor mode off wakes it only while Code channels are on after this save.
+    code_channels_on = (
+        staged.get(slack_manifest.CODE_CHANNELS, stored.get(slack_manifest.CODE_CHANNELS)) is True
+    )
+    reawakened = ("folder" in raw or (conductor_changed and code_channels_on)) and not conductor_on
     judged_agent, judged_project = merged["agent"], project_dir
-    if reawakened and "agent" not in raw and CONDUCTOR_MODE_KEY in conductor_changed:
+    if reawakened and "agent" not in raw and conductor_changed:
         # This save turns the switch off and does not edit the agent: judge what the
         # runtime will run after it, the base values with config.local.json merged
         # over them (``_deep_merge``). A plain folder change judges the stored
         # agent against the new folder, as before this switch existed.
         # A section the overlay sets to a non-object is all-unset; an unreadable
         # overlay leaves the base values judged, as before.
-        section_state, overlay_section = overlay_defaults
         if section_state == "pinned":
             replaced = not isinstance(overlay_section, dict)
             section: Mapping[str, Any] = (
@@ -710,7 +712,6 @@ async def validate_code_settings(
     changed: dict[str, object] = {
         k: merged[k] for k in DEFAULT_KEYS if merged[k] != stored_defaults[k]
     }
-    changed.update(conductor_changed)
     if changed:
         staged["code_channel_defaults"] = changed
         applied.append("code_channel_defaults")
@@ -775,11 +776,16 @@ async def manifest_status(cfg: Any, bot_token: str, *, refresh: bool = False) ->
             # Code-channel status writes latch privately (they must not turn a
             # feature off): lift that latch too.
             slack_features.clear_private_latches()
+        known = _known_scopes() - slack_manifest.OPTIONAL_BOT_SCOPES
+        if getattr(getattr(cfg, "slack", None), "thread_conductor", False) is True:
+            # Conductor threads keep their channel's work in a canvas with it (the
+            # manifest's opt-in line): held without code channels, it is no leftover.
+            known -= {slack_manifest.CONDUCTOR_CANVAS_SCOPE}
         status = await scope_probe.probe_manifest_status(
             client,
             needed_scopes,
             # Nor a removable leftover: an install that holds it keeps add-by-email.
-            known_scopes=_known_scopes() - slack_manifest.OPTIONAL_BOT_SCOPES,
+            known_scopes=known,
             probe_code_channels=slack_manifest.CODE_CHANNELS in enabled,
         )
         install = status.as_dict()

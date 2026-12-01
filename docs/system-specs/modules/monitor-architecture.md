@@ -175,7 +175,10 @@ unsupported` and `patrol_reason` (`no-loop`, `replaced-system-stopped`,
 `outside-arm-refused`, `session-cannot-host-loop`, `arm-failed`,
 `autonudge-disabled`, `no-ledger`), plus a `patrol_note` telling the conductor to arm its own
 `monitor_start` in the same turn whenever no `work-ledger` watch is active after
-the bind. The MCP tool renders all three on every bind reply. A `session_create`
+the bind. After `user-stopped` the note says instead that the loop was stopped
+and is kept: the conductor arms none and asks the user to resume or clear it in
+the goal popover, because any re-arm over a kept stop is refused. The MCP tool
+renders all three on every bind reply. A `session_create`
 (`POST /api/session-control/create`, not a dry run) is a dispatch too and runs
 the same `ensure_patrol` on its caller, with the same fields on its reply. A
 caller that holds no work ledger gets nothing armed (`no-ledger`): the watch
@@ -348,7 +351,10 @@ hook, background-turn budget and run kwargs): an idle slot runs that starter,
 which, once it admits the turn, writes the nudge row through
 `session_deliver.write_origin_row` (the `automation` origin, plus its `monitor`
 record), the same mapping a steered wake uses; a running slot declines it, and the
-fire then steers a work-ledger wake or leaves the cycle to the turn's end.
+fire then steers a work-ledger wake or leaves the cycle to the turn's end. The
+wake's text goes out as injected context, so a picture it names reaches the model
+as its path: the starter runs its turn with `_text_injected`, and a requeued
+wake's entry carries `TEXT_INJECTED_META_KEY` for the drain.
 
 The `monitoring/` package now has a different extension point:
 `models.MonitorProbe`, a structural Protocol with no behaviour inheritance, plus
@@ -1701,7 +1707,7 @@ lifecycle stages, in different shapes:
 
 | Site | Lifecycle stage | Shape | Reachable from code |
 |---|---|---|---|
-| `mcp_shared_policy._resolve_tool_policy` | per call, cached per session | `ToolPolicy(excluded, unresolved, detail, included)` from `managedToolPolicy.exclude` and the gateway's `include` (per-server tool sets, present only for a spec that opts in with `managedToolPolicy.honourToolRefs`, or empty for a server the spec names in `managedToolPolicy.excludeServers`) | yes |
+| `mcp_shared_policy._resolve_tool_policy` | per call, cached per session | `ToolPolicy(excluded, unresolved, detail, included)` from `managedToolPolicy.exclude` (plus the spec's `excludedTools` entries that start with `@`, `*` or `?`; any `excluded` entry so starting, from either source, is matched against `@<server>/<tool>`) and the gateway's `include` (per-server tool sets, present only for a spec that opts in with `managedToolPolicy.honourToolRefs`, or empty for a server the spec names in `managedToolPolicy.excludeServers`) | yes |
 | the same function's unresolved returns | before the exclude list is parsed | empty set plus the reason it could not be read; `tools/call` refuses, `tools/list` still lists | nothing to migrate; the refusal is audited per call |
 | `acp/kas_agents.to_client_custom_agent` | startup projection, before the session exists | `excludedTools` list relayed to the agent host | yes |
 | `acp/session_mcp.session_mcp_disabled_tools` | session projection: Claude `permissions.deny`, codex `rawInput.server`/`tool` | `(server, tool)` pairs, unioned from the agent spec AND the dashboard-written global `mcp.json` | yes |

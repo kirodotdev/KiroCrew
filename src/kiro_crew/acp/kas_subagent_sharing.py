@@ -21,7 +21,10 @@ gets a dedicated process, as before:
 - it was not spawned under a looser ``agent.sandbox`` tier than a dedicated
   start would get now (``sandbox_tier_tightened``);
 - it does not serve other chats (``chat_runtime_sharing``), so a sub-agent never
-  lands on a process another chat holds the lease to.
+  lands on a process another chat holds the lease to;
+- this gateway does not serve the MCP registry loopback site
+  (``kas_registry_loopback.host_is_registry_governed``), which tells a session
+  by its engine process and so needs one session per process.
 
 Each answer reads fields set at spawn and the cached config, so it is safe on the
 event loop. Any doubt answers no, which is the dedicated process.
@@ -47,6 +50,10 @@ def runtime_hosts_subagents(runtime: Any, *, chat_shared: bool = False) -> bool:
 
         is_kas = runtime is not None and getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS
         if not is_kas or chat_shared or runtime.can_release() is not True:
+            return False
+        from kiro_crew.kas_registry_loopback import host_is_registry_governed
+
+        if host_is_registry_governed():
             return False
         harness = runtime._harness
         if getattr(harness, "spawn_machine_auth", None) is not None:

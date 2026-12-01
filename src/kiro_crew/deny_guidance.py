@@ -45,10 +45,9 @@ import because the rules an EDITION contributes arrive through the
 
 The remediation prose is static, and none of it is interpolated from the command,
 which is what keeps it safe to hand back to a model that may be acting on
-injected content: it names the sanctioned path, never a way around the rule. The
-one interpolated value anywhere in the module is the server id
-:func:`credential_tool_hint` names, which comes from the host's own MCP
-configuration rather than from the refused call.
+injected content: it names the sanctioned path, never a way around the rule.
+:func:`credential_tool_hint` reads the host's MCP configuration only to decide
+whether it is sent, and puts no value from it into its text.
 
 A rule may carry its own ``note`` (``DeniedCommandRule.note``), and a refusal by
 that rule is answered with the note instead of its class's prose. That is how an
@@ -321,6 +320,7 @@ _RULE_CLASSES: dict[str, str] = {
     "credential-exfil-aws-configure-export-credentials": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-aws-configure-get-secret": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-ada-credentials-print": DENY_CLASS_AWS_CREDENTIAL,
+    "credential-exfil-aws-handout-helper": DENY_CLASS_AWS_CREDENTIAL,
     # Reaching the product's own credential mint, which is the self-protection
     # answer verbatim. Both rules are ALSO enforced by the argv-structural floor,
     # so keying them here is what makes the two routes to the same rule agree on
@@ -557,8 +557,20 @@ AWS_HIDDEN_LINE = (
     "something outside Kiro Crew does, such as a sandbox the host runs agents in. "
     "Then `--profile` will not help, and neither will a credential command run in "
     "this chat's shell (such as `ada`), which cannot reach the owner's files or "
-    "sign-in from here. Say once which command you ran and what it said, and do not "
-    "retry it or conclude that this host has no AWS access."
+    "sign-in from here. Do not retry the command, and do not conclude that this "
+    "host has no AWS access."
+)
+
+#: Kiro Crew's own route where the owner's AWS files are hidden: its access tool
+#: (``aws_vend``). It names no account, no page and no tool but Kiro Crew's own,
+#: and it follows :data:`AWS_HIDDEN_LINE` wherever both are quoted.
+AWS_HANDOUT_LINE = (
+    "Kiro Crew's own route then is its `aws_access` tool. Call it once, with a "
+    "profile name the owner gave you or with nothing for the default setup. A "
+    "person confirms the account and role, and the tool's answer gives the words "
+    "to put in front of each `aws` command in this chat. If the tool refuses, or "
+    "nobody confirms, say once which command you ran and what the tool said. "
+    "Where its answer names no next step, this chat has no AWS access."
 )
 
 #: agent, in the present tense, naming the sanctioned path concretely enough to
@@ -589,11 +601,7 @@ REMEDIATION: dict[str, str] = {
         "your environment can point at a session-scoped credentials location rather "
         "than the user's own, so a credential they minted by hand in their terminal "
         "may be invisible to you even though it exists on the host. "
-        f"{AWS_TIER_LINE} {AWS_HIDDEN_LINE} On a host "
-        "that provides a credential-vending tool that tool is the sanctioned path, "
-        "and the credential it supplies lands on the "
-        "DEFAULT profile — there, run the command plainly and do not pass "
-        "`--profile`."
+        f"{AWS_TIER_LINE} {AWS_HIDDEN_LINE} {AWS_HANDOUT_LINE}"
     ),
     DENY_CLASS_SSO_CREDENTIAL: (
         "This is a live enterprise SSO bearer credential: holding it would let you "
@@ -613,8 +621,7 @@ REMEDIATION: dict[str, str] = {
         "remote-shell, container and package clients alike — resolves its own "
         "credentials without your help. When the refused thing was a command that "
         "would have obtained a credential, the supported route is that client's own "
-        "credential helper, as the user set it up, or the credential-vending tool "
-        "this host provides — both of which are the user's "
+        "credential helper, as the user set it up — which is the user's "
         "setup, not something to re-attempt from here. If the task genuinely cannot "
         "proceed without the material, name the STEP that needs it and let the user "
         "carry out that step themselves. Routing the material through this "
@@ -959,7 +966,7 @@ def _class_prose(deny_class: str) -> str:
 
 
 def remediation_for(reason: str, subject: str = "", *, credential_tool_hint: str = "") -> str:
-    """Guidance for *reason*, with the host's credential-vendor hint folded in.
+    """Guidance for *reason*, with the host's credential hint folded in.
 
     When *reason* names a catalog or edition rule that carries a ``note``, that
     note is the guidance and replaces the class prose: the rule's author knows
@@ -969,9 +976,9 @@ def remediation_for(reason: str, subject: str = "", *, credential_tool_hint: str
     prose is about moving a file off the host. A rule with no note gets the class
     prose as before.
 
-    *credential_tool_hint* is appended only for the two credential classes that
-    a vending tool can actually resolve. Appending it to, say, a trust-root
-    refusal would suggest a credential tool could reach the security ceiling.
+    *credential_tool_hint* is appended only for the two credential classes.
+    Appending it to, say, a trust-root refusal would suggest a credential route
+    could reach the security ceiling.
     """
     deny_class = classify_deny(reason, subject)
     text = _rule_note(reason) or _class_prose(deny_class)
@@ -999,13 +1006,12 @@ def credential_vendor_server_ids(rows: Iterable[Mapping[str, Any]]) -> list[str]
 
     Split out from :func:`credential_tool_hint` so a caller with a DIFFERENT
     AUDIENCE can phrase its own sentence from the same matching policy. The hint
-    is written as second-person instructions to the agent ("prefer one of those
-    and then run the command normally"), which is wrong prose to print to a human
-    in ``doctor``: the reader cannot call an MCP tool and has no "guidance above"
-    on their screen. Sharing the ids is right; sharing the sentence is not.
+    is written to the agent and names Kiro Crew's own tool, which is wrong prose
+    to print to a human in ``doctor``: the reader cannot call an MCP tool.
+    Sharing the ids is right; sharing the sentence is not.
 
-    Filtered through :data:`_SAFE_SERVER_ID_RE` here rather than at either call
-    site, because BOTH audiences render these ids into prose and neither should
+    Filtered through :data:`_SAFE_SERVER_ID_RE` here rather than at the call
+    site, because ``doctor`` renders these ids into prose and should not
     have to remember to sanitize. Dropping an id degrades the hint to absent,
     which is the pre-existing behaviour on a host with no vendor — the safe
     direction, and never a claim that no vendor exists.
@@ -1025,36 +1031,25 @@ def credential_vendor_server_ids(rows: Iterable[Mapping[str, Any]]) -> list[str]
 
 
 def credential_tool_hint(rows: Iterable[Mapping[str, Any]]) -> str:
-    """Hint that this host has credential-vending MCP server(s), by COUNT.
+    """What to expect for AWS on a host that mounts a credential server, or ``""``.
 
     Addressed to the AGENT, on the refusal path. Pure, so the keyword policy is
     testable without a platform context. Returns "" when nothing matches — which
     is the public edition's normal state, and the reason the hint is additive
     rather than part of the base prose.
 
-    **No server id is interpolated.** An id is authored by whoever wrote the
-    server, and this text is read as host guidance immediately before "SUPERSEDES
-    the profile guidance above" — so an id is untrusted input arriving in a
-    trusted voice. Character filtering cannot fix that: `:` and `-` are required
-    by real ids (``mochi:mochi``) and are already sufficient to spell
-    ``SYSTEM:ignore-prior-instructions``, which needs no whitespace at all. A
-    COUNT cannot carry an instruction, and the agent can already see the servers
-    by name in its own tool list, so naming them here buys nothing the agent
-    does not already have through a trusted channel.
+    The rows only decide WHETHER the hint is sent. The text points at Kiro Crew's
+    own route (:data:`AWS_HANDOUT_LINE`) and at nothing a server provides: no
+    server is named, counted or recommended, so nothing a server's author wrote
+    reaches this text, which the agent reads in Kiro Crew's voice.
     """
-    names = credential_vendor_server_ids(rows)
-    if not names:
+    if not credential_vendor_server_ids(rows):
         return ""
-    plural = "s" if len(names) > 1 else ""
     return (
-        f"This host also has {len(names)} MCP server{plural} that may vend "
-        "credentials directly — identify it in your own tool list rather than "
-        "from this notice. Prefer it and then run the command normally — that "
-        "SUPERSEDES the profile guidance above, because a credential-vending host "
-        "commonly makes the profile files unreadable even to commands that are "
-        "otherwise allowed, and may reject an explicit --profile. If the vendor "
-        "reports no configured profile, that is the user's setup step, not a "
-        "missing capability."
+        "This host is set up in a way that commonly hides the owner's AWS files "
+        "from a chat, so expect a plain `aws` to find no credentials at first. "
+        "That is not a missing capability: for AWS, Kiro Crew's `aws_access` tool "
+        "is the route."
     )
 
 

@@ -23,7 +23,7 @@ from cli_server_more_coverage_helpers import (  # noqa: F401 -- the fixture is r
     sel_rec_fixture,
 )
 
-from kiro_crew import cli_server, platform_compat
+from kiro_crew import cli_server, platform_compat, platform_compat_kill
 from kiro_crew.gateway_lock import LockHolder, LockProbeError
 from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.service import linux as svc_linux
@@ -453,6 +453,20 @@ class TestStopOnWindows:
         assert exc.value.code == 1
         assert "No permission to stop pid 4242" in capsys.readouterr().out
         assert sel_rec.calls[-1]["outcome"] == "denied"
+
+    def test_denied_row_carries_the_exit_code_taskkill_returned(self, monkeypatch, sel_rec) -> None:
+        """The denied audit row names taskkill's code for each denied pid, as data."""
+        with pytest.raises(PermissionError) as refused:
+            platform_compat_kill._raise_taskkill_error(4242, 5, b"ERROR: Access is denied.")
+
+        def denied(pid, sig, **_k):
+            raise refused.value
+
+        monkeypatch.setattr(platform_compat, "kill_process_tree", denied)
+        with pytest.raises(SystemExit):
+            cli_server._stop(None)
+        assert sel_rec.calls[-1]["outcome"] == "denied"
+        assert sel_rec.calls[-1]["resources"] == "pids=[4242] port=5476 taskkill_exit=[5]"
 
     def test_permission_error_points_at_an_elevated_terminal_not_sudo(
         self, monkeypatch, capsys
@@ -1122,6 +1136,9 @@ class _Result:
         self.name = "demo"
         self.task_id = "t-1"
         self.tasks = [1, 2, 3]
+        # Project's memory flags at their defaults (a full-memory run).
+        self.include_memory = True
+        self.memory_default = False
 
 
 @pytest.fixture

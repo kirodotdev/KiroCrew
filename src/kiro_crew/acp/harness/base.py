@@ -441,6 +441,13 @@ class SessionExtras:
     ``kas_agents.hoist_servers_for_session``. ``False`` on every other host.
     """
 
+    hoist_registry_pointers: bool = False
+    """Whether the hoist moves Crew's own registry-marked servers to that array too.
+
+    Set beside ``hoist_user_servers`` from ``kas_registry_loopback.harness_marks_pointers``:
+    true only while this gateway serves the loopback site. ``False`` on every other host.
+    """
+
     withdrawn_stub_names: frozenset[str] = frozenset()
     """Session-level stubs the caller selected that this payload does not mount.
 

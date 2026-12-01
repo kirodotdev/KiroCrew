@@ -192,6 +192,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     turn.slot_ctx_omitted = slot_ctx_omitted
     slot_ctx_receipts: dict[str, dict[str, Any]] = {}
     turn.slot_ctx_receipts = slot_ctx_receipts
+    turn.slot_ctx_uses = {}
     # The per-turn billing stats observed BEFORE this turn's cancellable work, so
     # the abnormal seam can tell a turn that installed fresh stats from one that
     # died before doing so and still carries the PREVIOUS turn's object. Snapshot
@@ -310,6 +311,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         ):
             _current_replay_message = None
             turn._current_replay_message = _current_replay_message
+    if _prompt_depth == 0:
+        # Who started this turn, for the approvals, questions and lesson writes
+        # it raises (``decisions.running_turn_initiator``).
+        slot._turn_row = _current_replay_message
 
     session_key = effective_session_key(slot)
     turn.session_key = session_key
@@ -1049,6 +1054,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # FALLBACK continuation carries when that could not be delivered.
     _refusal_reasons: list[tuple[str, str]] = []
     turn._refusal_reasons = _refusal_reasons
+    turn._refusal_causes = {}
+    turn._unowed_refusals = []
     # In-band policy notices steered into THIS turn (see _steer_policy_notice).
     # The list holds only those still unconfirmed: the `steering_consumed` echo
     # settles entries out of it and counts them here instead, so the total ever

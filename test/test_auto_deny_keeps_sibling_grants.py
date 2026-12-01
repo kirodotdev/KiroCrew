@@ -289,11 +289,12 @@ def test_the_final_pass_expands_a_spec_s_own_server_grant(tmp_path, monkeypatch)
 
 
 def test_a_grant_withheld_before_the_probe_still_asks_after_it(tmp_path, monkeypatch) -> None:
-    """Pins the deferred cold-boot case,
-    https://github.com/kirodotdev/KiroCrew/issues/44187. A boot pass with no tool
-    list writes the spec without its own ``@playwright``; the pass after the probe
-    reads that list and grants nothing, so the other tools ask as on main. The
-    denied tool stays refused either way. Its fix flips the first assertion."""
+    """Pins the stated limit of
+    https://github.com/kirodotdev/KiroCrew/issues/44187 for a third-party server
+    whose whole grant only the spec's own ``allowedTools`` holds. A boot pass with
+    no tool list writes the spec without its ``@playwright``; the pass after the
+    probe reads that list and grants nothing, so the other tools ask as on main.
+    The denied tool stays refused either way."""
     from kiro_crew.agent_materialization.auto_approve import final_ceiling_pass
 
     listed: dict = {}
@@ -306,3 +307,22 @@ def test_a_grant_withheld_before_the_probe_still_asks_after_it(tmp_path, monkeyp
     final_ceiling_pass(config)
     assert config["allowedTools"] == []
     assert not governance.may_skip_gate_now("@playwright/browser_tabs")
+
+
+def test_a_built_in_server_keeps_its_other_tools_granted_before_the_first_probe(
+    tmp_path, monkeypatch
+) -> None:
+    """Kiro Crew's own server declares its tools, so a boot pass with an empty probe
+    cache still gives each tool the deny does not name its own grant."""
+    from kiro_crew.agent_materialization.auto_approve import final_ceiling_pass
+    from kiro_crew.mcp_discovery_managed import _managed_tools_in_process
+
+    _hooks(tmp_path, monkeypatch, {"auto_deny_tools": ["@kirocrew-core/delete_message"]}, tools={})
+    declared = _managed_tools_in_process("kirocrew-core")
+    assert declared and "delete_message" in declared
+    config = {"tools": ["@kirocrew-core"], "allowedTools": ["@kirocrew-core"]}
+    final_ceiling_pass(config)
+    assert config["allowedTools"] == [
+        f"@kirocrew-core/{name}" for name in declared if name != "delete_message"
+    ]
+    assert not governance.may_skip_gate_now("@kirocrew-core/delete_message")

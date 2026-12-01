@@ -341,6 +341,27 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
     ):
         return False
 
+    # ── "Always use conductor mode": a new thread opens as a Conductor thread ──
+    # Below every command above, so only a message about to start a normal chat is
+    # asked. A click's label and a pinned answer belong to a chat that exists.
+    if interpret_commands and not route_pinned:
+        from kiro_crew.slack import conductor_thread
+
+        if await conductor_thread.start_by_default(
+            slack,
+            sessions,
+            conversation_log,
+            channel,
+            reply_ts,
+            msg_ts,
+            user_id,
+            _cmd_text,
+            session_key,
+            team_id=turn.team_id,
+            had_voice_input=turn.had_voice_input,
+        ):
+            return False
+
     # A new turn supersedes whatever question the previous one ended on, so any
     # OPTIONS control still live in this thread stops being answerable.
     #

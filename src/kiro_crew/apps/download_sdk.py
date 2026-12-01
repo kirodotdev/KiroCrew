@@ -148,12 +148,15 @@ class _OwnFiles(asset_downloader.PinnedTargetDir):
         named = self.lstat(name)
         if named is None:
             return
-        if asset_downloader.file_identity(named) not in self._created:
+        identity = asset_downloader.file_identity(named)
+        if identity not in self._created:
             logger.warning(
                 "leaving %s in place: it is not a file this download created", self.describe(name)
             )
             return
         super().unlink(name)
+        # The freed inode number can be given to the next file anyone makes here.
+        self._created.discard(identity)
 
     def discard_own(self, name: str) -> None:
         """Remove *name* if it is still a file this fetch created. Never raises."""

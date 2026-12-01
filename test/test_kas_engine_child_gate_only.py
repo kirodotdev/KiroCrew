@@ -367,6 +367,7 @@ _EMPTY_RECORD: dict[str, Any] = {
     "webFetchBlocked": [],
     "webFetchBlockedComplete": True,
     "webFetchTrusted": [],
+    "askedCommands": [],
 }
 
 #: field -> (a value that makes the field count, whether the agent still joins).
@@ -374,6 +375,7 @@ _RECORD_FIELDS: dict[str, tuple[Any, bool]] = {
     "builtins": (["execute_bash"], True),
     "commands": (["ls"], True),
     "webFetchTrusted": (["https://docs.example.com/"], True),
+    "askedCommands": (["sudo .*"], True),
     "deniedCommands": (["rm .*"], False),
     "deniedPaths": (["/secret/**"], False),
     "webFetchBlocked": (["https://internal.example.com/admin"], False),
@@ -389,6 +391,7 @@ def test_the_judged_fields_are_every_field_the_projection_writes():
             "fs_write": {"deniedPaths": ["secret/**"]},
             "web_fetch": {"blocked": [_BLOCKED_URL], "trusted": [_TRUSTED_URL]},
         },
+        "permissions": {"rules": [{"capability": "shell", "match": ["sudo *"], "effect": "ask"}]},
     }
     record = kas_spec_denies.spec_denies_record(
         spec,
@@ -402,8 +405,9 @@ def test_the_judged_fields_are_every_field_the_projection_writes():
     written = {**record, **kas_spec_denies.web_fetch_gate(spec["toolsSettings"])}
 
     assert set(written) == set(_RECORD_FIELDS) == set(_EMPTY_RECORD)
-    # The gate's own value holds one field per record field, and the session's directory.
-    gate_fields = {f.name for f in dataclasses.fields(SpecDeniedGrant)} - {"cwd"}
+    # The gate's own value holds one field per record field, the session's directory,
+    # and KAS's verdict on one request (``kas_spec_denies.with_kas_verdict``).
+    gate_fields = {f.name for f in dataclasses.fields(SpecDeniedGrant)} - {"cwd", "kas_unmatched"}
     assert len(gate_fields) == len(_RECORD_FIELDS)
 
 

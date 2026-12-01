@@ -106,7 +106,7 @@ _PLAIN_GIT_PROGRAMS = frozenset(
 
 
 #: Characters that end, join, group, redirect or expand a shell command. A line
-#: holding any of them is not one simple command, so it gets no git exemption.
+#: holding any of them is not one simple command, so it gets no git or gh exemption.
 _NOT_ONE_SIMPLE_COMMAND_CHARS = frozenset(";|&(){}`$<>\n\r")
 
 
@@ -147,6 +147,26 @@ def _is_plain_git(word: str) -> bool:
     substitution that bash expands to nothing -- as the program ``git``.
     """
     return word in _PLAIN_GIT_PROGRAMS
+
+
+#: ``gh search``'s own subcommands. gh registers no alias or extension under a
+#: built-in command's name, so ``gh search issues`` always runs gh's own search.
+_GH_SEARCH_KINDS = frozenset({"code", "commits", "issues", "prs", "repos"})
+
+
+def is_one_plain_gh_search_line(line: str) -> bool:
+    """True when the submitted *line* is exactly one simple ``gh search`` command.
+
+    gh sends a search's words to GitHub and runs none of them, so such a line
+    starts no ssh, even with ``ssh`` as a search word. The line test is
+    :func:`is_one_plain_git_add_line`'s with no assignment allowed: none of
+    :data:`_NOT_ONE_SIMPLE_COMMAND_CHARS`, then the bare words ``gh search``
+    and one of :data:`_GH_SEARCH_KINDS`.
+    """
+    if any(ch in _NOT_ONE_SIMPLE_COMMAND_CHARS for ch in line):
+        return False
+    words = line.split()
+    return len(words) > 2 and words[:2] == ["gh", "search"] and words[2] in _GH_SEARCH_KINDS
 
 
 _SEPARATORS = frozenset({";", "|", "||", "&", "&&", "{", "}"})
@@ -776,6 +796,26 @@ def _gets_a_secret(_program: str, args: "list[str]") -> bool:
     return any(word in key for word in ("secret", "session_token", "security_token"))
 
 
+_PYTHON = re.compile(r"python[\d.]*")
+_LETTER_OPTIONS = re.compile(r"-[A-Za-z]+")
+
+
+def _runs_aws_handout_helper(_program: str, args: "list[str]") -> bool:
+    """The script Python runs, past one-letter option groups (``-I -S``), is the helper.
+
+    ``python3 -m py_compile <helper>`` runs ``py_compile``. ``-X dev`` and other
+    valued options are not stepped over: a speed bump, not a fence.
+    """
+    script = next((a for a in args if not _LETTER_OPTIONS.fullmatch(a)), "")
+    return script.replace("\\", "/").lower().endswith("aws-handout/credential_helper.py")
+
+
+def _program_name(program: str) -> str:
+    """The name a rule names *program* by: ``python3`` and ``python3.12`` are ``python``."""
+    name = _strip_win_program_suffix(program.lower())
+    return "python" if _PYTHON.fullmatch(name) else name
+
+
 #: rule id -> (the program it is about, the test on that program's arguments).
 _PREDICATES: dict[str, tuple[str, Callable[[str, list[str]], bool]]] = {
     "local-destructive-chmod-777": ("chmod", _is_mode_777),
@@ -787,6 +827,7 @@ _PREDICATES: dict[str, tuple[str, Callable[[str, list[str]], bool]]] = {
     ),
     "credential-exfil-aws-configure-get-secret": ("aws", _gets_a_secret),
     "credential-exfil-ada-credentials-print": ("ada", _runs_subcommand("credentials", "print")),
+    "credential-exfil-aws-handout-helper": ("python", _runs_aws_handout_helper),
     **{
         f"local-destructive-{verb}-{root.strip('/')}": (verb, _changes_system_dir(root))
         for verb in ("chmod", "chown")
@@ -843,9 +884,7 @@ def argv_rule_hit(command: str, enabled_patterns: "set[str] | frozenset[str]") -
         command = command[len(_SHELL_TITLE_PREFIX) :]
     try:
         commands = [
-            (name, a)
-            for p, a in _commands(command)
-            if (name := _strip_win_program_suffix(p.lower())) in wanted
+            (name, a) for p, a in _commands(command) if (name := _program_name(p)) in wanted
         ]
     except Exception:  # noqa: BLE001 - an unreadable command is not refused here
         return None

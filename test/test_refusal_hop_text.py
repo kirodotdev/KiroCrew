@@ -4,16 +4,18 @@ On a V2 content-filter refusal kiro-cli streams the refused model's text, then a
 ``model_fallback`` hop (``cause: refused``), then the fallback model's answer, then a
 promotion notice and ``end_turn`` (``test/fixtures/acp_frames/kiro/refusal-fallback-live.jsonl``).
 ``stream_and_collect`` (cron, heartbeat), the background one-liner, a team-channel
-agent's post, a webhook hook turn, a task-runner step and the task-runner refine turn
-fold every event through ``RefusalHopText``, so what each hands over is the answer
-alone. When nothing answers after the hop, the refused text is kept. Each loop test
-drives the loop's real code, with its provider and the session plumbing scripted.
+agent's post, a webhook hook turn, a task-runner step, the task-runner refine turn,
+the auto-title turn, the prompt optimizer and an eval turn fold every event through
+``RefusalHopText``, so what each hands over is the answer alone. When nothing answers
+after the hop, the refused text is kept. Each loop test drives the loop's real code,
+with its provider and the session plumbing scripted.
 
 Mutation: drop one loop's ``fold`` call and that loop's case goes red.
 """
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -27,9 +29,13 @@ from kiro_crew.acp.types import STOP_REASON_REFUSAL
 from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard.handlers import hooks as hooks_handlers
+from kiro_crew.dashboard.handlers import optimizer as optimizer_mod
 from kiro_crew.dashboard.handlers.taskrunner import _run_refine
+from kiro_crew.eval.runner import EvalRunner
+from kiro_crew.eval.scenario import Turn
 from kiro_crew.hooks import HookManager
 from kiro_crew.llm_helpers import run_bg_oneliner, stream_and_collect
+from kiro_crew.messaging import auto_title
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_MODEL_FALLBACK,
@@ -163,8 +169,32 @@ async def _refined(provider: _Scripted) -> str:
     return state.broadcast_ws.call_args.args[1]["text"]
 
 
+async def _title(provider: _Scripted) -> str:
+    return await auto_title._stream_title(provider, "name it", source="test")
+
+
+async def _optimized(provider: _Scripted) -> str:
+    sessions = MagicMock()
+    sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
+    request = MagicMock()
+    request.json = AsyncMock(return_value={"prompt": "refactor the auth module", "context": ""})
+    ready = SimpleNamespace(is_ready=lambda: True)
+    request.app = {"state": MagicMock(sessions=sessions), "kiro_prerequisite_service": ready}
+    with patch.object(optimizer_mod, "sel", MagicMock):
+        resp = await optimizer_mod.handle_optimize(request)
+    return json.loads(resp.text or "")["optimized"]
+
+
+async def _eval_response(provider: _Scripted) -> str:
+    runner = EvalRunner(provider_factory=lambda key, **kw: provider)
+    return (await runner._run_turn(provider, Turn(user="go"), "eval-s")).agent_response
+
+
 _LOOPS = {
     "stream-and-collect": lambda provider, _tmp: _collected(provider),
+    "auto-title": lambda provider, _tmp: _title(provider),
+    "optimizer": lambda provider, _tmp: _optimized(provider),
+    "eval-turn": lambda provider, _tmp: _eval_response(provider),
     "background-one-liner": lambda provider, _tmp: _one_liner(provider),
     "channel-post": lambda provider, _tmp: _channel_post(provider),
     "hook-turn": lambda provider, _tmp: _hook_result(provider),

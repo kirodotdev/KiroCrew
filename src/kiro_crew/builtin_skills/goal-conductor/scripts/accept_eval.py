@@ -50,8 +50,11 @@ Kinds:
                     commit does not (``git rev-list --count``); none yet, or no
                     such branch yet, is pending. ``repo`` must be an absolute
                     path (a relative one is refused), ``branch`` a branch name,
-                    ``base`` the commit's hex id. Read-only and offline: only
-                    ``rev-parse`` and ``rev-list``, in an environment that
+                    ``base`` the commit's hex id. A pass's evidence also lists
+                    the files the branch changes (``diff --name-only``) and the
+                    untracked paths (``ls-files --others``). Read-only and
+                    offline: only ``rev-parse``, ``rev-list``, ``diff`` and
+                    ``ls-files``, never ``status``, in an environment that
                     refuses every transport, so a partial clone's missing
                     object is an error, never a fetch.
 
@@ -144,7 +147,8 @@ from pathlib import Path
 #: `gh` serves `pr_checks`, its head and draft probes and `pr_merged`'s `pr view`;
 #: `kirocrew` serves `edition_check` and runs exactly one fixed subcommand,
 #: `acceptance-check --json <check> <ref>`; `git` serves `git_commit` and runs
-#: only `rev-parse --verify` and `rev-list --count`.
+#: only `rev-parse --verify`, `rev-list --count`, `diff --name-only` between two
+#: commits and `ls-files --others`.
 _SELF_BUILT_COMMANDS = {"gh", "kirocrew", "git"}
 
 TIMEOUT_SECS = 300
@@ -499,7 +503,8 @@ def _git_commit(accept):
     """Does a local branch carry a commit its base does not?
 
     For work that ends in a local commit rather than a pull request. Passes when
-    ``git rev-list --count refs/heads/<branch> --not <base>`` is at least 1; a
+    ``git rev-list --count refs/heads/<branch> --not <base>`` is at least 1, and
+    the pass names what the commit holds (``_commit_contents``); a
     branch that does not exist yet, or holds nothing past its base, is
     ``pending``. A base that is not a commit in the repository, or a path that is
     not a repository, is ``error``: neither says anything about the work.
@@ -567,8 +572,73 @@ def _git_commit(accept):
     except ValueError:
         return ("error", f"git rev-list gave no count for {branch} in {repo}: {output}")
     if count > 0:
-        return ("pass", f"{branch} in {repo} has {count} commit(s) past {base}; head {head}")
+        found = f"{branch} in {repo} has {count} commit(s) past {base}; head {head}"
+        return ("pass", _commit_contents(found, repo, base, ref))
     return ("pending", f"{branch} in {repo} has no commit past {base} yet")
+
+
+def _name_list(label, names, room):
+    """``label (N): a, b, +K more``, as many names as fit in ``room`` characters."""
+    if not names:
+        return f"{label}: none"
+    head = f"{label} ({len(names)})"
+    shown: list = []
+    for name in names:
+        rest = len(names) - len(shown) - 1
+        line = head + ": " + ", ".join([*shown, name]) + (f", +{rest} more" if rest else "")
+        if len(line) > room:
+            break
+        shown.append(name)
+    if not shown:
+        return head
+    rest = len(names) - len(shown)
+    return head + ": " + ", ".join(shown) + (f", +{rest} more" if rest else "")
+
+
+def _commit_contents(found, repo, base, ref):
+    """``found`` plus the files the branch changes and the untracked paths beside it.
+
+    Evidence only: the verdict is already ``pass``, and neither read can change it.
+    Both reads list names and never read file content through the repo's config:
+    ``diff --name-only <base>...<ref>`` (from the merge base, so a branch rebased
+    onto a newer base lists only its own files) compares two commits and
+    touches no working tree, so no clean
+    filter runs (``--no-ext-diff --no-textconv`` rule out the other drivers), and
+    ``ls-files --others`` only lists paths. ``git status`` is never run: it
+    refreshes the index, which runs the repo's clean filters on the trusted side.
+    """
+    room = (EVIDENCE_TAIL_CHARS - len(found) - 4) // 2
+    parts = [found]
+    for label, argv in (
+        (
+            "files",
+            [
+                "git",
+                "-C",
+                repo,
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                f"{base}...{ref}",
+                "--",
+            ],
+        ),
+        (
+            "untracked",
+            ["git", "-C", repo, "ls-files", "--others", "--exclude-standard", "--directory"],
+        ),
+    ):
+        _problem, proc = _exec(argv)
+        if proc is None or proc.returncode != 0:
+            parts.append(f"{label}: unknown")
+        else:
+            parts.append(_name_list(label, proc.stdout.splitlines(), room))
+    evidence = "; ".join(parts)
+    # A long repo path and branch leave no room for even the counts: keep the
+    # commit line alone rather than run past the cap.
+    return evidence if len(evidence) <= EVIDENCE_TAIL_CHARS else found
 
 
 def _parse_instant(value):

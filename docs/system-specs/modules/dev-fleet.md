@@ -539,7 +539,7 @@ internal-secret caller there would expose the app's whole backend surface.
 | POST | `/api/apps/dev-fleet/pod/up` | `{worktree, memory?, cpu?, env?}` | Boot a pod, passing `memory` / `cpu` to the CLI as `--memory` / `--cpu` and each `env` `KEY=VALUE` (only `KIROCREW_KIRO_BIN`, `pod.env_overrides.ALLOWED_KEYS`) as `--env`; answers the CLI's `--json` handle (`base_url`, `token`, `port`, `ttl`, and `checkout`, the pod's own clone path, which the pod-e2e harness compares with its own checkout). The token is minted **in the gateway process** when pod config is available (see *Token mint runs in the gateway*); otherwise the CLI mints it. Provisioning is NOT reachable here: a cold venv + SPA build is minutes of work, and one blocking request for that dies to any timeout with no way to learn the outcome. An unbuilt worktree is refused with the CLI's own remedy; the dashboard's Provision button streams the same work under a run id |
 | POST | `/api/apps/dev-fleet/pod/restart` | `{worktree, memory?, cpu?}` | Restart the pod in place through `kirocrew pod restart`, keeping its isolated HOME, and answer the same handle as `pod/up`. `memory` / `cpu` record new ceilings first |
 | POST | `/api/apps/dev-fleet/pod/down` | `{worktree}` | Stop the pod and reclaim its isolated HOME |
-| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu}`, as `pod status --json` reports it |
+| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu, unit, home}`, as `pod status --json` reports it |
 | GET | `/api/apps/dev-fleet/pod/list` | — | `{pods: [{name, port, health, memory, cpu}]}` for every pod active on the host, unfiltered by repo |
 
 Contract:
@@ -602,7 +602,8 @@ Contract:
   the gateway on Linux because of
   who the pod's `/api/token/local` will certify: that route gates on
   `local_owner_bootstrap_allowed`, which on Linux requires the CALLER to share the
-  pod gateway's user + mount namespaces. The `pod up` child is spawned through
+  pod gateway's user + mount namespaces (or, on a kernel without user namespaces,
+  its mount namespace). The `pod up` child is spawned through
   `sandboxed_spawn_argv`, so on Linux it runs in its OWN user namespace, and the
   pod refuses it with `member_owner_token_refused` — most visibly from a
   crew-member session, whose runtime is itself a dedicated sandbox. The gateway is
@@ -1077,7 +1078,7 @@ step needs before using them, so provisioning a **fresh** worktree (no
   whose entry conditions are that RFC accepted with a non-draft status and
   Phase 1 exercised beyond the author's host) and `_find_uv` locates `uv`
   (`kiro_crew.env.resolve_uv`: `uv.find_uv_bin()` from the declared `uv` wheel
-  first, then `PATH` — the one ladder pptx-maker's `resolve_uv` also consumes),
+  first, then `PATH` — the one ladder the backend SDK's `uv_executable` answers),
   it runs
   `uv venv --seed --allow-existing --link-mode clone --python <py3.12> .venv` then `uv pip install --link-mode clone
   --python .venv/bin/python --project <checkout> --editable <checkout> --group

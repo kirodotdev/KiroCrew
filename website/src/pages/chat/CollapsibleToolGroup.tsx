@@ -208,7 +208,9 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   // When more than one approval is pending in this group AND the host supplied a
   // batch resolver, one click applies the decision to every pending call (Req 4.1-4.4);
   // otherwise the id-scoped single-approval path is used unchanged.
+  // A first-use AWS card is never approved in a batch, whose rows show two lines of each input.
   const isBatch = !!onApproveBatch && !!pendingPermCount && pendingPermCount > 1
+    && !permissionMetas?.some(m => m.aws_first_use === '1')
   // A security-rule override card takes only its own allow choices or a
   // rejection, and this row offers no allow choice: it keeps Reject alone.
   const overrideCard = !isBatch && !!permissionMeta?.deny_override_rule

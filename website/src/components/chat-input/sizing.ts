@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { markComposerResize } from '../../utils/composerResize'
-import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
 import { usePointerDrag } from '../../hooks/usePointerDrag'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
@@ -301,7 +301,7 @@ export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessions
     onMove: ({ y }) => {
       if (!dragging.current || !wrapperRef.current) return
       // Account for CSS zoom/scale on #root
-      const scale = parseInt(localStorage.getItem('mc-zoom') || '100', 10) / 100
+      const scale = parseInt(safeGetItem('mc-zoom') || '100', 10) / 100
       const maxH = effectiveVh() * INPUT_DRAG_MAX_RATIO
       const delta = (dragStartY.current - y) / scale
       const h = Math.min(maxH, Math.max(dragMinHRef.current, dragStartH.current + delta))
@@ -327,7 +327,7 @@ export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessions
 
   const resetHeight = useCallback(() => {
     setManualHeight(null)
-    localStorage.removeItem(INPUT_HEIGHT_LS_KEY)
+    safeRemoveItem(INPUT_HEIGHT_LS_KEY)
     if (wrapperRef.current) { wrapperRef.current.style.height = ''; wrapperRef.current.style.maxHeight = '' }
   }, [wrapperRef])
 

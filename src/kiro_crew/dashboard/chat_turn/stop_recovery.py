@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         _turn_retry_outcomes,
     )
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
+    from kiro_crew.dashboard.chat_turn.tool_approval import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.turn_context import _record_consumed_merge_contexts
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
@@ -508,6 +509,7 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
             turn_boundary=_turn_msg_boundary,
             model=_turn_model,
             ttft_ms=_ttft_visible.ms,
+            first_event_ms=turn._first_event.ms,
             turn_start_mid=_turn_start_mid,
             retries=sum(slot._turn_retries.values()) if _prompt_depth == 0 else 0,
             cache_rewrite=turn._turn_cache_rewrite,
@@ -681,11 +683,13 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         # Not a user stop: the backend aborted the turn on the rejected tool
         # (codex answers its only reject option, `cancel`, this way). Logged
         # apart from the user case so an operator reading "cancelled by user"
-        # is not sent looking for a Stop press that never happened.
+        # is not sent looking for a Stop press that never happened. A refusal
+        # the transport made counts even past its recovery cap.
         logger.info(
-            "Turn for slot %s aborted by the backend after a policy-blocked tool "
-            "call (stopReason=cancelled, no Stop pressed) -- refusal recovery follows",
+            "Turn for slot %s aborted by the backend after a refused tool call "
+            "(stopReason=cancelled, no Stop pressed) -- %s",
             slot.key,
+            "refusal recovery follows" if _owed_refusal_reasons(turn) else "no recovery is owed",
         )
     elif _stop_reason == STOP_REASON_CANCELLED:
         logger.info("Turn cancelled by user for slot %s", slot.key)

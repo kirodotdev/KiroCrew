@@ -752,8 +752,17 @@ class ConversationLog:
         *,
         keys: Container[str] | None = None,
         snippets: bool = True,
+        by_meaning: bool = True,
+        meaning_accept: Callable[[dict], bool] | None = None,
     ) -> list[dict]:
-        return self._catalog_projection.search_sessions(query, limit, keys=keys, snippets=snippets)
+        return self._catalog_projection.search_sessions(
+            query,
+            limit,
+            keys=keys,
+            snippets=snippets,
+            by_meaning=by_meaning,
+            meaning_accept=meaning_accept,
+        )
 
     def warm_search(self) -> None:
         self._catalog_projection.warm_search()
@@ -772,8 +781,10 @@ class ConversationLog:
     ) -> tuple[int, str] | None:
         return self._catalog_projection._build_folded(key, identity, gen)
 
-    def _iter_message_texts(self, key: str) -> Iterator[str]:
-        return self._catalog_projection._iter_message_texts(key)
+    def _iter_message_texts(
+        self, key: str, *, roles: AbstractSet[str] | None = None
+    ) -> Iterator[str]:
+        return self._catalog_projection._iter_message_texts(key, roles=roles)
 
     _SNIPPET_LEAD = SessionCatalogProjection._SNIPPET_LEAD
     _SNIPPET_TRAIL = SessionCatalogProjection._SNIPPET_TRAIL
@@ -807,6 +818,15 @@ class ConversationLog:
         See ``TranscriptReadProjection.read_messages_chained_tail``.
         """
         return self._read_projection.read_messages_chained_tail(key, limit)
+
+    def read_newest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over the rows newest first, decoding a long transcript only as far back as it reads.
+
+        See ``TranscriptReadProjection.read_newest_first``.
+        """
+        return self._read_projection.read_newest_first(key, consume, chained=chained)
 
     def read_messages_chained_full(self, key: str) -> list[dict]:
         """Chained transcript INCLUDING each key's size-rotated archive head.
@@ -1153,6 +1173,8 @@ class ConversationLog:
     _sub_offset_for_generation = staticmethod(_history_marker._sub_offset_for_generation)
     mark_consolidated = _history_marker.mark_consolidated
     advance_consolidation_sub_offset = _history_marker.advance_consolidation_sub_offset
+    prefs_position = _history_marker.prefs_position
+    mark_prefs_consolidated = _history_marker.mark_prefs_consolidated
     unconsolidated_count = _history_marker.unconsolidated_count
     consolidation_counts = _history_marker.consolidation_counts
     consolidated_offset = _history_marker.consolidated_offset

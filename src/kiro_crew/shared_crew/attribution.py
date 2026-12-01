@@ -355,6 +355,13 @@ def _label(text: str) -> str:
     return " ".join(kept.split())[:_SENDER_LABEL_MAX]
 
 
+def person_label(principal: Principal) -> str:
+    """*principal*'s one-line label: the display name, else the login; ``""`` for a non-person."""
+    if not is_person(principal):
+        return ""
+    return _label(principal.display.name) or _label(principal.display.login)
+
+
 def sender_line(slot: Any, row: Any, *, owner_id: str = "") -> str:
     """The line put before a user row's text in the agent's prompt, or ``""``.
 
@@ -386,6 +393,6 @@ def sender_line(slot: Any, row: Any, *, owner_id: str = "") -> str:
         name, login = "owner", _label(access_set.owner_login())
     else:
         login = _label(author.display.login)
-        name = _label(author.display.name) or login or "unknown"
+        name = person_label(author) or "unknown"
     shown = f"{name} ({login})" if login and login != name else name
     return f"[from: {shown}]\n"

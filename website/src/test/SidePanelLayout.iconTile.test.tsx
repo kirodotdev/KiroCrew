@@ -37,7 +37,10 @@ function renderAt(search: string) {
 const tileOf = (iconTestId: string) => screen.getByTestId(iconTestId).parentElement as HTMLElement
 
 describe('settings icon tiles', () => {
-  beforeEach(() => { sessionStorage.clear() })
+  beforeEach(() => {
+    sessionStorage.clear()
+    mobile = true
+  })
   afterEach(() => { vi.restoreAllMocks(); cleanup() })
 
   it('paints the tile behind a tab that asks for one on the mobile root list, and only there', () => {

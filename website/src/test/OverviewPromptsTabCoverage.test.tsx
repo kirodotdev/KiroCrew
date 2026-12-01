@@ -238,6 +238,9 @@ describe('PromptsTab detail pane', () => {
     await ready()
     fireEvent.click(option('review'))
     await waitFor(() => expect(option('review')).toHaveAttribute('aria-selected', 'true'))
+    // Selected is not settled: every check below also passes on the loading
+    // frame, so wait for the read's own answer to render first.
+    await waitFor(() => expect(screen.queryByText('Loading prompt…')).not.toBeInTheDocument())
     expect(screen.queryByText('PROMPT BODY')).not.toBeInTheDocument()
     // The pane still renders, and a body-less response is not a failed fetch,
     // so it must not claim the prompt could not be loaded.

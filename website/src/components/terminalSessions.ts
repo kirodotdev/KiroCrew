@@ -24,6 +24,15 @@ export function openTerminalSearch(sessionId: string): boolean {
   return true
 }
 
+/** Each mounted terminal pane's "copy all output" action, by session id. */
+export const outputCopiers = new Map<string, () => void>()
+
+/** Copy a mounted terminal pane's whole scrollback (the menus' Copy all
+ *  output item). The pane shows whether it landed. */
+export function copyTerminalOutput(sessionId: string): void {
+  outputCopiers.get(sessionId)?.()
+}
+
 /** Disposes a session's cached xterm. Set by `CliPanel` when its chunk loads:
  *  until then no xterm exists, so there is nothing to dispose. */
 let destroyTerm: ((id: string) => void) | null = null

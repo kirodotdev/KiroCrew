@@ -13,6 +13,7 @@ import base64
 import codecs
 import gc
 import json
+import logging
 import struct
 import time
 from pathlib import Path
@@ -1115,6 +1116,36 @@ class TestMigrateFromMarkdown:
         assert name is not None and json.loads(name["value_json"]) == "Redwood"
         rows = store.get_episodic_list(tag_filter=["redwood"])
         assert [r["text"] for r in rows] == ["The consolidation pass writes semantic keys nightly"]
+
+    @pytest.mark.parametrize(
+        ("unreadable", "migrated_key"),
+        [("preferences.md", "project.name"), ("projects.md", "pref.editor")],
+    )
+    def test_a_utf16_file_is_skipped_by_name_and_the_other_file_migrates(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        opened: Callable[[VectorMemoryStore], VectorMemoryStore],
+        unreadable: str,
+        migrated_key: str,
+    ) -> None:
+        """A file saved as UTF-16 (PowerShell 5.1's default) costs only itself and is named."""
+        memory = self._home(tmp_path, monkeypatch) / "workspace" / "memory"
+        texts = {
+            "preferences.md": "- editor: vim\r\n",
+            "projects.md": "- Redwood: the ingestion rewrite\r\n",
+        }
+        for name, text in texts.items():
+            (memory / name).write_bytes(text.encode("utf-16" if name == unreadable else "utf-8"))
+        store = opened(_store(tmp_path))
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.vector_memory"):
+            counts = store.migrate_from_markdown()
+
+        assert counts == {"semantic": 1, "episodic": 0, "skipped": 1}
+        assert store.get_semantic(migrated_key) is not None
+        named = str(memory / unreadable)
+        assert [r for r in caplog.records if named in r.getMessage()]
 
     def test_history_directory(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         home = self._home(tmp_path, monkeypatch)

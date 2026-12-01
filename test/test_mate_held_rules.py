@@ -38,6 +38,9 @@ _FILE = {"name": "zxc", "mcpServers": {}, "tools": [], "allowedTools": []}
 #: A ``toolsSettings`` key outside what the worker carries.
 _ODD = {"toolsSettings": {"execute_bash": {"fallbackAction": "deny"}}}
 _DENY = {"permissions": {"rules": [{"capability": "web_fetch", "effect": "deny"}]}}
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools, ahead of any held or bridged ask.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
 
 
 @pytest.fixture
@@ -419,9 +422,9 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
 
     held = options("m1")
-    assert held["settings"]["permissions"]["ask"] == ["Read", "Grep", "Glob"]
+    assert held["settings"]["permissions"]["ask"] == [*_SCHEDULER_ASKS, "Read", "Grep", "Glob"]
     assert held["allowDangerouslySkipPermissions"] is False
-    assert "settings" not in options("other")
+    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
 
     rules[0]["capability"] = mate_held_rules.ANY
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
@@ -435,8 +438,13 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     monkeypatch.setattr(members, "is_crewmate_worker_session", lambda key: False)
     rules[0]["capability"] = "fs_read"
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
-    assert options("m1")["settings"]["permissions"]["ask"] == ["Read", "Grep", "Glob"]
-    assert "settings" not in options("other")
+    assert options("m1")["settings"]["permissions"]["ask"] == [
+        *_SCHEDULER_ASKS,
+        "Read",
+        "Grep",
+        "Glob",
+    ]
+    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
     # A read limit leaves the helper the user's own MCP servers.
     assert "strictMcpConfig" not in options("m1")
 

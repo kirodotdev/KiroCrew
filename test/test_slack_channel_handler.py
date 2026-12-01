@@ -1124,6 +1124,20 @@ class TestChannelConductor:
         assert _posts(slack)[-1][0].startswith("This channel's Conductor has ended.")
         assert ch.channel_conductor(CHAN) is None
 
+    def test_off_whose_drop_is_not_saved_posts_no_error_text(
+        self, ds, conductor_on, run_chat, rollback_links, monkeypatch
+    ):
+        from kiro_crew.slack.code_channels.store import store
+
+        _start(ds)
+        secret_path = "/home/someone/.kiro/crew/slack-code-channels.json"
+        failing = MagicMock(side_effect=OSError(f"[Errno 13] Permission denied: '{secret_path}'"))
+        monkeypatch.setattr(store(), "drop_channel_conductor", failing)
+        slack, _ = _run(("!channel conductor off", A_TS, "1700000100.000700"))
+        post = _posts(slack)[-1][0]
+        assert post == "❌ Could not end the Conductor. Try `!channel conductor off` again."
+        assert secret_path not in post and "Errno" not in post
+
     def test_a_conductor_channel_refuses_a_thread_conductor_and_a_bot(
         self, ds, conductor_on, run_chat
     ):

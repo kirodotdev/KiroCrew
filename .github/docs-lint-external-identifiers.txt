@@ -44,7 +44,6 @@ acp_client_name
 afterFileEdit
 builder_id_callback_token
 registryBaseUrl
-triggeringResource
 
 # Other agent harnesses' plugin APIs (Codex, openclaw, hermes, grok-build),
 # cited by harness-plugin-mapping.md
@@ -63,6 +62,7 @@ beforeToolCall
 cliCommands
 definePluginEntry
 diffDeclaredSurfaceWidening
+enabledByDefault
 onCapabilities
 onCommands
 onStartup
@@ -233,9 +233,6 @@ PermissionOption
 # The separate KiroCrewApps repository (app-kit-platform.md)
 EditorialAssets
 
-# Browser File System Access API (md-notebook.md)
-showDirectoryPicker
-
 # neonize, the WhatsApp client library (messaging.md)
 build_audio_message
 build_poll_vote_creation
@@ -278,9 +275,6 @@ userSettings
 # Prometheus Alertmanager config (ops-mission-control.md)
 webhook_config
 
-# macOS dyld `@loader_path` (pptx-maker.md)
-loader_path
-
 # electron-updater (build/release.md)
 DebUpdater
 RpmUpdater
@@ -320,3 +314,12 @@ web_identity_token_file
 
 # KAS session log tombstone kind (providers.md)
 checkpoint_revert
+
+# KAS session-level turn profiling declaration, `_meta.kiro` (metrics.md)
+automaticTurnProfiling
+
+# AWS CloudWatch API (ops-mission-control.md)
+DescribeAlarmHistory
+
+# The external Crew Tunnel app's package name (dashboard-token-auth.md)
+PdebieKiroCrewTunnelDist

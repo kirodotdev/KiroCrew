@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import ctypes
 import os
+import select
 import signal
+import stat
 import sys
 import time
 from pathlib import Path
@@ -28,6 +30,13 @@ _POLL_SECONDS = 0.05
 _RLIMIT_FLAG = "--rlimits="
 _REAP_SURVIVORS_FLAG = "--reap-survivors"
 _REAP_GRACE_SECONDS = 1.0
+#: ``--control-fd=<n>``: the read end of a pipe whose write end only the owner holds.
+#: The read end turning readable (the owner closed its end, or exited) ends the group.
+_CONTROL_FD_FLAG = "--control-fd="
+#: ``--stop-grace=<seconds>``: how long members get between SIGTERM and SIGKILL when
+#: the group is ended, at most :data:`_MAX_STOP_GRACE_SECONDS`.
+_STOP_GRACE_FLAG = "--stop-grace="
+_MAX_STOP_GRACE_SECONDS = 30.0
 
 
 def _apply_rlimits(spec: str) -> None:
@@ -261,21 +270,21 @@ def _signal_members(pgid: int, own_pid: int, sig: int) -> set[int]:
     return members
 
 
-def _terminate_survivors(pgid: int, own_pid: int) -> None:
+def _terminate_survivors(pgid: int, own_pid: int, grace: float = _REAP_GRACE_SECONDS) -> None:
     """End the descendants a finished command left in this group.
 
     Seen in the wild: a kiro-cli launcher wrapper starts a credential helper
     (about 140 threads) for each call and does not stop it when the call
     returns. Reparented to a subreaper rather than pid 1, the helper never
     notices it is orphaned, so every call left one running until the agent's
-    cgroup ran out of pids. SIGTERM first, SIGKILL after a short grace.
+    cgroup ran out of pids. SIGTERM first, SIGKILL after *grace* seconds.
     """
     try:
         if not _signal_members(pgid, own_pid, signal.SIGTERM):
             return
     except OSError:
         return
-    deadline = time.monotonic() + _REAP_GRACE_SECONDS
+    deadline = time.monotonic() + grace
     while time.monotonic() < deadline:
         try:
             if not (_group_members(pgid) - {own_pid}):
@@ -283,10 +292,84 @@ def _terminate_survivors(pgid: int, own_pid: int) -> None:
         except OSError:
             pass
         time.sleep(_POLL_SECONDS)
+    _kill_stragglers(pgid, own_pid)
+
+
+def _kill_stragglers(pgid: int, own_pid: int) -> None:
+    """A pinned SIGKILL of every member still in the group.
+
+    The last step of :func:`_terminate_survivors`. A member can fork between a sweep's
+    listing and its signal (from a SIGTERM handler, say), so once the owner has let go
+    of a control pipe the supervisor repeats this on every poll until the group is
+    empty, rather than waiting on a member nothing will signal.
+    """
     try:
         _signal_members(pgid, own_pid, signal.SIGKILL)
     except OSError:
         pass
+
+
+def _control_released(control_fd: int) -> bool:
+    """Whether the owner let go of the control pipe, waiting at most one poll interval.
+
+    ``poll`` rather than ``select``, which cannot watch a descriptor numbered 1024 or
+    more. The read end turns readable at end of file, when the owner closed its end or
+    exited, and a channel poll cannot watch is read as the owner gone.
+    """
+    try:
+        watcher = select.poll()
+        watcher.register(control_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+        return bool(watcher.poll(int(_POLL_SECONDS * 1000)))
+    except (OSError, ValueError):
+        return True
+
+
+def _wait_under_control(
+    child_pid: int, pgid: int, own_pid: int, control_fd: int, grace: float
+) -> tuple[int, bool]:
+    """Wait for the command; end the whole group once the owner lets go of it.
+
+    The owner holds the only write end of *control_fd*. It closes that end to stop
+    the command, and the kernel closes it when the owner exits for any reason, a
+    SIGKILL included. Either way the group is ended the way survivors are
+    (:func:`_terminate_survivors`: SIGTERM, *grace*, SIGKILL, each member pinned by a
+    pidfd before it is signalled). The owner itself signals nothing. Returns the
+    command's wait status and whether the owner had let go; :func:`main` keeps
+    watching the pipe while anything the command left is still in the group.
+    """
+    released = False
+    while True:
+        pid, status = os.waitpid(child_pid, os.WNOHANG)
+        if pid == child_pid:
+            return status, released
+        if released:
+            _kill_stragglers(pgid, own_pid)
+            time.sleep(_POLL_SECONDS)
+        elif _control_released(control_fd):
+            released = True
+            _terminate_survivors(pgid, own_pid, grace)
+
+
+def _parse_control_fd(raw: str) -> int:
+    """The inherited read end the owner named, refused unless it is an open pipe."""
+    if not raw.isdigit() or int(raw) <= 2:
+        raise SystemExit(127)
+    try:
+        if not stat.S_ISFIFO(os.fstat(int(raw)).st_mode):
+            raise SystemExit(127)
+    except OSError:
+        raise SystemExit(127) from None
+    return int(raw)
+
+
+def _parse_stop_grace(raw: str) -> float:
+    try:
+        grace = float(raw)
+    except ValueError:
+        raise SystemExit(127) from None
+    if not 0.0 <= grace <= _MAX_STOP_GRACE_SECONDS:
+        raise SystemExit(127)
+    return grace
 
 
 def _exit_code(status: int) -> int:
@@ -312,16 +395,29 @@ def main() -> None:
     # left running in this group instead of waiting for it. Without it the wait
     # below lasts as long as the longest-lived descendant, which is what a caller
     # that owns the whole tree's lifetime (``_run_process``) wants.
+    #
+    # Optional leading --control-fd=<n> (with --stop-grace=<seconds>): the owner's
+    # stop channel, see :func:`_wait_under_control`. It runs only where this process
+    # leads its own group and can pin a member before signalling it, so a refused
+    # host exits 127 before the command is started.
     reap_survivors = False
+    control_fd: int | None = None
+    grace = _REAP_GRACE_SECONDS
     while argv and argv[0].startswith("--"):
         if argv[0].startswith(_RLIMIT_FLAG):
             _apply_rlimits(argv[0][len(_RLIMIT_FLAG) :])
         elif argv[0] == _REAP_SURVIVORS_FLAG:
             reap_survivors = True
+        elif argv[0].startswith(_CONTROL_FD_FLAG):
+            control_fd = _parse_control_fd(argv[0][len(_CONTROL_FD_FLAG) :])
+        elif argv[0].startswith(_STOP_GRACE_FLAG):
+            grace = _parse_stop_grace(argv[0][len(_STOP_GRACE_FLAG) :])
         else:
             raise SystemExit(127)
         argv = argv[1:]
     if not argv or not Path(argv[0]).is_absolute():
+        raise SystemExit(127)
+    if control_fd is not None and (os.getpgrp() != os.getpid() or not can_reap()):
         raise SystemExit(127)
 
     # The gateway sends TERM to the whole session, then escalates to KILL.
@@ -333,6 +429,10 @@ def main() -> None:
     if child_pid == 0:
         try:
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            if control_fd is not None:
+                # The stop channel is this supervisor's alone: a command holding the
+                # read end could keep the owner's end of file from ever arriving here.
+                os.close(control_fd)
             # This private supervisor is launched only by `_run_process`, which
             # supplies a server-owned absolute executable and fixed argv. Avoid
             # PATH lookup and keep the inherited, already-sanitized environment.
@@ -344,9 +444,14 @@ def main() -> None:
         except OSError:
             os._exit(127)
 
-    _, status = os.waitpid(child_pid, 0)
     own_pid = os.getpid()
     pgid = os.getpgrp()
+    released = False
+    if control_fd is not None:
+        status, released = _wait_under_control(child_pid, pgid, own_pid, control_fd, grace)
+    else:
+        _, status = os.waitpid(child_pid, 0)
+    ending = released
     if reap_survivors and pgid == own_pid and can_reap():
         # Only while this process LEADS its own group: the caller spawned it with
         # start_new_session=True, so every member is something this command
@@ -354,7 +459,10 @@ def main() -> None:
         # and signalling it would take the caller down with it. Where a member
         # cannot be pinned (no pidfd), nothing is signalled and the wait below
         # behaves as it does without the flag.
-        _terminate_survivors(pgid, own_pid)
+        _terminate_survivors(pgid, own_pid, grace)
+        # Under a control pipe the sweep repeats until the group is empty; the plain
+        # --reap-survivors wait is unchanged.
+        ending = ending or control_fd is not None
     while True:
         try:
             if not (_group_members(pgid) - {own_pid}):
@@ -362,7 +470,17 @@ def main() -> None:
         except OSError:
             # Unknown membership must not release the identity anchor.
             pass
-        time.sleep(_POLL_SECONDS)
+        if ending:
+            _kill_stragglers(pgid, own_pid)
+            time.sleep(_POLL_SECONDS)
+        elif control_fd is not None:
+            if _control_released(control_fd):
+                # The owner let go while the command's leftovers are still in the
+                # group, which never outlives it either.
+                ending = True
+                _terminate_survivors(pgid, own_pid, grace)
+        else:
+            time.sleep(_POLL_SECONDS)
     raise SystemExit(_exit_code(status))
 
 

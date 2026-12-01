@@ -1104,9 +1104,10 @@ async def _send(request: web.Request) -> web.Response:
     # ``blocked`` / ``question`` item is also its ``decide``, so a conductor that
     # forgets the second call does not leave the item waiting on it forever (the
     # hand-back stamp is what :func:`kiro_crew.work_ledger.is_stale` reads to put
-    # the worker's silence back under the wake). Best-effort and conditional on
-    # the store's own bindings, so an ordinary message between sessions writes
-    # nothing.
+    # the worker's silence back under the wake). A steer after a ``done`` is one
+    # too: its ``decision`` event lets the worker's next ``done`` wake the
+    # conductor. Best-effort and conditional on the store's own bindings, so an
+    # ordinary message between sessions writes nothing.
     if handback is not None:
         await work_ledger_routes.stamp_send_handback(
             state,

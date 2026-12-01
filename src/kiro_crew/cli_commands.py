@@ -919,6 +919,7 @@ __all__ = sorted(
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.cli_commands_agent import (  # noqa: F401
         _LEFTOVER_FAILED,
+        _agent_backend_or_exit,
         _agent_list_label,
         _agent_list_model,
         _agent_model_or_exit,
@@ -956,7 +957,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _run_app_mcp_server,
         _set_app_config_value,
         _set_folded_app_switch,
-        _shell_quoted,
         _warn_backend_not_stopped,
         _warn_hooks_need_restart,
     )

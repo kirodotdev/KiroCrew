@@ -140,6 +140,8 @@ export interface McpSessionReport {
   reload_pending?: string[]
   /** Advisory: remote servers Crew's credential-free probe saw ask for a sign-in (opencode). Never a reason to call a server unusable. */
   sign_in_suspected?: string[]
+  /** True when a message naming a server in `awaiting_auth` starts its sign-in (KAS). Absent elsewhere. */
+  sign_in_by_name?: boolean
   /**
    * The servers this session cannot use right now, by what is true of each.
    * Optional: a gateway or an agent backend that does not report it sends no
@@ -507,6 +509,9 @@ export interface ChatSlot extends TurnIdentityFields {
    * accepts the turn). Only ever true while `running`; absent from an older
    * gateway. */
   wake_starting?: boolean
+  /** Epoch seconds (backend clock) the running run started: the chat's live clock
+   * counts up from it. Null while no turn is in flight; absent from an older gateway. */
+  run_started_ts?: number | null
   /** The directory the running turn's process works in. `project` follows a
    * pick made mid-reply at once; this does not. Null when no turn has claimed
    * its session yet, absent from an older gateway. */
@@ -580,6 +585,10 @@ export interface ChatFolder {
   /** Text put in the composer of every NEW chat created in this folder, unsent.
    *  This folder only, like `tags`. Absent = an empty composer. */
   default_prompt?: string
+  /** Chat expiry time, in whole hours: a chat filed here idle this long moves to
+   *  Older Sessions at the next hourly sweep. A folder without one uses its
+   *  nearest ancestor's; none on the chain = the global idle setting. */
+  chat_expiry_hours?: number
   /** Extra steering directories loaded, in addition to the global and project
    *  steering, for every chat whose folder is in this folder's subtree.
    *  ACCUMULATIVE up the parent_id chain (unlike `project_dir`, which is
@@ -947,6 +956,10 @@ export interface PendingApproval {
   request_id: string
   /** "1" when the slot approve route would honor a `trust` decision for it. */
   trust_grantable?: string
+  /** "1" on a first-use AWS card: `tool_input` is the server's own text (the
+   *  account and role the request resolved to), so a form shows it beside the
+   *  approving choice or offers none. */
+  aws_first_use?: string
 }
 
 export interface SubagentInfo {

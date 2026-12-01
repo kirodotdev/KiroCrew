@@ -99,6 +99,10 @@ def test_parts_merge_into_test_files_and_node_counts() -> None:
         for span in ([3, 4], [6, 7])
     )
     assert ctm.merge_parts([getter, setter], commit="")["functions"] == {"x": {"C.p": [3, 7, [0]]}}
+    # The span widens both ways and the test sets join, whichever part comes first.
+    late = {"u.py": {"nodes": 1, "files": ["x"], "functions": [["x", "C.p", 2, 5]]}}
+    for parts in ([setter, late, getter], [late, getter, setter, getter]):
+        assert ctm.merge_parts(parts, commit="")["functions"] == {"x": {"C.p": [2, 7, [0, 1]]}}
     # One part saw C.p run during an import: no part's runs of it are trusted.
     imported = {ctm.IMPORT_TIME: [["x", "C.p"]]}
     assert ctm.merge_parts([getter, imported], commit="")["functions"] == {}

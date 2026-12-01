@@ -111,6 +111,15 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert "Patrol with `monitor_start`, never with `wait`" in prompt
         assert "a worker's report cannot wake a busy turn" in prompt
 
+    def test_prompt_arms_nothing_over_a_kept_stop(self, tmp_path, monkeypatch):
+        """A kept stop refuses every re-arm, so the patrol rule must not ask for one."""
+        data = self._install(tmp_path, monkeypatch)
+        prompt = " ".join(data["prompt"].split())
+        assert (
+            "When it is `refused (user-stopped)`, your loop was stopped and is kept: "
+            "arm nothing and do not `wait` on the round" in prompt
+        )
+
     def test_prompt_names_the_tools_it_expects_to_be_used(self, tmp_path, monkeypatch):
         """The charter mounts whole servers, so the prompt must name what it wants.
 
@@ -197,6 +206,9 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             # unattended patrol cycle -- so gating it would put an approval prompt
             # in a loop with nobody at the keyboard.
             "session_status",
+            # A read of the caller's own next worker's server names, the check
+            # made before a dispatch.
+            "worker_capabilities",
         ):
             assert f"@kirocrew-dashboard/{verb}" in granted, verb
 
@@ -214,6 +226,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
         }
         # The bare server must never appear: it would grant every verb, including
         # the four the test above withholds.
@@ -736,6 +749,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
             "@kirocrew-work/work_ledger_read",
             "@kirocrew-work/work_ledger_record",
             "@kirocrew-work/work_ask_record",
@@ -779,6 +793,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "kirocrew-dashboard/session_create",
             "kirocrew-dashboard/session_read_message",
             "kirocrew-dashboard/session_status",
+            "kirocrew-dashboard/worker_capabilities",
         ]
         work_resources = [
             "kirocrew-work/accept_eval",
@@ -932,6 +947,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
             "@kirocrew-work/work_ledger_read",
             "@kirocrew-work/work_ledger_record",
             "@kirocrew-work/work_ask_record",

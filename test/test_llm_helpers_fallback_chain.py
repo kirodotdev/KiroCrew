@@ -544,6 +544,7 @@ class TestStreamAndCollectThrottleFallback:
         provider = self._provider(_stream)
         with (
             patch("kiro_crew.llm_helpers.transient_retry_delay", return_value=0.0),
+            patch("kiro_crew.llm_helpers.throttle_retry_delay", return_value=0.0),
             pytest.raises(AcpError) as ei,
         ):
             await stream_and_collect(provider, "test", fallback_models=["fb-1", "fb-2"])

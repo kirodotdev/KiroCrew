@@ -154,7 +154,9 @@ async def _run_app_build(
         if npm:
             build_cmds.append([npm, "install"])
             try:
-                pkg = json.loads((build_dir / "package.json").read_text("utf-8"))
+                pkg = json.loads(
+                    await asyncio.to_thread((build_dir / "package.json").read_text, "utf-8")
+                )
                 if (pkg.get("scripts") or {}).get("build"):
                     build_cmds.append([npm, "run", "build"])
             except (json.JSONDecodeError, OSError, UnicodeDecodeError):
@@ -702,6 +704,7 @@ if _typing.TYPE_CHECKING:
         _resolve_install_entry,
         _resolve_manifest_once,
         _resolve_registry_row,
+        _seed_respelled_by_catalog,
         _seed_row,
         _stale_manifest_row,
         _trust_repository_bindings,
@@ -827,6 +830,7 @@ if _typing.TYPE_CHECKING:
         _redact_url_userinfo,
         _redacted_git_failure_class,
         _same_git_target,
+        _same_git_url_text,
         _ssh_method_list_closes,
         _strip_git_target_userinfo,
         _valid_git_port,

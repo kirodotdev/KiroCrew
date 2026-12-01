@@ -5,8 +5,7 @@
  *
  * Surface: the Schedule page's agent column cell and its tooltip for an
  * agent-less cron job, next to a pinned job so the two states read
- * differently on one screen. (The agents-rail half of the fix renders inside
- * the Worlds scenes' canvas/SVG layers — pinned by unit tests instead.)
+ * differently on one screen.
  *
  * Runs the REAL built SPA (website/dist) behind the shared in-process static
  * server and answers every /api/** call from fixtures via Playwright route
@@ -114,10 +113,6 @@ async function main() {
   }
   await page.screenshot({ path: `${OUT}/${PREFIX}-schedule.png` })
   await page.locator('table').first().screenshot({ path: `${OUT}/${PREFIX}-schedule-table.png` })
-
-  // The agents-rail half of the fix (useAgentSync) renders inside the Worlds
-  // scenes' canvas/SVG layers, which a DOM-driven harness cannot self-check;
-  // that surface is pinned by the useAgentSync unit tests instead.
 
   await browser.close()
   srv.close()

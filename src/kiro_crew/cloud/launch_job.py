@@ -34,7 +34,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Mapping, Optional, Protocol
+from typing import Callable, List, Literal, Mapping, Optional, Protocol
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
@@ -93,9 +93,9 @@ def _resource_noun(job: "LaunchJob") -> str:
 class LaunchCancelled(Exception):
     """Raised internally when a cancel is requested between steps, or inside the
     sign-in wait (the one step that polls the cancel flag). Provisioning does NOT
-    observe it mid-flight: the CloudFormation deploy blocks until the stack settles,
-    so a cancel during it is acted on when that returns — and the stack it created is
-    then rolled back rather than abandoned."""
+    observe it mid-flight: a cancel during it is acted on when ``provision`` returns
+    or raises (the EC2 engine ends its deploy on the cancel, so that is at once) —
+    and the stack it created is then rolled back rather than abandoned."""
 
 
 class RegistrationUnavailable(Exception):
@@ -216,6 +216,11 @@ class LaunchJob:
     # confirmed: the launch left no stack or task behind, so the dashboard offers
     # Launch itself as the retry with the same settings.
     never_created: bool = False
+    # A cancel or a sign-in skip a route accepted for this job's worker. Kept on the
+    # file (LaunchJobStore.keep_request) so a restart before the worker acts on it
+    # does not drop it: run_launch acts on it first.
+    cancel_requested: bool = False
+    skip_requested: bool = False
 
     @property
     def terminal(self) -> bool:
@@ -248,6 +253,8 @@ class LaunchJob:
             "signin_skipped": self.signin_skipped,
             "instance_type": self.instance_type,
             "never_created": self.never_created,
+            "cancel_requested": self.cancel_requested,
+            "skip_requested": self.skip_requested,
         }
 
     @classmethod
@@ -295,6 +302,8 @@ class LaunchJob:
             signin_skipped=bool(d.get("signin_skipped", False)),
             instance_type=str(d.get("instance_type") or ""),
             never_created=bool(d.get("never_created", False)),
+            cancel_requested=bool(d.get("cancel_requested", False)),
+            skip_requested=bool(d.get("skip_requested", False)),
         )
 
 
@@ -340,6 +349,8 @@ class LaunchJobStore:
         # reap_orphans() safe: without it, constructing a second store would
         # terminalize launches that are still running here.
         self._owned: set = set()
+        # job id -> the ``*_requested`` flags keep_request recorded for it.
+        self._requests: dict = {}
 
     @property
     def root(self) -> Path:
@@ -418,6 +429,8 @@ class LaunchJobStore:
 
     def save(self, job: LaunchJob) -> None:
         with self._lock:
+            for flag in self._requests.get(job.id, ()):
+                setattr(job, flag, True)
             job.updated_at = time.time()
             # A parked job holds the device-code prompt (verification URL + user
             # code) until the human approves it. Under the default umask 022 that
@@ -541,6 +554,37 @@ class LaunchJobStore:
         with self._lock:
             self._owned.add(job_id)
 
+    def keep_request(
+        self, job_id: str, flag: Literal["cancel_requested", "skip_requested"]
+    ) -> None:
+        """Write *flag* to the job's file.
+
+        The worker driving the job saves its own copy, which lacks the flag, after
+        every step and progress line, so :meth:`save` sets it again on every later
+        write from this process; a restart after any of them still finds it.
+        """
+        with self._lock:
+            self._requests.setdefault(job_id, set()).add(flag)
+            job = self.get(job_id)
+            if job is not None:
+                self.save(job)
+
+    def interrupted_launches(self) -> List[LaunchJob]:
+        """Unowned, unfinished jobs a restart stopped after provisioning began.
+
+        Each may have left a stack that is still being created, or one that finished and
+        bills without a crew row, so a worker can pick the launch back up instead of
+        :meth:`reap_orphans` failing it. A job whose crew connected is not one of them.
+        """
+        return [
+            job
+            for job in self.list()
+            if job.id not in self._owned
+            and not job.terminal
+            and job.step(STEP_PROVISION).state != STEP_PENDING
+            and job.step(STEP_CONNECT).state != STEP_DONE
+        ]
+
     def reap_orphans(self) -> List[str]:
         """Terminalize non-terminal jobs that no worker in this process owns.
 
@@ -550,6 +594,8 @@ class LaunchJobStore:
         to signal. Marking those jobs failed on load is what keeps the persisted
         state honest — the stack itself may well have finished in AWS, so the
         message points at the crew list rather than claiming nothing happened.
+        The dashboard first resumes each of :meth:`interrupted_launches` whose
+        engine can (a worker then owns it), so this never sees those.
 
         A cancelled job whose provision step is still ``active`` lost its rollback
         to a restart, so that step is failed with a "may still be billing" error.
@@ -1187,8 +1233,9 @@ def run_launch(
     with the error recorded on that step; a cancel sets ``status=CANCELLED``.
 
     The sign-in step is skipped when ``job.signin_skipped`` was set at create
-    time, or when *skip_signin* is set while it runs: the remote login is then
-    stopped, the step reads skipped, and the launch goes on to connect.
+    time, when *skip_signin* is set while it runs (the remote login is then
+    stopped), or when ``job.skip_requested`` holds a skip accepted before a
+    restart; the step reads skipped, and the launch goes on to connect.
     """
     cancel = cancel or threading.Event()
     skip_signin = skip_signin or threading.Event()
@@ -1200,6 +1247,13 @@ def run_launch(
     if job.terminal:
         _close_skip()
         return job
+    # Accepted before a restart stopped the worker that was to act on them: a resumed
+    # cancel rolls the stack back below, and a skip the sign-in step had not yet
+    # answered starts no sign-in.
+    if job.cancel_requested:
+        cancel.set()
+    if job.skip_requested and job.step(STEP_SIGNIN).state in (STEP_PENDING, STEP_ACTIVE):
+        skip_signin.set()
 
     def _check_cancel() -> None:
         if cancel.is_set():
@@ -1226,45 +1280,65 @@ def run_launch(
         # 1) Preflight — includes the identity/engine compatibility check, so a
         #    target the engine cannot honour fails HERE, before any resource is
         #    provisioned or billed (a sign-in-step refusal would strand it).
+        #    A launch a restart stopped (``LaunchJobStore.interrupted_launches``)
+        #    resumes after the steps it finished, here and in step 2.
         _check_cancel()
-        s = _activate(STEP_PREFLIGHT)
-        _check_signin_target_supported(engine, job)
-        engine.preflight(job.profile, job.region)
-        s.state = STEP_DONE
-        store.save(job)
+        if job.step(STEP_PREFLIGHT).state != STEP_DONE:
+            s = _activate(STEP_PREFLIGHT)
+            _check_signin_target_supported(engine, job)
+            engine.preflight(job.profile, job.region)
+            s.state = STEP_DONE
+            store.save(job)
 
         # 2) Provision (create instance + install; blocks until healthy)
         _check_cancel()
-        s = _activate(STEP_PROVISION)
-        # Only the built-in EC2 engine takes a subnet or a custom instance type; the
-        # handler refuses both elsewhere.
-        extra: dict = {"subnet_id": job.subnet_id} if job.subnet_id else {}
-        if job.instance_type:
-            extra["instance_type"] = job.instance_type
-        show_fallback, show_progress = _provision_detail_writers(job, store, s)
-        if _accepts_keyword(engine.provision, "on_network_fallback"):
-            # A network the engine picked for the user is named on this step
-            # before the stack is created, not after.
-            extra["on_network_fallback"] = show_fallback
-        if _accepts_keyword(engine.provision, "on_progress"):
-            extra["on_progress"] = show_progress
-        if _accepts_keyword(engine.provision, "cancelled"):
-            # The engine may retry a refused launch in another zone; a cancel
-            # stops that retry instead of waiting out every zone.
-            extra["cancelled"] = cancel.is_set
-        try:
-            job.instance_id = engine.provision(
-                tag=job.tag, size_key=job.size_key, profile=job.profile, region=job.region, **extra
-            )
-        except Exception:
-            # A provision that failed after the owner cancelled is a cancel: the
-            # cancel path rolls the stack back and records CANCELLED, not FAILED.
-            if cancel.is_set():
-                raise LaunchCancelled() from None
-            raise
-        s.detail = job.instance_id
-        s.state = STEP_DONE
-        store.save(job)
+        s = job.step(STEP_PROVISION)
+        if s.state != STEP_DONE:
+            # Past PENDING, the stack this launch started may exist: an engine that
+            # can waits for that one instead of creating a second.
+            resume = getattr(engine, "resume_provision", None) if s.state != STEP_PENDING else None
+            s = _activate(STEP_PROVISION)
+            # Only the built-in EC2 engine takes a subnet or a custom instance type; the
+            # handler refuses both elsewhere.
+            extra: dict = {"subnet_id": job.subnet_id} if job.subnet_id else {}
+            if job.instance_type:
+                extra["instance_type"] = job.instance_type
+            show_fallback, show_progress = _provision_detail_writers(job, store, s)
+            if _accepts_keyword(engine.provision, "on_network_fallback"):
+                # A network the engine picked for the user is named on this step
+                # before the stack is created, not after.
+                extra["on_network_fallback"] = show_fallback
+            if _accepts_keyword(engine.provision, "on_progress"):
+                extra["on_progress"] = show_progress
+            if _accepts_keyword(engine.provision, "cancelled"):
+                # The engine may retry a refused launch in another zone, and wait
+                # on a deploy; a cancel stops that retry, and the EC2 engine's wait.
+                extra["cancelled"] = cancel.is_set
+            try:
+                if resume is not None:
+                    job.instance_id = resume(
+                        tag=job.tag,
+                        profile=job.profile,
+                        region=job.region,
+                        on_progress=show_progress,
+                    )
+                else:
+                    job.instance_id = engine.provision(
+                        tag=job.tag,
+                        size_key=job.size_key,
+                        profile=job.profile,
+                        region=job.region,
+                        **extra,
+                    )
+            except Exception:
+                # A provision that failed after the owner cancelled is a cancel: the
+                # cancel path rolls the stack back and records CANCELLED, not FAILED.
+                if cancel.is_set():
+                    raise LaunchCancelled() from None
+                raise
+            s.detail = job.instance_id
+            s.state = STEP_DONE
+            store.save(job)
 
         # 3) Sign in to Kiro (device code exposed as state while awaiting)
         _check_cancel()
@@ -1281,11 +1355,18 @@ def run_launch(
         # never appears in the crew list, and the recovery the message names
         # (``cloud logout`` on the instance) needs the crew to be visible.
         signin_error = str(getattr(handle, "error", "") or "")
+        if signin_error or handle.already_logged_in or handle.url:
+            # The box answered: a code a resumed launch kept from before the restart
+            # is not the one to show.
+            job.signin = None
         try:
             if signin_error or handle.already_logged_in or not handle.url:
                 _close_skip()
             if handle is _SKIPPED_SIGNIN:
-                _mark_signin_skipped(job, s)
+                # A resumed launch keeps the cleanup outcome its recorded skip carries.
+                # A code kept from before the restart is a login no one stopped.
+                stopped = SKIP_ABORT_UNCONFIRMED_DETAIL not in s.detail and job.signin is None
+                _mark_signin_skipped(job, s, stopped=stopped)
                 store.save(job)
             elif signin_error:
                 job.signin_detected = False
@@ -1389,8 +1470,8 @@ def run_launch(
         # event -- the route tears nothing down -- so without this check the launch
         # would fall straight through to DONE and the cancelled crew would keep
         # billing with its cancel silently dropped. Checked AFTER the step rather than
-        # inside the poll, which is how ``provision`` already treats a cancel during a
-        # long AWS call: acted on when the call returns. Raising here reaches the
+        # inside the poll, which is how ``run_launch`` treats a cancel during any
+        # engine call: acted on when the call returns. Raising here reaches the
         # handler below, which aborts the sign-in and rolls the task back.
         _check_cancel()
 

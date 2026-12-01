@@ -313,7 +313,21 @@ must see, but never saves it as its last-good list, and reads again every 8
 seconds with no failure notice. That is `modelListHealth`'s cold flag, kept
 apart from `degraded`: the failure notices read only `degraded`, and the
 composer chip and the split-pane picker read either before they call a pinned
-model unavailable, so a pin keeps its name while the list is cold. A failed read
+model unavailable, so a pin keeps its name while the list is cold. The held list
+(the browser's last-good copy of the configured list, `kc.acp.models.v1`: 24 h,
+stamped with the account tag and with the route, the raw `agent.acp_backend` and
+`agent.kas_bundle` the page's config names, dropped on a backend switch or
+sign-in change) is also what every picker shows before a page's first answer
+arrives (`useAvailableModels`'s `placeholderData`, configured list only), and
+only for the route it was saved under: the route the config names once it is
+read, and before that the route this browser's config last named
+(`kc.acp.route.v1`), so a reload shows it at once and a config answer naming
+another route swaps it for that route's list or `auto`. A switch made in this
+browser is recorded as it lands, so it never shows the old route's models; a slow
+`/api/models` never leaves the picker on `auto` alone, and the live read still
+runs and replaces it. A list whose route changed while it was in flight is not
+saved, and a failed read never falls back to another route's list. A held list found when the page loads sets the same cold flag
+until that first live answer, so it cannot call a pin unavailable either. A failed read
 while cold still falls back to the held list, as every failed read does, and
 each re-read still goes through kiro-cli's readiness gate, which probes kiro-cli
 again at most every 30 seconds. One cold read there keeps the gate's 503
@@ -462,6 +476,36 @@ cannot differ between a dedicated process and a shared one:
 4. Anything else goes to `AcpSessionHandle.set_model`. A write that fails is
    logged and never fails the start.
 
+On KAS the runtime's own first session sends it earlier. KAS answers every
+request late while it connects a new session's MCP servers, so a pin sent after
+the start's MCP wait could outlast its 10 s bound. `providers/kas_start_pin.py`
+starts a task from `create_session`'s `on_mode_set`, once the mode is set. The
+task waits for the session's own `model` select to name a concrete model
+(`kas_model_select_known`, the evidence `set_model` judges a pin by), which from
+engine 0.66.117 comes in a `config_option_update` the MCP wait's drain stores
+(`AcpSessionHandle.kas_select_seen`), then runs `apply_configured_model` while
+that wait runs, so an unserved pin is still refused before it is sent. A select
+that has not come when the wait ends sends nothing early, and the pin goes after
+the wait, as on every other start. The served-default switch
+(`ensure_served_default`) comes after the pin's write: until the pin's task has
+made that check itself (`kas_switch_off_unserved_auto`), the MCP wait leaves it
+to the task (`served_default_after_pin`), so the switch never lands on top of the
+pin, is never sent twice, and a refusal the pin recorded survives it. The MCP
+wait never waits for the pin, whose answer may wait for that wait's end. The
+check judges only a session still on `auto`. The start's effort
+follows the pin's answer at once (`AcpProvider._apply_initial_effort` with
+`client=handle`), because KAS offers `effortLevel` only once a concrete model
+is set, and `start()` then skips its own effort push. The config-option writes
+read their answers from the runtime, not the session queue, and wait until the
+later of 10 s and the end of the MCP wait ([acp-client](../modules/acp-client.md)).
+The `set_model` phase then records only the part of the pin's write that ran
+after `create_session` returned, without the effort write. A start the
+organization's sandbox rule refused runs again on a new session
+(`retried_over_loopback`) and sets the mode twice. The start holds one pin task
+(`EarlyPinSlot`), the live session's: the second `on_mode_set` cancels the
+refused session's task and forgets the effort it pushed, so the start waits only
+for the session it keeps.
+
 Whether a model-pinned sub-agent takes the shared runtime at all is a separate,
 earlier question, answered by a named capability and not by which harness it is:
 `SessionCapabilities.takes_model_per_session` (`ACP_BACKENDS_MODEL_PER_SESSION`),
@@ -505,6 +549,14 @@ entitlement race can advertise a degraded subset, so a list that drops a cached 
 is held rather than applied (`refresh_advertised_models(confirm_shrink=True)`):
 the cache keeps its ids and takes only the list's additions until the same list is
 read again, which replaces it. A real downgrade narrows the cache one session later.
+On the shared-runtime feed (`_feed_advertised_model_cache`), a backend in
+`ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE` (codex) is not held: its list replaces the
+cache on the first read, because the hold keeps the picker offering, with no chat
+open and after a restart, models the account's list has dropped. The cost is
+accepted (read from Codex's source, not measured): a chat whose Codex catalog read
+fails lists Codex's built-in models, which can lack some the account has, and drops
+them from the cache until the next chat that reads the account's list
+(`docs/decisions/2026-11-30-a-codex-model-list-replaces-the-saved-list-on-its-first-read.md`).
 For `kiro` and `kas` the `acp` bucket is filled by
 `GET /api/models` from the `chat --list-models` catalog — the UNFILTERED rows,
 before the deprecation and entitlement narrowing, because a deprecated or
@@ -781,6 +833,21 @@ its own once the cache refreshes with a list that carries it.
   An unpinned (`auto`) session is not covered: it has no model id until kiro-cli
   names one at spawn. A chat that never picked a level is unmarked and still
   mirrors the file.
+- A slot keeps a level the serving model does not offer, for a model that does.
+  Where the harness advertises its vocabulary (`ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION`),
+  a live session's `selection-capabilities` answer then adds `effort_unapplied`
+  (the slot's level, or with no pick the level it inherits through
+  `resolve_session_effort`) and `effort_running`: the effort option's `currentValue`,
+  else the level the session resolves, else `""` when the model decides
+  (`AcpProvider.effort_left_unapplied`). With no pick the answer also carries
+  `effort_inherited: true`, and a chip with no pick trusts only such a pair.
+  The composer, split-pane and crew-window chips name the running level
+  (`Model decides` when it has no name) and say on their face that the pick is
+  not offered (`High · Max not offered`); their title and accessible name say it
+  in full, and the picker keeps showing the pick.
+  A session start that drops a stored level logs `ACP stored effort not applied`.
+  Where the level rides the model (kiro-cli, claude, codex) none of these fields
+  is reported: a kiro-cli refusal keeps the slot's level as before.
 - The chat composer reads `GET /api/chat/slots/{slot}/selection-capabilities` for
   the active ACP session's backend, effort support, and ordered effort levels. A
   missing session answers `known: false`. Where the level rides the model
@@ -833,10 +900,15 @@ its own once the cache refreshes with a list that carries it.
   session on the install's harness, or one whose read has not loaded, shows no
   mark.
 - The composer chip's marker (`modelChipMarker` in `website/src/lib/model.ts`)
+  reads `agent` when a slot with no model of its own shows the model its agent
+  sets: `GET /api/agents/resolved-model` answers `agent_model: true` when tier 1 or
+  2 (the crew pin, `templates.<name>.model` or the template file's `model`) gave
+  its `model`, and the chip's hover and accessible name say the agent set it, not
+  the Default Model. That is display only; which model runs does not change. It
   reads `default` only when the model shown is the Settings default and the slot
-  takes it from there, and `auto` when the session was served a different model
-  for a slot that picked Auto or holds a withheld pin. A pin, an agent's own
-  model, or a default the surface cannot read carries no marker. When the config
+  takes it from there through an agent that sets none, and `auto` when the session
+  was served a different model for a slot that picked Auto or holds a withheld pin.
+  A pin, or a default the surface cannot read, carries no marker. When the config
   read or the agent-pin read fails (`useSettingsDefaultModel` reports `failed`),
   the composer shows an inline "failed to load config" notice instead.
 - When the configured list failed with `kiro_prerequisite_required` (kiro-cli's
@@ -988,10 +1060,12 @@ its own once the cache refreshes with a list that carries it.
   a throttle or refusal fallback serves the chat (whether or not the chat keeps a
   model of its own), queues the reset a model pick queues, so a
   live session started on the old value restarts at the chat's next turn and
-  never during one. A closed chat has its line patched. A
-  pick made in the chat afterwards wins until the next save. Only `mode="member"`
-  slots on that Bot change: other chats, the sessions the Bot dispatches and a
-  save of `worker_model` or `worker_reasoning_effort` leave every pick alone.
+  never during one. A closed chat has its line patched, and a tab still open on
+  it (a workflow result tab) is cleared as an open chat is. A
+  pick made in the chat afterwards wins until the next save. Only that Bot's
+  `mode="member"` slots and the tabs on their line change: other chats, the sessions
+  the Bot dispatches and a save of `worker_model` or `worker_reasoning_effort`
+  leave every pick alone.
 - **A served context window** is declared only through `agent.model_context_tokens`, one
   entry per EXACT model id as `agent.model` carries it (`model_registry.model_window`
   matches it as written, so two servers of the same weights stay distinct). It is an

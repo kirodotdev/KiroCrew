@@ -257,6 +257,7 @@ CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
     "src/kiro_crew/docs/feishu-integration.md": ("website/src/pages/settings/FeishuPanel.tsx",),
     "src/kiro_crew/docs/imessage-integration.md": ("website/src/pages/settings/IMessagePanel.tsx",),
+    "src/kiro_crew/docs/security-model.md": ("website/src/pages/settings/SecurityPanel.tsx",),
     "src/kiro_crew/docs/slack-integration.md": ("website/src/pages/settings/SlackPanel.tsx",),
     "src/kiro_crew/docs/teams-integration.md": ("website/src/pages/settings/TeamsPanel.tsx",),
     "src/kiro_crew/docs/telegram-integration.md": ("website/src/pages/settings/TelegramPanel.tsx",),
@@ -407,10 +408,6 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         "dist/acp-agent.js",
         # playwright-core's own browser registry, inside the npm dependency.
         "playwright-core/browsers.json",
-        # Relative to ENGINE_ROOT -- `engine_root()` is
-        # ~/.kiro/crew/apps/pptx-maker/data/vendor/sdpm, a checkout `provision.py`
-        # installs at runtime. Two backend comments cite it the same way.
-        "skill/sdpm/api.py",
         #
         # -- ANOTHER REPOSITORY.
         #

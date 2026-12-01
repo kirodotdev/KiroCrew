@@ -113,8 +113,37 @@ class TestRegenerateAndVariants:
         # is not run again and only the answer is up for replacement.
         assert run_chat.call_args.args[2] == prompt
         assert run_chat.call_args.kwargs["_synthetic_payload"] is True
+        # Sent as injected context, so a picture the prompt names stays a path.
+        assert run_chat.call_args.kwargs.get("_text_injected") is True
         assert run_chat.call_args.kwargs["_directive_user_origin"] is False
         assert armed == ["The nightly build is green."]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kept_prompt", [True, False], ids=["kept-prompt", "persons-words"])
+    async def test_regenerate_reruns_a_kept_gateway_prompt_as_injected_context(
+        self, tmp_path, monkeypatch, kept_prompt
+    ):
+        """A heartbeat prompt a restart handed back drains as a user row that keeps the
+        injected mark, so a regenerate of its answer still sends a picture it names as
+        a path. The person's own row re-runs as their words."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        # The row meta key the drain writes, spelled out.
+        meta = {"textInjected": True} if kept_prompt else None
+        slot.append("user", "Heartbeat\n\nTwo CRs have new comments.", meta=meta)
+        slot.append("assistant", "Both are answered.")
+        slot.drain()
+        run_chat = AsyncMock()
+
+        with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post("/api/chat/slots/s1/regenerate")
+                body = await resp.json()
+                await asyncio.sleep(0)
+
+        assert resp.status == 200, body
+        assert run_chat.call_args.kwargs.get("_text_injected", False) is kept_prompt
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("kind", ["cron", "mcp_app", "automation_notice"])

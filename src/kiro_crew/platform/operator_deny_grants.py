@@ -5,9 +5,12 @@ the whole ``@server`` grant (``governance._operator_denies``): a granted call ne
 reaches the gate, so the deny would not fire. Every other tool of that server then
 lost its grant too, and asked for approval on each call. This module gives those
 other tools back the grant they had, one exact ``@server/<tool>`` at a time, for the
-tools the probe cache lists. Each one is asked of the same predicate as any grant,
+tools the probe cache lists, or, for one of Kiro Crew's own servers the cache holds no
+list for, the tools it declares. Each one is asked of the same predicate as any grant,
 so a tool a deny pattern names stays without one and is refused at the gate. A tool
-the cache does not list gets no grant and asks once.
+the list does not hold gets no grant and asks once. The probe cache is in memory, so
+with no cached list the names the server's last successful probe gave before a
+restart are read instead (``mcp_tool_names_store``).
 """
 
 from __future__ import annotations
@@ -30,15 +33,19 @@ _UNLISTED: set[str] = set()
 _UNLISTED_LOCK = threading.Lock()
 
 
-def sibling_tool_grants(ref: str, permits: Callable[[str], bool]) -> list[str]:
+def sibling_tool_grants(
+    ref: str, permits: Callable[[str], bool], *, remembered: bool = False
+) -> list[str]:
     """The exact ``@server/<tool>`` grants that stand in for a withheld ``@server``.
 
     Empty unless *ref* is a plain ``@server`` that only the operator's own
     ``hooks.auto_deny_tools`` withholds: the security policy and the profiles
     permit it and ``hooks.confirm_tools`` does not name it. Each returned ref is a
-    tool the probe cache lists for that server and that *permits* (the writer's
-    own predicate) grants, so the result is never wider than the ``@server`` grant
-    it replaces.
+    tool the probe cache lists for that server (for one of Kiro Crew's own servers
+    with no cached list, a tool it declares; with *remembered*, failing both, a
+    tool its last successful probe before a restart listed) and that *permits*
+    (the writer's own predicate) grants, so the result is never wider than the
+    ``@server`` grant it replaces.
     """
     # Deferred: governance imports the writers' modules that import this one.
     from kiro_crew.platform.governance import (
@@ -58,9 +65,23 @@ def sibling_tool_grants(ref: str, permits: Callable[[str], bool]) -> list[str]:
 
     listed = cached_mcp_tool_names(server)
     if not listed:
+        # Kiro Crew's own server: the tools it declares, read in-process. The deny
+        # judgment above already imported its module (``server_pattern_reach``).
+        from kiro_crew.mcp_discovery_managed import _managed_tools_in_process
+
+        listed = _managed_tools_in_process(server)
+    if not listed:
         with _UNLISTED_LOCK:
             _UNLISTED.add(server)
-        return []
+        if not remembered:
+            return []
+        # The list the server's last successful probe gave before a restart emptied
+        # the cache; the rebuild that :func:`newly_listed` triggers replaces it.
+        from kiro_crew.mcp_tool_names_store import remembered_tool_names
+
+        listed = remembered_tool_names(server)
+        if not listed:
+            return []
     grants: list[str] = []
     for name in listed:
         if not isinstance(name, str) or not _EXACT_NAME.fullmatch(name):
@@ -106,11 +127,14 @@ def stand_in_note(stand_ins: list[str]) -> str:
 
 def add_sibling_grants(config: dict, refs: list[str], permits: Callable[[str], bool]) -> list[str]:
     """Append :func:`sibling_tool_grants` of each of *refs* to *config*'s
-    ``allowedTools``; the refs added, each once."""
+    ``allowedTools``; the refs added, each once.
+
+    The user-server sync is the one caller, and the user's own ``mcp.json`` servers
+    are the ones whose remembered tool names it reads after a restart."""
     allowed = config.setdefault("allowedTools", [])
     added: list[str] = []
     for ref in dict.fromkeys(refs):
-        for exact in sibling_tool_grants(ref, permits):
+        for exact in sibling_tool_grants(ref, permits, remembered=True):
             if exact not in allowed:
                 allowed.append(exact)
                 added.append(exact)

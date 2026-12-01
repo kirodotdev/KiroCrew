@@ -12,13 +12,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from collections import deque
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.json_line import parse_json_object_line, recover_line_id
+from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import hazards, socketsec
 from kiro_crew.mcp_gateway.admission import QUEUED_KEEPALIVE_SECS, Admission
 from kiro_crew.mcp_gateway.backend import (
@@ -28,9 +30,11 @@ from kiro_crew.mcp_gateway.backend import (
     has_recyclable_in_flight,
 )
 from kiro_crew.mcp_gateway.backend_stubs import _relabel_stub
+from kiro_crew.mcp_gateway.backend_wire import ForwardWithdrawn
 from kiro_crew.mcp_gateway.daemon import logger, session_describe
 from kiro_crew.mcp_gateway.daemon.admission_protocol import (
     _LEGACY_SPAWN_WAIT_SECS,
+    REJECT_CLASS_ISOLATION,
     _await_answering_pings,
     _negotiated_wait_budget,
     _PeerGone,
@@ -42,7 +46,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (
     _audit_disconnect_cancel,
 )
 from kiro_crew.mcp_gateway.daemon.control import _serve_control_frame
-from kiro_crew.mcp_gateway.daemon.control_plane import _caller_for_backend
+from kiro_crew.mcp_gateway.daemon.control_plane import CONTROL_PLANE_BACKENDS, _caller_for_backend
 from kiro_crew.mcp_gateway.daemon.diagnostics import (
     _emit_backend_acquire_metric,
     _emit_lazy_load_metrics,
@@ -142,16 +146,24 @@ def _should_leave_unshareable(backend: Any, stub_uuid: str, msg: Any) -> bool:
         return False
     if not isinstance(msg, dict) or "method" not in msg or msg.get("id") is None:
         return False
+    if any(p.stub_uuid == stub_uuid for p in backend._pending_requests.values()):
+        return False
+    return not _holds_answer_off_the_table(backend, stub_uuid)
+
+
+def _holds_answer_off_the_table(backend: Any, stub_uuid: str) -> bool:
+    """Whether *backend* may still answer *stub_uuid* from outside its pending table.
+
+    Leaving detaches the stub, and such an answer would then reach no one.
+    """
     # An MCP Apps interception still running holds a tool result it has taken
     # off the pending table; it is not tracked per stub, so any one waits.
     if any(not task.done() for task in backend._apps_tasks):
-        return False
-    if any(p.stub_uuid == stub_uuid for p in backend._pending_requests.values()):
-        return False
+        return True
     # A settlement in progress may still answer this stub (a lease rider);
     # it is not tracked per stub, so any one waits.
     if backend._settling:
-        return False
+        return True
     # A subscribe or unsubscribe parked locally on a lease is answered only by
     # this backend's verdict; detaching drops it unanswered.
     parked = (
@@ -159,7 +171,7 @@ def _should_leave_unshareable(backend: Any, stub_uuid: str, msg: Any) -> bool:
         backend._lease_release_waiters,
         backend._lease_replacement_subscribes,
     )
-    return not any(
+    return any(
         owner == stub_uuid for table in parked for waiters in table.values() for owner, _ in waiters
     )
 
@@ -214,6 +226,82 @@ async def _declaring_agent(frame_agent: str, conn: _StubConn, writer: asyncio.St
         frame_agent,
     )
     return ""
+
+
+def _confined(conn: _StubConn) -> bool:
+    """Whether *conn* is served from inside a confined runtime (``identity._caller_confined``)."""
+    return facade._caller_confined(conn.stub_session_token, conn.attested_pids, conn.pid_start_ids)
+
+
+def _barred(conn: _StubConn, backend: Optional[Backend]) -> bool:
+    """Whether *conn* is inside a confined runtime and not reaching Kiro Crew's control plane.
+
+    The control plane runs outside every chat's sandbox by design, and a confined
+    session keeps it on the gateway (``stub._attested_control_plane``): run in the
+    chat, it would lose the gateway credential the sandbox hides. With a backend,
+    the exemption is that backend's own spawn-time attestation
+    (``Backend.control_plane``); with none acquired yet, it is the attestation of
+    the target the daemon resolved for it (:func:`_attest_control_plane`), so no
+    other target is ever started for a confined caller. Never the reserved name.
+    """
+    if not _confined(conn):
+        return False
+    if backend is not None:
+        return getattr(backend, "control_plane", False) is not True
+    return not conn.control_plane_target
+
+
+async def _attest_control_plane(
+    conn: _StubConn, pool_key: PoolKey, resolver: TargetResolver
+) -> None:
+    """Record whether *conn*'s target is Kiro Crew's own control plane, before any spawn.
+
+    The check a spawn makes (``control_plane._spawns_own_control_plane``), asked of
+    the target the daemon resolves for *pool_key*, so a reserved name whose target
+    is anything else is refused before it can start a process. Asked only for a
+    confined caller with no backend yet; off the loop, since it reads config and
+    the filesystem. Anything unresolvable is not the control plane.
+    """
+    if conn.control_plane_target or pool_key.server_name not in CONTROL_PLANE_BACKENDS:
+        return
+    try:
+        target = await facade._resolve_target_off_loop(resolver, pool_key)
+        if target is None:
+            return
+        command, args, env, work_dir = target
+        conn.control_plane_target = await asyncio.to_thread(
+            facade._spawns_own_control_plane,
+            pool_key.server_name,
+            command,
+            list(args),
+            env=env,
+            work_dir=work_dir,
+        )
+    except Exception as exc:  # noqa: BLE001 -- not attested: the confined side
+        logger.warning(
+            "stub %s: control-plane check of server %r failed (%s); not exempt",
+            conn.stub_uuid,
+            pool_key.server_name,
+            type(exc).__name__,
+        )
+
+
+def _admission(conn: _StubConn, backend: Optional[Backend]) -> Callable[[], bool]:
+    """The write-time check a forward hands *backend* (``forward_from_stub(admitted=...)``)."""
+    return lambda: not _barred(conn, backend)
+
+
+def _drop_if_confined(conn: _StubConn, backend: Optional[Backend]) -> bool:
+    """True, logged and audited, when *conn* is barred (:func:`_barred`).
+
+    The caller returns, and the connection's teardown releases whatever backend
+    it attached.
+    """
+    if not _barred(conn, backend):
+        return False
+    logger.warning("stub %s is inside a confined runtime; dropping conn", conn.stub_uuid)
+    facade._audit_peer_denied(f"stub {conn.stub_uuid}: inside a confined runtime")
+    return True
 
 
 async def _await_declaring_agent(
@@ -468,6 +556,31 @@ async def _handle_connection(
         return
 
     conn = await _resolve_register_identity(register, writer, stub_uuid, pool_key)
+    if _confined(conn):
+        try:
+            await _attest_control_plane(conn, pool_key, resolver)
+        except BaseException:
+            # Identity resolution indexed conn; a cancelled check must not leave it.
+            _conn_index_discard(conn)
+            raise
+    if _barred(conn, None):
+        # Served from inside a runtime its owner said is fenced tighter than any
+        # backend this daemon starts: refused with a fallback class, so the stub
+        # runs the server per chat inside its own sandbox.
+        _conn_index_discard(conn)
+        reason = "caller is inside a confined runtime; run this server per chat"
+        logger.warning("rejected Register: stub %s %s", stub_uuid, reason)
+        facade._audit_peer_denied(f"stub {stub_uuid}: {reason}")
+        await _write_json_line(
+            writer,
+            {
+                "type": "rejected",
+                "reason": reason,
+                "class": REJECT_CLASS_ISOLATION,
+                "fallback": True,
+            },
+        )
+        return
     caller = conn.caller
 
     # Identity resolution already added conn to the claim index. Until bridge
@@ -597,9 +710,30 @@ async def _handle_connection(
             private_backend=bool(exclusive_stub_uuid),
             agent_name=stub_agent,
         )
+        # The backend whose gone wake this connection already took.
+        woken: Optional[Backend] = None
         while True:
             try:
-                line = pending.popleft() if pending else await reader.readuntil(b"\n")
+                if pending:
+                    line = pending.popleft()
+                else:
+                    gone = (
+                        None
+                        if backend is None or backend is woken
+                        else _scope_hooks.gone_event(backend)
+                    )
+                    read = await _read_line_or_gone(reader, gone)
+                    if read is None:
+                        # The backend went while this stub had calls queued
+                        # behind another call: none reached the server, so they
+                        # go through the forward below, which respawns it.
+                        woken = backend
+                        if backend is not None:
+                            pending.extend(
+                                _frame_lines(_scope_hooks.take_resend(backend, stub_uuid))
+                            )
+                        continue
+                    line = read
             except asyncio.IncompleteReadError:
                 return
             except asyncio.LimitOverrunError:
@@ -630,6 +764,15 @@ async def _handle_connection(
                     except (OSError, ConnectionError):
                         return
                 continue
+            # A confining claim that landed after this stub registered (a
+            # warm-pool claim, or the owner's re-claim after a daemon restart):
+            # nothing more is forwarded for it. Asked again after every await
+            # below that can let such a claim land, before ``ready`` and before
+            # each forward.
+            if backend is None and _confined(conn):
+                await _attest_control_plane(conn, pool_key, resolver)
+            if _drop_if_confined(conn, backend):
+                return
             # Claim-push pickup: a concurrent ``claim`` connection may have
             # re-targeted this connection's identity via ``conn.caller``.
             # Sync per-frame so the very next forward carries the new caller.
@@ -760,6 +903,8 @@ async def _handle_connection(
                     # OTEL metric: acquire-only duration (captured above, before
                     # attach_stub + create_task overhead).
                     _emit_backend_acquire_metric(_acquire_ms, warm=not _was_spawned)
+                if _drop_if_confined(conn, backend):
+                    return
                 await _write_json_line(writer, {"type": "ready"})
                 continue
 
@@ -866,10 +1011,12 @@ async def _handle_connection(
                     # respawn below BEFORE the forward, so neither this frame
                     # nor the caller block it would carry reaches a process
                     # bound to a port that another process can now bind.
-                    raise BackendGone(
+                    raise _scope_hooks.gone_before_send(
                         f"bound to owner port {backend.owner_port}, "
                         f"which is now {facade._OWNER_PORT}"
                     )
+                if _drop_if_confined(conn, backend):
+                    return
                 if _should_leave_unshareable(backend, stub_uuid, msg):
                     # The server sent a request no single chat owns. This
                     # session moves to a private backend between calls, so no
@@ -883,8 +1030,16 @@ async def _handle_connection(
                 forward_caller = _caller_for_backend(backend, caller, conn)
                 unsent = not getattr(backend, "is_alive", True)
                 await backend.forward_from_stub(
-                    stub_uuid, msg, caller=forward_caller, tenant_nonce=conn.tenant_nonce
+                    stub_uuid,
+                    msg,
+                    caller=forward_caller,
+                    tenant_nonce=conn.tenant_nonce,
+                    admitted=_admission(conn, backend),
                 )
+            except ForwardWithdrawn:
+                # Never written: confinement landed while the call waited.
+                _drop_if_confined(conn, backend)
+                return
             except BackendGone as exc:
                 # Transparent respawn: a shared backend dying must NOT brick
                 # this stub's transport (which would make kiro-cli mark the
@@ -893,24 +1048,41 @@ async def _handle_connection(
                 # handshake from the captured initialize, re-attach this stub,
                 # and fail ONLY this one in-flight request with a retryable
                 # error. The transport stays open, so the next call self-heals.
+                old = backend
+                if _scope_hooks.retired(old):
+                    # Retired for a chat that is not local: drained, so the pool
+                    # hands it to no one and its calls in flight finish there.
+                    await pool.drain_matching_to_bluegreen(lambda b: b is old)
                 try:
                     recovered = await _await_answering_pings(
                         reader,
                         writer,
                         pending,
-                        facade._respawn_backend_for_stub(
-                            pool,
-                            pool_key,
-                            resolver,
+                        _scope_hooks.after_own_calls(
+                            old,
                             stub_uuid,
-                            writer,
-                            captured_init,
-                            backend,
-                            inbox,
-                            writer_task,
-                            caller=caller,
-                            conn=conn,
-                            admission=admission,
+                            lambda: facade._respawn_backend_for_stub(
+                                pool,
+                                pool_key,
+                                resolver,
+                                stub_uuid,
+                                writer,
+                                captured_init,
+                                old,
+                                inbox,
+                                writer_task,
+                                caller=caller,
+                                conn=conn,
+                                admission=admission,
+                            ),
+                            pending,
+                            lambda frame: old.forward_from_stub(
+                                stub_uuid,
+                                frame,
+                                caller=_caller_for_backend(old, caller, conn),
+                                tenant_nonce=conn.tenant_nonce,
+                            ),
+                            lambda: _holds_answer_off_the_table(old, stub_uuid),
                         ),
                         stub_uuid=stub_uuid,
                     )
@@ -930,8 +1102,23 @@ async def _handle_connection(
                     # per-session exec rather than churn against a dead server.
                     await _write_json_line(writer, _jsonrpc_error(msg, f"backend gone: {exc}"))
                     return
+                # Calls the dead backend held for this stub while this frame
+                # was being handled run after it, on the replacement; one this
+                # frame cancels, or a cancel read during the respawn names, is
+                # dropped: none of them reached a server.
+                cancelled = _scope_hooks.cancelled_ids(pending)
+                held = [
+                    f
+                    for f in _scope_hooks.take_resend(backend, stub_uuid, msg)
+                    if not _scope_hooks.names_one_of(f.get("id"), cancelled)
+                ]
+                pending.extendleft(reversed(_frame_lines(held)))
                 replacement, inbox, writer_task = recovered
                 backend = replacement
+                # The respawn awaited; a confining frame may have landed. Asked
+                # before either forward to the replacement below.
+                if _drop_if_confined(conn, replacement):
+                    return
                 if agent_rebind_initialize:
                     # This frame is the session's own ``initialize`` and the
                     # replacement was primed from it (``prime_initialize`` left
@@ -940,9 +1127,17 @@ async def _handle_connection(
                     # stub's ``_replay_initialize`` (``stub_link.py``), which
                     # would drop this MCP server for the whole session.
                     forward_caller = _caller_for_backend(replacement, caller, conn)
-                    await replacement.forward_from_stub(
-                        stub_uuid, msg, caller=forward_caller, tenant_nonce=conn.tenant_nonce
-                    )
+                    try:
+                        await replacement.forward_from_stub(
+                            stub_uuid,
+                            msg,
+                            caller=forward_caller,
+                            tenant_nonce=conn.tenant_nonce,
+                            admitted=_admission(conn, replacement),
+                        )
+                    except ForwardWithdrawn:
+                        _drop_if_confined(conn, replacement)
+                        return
                     continue
                 # A request the old backend is known never to have received is
                 # sent to the replacement, so it runs exactly once: not every
@@ -951,8 +1146,12 @@ async def _handle_connection(
                 # retryable error, as does one whose replacement dies too. So
                 # does a ``ping``: it asks whether the backend it was talking to
                 # is still there, and that answer is no (the resource holder
-                # reports its gap from it).
+                # reports its gap from it). One cancelled while the replacement
+                # was made never ran, and a cancelled request is owed no reply.
                 is_request = isinstance(msg, dict) and "method" in msg and msg.get("id") is not None
+                unsent = unsent or _scope_hooks.never_sent(exc)
+                if is_request and unsent and _scope_hooks.names_one_of(msg.get("id"), cancelled):
+                    continue
                 if is_request and (not unsent or msg.get("method") == "ping"):
                     await _write_json_line(
                         writer,
@@ -965,7 +1164,11 @@ async def _handle_connection(
                             msg,
                             caller=_caller_for_backend(replacement, caller, conn),
                             tenant_nonce=conn.tenant_nonce,
+                            admitted=_admission(conn, replacement),
                         )
+                    except ForwardWithdrawn:
+                        _drop_if_confined(conn, replacement)
+                        return
                     except BackendGone as again:
                         await _write_json_line(
                             writer,
@@ -978,6 +1181,37 @@ async def _handle_connection(
                 return
     finally:
         await _teardown_connection(conn, _probe, backend, writer_task, pool, stub_uuid)
+
+
+async def _read_line_or_gone(
+    reader: asyncio.StreamReader, gone: Optional[asyncio.Event]
+) -> Optional[bytes]:
+    """The stub's next line, or ``None`` once *gone* is set first.
+
+    Cancelling ``readuntil`` leaves a partial line in the reader's buffer, so
+    the next read gets it whole (as in ``_await_answering_pings``).
+    """
+    if gone is None:
+        return await reader.readuntil(b"\n")
+    if gone.is_set():
+        return None
+    read = asyncio.ensure_future(reader.readuntil(b"\n"))
+    wake = asyncio.ensure_future(gone.wait())
+    try:
+        await asyncio.wait({read, wake}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        wake.cancel()
+        if not read.done():
+            read.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await read
+    if read.cancelled():
+        return None
+    return read.result()
+
+
+def _frame_lines(frames: list[dict[str, Any]]) -> list[bytes]:
+    return [(json.dumps(f, separators=(",", ":")) + "\n").encode("utf-8") for f in frames]
 
 
 async def _teardown_connection(

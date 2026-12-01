@@ -14,6 +14,7 @@ const {
   createFreshnessGate,
 } = require("./freshness-gate");
 const { noteRelaunch } = require("../../relaunch-intent");
+const { verifyLinuxUpdate: defaultVerifyLinuxUpdate } = require("./linux-manifest");
 
 const FORCE_EXIT_AFTER_MS = 5 * 1000; // failsafe: guarantee exit after quitAndInstall
 // darwin: how long after `before-quit-for-update` Squirrel's own quit may take
@@ -66,8 +67,12 @@ function createFeedLane({
   onInstallDispatched,
   onInstallFailed,
   osPlatform,
+  osArch = process.arch,
   linux,
   macDistArch,
+  // Linux only: whether downloaded bytes match the signed manifest. Injected so
+  // the lane tests can drive both verdicts without a signed fixture.
+  verifyLinuxUpdate = defaultVerifyLinuxUpdate,
   nativeAutoUpdater,
   getAllWindows = () => [],
   // On Windows, session-end fires on BaseWindow (not App). When provided, the
@@ -221,8 +226,8 @@ function createFeedLane({
     feedChannel = channel;
     // A package install reads its channel file from a per-format subdirectory,
     // so the two Linux formats never overwrite each other's metadata; a
-    // single-arch mac build reads its own per-arch subdirectory for the same
-    // reason (the universal build's variant is "", i.e. the channel root).
+    // mac install reads its own per-arch subdirectory for the same reason
+    // (the variant is "" only when the arch cannot be resolved).
     const variant = osPlatform === "darwin" ? macDistArch : linux.format;
     const url = buildFeedBase({ base: feedBase, channel, variant });
     autoUpdater.setFeedURL({ provider: "generic", url });
@@ -1565,6 +1570,32 @@ function createFeedLane({
     });
   });
   autoUpdater.on("update-downloaded", (info) => {
+    if (osPlatform !== "linux") {
+      stageDownloaded(info);
+      return;
+    }
+    // Linux bytes are staged only once they match a manifest the pinned release
+    // key signed (see linux-manifest.js). `downloading` stays set until then, so
+    // no check runs over the verify.
+    const format = linux.kind === "appimage" ? "appimage" : linux.format;
+    Promise.resolve()
+      .then(() => verifyLinuxUpdate({ info, arch: osArch, format, channel: foundChannel || feedChannel }))
+      .then(
+        (verdict) => (verdict && verdict.ok ? stageDownloaded(info) : refuseDownloaded(info, verdict && verdict.reason)),
+        (err) => refuseDownloaded(info, String((err && err.message) || err)),
+      );
+  });
+
+  // A Linux download the signed manifest does not vouch for: nothing is staged,
+  // nothing installs, and the running app carries on.
+  function refuseDownloaded(info, reason) {
+    downloading = false;
+    const err = new Error(`Linux update ${(info && info.version) || ""} not installed: ${reason || "unverified"}`);
+    err.code = "ERR_KIROCREW_UPDATE_UNVERIFIED";
+    emitError("download", err);
+  }
+
+  function stageDownloaded(info) {
     // If policy governance arrived while this download was in flight, discard
     // the build. The policy provider owns updates on this install; installing
     // from the feed lane would violate the exclusive-owner goal.
@@ -1598,7 +1629,7 @@ function createFeedLane({
     } else {
       promptInstall(stagedVersion, stagedNotes);
     }
-  });
+  }
 
   configureFeed();
   const launchTimer = setTimeout(safeCheck, launchCheckDelayMs);

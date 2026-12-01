@@ -185,6 +185,16 @@ Go to **Features → OAuth & Permissions → Bot Token Scopes** and add:
 The `emoji:read` bot scope is deliberately **not** in the shipped manifest.
 Add it only if you want custom workspace emojis to appear in the emoji picker.
 
+`canvases:write` is offered on a commented line of the manifest (the code
+channels switch adds it for you). Uncomment it, or add the scope in Slack, and
+reinstall, if you use Conductor threads (`slack.thread_conductor`): Kiro Crew
+then also keeps the work in progress of every Conductor thread of a channel in
+one canvas it makes there, named **Conductor work board** and shown as a tab of
+the channel, so nobody has to scroll a thread to find the work board. Each
+thread's board links it. Kiro Crew writes only that canvas, never the channel's
+own canvas or one a person made, and sets it to read-only for the channel.
+Without the scope the work board stays a message in each thread.
+
 > **Upgrading an existing app?** Adding a scope to the manifest does not
 > retroactively grant it: Slack only grants new scopes when the app is
 > **reinstalled** to the workspace. After adding scopes (or importing an
@@ -233,16 +243,18 @@ installed app was already granted stay on it until the app is reinstalled.
 
 | Field | Value |
 |-------|-------|
-| Command | `/kirocrew` |
+| Command | `/kirocrew-<alias>` (for example `/kirocrew-jdoe`) |
 | Short Description | Dashboard access, agent, session, and channel controls |
 | Usage Hint | `dashboard [duration] \| agent [name] \| sessions \| #channel` |
+
+Use your own alias in the name. In an Enterprise Grid org, many people's apps can register the same plain `/kirocrew`. There, Slack answers it with `invalid_service` and never delivers it, even though DMs to the bot work. Path A and the setup wizard already name the command `/kirocrew-<alias>` for this reason.
 
 The gateway answers `/kirocrew` and any `/kirocrew-<alias>` without a restart. Save the name you register as `slack.command` (manifest updates are rendered from it); for any other name, set it as `slack.command` in `~/.kiro/crew/config.json` (default: `kirocrew`); it applies without a restart and is also the name help text shows:
 
 ```json
 {
   "slack": {
-    "command": "kirocrew"
+    "command": "kirocrew-jdoe"
   }
 }
 ```
@@ -302,6 +314,15 @@ KIROCREW_OWNER_ID=your-slack-member-id
 EOF
 chmod 600 ~/.kiro/crew/.env
 ```
+
+### Changing a Setting in the Dashboard
+
+On Settings → Messaging Channels → Slack, each control shows the value Kiro Crew is using. An
+on/off switch is saved as you flip it, and **Saved** appears beside that switch. A field you
+type in, a list, or a menu shows **Not saved yet** until you select **Save Slack settings**,
+which can be selected only while something waits for it and then stays at the bottom of the
+page. A switch that
+could not be saved goes back, with the reason beside the button.
 
 ### Who Can Use It
 
@@ -430,7 +451,7 @@ enabled** in the panel, and Slack keeps working as before.
 
 To update an existing app:
 
-1. Turn the switch on in Settings and **Save**.
+1. Turn the switch on in Settings. It is saved as you flip it.
 2. In the **Update your Slack app** panel, select **Copy manifest**, then **Open App
    Manifest** (or **App Config → App Manifest** on <https://api.slack.com/apps>).
 3. Replace the YAML with the copied manifest and select **Save Changes**. The copied
@@ -458,7 +479,7 @@ choose **New folder…** in the folder list to create one there.
 
 A conductor only plans and hands off work, so in a code channel it needs **Let code channels
 start helper agents** (`slack.code_channel_dispatch`), the sub-toggle under **Code channels**. It
-turns on when you first turn Code channels on, and you can turn it off there or in the same save.
+turns on when you first turn Code channels on, and you can turn it off there right after.
 If a value is already saved, including an off, turning Code channels on keeps it, so an existing
 setup does not change on upgrade. A missing, unreadable or malformed value reads as off. Helpers work in the code
 channel's folder and ask you before changing files, unless that channel is set to approve
@@ -492,14 +513,30 @@ again, the channel instead gets a **Resume** button that only you can press.
 A new code channel starts on the default agent: the **Agent** set here, else the default
 folder's own default agent, else your default agent (`agent.default_agent`, or `kirocrew`).
 
-**Always use conductor mode** (`slack.code_channel_defaults.conductor_mode`, under the default
-folder, off by default) runs every new code channel in conductor mode on the conductor mode agent
+**Always use conductor mode** (`slack.conductor_mode`, under **Behavior** on the Slack settings
+page, off by default) runs every new code channel in conductor mode on the conductor mode agent
 (`agent.crew_mode_agent`, `kirocrew-conductor` unless you set another). While it is on it
 overrides the **Agent** set here and the folder's agent, and the **Agent** menu is disabled; the
 agent you picked there is kept for when you turn it off. Channels already running keep their
 agent. A conductor hands work to helper agents, so it also needs **Let code channels start
 helper agents**; the card warns while that is off. The LTS edition has no conductor mode, so
 there the switch is hidden and a saved on has no effect.
+
+The same switch makes every new Slack thread start as a Conductor thread, with its first
+message as the goal, as `!conductor` sent there does. That happens only where `!conductor`
+works for the sender: Conductor threads are on (`slack.thread_conductor`), and a public
+channel also has `slack.thread_conductor_public_channels`. Anywhere else, and in a thread
+that already has a chat, the thread starts or stays a normal chat.
+
+If you turned on the earlier switch in the code-channel defaults
+(`slack.code_channel_defaults.conductor_mode`), new code channels keep conductor mode until
+you choose here, and no thread becomes a Conductor thread before you choose it. In that state
+the setting shows three choices: **Off**, **Code channels only** (selected) and **Threads and
+code channels**. Picking another one is stored at once, and from then on the setting is an
+ordinary switch.
+
+A first message that carries a file other than a picture starts a normal chat, where the file
+is read.
 
 To run a channel on a different
 agent, use either of these in the channel:
@@ -780,7 +817,10 @@ match falls through to it.
 
 ### Owner-Only Bang Commands
 
-These `!`-prefixed commands are restricted to `KIROCREW_OWNER_ID`. Most of them
+These `!`-prefixed commands are restricted to `KIROCREW_OWNER_ID`, except that a
+shared user (`slack.shared_access`) may also send `!stop`, `!title`, `!compact`,
+`!bot`, `!trust`, `!conductor` and `!channel agent` (what each covers for them is in
+[Slack integration](../../src/kiro_crew/docs/slack-integration.md)). Most of them
 are deprecated in favour of `/kirocrew` sub-commands: `!yolo`, `!stop`,
 `!agent`, `!ta`, `!dashboard`, `!channel`, `!link-to-dashboard` and `!restart`
 still run, and the reply carries a deprecation notice naming the slash command
@@ -862,6 +902,8 @@ to end just one browser's session, sign out in that browser
 | Home tab is blank | Add `app_home_opened` event, enable Home Tab, reinstall app |
 | `missing_scope` error | Add the scope in OAuth & Permissions, reinstall app, re-run `kirocrew setup --slack` |
 | Bot doesn't respond | Check `kirocrew doctor` output. Ensure gateway is running (`kirocrew gateway`) |
+| Slash command fails with `invalid_service` while DMs to the bot work | Another app in your org likely registers the same command name. Rename the command to `/kirocrew-<alias>` under **Features → Slash Commands**, reinstall the app, then run `kirocrew config set slack.command kirocrew-<alias>` |
+| Slash command fails with `invalid_service` and DMs get no reply either | No gateway holds the Socket Mode connection. Start exactly one `kirocrew gateway` and check `kirocrew doctor` |
 | Install needs approval | Your workspace restricts app installs, so a workspace admin must approve, or use a workspace you own |
 | Dashboard shows 403 | Token expired, IP changed, or the link was opened more than 5 minutes after it was issued. Run `!dashboard` for a new link |
 

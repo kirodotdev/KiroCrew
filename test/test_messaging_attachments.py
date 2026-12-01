@@ -526,6 +526,65 @@ class TestIngestAttachments:
         finally:
             cleanup(result.temp_paths)
 
+    async def test_a_utf8_text_attachment_with_a_byte_order_mark_is_inlined_without_it(self):
+        """Windows Notepad's "UTF-8 with BOM" and PowerShell 5.1 start the file with
+        ``EF BB BF``; the prompt gets the text, not a leading U+FEFF."""
+        data = b"\xef\xbb\xbfhello world\r\n"
+        result = await ingest_attachments(
+            [Attachment(name="out.txt", mimetype="text/plain", size=len(data), url="u")],
+            download=_writer(data),
+            source="test",
+        )
+        assert result.text_blocks == ["[File: out.txt]\nhello world\n\n[End of file]"]
+        assert "\ufeff" not in result.text_blocks[0]
+
+    async def test_a_cut_utf8_attachment_with_a_mark_hands_over_text_without_it(self):
+        """The inline budget counts the text without the mark, and the whole-text
+        copy the agent's tools get holds no U+FEFF either."""
+        text = "a" * 300
+        data = b"\xef\xbb\xbf" + text.encode("utf-8")
+        result = await ingest_attachments(
+            [Attachment(name="out.txt", mimetype="text/plain", size=len(data), url="u")],
+            download=_writer(data),
+            source="test",
+            limits=IngestLimits(max_text_inject=100),
+        )
+        try:
+            [kept] = result.file_paths
+            [block] = result.text_blocks
+            assert "[… truncated: 100 of 300 characters of text shown]" in block
+            assert "\ufeff" not in block
+            with open(kept, encoding="utf-8", newline="") as fh:
+                assert fh.read() == text
+        finally:
+            cleanup(result.temp_paths)
+
+    @pytest.mark.parametrize(
+        "data,expected",
+        [
+            pytest.param(b"hello world\r\n", "hello world\n", id="no-mark-reads-as-before"),
+            pytest.param(
+                b"\xef\xbb\xbf\xef\xbb\xbfhi", "\ufeffhi", id="only-one-leading-mark-is-dropped"
+            ),
+            pytest.param(b"ab\xef\xbb\xbfcd", "ab\ufeffcd", id="a-mark-after-the-first-character"),
+            pytest.param(b"ab\xffcd", "ab\ufffdcd", id="invalid-utf8-is-replaced"),
+            pytest.param(b"a\r\nb\rc", "a\nb\nc", id="newlines-are-translated"),
+            # Bytes that only start like a mark are decoded and replaced, not dropped.
+            pytest.param(b"\xef", "\ufffd", id="one-byte-of-a-mark-is-replaced"),
+            pytest.param(b"\xef\xbb", "\ufffd", id="two-bytes-of-a-mark-are-replaced"),
+            pytest.param(b"\xef\xbbA", "\ufffdA", id="a-broken-mark-before-text-is-replaced"),
+            pytest.param(b"\xef\xbb\xbf\xef\xbb", "\ufffd", id="a-mark-then-a-broken-one"),
+        ],
+    )
+    async def test_a_utf8_file_reads_as_before_apart_from_one_leading_mark(
+        self, tmp_path, data, expected
+    ):
+        path = tmp_path / "t.txt"
+        path.write_bytes(data)
+        body, whole = attachments._read_text_file(str(path), 1000)
+        assert body == expected
+        assert whole == ""
+
     @pytest.mark.parametrize(
         "name,mimetype,suffix,payload",
         [

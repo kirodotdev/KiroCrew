@@ -7,12 +7,14 @@ import json
 import logging
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Callable, NamedTuple, Sequence
 
 from kiro_crew import redaction_seams
 from kiro_crew.constants import OPTIONS_RE_LINE, relocate_glued_tail_marker
+from kiro_crew.messaging.approval_scan import _has_hidden_chars
 from kiro_crew.messaging.display_safety import (
     DISPLAY_SETTLING_PASSES,
     SLACK_MARKDOWN_LINK,
@@ -25,7 +27,12 @@ from kiro_crew.messaging.display_safety import (
 )
 from kiro_crew.messaging.graphemes import joins_previous
 from kiro_crew.messaging.markup import flatten_mermaid_body
-from kiro_crew.messaging.renderer import MIRROR_ECHO_LABEL, cap_choices, format_overflow
+from kiro_crew.messaging.renderer import (
+    MIRROR_ECHO_LABEL,
+    cap_choices,
+    chunk_for_transport,
+    format_overflow,
+)
 from kiro_crew.messaging.split import rebalance_fenced_cuts
 from kiro_crew.messaging.tables import _MAX_INDENT as _TABLE_MAX_INDENT
 from kiro_crew.messaging.tables import _cells as _table_cells
@@ -407,9 +414,9 @@ def is_wait_identity(tool_name: str) -> bool:
 # Action ID prefix for OPTIONS buttons: one button per choice, suffixed with its index.
 OPTIONS_ACTION_PREFIX = "options_choice_"
 
-# The ⋯ overflow menu on an OPTIONS card, and its one item: "Choose several...",
-# which opens a modal (callback OPTIONS_SEVERAL_CALLBACK) whose checkboxes
-# submit several choices together.
+# The "Choose several..." button that ends an OPTIONS card (a ⋯ overflow menu
+# with that one item on cards posted before it): it opens a modal (callback
+# OPTIONS_SEVERAL_CALLBACK) whose checkboxes submit several choices together.
 OPTIONS_SEVERAL_ACTION = "options_several"
 OPTIONS_SEVERAL_VALUE = "choose_several"
 OPTIONS_SEVERAL_CALLBACK = "options_several_submit"
@@ -521,8 +528,9 @@ def build_options_blocks(
     """Build the Slack OPTIONS card: one plain button per choice.
 
     One click sends that choice. More than ``OPTIONS_BUTTONS_PER_ROW`` choices
-    wrap into further rows, and the last row ends in a ⋯ overflow menu whose
-    "Choose several..." item opens a modal for picking more than one.
+    wrap into further rows, and the last row ends in a "Choose several..."
+    button (on a row of its own when the last row is full) that opens a modal
+    for picking more than one.
 
     This is the single chokepoint for every Slack producer of OPTIONS blocks
     (renderer footer, legacy handler, cron delivery, subagent footer,
@@ -562,18 +570,16 @@ def build_options_blocks(
         for i in range(0, len(buttons), OPTIONS_BUTTONS_PER_ROW)
     ]
     if len(safe) > 1:
-        rows[-1].append(
-            {
-                "type": "overflow",
-                "action_id": OPTIONS_SEVERAL_ACTION,
-                "options": [
-                    {
-                        "text": {"type": "plain_text", "text": "Choose several…"},
-                        "value": OPTIONS_SEVERAL_VALUE,
-                    }
-                ],
-            }
-        )
+        several: dict[str, Any] = {
+            "type": "button",
+            "text": {"type": "plain_text", "text": "Choose several…", "emoji": True},
+            "action_id": OPTIONS_SEVERAL_ACTION,
+            "value": OPTIONS_SEVERAL_VALUE,
+        }
+        if len(rows[-1]) < OPTIONS_BUTTONS_PER_ROW:
+            rows[-1].append(several)
+        else:
+            rows.append([several])
     blocks: list[dict] = []
     for row, elements in enumerate(rows):
         actions: dict = {"type": "actions", "elements": elements}
@@ -661,12 +667,6 @@ def escape_mrkdwn(text: str) -> str:
 #: What a code channel's approval card shows for a literal ```, which would
 #: otherwise close the card's code block (U+02CB MODIFIER LETTER GRAVE ACCENT).
 CODE_FENCE_STAND_IN = "\u02cb\u02cb\u02cb"
-
-
-def _has_hidden_chars(text: str) -> bool:
-    """Control (other than newline/tab) or format characters: bidi overrides,
-    zero-width joiners and the like, which can reorder or hide text on screen."""
-    return any(unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\n\t" for ch in text)
 
 
 def command_and_rest(tool_input: str) -> tuple[str | None, str | None]:
@@ -1708,6 +1708,59 @@ def render_for_slack(
         parts.extend(f"{prefix}{part}" for part in settled_parts)
     if safe_header:
         parts[0] = safe_header + parts[0]
+    return parts
+
+
+@redaction_seams.in_seam(redaction_seams.CHANNELS)
+def markdown_table_parts(text: str, *, redactor: Callable[[str], str] | None = None) -> list[str]:
+    """*text* as Markdown posts when it holds a table Slack can draw, else ``[]``.
+
+    mrkdwn has no table, which is why :func:`render_for_slack` writes one as
+    bullets. A ``markdown`` block draws a GFM table as a grid, so a caller that
+    can post blocks sends each part in one (``no_stream_reply.post_markdown``)
+    and renders the text with :func:`render_for_slack` on ``[]``.
+
+    The parts are Markdown, not mrkdwn: passed through the display pass
+    (:func:`redact_for_display`), then cut into posts with every seam graded
+    (:func:`chunk_for_transport`). ``[]`` when *text* holds no table, and when
+    a cut falls inside a table: between two rows or inside one, what follows
+    the cut has no header row to be drawn under.
+
+    ``[]`` also whenever the redactor changes anything: in the text render, in
+    the display pass or in the cut. The text render is asked first because it
+    is where a value meets its name: it writes each table as bullets, the
+    column's name or the row's leading cell beside the value, and settles each
+    post as cut. A raw table has neither, so a reply the redactor touches at
+    all is the text render's to post, and a reply posted in blocks is one it
+    would have posted unredacted.
+    """
+    if "|" not in text:
+        return []
+    given = redact_via_context if redactor is None else redactor
+    changed = False
+
+    def _watched(value: str) -> str:
+        nonlocal changed
+        redacted = given(value)
+        changed = changed or redacted != value
+        return redacted
+
+    def _table_lines(markdown: str) -> Counter[str]:
+        """The lines of *markdown* that :func:`_convert_tables` reads as a table's."""
+        flattened = _convert_tables(markdown, _watched)
+        return Counter(markdown.split("\n")) - Counter(flattened.split("\n"))
+
+    render_for_slack(text, redactor=_watched)
+    cleaned = redact_for_display(text, _watched)[0]
+    table_lines = _table_lines(cleaned)
+    if changed or not table_lines:
+        return []
+    from kiro_crew.slack.transport import SLACK_CAPABILITIES  # circular: transport -> format
+
+    parts = chunk_for_transport(cleaned, SLACK_CAPABILITIES, redactor=_watched)
+    # A table cut in two is whole in neither part, so its lines go missing here.
+    if changed or sum((_table_lines(part) for part in parts), Counter()) != table_lines:
+        return []
     return parts
 
 

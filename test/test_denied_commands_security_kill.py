@@ -1681,6 +1681,39 @@ class TestWindowsKillByNamePrograms:
         windows = _denied_by(cmd.format(verb=verb, n=_NAME))
         assert windows == _denied_by(cmd.format(verb="pkill -f", n=_NAME)) == _RULE_KILL
 
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # PowerShell's built-in ``kill`` alias of Stop-Process, and ``ps`` of Get-Process.
+            "Get-Process {n} | kill -Force",
+            "gps {n} | kill",
+            "ps {n} | Stop-Process -Force",
+            "ps {n} | spps",
+            "tskill {n}",
+            "tskill {n} /a /v",
+            "kill -ProcessName {n}",
+            "Stop-Process -ProcessName {n} -Force",
+        ],
+    )
+    def test_the_builtin_aliases_and_tskill_are_refused(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME)) == _RULE_KILL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # The check runs on every OS: POSIX kill, ps and skill paths stay allowed.
+            "kill -9 1234",
+            "kill -n 15 1234",
+            "cat ~/.kiro/skills/x/SKILL.md",
+            "ps aux | grep {n}",
+            "ps notepad | spps",
+            "tskill 1234",
+            "tskill notepad /server:{n}-host",
+        ],
+    )
+    def test_posix_kill_ps_and_other_targets_stay_allowed(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME)) is None
+
 
 _X = "x" * 6000
 

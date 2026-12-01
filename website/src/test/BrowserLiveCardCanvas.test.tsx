@@ -712,6 +712,134 @@ describe('takeover input', () => {
     expect(document.activeElement).toBe(proxy)
   })
 
+  /** A takeover on a frame with one password box, its 2D calls spied: the box fill, then the ring, dots and caret. */
+  const passwordBoxCard = async () => {
+    const pen = { save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(), strokeRect: vi.fn(), arc: vi.fn(), fill: vi.fn() }
+    Object.assign(ctx, pen)
+    const clear = () => { ctx.fillRect.mockClear(); for (const f of Object.values(pen)) f.mockClear() }
+    const reply = { focus: { editable: true, kind: 'password', mode: '' } }
+    writes.input.mockImplementation(async (_k: string, ev: { action?: string }) => (ev.action === 'up' ? { sent: 1, focus: reply.focus } : { sent: 1 }))
+    const utils = mount({ interactive: true })
+    const box: [number, number, number, number] = [100, 40, 200, 40]
+    act(() => browserLiveStore.applyFrame(frame(1, { mask: [box] })))
+    await act(async () => { flushDecodes(); await Promise.resolve() })
+    const key = async (k: string, code: string, keyCode: number) => {
+      fireEvent.keyDown(screen.getByTestId('browser-live-type-proxy'), { key: k, code, keyCode })
+      fireEvent.keyUp(screen.getByTestId('browser-live-type-proxy'), { key: k, code, keyCode })
+      await settle()
+    }
+    return { ...utils, pen, clear, reply, box, key }
+  }
+
+  it('a focused password box shows a ring, a caret and one dot per character over its fill', async () => {
+    const { pen, clear, box, key } = await passwordBoxCard()
+    // Client (100, 30) is frame (200, 60): inside the box.
+    await desktopClick(100, 30)
+    await key('a', 'KeyA', 65)
+    await key('b', 'KeyB', 66)
+    clear()
+    await key('Backspace', 'Backspace', 8)
+    // The fill first, then the ring, one dot and the caret inside it.
+    expect(ctx.fillRect.mock.calls[0]).toEqual(box)
+    expect(pen.strokeRect.mock.calls).toEqual([[101, 41, 198, 38]])
+    expect(pen.arc).toHaveBeenCalledTimes(1)
+    expect(ctx.fillRect).toHaveBeenCalledTimes(2)
+    expect(ctx.fillRect.mock.invocationCallOrder[0]).toBeLessThan(pen.strokeRect.mock.invocationCallOrder[0])
+    // A sharper frame twice as wide: the same field, its box at the new scale.
+    clear()
+    act(() => browserLiveStore.applyFrame(frame(2, { w: 1280, h: 800, mask: [[200, 80, 400, 80]] })))
+    await act(async () => { flushDecodes(); await Promise.resolve() })
+    expect(pen.strokeRect.mock.calls).toEqual([[201, 81, 398, 78]])
+    expect(pen.arc).toHaveBeenCalledTimes(1)
+  })
+
+  it('a password box keeps its count across a blur, forgets it when focus moves on, and is plain outside the takeover', async () => {
+    const { pen, clear, reply, box, key, rerender } = await passwordBoxCard()
+    await desktopClick(100, 30)
+    await key('a', 'KeyA', 65)
+    // The card's keyboard blurs: a plain fill; a click back shows the dot again.
+    clear()
+    act(() => (screen.getByTestId('browser-live-type-proxy') as HTMLInputElement).blur())
+    expect(ctx.fillRect.mock.calls).toEqual([box])
+    expect(pen.strokeRect).not.toHaveBeenCalled()
+    clear()
+    await desktopClick(110, 35)
+    expect(pen.arc).toHaveBeenCalledTimes(1)
+    // A click on a field that is no password: a plain fill, and the count is gone.
+    reply.focus = { editable: true, kind: 'text', mode: '' }
+    clear()
+    await desktopClick(200, 150)
+    expect(ctx.fillRect.mock.calls).toEqual([box])
+    expect(pen.strokeRect).not.toHaveBeenCalled()
+    reply.focus = { editable: true, kind: 'password', mode: '' }
+    clear()
+    await desktopClick(100, 30)
+    expect(pen.strokeRect).toHaveBeenCalledTimes(1)
+    expect(pen.arc).not.toHaveBeenCalled()
+    // An Enter forgets it too.
+    await key('a', 'KeyA', 65)
+    clear()
+    await key('Enter', 'Enter', 13)
+    expect(ctx.fillRect.mock.calls).toEqual([box])
+    expect(pen.strokeRect).not.toHaveBeenCalled()
+    // Handing back: a plain fill.
+    await desktopClick(100, 30)
+    expect(pen.strokeRect).toHaveBeenCalled()
+    clear()
+    rerender(<BrowserLiveCardCanvas sessionKey={S} turnId="t1" visible interactive={false} aria-label="frame" />)
+    expect(ctx.fillRect.mock.calls).toEqual([box])
+    expect(pen.strokeRect).not.toHaveBeenCalled()
+    expect(pen.arc).not.toHaveBeenCalled()
+  })
+
+  it('a password box counts a key the page took after a blur, and a click reply after a blur shows no ring', async () => {
+    const { pen, clear, reply, box, key } = await passwordBoxCard()
+    const canvas = screen.getByTestId('browser-live-canvas')
+    const proxy = await desktopClick(100, 30)
+    // The key's POST answers only after the card's keyboard has blurred.
+    const answerKey = stallNext()
+    await key('a', 'KeyA', 65)
+    act(() => proxy.blur())
+    answerKey()
+    await settle()
+    clear()
+    await desktopClick(110, 35)
+    expect(pen.arc).toHaveBeenCalledTimes(1)
+    // A click into the box whose reply answers after a blur: the box stays a plain fill.
+    fireEvent.pointerDown(canvas, { clientX: 60, clientY: 25, button: 0, pointerId: 1, pointerType: 'mouse' })
+    await settle()
+    const answerClick = stallNext()
+    fireEvent.pointerUp(canvas, { clientX: 60, clientY: 25, button: 0, pointerId: 1, pointerType: 'mouse' })
+    await settle()
+    act(() => proxy.blur())
+    clear()
+    answerClick({ sent: 1, focus: reply.focus })
+    await settle()
+    expect(ctx.fillRect.mock.calls).toEqual([box])
+    expect(pen.strokeRect).not.toHaveBeenCalled()
+  })
+
+  it('a click elsewhere whose reply answers after a click back into the password box still resets its count', async () => {
+    const { pen, clear, key } = await passwordBoxCard()
+    const canvas = screen.getByTestId('browser-live-canvas')
+    await desktopClick(100, 30)
+    await key('a', 'KeyA', 65)
+    // A click on a text field whose reply is held, and a click back into the box queued behind it.
+    fireEvent.pointerDown(canvas, { clientX: 200, clientY: 150, button: 0, pointerId: 1, pointerType: 'mouse' })
+    await settle()
+    const answerText = stallNext()
+    fireEvent.pointerUp(canvas, { clientX: 200, clientY: 150, button: 0, pointerId: 1, pointerType: 'mouse' })
+    fireEvent.pointerDown(canvas, { clientX: 100, clientY: 30, button: 0, pointerId: 1, pointerType: 'mouse' })
+    fireEvent.pointerUp(canvas, { clientX: 100, clientY: 30, button: 0, pointerId: 1, pointerType: 'mouse' })
+    await settle()
+    clear()
+    answerText({ sent: 1, focus: { editable: true, kind: 'text', mode: '' } })
+    await settle()
+    // The ring and caret of a fresh focus, with no dot.
+    expect(pen.strokeRect).toHaveBeenCalledTimes(1)
+    expect(pen.arc).not.toHaveBeenCalled()
+  })
+
   it('a drag between press and release ends the multi-click: the next press is a single', async () => {
     mount({ interactive: true })
     act(() => browserLiveStore.applyFrame(frame(1)))

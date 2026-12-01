@@ -1029,7 +1029,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
             <div className="flex-1 min-w-0 text-sm text-ok break-words">
               {i18nT('pages.artifactsPage.saved_to_library_notice', { name: savedNotice.name })}
             </div>
-            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setSavedNotice(null)} className="text-ok/60 hover:text-ok shrink-0"><X className="lucide-inline" /></Btn>
+            {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
+            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setSavedNotice(null)} className="text-ok/60 hover:text-ok shrink-0 border-border-strong bg-bg-elevated"><X className="lucide-inline" /></Btn>
           </div>
         )}
         {collisionNotice && (
@@ -1052,7 +1053,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 </Btn>
               </div>
             </div>
-            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setCollisionNotice(null)} className="text-warn/60 hover:text-warn shrink-0"><X className="lucide-inline" /></Btn>
+            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setCollisionNotice(null)} className="text-warn/60 hover:text-warn shrink-0 border-border-strong bg-bg-elevated"><X className="lucide-inline" /></Btn>
           </div>
         )}
 

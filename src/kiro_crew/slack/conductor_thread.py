@@ -8,7 +8,10 @@ is the Slack side of it:
 
 * **The start** (:func:`start`): ``!conductor [goal]`` in a thread, or
   ``/kirocrew conductor <goal>`` in a channel or the app's DM, which posts a new parent
-  message first. The owner, or a shared user (``slack.shared_access``) Slack confirms,
+  message first, or, with "Always use conductor mode" on (``slack.conductor_mode``),
+  the first message of a new thread (:func:`start_by_default`), which starts a normal
+  chat instead wherever the start below would refuse it.
+  The owner, or a shared user (``slack.shared_access``) Slack confirms,
   who is then recorded as the thread's ``opener``. Refused, with one fixed line and one SEL row
   and nothing changed, while the feature is off
   (:func:`~kiro_crew.slack.code_channels.binding.thread_conductor_on`), outside a thread,
@@ -478,6 +481,8 @@ async def start(
     team_id: str = "",
     in_thread: bool = True,
     channel_wide: bool = False,
+    had_voice_input: bool | None = None,
+    quiet: bool = False,
 ) -> tuple[bool, str]:
     """Turn *thread_ts* in *channel* into a Conductor thread; ``(started, text)``.
 
@@ -486,6 +491,10 @@ async def start(
     the thread before it is what the conductor is shown. *channel_wide* starts a
     Channel Conductor instead (:mod:`kiro_crew.slack.channel_handler`), anchored at
     *thread_ts* until the owner writes in another thread; it has no first goal.
+    *had_voice_input* says whether the goal was a voice memo, so its answer is
+    spoken under the voice settings a normal chat's is; None keeps it text-only.
+    *quiet* is a start nobody asked for (:func:`start_by_default`): a refusal
+    writes no audit row, since the sender asked for a chat.
     """
     resources = f"channel={channel} thread={thread_ts}"
     why, room = await refusal(
@@ -499,14 +508,16 @@ async def start(
         channel_wide=channel_wide,
     )
     if why:
-        _audit(user_id, "denied", resources, why)
+        if not quiet:
+            _audit(user_id, "denied", resources, why)
         return False, why
     team = await _team_of(slack, channel, team_id)
     from kiro_crew.slack.code_channels import surface
 
     if not surface.workspace_admitted(team):
         why = NOT_HERE_TEXT.format(why="this Slack workspace is not admitted")
-        _audit(user_id, "denied", resources, why)
+        if not quiet:
+            _audit(user_id, "denied", resources, why)
         return False, why
     try:
         slot = await _bind(
@@ -535,11 +546,92 @@ async def start(
         from kiro_crew.slack import handler
 
         routed = await handler.route_linked_thread(
-            goal.strip(), slot.key, user_id, channel, slack, thread_ts
+            goal.strip(),
+            slot.key,
+            user_id,
+            channel,
+            slack,
+            thread_ts,
+            had_voice_input=had_voice_input,
         )
         if routed is not handler.LinkedRoute.ROUTED:
             logger.warning("conductor thread %s: goal not delivered (%s)", resources, routed.value)
     return True, STARTED_TEXT
+
+
+async def start_by_default(
+    slack: Any,
+    sessions: Any,
+    conversation_log: Any | None,
+    channel: str,
+    reply_ts: str,
+    msg_ts: str,
+    user_id: str,
+    goal: str,
+    session_key: str,
+    *,
+    team_id: str = "",
+    had_voice_input: bool | None = None,
+) -> bool:
+    """With "Always use conductor mode" on, open new thread *reply_ts* as a Conductor thread.
+
+    Asked for a message that is about to start a normal chat. True when the thread
+    was started as a Conductor thread with *goal* (that message) as its first turn,
+    as ``!conductor <goal>`` sent there does; the caller then starts no chat. False
+    leaves the message to the normal chat: the switch is off
+    (:func:`~kiro_crew.slack.features.conductor_threads_on`), the sender could not
+    run ``!conductor`` here now (:func:`start` refuses, with no audit row: the owner
+    or a confirmed shared user, ``slack.thread_conductor``, the room), the message
+    carries a file that is not a picture, or the thread is not new. A thread is not
+    new when it runs on another session (a flat DM, a dashboard chat's thread), has
+    its own agent or a private mode, sits in a channel with its own agent or in
+    review mode, or already has a session link (written when its chat's session is
+    first acquired) or a conversation log.
+    """
+    import asyncio
+
+    from kiro_crew.dashboard.slack_code_settings import conductor_overlay_unreadable
+    from kiro_crew.messaging.link import canonical_key
+    from kiro_crew.slack import channel_handler, features, handler, linked_thread_images
+    from kiro_crew.slack.code_channels.binding import live_config, thread_conductor_on
+
+    cfg = live_config()
+    if not goal or not features.conductor_threads_on(cfg) or not thread_conductor_on(cfg):
+        return False
+    if (
+        # The Conductor's turn runs after this handler deletes the message's temp
+        # files, and only pictures are copied into its session; the normal chat
+        # reads any other file inside this task.
+        linked_thread_images.carries_other_files()
+        or session_key != canonical_key(reply_ts)
+        or handler._thread_agents.get(session_key)
+        or handler._is_slack_restricted(session_key)
+        or handler.channel_pinned_agent(channel)
+        or channel_handler._activation(channel) == channel_handler.REVIEW
+        or sessions.get_session_for_thread(reply_ts)
+    ):
+        return False
+    if conversation_log is not None and await asyncio.to_thread(
+        conversation_log.has_log, session_key
+    ):
+        return False
+    # The one rule every reader of the switch applies: while config.local.json
+    # cannot be read, what it sets is unknown, so the switch counts as off.
+    if await asyncio.to_thread(conductor_overlay_unreadable):
+        return False
+    started, _text = await start(
+        slack,
+        channel,
+        reply_ts,
+        user_id,
+        goal,
+        session_key=session_key,
+        msg_ts=msg_ts,
+        team_id=team_id,
+        had_voice_input=had_voice_input,
+        quiet=True,
+    )
+    return started
 
 
 async def _bind(

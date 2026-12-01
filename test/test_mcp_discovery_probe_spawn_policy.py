@@ -669,6 +669,11 @@ class TestProbeTempContainment:
             # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501
             lambda p: os.chmod(p, 0o700),
         )
+        # It also sends liveness down its Windows OpenProcess probe, which cannot
+        # run on this host and so answers "unknown". Give the answer Windows gives
+        # here instead: no process holds the stale owner's pid, and the probe has
+        # exited by the time its finally sweeps.
+        monkeypatch.setattr(platform_compat, "pid_exists", lambda _pid: False)
 
         # Pre-seed a PRIOR probe's dead+idle dir: the deferral path must run
         # the root-wide dual-condition sweep from THIS (gateway) process, so

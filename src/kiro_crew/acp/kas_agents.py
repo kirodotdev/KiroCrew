@@ -456,6 +456,18 @@ class KasAgentTranslationError(ValueError):
     """A spec cannot be projected onto KAS's schema at all."""
 
 
+class AgentSpecFileError(KasAgentTranslationError):
+    """The spec file is there but could not be read (*unreadable*) or is not a spec.
+
+    Its own class so the session start can tell the person what to do about the
+    file (``acp.spec_read_remedy``) instead of only what went wrong.
+    """
+
+    def __init__(self, message: str, *, unreadable: bool) -> None:
+        super().__init__(message)
+        self.unreadable = unreadable
+
+
 class KasAgentSpecAbsent(KasAgentTranslationError):
     """No spec declares the agent and no file carries its name: there is nothing to read.
 
@@ -1002,6 +1014,11 @@ def to_client_custom_agent(
     except Exception:  # noqa: BLE001 - the guard never refuses more
         logger.debug("batch guard projection step failed for %s", agent_id, exc_info=True)
         guard_answered = []
+    # The AWS access tool always comes back as a request, whatever the spec allows:
+    # only a person answers it (``acp.kas_aws_ask``).
+    from kiro_crew.acp import kas_aws_ask
+
+    permissions = kas_aws_ask.with_access_ask(permissions)
     unhooked = permissions
     permissions = withhold_hook_gated_auto_approval(
         permissions,
@@ -1340,6 +1357,7 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
     except AmbiguousAgentSpecError as exc:
         raise KasAgentTranslationError(str(exc)) from exc
     except OSError as exc:
+        # The directory scan, not this file: no file remedy applies.
         raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
     if declared is not None:
         # An iterative copy, not ``copy.deepcopy``: the reader admits a spec
@@ -1369,10 +1387,12 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
                 "so it is a plain markdown document, not an agent spec"
             ) from None
         if isinstance(exc, OSError):
-            raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
-        raise KasAgentTranslationError(f"agent spec {path} is not a valid spec: {exc}") from exc
+            msg = f"agent spec {path} is unreadable: {exc}"
+            raise AgentSpecFileError(msg, unreadable=True) from exc
+        msg = f"agent spec {path} is not a valid spec: {exc}"
+        raise AgentSpecFileError(msg, unreadable=False) from exc
     if not isinstance(raw, dict):
-        raise KasAgentTranslationError(f"agent spec {path} is not an object")
+        raise AgentSpecFileError(f"agent spec {path} is not an object", unreadable=False)
     return raw
 
 

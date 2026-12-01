@@ -481,6 +481,19 @@ def _artifact(args: argparse.Namespace) -> None:
                 "check `kirocrew artifact list` before re-running"
             }
 
+    def _read_stdin() -> str:
+        # Text-mode stdin decodes in the console code page (cp1252 on Windows):
+        # switch it to strict UTF-8, like --content-file, keeping its newline
+        # handling. A stream that cannot be reconfigured is read as it is.
+        reconfigure = getattr(sys.stdin, "reconfigure", None)
+        try:
+            if reconfigure is not None:
+                reconfigure(encoding="utf-8", errors="strict")
+            return sys.stdin.read()
+        except UnicodeDecodeError:
+            print("Error: could not read stdin: not UTF-8 text", file=sys.stderr)
+            sys.exit(1)
+
     def _read_content(args: argparse.Namespace) -> str:
         if getattr(args, "content_file", None):
             p = Path(args.content_file).expanduser().resolve()
@@ -509,7 +522,7 @@ def _artifact(args: argparse.Namespace) -> None:
         if getattr(args, "content", None):
             return args.content
         if not sys.stdin.isatty():
-            return sys.stdin.read()
+            return _read_stdin()
         print(
             "Error: provide --content, --content-file, or pipe content via stdin", file=sys.stderr
         )
@@ -705,7 +718,7 @@ def _artifact(args: argparse.Namespace) -> None:
         if getattr(args, "content", None) or getattr(args, "content_file", None):
             body["content"] = _read_content(args)
         elif not sys.stdin.isatty():
-            stdin_data = sys.stdin.read()
+            stdin_data = _read_stdin()
             if stdin_data:
                 body["content"] = stdin_data
         if getattr(args, "name", None):

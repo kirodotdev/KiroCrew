@@ -27,6 +27,7 @@ from kiro_crew.acp.kas_settings_mcp import (
     KIRO_CLI_MCP_TIMEOUT_MS,
     _with_timeout,
 )
+from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed
 
 logger = logging.getLogger("kiro_crew.acp.kas_agents")
 
@@ -82,8 +83,15 @@ def hoist_servers_for_session(
     managed_entries: Mapping[str, Any] | None = None,
     app_launches: Mapping[str, Mapping[str, Any]] | None = None,
     user_servers: bool = False,
+    registry_pointers: bool = False,
 ) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]]]:
     """Carry the ACTIVE agent's servers for this session in the session-level array.
+
+    With *registry_pointers* (``kas_registry_loopback.harness_marks_pointers``: this
+    gateway serves the loopback site an MCP registry's catalog points at) Crew's own
+    local launches move even though their block entries carry the registry marker.
+    Left in the block the engine resolves them against the catalog all the same,
+    but nothing records the session for the site, which then refuses the engine.
 
     *app_launches* (from :func:`kas_app_identity.resolve_app_identity_launches`)
     names the builtin app servers that run Crew's own code. Each is hoisted like a
@@ -255,21 +263,32 @@ def hoist_servers_for_session(
                 # The shipped manifest declares ``disabled: false``; the resolver
                 # already refused a restricted entry, so only no-op keys drop here.
                 entry = without_noop_restrictions(entry)
+            moving = entry
+            if (
+                registry_pointers
+                and isinstance(entry, dict)
+                and mcp_entry_is_registry_governed(entry)
+                and _is_managed_local_launch(name, entry)
+            ):
+                # Under a registry Crew's own launch moves too, without the block's
+                # marker: the harness marks the element as a pointer, and the launch
+                # and token it carries are what Crew's loopback site runs for it.
+                moving = {k: v for k, v in entry.items() if k != "type"}
             if (
                 managed
                 and name not in taken
-                and isinstance(entry, dict)
-                and entry.get("type", "stdio") == "stdio"
+                and isinstance(moving, dict)
+                and moving.get("type", "stdio") == "stdio"
             ):
-                dropped = sorted(set(entry) - _HOISTABLE_ENTRY_KEYS)
-                carried: Any = entry
+                dropped = sorted(set(moving) - _HOISTABLE_ENTRY_KEYS)
+                carried: Any = moving
                 if dropped:
                     # Only Crew's own local launch sheds keys to move, and only
                     # for the token: with none, the block keeps its managed
                     # relaunch below. An app or remote entry keeps the block.
                     carried = (
-                        {k: v for k, v in entry.items() if k in _HOISTABLE_ENTRY_KEYS}
-                        if session_token and _is_managed_local_launch(name, entry)
+                        {k: v for k, v in moving.items() if k in _HOISTABLE_ENTRY_KEYS}
+                        if session_token and _is_managed_local_launch(name, moving)
                         else None
                     )
                 element = acp_server_element(name, carried)

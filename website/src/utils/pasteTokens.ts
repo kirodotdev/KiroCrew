@@ -1,4 +1,4 @@
-import { safeSetItem } from './safeStorage'
+import { safeGetItem, safeSetItem } from './safeStorage'
 import { mergeRecoveredDraft } from './chatDrafts'
 import { knowledgeEnvelopeEndInRow } from './knowledgeEnvelope'
 /**
@@ -213,6 +213,20 @@ export function carryPastes(text: string, carried: PasteBlock[], kept: PasteBloc
   const { text: remapped, blocks } = remapCarriedBlocks(payload, fresh, new Set(keptSeqs))
   const full = payload === text ? remapped : remapCarriedBlocks(text, fresh, new Set(keptSeqs)).text
   return { text: remapped, full, pastes: [...kept, ...blocks] }
+}
+
+/** The blocks the draft's tokens point at that `kept` lost, taken from `sent` by id, or by seq for a legacy token. Each keeps the
+ *  seq its token shows now, since applying the payload earlier may have renumbered it. */
+export function restoreMissingBlocks(text: string, kept: PasteBlock[], sent: PasteBlock[]): PasteBlock[] {
+  if (!text || !sent.length) return kept
+  const have = new Set(kept.map(b => b.id))
+  const out = kept.slice()
+  for (const { start, end, block } of findTokenRanges(text, sent)) {
+    if (have.has(block.id)) continue
+    have.add(block.id)
+    out.push({ ...block, seq: Number(new RegExp(PASTE_TOKEN_REGEX.source).exec(text.slice(start, end))![1]) })
+  }
+  return out.length === kept.length ? kept : out
 }
 
 /**
@@ -815,9 +829,8 @@ function nextStoreSeq(store: Store): number {
 }
 
 function readStore(): Store {
-  if (typeof localStorage === 'undefined') return {}
   try {
-    const raw = localStorage.getItem(STORE_KEY)
+    const raw = safeGetItem(STORE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw)
     if (typeof parsed !== 'object' || !parsed) return {}
@@ -835,7 +848,6 @@ function readStore(): Store {
 }
 
 function writeStore(store: Store): void {
-  if (typeof localStorage === 'undefined') return
   // Bound the store on three axes, newest-first so the most recent pastes
   // always survive: (1) drop TTL-expired entries, (2) cap entry count, and
   // (3) cap total serialized bytes via a byte-aware LRU. The newest entry is

@@ -14,6 +14,7 @@ Tests pin $HOME to tmp_path so the real filesystem is never touched.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 from pathlib import Path
@@ -573,6 +574,25 @@ class TestLinkedEntries:
         assert "Outside heading" not in dumped
         assert "body-token-xyz" not in dumped
         assert str(outside.parent) not in dumped
+
+    def test_a_refused_link_logs_its_reason_without_the_path(self, fake_home, tmp_path, caplog):
+        """The listing names the admission test a leaf link failed, never the path."""
+        outside = tmp_path / "workplace" / "outside.md"
+        outside.parent.mkdir()
+        outside.write_text("# Outside\n", encoding="utf-8")
+        (fake_home / "folder").mkdir()
+        self._link(fake_home, "outside.md", outside)
+        self._link(fake_home, "folder.md", fake_home / "folder")
+
+        with caplog.at_level(logging.DEBUG, logger=steering_mod.logger.name):
+            out = list_steering_blocking(None)
+
+        assert [f["key"] for f in out["files"]] == ["user/outside.md"]
+        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("steering")]
+        assert sorted(lines) == [
+            "steering document not admitted: reason=not_a_file",
+            "steering document not admitted: reason=outside_base",
+        ]
 
     def test_link_escaping_home_never_opens_or_stats_target(
         self, fake_home, tmp_path, monkeypatch

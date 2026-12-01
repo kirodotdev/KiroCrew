@@ -43,6 +43,7 @@ from kiro_crew.acp.types import (
     STOP_CLASS_SUCCEEDED,
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
+    STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
@@ -71,6 +72,7 @@ from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE_REFUSAL,
     EMPTY_TURN_NOTICE_UNCLOSED,
     EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK,
+    STEP_LIMIT_TURN_NOTICE,
     UNFINISHED_TURN_NOTICE,
 )
 from kiro_crew.messaging.link import CHANNEL_SESSION_NAMESPACES, channel_namespace_of
@@ -1343,16 +1345,16 @@ class TurnDriver:
                     await self.provider.reject_tool(event.request_id)
                     continue
                 from kiro_crew.mate_held_rules import held_for
-                from kiro_crew.web_ask_rule import held_phrases
+                from kiro_crew.person_ask import held_phrases
 
-                # A held Bot limit (``mate_held_rules``), or an organisation's
-                # ``ask`` on a KAS web call (``web_ask_rule``): only a person
+                # A held Bot limit (``mate_held_rules``), or a call only a person
+                # may approve (``person_ask``): only a person
                 # approves it; with no decider ``_approve`` refuses it.
                 _held = list(
                     await asyncio.to_thread(
                         held_for, event, session_key=self.audit_session_key, agent=self.audit_agent
                     )
-                ) + held_phrases(event)
+                ) + await held_phrases(event)
                 if _gate == "auto_approve" and not _held:
                     # The gate's hook granted this by NAME (the
                     # `auto_approve_tools` globs, or the read-only
@@ -1573,6 +1575,18 @@ class TurnDriver:
                     await self.renderer.dispatch(
                         OutputEvent(kind=TEXT_CHUNK, text=separator + UNFINISHED_TURN_NOTICE)
                     )
+                elif (event.stop_reason or "") == STOP_REASON_MAX_TURN_REQUESTS:
+                    # The backend cut the turn at its request cap: the same
+                    # shape as above, with the continue remedy, since the
+                    # session is fine and the steps before the cap ran. The
+                    # sentence is part of the returned text too, so the
+                    # transcript records it and an undelivered one is judged.
+                    self.empty_turn_notice = ""
+                    separator = "\n\n" if accumulated.strip() else ""
+                    await self.renderer.dispatch(
+                        OutputEvent(kind=TEXT_CHUNK, text=separator + STEP_LIMIT_TURN_NOTICE)
+                    )
+                    accumulated += separator + STEP_LIMIT_TURN_NOTICE
                 await self.renderer.dispatch(
                     OutputEvent(
                         kind=DONE, stop_reason=event.stop_reason, notice=self.empty_turn_notice

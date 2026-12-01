@@ -42,7 +42,7 @@ export function KiroCreditsCard({ usage, handoff, showIdentity = true }: {
         {i18nT('pages.developer.kiroAccountCredits.title')}
       </CardTitle>
       <div className="flex flex-col gap-4">
-        {showIdentity && <AccountIdentity usage={usage} />}
+        {showIdentity && <AccountIdentity usage={usage} handoff={handoff} />}
         <CreditUsage key={creditUsageAccountKey(usage)} usage={usage} onClose={noop} handoff={handoff} quiet />
         <ManageKiroAccountLink />
       </div>

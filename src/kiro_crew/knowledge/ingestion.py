@@ -800,9 +800,9 @@ class IngestionPipeline:
         keeps the old group when the user edited or archived one of its items
         after the gate hop read their ``updated_at``: that edit is newer than
         this read, so this read's chunks are dropped and ``on_committed``
-        receives the kept group; the document's next read replaces it. It takes
-        the place of the ``on_committed_in_txn`` branch, so the two do not
-        combine.
+        receives the kept group; the document's next read replaces it. With
+        ``on_committed_in_txn`` the callback runs inside that check's
+        transaction instead.
         """
         # Cross-file cost ceiling for the explicit import paths. Reserved FIRST so
         # a refused import does no filesystem read, chunking or extraction, and a
@@ -1208,12 +1208,13 @@ class IngestionPipeline:
             if processed == total:
                 if old_stamps:
                     group, kept = self.store.delete_group_unless_edited(
-                        old_stamps, created_item_ids, owner_source_id=source_id)
+                        old_stamps, created_item_ids, owner_source_id=source_id,
+                        in_txn=on_committed if on_committed_in_txn else None)
                     if kept:
                         logger.info("Kept the indexed group of a file in source_id=%s: one of "
                                     "its items was edited while its new version was extracted",
                                     source_id)
-                    if on_committed is not None:
+                    if on_committed is not None and not on_committed_in_txn:
                         on_committed(group)
                 elif on_committed is not None and on_committed_in_txn:
                     # ONE transaction for the old group's delete and the

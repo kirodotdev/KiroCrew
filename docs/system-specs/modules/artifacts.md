@@ -577,6 +577,10 @@ kirocrew artifact delete <slug>
 `show --xlsx FILE` writes the pipe tables of a markdown or text artifact to a new workbook, one sheet per table, named after the heading above it (cut to 31 characters, the characters a sheet name cannot hold replaced by a space, `Table N` when there is none or the heading is `History`, a number added when the name is taken in any case). Every cell is stored as text, so a cell that starts with `=`, `+`, `-` or `@` is never a formula and `007` keeps its zeros; the rest of the artifact is not written. It shares the path, kind and create rules of `--docx`. An artifact with no table, over 50 tables, 65,536 cells or 1,000,000 characters, or with a cell over 32,767 characters, writes nothing.
 
 The CLI proxies through the gateway HTTP API (matches `kirocrew learn`).
+With neither `--content` nor `--content-file`, `save` and `update` read piped
+stdin as UTF-8 whatever the console code page, like `--content-file`: bytes that
+are not UTF-8 print one error line and exit 1 with nothing sent, and an empty
+pipe leaves an updated artifact's content untouched.
 `show --version N` takes N of 1 or more; a lower value or a non-number exits 2
 with a message before any request, and a given N always reads that version.
 
@@ -889,7 +893,9 @@ reads it from where it lives:
   so it reuses that site rather than creating one in the default profile's
   account. No listing, `configured: false` or no match leaves the destination
   list as it is, and the lookup never holds the list back. A failed call, or
-  a listing that names accounts it could not read (`profile_errors`), keeps
+  a listing that names accounts it could not read (`profile_errors`: at most
+  ten `<profile>: <reason>` entries, and when more failed a last entry
+  saying how many more failing profiles are not listed), keeps
   the list usable and shows an error notice above it, with a Check again
   button that re-reads the listing in place, since an unpublished
   artifact's panel would otherwise look the same. The notice also shows
@@ -1653,8 +1659,20 @@ the redaction the tab's values cross, because a page chooses the text of its own
 Each error message and the browser's last line when it exits (read from the last 2,000
 bytes of its stderr; `MAX_MESSAGE_CHARS`, 300), and each refused URL a note or a picture's
 reason lists (120), is redacted whole before it is cut, since a cut first can keep part of
-a secret. A refused URL is stored with its query cut and redacted, so requests that differ
-only in their query are listed once.
+a secret. Whole means a bounded start: the first 64 KiB of an error message
+(`_SCAN_MESSAGE_CHARS`) and the first 4 KiB of a refused URL (`_SCAN_URL_CHARS`), since the
+page chooses their length and only a few hundred characters are shown. A longer one shows
+none of itself: a cut anywhere can split a secret or drop the context a redaction rule
+needs to know one, so the agent reads `(message of N characters, too long to show)`, after
+the `console.error: ` or `console.assert failed: ` label the check itself wrote, if any. A
+longer http(s) URL whose `?` or `#` starts inside the 4 KiB keeps its part before it,
+redacted whole: that is the text the redactor reads for a shorter URL with the same start,
+so a secret-shaped host is redacted with the same context either way. Any other refused URL
+is listed as `…`, after the frame's own CDN origin (`dashboard_frame.RESOURCE_ORIGINS`)
+when it was sent to one; a host the page names could itself hold a secret.
+A refused URL is
+stored with its query cut and redacted, so requests that differ only in their query are
+listed once.
 
 It runs in a Chrome or Chromium an administrator installed on the gateway host, started
 by a system Python (each root-owned, not a link, not writable by the gateway's account: a
@@ -1864,17 +1882,48 @@ A `canvas` artifact is a whiteboard: one [JSON Canvas 1.0](https://jsoncanvas.or
 document with Kiro's own fields added, `{"kirocanvas": 1, "nodes": [...], "edges": [...]}`,
 saved with the `.canvas` extension, drawn and edited on its detail page by the
 dashboard's canvas editor (`website/src/components/canvas/`). Shapes are
-stickies, rectangles, ellipses, diamonds, text and sections; connectors join
-two shapes by id. `jsonCanvas.ts` reads and writes the format:
+stickies, rectangles, ellipses, diamonds, text and sections. A connector is a
+line whose each end is on a shape, by id, or free at a point; a line with two
+free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 
 - Every shape is a JSON Canvas `text` node, and a section a `group` with its
   title in `label`, carrying the standard id, position, size (whole numbers),
   text and one resolved `color`, so any JSON Canvas reader (Obsidian) opens the
   board. What JSON Canvas has no field for rides along as added fields: `shape`,
   `swatch` (the named colour), `hex`, `fill`, `weight`, `border`, `borderColor`,
-  `borderHex`, `ink`, `inkHex`, `fontSize`, `bold`, `strike`, `align`, `locked`
+  `borderHex`, `ink`, `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align`, `locked`
   on nodes, and `swatch`, `line`, `dashed`, `route` on edges. Array order is
   stacking order, back to front.
+- **Default styles** (`canvasDefaults.ts`) ride in one optional top-level
+  `defaultStyles` field, `{"shape": {...}, "sticky": {...}, "text": {...}}`: the
+  look a new object of that group starts with. `shape` covers rectangles,
+  ellipses and diamonds; a section has no default. Each group keeps only the
+  fields it draws, in model names (`color`, `hex`, `fill` for shapes and
+  stickies; `weight`, `border`, `borderColor`, `borderHex` for shapes; `ink`,
+  `inkHex` for text boxes; `bold`, `italic`, `underline`, `strike`, `fontSize`,
+  `align` for all three),
+  and drops any value that is invalid or the built-in one, so a default set from
+  an object in the built-in look is the same as no default. A canvas without the
+  field draws in the built-in look, and writing it adds none. **Set as default
+  style** on the right-click menu (not the selection toolbar) takes the
+  selection's look when every selected object shares one group and one look;
+  **Reset default style** removes that group. Each is one undo step and never
+  restyles objects already drawn. An imported file's field is written back
+  unchanged until its defaults change.
+- A line with a free end (an end on no shape) is not a valid JSON Canvas edge,
+  so it is written to an added top-level `freeLines` list rather than `edges`.
+  Each entry has an edge's fields; a free end carries `fromPoint` / `toPoint`
+  (`{x, y}`, whole numbers) in place of its node id, with no side. When both ends
+  are on shapes the line is written to `edges`, and an end freed again moves it
+  back; the entry's unknown fields go with it, and a changed end is written whole
+  (node, point and side). A canvas with no free line has no `freeLines` field, so
+  every existing board saves as before. An edge without both node ids, or a
+  `freeLines` entry with an end that is neither a drawn node nor a valid point,
+  is dropped on read; a `freeLines` value that is not a list makes the document
+  unreadable. The editor draws a free line from any point with the line tool,
+  leaves an end where it is dropped on empty canvas (an attached end dragged off
+  its shape included), attaches an end dropped on a shape, and snaps free ends
+  to the grid unless Ctrl is held. A line with both ends free moves by its body.
 - A document written elsewhere reads too: `color` wins over a stale `swatch`,
   presets `"1"`-`"6"` become red, orange, yellow, green, teal and violet, a
   text node without `shape` is a rectangle, a missing `toEnd` is an arrow, and a
@@ -1891,7 +1940,8 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
 - Source order supplies slots: foreign nodes (`file`, `link`) stay in their
   slots, surviving drawable slots take the current drawable sequence, deleted
   slots disappear, and new ids append after the last source slot. Edges use
-  the same rule; a deleted node also removes its edges, including foreign ones.
+  the same rule, and so do `freeLines` entries; a deleted node also removes its
+  edges and free lines, including foreign ones.
   Duplicate ids are the exception to exact preservation: each repeat gets a
   fresh id. Pasted shapes and connectors also receive fresh ids and are written
   from their model, not from the copied object's source.
@@ -1943,8 +1993,10 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   with the same chips and add field as the generic header
   (`components/ArtifactTagChips.tsx`). The agent chat, the comments, the
   activity log and the Publish panel each open as the one full-height column on the right, and the
-  canvas shrinks beside it; on a phone the open column takes the whole width and
-  the canvas is hidden (not unmounted) until it closes. Comments are on the whole
+  canvas shrinks beside it. On a phone, and wherever the page itself (the window
+  less the nav rail or a split) would leave the canvas under 400px beside the
+  column, the open column takes the whole width and the canvas is hidden (not
+  unmounted) until it closes. Comments are on the whole
   artifact, since a canvas has no text to anchor to. The comments column opens
   only from the menu: the generic page's auto-reveal of its comments panel does
   not apply. If an add, reply or edit draft is dirty, closing comments or
@@ -2002,7 +2054,9 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   none`). The tool dock scrolls sideways inside the canvas at every width,
   including a desktop split pane, and its tooltips render outside the scroll
   container. Zoom stays top right, off the dock's row. Below `md` the selection
-  toolbar sits across the top with its panels opening beneath it, their colour
+  toolbar sits across the top, under zoom (on the canvas page, 8px under the
+  page's floating controls and any notice they show), with its panels opening
+  beneath it, their colour
   rows wrapping to the canvas's width; colour panels stay within the space below
   the toolbar and scroll vertically without panning the canvas, including when
   Custom colour is open. On desktop the selection toolbar stays inside the canvas

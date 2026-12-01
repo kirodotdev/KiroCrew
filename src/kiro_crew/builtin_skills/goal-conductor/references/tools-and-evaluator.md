@@ -20,7 +20,9 @@ from a spec**: it builds every argv from a fixed template (`pr_checks` becomes
 `gh pr view <n> [--repo <owner/name>] --json isDraft -q .isDraft`, `pr_merged` becomes `gh pr view <n> --repo <owner/name>
 --json state,headRefOid,mergeCommit`, `edition_check` becomes `kirocrew acceptance-check --json <check>
 <ref>`, `git_commit` becomes `git -C <repo> rev-parse --verify` and `git -C
-<repo> rev-list --count`), and nothing else runs. A spec that could name a command would make this
+<repo> rev-list --count`, and on a pass `git -C <repo> diff --name-only
+--no-renames --no-ext-diff --no-textconv <base>...refs/heads/<branch> --` and `git -C
+<repo> ls-files --others --exclude-standard --directory`), and nothing else runs. A spec that could name a command would make this
 approved wrapper a general way to run one, which the denied-command floor cannot
 see inside. Widening means a purpose-built kind, never an accepted argv.
 
@@ -35,7 +37,7 @@ with no `kiro_crew` importable, the script falls back to plain `subprocess.run`.
 
 **What prompts.** Granted by name, so a patrol wake with nobody at the keyboard
 never blocks: `session_create`, `session_read_message`, `session_status`,
-`work_ledger_read`, `work_ledger_record`, `work_ledger_rebuild`,
+`worker_capabilities`, `work_ledger_read`, `work_ledger_record`, `work_ledger_rebuild`,
 `work_ask_record`, `work_brief`, `work_report`, `accept_eval`, and these
 `@kirocrew-core` verbs only: `monitor_start`, `monitor_update`,
 `autonudge_stop`, `wait`, `resource_status`, `list_sessions`,

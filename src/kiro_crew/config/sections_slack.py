@@ -101,15 +101,15 @@ class CodeChannelDefaultsConfig:
     conductor_mode: bool | None = field(
         default=None,
         metadata=_meta(
-            "Always use conductor mode",
-            "Run every new code channel in conductor mode, on the conductor mode agent "
-            "(agent.crew_mode_agent). It overrides the code-channel default agent "
-            "and the folder's agent for new code channels; a session already "
-            "running keeps its agent. Applies only where conductor mode is "
-            "offered (every build but LTS). A conductor hands work to helper agents, so "
-            "slack.code_channel_dispatch should be on too. Off when unset; a "
-            "missing or malformed value reads as off.",
+            "Conductor Mode For New Code Channels (Earlier Key)",
+            "The earlier key of Always use conductor mode, which covered new code "
+            "channels only. Read only while slack.conductor_mode is unset, so an "
+            "install that turned it on keeps conductor mode for new code channels; "
+            "it never opens a Slack thread as a Conductor thread. Set "
+            "slack.conductor_mode instead. Off when unset; a missing or malformed "
+            "value reads as off.",
             tags=["slack"],
+            deprecated=True,
         ),
     )
 
@@ -477,6 +477,28 @@ class SlackConfig:
             "(a channel made public later stops dispatching). Has no effect while "
             "slack.thread_conductor is off. A missing or malformed value reads as "
             "off; no restart.",
+            tags=["slack"],
+        ),
+    )
+    conductor_mode: bool | None = field(
+        default=None,
+        metadata=_meta(
+            "Always use conductor mode",
+            "Start every new Slack thread as a Conductor thread, as `!conductor` sent "
+            "there does, and run every new code channel in conductor mode, on the "
+            "conductor mode agent (agent.crew_mode_agent). A thread opens as one only "
+            "where `!conductor` works for its sender: slack.thread_conductor must be "
+            "on, and a public channel also needs "
+            "slack.thread_conductor_public_channels. Anywhere else, and for a thread "
+            "that already has a chat, the thread starts or stays a normal chat. For "
+            "new code channels it overrides the code-channel default agent and the "
+            "folder's agent, and a conductor hands work to helper agents, so "
+            "slack.code_channel_dispatch should be on too. A thread or channel "
+            "already running keeps what it has. Applies only where conductor mode is "
+            "offered (every build but LTS). While unset, new threads start as normal "
+            "chats and new code channels follow the earlier "
+            "slack.code_channel_defaults.conductor_mode; a malformed value reads as "
+            "unset. Takes effect on the next new thread or code channel; no restart.",
             tags=["slack"],
         ),
     )

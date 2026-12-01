@@ -16,10 +16,13 @@
  * at `window`. Outside the composer the chord is untouched. With no slot, or
  * while the composer is disabled/read-only, the chord is not claimed.
  *
- * Attachments (files, folders, session references) are not stashed: with any
- * pending, both actions refuse and leave the draft and the stack untouched,
- * so the chord can neither restore text over a user's files nor stash the text
- * while leaving the files behind.
+ * Staged files and images travel with the draft when the host can put files
+ * back (`onFilesChange`): the entry keeps their paths, and a restore first
+ * asks the gateway about them in one stat-only request and leaves out, and
+ * names, a file it reports missing. Every other attachment (a session
+ * reference, a quote, an upload in flight, a knowledge chip, or files on a
+ * host that cannot put them back) refuses both actions and leaves the draft
+ * and the stack untouched.
  *
  * With two or more drafts visible, the chord in an empty composer opens a list
  * of them (`pickerEntries`, newest first) instead of restoring the latest; the
@@ -28,8 +31,12 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type React from 'react'
+import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { apiTransport } from '../api/apiTransport'
+import { withDeadline } from '../lib/withDeadline'
 import type { PasteBlock } from '../utils/pasteTokens'
+import { pathBasename } from '../utils/pathBasename'
 import type { PromptStashEntry } from '../utils/promptStash'
 import {
   addStashEntry,
@@ -46,6 +53,7 @@ import {
   promptStashKey,
   removePromptStashKeys,
   removeStashEntry,
+  stashEntryFiles,
   stashEntryWriteBytes,
   stashKeysBytes,
   stashWriteFits,
@@ -60,6 +68,48 @@ function sameBlocks(a: PasteBlock[], b: PasteBlock[]): boolean {
   return a === b || (a.length === b.length && JSON.stringify(a) === JSON.stringify(b))
 }
 
+function sameFiles(a: readonly string[], b: readonly string[]): boolean {
+  return a === b || (a.length === b.length && a.every((f, i) => f === b[i]))
+}
+
+const NO_FILES: string[] = []
+
+/** The composer as one stash action saw it. */
+interface StashDraft { value: string, blocks: PasteBlock[], files: string[] }
+
+function sameDraft(a: StashDraft, b: StashDraft): boolean {
+  return a.value === b.value && sameBlocks(a.blocks, b.blocks) && sameFiles(a.files, b.files)
+}
+
+/** Longest a restore waits for the gateway's answer about its stashed files. */
+const FILE_PROBE_TIMEOUT_MS = 4000
+
+/** The stashed paths the gateway names `missing`, asked in one stat-only
+ *  request. `missing` also covers a path the gateway will not read (it never
+ *  tells the two apart), so the restore treats that one as gone too. Anything
+ *  but a well-formed 200 (another status, a malformed body, a path the reply
+ *  leaves out, a network error, the deadline) keeps every file. */
+async function stashedFilesGone(paths: string[]): Promise<Set<string>> {
+  const gone = new Set<string>()
+  try {
+    const kinds = await withDeadline(FILE_PROBE_TIMEOUT_MS, undefined, async (signal) => {
+      const res = await apiTransport.request('/api/file-kinds', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Session-Key': 'dashboard:ui' },
+        body: JSON.stringify({ paths }),
+        signal,
+      })
+      if (res.status !== 200) return null
+      const body = (await res.json()) as { kinds?: unknown } | null
+      return body && typeof body.kinds === 'object' && body.kinds ? body.kinds as Record<string, unknown> : null
+    })
+    if (kinds) for (const p of paths) if (kinds[p] === 'missing') gone.add(p)
+  } catch { /* every file is kept */ }
+  return gone
+}
+
+const fileNames = (paths: readonly string[]): string => fmtList(paths.map(p => pathBasename(p) || p))
+
 export interface UsePromptStashOptions {
   /** Chat slot the stack belongs to. Falsy disables the feature. */
   slotKey: string | null | undefined
@@ -70,13 +120,22 @@ export interface UsePromptStashOptions {
    *  an undoable step. */
   onChange: (value: string) => void
   onBlocksChange?: (blocks: PasteBlock[]) => void
+  /** The staged file paths that travel with the draft. Pass them only with
+   *  `onFilesChange`; a host that cannot put files back counts its files in
+   *  `attachmentCount` instead. */
+  files?: string[]
+  /** Replaces the staged files: `[]` when a stash clears the composer, the
+   *  files kept when a restore puts a draft back. */
+  onFilesChange?: (files: string[]) => void
   /** Reseeds host-owned undo history after a programmatic replacement. Called
    *  even when the replacement text is unchanged, because its paste blocks may
    *  still have changed. */
   onReseed?: (value: string, blocks: PasteBlock[]) => void
   /** Disabled or read-only composer: the chord is left alone. */
   inert?: boolean
-  /** Pending attachments (files, folders, session refs). Any refuses both actions. */
+  /** Pending attachments the stash cannot keep (session refs, a quote, an
+   *  upload in flight, a knowledge chip, files without `onFilesChange`). Any
+   *  refuses both actions. */
   attachmentCount?: number
   /** Chord label shown in messages, e.g. `⌘S` or `Ctrl+S`. */
   chordLabel: string
@@ -183,15 +242,18 @@ interface RestoreClaim {
   id: string
   value: string
   blocks: PasteBlock[]
-  draft: { value: string, blocks: PasteBlock[] }
+  files: string[]
+  draft: StashDraft
 }
 
 export function usePromptStash({
   slotKey,
   value,
   blocks,
+  files = NO_FILES,
   onChange,
   onBlocksChange,
+  onFilesChange,
   onReseed,
   inert = false,
   attachmentCount = 0,
@@ -220,7 +282,9 @@ export function usePromptStash({
   const claimSlotRef = useRef(slotKey)
   /** The draft on the commit that changed sessions: a host may still show the
    *  session left's draft there and put this one's back after it. */
-  const switchDraftRef = useRef<{ value: string, blocks: PasteBlock[] } | null>(null)
+  const switchDraftRef = useRef<StashDraft | null>(null)
+  /** A restore is waiting for the gateway's answer about its files. */
+  const probingRef = useRef(false)
   /** The stored list for `slot` minus the pending restored copy and any copy
    *  in flight. Every count and candidate list that is re-read from storage
    *  goes through here, so no site can forget the filter and show the
@@ -269,9 +333,9 @@ export function usePromptStash({
   const noticeBaseline = useRef({ value, blocks: blocks.length })
   const mounted = useRef(false)
   const currentSlot = useRef(slotKey)
-  const currentDraft = useRef({ value, blocks })
+  const currentDraft = useRef<StashDraft>({ value, blocks, files })
   currentSlot.current = slotKey
-  currentDraft.current = { value, blocks }
+  currentDraft.current = { value, blocks, files }
 
   useEffect(() => {
     mounted.current = true
@@ -322,8 +386,8 @@ export function usePromptStash({
 
   // The list offers drafts for an empty, live composer only.
   useEffect(() => {
-    if (inert || attachmentCount > 0 || !isDraftEmpty(value, blocks)) closePicker()
-  }, [attachmentCount, blocks, closePicker, inert, value])
+    if (inert || attachmentCount > 0 || !isDraftEmpty(value, blocks, files)) closePicker()
+  }, [attachmentCount, blocks, closePicker, files, inert, value])
 
   // Any write to this slot's entries changes the count shown here: another
   // tab's (`storage`, which never fires in the writing document) or another
@@ -353,20 +417,21 @@ export function usePromptStash({
   // waiting for the host's restore, so it keeps the claim; any other text
   // means the user moved on, so it drops it.
   useEffect(() => {
+    const now = { value, blocks, files }
     const atSwitch = switchDraftRef.current
-    const unchangedSinceSwitch = atSwitch !== null && value === atSwitch.value && sameBlocks(blocks, atSwitch.blocks)
+    const unchangedSinceSwitch = atSwitch !== null && sameDraft(now, atSwitch)
     if (!unchangedSinceSwitch) switchDraftRef.current = null
     const returned = returnedClaimRef.current
     if (!returned) return
     if (returned.slot !== slotKey) { returnedClaimRef.current = null; return }
-    if (value === returned.draft.value && sameBlocks(blocks, returned.draft.blocks)) {
+    if (sameDraft(now, returned.draft)) {
       returnedClaimRef.current = null
       pendingConsumeRef.current = returned
       setCount(countStored(returned.slot))
       return
     }
-    if (!unchangedSinceSwitch && !isDraftEmpty(value, blocks)) returnedClaimRef.current = null
-  }, [blocks, countStored, slotKey, value])
+    if (!unchangedSinceSwitch && !isDraftEmpty(value, blocks, files)) returnedClaimRef.current = null
+  }, [blocks, countStored, files, slotKey, value])
 
   useEffect(() => {
     const pending = pendingConsumeRef.current
@@ -382,13 +447,13 @@ export function usePromptStash({
     // (`trackSend`) or stashing it again (`pendingId`) removes the entry.
     // Whitespace counts as empty, as it does for stash and restore: a draft
     // edited down to spaces must hand the entry back, or restore cannot see it.
-    if (!isDraftEmpty(value, blocks)) {
-      pendingConsumeRef.current = { ...pending, draft: { value, blocks } }
+    if (!isDraftEmpty(value, blocks, files)) {
+      pendingConsumeRef.current = { ...pending, draft: { value, blocks, files } }
       return
     }
     pendingConsumeRef.current = null
     setCount(countStored(pending.slot))
-  }, [blocks, countStored, slotKey, value])
+  }, [blocks, countStored, files, slotKey, value])
 
   const refuseForAttachments = useCallback(() => {
     const message = i18nT('components.promptStash.notice_attachments')
@@ -424,11 +489,10 @@ export function usePromptStash({
     })
   }, [reclaimKeys, setAnnouncement, showNotice])
 
-  const stillCurrent = useCallback((operationSlot: string, operationValue: string, operationBlocks: PasteBlock[]) => (
+  const stillCurrent = useCallback((operationSlot: string, operation: StashDraft) => (
     mounted.current
     && currentSlot.current === operationSlot
-    && currentDraft.current.value === operationValue
-    && sameBlocks(currentDraft.current.blocks, operationBlocks)
+    && sameDraft(currentDraft.current, operation)
   ), [])
 
   /** Drop a stashed draft. While the composer still holds a restored draft
@@ -441,16 +505,14 @@ export function usePromptStash({
   const discardFrom = useCallback((targetId?: string) => {
     if (!slotKey || inert) return
     const operationSlot = slotKey
-    const operationValue = value
-    const operationBlocks = blocks
+    const operation = { value, blocks, files }
     void withPromptStashLock(() => {
-      if (!stillCurrent(operationSlot, operationValue, operationBlocks)) return
+      if (!stillCurrent(operationSlot, operation)) return
       const pending = pendingConsumeRef.current
       const restoredUnchanged = targetId === undefined
         && pending !== null
         && pending.slot === operationSlot
-        && pending.value === operationValue
-        && sameBlocks(pending.blocks, operationBlocks)
+        && sameDraft({ value: pending.value, blocks: pending.blocks, files: pending.files }, operation)
       const stored = loadPromptStash(operationSlot)
       const list = visibleStored(operationSlot)
       const latest = restoredUnchanged
@@ -466,7 +528,8 @@ export function usePromptStash({
       if (restoredUnchanged) {
         pendingConsumeRef.current = null
         onChange('')
-        if (operationBlocks.length) onBlocksChange?.([])
+        if (operation.blocks.length) onBlocksChange?.([])
+        if (operation.files.length) onFilesChange?.([])
         onReseed?.('', [])
       }
       const left = countStored(operationSlot)
@@ -481,11 +544,13 @@ export function usePromptStash({
       setAnnouncement(message)
       showNotice(
         message,
-        restoredUnchanged ? { value: '', blocks: 0 } : { value: operationValue, blocks: operationBlocks.length },
+        restoredUnchanged
+          ? { value: '', blocks: 0 }
+          : { value: operation.value, blocks: operation.blocks.length },
         'ok',
       )
     })
-  }, [blocks, countStored, inert, onBlocksChange, onChange, onReseed, setAnnouncement, showNotice, slotKey, stillCurrent, syncStored, value, visibleStored])
+  }, [blocks, countStored, files, inert, onBlocksChange, onChange, onFilesChange, onReseed, setAnnouncement, showNotice, slotKey, stillCurrent, syncStored, value, visibleStored])
   const discardLatest = useCallback(() => discardFrom(), [discardFrom])
   const discardEntry = useCallback((id: string) => discardFrom(id), [discardFrom])
 
@@ -518,10 +583,9 @@ export function usePromptStash({
   const stashFrom = useCallback(() => {
     if (!slotKey) return
     const operationSlot = slotKey
-    const operationValue = value
-    const operationBlocks = blocks
+    const operation = { value, blocks, files }
     void withPromptStashLock((locked) => {
-      if (!stillCurrent(operationSlot, operationValue, operationBlocks)) return
+      if (!stillCurrent(operationSlot, operation)) return
       const pendingId = pendingConsumeRef.current?.slot === operationSlot
         ? pendingConsumeRef.current.id
         : null
@@ -535,7 +599,7 @@ export function usePromptStash({
         showNotice(i18nT('components.promptStash.notice_full', { max: PROMPT_STASH_MAX }))
         return
       }
-      const written = makeStashEntry(operationValue, operationBlocks)
+      const written = makeStashEntry(operation.value, operation.blocks, Date.now(), operation.files)
       // Size is checked here, not only inside `addStashEntry`, so the refusal
       // can say WHY (the stash is at its byte budget, not browser quota) and
       // what frees room (restore or send a stashed draft). The draft stays.
@@ -585,7 +649,8 @@ export function usePromptStash({
       setError('')
       setCount(nextCount)
       onChange('')
-      if (operationBlocks.length) onBlocksChange?.([])
+      if (operation.blocks.length) onBlocksChange?.([])
+      if (operation.files.length) onFilesChange?.([])
       onReseed?.('', [])
       setAnnouncement(touch
         ? i18nT('components.promptStash.stashed_touch', { count: nextCount, menu: menuGlyph })
@@ -594,31 +659,98 @@ export function usePromptStash({
         ? i18nT('components.promptStash.notice_stashed_touch', { menu: menuGlyph })
         : i18nT('components.promptStash.notice_stashed', { chord: chordLabel }), { value: '', blocks: 0 }, 'ok')
     })
-  }, [blocks, chordLabel, countStored, onBlocksChange, onChange, onReseed, refuseTooLarge, setAnnouncement, showNotice, slotKey, stillCurrent, touch, value, menuGlyph])
+  }, [blocks, chordLabel, countStored, files, onBlocksChange, onChange, onFilesChange, onReseed, refuseTooLarge, setAnnouncement, showNotice, slotKey, stillCurrent, touch, value, menuGlyph])
 
   const stash = useCallback(() => {
     if (!slotKey || inert) return
     if (attachmentCount > 0) { refuseForAttachments(); return }
-    if (isDraftEmpty(value, blocks)) return
+    if (isDraftEmpty(value, blocks, files)) return
     // Read the stack from storage rather than trusting state: another composer
     // bound to the same slot may have changed it.
     stashFrom()
-  }, [attachmentCount, blocks, inert, refuseForAttachments, slotKey, stashFrom, value])
+  }, [attachmentCount, blocks, files, inert, refuseForAttachments, slotKey, stashFrom, value])
 
-  /** Restore `targetId` (the list's choice), or the latest without one. */
+  /** Put `entry` into the composer with the files `kept`, naming the files
+   *  `dropped` in the notice. `left` is how many drafts stay visible. */
+  const putBack = useCallback((
+    slot: string, operation: StashDraft, entry: PromptStashEntry, kept: string[], dropped: string[], left: number,
+  ) => {
+    setPickerEntries(null)
+    returnedClaimRef.current = null
+    pendingConsumeRef.current = {
+      slot,
+      id: entry.id,
+      value: entry.text,
+      blocks: entry.blocks,
+      files: kept,
+      draft: { value: entry.text, blocks: entry.blocks, files: kept },
+    }
+    setError('')
+    setCount(left)
+    // Text first, then blocks: the tokens in the text are what keep the blocks
+    // from being pruned as orphans.
+    onChange(entry.text)
+    if (entry.blocks.length || operation.blocks.length) onBlocksChange?.(entry.blocks)
+    if (kept.length || operation.files.length) onFilesChange?.(kept)
+    onReseed?.(entry.text, entry.blocks)
+    // Restoring the last draft says only that it came back, not "0 drafts".
+    const restoredText = dropped.length > 0
+      ? i18nT('components.promptStash.restored_dropped', { count: dropped.length, files: fileNames(dropped) })
+      : left === 0
+        ? i18nT('components.promptStash.restored_last')
+        : i18nT('components.promptStash.restored', { count: left })
+    setAnnouncement(restoredText)
+    // A plain restore fills an empty input with old text; say so on screen,
+    // not only in the live region.
+    showNotice(
+      restoredText,
+      { value: entry.text, blocks: entry.blocks.length },
+      dropped.length > 0 ? 'warn' : 'ok',
+    )
+  }, [onBlocksChange, onChange, onFilesChange, onReseed, setAnnouncement, showNotice])
+
+  /** After the gateway answered about `entry`'s files: put the draft back
+   *  with the files it still has, if the composer is still as the restore
+   *  found it and the entry is still stored and shown. */
+  const finishFileRestore = useCallback((slot: string, operation: StashDraft, id: string, dropped: string[]) => (
+    withPromptStashLock(() => {
+      if (!stillCurrent(slot, operation)) {
+        if (mounted.current && currentSlot.current === slot) syncStored(slot)
+        return
+      }
+      const list = visibleStored(slot)
+      const entry = list.find(e => e.id === id)
+      if (!entry) { syncStored(slot); return }
+      const kept = stashEntryFiles(entry).filter(f => !dropped.includes(f))
+      if (kept.length > 0 || !isDraftEmpty(entry.text, entry.blocks)) {
+        putBack(slot, operation, entry, kept, dropped, list.length - 1)
+        return
+      }
+      // Nothing of the draft is left to put back: the entry goes.
+      if (!removeStashEntry(slot, id)) { syncStored(slot); return }
+      syncStored(slot)
+      setError('')
+      const message = i18nT('components.promptStash.restored_nothing_dropped', { count: dropped.length, files: fileNames(dropped) })
+      setAnnouncement(message)
+      showNotice(message, { value: operation.value, blocks: operation.blocks.length })
+    })
+  ), [putBack, setAnnouncement, showNotice, stillCurrent, syncStored, visibleStored])
+
+  /** Restore `targetId` (the list's choice), or the latest without one. An
+   *  entry with files is put back only once the gateway has answered about
+   *  them (`stashedFilesGone`). */
   const restoreFrom = useCallback((targetId?: string) => {
-    if (!slotKey || inert || !isDraftEmpty(value, blocks)) return
+    if (!slotKey || inert || probingRef.current || !isDraftEmpty(value, blocks, files)) return
     if (attachmentCount > 0) { refuseForAttachments(); return }
     const operationSlot = slotKey
-    const operationValue = value
-    const operationBlocks = blocks
-    void withPromptStashLock(() => {
-      if (!stillCurrent(operationSlot, operationValue, operationBlocks)) return
+    const operation = { value, blocks, files }
+    void withPromptStashLock((): PromptStashEntry | null => {
+      if (!stillCurrent(operationSlot, operation)) return null
       const list = visibleStored(operationSlot)
       const latest = targetId === undefined ? list[list.length - 1] : list.find(entry => entry.id === targetId)
       // The chosen entry is gone (another tab took it): the composer is left
       // alone and the count is re-read.
-      if (!latest && targetId !== undefined) { syncStored(operationSlot); return }
+      if (!latest && targetId !== undefined) { syncStored(operationSlot); return null }
       if (!latest) {
         setCount(0)
         const emptyText = touch
@@ -628,35 +760,26 @@ export function usePromptStash({
         // Neutral tone: an empty press is not a mistake, and the visible line
         // teaches the gesture instead of just saying nothing happened.
         showNotice(emptyText, undefined, 'ok')
-        return
+        return null
       }
-      const left = list.length - 1
+      if (stashEntryFiles(latest).length === 0) {
+        putBack(operationSlot, operation, latest, [], [], list.length - 1)
+        return null
+      }
       setPickerEntries(null)
-      returnedClaimRef.current = null
-      pendingConsumeRef.current = {
-        slot: operationSlot,
-        id: latest.id,
-        value: latest.text,
-        blocks: latest.blocks,
-        draft: { value: latest.text, blocks: latest.blocks },
+      probingRef.current = true
+      return latest
+    }).then(async (withFiles) => {
+      if (!withFiles) return
+      try {
+        const paths = stashEntryFiles(withFiles)
+        const gone = await stashedFilesGone(paths)
+        await finishFileRestore(operationSlot, operation, withFiles.id, paths.filter(p => gone.has(p)))
+      } finally {
+        probingRef.current = false
       }
-      setError('')
-      setCount(left)
-      // Text first, then blocks: the tokens in the text are what keep the blocks
-      // from being pruned as orphans.
-      onChange(latest.text)
-      if (latest.blocks.length || operationBlocks.length) onBlocksChange?.(latest.blocks)
-      onReseed?.(latest.text, latest.blocks)
-      // Restoring the last draft says only that it came back, not "0 drafts".
-      const restoredText = left === 0
-        ? i18nT('components.promptStash.restored_last')
-        : i18nT('components.promptStash.restored', { count: left })
-      setAnnouncement(restoredText)
-      // A plain restore fills an empty input with old text; say so on screen,
-      // not only in the live region.
-      showNotice(restoredText, { value: latest.text, blocks: latest.blocks.length }, 'ok')
     })
-  }, [attachmentCount, blocks, chordLabel, inert, onBlocksChange, onChange, onReseed, refuseForAttachments, setAnnouncement, showNotice, slotKey, stillCurrent, syncStored, touch, value, visibleStored, menuGlyph])
+  }, [attachmentCount, blocks, chordLabel, files, finishFileRestore, inert, putBack, refuseForAttachments, setAnnouncement, showNotice, slotKey, stillCurrent, syncStored, touch, value, visibleStored, menuGlyph])
   const restoreLatest = useCallback(() => restoreFrom(), [restoreFrom])
   const restoreEntry = useCallback((id: string) => restoreFrom(id), [restoreFrom])
 
@@ -677,8 +800,7 @@ export function usePromptStash({
     const settle = (delivered: boolean) => {
       inFlightRef.current.delete(claim.id)
       if (!delivered && mounted.current && currentSlot.current === claim.slot && pendingConsumeRef.current === null) {
-        const draft = currentDraft.current
-        if (draft.value === claim.draft.value && sameBlocks(draft.blocks, claim.draft.blocks)) pendingConsumeRef.current = claim
+        if (sameDraft(currentDraft.current, claim.draft)) pendingConsumeRef.current = claim
         else returnedClaimRef.current = claim
       }
       void withPromptStashLock(() => {
@@ -707,6 +829,13 @@ export function usePromptStash({
     // press it repeats would be (no browser save dialog while the key is held)
     // but performs nothing; the one action is the first press's.
     const repeat = e.nativeEvent.repeat
+    // A restore waiting on the gateway is this press's answer too: claimed,
+    // and nothing more happens until it lands.
+    if (probingRef.current) {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
     if (attachmentCount > 0) {
       // A refusal is still ours: the user meant the stash, not the browser.
       e.preventDefault()
@@ -715,7 +844,7 @@ export function usePromptStash({
       return
     }
     const list = loadPromptStash(slotKey)
-    const plan = planStashChord(isDraftEmpty(value, blocks), list.length)
+    const plan = planStashChord(isDraftEmpty(value, blocks, files), list.length)
     // A press that stashes, restores or is refused at the cap is ours alone:
     // no browser save dialog, no document-level save.
     if (plan !== 'none') {
@@ -735,17 +864,16 @@ export function usePromptStash({
       return
     }
     stashFrom()
-  }, [attachmentCount, blocks, inert, refuseForAttachments, restoreLatest, slotKey, stashFrom, value, visibleStored])
+  }, [attachmentCount, blocks, files, inert, refuseForAttachments, restoreLatest, slotKey, stashFrom, value, visibleStored])
 
   const full = count >= PROMPT_STASH_MAX
-  const draftEmpty = isDraftEmpty(value, blocks)
+  const draftEmpty = isDraftEmpty(value, blocks, files)
   // The composer holds a restored draft exactly as it came back, so discard
   // has a target even when nothing else is stashed.
   const pendingNow = pendingConsumeRef.current
   const restoredInComposer = pendingNow !== null
     && pendingNow.slot === slotKey
-    && pendingNow.value === value
-    && sameBlocks(pendingNow.blocks, blocks)
+    && sameDraft({ value: pendingNow.value, blocks: pendingNow.blocks, files: pendingNow.files }, { value, blocks, files })
   const stashDisabledReason: PromptStashDisabledReason = attachmentCount > 0
     ? 'attachments'
     : full

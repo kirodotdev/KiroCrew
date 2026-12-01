@@ -1282,7 +1282,7 @@ async def _synthesize_polly(
                     if classified is not None:
                         raise classified
                 return None
-            if os.path.getsize(path) < 100:
+            if await asyncio.to_thread(os.path.getsize, path) < 100:
                 logger.error("Polly output too small")
                 return None
             succeeded = True

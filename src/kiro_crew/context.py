@@ -31,6 +31,7 @@ import asyncio
 import functools
 import hashlib  # noqa: F401 - kept bound on the facade
 import inspect
+import itertools
 import json  # noqa: F401 - kept bound on the facade
 import logging
 import os  # noqa: F401 - kept bound on the facade
@@ -87,11 +88,13 @@ from kiro_crew.context_assembly import store_admission as _store_admission  # no
 from kiro_crew.context_assembly import tool_names as _tool_names  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import turn as _turn  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import turn_message as _turn_message  # noqa: F401 - loaded eagerly
+from kiro_crew.context_assembly import worker_mcp as _worker_mcp  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly.agent_spec import (  # noqa: F401
     _load_steering_resources,
     _read_include_crew_context,
     _read_prompt_file,
     steering_target_admissible,
+    steering_target_refusal,
 )
 from kiro_crew.context_assembly.budget import (  # noqa: F401
     _COMPRESSED_HISTORY_CAP,
@@ -1193,12 +1196,12 @@ def build_cancelled_turn_preamble(
     try:
         # Whole rows: ``recent()`` keeps only role and content, and the walk reads
         # ``meta`` to step past a steer the person took back. Every caller runs this
-        # in a worker thread, since it reads the whole transcript.
-        rows = _without_warm_task_brief_messages(conversation_log.read_messages(session_key))
+        # in a worker thread, since it may read the whole transcript.
+        rows = conversation_log.read_newest_first(session_key, _newest_turn_rows)
     except Exception:
         return ""
     return _replay.cancelled_turn_preamble(
-        rows[-20:],
+        rows,
         user_cap=user_cap,
         assist_cap=assist_cap,
         newest_request=newest_request,
@@ -1211,6 +1214,23 @@ def build_cancelled_turn_preamble(
 
 def _without_warm_task_brief_messages(messages: list[dict]) -> list[dict]:
     return [row for row in messages if not is_warm_task_brief_message(row)]
+
+
+def _newest_turn_rows(rows: Iterator[dict]) -> list[dict]:
+    """The newest 20 rows that are not warm task briefs, oldest first, from *rows* newest first."""
+    kept = list(itertools.islice((r for r in rows if not is_warm_task_brief_message(r)), 20))
+    kept.reverse()
+    return kept
+
+
+def _rows_since_clear(rows: Iterator[dict]) -> Iterator[dict]:
+    """*rows* (newest first) a replay may carry, up to the newest ``/clear`` row."""
+    for row in rows:
+        if is_warm_task_brief_message(row) or _replay.is_context_cap_notice(row):
+            continue
+        if is_clear_command_row(row):
+            return
+        yield row
 
 
 def _replay_rows(
@@ -1231,6 +1251,19 @@ def _replay_rows(
     transcript but not the agent's memory of it, so a later replay must not
     hand the earlier turns back.
     """
+    if conversation_log is not None and pending_messages is None and current_message is None:
+        # Only the newest rows survive the quotas, so a long transcript is read
+        # from its end rather than parsed whole.
+        def _newest(rows: Iterator[dict]) -> list[dict]:
+            rows = itertools.islice(rows, max(0, exclude_last_n), None)
+            return _replay._quota_tail_newest_first(
+                _rows_since_clear(rows),
+                conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
+                inject_max=_REPLAY_INJECT_MAX_ROWS,
+            )
+
+        return conversation_log.read_newest_first(session_key, _newest, chained=True)
+    # The live-window merge reconciles against every disk row, so it reads them all.
     messages = conversation_log.read_messages_chained(session_key) if conversation_log else []
     if pending_messages is not None or current_message is not None:
         messages = _merge_replay_rows(
@@ -1276,11 +1309,16 @@ def _recall_rows(
     Stripping HERE is what makes the guarantee hold for its consumer, the
     thread-history fallback in ``build_session_context``.
     """
-    messages = conversation_log.read_messages(session_key)
-    if exclude_last_n > 0:
-        messages = messages[:-exclude_last_n]
-    messages = _without_warm_task_brief_messages(messages)
-    return _replay._quota_tail(messages, conv_max=conv_max, inject_max=inject_max)
+
+    def _newest(rows: Iterator[dict]) -> list[dict]:
+        rows = itertools.islice(rows, max(0, exclude_last_n), None)
+        return _replay._quota_tail_newest_first(
+            (row for row in rows if not is_warm_task_brief_message(row)),
+            conv_max=conv_max,
+            inject_max=inject_max,
+        )
+
+    return conversation_log.read_newest_first(session_key, _newest)
 
 
 def build_session_replay(
@@ -1632,6 +1670,11 @@ class ContextBuilder:
         # settles as landed. In memory and bounded.
         self._aws_access_told: OrderedDict[str, bool] = OrderedDict()
         self._aws_access_lock = threading.Lock()
+        # A digest of the worker MCP rows each conductor session was sent in its
+        # current context window (`context_assembly.worker_mcp`), with whether
+        # the turn that built them landed. In memory and bounded.
+        self._worker_mcp_told: OrderedDict[str, tuple[str, bool]] = OrderedDict()
+        self._worker_mcp_lock = threading.Lock()
         # Lessons each session has already been shown, keyed by the fixed-size
         # digest of its session key: its session-start block plus every per-message
         # block since, so `memory.inject_lessons_per_turn` skips them. In memory

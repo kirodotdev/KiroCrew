@@ -123,6 +123,16 @@ describe('SecurityPanel — inspector rail', () => {
     expect(screen.queryByRole('link', { name: 'Security deep dive' })).not.toBeInTheDocument()
   })
 
+  it('the Documentation section links the security model page shipped with the user docs', async () => {
+    renderWithProviders(<SecurityPanel />, { route: '/?sub=docs' })
+
+    const link = await screen.findByRole('link', { name: 'Security Model' })
+    expect(link).toHaveAttribute(
+      'href',
+      'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/security-model.md',
+    )
+  })
+
   it('choosing a section swaps the pane and records it in the URL', async () => {
     renderWithProviders(<><SecurityPanel /><SearchProbe /></>, { route: '/?section=posture' })
     await screen.findByText('30 credential paths')

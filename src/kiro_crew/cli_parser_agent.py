@@ -23,6 +23,7 @@ from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_MAX,
     _AUTO_PAUSE_THRESHOLD,
+    ON_TAB_CLOSE_VALUES,
 )
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES
 
@@ -43,6 +44,15 @@ _ALERT_AFTER_HELP = (
     f"default {_ALERT_AFTER_DEFAULT}). The dashboard bell still records every failure; "
     "policy denials and the run that auto-pauses the job always alert"
 )
+_ON_TAB_CLOSE_HELP = (
+    "What the job's chat tab shows when a run reopens it after you closed it: "
+    "'resume' (a new job's default) brings its history back, 'fresh' opens it empty"
+)
+_HEADER_HELP = (
+    "Caption each result post in Slack or a chat channel starts with, posted as typed "
+    "in place of '⏰ *Cron: <name>*' and followed by a blank line. Failure messages, "
+    "reminders and the dashboard notification keep their own"
+)
 
 # Helper for commands with examples
 _fmt = argparse.RawDescriptionHelpFormatter
@@ -59,6 +69,8 @@ Examples:
   git diff | kirocrew chat -m -      # Single message read from stdin
   kirocrew chat --model claude-opus  # Use specific model
   kirocrew chat --continue           # Reopen your last chat in this directory
+  kirocrew chat --resume ID          # Reopen the chat --list shows with this id
+  kirocrew chat --continue --or-new  # Continue, or start a new chat when there is none
   kirocrew chat --list               # Recent terminal chats, newest first
 
 Tool permission prompt (same keys as kiro-cli chat):
@@ -94,7 +106,22 @@ Tool permission prompt (same keys as kiro-cli chat):
         dest="continue_chat",
         action="store_true",
         help="Reopen the newest terminal chat started in this directory with the same --agent, "
-        "on KAS or Kiro CLI. Exits 1, starting no new chat, when it cannot be restored",
+        "on KAS or Kiro CLI. Exits 1, starting no new chat, when it cannot be restored "
+        "(unless --or-new)",
+    )
+    earlier.add_argument(
+        "--resume",
+        metavar="ID",
+        help="Reopen the terminal chat --list shows with this id, from any directory, as "
+        "--continue does (same --agent, KAS or Kiro CLI, exits 1 when it cannot be restored "
+        "unless --or-new)",
+    )
+    chat_parser.add_argument(
+        "--or-new",
+        dest="or_new",
+        action="store_true",
+        help="With --continue or --resume: when the chat cannot be reopened, say why and "
+        "start a new chat instead of exiting 1",
     )
     # --headless (rfc-builtin-eval.md §12): one unattended run on the local gateway.
     headless = chat_parser.add_argument_group("headless run (kirocrew chat --headless)")
@@ -349,9 +376,29 @@ Examples:
         help="Keep the job's wakes out of the chat sidebar",
     )
     cron_add.add_argument(
+        "--on-tab-close",
+        dest="on_tab_close",
+        choices=ON_TAB_CLOSE_VALUES,
+        default=None,
+        help=_ON_TAB_CLOSE_HELP,
+    )
+    cron_add.add_argument(
         "--silent",
         action="store_true",
         help="Suppress auto-delivery; agent controls notifications",
+    )
+    cron_add_header = cron_add.add_mutually_exclusive_group()
+    cron_add_header.add_argument(
+        "--header",
+        default=None,
+        metavar="TEXT",
+        help=_HEADER_HELP + "; an empty TEXT keeps the default",
+    )
+    cron_add_header.add_argument(
+        "--no-header",
+        dest="no_header",
+        action="store_true",
+        help="Post the job's results with no caption line",
     )
     cron_add.add_argument(
         "--folder",
@@ -477,11 +524,31 @@ Examples:
         help="Keep the job's wakes out of the chat sidebar, or show them again",
     )
     cron_update.add_argument(
+        "--on-tab-close",
+        dest="on_tab_close",
+        choices=ON_TAB_CLOSE_VALUES,
+        default=None,
+        help=_ON_TAB_CLOSE_HELP,
+    )
+    cron_update.add_argument(
         "--silent",
         dest="silent",
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Suppress auto-delivery (the agent controls notifications), or deliver again",
+    )
+    cron_update_header = cron_update.add_mutually_exclusive_group()
+    cron_update_header.add_argument(
+        "--header",
+        default=None,
+        metavar="TEXT",
+        help=_HEADER_HELP + "; --header= goes back to the default caption",
+    )
+    cron_update_header.add_argument(
+        "--no-header",
+        dest="no_header",
+        action="store_true",
+        help="Post the job's results with no caption line",
     )
     cron_rm = cron_sub.add_parser("remove", help="Remove a cron job")
     cron_rm_target = cron_rm.add_mutually_exclusive_group(required=True)
@@ -1097,6 +1164,7 @@ def register_memory_parser(sub: _Commands) -> None:
             "member_lesson_dedup",
             "dream",
             "inject_lessons_per_turn",
+            "lesson_topic_index",
         ],
         help="Only this stage, with its counts by day",
     )
@@ -1149,6 +1217,14 @@ def register_agent_parser(sub: _Commands) -> None:
             "the template's pinned model, then agent.model"
         ),
     )
+    agent_create.add_argument(
+        "--backend",
+        default=None,
+        help=(
+            "Agent harness the agent's own chat and its workers run on (kas, claude, "
+            "codex, ...); omitted, it inherits the harness Settings names for crew agents"
+        ),
+    )
     agent_update = agent_sub.add_parser("update", help="Update a Kiro Crew agent")
     agent_update.add_argument("name", help="Agent name to update")
     agent_update.add_argument("--kiro-agent", help="New kiro agent name")
@@ -1166,6 +1242,13 @@ def register_agent_parser(sub: _Commands) -> None:
         help=(
             "New default model for the agent's sessions; --model= or 'auto' clears the pin "
             "so it follows the template's pinned model, then agent.model"
+        ),
+    )
+    agent_update.add_argument(
+        "--backend",
+        help=(
+            "New agent harness for the agent's own chat and its workers; --backend= clears "
+            "the pin so it inherits the harness Settings names for crew agents"
         ),
     )
     agent_delete = agent_sub.add_parser("delete", help="Delete a Kiro Crew agent")

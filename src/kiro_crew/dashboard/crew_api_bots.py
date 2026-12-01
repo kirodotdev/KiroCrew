@@ -34,9 +34,10 @@ from aiohttp import web
 
 from kiro_crew import member_goals
 from kiro_crew import members as members_mod
+from kiro_crew import running_bot_turns
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
-from kiro_crew.dashboard import local_authorization, running_bot_turns
+from kiro_crew.dashboard import local_authorization
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
@@ -171,12 +172,11 @@ async def _list_bots(request: web.Request) -> web.Response:
     # installed apps' list reads it, and a turn noted under this Bot's member id
     # (``running_bot_turns``): a dashboard turn (a chat, a ``POST /v1/responses`` or
     # ``/v1/chat/completions`` turn, a task review), a scheduled run of one agent,
-    # a webhook turn that runs the registered agent.
-    # shortcut: a channel turn reads idle, since it picks its agent by name and
-    # holds no member id known to be the one it runs as. So does a helper that
-    # carries the Bot's member id (a subagent, a workflow or task step, a Bot's
-    # worker session outside its own schedule), an agent sequence, and a webhook
-    # request that names another agent.
+    # a webhook turn that runs the registered agent, a channel turn noted by
+    # ``begin_channel``.
+    # shortcut: a helper that carries the Bot's member id reads idle (a subagent,
+    # a workflow or task step, a Bot's worker session outside its own schedule),
+    # and so do an agent sequence and a webhook request that names another agent.
     slots = state._slots if state is not None else {}
     running = running_bot_turns.running_member_ids()
     data: list[dict[str, Any]] = []

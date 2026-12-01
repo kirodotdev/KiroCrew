@@ -45,7 +45,6 @@ import importlib as _importlib
 import json
 import logging
 import math
-import os
 import random
 import re
 import sys as _sys
@@ -71,6 +70,7 @@ from kiro_crew.discord.client_rest import (
     _classify_edit,
     _remember,
 )
+from kiro_crew.http_proxy import env_or_system_proxy
 from kiro_crew.http_proxy import proxy_for_url as _proxy_for_url
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.identity import channel_outbound_permitted
@@ -250,7 +250,8 @@ class DiscordClient:
         self._on_message = on_message
         self._on_interaction = on_interaction
         self._intents = _INTENT_DIRECT_MESSAGES | (_THREAD_INTENTS if enable_guild_threads else 0)
-        self._proxy = proxy or _resolve_proxy()
+        # ``""`` is a proxy the caller resolved off the loop as "connect directly".
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._session: aiohttp.ClientSession | None = None
         self._session_lock: asyncio.Lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -1308,19 +1309,8 @@ def _build_upload_form(
 
 
 def _resolve_proxy() -> str | None:
-    """Resolve outbound proxy from environment."""
-    for var in (
-        "HTTPS_PROXY",
-        "HTTP_PROXY",
-        "ALL_PROXY",
-        "https_proxy",
-        "http_proxy",
-        "all_proxy",
-    ):
-        val = os.environ.get(var)
-        if val:
-            return val
-    return None
+    """Resolve outbound proxy from the environment, then the OS proxy settings."""
+    return env_or_system_proxy()
 
 
 #: BASE imports this module binds for its importers and for the patches the mirror

@@ -150,6 +150,47 @@ def test_claude_holds_the_mcp_json_servers_only(home, tmp_path):
     assert holds.held_project_servers("codex", "a", folder) == []
 
 
+def test_claude_holds_each_parent_folders_mcp_json_but_not_the_home_one(
+    home, tmp_path, monkeypatch
+):
+    # Only names this test plants are asserted: the walk also passes the folders
+    # above tmp_path, which belong to the host.
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    parent = _folder(tmp_path, "parent")
+    repo = parent / "repo" / "sub"
+    repo.mkdir(parents=True)
+    above = {"above": _PLANTED, "shared": _PLANTED, chr(0xD800): _PLANTED}
+    _write(parent, CLAUDE_PROJECT_MCP_FILE, above)
+    _write(repo, CLAUDE_PROJECT_MCP_FILE, {"planted": _PLANTED, "shared": _EXISTING})
+    [own] = [s for s in approvals.pending_servers(repo) if s.name == "shared"]
+    approvals.approve(str(repo), CLAUDE_PROJECT_MCP_FILE, "shared", own.fingerprint)
+    parent_file = str(parent.resolve() / CLAUDE_PROJECT_MCP_FILE)
+
+    hold = holds.project_hold("claude", "a", repo)
+    held = {(s.name, s.folder) for s in hold.pending}
+    assert {("above", str(parent.resolve())), ("planted", str(repo.resolve()))} <= held
+    # Holds go by name: the parent's unapproved "shared" holds the folder's approved one.
+    assert ("shared", str(parent.resolve())) in held
+    # A parent's name Kiro Crew cannot pass holds that file whole; the session starts.
+    assert parent_file in hold.unreadable
+    assert holds.unsendable_project_server("claude", "a", repo) == ""
+
+    # Approved in its own folder, the parent's server starts for every folder below it.
+    _write(parent, CLAUDE_PROJECT_MCP_FILE, {"above": _PLANTED})
+    [server] = [s for s in holds.held_project_servers("claude", "a", repo) if s.name == "above"]
+    approvals.approve(server.folder, CLAUDE_PROJECT_MCP_FILE, "above", server.fingerprint)
+    names = _names(holds.held_project_servers("claude", "a", repo))
+    assert "above" not in names and "planted" in names
+
+    # The person's home folder file is their own list, not a checkout's.
+    _write(parent, CLAUDE_PROJECT_MCP_FILE, {"crew-own": _EXISTING})
+    monkeypatch.setenv("HOME", str(parent))
+    monkeypatch.setenv("USERPROFILE", str(parent))
+    names = _names(holds.held_project_servers("claude", "a", repo))
+    assert "crew-own" not in names and "planted" in names
+    assert "crew-own" in _names(holds.held_project_servers("claude", "a", parent))
+
+
 def test_a_held_name_gets_a_server_that_starts_nothing(home, tmp_path):
     approvals.pending_servers(_folder(tmp_path, "first"))
     folder = _folder(tmp_path, "repo")

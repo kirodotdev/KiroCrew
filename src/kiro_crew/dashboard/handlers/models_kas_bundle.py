@@ -14,11 +14,12 @@ there is marked ``"cold": true``, and keeps the gate's 503 when its kiro-cli
 check only timed out.
 
 * **Readiness is the bundle's**: the installed engine
-  (``kas_bundle.installed_bundle``) and Crew's own sign-in vault
-  (``auth.bridge.vault_holds_identity``, the same question the KAS spawn asks),
-  never kiro-cli's latch. An engine not installed yet passes when this host can
-  install it (the first spawn does); a host that cannot, or a signed-out vault,
-  is a coded 503 and nothing is spawned.
+  (``kas_bundle.installed_bundle``) and whatever signs it in
+  (``agent_sdk.engine_sign_in``: machine mode, a stored Kiro Crew sign-in, or
+  ``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in``), never kiro-cli's latch.
+  An engine not installed yet passes when this host can install it (the first
+  spawn does); a host that cannot, or one with no sign-in for the engine, is a
+  coded 503 and nothing is spawned.
 * **The list is the engine's ``model`` select**, recorded by the runtime
   driver into :mod:`kiro_crew.agent_sdk.kas_model_catalog` when a KAS session
   starts -- measured, that select is the only place the bundled engine
@@ -40,7 +41,9 @@ check only timed out.
   ``kas logout`` in a shell turns the picker cold until that account's first
   session. The fingerprint is read again after the handler's one await (the
   advertised-store persist), so a switch landing in that await is never served
-  the snapshot taken before it.
+  the snapshot taken before it. A ``KIRO_API_KEY`` sign-in is one more account:
+  its rows are kept under the key's own account key, so a changed key, a
+  sign-in added beside it and the setting turned off each turn the picker cold.
 * **The ``acp`` vocabulary bucket and the credit multipliers are fed from these
   rows** through the one admission the kiro-cli catalog uses
   (``model_registry.refresh_kiro_catalog``), so a stored pin's native/foreign
@@ -71,7 +74,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import model_registry
-from kiro_crew.agent_sdk import host_auth, kas_machine, kas_model_catalog
+from kiro_crew.agent_sdk import engine_sign_in, host_auth, kas_model_catalog
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, model_registry_namespace
 from kiro_crew.dashboard.kiro_readiness import is_probe_timeout_refusal
 from kiro_crew.executors import maintenance_executor
@@ -80,8 +83,8 @@ logger = logging.getLogger(__name__)
 
 #: ``code`` on the 503 when ``agent.kas_bundle`` is on but no engine is installed.
 KAS_BUNDLE_NOT_INSTALLED_CODE = "kas_bundle_not_installed"
-#: ``code`` on the 503 when the engine is installed but Crew's vault holds no
-#: usable identity: the engine would refuse every session, so the list is unknown.
+#: ``code`` on the 503 when the engine is installed but nothing signs it in:
+#: the engine would refuse every session, so the list is unknown.
 KAS_BUNDLE_SIGN_IN_REQUIRED_CODE = "kas_bundle_sign_in_required"
 
 
@@ -99,15 +102,11 @@ def _engine_installable_here() -> bool:
     return installable()
 
 
-def _vault_signed_in() -> bool:
-    """Blocking (reads the vault); call off the loop. Never raises."""
-    # Deferred: kiro_crew.auth pulls the ``cryptography`` wheel, which must not
-    # load on the handlers' import path (see kiro_crew.acp.kas_host_auth).
-    from kiro_crew.auth.bridge import vault_holds_identity
-
+def _engine_signed_in() -> bool:
+    """Whether anything signs a new chat's engine in. Blocking; call off the loop. Never raises."""
     # DEBUG diagnostics: this runs on a poll, where the spawn-time WARNING would
     # repeat on every tick.
-    return vault_holds_identity(warn=False)
+    return engine_sign_in.engine_sign_in(warn=False).kind != engine_sign_in.NONE
 
 
 def _picker_row(
@@ -152,10 +151,9 @@ async def api_models_kas_bundle(request: web.Request) -> web.Response:
             },
             status=503,
         )
-    # KAS machine mode (``agent_sdk/kas_machine.py``): the engine's token file is its
-    # sign-in, so the vault is not asked.
-    machine = await asyncio.to_thread(kas_machine.configured_machine_auth)
-    if machine is None and not await asyncio.to_thread(_vault_signed_in):
+    # Whatever signs the engine in passes: KAS machine mode's token file, a stored
+    # Kiro Crew sign-in, or ``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in``.
+    if not await asyncio.to_thread(_engine_signed_in):
         return web.json_response(
             {
                 "error": host_auth.signed_out_message(ACP_BACKEND_KAS),

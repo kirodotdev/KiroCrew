@@ -29,6 +29,7 @@ import {
   ContextMenu as MochiContextMenu,
   type ContextMenuEntry as MochiContextMenuEntry,
 } from '../apps/mochi/src/renderer/ContextMenu'
+import { pressMouse } from './mousePress'
 
 /*
  * The mochi copy reaches the main process through `api` (its ONE seam, see
@@ -92,7 +93,7 @@ describe('overlay context menu — click-outside dismissal', () => {
     // overlay's pointer-events:none body would swallow the event before any handler.
     expect(backdrop!.style.pointerEvents).toBe('auto')
     expect(backdrop!.style.background).toBe('transparent')
-    fireEvent.mouseDown(backdrop!)
+    pressMouse(backdrop!)
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
@@ -460,7 +461,7 @@ describe('mochi context menu — focus returns to the opener on close (#6267 rev
       act(() => { vi.advanceTimersByTime(60) })
       // A real click on another control focuses it and then dismisses the menu.
       elsewhere.focus()
-      fireEvent.mouseDown(document.body)
+      pressMouse(document.body)
       expect(menuRows(utils.container)).toHaveLength(0)
       expect(elsewhere).toHaveFocus()
       expect(opener).not.toHaveFocus()
@@ -717,7 +718,7 @@ describe('crew-companion context menu — focus returns to the opener on close (
       act(() => { vi.advanceTimersByTime(60) })
       // A real click on another control focuses it and then dismisses the menu.
       elsewhere.focus()
-      fireEvent.mouseDown(document.body)
+      pressMouse(document.body)
       expect(menuRows(utils.container)).toHaveLength(0)
       expect(elsewhere).toHaveFocus()
       expect(opener).not.toHaveFocus()

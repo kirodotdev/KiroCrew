@@ -107,6 +107,26 @@ class StepClock:
         return self.now
 
 
+def run_holding_rearms(coro):
+    """``asyncio.run(coro)`` on a loop whose clock stands still.
+
+    A pass that leaves its board unsent arms the board's re-arm, a real
+    ``call_later`` of a few seconds (``board.settle``), and then still awaits: its
+    store merge, then ``asyncio.run``'s own shutdown. A slow host reaches that
+    deadline inside the run, and the timer fires and drops its ``board._timers``
+    entry before the test reads it. On a frozen clock it is never due, so it waits
+    for the test to run it or drop it.
+    """
+
+    async def held():
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        loop.time = lambda: now
+        return await coro
+
+    return asyncio.run(held())
+
+
 #: The scrubber's real host-name lookup, for the cases about that lookup itself.
 _REAL_HOST_NAMES = model._host_names
 

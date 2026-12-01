@@ -167,6 +167,8 @@ export interface LaunchJob {
   /** The owner launched without the Kiro sign-in, or skipped it on the card. A
    *  choice, not a failure: such a crew is not badged "Needs sign-in". */
   signin_skipped?: boolean
+  /** The gateway accepted a cancel the launch has not acted on yet. */
+  cancel_requested?: boolean
   error?: string
   /** True only when a failed provision's rollback found no stack or task for
    *  the launch's tag and its delete confirmed. False or absent (an older

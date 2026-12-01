@@ -1,5 +1,7 @@
 ## Browser Module
 
+<!-- docs-lint: wrong-on-purpose browser_event -->
+
 The agent browses through one driver, and the person watches it in the chat.
 [Browser Harness](https://github.com/browser-use/browser-harness) (MIT) drives a
 Chromium-family browser over CDP; the gateway pins it, runs its daemon, holds the
@@ -108,9 +110,14 @@ change it. Nothing is built, so the pillow check does not apply. The pip path
 reads the marker's source, independent of the venv's Python layout, and rebuilds
 a runtime-filled venv rather than repairing or reusing its packages.
 Kiro's own Chromium (Chrome for Testing `154.0.8037.0`, the build Playwright's
-`chromium-1244` ships, fetched from Google's bucket and then Playwright's CDN,
-which alone hosts linux-arm64) is downloaded into the same prefix for hosts with
-no usable Chrome (`chromium.py`). The prefix is a `READONLY` crew-home leaf, so
+`chromium-1244` ships, fetched from Google's bucket and then Playwright's CDN)
+is downloaded into the same prefix for hosts with no usable Chrome
+(`chromium.py`). Each archive's sha256 and size are pinned per version, platform
+and build (`ARCHIVE_PINS`); the bytes are checked as they stream and an archive
+that does not match, from either host, is refused before it is unpacked, so the
+installed copy stays as it was. A version with no pin is refused before any
+download, and a test fails a version bump that leaves one out. A copy already on
+disk is kept as it is; it is not downloaded or checked again. The prefix is a `READONLY` crew-home leaf, so
 a sandboxed process can neither replace the interpreter nor the browser the
 gateway executes; the install job (`POST /api/browser/install`, one at a time,
 `409` otherwise, `{"components": ["harness"|"chromium"]}` to redo one part) runs
@@ -298,7 +305,7 @@ equal by a test):
 | `frame_owner_count`, `closed_secret_count` | -- | the worker's own count over `DOM.getDocument` with `pierce`: every `iframe`/`frame`/`object`/`embed`, and the secret-looking fields inside closed shadow roots |
 | `page_clock` | `state` (`hold`, `run`, `release`) | the worker's own event breakpoints on the page's timer and animation-frame callbacks (`reflex` `virtual_time`) |
 | `cdp` | `method, params=None` | the worker's own call of Harness `cdp(method, **params)` on the daemon's current tab, for the `cdp` op; a param named `session_id` or `_response_timeout` (the helper's own arguments) is refused |
-| `http_get` | `url, headers=None, timeout` | `_local_http_get` (Harness `http_get`'s plain `urllib` GET from the worker, redirects not followed, body read at most 512 KiB, no browser; `BROWSER_USE_API_KEY` is scrubbed, so never Browser Use's fetch proxy), for the `http_get` op |
+| `http_get` | `url, headers=None, timeout, addresses=None` | `_local_http_get` (Harness `http_get`'s plain `urllib` GET from the worker, a direct connection dialing only `addresses` when given, redirects not followed, body read at most 512 KiB, no browser; `BROWSER_USE_API_KEY` is scrubbed, so never Browser Use's fetch proxy), for the `http_get` op |
 | `set_files` | `expression, files` | the worker's own `DOM.setFileInputFiles`: `expression` (the walker's `fileInput(ref, true)`) is evaluated in the walker's isolated world and must give a node, and `files` is 1 to 100 paths, the gateway's staged copies (the `upload` op). For a `webkitdirectory` node (read on the node in that world) it first sends `Page.bringToFront`, since the full Chrome build lists a staged folder into a folder field only for the active tab and Harness opens its tabs in the background, and, before the set, through `Runtime.callFunctionOn` on the node in that world, sets a flag on the node's wrapper there to false and adds a capture-phase `input` listener to the node's root (its document or shadow root, ahead of the page's own listeners on the field) that sets it true on the browser's own event whose target is the node (`isTrusted`; one the page dispatches is ignored) and then removes itself (the page cannot read or write the flag itself, and the reset keeps a flag an earlier upload left in the reused world from counting); it then reads that flag for up to 3 s, not the node's `files`, which the page's own `change` handler may already have cleared: a flag still false is `folder_field_unsupported`, nothing reported set; a flag read that fails because a new document replaced the page after the set (the top frame's `loaderId`, read just before the set, changed: the page navigated, as one that submits on its own `change` does) counts as filled |
 | `chooser_files` | `x, y, files, folder=False` | the worker's own `upload via: chooser`: `Page.setInterceptFileChooserDialog` on for this call only, a click at `x, y`, then the first `Page.fileChooserOpened` within 3 s gets `DOM.setFileInputFiles` by its `backendNodeId`; `no_chooser`, `not_multiple` (2+ paths on `selectSingle`) and `not_folder_input` (`folder` on an input without `webkitdirectory`, read by `DOM.describeNode`) set nothing (the `upload` op itself never sends a folder this way: `_fits` refuses it first); a chooser opened in a frame that is not the tab's top frame or of its origin (`Page.getFrameTree`) is `frame_refused`; interception off in `finally` |
 | `drop_files` | `x, y, files` | the worker's own `upload via: drop`: no press; `Input.dispatchDragEvent` `dragEnter`, `dragOver`, `drop` at `x, y` carrying the staged paths; the browser's own hit test (`DOM.getNodeForLocation`, through every shadow root, closed ones too, honouring `pointer-events: none` as the drop does) must find a node in the tab's top frame that is not itself a frame element (`IFRAME`, `FRAME`, `OBJECT`, `EMBED`, `PORTAL`, `FENCEDFRAME`), checked again before each of the three events (the page's own drag handlers run in between; a failed check after `dragEnter` sends `dragCancel`), else `frame_refused` |
@@ -369,6 +376,7 @@ auto-install (see the driver section).
 | Windows without Chrome | Edge | same |
 | Server, no display, remote gateway | Kiro's Chromium, `--headless=new --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
 | Chrome's `RemoteDebuggingAllowed` policy is off | Kiro's Chromium | none |
+| Windows without Chrome, Edge's own `RemoteDebuggingAllowed` policy (`SOFTWARE\Policies\Microsoft\Edge`) is off | Kiro's Chromium, with a window | none |
 
 A snap-packaged Chromium is skipped: snap confinement breaks the debugging port.
 
@@ -415,10 +423,13 @@ overrides the order by hand.
 
 Under `auto`, each start first checks that the person's Chrome or Edge accepts
 debugging connections (a live `DevToolsActivePort`). When it does not (remote
-debugging is off), the start uses Kiro's Chromium, with a window, instead of
-failing, and status reports Kiro's Chromium until a later start finds the
-person's browser usable. If Kiro's Chromium is not downloaded yet, the start
-fails saying so, and Settings shows Install on the main card. A hand pick of
+debugging is off), the start moves on instead of failing: on Windows a refused
+Chrome is followed by Edge, checked the same way; a refused Edge, no Edge, or
+any other platform goes to Kiro's Chromium, with a window. While a browser is
+held, status reports it. Otherwise status makes the same choice again, skipping
+the browsers the last start refused, and every start checks the person's
+browsers again. If Kiro's Chromium is not downloaded yet, the start fails
+saying so, and Settings shows Install on the main card. A hand pick of
 `user_chrome` never falls back: it fails with the remote-debugging step.
 
 A Kiro's Chromium that exits before its debugging port opens, or before the
@@ -583,9 +594,35 @@ whose response redirected (or of the page the tab is on, for a script that went 
 the sign-in host itself), never the sign-in URL, and it must be `https`, in both
 domain lists, not a sign-in host, and either a host the agent asked for in the
 op now running (its `navigate` URL, or a `tabs new` URL for the tab it opens; a
-`tabs new` that reuses a blank current tab counts for that tab). A redirect to
-another host, even a listed one, gets nothing unless that host was signed before or a host already
-signed in that browser context (`origin_not_requested` otherwise). The sign is
+`tabs new` that reuses a blank current tab counts for that tab), a host an HTTP
+redirect of that `navigate` led to, or a host already signed in that browser
+context (`origin_not_requested` otherwise). A redirect adds the host it leads to
+only while it is part of the navigation the agent started: a main-frame
+`Document` answer of 301, 302, 303, 307 or 308 with a `Location` (the redirect
+signal `Fetch.requestPaused` carries), where both hosts are `https` and each passes
+the same check a sign makes now (both domain lists, not a sign-in host, the live
+settings, the governance ceiling). The chain is one request at a time: its first
+answer is the one to the URL the op asked for, and each next one is the answer to
+the exact URL the last redirect named, always a `GET`. A paused request's URL is
+compared as the browser sent it, never rewritten; the op's URL and each resolved
+`Location` are first spelled as the browser sends them (`sign_in_guard._as_sent`:
+ends trimmed, tab and newlines removed, no fragment, lowercase scheme and host, no
+default port, `/` for an empty path, an empty `?` kept, a control character, space
+or non-ASCII character in the path or query percent-encoded as UTF-8). So two
+requests the browser sent differently never match, and a spelling it would rewrite
+in another way matches no request and fails closed. Any other answer (another URL,
+a `POST`, a navigation the earlier page's script starts before the agent's own
+request goes out) is not this navigation's and adds nothing. So only a listed host,
+answering this navigation's own request, picks which listed host is signed. The
+first answer of the chain that does not extend it ends it for the rest of the op:
+a page that loads (whatever its script does next, a form it posts or the same URL
+loaded again included), a redirect from or to a host off the lists, or one over
+plain `http`. Only the op's own re-open of its URL after a sign
+(`SignInGuard.restart_chain`) starts it again. The redirect to a sign-in host
+leaves the chain as it is, since it is failed and the navigation goes nowhere. A
+page that moves itself by script, a frame, a `tabs new`, any other op, and the next
+op add nothing.
+A page's own `fetch` or XHR to a sign-in host is failed and signs nothing. The sign is
 registered before its request is answered, so the op that waits for it
 (`settle`) always sees it. One sign runs per context and host; a host
 signed under 30 s ago that bounces again is not signed again
@@ -617,7 +654,10 @@ loads, a main-frame document the caller's gate refuses (a redirect off its sites
 is failed, as an op's committed-URL check would refuse it; a `navigate` (`browser_harness/sign_in.py`)
 opens its URL again through `navigate_to` (bounded by `budgets.SIGN_IN_NAV_S`), so
 the agent gets a judged landing; only a sign whose bounce happened during that
-navigate re-runs it, never a renewal already in flight.
+navigate re-runs it, never a renewal already in flight. It re-runs once, since the
+route's budget holds one sign and one re-open: a sign the re-open itself bounced
+for (a second site that redirect led to) is reported `signed_in` with `nav_failed`,
+and the agent opens the page again.
 After every op and every sign, each cookie on a sign-in host, or a parent-domain cookie
 one would be sent on a domain outside both domain lists, is deleted from every
 context (`SignInGuard.sweep`), and the bulk `cookies()` pull never sets one, nor a
@@ -803,7 +843,7 @@ Chrome emits a frame only when the page changes, so a still page costs nothing.
 The relay acks a frame to Chrome only after the card has acked that frame's
 sequence number (bounded at 2 s, so a card that stopped acking slows the stream
 instead of freezing it, and the bounded wait counts as a late frame), on a fixed
-time grid (`due = max(last_due + period, now - period)`), so transit time counts
+time grid (`due = max(_last_ack_due + period, now - period)`), so transit time counts
 toward the interval. Measured in the RFC: 57.6 fps headed and 57.8 fps headless
 at cap 60 on macOS (53.5 under ack-after-sleep; headed Chrome tops out near 95
 fps on a 120 Hz display, headless Chromium's compositor is clocked at 60, and
@@ -931,7 +971,15 @@ gateway-wide lock and is preceded by a tab bind: the session keeps the agent tab
 it was bound to while the browser still has it (`switch_tab` back to it if the
 daemon moved), adopts the daemon's current tab when no other session owns it,
 and otherwise opens a tab of its own; a daemon whose current tab was closed (an
-ended chat's, or one the person closed) counts as having none. Chat B therefore
+ended chat's, or one the person closed) counts as having none. The ledger alone
+does not prove the browser still has the bound tab: when the `switch_tab` back
+to it fails, the bind asks the browser (`Target.getTargets` through the relay,
+`browser_ops._browser_has_target`), and a tab the browser no longer lists -- a
+close whose `targetDestroyed` never reached the relay -- leaves the ledger
+(`CdpRelay.forget_target`) and the bind takes the opener / adopt / new-tab path,
+so one missed event does not fail every op of the chat until a restart rebuilds
+the ledger; a switch that fails while the browser still lists the tab, or when
+the browser cannot be asked, fails the op and keeps the binding. Chat B therefore
 never clicks on chat A's page, `tabs` lists and switches only the caller's own
 tabs, and a takeover in chat A fences A's tab while B keeps browsing. A popup
 belongs to the chat that owns its nearest owned ancestor by opener links, which
@@ -1150,7 +1198,15 @@ per `(stream, seq)` even when no live turn shows them (so the relay never
 stalls), kept in a ring (1800 frames / 48 MB; only the newest two turns of a
 session keep theirs) and painted to a `<canvas>` outside React's render
 cycle (`createImageBitmap`, newest frame wins, mask boxes after the image); the
-first frame is the one React render, later frames none. Visibility is posted only
+first frame is the one React render, later frames none. While the person holds the
+takeover, the mask box under a click or tap whose reply names a focused password
+field also shows a ring, a still caret and one dot per character the card sent to it
+(a Backspace takes one off), drawn inside the box over its fill. The card's keyboard
+blurring hides it, and a click back into the same box shows it again with its count;
+a Tab, a click whose reply names anything else, an Enter, a wheel or swipe from the
+card, or the hand back forgets the count. The count is the card's own: never read
+from the page or sent.
+Visibility is posted only
 on a change of (any card instance showing the CURRENT turn intersecting) AND
 (document visible): a finished turn's card still on screen does not keep a later
 turn's screencast running while that turn's card is scrolled off. A new turn
@@ -1812,9 +1868,34 @@ governed by this row.
 
 `navigate` auto-drives only public HTTP(S) targets. Literal loopback, private,
 link-local, reserved, alternate- or percent-encoded IP or host name, non-ASCII
-host, parser-differential and non-HTTP forms are refused; DNS names are not
-resolved, so public-name-to-private-address rebinding remains an accepted
-residual. The one exception is `dashboard.browser_local_origins`, an
+host, parser-differential and non-HTTP forms are refused. A host NAME the gate
+admits is then resolved in the gateway (`browser_harness/host_vet.py`: one lookup,
+5 s timeout, answers reused for 30 s) and refused when any address it answers with
+is loopback, unspecified, link-local or one of the few cloud metadata addresses
+outside those ranges (AWS and GCP over IPv6, Alibaba Cloud) (`host_vet._answer_is_inward`, which also
+judges the IPv4 inside a `::ffff:0:0/96` or `64:ff9b::/96` answer), before the
+request (`url_blocked`) and on every landing, frame read, `tabs list` and named `js`
+target (`ops.url_passes`). That keeps a page from steering the agent onto this
+computer or the cloud metadata service. Private, CGNAT `100.64.0.0/10`, ULA,
+benchmark `198.18.0.0/15` and NAT64 answers are admitted: a fake-ip TUN proxy
+(Clash, Surge, sing-box) answers every name from `198.18.0.0/15`, DNS64 answers
+`64:ff9b::/96`, and intranet, VPN and Tailscale names answer private addresses, so
+refusing them refused almost every site on such networks. A literal private IP in
+the URL is still refused by the spelling gate, but that is a check on how the URL
+is written: a name that answers the same private address opens, so neither check
+is an intranet fence. A name that does not resolve there (or not
+within the timeout) is admitted, as before the lookup existed, and its page is
+judged once it loads: the relay enables `Network` on its own session of each agent
+tab and keeps, per host, the remote address of the tab's last document response
+(`CdpRelay.document_remote`, any frame); a landing on such a name whose document,
+read for the tab the daemon is on, came from an inward address (the same rule) on the URL's own
+port is blanked (`host_vet.landing_inward`). A failed lookup is reused for 30 s like
+an answer (a host longer than 253 characters is never looked up or kept), and `tabs list` and frame reads look their hosts up at once. No proxy
+setting of this computer is consulted for the browser, since Chrome routes by its
+own. **Accepted residual:** a name whose answer changes between that lookup and
+Chrome's own (DNS rebinding) is not seen for a name that resolved here; the
+remote-address check runs only for an unresolved name, because behind a proxy a
+connection's remote address is the proxy's. The one exception is `dashboard.browser_local_origins`, an
 operator-written list of exact loopback origins (`localhost`, `127.0.0.1` or
 `[::1]` plus a required port, e.g. `localhost:5173`). The config coercer drops
 every other shape; the tool admits a `navigate` whose own `host:port` equals an
@@ -2052,6 +2133,23 @@ to the console every time, and to `gateway-launch.log` at most once a minute per
 trigger per panel (`website/electron/runtime/window/browser-panels.js`), so a
 hidden page that keeps taking focus cannot flood the file.
 
+Two more records tell that failure apart from a composer lock that never
+cleared. Each focus and blur of a dashboard window writes one `window focus:`
+or `window blur:` line to `gateway-launch.log`
+(`website/electron/window-focus-log.js`): the window (`main` or `connection`),
+whether the dashboard view holds keyboard focus, and which view does
+(`dashboard`, `embedded` for a browser panel or crew pane, or `none`), never a
+URL or title. The chat composer writes one `[pane] composer editable=<bool>
+reason=<word> id=<id> seq=<n>` line each time whether it takes keystrokes, or
+the reason, changes (`website/src/components/chat-input/editableLog.ts`), which
+the main window's frame-load forwarder copies into the same log. `disabled`,
+`optimizing`, `typing_locked` and `streaming_dictation` make the box read-only;
+`voice_recording` and `voice_transcribing` hold sending but leave it typeable,
+and `none` means no lock. `id` names one mounted composer in one page load. A
+composer writes at most 20 of these lines a minute and still writes the state
+it settled in once the minute frees up; `seq` counts every change, so a gap
+shows how many the cap skipped. No line carries typed text, a key or a slot id.
+
 ### Doctor
 
 `kirocrew doctor` prints one informational row (`_doctor_browser_leftover` in
@@ -2066,7 +2164,7 @@ modifies it, and the row is silent when the directory is absent.
 |---|---|
 | The relay can reach the user's whole Chrome | the agent gets only the listed ops, on tabs it created; the relay never attaches the user's tabs. **Accepted residual:** CDP is browser-wide, so a bug in the tab filter would let the agent act on a tab the user opened; tests pin the filter and the card always shows which tab is live |
 | Agent runs its own script or CDP command | `js`, `cdp` and `http_get` (the owner's decision, 2026-11-19: "改成这三个每次都弹卡") ask a person on a card every call, except `js` (the owner's decision, 2026-11-25: "YOLO和trust情况下 browser 用JS不需要approval", `docs/decisions/2026-11-25-browser-js-runs-with-no-card-under-yolo-trust-or-site-trust.md`) on a person's chat that trusts all tools or that YOLO reaches, or in the current tab of a site that chat holds an `act` grant for, and the card does not come from the host: the default spec auto-approves the whole `@kirocrew-core` server (`allowedTools`), so no permission request is raised for a `browser` call. Every call of the three reaches `run_browser_op`, whatever surface or approval let the tool call through, and the route opens its own Allow / Deny card there and runs the call only on an Allow for that session and call digest, once (`browser_card_ask`): for `cdp` and `http_get` no site grant, "Trust all tools", trust-reads, YOLO, trusted pattern, hook auto-approve or app `browserSites` grant answers it, and for `js` only the exceptions above do, and a session with no dashboard slot or window to answer (the heartbeat, a channel, an unattended task, a Crew Mode worker) is refused. The card shows the whole call, redacted as every question card is, and refuses one too long to show (`too_long_for_card`), and says what the op can do (`cdp`: every site's cookies, every tab); `capabilities.browse` holds them at the route and every helper; a named tab must be the caller's (`js` `target_id`, `cdp` `params.targetId`), a `js` target's own URL passes the navigate gate, and `cdp` takes no session id, so neither attaches the user's tabs by name; the committed-URL check runs before and after; SEL records the op and the `cdp` method, never the script, params or result; the result is redacted and capped. **Accepted residual:** CDP is browser-wide. A `cdp` command that names no tab still reaches the whole browser: `Storage.getCookies` reads every site's cookies in the user's own Chrome, `Target.getTargets` lists the user's tabs, `Browser.close` closes it, `Target.setAutoAttach` can pause new tabs; a `js` expression reads what its page holds, a filled password field included. Redaction masks credential-shaped text, not every secret. **Accepted residual** (owner's decision): under "Trust all tools", YOLO or a site's `act` grant, a page that injects instructions can make the agent run any script in its own tab without asking |
-| Agent fetches a URL outside the browser | `http_get` is plain HTTP from the helper worker with none of the browser's cookies; the navigate gate reads its URL in the shim, at the route and in the op, so loopback, private, link-local and non-http(s) URLs are refused, and an app slot's sites hold it; SEL records the URL without its query, never headers or body. A redirect is not followed (`helper_worker._local_http_get`): the answer is its `status` and `location`, so the next hop is another `http_get`, gated and asked again. At most 512 KiB of the body is read. **Accepted residual:** the gate judges a host name without resolving it, so a public name that resolves to a private address is fetched, as for `navigate` (`url_gate.py`); no browser login rides along |
+| Agent fetches a URL outside the browser | `http_get` is plain HTTP from the helper worker with none of the browser's cookies; the navigate gate reads its URL in the shim, at the route and in the op, so loopback, private, link-local and non-http(s) URLs are refused, and an app slot's sites hold it; SEL records the URL without its query, never headers or body. A host name is resolved and vetted in the gateway (`host_vet`), and the worker's direct connection dials only the approved addresses (`helper_worker._PinnedOpen`), so the name cannot be re-pointed between the check and the socket. A name that did not resolve is fetched unpinned, as before the check. The worker itself drops the pin for a request its urllib sends to a proxy (its own proxy settings and bypass list), so the gateway never guesses the route. A redirect is not followed (`helper_worker._local_http_get`): the answer is its `status` and `location`, so the next hop is another `http_get`, gated and asked again. At most 512 KiB of the body is read |
 | Harness sends data out | five environment fences, a pinned version, a test on the fence; no CLI, MCP server or update check runs |
 | Agent claims input | `/api/browser/input/*` and `/api/browser/live/*` refuse the internal secret |
 | Agent types a password | `type`, `paste` and printable `press_key` refuse password fields, resolved through open shadow roots; the frame masks them (boxes clipped to the frame, shadow roots walked) |

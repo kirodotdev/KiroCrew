@@ -26,6 +26,14 @@ const ASSISTED_INSTALLER_TEMPLATE = path.join(
   "nsis",
   "assistedInstaller.nsh"
 );
+const UNINSTALLER_TEMPLATE = path.join(
+  ROOT,
+  "node_modules",
+  "app-builder-lib",
+  "templates",
+  "nsis",
+  "uninstaller.nsh"
+);
 
 function normalizedNsisBlock(source, pattern) {
   const match = source.match(pattern);
@@ -233,6 +241,22 @@ describe("macOS bundle naming", () => {
       /-c\.mac\.extendInfo\.CFBundleDisplayName=Kiro Crew Nightly/
     );
     assert.doesNotMatch(buildScript, /-c\.mac\.extendInfo\.CFBundleName=/);
+  });
+
+  // electron-builder's mac packager deletes the two license files that sit next
+  // to Electron.app in the Electron zip; Linux and Windows keep them.
+  it("copies Electron's LICENSE and LICENSES.chromium.html into Resources", () => {
+    const mappings = (pkg.build.mac.extraResources || []).map(({ from, to }) => `${from} -> ${to}`);
+    for (const required of [
+      "node_modules/electron/dist/LICENSE -> LICENSE.electron.txt",
+      "node_modules/electron/dist/LICENSES.chromium.html -> LICENSES.chromium.html",
+    ]) {
+      assert.ok(mappings.includes(required), `build.mac.extraResources lacks ${required}`);
+    }
+    assert.match(
+      buildScript,
+      /if \[ "\$OS" = "darwin" \]; then\n(?:\s*#.*\n)*\s*node node_modules\/electron\/install\.js\n\s*EB_ARGS\+=\( --mac \)/
+    );
   });
 });
 
@@ -527,6 +551,49 @@ describe("first-download installer design contract", () => {
     );
     assert.match(runtimeScript, /WaitForExit\(\$MaxInstallSeconds \* 1000\)/);
     assert.match(runtimeScript, /native-install-mode\.png/);
+  });
+
+  it("boots the installed gateway with the bytecode environment the packaged app uses", () => {
+    // The script's uninstall-residue assertion is only about the shipped
+    // configuration when the gateway boot before it runs with the packaged
+    // app's bytecode variables and nothing more. That is safe because the
+    // generated uninstaller removes $INSTDIR recursively (installer.nsh defines
+    // no customRemoveFiles), so a __pycache__ the boot writes beside the
+    // bundled sources does not outlive the uninstall.
+    const uninstaller = fs.readFileSync(UNINSTALLER_TEMPLATE, "utf8");
+    assert.match(uninstaller, /^\s*RMDir \/r \$INSTDIR\r?$/m);
+    assert.doesNotMatch(installer, /customRemoveFiles/);
+    assert.match(installer, /removes \$INSTDIR recursively/);
+    assert.doesNotMatch(runtimeScript, /install log recorded/);
+
+    const boot = runtimeScript.match(
+      /\$env:KIROCREW_HOME = \$gatewayHome\r?\n[\s\S]*?"-m", "kiro_crew", "gateway"/
+    );
+    assert.ok(boot, "the gateway boot block was not found");
+    const { gatewayBytecodeEnvironment } = require("../gateway-env");
+    const shipped = gatewayBytecodeEnvironment("win32", "C:\\unused\\cache", true);
+    for (const [name, value] of Object.entries(shipped)) {
+      // PowerShell cannot hold an empty environment variable: removing it is how
+      // the script hands CPython the "adjacent caches" meaning of an empty prefix.
+      const expected = value === ""
+        ? new RegExp(`Remove-Item -Path Env:${name} `)
+        : new RegExp(`\\$env:${name} = "${value.replace(/\\/g, "\\\\")}"`);
+      assert.match(boot[0], expected);
+    }
+    const bytecodeVariables = [...boot[0].matchAll(/Env:(PYTHON(?:DONTWRITEBYTECODE|PYCACHEPREFIX))\b/gi)]
+      .map(match => match[1]);
+    assert.deepEqual(bytecodeVariables, Object.keys(shipped));
+    // `-B` would ban the writes the shipped app allows, in the gateway or in
+    // the fake backend it spawns; only the measurement-only path-budget run
+    // keeps it, because measuring must write nothing into the tree.
+    const gatewayRuns = [...runtimeScript.matchAll(/"-m", "kiro_crew", "gateway"/g)];
+    const fakeBackendRuns = [...runtimeScript.matchAll(/-m kiro_crew\.testing\.fake_acp_backend/g)];
+    assert.ok(gatewayRuns.length > 0, "no gateway launch found in the gate script");
+    assert.ok(fakeBackendRuns.length > 0, "no fake backend launch found in the gate script");
+    for (const run of [...gatewayRuns, ...fakeBackendRuns]) {
+      const line = runtimeScript.slice(runtimeScript.lastIndexOf("\n", run.index) + 1, run.index);
+      assert.doesNotMatch(line, /(^|[\s"])-B([\s"]|$)/, `interpreter launch carries -B: ${line}`);
+    }
   });
 
   it("discloses the external Kiro CLI prerequisite before first launch", () => {
@@ -1111,10 +1178,7 @@ describe("first-download installer design contract", () => {
     // The move root measured is the shape un.atomicRMDir moves into: one
     // CreateDirectory per directory and one Rename per file, under
     // $PLUGINSDIR\old-install, with $R0 the directory below $INSTDIR.
-    const uninstaller = fs.readFileSync(
-      path.join(ROOT, "node_modules", "app-builder-lib", "templates", "nsis", "uninstaller.nsh"),
-      "utf8"
-    );
+    const uninstaller = fs.readFileSync(UNINSTALLER_TEMPLATE, "utf8");
     const atomic = normalizedNsisBlock(uninstaller, /Function un\.atomicRMDir[\s\S]*?FunctionEnd/);
     assert.match(atomic, /^CreateDirectory "\$PLUGINSDIR\\old-install\$R0\\\$R2"$/m);
     assert.match(atomic, /^Rename "\$INSTDIR\$R0\\\$R2" "\$PLUGINSDIR\\old-install\$R0\\\$R2"$/m);

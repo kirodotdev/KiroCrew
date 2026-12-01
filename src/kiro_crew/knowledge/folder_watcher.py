@@ -16,6 +16,7 @@ from typing import Callable, Collection
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.embeddings import PRIORITY_NORMAL
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.sel import sel
 
@@ -505,8 +506,11 @@ class FolderWatcher:
         # The members are the resolved strings the walk itself screened, never a
         # second resolution: a name re-pointed after the walk cannot admit a file
         # the walk rejected. They are normcased once here so the reader can look
-        # a candidate up without copying the set per document.
-        include_paths = frozenset(os.path.normcase(r) for r in screened)
+        # a candidate up without copying the set per document, and lose Windows'
+        # extended-length prefix the same way: a ``\\?\`` root keeps it through
+        # ``realpath``, while the kernel's path of an opened include never has it.
+        include_paths = frozenset(
+            os.path.normcase(strip_extended_length_prefix(r)) for r in screened)
 
         # Newest first, unconditionally: it is the order both the file cap and the
         # chunk budget need, so the most recently touched documents are the ones
@@ -855,8 +859,9 @@ class FolderWatcher:
         ``unlisted``, when given, receives each directory the walk could not list
         and each file it could not ``stat``. Neither is a deletion: the file may
         still be on disk, so the caller keeps what it already indexed there.
-        ``unlisted_real``, when given, receives the same paths resolved and
-        normcased, the form an include record names its targets in.
+        ``unlisted_real``, when given, receives the same paths resolved,
+        normcased and without Windows' extended-length prefix, the form an
+        include record names its targets in.
 
         ``screened_out``, when given, receives the resolved path each returned
         file was screened under (``is_sensitive_path``, ``confine_to_root``).
@@ -902,7 +907,8 @@ class FolderWatcher:
             if unlisted is not None:
                 unlisted.add(path)
             if unlisted_real is not None:
-                unlisted_real.add(os.path.normcase(os.path.realpath(path)))
+                unlisted_real.add(
+                    os.path.normcase(strip_extended_length_prefix(os.path.realpath(path))))
 
         def _unlistable(err: OSError) -> None:
             # A directory that vanished after its parent was listed is gone, not

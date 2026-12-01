@@ -32,7 +32,7 @@ from urllib.parse import urlparse
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from kiro_crew.config import loader as config_loader
-from kiro_crew.dashboard.handlers import _shared
+from kiro_crew.dashboard import upstream_read
 from kiro_crew.dashboard.source_providers import (
     LOGGER_NAME,
     cache,
@@ -173,7 +173,7 @@ async def _post(body: bytes, key: str) -> tuple[int, bytes]:
         async with session.post(
             _API_URL, data=body, headers=headers, allow_redirects=False, proxy=proxy
         ) as resp:
-            return resp.status, await _shared.read_capped_response(
+            return resp.status, await upstream_read.read_capped_response(
                 resp, sanitize._MAX_PAYLOAD_BYTES
             )
 

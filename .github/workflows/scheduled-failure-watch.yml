@@ -2,11 +2,10 @@ name: Scheduled Failure Watch
 
 # A red `schedule:` run notifies nobody: no pull request carries its check, no
 # commit author gets the e-mail, and the Actions tab is the only place it shows.
-# `fix-loop-analysis.yml` carries a hand-copied "Surface failure as an issue"
-# step for exactly this reason, and `gui-user-test.yml` files its own nightly
-# report issue. This one watcher replaces the per-workflow copy: it listens for
-# the completion of every listed scheduled workflow and, when the run was a
-# SCHEDULED one that failed, timed out, or was cut off by a job's
+# `gui-user-test.yml` files its own nightly report issue for exactly this
+# reason. This one watcher replaces per-workflow copies of such a step: it
+# listens for the completion of every listed scheduled workflow and, when the
+# run was a SCHEDULED one that failed, timed out, or was cut off by a job's
 # `timeout-minutes`, opens (or bumps) ONE fixed-title tracking issue per source
 # workflow so a human actually sees it.
 #
@@ -23,20 +22,20 @@ name: Scheduled Failure Watch
 #
 # WHY FAILURE, TIMED_OUT, AND A CANCELLED RUN ONLY WHEN A TIME LIMIT ENDED IT:
 # a scheduled run cut off by its clock is as invisible as a red one, and the
-# timeout is the exact shape that hid `fix-loop-analysis.yml`'s broken narrative
-# half for two consecutive Mondays. A job that reaches its `timeout-minutes`
-# ends the job AND the run `cancelled`, not `failure`. `cancelled` is also what
-# a by-design collapse reports: several watched workflows cancel their own
-# scheduled run on purpose (`pr-merge-conflict-label.yml` shares a
-# `cancel-in-progress: true` group with its push trigger, `nightly.yml` and
-# `memory-benchmark.yml` single-flight, the sweeps document pending-run
-# supersession), and filing on those would be noise. So the job admits
-# `cancelled`, and the step files it only when one of the run's cancelled
-# check-runs carries GitHub's own time-limit annotation ("The job has exceeded
-# the maximum execution time of 10m0s"); a superseded run carries "Canceling
-# since a higher priority waiting request ... exists" instead and is logged,
-# not filed. `timed_out` is a run conclusion GitHub can report, so it stays
-# listed.
+# timeout is the exact shape that hid the retired `fix-loop-analysis.yml`'s
+# broken narrative half for two consecutive Mondays. A job that reaches its
+# `timeout-minutes` ends the job AND the run `cancelled`, not `failure`.
+# `cancelled` is also what a by-design collapse reports: several watched
+# workflows cancel their own scheduled run on purpose
+# (`pr-merge-conflict-label.yml` shares a `cancel-in-progress: true` group with
+# its push trigger, `nightly.yml` and `memory-benchmark.yml` single-flight, the
+# sweeps document pending-run supersession), and filing on those would be noise.
+# So the job admits `cancelled`, and the step files it only when one of the
+# run's cancelled check-runs carries GitHub's own time-limit annotation ("The
+# job has exceeded the maximum execution time of 10m0s"); a superseded run
+# carries "Canceling since a higher priority waiting request ... exists" instead
+# and is logged, not filed. `timed_out` is a run conclusion GitHub can report,
+# so it stays listed.
 #
 # DEDUPE: one open issue per source workflow, found by its EXACT fixed title
 # among the open issues carrying the `scheduled-failure` label. A repeat failure
@@ -63,10 +62,10 @@ name: Scheduled Failure Watch
 # neither listed here nor carries its own failure-issue step, so the list
 # cannot silently fall behind.
 #
-# NOT LISTED, on purpose (each already reaches a human on failure through its
-# own issue step; watching them too would file every red run twice):
-#   - Fix Loop Analysis    -- "Surface failure as an issue" in both jobs
+# NOT LISTED, on purpose (it already reaches a human on failure through its
+# own issue step; watching it too would file every red run twice):
 #   - GUI User Test        -- "File or update the nightly report issue"
+#                             (its `schedule:` is paused today)
 #
 # PERMISSIONS: `issues: write` and `checks: read`. The watcher never checks out
 # code and never reads the source run's artifacts; everything else it needs is
