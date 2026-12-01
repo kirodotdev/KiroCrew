@@ -518,7 +518,7 @@ function RecordList({ rows, loading, busy, footer, onEnd, onWindowed, sort, mean
     {loading ? <LoadingRows count={3} />
       : !items.length || scroller === undefined ? null
       : scroller ? <Virtuoso<ListItem, ListContext> ref={virtuoso} customScrollParent={scroller} data={items} context={{ listProps }}
-          increaseViewportBy={VIEWPORT_MARGIN} components={VIRTUAL_COMPONENTS} endReached={onEnd}
+          increaseViewportBy={VIEWPORT_MARGIN} defaultItemHeight={ROW_HEIGHT} components={VIRTUAL_COMPONENTS} endReached={onEnd}
           computeItemKey={(_index, item) => typeof item === 'string' ? item : recordIdentity(item)}
           itemContent={(_index, item) => renderItem(item)} />
       : <ul {...listProps}>{items.map(item => renderItem(item))}</ul>}
@@ -532,8 +532,14 @@ const GRAPH_SELECTION_KEYS = ['ref', 'box', 'box_layout', 'box_kinds', 'box_coun
 
 type ListItem = MemoryRecord | 'divider' | 'footer'
 type ListContext = { listProps: ComponentPropsWithoutRef<'ul'> }
-// Rows mounted beyond the view on each side, so Tab and a quick scroll reach rows that are already there.
-const VIEWPORT_MARGIN = { top: 600, bottom: 600 }
+// Rows mounted beyond the view on each side, so Tab and a quick scroll reach rows
+// that are already there. About two rows: every row in it is laid out again when
+// a new answer replaces the list, which a confidence drag does on each settle.
+const VIEWPORT_MARGIN = { top: 200, bottom: 200 }
+// A row's usual height (its `contain-intrinsic-size`). The list mounts the rows
+// that fit by this before it measures them, so a new answer is laid out in one
+// pass, not one pass and a second for the rows the first guess left out.
+const ROW_HEIGHT = 112
 // The list is the page's own <ul>; each item is the row's own <li>, given the
 // attributes the windowed list measures it by.
 const VIRTUAL_COMPONENTS: Components<ListItem, ListContext> = {
