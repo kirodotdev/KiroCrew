@@ -3792,7 +3792,10 @@ is not a string, which matches no app; it raises while `writes_refused()` holds,
 the entries in memory are then not the file's. `SessionMap.claim_app_owner(key, app)` is
 the claim for an owner a caller decided rather than recorded beside a new id: it stamps an
 entry that names no app and awaits `aflush` before it answers, and a write that fails
-takes the stamp back and raises, so the claim counts only once the file holds it. The app agent-turn SDK asks it before it
+takes the stamp back and raises, so the claim counts only once the file holds it. Until
+the write lands the entry answers `<claim pending>` (`PENDING_OWNER`, kept in the
+instance's `_pending_owner_claims`) to every reader, which matches no app: no other call,
+the claiming app's own included, is let through on a claim that may still fail. The app agent-turn SDK asks it before it
 allocates and decides an entry that names none
 ([app-kit-platform](app-kit-platform.md), "Agent turns").
 

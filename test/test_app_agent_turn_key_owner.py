@@ -26,6 +26,7 @@ from kiro_crew.apps import manager as app_manager
 from kiro_crew.apps import spawn_sdk
 from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused, AgentTurnSDK
 from kiro_crew.session_map import SessionMap
+from kiro_crew.session_map_selection import PENDING_OWNER
 from kiro_crew.shared_crew import turn_gate
 
 SHORT = "review"
@@ -393,4 +394,42 @@ def test_a_map_whose_file_could_not_be_read_refuses(tmp_path, denials):
 
     _refused(LONG, _Manager(unread), "could not be read")
 
+    _one_denial(denials, LONG)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_meets_a_claim_still_being_saved_is_refused(
+    smap, denials, installed, monkeypatch
+):
+    """A second call of the same app is not let through on a claim whose write may still fail."""
+    import threading
+
+    installed(LONG)
+    smap.set(KEY, "sid-legacy")
+    smap.flush()  # on disk before the write below is slowed
+    loop = asyncio.get_running_loop()
+    writing = asyncio.Event()
+    release = threading.Event()
+    real_write = smap._write_payload
+
+    def _slow_write(payload: str, seq: int) -> None:
+        loop.call_soon_threadsafe(writing.set)
+        release.wait(_BOUND)
+        real_write(payload, seq)
+
+    monkeypatch.setattr(smap, "_write_payload", _slow_write)
+    manager = _Manager(smap)
+    first = asyncio.create_task(AgentTurnSDK(LONG, lambda: manager).run(KEY, "one", agent="a1"))
+    try:
+        await asyncio.wait_for(writing.wait(), _BOUND)
+        assert smap.app_owner(KEY) == PENDING_OWNER
+
+        with pytest.raises(AgentTurnRefused, match="still being saved"):
+            await AgentTurnSDK(LONG, lambda: manager).run(KEY, "two", agent="a1")
+        assert manager.opened == []
+    finally:
+        release.set()
+    assert await asyncio.wait_for(first, _BOUND) == "reply"
+    assert smap.app_owner(KEY) == LONG
+    assert len(manager.opened) == 1
     _one_denial(denials, LONG)

@@ -608,6 +608,8 @@ class SessionMap:
         self._set_aside_owed = False
         # Moved by ``_touch`` after every mutation (see ``mutation_generation``).
         self._mutation_gen = 0
+        # Stored keys whose app-owner claim is not on disk yet (``session_map_selection``).
+        self._pending_owner_claims: set[str] = set()
         self._load()
 
     def mutation_generation(self) -> int:

@@ -8818,7 +8818,10 @@ key (`_legacy_owner_denial`: every covering name is probed for a regular
 claimed this app's before the session opens (`SessionMap.claim_app_owner`, which awaits
 the map's write and takes the stamp back when it fails, so the turn is then refused and
 the entry stays unclaimed; a claim held only in memory would come back unowned after a
-restart for a longer-named app installed later to claim); any other caller is refused. Each
+restart for a longer-named app installed later to claim). While that write is pending the
+entry reads `<claim pending>`, so another call on the key, this app's included, is refused
+("a claim on session key ... is still being saved") rather than let through on a claim that
+may fail; any other caller is refused. Each
 refusal writes one `agent_turn` SEL denial row. `run_oneshot` is not asked: its key
 ends in fresh random hex and the session is destroyed after the call. The live
 session of another app's key is refused already by the recorded-agent check, since

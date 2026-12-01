@@ -17,7 +17,7 @@ Each function here whose first parameter is ``self`` is a ``SessionMap`` method:
 binds it by name, so it reads and writes the map's own state on the instance, and a patch of
 the method on the class or on an instance reaches every caller.
 
-Instance fields written: none.
+Instance fields written: ``_pending_owner_claims``.
 
 Instance fields read: ``_data``.
 """
@@ -38,6 +38,9 @@ OWNING_APP_FIELD = "owning_app"
 #: What :func:`app_owner` answers for a field holding anything but a string: it matches no app
 #: name, so such an entry is no app's to claim.
 UNREADABLE_OWNER = "<unreadable>"
+#: What :func:`app_owner` answers while :func:`claim_app_owner`'s write for the entry has not
+#: landed: it matches no app name, so no reader takes a claim that is not saved yet as made.
+PENDING_OWNER = "<claim pending>"
 
 
 class AppConversationRefused(PermissionError):
@@ -59,12 +62,15 @@ def app_owner(self: SessionMap, key: str) -> str | None:
     :meth:`SessionMap.get`. An in-memory probe: no disk I/O, nothing pruned or saved. Raises
     ``RuntimeError`` while the map file could not be read (:meth:`SessionMap.writes_refused`):
     the entries in memory are then not the file's, so no answer here would be the key's.
+    While :func:`claim_app_owner` waits for its write, the entry answers :data:`PENDING_OWNER`.
     """
     if self.writes_refused():
         raise RuntimeError("the session map file could not be read, so no key's owner is known")
-    _matched, entry = self._resolve_alias(key)
+    matched, entry = self._resolve_alias(key)
     if not entry:
         return None
+    if matched in self._pending_owner_claims:
+        return PENDING_OWNER
     owner = entry.get(OWNING_APP_FIELD)
     if owner is None or owner == "":
         return ""
@@ -98,24 +104,35 @@ async def claim_app_owner(self: SessionMap, key: str, app: str) -> bool:
     For an owner a caller decided rather than recorded beside a new session id (the
     agent-turn SDK's rule for an entry from before the field): the claim counts only once
     the file holds it, so a restart cannot hand the entry back unowned for another app to
-    claim. True when *app* owns the entry, False when another app does or there is none.
-    A write that fails takes this call's stamp back, so the entry stays unowned for a later
+    claim. Until then the entry answers :data:`PENDING_OWNER` to every reader, this app's
+    other calls included, so none of them is let through on a claim that may still fail.
+    True when *app* owns the entry, False when another app does, a claim is pending or there
+    is none. A write that fails takes the stamp back, so the entry stays unowned for a later
     call to decide again, and raises. Raises as :func:`app_owner` does on an unread map.
     """
     owner = self.app_owner(key)
     if owner == app:
         return True
-    if owner != "" or not self.stamp_app_owner(key, app):
+    if owner != "":
         return False
+    with _MAP_LOCK:
+        matched, entry = self._resolve_alias(key)
+        if not entry or entry.get(OWNING_APP_FIELD) not in (None, ""):
+            return False
+        entry[OWNING_APP_FIELD] = app
+        self._pending_owner_claims.add(matched)
+        self._save()
     try:
         await self.aflush()
     except BaseException:
         with _MAP_LOCK:
-            _matched, entry = self._resolve_alias(key)
-            if entry is not None and entry.get(OWNING_APP_FIELD) == app:
+            self._pending_owner_claims.discard(matched)
+            if entry.get(OWNING_APP_FIELD) == app:
                 entry.pop(OWNING_APP_FIELD, None)
                 self._save()
         raise
+    with _MAP_LOCK:
+        self._pending_owner_claims.discard(matched)
     return True
 
 
@@ -133,6 +150,8 @@ def require_app_conversation(session_map: SessionMap, key: str, app: str) -> Non
         raise AppConversationRefused(
             f"whose session key {key!r} is could not be read from the session map"
         ) from exc
+    if owner == PENDING_OWNER:
+        raise AppConversationRefused(f"a claim on session key {key!r} is still being saved")
     if owner not in (None, "", app):
         raise AppConversationRefused(f"session key {key!r} belongs to another app")
 

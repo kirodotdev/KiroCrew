@@ -418,8 +418,8 @@ class AgentTurnSDK:
         stamps this app's. An entry that names no app is refused unless this app is the
         longest installed one covering the key (:func:`_legacy_owner_denial`), and is
         then claimed this app's, on disk, before the session opens; a claim that cannot
-        be saved refuses. Each refusal raises :class:`AgentTurnRefused` after one SEL
-        denial row.
+        be saved refuses, and so does a call that meets another call's claim still being
+        saved. Each refusal raises :class:`AgentTurnRefused` after one SEL denial row.
         """
         try:
             owner = _entry_owner(sessions, key)
@@ -429,7 +429,12 @@ class AgentTurnSDK:
             denial = f"whose session key {key!r} is could not be read from the session map"
         else:
             denial = ""
-        if not denial and owner not in (None, "", self._app):
+        from kiro_crew.session_map_selection import PENDING_OWNER
+
+        if not denial and owner == PENDING_OWNER:
+            # Another call's claim on this unowned entry is still being written.
+            denial = f"a claim on session key {key!r} is still being saved"
+        if not denial and owner not in (None, "", PENDING_OWNER, self._app):
             denial = f"session key {key!r} belongs to another app"
         if not denial and owner == "":
             legacy = await asyncio.to_thread(_legacy_owner_denial, self._app, key)
