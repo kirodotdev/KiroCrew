@@ -64,8 +64,9 @@ export default function UpdateFromRunModal({
   })
   const target = preview.data?.target ?? null
   // Only a ref that reaches its record is offered: a shadowed one resolves to
-  // another workflow than the label names.
-  const choices = (definitions.data?.definitions ?? []).filter(d => reachingRef(d) !== null)
+  // another workflow than the label names. A built-in is read-only and refuses
+  // every update, so it is never offered and never applied.
+  const choices = (definitions.data?.definitions ?? []).filter(d => !d.builtin && reachingRef(d) !== null)
   const targetRecord = target ? choices.find(d => d.id === target.id) : undefined
   const pickedRef = targetRecord ? reachingRef(targetRecord) : null
   // Apply prefers the id, which a rename does not move; expected_id pins the write

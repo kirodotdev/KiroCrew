@@ -139,6 +139,25 @@ describe('UpdateFromRunModal', () => {
     })
   })
 
+  it('never offers or applies a read-only built-in', async () => {
+    mocks.workflowDefinitions.mockResolvedValue({
+      definitions: [
+        { id: 'builtin:ci-red-triage', slug: 'ci-red-triage', name: 'CI Red Triage', builtin: true },
+        { id: 'wfd_hunt', slug: 'bug-hunt', name: 'Bug Hunt' },
+      ],
+    })
+    mocks.previewWorkflowRunUpdate.mockResolvedValue(
+      preview(3, {
+        target: { id: 'builtin:ci-red-triage', slug: 'ci-red-triage', name: 'CI Red Triage', revision: 3, format: 'python' },
+      }),
+    )
+    renderWithProviders(<UpdateFromRunModal runId={RUN_ID} onClose={vi.fn()} onUpdated={vi.fn()} />)
+
+    await waitFor(() => expect(screen.getByRole('option', { name: 'bug-hunt' })).toBeInTheDocument())
+    expect(screen.queryByRole('option', { name: 'ci-red-triage' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+  })
+
   it('keeps Apply disabled when the reload after a conflict fails', async () => {
     mocks.previewWorkflowRunUpdate
       .mockResolvedValueOnce(preview(3))

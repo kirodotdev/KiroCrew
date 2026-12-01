@@ -128,7 +128,8 @@ def _suggest_target(service: Any, handle: RunHandle, source: str) -> Optional[di
 
     In order: the definition an edited rerun came from, a Python script's
     ``META["adapted_from"]``, then the slug of the script's ``META`` name and of
-    the run's name. Only a definition of the run's format is suggested.
+    the run's name. Only a definition of the run's format is suggested, and
+    never a read-only built-in, which refuses every update.
     """
     refs: list[str] = []
     if handle.derived_from_workflow_id:
@@ -145,6 +146,10 @@ def _suggest_target(service: Any, handle: RunHandle, source: str) -> Optional[di
     with service._definition_lock:
         for ref in dict.fromkeys(refs):
             definition = service._definition_library.get(ref)
-            if definition is not None and _format(definition) == handle.source_format:
+            if (
+                definition is not None
+                and not definition.get("builtin")
+                and _format(definition) == handle.source_format
+            ):
                 return definition
     return None

@@ -144,6 +144,17 @@ async def test_preview_suggests_the_workflow_named_by_the_script(tmp_path) -> No
     assert none["ok"] is True and none["target"] is None
 
 
+async def test_preview_never_suggests_a_read_only_builtin(tmp_path) -> None:
+    library = WorkflowDefinitionLibrary(tmp_path)
+    assert library.get("ci-red-triage")["builtin"] is True
+    svc = WorkflowService(sessions=FakeSessions([]), persist=False, definition_library=library)
+    run = await _finished_run(svc, EDITED_SCRIPT, name="CI Red Triage")
+
+    preview = await svc.preview_run_definition_update(run)
+
+    assert preview["ok"] is True and preview["target"] is None
+
+
 async def test_preview_skips_a_lineage_whose_revision_is_not_an_ascii_number(tmp_path) -> None:
     # "²".isdigit() is True but int("²") raises, so the reference must be ignored.
     library = WorkflowDefinitionLibrary(tmp_path)

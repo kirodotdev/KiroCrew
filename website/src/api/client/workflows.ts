@@ -38,6 +38,8 @@ export interface WorkflowDefinition {
    *  Every label offers a ref left out of it; with both listed, no ref
    *  reaches it until its file is changed or deleted. */
   shadowed_refs?: string[]
+  /** Set on a shipped, read-only workflow; the server refuses every write to it. */
+  builtin?: boolean
 }
 
 export interface WorkflowDefinitionWrite {
