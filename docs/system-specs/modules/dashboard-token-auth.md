@@ -1656,11 +1656,19 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   `cron_creator` path and is not judged here.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
   `…/fork` and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
-  only when its attested key equals `effective_session_key(slot)`. A caller naming
+  only when its attested key equals `effective_session_key(slot)`, or when an
+  attested `cron:` key equals the slot's `_created_by` (the slots that script cron
+  opened, the same fence `cron_creator_admission` applies on its other routes). A
+  cron's fork of a slot it opened carries the cron as the child's `_created_by`,
+  so the cron keeps reaching the child, and is a cron-origin slot that is not
+  counted as a person's session, as `slot_create` makes one. A cron admitted on
+  `_created_by` is also held to that creator at the point of use, so a slot
+  replaced under the same key while the request awaits is refused. A caller naming
   no attested session gets 403 `session_required`; any other slot, a missing one
   included, gets 403 `owner_only`. Both write an
   `internal_auth.sandboxed_chat_caller` `denied` row. An admitted caller is held
-  to that key at the point of use too (`rebound_refusal`): the project, workspace
+  to the slot's `effective_session_key` at the point of use too
+  (`rebound_refusal`): the project, workspace
   and agent handlers check the session they act on through `_app_cancel_denied`
   under their lock, the fork handler through `fork_slot`'s synchronous `recheck`,
   and the close through `close_slot`'s `pre_pop_check`, so a slot rebound to
