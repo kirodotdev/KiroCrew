@@ -159,7 +159,11 @@ def _granted(app_name: str) -> tuple[str, frozenset[str], frozenset[str]]:
 
 
 def _listed_hosts() -> frozenset[str]:
-    """``github.com`` and the operator's GitHub Enterprise hosts. Blocking."""
+    """``github.com`` and the operator's GitHub Enterprise hosts. Blocking.
+
+    The config loader stores ``dashboard.github_hosts`` lowercased, so the caller lowers
+    only its own side.
+    """
     from kiro_crew.dashboard.source_providers.hosts import github_hosts_blocking
 
     try:
@@ -226,7 +230,8 @@ class GithubCliSDK:
         one of the app's approved commands exactly. *input_text* is stdin, accepted only
         by, and required for, a command that reads ``--input -``. *pin_host* sets ``GH_HOST`` for an argv
         with no ``--hostname``; either must name ``github.com`` or a host in
-        ``dashboard.github_hosts``, and with neither ``GH_HOST`` is ``github.com``.
+        ``dashboard.github_hosts`` (either is lowercased first), and with neither ``GH_HOST``
+        is ``github.com``.
         *timeout* is cut to :data:`MAX_TIMEOUT_SECS`.
 
         Never raises for a refusal or a failed run: ``refused`` and ``error`` say why.
@@ -265,8 +270,8 @@ class GithubCliSDK:
             return GithubCliResult(command=command.id, refused=INVALID_ARGUMENTS)
         # Every call names its host: with neither spelling it is github.com, never the
         # default host gh would otherwise pick from its own login or environment.
-        host = hostname or pin_host or GITHUB_COM
-        if (hostname and pin_host and hostname != pin_host) or host not in _listed_hosts():
+        host = hostname or pin_host.lower() or GITHUB_COM
+        if (hostname and pin_host and hostname != pin_host.lower()) or host not in _listed_hosts():
             _audit_denied(app, resource=command.id, reason=HOST_NOT_ALLOWED)
             return GithubCliResult(command=command.id, refused=HOST_NOT_ALLOWED)
         return self._spawn(
