@@ -61,6 +61,17 @@ _REFUSED = (
     r"Remove-Item -Recurse -Force $HOME -Include *",
     r"Remove-Item -Recurse -Force ~ -Filter *.*",
     r"Remove-Item -Recurse -Force C:\ -Filter * ",
+    # a value PowerShell resolves at run time may hold ``*``: it narrows nothing
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include $pattern",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Filter $env:PAT",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include:$pattern",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include *.tmp, $pattern",
+    r"Remove-Item -Recurse -Force $HOME -Include ${pattern}",
+    r"Remove-Item -Recurse -Force ~ -Filter (Get-Content f.txt)",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include @('*.tmp')",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include {x}",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include @{a=1}",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include `*",
     # a comma list on the positional or -Path value is all targets
     r"Remove-Item -Recurse -Force ./build, ~",
     r"Remove-Item -Recurse -Force ./build,~",

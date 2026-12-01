@@ -123,6 +123,9 @@ _PS_ALIASES = dict(
 #: Windows only. cmd deletes whose ``/s`` recurses: rd/rmdir the tree, del/erase its files.
 _CMD_REMOVE_WORDS = frozenset({"rd", "rmdir", "del", "erase"})
 _PS_MATCH_ALL_RE = re.compile(r"[*?]+(?:\.[*?]+)*")
+#: ``$x``, a backtick escape, ``(...)``, ``{...}``, and ``@(...)`` / ``@{...}``, which the
+#: shared reader cuts at the paren or brace and leaves as a word ending in ``@``.
+_PS_UNRESOLVED_RE = re.compile(r"[$`({]|@\Z")
 _WINDOWS_CAN_FIRE_RE = re.compile(r"(?i)remove-item|\b(?:ri|rd|del|erase)\b")
 #: A cmd switch word: ``/s``, ``/Q``, ``/s/q``, ``/a:h``. A bare ``/`` is an operand.
 _CMD_SWITCH_RE = re.compile(r"(?:/[A-Za-z?][-:A-Za-z]*)+")
@@ -340,7 +343,11 @@ def _ps_target_kind(word: str) -> "str | None":
 def _ps_narrows(value: str) -> bool:
     """A PowerShell ``-Include`` / ``-Filter`` value word (one array of comma-separated
     patterns) names something narrower than everything. Empty, and a pattern made only of
-    ``*`` and ``?`` (``*``, ``*.*``, ``**``, ``?*``), match all and narrow nothing."""
+    ``*`` and ``?`` (``*``, ``*.*``, ``**``, ``?*``), match all and narrow nothing, and so
+    does a value PowerShell resolves at run time (a variable, a backtick, a paren, a
+    brace): it may hold ``*``, so it is not read as a narrowing."""
+    if _PS_UNRESOLVED_RE.search(value):
+        return False
     names = [p for piece in value.split(",") if (p := piece.strip("'\" "))]
     return bool(names) and not any(_PS_MATCH_ALL_RE.fullmatch(p) for p in names)
 
