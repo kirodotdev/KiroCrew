@@ -938,6 +938,102 @@ def assign_windows_tree_job(pid: int) -> bool:
                     logger.debug("CloseHandle failed", exc_info=True)
 
 
+#: Ends every process still in a Job once the last handle to it closes.
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+
+
+def open_kill_on_close_job(pid: int, *, max_procs: int, max_memory_bytes: int) -> int | None:
+    """Put the SUSPENDED child *pid* in a new Job that ends with its one handle.
+
+    For a tree whose whole lifetime belongs to the process that started it (an app's
+    sandboxed child, App Kit seam level 25). The Job carries ``KILL_ON_JOB_CLOSE``,
+    so closing the returned handle, or the holder exiting for any reason, ends every
+    process in it, and ``TerminateJobObject`` on the handle ends the tree at once.
+    ``BREAKAWAY_OK`` is not set, so no member can leave. It applies the same
+    ``ActiveProcessLimit`` and ``JobMemoryLimit`` as :func:`apply_job_limits` when both
+    are positive, and the same ``CREATE_SUSPENDED`` pairing makes it race-free. This
+    one changes lifetime on purpose, which is why the other two never set the flag
+    (the ``KILL_ON_JOB_CLOSE`` note above), and the handle stays the caller's: no
+    cleanup tree adopts it.
+
+    Returns the Job handle, or ``None`` (never raises) on POSIX or on any Win32
+    failure, in which case no Job holds the child and the caller refuses it.
+    """
+    if IS_POSIX:
+        return None
+    job = None
+    proc_handle = None
+    kernel32 = None
+    try:  # pragma: no cover -- Windows-only ctypes plumbing, see apply_job_limits
+        _PROCESS_SET_QUOTA = 0x0100  # noqa: N806 — Windows API constant
+        _PROCESS_TERMINATE = 0x0001  # noqa: N806 — AssignProcessToJobObject needs it
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            logger.warning("CreateJobObject failed for pid %d (err=%s)", pid, _windows_last_error())
+            return None
+        info = _JobObjectExtendedLimitInformation()
+        flags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if max_procs > 0 and max_memory_bytes > 0:
+            flags |= _JOB_OBJECT_LIMIT_ACTIVE_PROCESS | _JOB_OBJECT_LIMIT_JOB_MEMORY
+            info.BasicLimitInformation.ActiveProcessLimit = max_procs
+            info.JobMemoryLimit = max_memory_bytes
+        info.BasicLimitInformation.LimitFlags = flags
+        if not kernel32.SetInformationJobObject(
+            job,
+            _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        ):
+            logger.warning(
+                "SetInformationJobObject failed for pid %d (err=%s)", pid, _windows_last_error()
+            )
+            return None
+        proc_handle = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+        if not proc_handle:
+            logger.warning(
+                "OpenProcess(SET_QUOTA|TERMINATE) failed for pid %d (err=%s)",
+                pid,
+                _windows_last_error(),
+            )
+            return None
+        if not kernel32.AssignProcessToJobObject(job, proc_handle):
+            logger.warning(
+                "AssignProcessToJobObject failed for pid %d (err=%s)", pid, _windows_last_error()
+            )
+            return None
+        kept, job = int(job), None
+        return kept
+    except Exception:
+        logger.warning("open_kill_on_close_job failed for pid %s", pid, exc_info=True)
+        return None
+    finally:
+        # The Job is closed here only when it was not handed back: before it holds the
+        # child that ends nothing, and closing it is what a failed setup must do.
+        for handle in (proc_handle, job):
+            if handle and kernel32 is not None:
+                try:
+                    kernel32.CloseHandle(handle)
+                except Exception:
+                    logger.debug("CloseHandle failed", exc_info=True)
+
+
 _TH32CS_SNAPTHREAD = 0x00000004
 _THREAD_SUSPEND_RESUME = 0x0002
 _INVALID_HANDLE_VALUE = -1

@@ -841,6 +841,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
         _JOB_OBJECT_LIMIT_BREAKAWAY_OK,
         _JOB_OBJECT_LIMIT_JOB_MEMORY,
+        _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
         _RESUME_THREAD_FAILED,
         _TH32CS_SNAPTHREAD,
@@ -859,6 +860,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         descendant_termination_handles,
         descendant_termination_handles_async,
         duplicate_asyncio_process_handle,
+        open_kill_on_close_job,
         open_process_termination_handle,
         resume_process_main_thread,
     )
