@@ -1590,6 +1590,13 @@
     "apps.workflows.kas.section_paused": "Heading of the section of a chat's workflow runs list that holds the paused runs. Shown in capitals.",
     "apps.workflows.kas.section_waiting": "Heading of the section of a chat's workflow runs list that holds the running runs in which only watches run: they poll for outside activity and no agent works. Shown in capitals.",
     "apps.workflows.kas.failed_at_step": "Task Runner > Workflows tab, a failed run's one-line card: the step the run failed at. A failed run shows no duration, since none is recorded for it. {{step}} = the step's name.",
-    "apps.workflows.kas.all_workflow_runs": "Task Runner's run rail, the last row under the runs while Kiro Workflows is on: opens the Workflows tab, which lists every run of the picked project."
+    "apps.workflows.kas.all_workflow_runs": "Task Runner's run rail, the last row under the runs while Kiro Workflows is on: opens the Workflows tab, which lists every run of the picked project.",
+    "apps.workflows.kas.use_workflows": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: its title, the name of a per-chat setting that says how readily Kiro starts a workflow for the chat's tasks. A setting's name, not a command.",
+    "apps.workflows.kas.launch_when_asked": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: the value that starts a workflow only when the person asks for one (the default). Shown under the title and as a choice.",
+    "apps.workflows.kas.launch_when_asked_desc": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: the line under the \"Only when asked\" choice. Kiro is the agent; the active session is this chat.",
+    "apps.workflows.kas.launch_large_tasks": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: the value that lets Kiro start workflows on its own for large tasks. Shown under the title and as a choice.",
+    "apps.workflows.kas.launch_large_tasks_desc": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: the line under the \"Only for large tasks\" choice. Kiro is the agent.",
+    "apps.workflows.kas.launch_delegate_all": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: the value that hands as much work as possible to workflows. Shown under the title and as a choice.",
+    "apps.workflows.kas.launch_delegate_all_desc": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: the line under the \"As much as possible\" choice. Kiro is the agent; route means hand a task to a workflow run."
   }
 }

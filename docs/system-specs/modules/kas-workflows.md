@@ -803,6 +803,23 @@ Stop only.
   and an edit of an earlier
   message is disabled while a run started at or after it is live (the rewind
   guard).
+- The composer's + menu (`chat-input/attach.tsx`) holds the chat's Use workflows
+  row (`KasWorkflowLaunchRow.tsx`), after Sketch and the collapse, while the
+  chat's `selection-capabilities` read carries `workflow_launch` ("Use workflows,
+  per chat", above), and nothing in its place otherwise; a step's composer has no
+  + menu. The row shows the title and the chat's value under it; a click unfolds
+  the offered values in place as a radio group, each with its label and subtitle,
+  the current one checked. A pick of another value posts it for this chat
+  (`useKasWorkflowLaunch`): the row shows the pick while it is on its way, then the
+  agent's read-back, and a refused pick, a turn in flight included, leaves the
+  earlier value with an `ErrorNotice` under the row, with no hand-off, since the
+  menu sits over the composer's draft. A pick of the current value posts nothing.
+  The title, labels and subtitles are another Kiro client's copy, keyed by the
+  agent's value id as that client keys it; `KasWorkflowLaunchRow.tsx` cites the
+  source where it keys them, and the English is in `en.manual.json` under
+  `apps.workflows.kas`. A value id with no copy shows the agent's name for it,
+  else the id, with no subtitle. On the collapsible touch host, where + opens the
+  file picker directly, there is no row.
 - The chat side panel's Workflows tab, which is on the strip of a chat that has
   run a workflow and which its + menu offers once the chat has a run, a Kiro
   Workflows run in the shared state or the chat's own run listing included
