@@ -992,10 +992,9 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
 
         # claude states no _meta.kiro identity: its read built-in is named by
         # harness_builtin_tool, so a ceiling's deny on web_search binds it too.
-        # A title that is the harness's own name for that built-in (pi's
-        # ``read`` beside ``fs_read``) is the same ONE tool,
-        # asked as one identity as deepseek's is below; any other title is still
-        # asked on its own.
+        # A title that is the harness's own name for that built-in (pi's ``read``
+        # beside ``fs_read``) is the same ONE tool, asked as one identity as
+        # deepseek's is below; any other title is still asked on its own.
         builtin = call.harness_builtin_tool
         if not call.mcp_server and is_harness_read_alias(call.title, builtin):
             alias_groups = ((call.title, builtin),)
@@ -1034,6 +1033,7 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         call.raw_params,
         diff_path=call.diff_path,
         mcp_ref=facts.governance_mcp_ref,
+        mcp_identity_trusted=call.identity_trusted,
         extra_titles=identity,
         alias_groups=alias_groups,
         deny_aliases=deny_aliases,
