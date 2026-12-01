@@ -399,12 +399,17 @@ def _claude_imports(holders: Iterable[Path]) -> Iterator[Path]:
         text = head.decode("utf-8", errors="replace")
         fence = ""
         for line in text.splitlines():
-            marker = line.lstrip()[:3]
+            opened = line.lstrip()
             if fence:
-                fence = "" if marker == fence else fence
+                # A block closes on a line of the opener's character, at least as long
+                # as the opener's run, with nothing else on it: a shorter run or a
+                # line with an info string is block content.
+                bare = line.strip()
+                if len(bare) >= len(fence) and bare == fence[0] * len(bare):
+                    fence = ""
                 continue
-            if marker in ("```", "~~~"):
-                fence = marker
+            if opened[:3] in ("```", "~~~"):
+                fence = opened[0] * (len(opened) - len(opened.lstrip(opened[0])))
                 continue
             for match in _CLAUDE_IMPORT.finditer(_without_code_spans(line)):
                 path = match.group(1).replace("\\ ", " ")
