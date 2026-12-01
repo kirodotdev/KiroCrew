@@ -198,3 +198,32 @@ async def test_a_credential_in_the_sent_name_is_refused_whatever_filename_says(
 
     assert status == 502 and "delivered" not in body
     assert wire.posts == [] and wire.uploads == []
+
+
+@pytest.mark.asyncio
+async def test_a_file_send_retries_once_without_a_stale_context_token(
+    transport: WeixinTransport, wire: _Wire
+) -> None:
+    """The file message echoes the stored token like a text send does, so a
+    stale-token ``-2`` is handled the same way: the same item, once more, no token."""
+    real_post = wire.post
+
+    async def post(endpoint: str, payload: dict[str, Any], *, timeout_ms: int) -> dict:
+        resp = await real_post(endpoint, payload, timeout_ms=timeout_ms)
+        if endpoint == EP_SEND_MESSAGE and len(wire.sent_items()) == 1:
+            return {"ret": -2, "errmsg": ""}
+        return resp
+
+    transport._client._post = post  # type: ignore[method-assign]
+    document = OutboundFile(path="/x/report.pdf", data=PDF, alt="", mime="application/pdf")
+
+    client_id = await transport.send_document(PEER, document, caption="weekly numbers")
+
+    file_sends = [p["msg"] for e, p in wire.posts if e == EP_SEND_MESSAGE][:2]
+    assert [m.get("context_token") for m in file_sends] == ["ctx-1", None]
+    assert file_sends[0]["item_list"] == file_sends[1]["item_list"]
+    assert {m["client_id"] for m in file_sends} == {client_id}
+    assert len(wire.uploads) == 1, "the retry resends the message, not the upload"
+    (caption,) = [p["msg"] for e, p in wire.posts if e == EP_SEND_MESSAGE][2:]
+    assert caption["item_list"][0]["text_item"]["text"] == "weekly numbers"
+    assert "context_token" not in caption, "the dead token was dropped before the caption"

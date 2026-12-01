@@ -19,6 +19,7 @@ import json
 import logging
 import secrets
 import struct
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -55,6 +56,10 @@ RETRY_DELAY_SECONDS = 2
 BACKOFF_DELAY_SECONDS = 30
 SESSION_EXPIRED_ERRCODE = -14
 RATE_LIMIT_ERRCODE = -2
+#: The ``errmsg`` values ``sendmessage`` pairs with ``-2`` when the echoed
+#: ``context_token`` has expired, lower-cased (see
+#: :attr:`WeixinSendError.stale_context_token`).
+STALE_CONTEXT_TOKEN_ERRMSGS = frozenset(("", "unknown error"))
 MESSAGE_DEDUP_TTL_SECONDS = 300
 
 # item_list types
@@ -152,11 +157,18 @@ class ContextTokenStore:
 
     iLink requires echoing the peer's latest ``context_token`` on every
     outbound message; persistence gives reply continuity across restarts.
+
+    Writers run on worker threads (the transport offloads them with
+    ``asyncio.to_thread``), and each one rewrites the account's whole file from
+    the cache, so one lock covers the check, the cache change and the completed
+    file write: two interleaved writers would otherwise let the older snapshot
+    land last and erase the newer token from disk.
     """
 
     def __init__(self, home: str) -> None:
         self._root = _account_dir(home)
         self._cache: Dict[str, str] = {}
+        self._lock = threading.Lock()
 
     def _path(self, account_id: str) -> Path:
         return self._root / f"{account_id}.context-tokens.json"
@@ -165,16 +177,25 @@ class ContextTokenStore:
         return f"{account_id}:{user_id}"
 
     def restore(self, account_id: str) -> None:
+        with self._lock:
+            self._restore_locked(account_id)
+
+    def _restore_locked(self, account_id: str) -> None:
         path = self._path(account_id)
         if not path.exists():
             return
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception as exc:
-            logger.warning("weixin: failed to restore reply context for %s: %s", _safe_id(account_id), exc)
+            logger.warning(
+                "weixin: failed to restore reply context for %s: %s", _safe_id(account_id), exc
+            )
             return
         if not isinstance(data, dict):
-            logger.warning("weixin: failed to restore reply context for %s: not a JSON object", _safe_id(account_id))
+            logger.warning(
+                "weixin: failed to restore reply context for %s: not a JSON object",
+                _safe_id(account_id),
+            )
             return
         for user_id, tok in data.items():
             if isinstance(tok, str) and tok:
@@ -184,13 +205,33 @@ class ContextTokenStore:
         return self._cache.get(self._key(account_id, user_id))
 
     def set(self, account_id: str, user_id: str, token: str) -> None:
-        self._cache[self._key(account_id, user_id)] = token
+        with self._lock:
+            self._cache[self._key(account_id, user_id)] = token
+            self._persist(account_id)
+
+    def discard(self, account_id: str, user_id: str, token: str) -> None:
+        """Forget *token* for the peer, but only while it is still the stored one.
+
+        iLink has rejected it as expired; a fresh token the peer's next message
+        stored in the meantime is kept.
+        """
+        key = self._key(account_id, user_id)
+        with self._lock:
+            if self._cache.get(key) != token:
+                return
+            del self._cache[key]
+            self._persist(account_id)
+
+    def _persist(self, account_id: str) -> None:
+        """Rewrite the account's file from the cache. Called under ``_lock``."""
         prefix = f"{account_id}:"
-        payload = {k[len(prefix):]: v for k, v in self._cache.items() if k.startswith(prefix)}
+        payload = {k[len(prefix) :]: v for k, v in self._cache.items() if k.startswith(prefix)}
         try:
             _atomic_json_write(self._path(account_id), payload)
         except Exception as exc:
-            logger.warning("weixin: failed to persist reply context for %s: %s", _safe_id(account_id), exc)
+            logger.warning(
+                "weixin: failed to persist reply context for %s: %s", _safe_id(account_id), exc
+            )
 
 
 class TypingTicketCache:
@@ -220,13 +261,36 @@ class WeixinSendError(RuntimeError):
     expired session, bad context token). The HTTP call succeeded, so without this
     the renderer would treat an undelivered reply as delivered and the dispatcher
     would persist it as a successful turn.
+
+    The message carries iLink's ``errmsg`` beside the code because ``-2`` alone
+    does not say which of its causes applied: the log must tell a stale context
+    token from the per-inbound send allowance being used up.
     """
 
     def __init__(self, endpoint: str, code: Any, payload: Dict[str, Any]) -> None:
-        super().__init__(f"iLink {endpoint} rejected the message: code={code}")
+        # Server text, bounded as _post bounds the raw body it quotes.
+        errmsg = str(payload.get("errmsg") or "")[:200]
+        super().__init__(f"iLink {endpoint} rejected the message: code={code} errmsg={errmsg!r}")
         self.endpoint = endpoint
         self.code = code
+        self.errmsg = errmsg
         self.payload = payload
+
+    @property
+    def stale_context_token(self) -> bool:
+        """Did ``sendmessage`` reject the echoed ``context_token`` as expired?
+
+        iLink answers ``-2`` with an empty or ``unknown error`` ``errmsg`` once the
+        peer's token has aged out (about a day after their last message); the same
+        send goes through without the token. Any other ``errmsg`` names a cause a
+        retry cannot cure: ``prepare failed`` is the per-inbound send allowance
+        used up.
+        """
+        return (
+            self.endpoint == EP_SEND_MESSAGE
+            and self.code == RATE_LIMIT_ERRCODE
+            and self.errmsg.strip().lower() in STALE_CONTEXT_TOKEN_ERRMSGS
+        )
 
 
 def protocol_error_code(resp: Dict[str, Any]) -> Any:
@@ -279,12 +343,16 @@ class WeixinClient:
                 await self._session.close()
 
     # -- core request helpers --------------------------------------------------
-    async def _post(self, endpoint: str, payload: Dict[str, Any], *, timeout_ms: int) -> Dict[str, Any]:
+    async def _post(
+        self, endpoint: str, payload: Dict[str, Any], *, timeout_ms: int
+    ) -> Dict[str, Any]:
         body = _json_dumps({**payload, "base_info": _base_info()})
         url = f"{self.base_url}/{endpoint}"
 
         async def _do() -> Dict[str, Any]:
-            async with self._session.post(url, data=body, headers=_headers(self.token, body)) as resp:
+            async with self._session.post(
+                url, data=body, headers=_headers(self.token, body)
+            ) as resp:
                 raw = await resp.text()
                 if not resp.ok:
                     raise RuntimeError(f"iLink POST {endpoint} HTTP {resp.status}: {raw[:200]}")
@@ -325,7 +393,9 @@ class WeixinClient:
         except asyncio.TimeoutError:
             return {"ret": 0, "msgs": [], "get_updates_buf": sync_buf, "_timed_out": True}
 
-    async def send_message(self, *, to: str, text: str, context_token: Optional[str], client_id: str) -> Dict[str, Any]:
+    async def send_message(
+        self, *, to: str, text: str, context_token: Optional[str], client_id: str
+    ) -> Dict[str, Any]:
         """Send one text message. Raises :class:`WeixinSendError` if iLink rejects it.
 
         A 200 with a nonzero ``errcode``/``ret`` means the message was NOT
@@ -445,4 +515,6 @@ class WeixinClient:
     async def get_qrcode_status(self, qrcode: str) -> Dict[str, Any]:
         """Long-poll the scan status. On ``status == 'confirmed'`` the payload
         carries ``bot_token`` + ``baseurl`` + ``ilink_user_id``."""
-        return await self._get(f"{EP_GET_QR_STATUS}?qrcode={quote(qrcode, safe='')}", timeout_ms=QR_TIMEOUT_MS)
+        return await self._get(
+            f"{EP_GET_QR_STATUS}?qrcode={quote(qrcode, safe='')}", timeout_ms=QR_TIMEOUT_MS
+        )

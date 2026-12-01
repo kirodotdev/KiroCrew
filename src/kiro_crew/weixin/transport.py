@@ -27,6 +27,7 @@ SCAFFOLD NOTES / TODO:
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import mimetypes
 import os
@@ -60,6 +61,7 @@ from kiro_crew.weixin.client import (
     SESSION_EXPIRED_ERRCODE,
     ContextTokenStore,
     WeixinClient,
+    WeixinSendError,
     protocol_error_code,
 )
 from kiro_crew.weixin.media_upload import MAX_IMAGE_BYTES, upload_file, upload_image
@@ -237,12 +239,64 @@ class WeixinTransport(MessagingTransport):
         for i, part in enumerate(parts):
             if i:
                 await asyncio.sleep(0.3)  # avoid iLink rate-limit drops
+            # Every outbound message is re-decided against the live dm_policy,
+            # as send_document re-decides around its upload: the caller's own
+            # check predates this await chain, and a reload can revoke the
+            # peer inside it.
+            if not self.may_send_to(conversation_id):
+                raise RuntimeError("the Weixin peer left the DM policy during the send")
             client_id = uuid.uuid4().hex
-            await self._client.send_message(
-                to=conversation_id, text=part, context_token=ctx_token, client_id=client_id
+            send = functools.partial(
+                self._client.send_message, to=conversation_id, text=part, client_id=client_id
             )
+            if i == 0:
+                ctx_token = await self._send_dropping_a_stale_token(
+                    conversation_id, send, ctx_token
+                )
+            else:
+                # The first part proved the token or dropped it, so a rejection
+                # here is not a stale token.
+                await send(context_token=ctx_token)
             last = client_id
         return last
+
+    async def _send_dropping_a_stale_token(
+        self, conversation_id: str, send: Callable[..., Awaitable[Any]], ctx_token: str | None
+    ) -> str | None:
+        """Run *send* with *ctx_token*; on a stale-token rejection, once more without it.
+
+        A proactive send echoes whatever token the peer's last message left, and
+        iLink rejects an expired one. The rejection means nothing was delivered,
+        so the same message (same ``client_id``) goes out once more with no token.
+        Once that lands the dead token is dropped from the store, so the next send
+        to this peer does not pay the rejection again. Returns the token the rest
+        of this send should carry: ``None`` once it has been dropped, so a send
+        retries at most once. A rejection that names its cause is raised as is.
+
+        The retry is one more outbound message, so it is re-decided against the
+        live ``dm_policy`` (:meth:`may_send_to`) like each part of
+        :meth:`send_message`: a reload can take the peer off the roster during
+        the first send's round trip.
+        """
+        try:
+            await send(context_token=ctx_token)
+        except WeixinSendError as exc:
+            if ctx_token is None or not exc.stale_context_token:
+                raise
+            if not self.may_send_to(conversation_id):
+                raise RuntimeError("the Weixin peer left the DM policy before the retry") from exc
+            logger.warning(
+                "weixin: sendmessage rejected with code=%s errmsg=%r; retrying once "
+                "without the stored context_token (the peer has not messaged the bot "
+                "recently)",
+                exc.code,
+                exc.errmsg,
+            )
+            await send(context_token=None)
+            # OFF the loop: the store rewrites its JSON file, as receive() does.
+            await asyncio.to_thread(self._ctx.discard, self._account_id, conversation_id, ctx_token)
+            return None
+        return ctx_token
 
     async def send_document(
         self,
@@ -268,7 +322,8 @@ class WeixinTransport(MessagingTransport):
         the upload, since a reload can revoke it during that await. Every failed
         step raises. A non-empty *caption* follows as a text message once the file
         landed; it is best-effort, so a failed caption is logged and the file still
-        counts as delivered.
+        counts as delivered. The file message retries once without a stale context
+        token, as :meth:`send_message` does.
         """
         if not self.may_send_to(conversation_id):
             raise RuntimeError("Weixin delivers files only to a peer the DM policy allows")
@@ -294,13 +349,14 @@ class WeixinTransport(MessagingTransport):
         ctx_token = self._ctx.get(self._account_id, conversation_id)
         client_id = uuid.uuid4().hex
         if as_picture:
-            await self._client.send_image(
-                to=conversation_id, image_item=item, context_token=ctx_token, client_id=client_id
+            send = functools.partial(
+                self._client.send_image, to=conversation_id, image_item=item, client_id=client_id
             )
         else:
-            await self._client.send_file(
-                to=conversation_id, file_item=item, context_token=ctx_token, client_id=client_id
+            send = functools.partial(
+                self._client.send_file, to=conversation_id, file_item=item, client_id=client_id
             )
+        await self._send_dropping_a_stale_token(conversation_id, send, ctx_token)
         if caption:
             await asyncio.sleep(0.3)  # avoid iLink rate-limit drops
             try:
