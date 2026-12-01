@@ -1809,6 +1809,11 @@ def _is_self_skills_authority_retire(text_lower: str) -> bool:
     return _matches_self_subcommand(text_lower, ("skills", "authority-retire"))
 
 
+def _is_self_cron_remove(text_lower: str) -> bool:
+    """``kirocrew cron remove`` behind interposed shell dressing."""
+    return _matches_self_subcommand(text_lower, ("cron", "remove"))
+
+
 _DEV_MODE_CONFIRM_FLAG = "--confirm-out-of-install-root"
 
 
