@@ -34,16 +34,24 @@ export function tabAttentionKind(status: TabStatus): AttentionKind | null {
  * tab is waiting on the person, else the status dot. Aria-hidden — the tab's own
  * accessible name states the status word — so a colour-blind or screen-reader
  * user still gets the state from the glyph shape and the name, not the colour.
- * An owed-action glyph is static (nothing is running); only the dot pulses, and
- * only for the states `tabStatusPulses` marks.
+ * The glyph only replaces the dot's shape: whichever mark is drawn pulses for
+ * exactly the states `tabStatusPulses` marks, so an owed approval keeps the
+ * pulse it had as a dot.
  */
 export function sessionTabStatusMark(status: TabStatus, px = 12): ReactNode {
   const kind = tabAttentionKind(status)
-  if (kind) return attentionGlyph(kind, px)
+  const pulse = tabStatusPulses(status) ? 'animate-pulse' : ''
+  if (kind) {
+    return (
+      <span aria-hidden="true" className={`inline-flex shrink-0 ${pulse}`}>
+        {attentionGlyph(kind, px)}
+      </span>
+    )
+  }
   return (
     <span
       aria-hidden="true"
-      className={`block shrink-0 w-1.5 h-1.5 rounded-full ${tabStatusPulses(status) ? 'animate-pulse' : ''}`}
+      className={`block shrink-0 w-1.5 h-1.5 rounded-full ${pulse}`}
       style={{ background: TAB_STATUS_COLOR[status] }}
     />
   )
