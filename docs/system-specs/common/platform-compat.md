@@ -831,6 +831,14 @@ folded to one bounded printable line, because that text can come from the
 backend. Without that line, the cleanup's own output would be the only trace of a
 repeating setup failure.
 
+The pass that retires a tree, wherever it runs, writes one
+`windows tree retired: root=… members_scanned=… members_signalled=… job_ended=…
+earlier_failed_pass=…` line on the `kiro_crew.platform_compat` logger, carrying
+only that pid, counts and booleans: at WARNING when an earlier pass on the same
+tree ended without retiring it, so its close shows at the gateway's default
+level, and at DEBUG otherwise. Regression:
+`test/test_windows_tree_reap.py::test_a_retired_tree_writes_one_line_with_its_counts_and_earlier_failure`.
+
 This does not reconstruct an intermediary that exited before any available
 handle observed it, and the completeness a successful drain asserts is therefore
 scoped to the members it retains: the pinned root plus every descendant some
