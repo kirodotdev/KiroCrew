@@ -7,7 +7,6 @@ import '@testing-library/jest-dom'
 import { server } from './mocks/server'
 import { installOpenPressTracking, openPressFailure, releaseOpenPress } from './openPress'
 import actWarningBaseline from './act-warning-baseline.json'
-import openPressBaseline from './open-press-baseline.json'
 import { initI18n, i18next } from '../src/i18n'
 import { __resetStagingForTests } from '../src/components/pierreStaging'
 import { clearSideChatDrafts } from '../src/chat-core/composer/sideChatDrafts'
@@ -850,15 +849,11 @@ beforeEach(({ onTestFinished }) => {
 // The press is released before the next test, and the test that left it fails, so
 // the release never hides the leak. Checked from onTestFinished, after the test's
 // own afterEach, like the act() count above.
-// The files in open-press-baseline.json still leave a press open: there it is
-// released without failing the test. SHRINK-ONLY: remove a file once its presses
-// end; integration/openPress.test.tsx fails if the list grows.
-export const OPEN_PRESS_FILES: ReadonlySet<string> = new Set(openPressBaseline)
 installOpenPressTracking(window)
 beforeEach(({ onTestFinished }) => {
   onTestFinished(() => {
     const press = releaseOpenPress()
-    if (press && !OPEN_PRESS_FILES.has(testFile)) throw openPressFailure(press)
+    if (press) throw openPressFailure(press)
   })
 })
 

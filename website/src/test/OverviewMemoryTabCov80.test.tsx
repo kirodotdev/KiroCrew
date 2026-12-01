@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, waitFor, act, fireEvent, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import userEvent from '@testing-library/user-event'
+import { pressMouse } from './mousePress'
 
 /**
  * Companion to integration/MemoryTab.integration.test.tsx (which drives the tab
@@ -104,7 +105,7 @@ afterEach(() => {
 
 /** Open one of the page's tabs. Radix selects a tab on a primary-button mousedown. */
 function openTab(name: 'Memories' | 'Profile' | 'Recovery' | 'Failures' | 'Settings') {
-  fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false })
+  pressMouse(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false })
 }
 
 /** The Save button inside the card whose heading contains `heading`.
