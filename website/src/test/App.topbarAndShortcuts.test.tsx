@@ -1083,18 +1083,22 @@ describe('Kiro credits pill — edge cases', () => {
     // as if the non-Kiro verdict had been reached. A dash with its own label,
     // and behind it a notice with the retry.
     const { api } = await import('../api/client')
-    // The first read fails; the retry the modal triggers is left IN FLIGHT, so
-    // the test can see what the segment does while the query is refetching.
-    vi.mocked(api.kirocrewConfig)
-      .mockRejectedValueOnce(new ApiError(500, 'config store unreadable'))
-      .mockReturnValue(new Promise(() => {}) as never)
+    // Every read before the click fails. Lazily loaded surfaces that read the
+    // same config re-read it when they mount, and they mount sooner once an
+    // earlier test in this worker has loaded their chunks, so the test waits
+    // for those reads to settle rather than counting on how many there are.
+    vi.mocked(api.kirocrewConfig).mockRejectedValue(new ApiError(500, 'config store unreadable'))
     vi.mocked(api.sessionsUsage).mockResolvedValue({ usage: { available: false } } as never)
-    renderWithProviders(<App />, { route: '/chat' })
+    const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
 
     const CONFIG_TITLE = 'Kiro account & credits — could not read the backend setting; open to retry'
     const pill = await screen.findByRole('button', { description: CONFIG_TITLE })
     expect(pill).toHaveTextContent('—')
     expect(screen.queryByRole('button', { description: 'Kiro account & credits — no balance reading yet; open to refresh' })).not.toBeInTheDocument()
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: ['kirocrewConfig'] })).toBe(0))
+    // The retry the modal triggers is left IN FLIGHT, so the test can see what
+    // the segment does while the query is refetching.
+    vi.mocked(api.kirocrewConfig).mockReturnValue(new Promise(() => {}) as never)
     // The mock keeps its history across this file's tests: count relative to now.
     const configReads = vi.mocked(api.kirocrewConfig).mock.calls.length
 
