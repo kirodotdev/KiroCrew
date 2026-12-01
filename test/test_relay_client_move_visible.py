@@ -32,7 +32,7 @@ class _GatewayLog(logging.Handler):
             self.lines.append((record.levelno, record.getMessage()))
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def wall_clock(monkeypatch) -> None:
     """A wall clock that moves on every read, so a reset ``connected_at`` always differs."""
     ticks = itertools.count(1000)
@@ -55,7 +55,7 @@ def gateway_log() -> Iterator[_GatewayLog]:
 
 
 async def test_a_move_keeps_the_uptime_and_writes_one_line_at_the_default_level(
-    gateway_log,
+    gateway_log, wall_clock
 ) -> None:
     async with FakeRelay() as relay, FakeCrew() as crew:
         client, _, ingress = make_client(relay, crew)
@@ -83,7 +83,7 @@ async def test_a_move_keeps_the_uptime_and_writes_one_line_at_the_default_level(
             await stop(client, ingress)
 
 
-async def test_a_redial_after_a_drop_starts_the_uptime_again() -> None:
+async def test_a_redial_after_a_drop_starts_the_uptime_again(wall_clock) -> None:
     async with FakeRelay() as relay, FakeCrew() as crew:
         client, _, ingress = make_client(relay, crew)
         await client.start()
