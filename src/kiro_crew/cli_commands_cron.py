@@ -801,7 +801,9 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             job_id = _cron_list_cell(j.id)
             started = running.get(j.id)
             run_note = f"  {running_note(started)}" if started else ""
-            print(f"  {status} {job_id}  {name}  ({sched})  [folder: {folder}]{run_note}  {message}")
+            print(
+                f"  {status} {job_id}  {name}  ({sched})  [folder: {folder}]{run_note}  {message}"
+            )
             # Ownership is printed because it decides which surfaces can manage
             # the job at all: a job with no owning session is outside every chat
             # session's scope, so `cron_list` from chat does not list it and the

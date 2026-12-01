@@ -1,11 +1,10 @@
-"""``kirocrew cron list`` prints one row and one detail line per job (#34218).
+"""``kirocrew cron list`` prints one row and one detail line per job.
 
-The list verb printed a job's ``id``, ``name`` and the first 60 characters of
-its ``message`` exactly as stored, and the ownership detail line the same way.
-A newline in any of them ended the row early, so the remainder printed as an
-unprefixed line that reads as a second job -- and both ``name`` and ``message``
-are writable by an agent through ``cron_add``. A terminal escape sequence
-reached the terminal live for the same reason.
+A job's ``id``, ``name``, ``message`` and ownership fields are written by other
+surfaces, and ``name`` and ``message`` by an agent through ``cron_add``. Printed
+verbatim, a newline in any of them ends the row early, so the remainder prints
+as an unprefixed line that reads as a second job, and a terminal escape
+sequence reaches the terminal live.
 
 These tests pin the one-line, control-free rendering that ``agent list`` and
 ``workspace list`` already apply, and the escape-aware 60-character cap that
@@ -104,9 +103,7 @@ class TestCronListControlCharacters:
         assert "\x07" not in out
         assert "\\x0a" in out
 
-    def test_a_tab_cell_is_rendered_instead_of_breaking_the_columns(
-        self, capsys
-    ) -> None:
+    def test_a_tab_cell_is_rendered_instead_of_breaking_the_columns(self, capsys) -> None:
         out = _list_output(capsys, _job(message="before\tafter"))
         assert "\t" not in out
         assert "\\x09" in out
