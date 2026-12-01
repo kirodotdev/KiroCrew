@@ -9994,6 +9994,10 @@
       "sign_in_save_failed": "Die Einrichtung konnte nicht abgeschlossen werden. Tippe auf „{{button}}“, um es erneut zu versuchen.",
       "continue_with_kiro": "Weiter mit Kiro",
       "continue_with_kiro_cli": "Weiter mit Kiro CLI"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} Feld",
+      "heading_other": "Frontmatter · {{count}} Felder"
     }
   },
   "hooks": {
