@@ -1925,6 +1925,20 @@ app stamp is owner-only. A create whose `agent` or `member_id` names one of the
 owner's Bots that has memory of its own or a chat of its own answers the same
 403 and stores nothing; the `cron_add` tool answers an agent in your app's
 sessions with an error for the same create. Name an agent of your own instead.
+A job that runs a model turn must also name an agent; name one of your app's
+own agents. A create with no `agent`, or with `kirocrew` (the template a job with
+no agent runs on), answers 400
+`app_cron_agent_required` and stores nothing, and so does an update that clears
+the agent of such a job. Without an agent the job would run on the owner's default
+agent with all of the owner's tools. `ctx.cron.add_job` and `ctx.cron.update_job`
+raise `ValueError` for the same job. A `cron_add` call that names no agent uses
+the agent the app session runs on, and is refused if that is `kirocrew`;
+name one of your app's own agents for the session or the job. The `cron_update`
+tool refuses an update that clears the agent of a model-turn job.
+A `command` or `script` job or a `notify_only` reminder runs no agent and needs
+none. Only the `cron_add` tool accepts `notify_only`; `POST /api/crons`, the App
+Kit SDK and the manifest do not expose it. A model-turn job your app stored
+before this rule is refused when it fires until you give it an agent.
 `POST /api/spawn` holds the same rule: `crew` or `target_member` naming such a
 Bot answers 404 `unknown_member`, and a `parent_session` that is such a Bot's
 answers 409 `member_identity_unavailable`. An acknowledgement's `ts` must name a cron

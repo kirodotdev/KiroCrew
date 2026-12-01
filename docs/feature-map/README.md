@@ -68,7 +68,7 @@ The helpers every handler imports from `handlers/_shared.py` live in the `handle
 
 `handlers/agent_panel.py`, `handlers/hooks.py` and `handlers/crew_log.py` are such facades too. The panel routes `handlers/agent_panel.py` names live in `handlers/agent_panel_read.py` (the drawer's read), `handlers/agent_panel_publish.py` (the publish routes) and `handlers/agent_panel_dashboard.py` (the dynamic dashboard's agent routes). `handlers/hooks.py` keeps the inbound webhook route and serves the script-hook routes from `handlers/hooks_scripts.py` and the webhook management routes from `handlers/hooks_webhooks.py`, with the webhook's limits and caller checks in `handlers/hooks_webhook_intake.py`. `handlers/crew_log.py` keeps its routes; who may read which crew log through the unit-keyed door lives in `handlers/crew_log_scope.py`.
 
-`handlers/cron.py` is such a facade too: the cron job, run, lesson and cron-folder routes it names live in the `handlers/cron_<role>.py` owners beside it.
+`handlers/cron.py` is such a facade too: the cron job, run, lesson and cron-folder routes it names live in the `handlers/cron_<role>.py` owners beside it. `handlers/cron_app_agent.py` owns no route: it is the check `POST /api/crons/tools` runs on an app session's `cron_add` and `cron_update`.
 
 `handlers/core.py` is such a facade too: it keeps the page, health, theme, session sub-agent, logout, shutdown and app-token routes, and the STT, SEL, config and local token routes it names live in the `handlers/core_<role>.py` owners beside it.
 
