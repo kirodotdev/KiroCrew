@@ -847,9 +847,11 @@ degrades to UNKNOWN, never to a kill.
 
 ### Two ratchets
 
-Both are counts of a pattern the refactor is removing. Each may fall in any change
-and may never rise, and a change that lowers one records the new number in the same
-commit.
+Both are counts of a pattern the refactor is removing. Each may fall in any change,
+and a change that lowers one records the new number in the same commit. Neither
+rises for a site a change adds, except for an exception a maintainer has accepted
+and recorded beside the entry: `BYPASS_SITES` records one, the stdlib-only guest
+script `remote_session/workspace_tools.py`, which cannot import the gate.
 
 - `test/test_kill_chokepoint_ratchet.py` — `BYPASS_SITES` counts, per module, src sites that
   call a kill primitive without going through the gate. It also pins what a falling
