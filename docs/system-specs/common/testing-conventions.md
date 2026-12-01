@@ -4557,16 +4557,18 @@ goes there, whether it is a scalar or a dict. The same entry unloads
 once per process: a test whose stubbed `git config` answered with helpers would otherwise
 hand them to every later Dev Fleet git env on the worker.
 
-**A dict memo is counted whatever its name.** The cache-name pattern caught
-`_TRUSTED_BIN_CACHE` only because of its name, so the ratchet also counts a module-level
+**A dict memo is counted whatever its name.** The cache-name pattern sees a leak like
+`_TRUSTED_BIN_CACHE` only through its name, so the ratchet also counts a module-level
 empty dict (`{}`, `dict()`, `OrderedDict()`, `defaultdict(...)`, annotated or not) that a
 function in the same module writes with `_NAME[key] = ...` (or `+=` and its kin) or
 `_NAME.setdefault(...)`. A dict with keys at import, one no function writes, one filled by
 module-level statements, and a function's own local or parameter of the same name are not
 counted. A
 registry a decorator fills only at import time is, so its line carries
-`# process-cache-ok: <reason>`. A key stored from another module (`mod._NAME[k] = v`) or
-through `update` is not seen: the review rule still covers it. The dicts with no reset when
+`# process-cache-ok: <reason>`. A key stored from another module (`mod._NAME[k] = v`),
+through `update`, after another statement on its line (`if k: _NAME[k] = v`), in a tuple
+target, or only through a `defaultdict`'s `_NAME[k].append(...)` is not seen: the review
+rule still covers it. The dicts with no reset when
 the dict shape was first counted are in the same baseline, which only shrinks. The extra
 pass reads only files with an unindented empty-dict line and an indented write to that name.
 

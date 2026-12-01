@@ -16,8 +16,8 @@ rebinds through ``global _NAME`` to something other than ``None``, as
 And a dict memo, whatever its name: a module-level empty dict (``{}``, ``dict()``,
 ``OrderedDict()``, ``defaultdict(...)``) that a function in the same module stores a
 key into (``_NAME[key] = ...`` or ``_NAME.setdefault(...)``), as Dev Fleet's
-``runtime._TRUSTED_BIN_CACHE`` kept a ``None`` for ``git`` resolved under a patched
-``IS_WINDOWS``. Each must be reset by the test floor: its name and its module's name both appear
+``runtime._TRUSTED_BIN_CACHE`` keeps a ``None`` for a ``git`` resolved under a
+patched ``IS_WINDOWS``. Each must be reset by the test floor: its name and its module's name both appear
 in ``conftest.py`` or ``test/conftest*.py``. The ones that had no reset when each
 shape was first counted are listed in :data:`BASELINE_FILE`; that list only
 shrinks. A value that cannot leak between tests (filled once from constants, keyed
@@ -224,7 +224,7 @@ _DICTS = {"dict", "OrderedDict", "defaultdict"}
 # Cheap text passes first: a file is parsed only when an unindented line binds an
 # empty dict and an indented line stores into, or ``setdefault``s, a name.
 _EMPTY_DICT_LINE = re.compile(
-    r"^((?:\w+[ \t]*(?::[^=\n]*)?=[ \t]*)+)"
+    r"^((?:\w+[ \t]*=[ \t]*)*\w+[ \t]*(?::[^=\n]*(?:\n[^=\n]*)*)?=\s*\(?\s*)"
     r"(?:\{\}|(?:collections\.)?(?:dict|OrderedDict|defaultdict)\()",
     re.M,
 )
@@ -275,15 +275,18 @@ def _dict_writes(func: ast.AST, candidates: set[str]) -> set[str]:
 def dict_fills_in(source: str) -> list[tuple[int, str]]:
     """``(line, name)`` for each module-level empty dict a function stores keys into.
 
-    Any name: ``dev_fleet.runtime._TRUSTED_BIN_CACHE`` is caught by its name above,
-    and the same leak under a name without ``cache`` in it is caught here. A dict
+    Any name: a leak like ``dev_fleet.runtime._TRUSTED_BIN_CACHE`` is caught here
+    under a name without ``cache`` in it too. A dict
     with keys at import, one no function writes, and a function's own local or
     parameter of the same name are not counted. A registry filled only at import time is, so its line
     says ``# process-cache-ok: <reason>``.
 
     shortcut: a key stored from another module (``mod._X[k] = v``), through
-    ``update``/``|=`` on the bare name, or by a subscript split over lines is not
-    counted; widen the scanner when one of those leaks between tests.
+    ``update``/``|=`` on the bare name, by a subscript split over lines, after
+    another statement on its line (``if k: _X[k] = v``), in a tuple target, or only
+    through a ``defaultdict``'s ``_X[k].append(...)`` is not counted, and an outer
+    function's local of the same name counts as the module dict; widen the scanner
+    when one of those leaks between tests.
     """
     declared = {n for chain in _EMPTY_DICT_LINE.findall(source) for n in re.findall(r"\w+", chain)}
     if not declared:
@@ -293,7 +296,12 @@ def dict_fills_in(source: str) -> list[tuple[int, str]]:
     if not writes:
         return []
     written = {m.group(1) or m.group(2) for m in writes}
-    write_lines = sorted({source.count("\n", 0, m.start()) + 1 for m in writes})
+    write_lines: list[int] = []
+    line, pos = 1, 0
+    for m in writes:
+        line += source.count("\n", pos, m.start())
+        pos = m.start()
+        write_lines.append(line)
     tree = _parse(source)
     if tree is None:
         return []
@@ -473,6 +481,12 @@ def test_the_scanner_counts_dict_memos_a_function_stores_keys_into() -> None:
             "_FIRST = _CHAINED = {}",
             "_SCALED = {}",
             "_PARAM = {}",
+            "_WRAPPED_TYPE: dict[",
+            "    str, int",
+            "] = {}",
+            "_WRAPPED_VALUE = (",
+            "    OrderedDict()",
+            ")",
             "def resolve(name):",
             "    if name in _trusted:",
             "        return _trusted[name]",
@@ -501,6 +515,9 @@ def test_the_scanner_counts_dict_memos_a_function_stores_keys_into() -> None:
             "    _SCALED [k] *= 2",
             "def takes(_PARAM, k):",
             "    _PARAM[k] = 1",
+            "def wrapped(k):",
+            "    _WRAPPED_TYPE[k] = 1",
+            "    _WRAPPED_VALUE[k] = 1",
         ]
     )
     assert [name for _, name in dict_fills_in(source + "\n")] == [
@@ -512,6 +529,8 @@ def test_the_scanner_counts_dict_memos_a_function_stores_keys_into() -> None:
         "_REBOUND",
         "_CHAINED",
         "_SCALED",
+        "_WRAPPED_TYPE",
+        "_WRAPPED_VALUE",
     ]
 
 
