@@ -5,6 +5,7 @@ import MateWorkerQuestions from './crew/MateWorkerQuestions'
 import { CrewSteerUnrecordedNotice, CrewWorkerComposerGate } from './crew/CrewWorkerComposerGate'
 import { CrewModeComposerChip } from './crew/CrewModeMarks'
 import { useChatPaneCrewModeChip } from './ChatPaneCrewModeChip'
+import { useChatPaneMemorySwitch } from './useChatPaneMemorySwitch'
 import { useCrewRoot } from './crew/useCrewRoot'
 import { X } from 'lucide-react'
 import { SplitGlyph } from './SplitGlyph'
@@ -135,6 +136,8 @@ export default function ChatPane({
   onSplitRight,
   onSplitDown,
   onOpenFull,
+  onReplaceSession,
+  carryHostDraft,
   agentLocked,
   composerInput: ComposerInput = ChatInput,
   frameless,
@@ -172,7 +175,7 @@ export default function ChatPane({
   const draft = useChatPaneDraft(slotKey)
   const {
     input, setInput, pendingFiles, setPendingFiles, pendingDirs, composerPastes, carryIntoComposer,
-    slotKeyRef, inputRef, pendingFilesRef, mountedRef, restoreIntoComposer, isApplied,
+    slotKeyRef, inputRef, pendingFilesRef, mountedRef, restoreIntoComposer, isApplied, readPastes,
   } = draft
   // In-pane report of a title rename / regenerate that did not land (#9727):
   // the main header routes the same failure into its action banner.
@@ -720,7 +723,9 @@ export default function ChatPane({
 
   const pickerActions = useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryClient, codexPairModels, agentDD, modelDD, templatesOnly: pickerModels.templatesOnly })
   const { switchError, setSwitchError } = pickerActions
-  const crewChip = useChatPaneCrewModeChip({ paneSlot, defaultAgent, switchAgent: pickerActions.switchAgent, newSession: transcriptLoaded && allMessages.length === 0 && !olderHasMore && !running && !pendingQuestion, hasUserMessage: !transcriptLoaded || olderHasMore || paneHasUserMessage })
+  const readDraft = useCallback(() => ({ text: inputRef.current, files: pendingFilesRef.current, pastes: readPastes() }), [inputRef, pendingFilesRef, readPastes])
+  const memorySwitch = useChatPaneMemorySwitch({ slotKey, paneSlot, dispatch, replace: onReplaceSession, carryHostDraft, readDraft, mountedRef, showError: setSwitchError })
+  const crewChip = useChatPaneCrewModeChip({ paneSlot, defaultAgent, switchAgent: pickerActions.switchAgent, newSession: transcriptLoaded && allMessages.length === 0 && !olderHasMore && !running && !pendingQuestion, hasUserMessage: !transcriptLoaded || olderHasMore || paneHasUserMessage, memory: onReplaceSession ? memorySwitch : undefined })
 
   const {
     uploadError, setUploadError, uploadHint, setUploadHint, sendHeld, uploadMutation,
@@ -752,8 +757,8 @@ export default function ChatPane({
   // press: the composer's default busy decision with this pane's own composer
   // inputs (never the flipped chord), so it steers where Send would steer.
   autoSubmitRef.current = () => {
-    // A box that is off (a crew member of a closed conductor, or held for the Conductor Mode
-    // switch) sends nothing: stop the dictation and keep its text, as an upload hold does in doSend.
+    // A box that is off (a crew member of a closed conductor, or held for a chip's switch)
+    // sends nothing: stop the dictation and keep its text, as an upload hold does in doSend.
     if (paneCrewRootClosed || crewChip.hold !== undefined) { composerRef.current?.voice()?.disarmForSend(); return }
     // An attachment still uploading holds the composer: doSend owns that hold
     // (it ends the dictation and sends nothing) and doSteer has no copy of it.
@@ -1513,6 +1518,7 @@ export default function ChatPane({
             && !(paneHasUserMessage && !!paneSlot?.crew_mode_root) && provider.capabilities.agentTemplates ? (rect, trigger) => { anchorAgentBtn(rect, trigger); agentDD.setOpen(!agentDD.open) } : undefined}
           onModelClick={(rect, trigger) => { anchorModelBtn(rect, trigger); modelDD.setOpen(!modelDD.open) }}
           approvalMode={displayMode}
+          onOptimizingChange={memorySwitch.onOptimizingChange}
           followUpOptions={followUpOptions}
           followUpPicked={followUpPicked}
           followUpLayout={chatConfig.followUpLayout}

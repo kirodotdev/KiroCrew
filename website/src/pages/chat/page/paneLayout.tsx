@@ -22,6 +22,7 @@ import { isSplitChord } from '../../../hooks/splitChord'
 import { memorySwitchTimeoutMs } from '../../../utils/memorySwitchTimeout'
 import { forgetSlotSuccession } from '../../../utils/slotSuccession'
 import type { MemorySwitchContext } from '../memoryModeSwitch'
+import { carryComposerDraft } from '../composerDraftCarry'
 import { crewWindowShown } from '../crew-window/crewWindowStore'
 import { i18nT } from '../../../i18n/t'
 import { uiLocation } from '../../../uiLocations/uiLocation'
@@ -492,10 +493,13 @@ export function usePanelLayout({
       }
     }
   }
+  // A Split View pane's memory-mode switch moves this page's own draft of the
+  // replaced session too: the page keeps it apart from the pane's.
+  const carryHostDraft = (from: string, next: string) => { carryComposerDraft(memorySwitch, from, next) }
   // The welcome screen puts its memory chip directly above the composer.
   const showComposerMemoryChip = isWelcomeState
   return {
     flyoutNew, panelMaximized, panelFillWidth, mobileSessionsToggle, topbarSessionsToggle, mobileNewSessionItem, switchMemoryMode, showComposerMemoryChip,
-    memorySwitching, composerOptimizing, handleOptimizingChange,
+    memorySwitching, composerOptimizing, handleOptimizingChange, carryHostDraft,
   }
 }

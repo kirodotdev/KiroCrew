@@ -35,7 +35,7 @@ const PINNED: Record<string, Counts> = {
   'src/lib/createdChatView.ts': { startMode: 0, other: 1, reason: 'forwards its caller’s arguments' },
   'src/pages/SessionsPage.tsx': { startMode: 1, other: 0 },
   'src/pages/chat-sidebar/create.ts': { startMode: 1, other: 2, reason: 'createLocalChat forwards its caller’s arguments; an app-contributed New menu row' },
-  'src/pages/chat/memoryModeSwitch.ts': { startMode: 0, other: 1, reason: 'recreate of an existing chat' },
+  'src/pages/chat/memoryModeSwitch.ts': { startMode: 0, other: 2, reason: 'recreate of an existing chat, from the main chat or a Split View pane' },
   'src/pages/chat/page/ChatEmptyState.tsx': { startMode: 1, other: 0 },
   'src/pages/chat/page/composerSend.ts': { startMode: 1, other: 0 },
   'src/pages/chat/page/launchIntake.ts': { startMode: 0, other: 1, reason: 'error hand-off' },
