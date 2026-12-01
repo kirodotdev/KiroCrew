@@ -355,9 +355,30 @@ def test_a_host_matches_whatever_its_case(granted, rows, spawned) -> None:
     result = _sdk().run(["api", "repos/o/r/pulls/7", "--hostname", "GHE.Example.Test"])
     assert result.ok
     assert spawned[-1]["env"]["GH_HOST"] == "ghe.example.test"
+    # gh is handed the host that was checked, not the app's spelling of it.
+    assert spawned[-1]["argv"][1:] == ["api", "repos/o/r/pulls/7", "--hostname", "ghe.example.test"]
     assert rows[0]["resources"] == f"{PULL} host=ghe.example.test"
     assert _sdk().run(["api", "user", "--jq", ".login"], pin_host="GitHub.com").ok
     assert spawned[-1]["env"]["GH_HOST"] == "github.com"
+
+
+#: ``"\u212a".lower()`` is ASCII ``k``: a host that only lowercases into a listed one.
+_KELVIN_HOST = "ghe.\u212airo.test"
+
+
+def test_a_host_that_is_not_ascii_is_refused(granted, rows, spawned, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.source_providers.hosts.github_hosts_blocking",
+        lambda: frozenset({"ghe.kiro.test"}),
+    )
+    assert _KELVIN_HOST.lower() == "ghe.kiro.test"
+    args = ["api", "repos/o/r/pulls/7", "--hostname", _KELVIN_HOST]
+    assert catalog.match(args, catalog.COMMAND_IDS) is None
+    assert _sdk().run(args).refused == gh_sdk.COMMAND_NOT_ALLOWED
+    pinned = _sdk().run(["api", "user", "--jq", ".login"], pin_host=_KELVIN_HOST)
+    assert pinned.refused == gh_sdk.HOST_NOT_ALLOWED
+    assert spawned == []
+    assert [r["outcome"] for r in rows] == ["denied", "denied"]
 
 
 def test_a_pin_host_of_github_com_pins_the_child_host(granted, spawned) -> None:
@@ -492,3 +513,196 @@ def test_an_adopted_copy_may_not_add_a_command() -> None:
     )
     assert widening_refusal(_manifest([USER]), baseline) is None
     assert widening_refusal(_manifest([USER, COMMENT]), baseline) == "permission_widening"
+
+
+# ── gh runs the argv that was checked ──────────────────────────────────────
+
+_SHA = "a" * 40
+
+
+def _pulls_by_state(selection: str) -> str:
+    """The copy's open pull request read of *selection*, as it builds it."""
+    return (
+        "query($owner:String!,$name:String!){"
+        " repository(owner:$owner,name:$name){"
+        "  pullRequests(states:[OPEN], first:100,"
+        "   orderBy:{field:UPDATED_AT,direction:DESC}){"
+        "   nodes{" + selection + " } } } }"
+    )
+
+
+#: One endpoint per REST shape; name placeholders carry an encoded slash and a raw ``@``.
+_ENDPOINTS = {
+    "GET user": "user",
+    "GET user/repos": (
+        "user/repos?per_page=100&sort=pushed&direction=desc"
+        "&affiliation=owner,collaborator,organization_member"
+    ),
+    "GET users/{login}/events": "users/octocat/events?per_page=100",
+    "GET repos/{owner}/{repo}": "repos/o/r",
+    "GET repos/{owner}/{repo}/issues": (
+        "repos/o/r/issues?state=open&sort=updated&direction=desc&per_page=100"
+    ),
+    "GET repos/{owner}/{repo}/issues/comments": (
+        "repos/o/r/issues/comments?sort=updated&direction=asc&per_page=100&page=1"
+    ),
+    "GET repos/{owner}/{repo}/issues/{number}": "repos/o/r/issues/5",
+    "GET repos/{owner}/{repo}/issues/{number}/timeline": "repos/o/r/issues/5/timeline?per_page=100",
+    "GET repos/{owner}/{repo}/issues/{number}/dependencies/blocked_by": (
+        "repos/o/r/issues/5/dependencies/blocked_by?per_page=100"
+    ),
+    "GET search/issues": (
+        "search/issues?q=repo%3Ao%2Fr%20is%3Aissue%20state%3Aopen"
+        "&sort=updated&order=desc&per_page=1"
+    ),
+    "GET repos/{owner}/{repo}/labels": "repos/o/r/labels?per_page=100",
+    "GET repos/{owner}/{repo}/labels/{name}": "repos/o/r/labels/kind%2fbug",
+    "GET repos/{owner}/{repo}/collaborators": "repos/o/r/collaborators?per_page=100&affiliation=all",
+    "GET repos/{owner}/{repo}/pulls": "repos/o/r/pulls?state=open&per_page=100",
+    "GET repos/{owner}/{repo}/pulls/{number}": "repos/o/r/pulls/7",
+    "GET repos/{owner}/{repo}/pulls/{number}/files": "repos/o/r/pulls/7/files",
+    "GET repos/{owner}/{repo}/pulls/{number}/reviews": "repos/o/r/pulls/7/reviews",
+    "GET repos/{owner}/{repo}/pulls/{number}/reviews/{id}/comments": (
+        "repos/o/r/pulls/7/reviews/55/comments"
+    ),
+    "GET repos/{owner}/{repo}/pulls/{number}/comments": "repos/o/r/pulls/7/comments?per_page=100",
+    "GET repos/{owner}/{repo}/pulls/{number}/merge-async/{name}": (
+        "repos/o/r/pulls/7/merge-async/abc@123"
+    ),
+    "GET repos/{owner}/{repo}/commits/{sha}/check-runs": (
+        f"repos/o/r/commits/{_SHA}/check-runs?per_page=100"
+    ),
+    "GET repos/{owner}/{repo}/commits/{sha}/status": f"repos/o/r/commits/{_SHA}/status?per_page=100",
+    "GET repos/{owner}/{repo}/actions/runs": "repos/o/r/actions/runs?per_page=20",
+    "PATCH repos/{owner}/{repo}/issues/{number}": "repos/o/r/issues/5",
+    "POST repos/{owner}/{repo}/issues/{number}/labels": "repos/o/r/issues/5/labels",
+    "DELETE repos/{owner}/{repo}/issues/{number}/labels/{name}": (
+        "repos/o/r/issues/5/labels/area%2fui%20x"
+    ),
+    "POST repos/{owner}/{repo}/issues/{number}/comments": "repos/o/r/issues/5/comments",
+    "POST repos/{owner}/{repo}/labels": "repos/o/r/labels",
+    "PATCH repos/{owner}/{repo}/pulls/{number}": "repos/o/r/pulls/7",
+    "POST repos/{owner}/{repo}/pulls/{number}/reviews": "repos/o/r/pulls/7/reviews",
+    "POST repos/{owner}/{repo}/pulls/{number}/comments/{id}/replies": (
+        "repos/o/r/pulls/7/comments/123/replies"
+    ),
+    "PUT repos/{owner}/{repo}/pulls/{number}/merge-async": "repos/o/r/pulls/7/merge-async",
+    "POST repos/{owner}/{repo}/actions/runs/{id}/cancel": "repos/o/r/actions/runs/99/cancel",
+    "POST repos/{owner}/{repo}/actions/runs/{id}/rerun": "repos/o/r/actions/runs/99/rerun",
+    "POST repos/{owner}/{repo}/actions/runs/{id}/rerun-failed-jobs": (
+        "repos/o/r/actions/runs/99/rerun-failed-jobs"
+    ),
+}
+_REPOSITORY = ["-F", "owner=o", "-F", "name=r"]
+_GRAPHQL = {
+    "GRAPHQL query repository.issues blockedBy timelineItems": [
+        "-f",
+        "query=" + catalog._DEPENDENCY_GRAPH_QUERY,
+        *_REPOSITORY,
+    ],
+    "GRAPHQL query repository.pullRequests summaries": [
+        "-f",
+        "query=" + _pulls_by_state(catalog._PR_SUMMARY_SELECTION),
+        *_REPOSITORY,
+    ],
+    "GRAPHQL query repository.pullRequests mergeStateStatus": [
+        "-f",
+        "query=" + _pulls_by_state(catalog._PR_READINESS_SELECTION),
+        *_REPOSITORY,
+    ],
+    "GRAPHQL query viewer search own open pull requests": [
+        "-f",
+        "query=" + catalog._VIEWER_PULLS_QUERY,
+        "-f",
+        "q=is:pr is:open archived:false author:@me sort:updated-desc repo:o/r",
+        "-F",
+        "n=100",
+    ],
+    "GRAPHQL mutation enablePullRequestAutoMerge": [
+        "-f",
+        "query=" + catalog._ENABLE_AUTO_MERGE,
+        "-F",
+        "pr=PR_kwDOAbc",
+        "-F",
+        "method=SQUASH",
+    ],
+    "GRAPHQL mutation disablePullRequestAutoMerge": [
+        "-f",
+        "query=" + catalog._DISABLE_AUTO_MERGE,
+        "-F",
+        "pr=PR_kwDOAbc",
+    ],
+}
+
+
+def _sample(command_id: str) -> list[str]:
+    """One argv for *command_id*, spelling its host in mixed case where it takes one."""
+    command = catalog.COMMANDS[command_id]
+    if command_id.startswith("search prs"):
+        return [
+            "search",
+            "prs",
+            "--review-requested=@me",
+            "--state=open",
+            "--sort=updated",
+            "--json",
+            catalog._REVIEW_QUEUE_FIELDS,
+            "--limit",
+            "101",
+        ]
+    if command_id in _GRAPHQL:
+        args = [*command.words, *_GRAPHQL[command_id]]
+    else:
+        args = [*command.words]
+        method = command.flags.get("--method")
+        if command.method:
+            args += ["--method", command.method]
+        elif isinstance(method, frozenset) and command_id.endswith("{name}"):
+            args += ["--method", "GET"]
+        args.append(_ENDPOINTS[command_id])
+        if command.reads_stdin:
+            args += ["--input", "-"]
+        if "--paginate" in command.flags:
+            args.append("--paginate")
+        if "--hostname" in command.flags:
+            args += ["--hostname", "GHE.Example.Test"]
+    jq = command.flags.get("--jq")
+    if isinstance(jq, frozenset):
+        args += ["--jq", sorted(jq)[0]]
+    elif jq is not None:
+        args += ["--jq", catalog._REPO_COMMENT_JQ + "}"]
+    return args
+
+
+def test_every_shape_has_a_sample() -> None:
+    assert set(_ENDPOINTS) | set(_GRAPHQL) | {"search prs --review-requested=@me"} == set(
+        catalog.COMMAND_IDS
+    )
+
+
+@pytest.mark.parametrize("command_id", catalog.COMMAND_IDS)
+def test_gh_runs_the_argv_the_check_accepted(granted, rows, spawned, command_id) -> None:
+    command = catalog.COMMANDS[command_id]
+    args = _sample(command_id)
+    matched = catalog.match(args, [command_id])
+    assert matched is not None and matched.command.id == command_id, args
+    granted["declared"] = [command_id]
+    result = _sdk().run(args, input_text="{}" if command.reads_stdin else None)
+    assert result.ok and result.command == command_id
+    [call] = spawned
+    assert call["argv"][1:] == list(matched.args)
+    assert catalog.match(list(matched.args), [command_id]).args == matched.args
+    host = matched.hostname
+    assert {r["resources"] for r in rows} == {f"{command_id} host={host or 'github.com'}"}
+
+
+def test_only_the_host_is_respelled_in_the_argv_gh_runs() -> None:
+    args = _sample("GET repos/{owner}/{repo}/pulls/{number}")
+    pull = catalog.match(args, catalog.COMMAND_IDS)
+    assert pull is not None and "ghe.example.test" in pull.args
+    assert "GHE.Example.Test" not in pull.args
+    assert [a for a in pull.args if a != "ghe.example.test"] == [
+        a for a in args if a != "GHE.Example.Test"
+    ]
+    label = _sample("DELETE repos/{owner}/{repo}/issues/{number}/labels/{name}")
+    assert catalog.match(label, catalog.COMMAND_IDS).args == tuple(label)

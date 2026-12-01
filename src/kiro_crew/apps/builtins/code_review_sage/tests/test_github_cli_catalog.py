@@ -81,6 +81,7 @@ def test_every_built_argv_is_a_declared_command(built) -> None:
     for args in built:
         matched = catalog.match(args, declared)
         assert matched is not None, f"not a declared command: {args}"
-        used.add(matched[0].id)
+        assert matched.args == tuple(args), "the copy's argv is already canonical"
+        used.add(matched.command.id)
     assert declared == catalog.declared_commands(declared)
     assert set(declared) == used

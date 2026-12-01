@@ -257,7 +257,7 @@ class GithubCliSDK:
         if matched is None:
             _audit_denied(app, resource="", reason=COMMAND_NOT_ALLOWED)
             return GithubCliResult(refused=COMMAND_NOT_ALLOWED)
-        command, hostname = matched
+        command, hostname = matched.command, matched.hostname
         if command.id not in approved:
             _audit_denied(app, resource=command.id, reason=COMMAND_NOT_APPROVED)
             return GithubCliResult(command=command.id, refused=COMMAND_NOT_APPROVED)
@@ -271,11 +271,20 @@ class GithubCliSDK:
         # Every call names its host: with neither spelling it is github.com, never the
         # default host gh would otherwise pick from its own login or environment.
         host = hostname or pin_host.lower() or GITHUB_COM
-        if (hostname and pin_host and hostname != pin_host.lower()) or host not in _listed_hosts():
+        if (
+            not pin_host.isascii()
+            or (hostname and pin_host and hostname != pin_host.lower())
+            or host not in _listed_hosts()
+        ):
             _audit_denied(app, resource=command.id, reason=HOST_NOT_ALLOWED)
             return GithubCliResult(command=command.id, refused=HOST_NOT_ALLOWED)
+        # gh runs the argv the check accepted (``matched.args``), never the app's own.
         return self._spawn(
-            command.id, list(args), host, min(float(timeout), MAX_TIMEOUT_SECS), input_text
+            command.id,
+            list(matched.args),
+            host,
+            min(float(timeout), MAX_TIMEOUT_SECS),
+            input_text,
         )
 
     def _spawn(
