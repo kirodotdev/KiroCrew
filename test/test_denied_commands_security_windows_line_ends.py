@@ -68,6 +68,14 @@ def test_on_windows_the_line_after_a_trailing_backslash_is_refused(cmd, _floor_m
     + [
         (True, "echo a \\\nssh -p 22 example.com id"),
         (True, "echo 'a \\\nssh -p 22 localhost id'"),
+        # A continuation INSIDE double quotes is folded by bash on every OS, and PowerShell
+        # and cmd keep it as string content, not a new statement, so the line after it is a
+        # command on no OS and stays allowed on Windows too. The executed-scripts row
+        # ``bash -c "printf x\<newline>s?h localhost"`` is the same shape: the self-shaped glob
+        # is a printf operand once the quoted continuation folds, not a program.
+        (True, 'echo "a \\\nssh -p 22 localhost id"'),
+        (True, 'bash -c "printf x\\\ns?h localhost"'),
+        (True, 'bash -c "printf x\\\nssh -p 22 localhost id"'),
         # Single quotes hand the script to bash, which joins the lines.
         (True, "bash -c 'echo a \\\nssh -p 22 localhost id'"),
         # Git runs this value through its own POSIX shell, which joins the lines.

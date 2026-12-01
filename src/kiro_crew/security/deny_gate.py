@@ -524,9 +524,12 @@ def _reentered_floor_hit(command: str) -> "tuple[str, str | None] | None":
 
 
 def _windows_line_ends(text: str) -> str:
-    """*text* with a newline after each backslash that escapes a newline outside single quotes,
-    where PowerShell and cmd end a statement and bash joins the lines. A body the joined reading
-    reads as data (``_heredoc_data_view``) is blanked; each body's quotes pair only inside it."""
+    """*text* with a newline after each backslash that escapes a newline while UNQUOTED, where
+    PowerShell and cmd start a new statement and bash joins the lines. A continuation inside
+    double quotes is left joined: bash folds it on every OS, and PowerShell and cmd keep it as
+    string content rather than a second statement, so the line after it is no command on any OS.
+    A body the joined reading reads as data (``_heredoc_data_view``) is blanked; each body's
+    quotes pair only inside it."""
     held = "\r" in text or any("<<" in ln and ln.endswith("\\") for ln in text.split("\n"))
     view = text if held else _submodule("argv_floor")._heredoc_data_view(text)
     spans = sorted(heredoc_text_spans(text))
@@ -535,11 +538,18 @@ def _windows_line_ends(text: str) -> str:
         outside[start:end] = [c if c == "\n" else " " for c in text[start:end]]
     parts = [(0, "".join(outside))] + [(start, text[start:end]) for start, end in spans]
     walk, ends = _submodule("shell_normalizer")._iter_shell_chars, set()
+    # A continuation genuinely inside double quotes is folded by bash on every OS, and
+    # PowerShell and cmd keep it as string content, not a new statement, so it is never a
+    # split. Read that from a straight walk of the whole text, which carries the real quote
+    # parity across ``$( )`` (the per-part walk below spaces those bodies out and can read a
+    # top-level continuation after a nested ``$( )`` as still quoted).
+    double_quoted = {s.offset for s in walk(view) if s.text == "\\\n" and s.state == 2}
     for a, p in parts:  # appended to: bash reads a double-quoted ``$( )`` body in new quotes
         for at, end, proven in _double_quoted_substitution_spans(p):
             parts.append((a + at + 2, p[at + 2 : end - proven]))
             p = p[: at + 2] + " " * len(parts[-1][1]) + p[end - proven :]
         ends |= {a + s.offset for s in walk(p) if s.text == "\\\n" and s.state != 1}
+    ends -= double_quoted
     return "".join(c + "\n" * (c == "\\" and i in ends) for i, c in enumerate(view))
 
 
