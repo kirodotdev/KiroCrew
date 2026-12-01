@@ -1134,6 +1134,10 @@ engine instead ([aws-control.md](aws-control.md)).
   machine mode, whose engine reads the host's token file; false when any of that
   cannot be worked out. A relay that kiro-cli's own login starts never
   gets the prompt. It leaves as soon as the shared status reads authenticated.
+  When the same reply says `api_key_ignored` (a `KIRO_API_KEY` is set and the
+  engine is started without it), the strip also names
+  `agent.kas_api_key_sign_in` (Settings' `ApiKeyIgnoredText`, with its setting
+  reference), since the dialog offers no key.
 - **First run offers the full-screen sign-in, with a Skip.** On a page load whose
   first resolved `GET /api/kiro-prerequisite` (one the LTS paths do not answer with
   their own screen) reported `initial_setup_complete: false`, `KiroPrerequisiteGate`

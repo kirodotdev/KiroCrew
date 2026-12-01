@@ -30,9 +30,11 @@ const CHAIN_TIMEOUT_MS = 5_000
 
 const SIGNED_OUT = { authenticated: false, provider: null, identity: null, transport: 'device' }
 
-function setup({ backend = 'kas', needs = true, moves = false, signedIn = false } = {}) {
+function setup({ backend = 'kas', needs = true, moves = false, signedIn = false, keyIgnored = false } = {}) {
   kirocrewConfig.mockResolvedValue({ agent: { acp_backend: backend } } as never)
-  kasBundleStatus.mockResolvedValue({ chat_needs_sign_in: needs, sign_in_moves_to_engine: moves } as never)
+  kasBundleStatus.mockResolvedValue(
+    { chat_needs_sign_in: needs, sign_in_moves_to_engine: moves, api_key_ignored: keyIgnored } as never,
+  )
   kasLoginStatus.mockResolvedValue(
     (signedIn ? { ...SIGNED_OUT, authenticated: true, provider: 'Google', identity: 'social' } : SIGNED_OUT) as never,
   )
@@ -57,6 +59,23 @@ describe('KiroSignInPrompt', () => {
     // Sign-in status (the dialog's flow) answers signed out: the choices show.
     expect(await screen.findByText('Continue with Google', {}, { timeout: CHAIN_TIMEOUT_MS })).toBeInTheDocument()
     expect(screen.getByTestId('kiro-sign-in-dialog')).toBeInTheDocument()
+  })
+
+  it('names the setting that signs in with a KIRO_API_KEY the engine is started without', async () => {
+    // A key user on the built-in engine with agent.kas_api_key_sign_in off: the
+    // dialog offers no key, so the strip says how to use it.
+    setup({ keyIgnored: true })
+    renderWithProviders(<KiroSignInPrompt />)
+    const hint = await screen.findByTestId('kiro-sign-in-prompt-api-key-ignored', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(hint).toHaveTextContent('To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.')
+    expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
+  })
+
+  it('names no key setting when no key is set', async () => {
+    setup()
+    renderWithProviders(<KiroSignInPrompt />)
+    expect(await screen.findByTestId('kiro-sign-in-prompt', {}, { timeout: CHAIN_TIMEOUT_MS })).toBeInTheDocument()
+    expect(screen.queryByTestId('kiro-sign-in-prompt-api-key-ignored')).toBeNull()
   })
 
   it('asks for one sign-in when kiro-cli runs the chat until Kiro Crew is signed in', async () => {
