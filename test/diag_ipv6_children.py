@@ -13,7 +13,8 @@ sometimes dies with an invalid std or capture handle. This runs the same five sp
 Each child loads ``scripts.diag_child_probe``, which records its fds, std handles and
 capture tmpfile at import, configure, sessionfinish, unconfigure and exit. Results go
 to ``$DIAG_OUT/<variant>.json``; ``python test/diag_ipv6_children.py report <dir>``
-prints the table. The tests never fail on a child failure: a failure is the data.
+prints the table. Without ``DIAG_OUT`` the JSON stays under the test's ``tmp_path``.
+The tests never fail on a child failure: a failure is the data.
 """
 
 from __future__ import annotations
@@ -30,7 +31,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 ITERATIONS = int(os.environ.get("DIAG_ITERATIONS", "40"))
-OUT = Path(os.environ.get("DIAG_OUT") or ROOT / "diag-out")
+#: Where the per-variant JSON goes; unset, it stays under the test's own tmp_path.
+DIAG_OUT = os.environ.get("DIAG_OUT")
 
 
 def _fd_info(fd):
@@ -160,8 +162,9 @@ def test_diag_nested_collection(variant, tmp_path):
         shutil.rmtree(root, ignore_errors=True)
         # Written after every iteration, so a step timeout still leaves the data.
         summary["iterations"] = iteration + 1
-        OUT.mkdir(parents=True, exist_ok=True)
-        (OUT / f"{variant}.json").write_text(json.dumps(summary, indent=1, default=repr))
+        out = Path(DIAG_OUT) if DIAG_OUT else tmp_path / "diag-out"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / f"{variant}.json").write_text(json.dumps(summary, indent=1, default=repr))
 
 
 def _report(directory: Path) -> str:
