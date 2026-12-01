@@ -1498,9 +1498,12 @@ not run it), and `prime_ceiling_projection` **seeds nothing while it is set**, l
 at WARNING: the first poll rebuilds against the unseeded baseline, reports its own hold, and
 the memo advances only once every spec is rewritten. A host **without central distribution
 has no poll**: `start_refresher` starts nothing unless the active policy names a source and
-an interval, the ceiling there is installed at boot alone (`set_context` is called by the
-platform bootstrap and by `apply_ceiling`; nothing watches `security_policy.json`), and so a
-local tightening takes effect at the next boot — and a conductor spec THAT boot's rebuild
+an interval, the gateway's ceiling there is installed at boot alone (in the gateway,
+`set_context` is called by the platform bootstrap and by `apply_ceiling`; nothing watches
+`security_policy.json`), and so a local tightening takes effect at the gateway's next boot (a
+spawned app backend that runs no boot, on a profile other than standalone, binds it earlier, at
+its SDK names' next call: `bootstrap.resolve_context_unbooted`) — and a conductor spec THAT
+boot's rebuild
 held would keep the previous ceiling's list for the process lifetime, with the hook never
 called. `agent.retry_held_conductor_specs` is that host's retry: the gateway's **hourly
 maintenance wake** (the loop that already hosts the scratch, work-root and session-dir sweeps
@@ -1918,7 +1921,7 @@ An LTS build always enters the central tier, and that includes a Kiro Crew MCP s
 | Marker | "Started by the launcher" is `KIROCREW_SANDBOX_ACTIVE`. `cli.main` and `mcp_entry` drop it at start, so they note it first. It picks where the ceiling comes from, never whether one applies: a child that clears it tries to fetch, which the sandbox denies. | `sandbox_launch_mark` |
 | Sandbox | Every sandboxed spawn of an LTS build lifts `policy_cache` the way an app backend's spawn does, and the plan keeps a lifted cache read-only (`sandbox_plan.is_policy_cache_dir`). The vault, `kas` and every other credential path stay hidden. `policy_cache` is pre-created, so its seal has a target before the first fetch. | `sandbox_tiers.enterprise_policy_cache_view`, `sandbox_wrap.wrap_argv` |
 
-The cache holds no credential: `policy.json` is the document the agent is already governed by, `policy.meta.json` carries a digest of the build's fixed source plus the fetch validators, and `policy.lock` is empty. A long-running child keeps the ceiling it booted with until its session restarts. An oss build is unchanged: the cache stays hidden and nothing is cache-only without the flag.
+The cache holds no credential: `policy.json` is the document the agent is already governed by, `policy.meta.json` carries a digest of the build's fixed source plus the fetch validators, and `policy.lock` is empty. A long-running child keeps the ceiling it booted with until its session restarts; an app backend that runs no boot on a profile other than standalone instead recomposes at its next SDK call after the cache document changed (`bootstrap.resolve_context_unbooted`). An oss build is unchanged: the cache stays hidden and nothing is cache-only without the flag.
 
 ## Policy authenticity (`identity.signature`)
 

@@ -228,7 +228,19 @@ provider reaches that process.
 Steps 4 and 5 and the STT re-read do not run, so such a process registers no ACP
 backend, narrows nothing and registers no publish provider, and `_BOOTED` stays unset:
 a later `boot_platform` still boots in full. A refused composition raises
-`PlatformCompositionError` and installs nothing.
+`PlatformCompositionError` and installs nothing. The context it installed is
+remembered with a `stat` stamp of the policy's source files (the home policy, the
+`KIROCREW_SECURITY_POLICY` file, the central cache document, the admission trust root;
+the cache metadata only while the last recompose failed), taken before each compose:
+a later call that sees the stamp move recomposes under `_BOOT_LOCK` the same way and
+installs the result only when its `governance` differs, so the process's next SDK call
+binds a changed ceiling. A refused recompose keeps the installed context, logs one
+warning with the exception class only, and is retried when a source file moves again
+(while it fails, the cache metadata counts too, so a central source's unchanged poll
+retries it, at most once per refresh interval). Since it runs boot's gates, an
+unrecoverable profile file makes it refuse, while a gateway adopting a central push binds
+the new ceiling (`apply_ceiling` skips that refusal). A context anything else installed is
+never recomposed.
 
 The MCP gateway daemon, which runs no boot and no policy refresh, installs no context
 at all. Before each shared-backend wrap (`backend._sandboxed_backend_argv`) it calls

@@ -604,8 +604,10 @@ def governance_generation() -> int:
 def set_context(ctx: PlatformContext) -> None:
     """Install the process-global active context (called once at boot).
 
-    Also called by ``policy_distribution.apply_ceiling`` when a centrally-fetched
-    policy replaces the ceiling mid-session — the one supported post-boot install.
+    Also called after boot by ``policy_distribution.apply_ceiling`` when a
+    centrally-fetched policy replaces the ceiling mid-session, and by
+    ``bootstrap.resolve_context_unbooted`` when it recomposes the context it
+    installed after a policy file changed.
     """
     _install(ctx)
 

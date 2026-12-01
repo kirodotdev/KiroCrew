@@ -11594,7 +11594,10 @@ sandbox chokepoint; `publish_denied_reason`, the publish ceiling) first call
 `platform.bootstrap.resolve_context_unbooted` (the async names on a worker thread),
 after their own argument checks and before the control runs. An installed context
 (the gateway's, an in-process app's, a backend that booted itself) and the standalone
-default are kept as they are. Otherwise the context is composed and checked by boot's
+default are kept as they are; only the context `resolve_context_unbooted` installed
+itself is composed again, on the first call after one of the policy's source files
+changed, and a refused recompose keeps it
+([platform-context](platform-context.md#boot-sequence)). Otherwise the context is composed and checked by boot's
 own steps (`_composed_and_checked`: companion discovery behind the admission gate, the
 contract version, the security floor and every ceiling gate), because the edition's
 sandbox dirs, credential patterns and ceiling are the companion's and come from nowhere
