@@ -212,11 +212,15 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``security.argv_floor_self_service`` (``security.argv_floor_self`` sits at the line
 #: cap), which the facade imports with the rest of its owners; the module count rose by
 #: that one file and nothing new loads.
+#: Raised by 1 for all four servers: the credential-mint floor's product self-invocation
+#: recognizer lives in its own ``kiro_crew.security.shell_normalizer_self``, below both the
+#: shell reader and ``argv_floor_self`` and importing neither, so both read one recognizer; the
+#: security package loads before the list, so it cannot move behind it, and nothing else loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 523,
-    "mcp-cron": 386,
-    "mcp-guide": 380,
-    "mcp-mate": 383,
+    "mcp-core": 524,
+    "mcp-cron": 387,
+    "mcp-guide": 381,
+    "mcp-mate": 384,
     "mcp-work": 382,
     "mcp-panel": 457,
     "mcp-dashboard": 384,

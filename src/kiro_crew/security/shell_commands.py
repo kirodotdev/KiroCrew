@@ -17,9 +17,11 @@ that command keeps one :data:`SUBST` step in its place.
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from typing import Callable, NamedTuple
 
 from . import shell_normalizer as _shell
+from . import shell_normalizer_programs as _programs
 from . import shell_normalizer_walk as _walk
 
 # One gate call's payloads per frame text are kept in ``_CALL_VIEWS`` under the plain
@@ -30,6 +32,30 @@ from .call_views import (  # noqa: F401  (also served to importers)
     sharing_views,
 )
 from .deny_gate_nesting import _MAX_SUBSTITUTION_DEPTH
+
+#: The call-view key under which the payload walk records that its rejoin-budget fail-close
+#: fired, so the deny gate can tell a refusal that is ONLY that synthetic frame from a mint.
+_REJOIN_BUDGET_INCOMPLETE = "__rejoin_budget_incomplete__"
+
+#: While set, the payload walk hands out its frames without the synthetic rejoin-budget frame,
+#: so the deny gate can re-ask the mint check whether any REAL frame mints.
+_WITHOUT_REJOIN_BUDGET_FRAME: "ContextVar[bool]" = ContextVar("without_rejoin_budget_frame")
+
+
+class _RejoinBudgetFrame(list):  # type: ignore[type-arg]
+    """The synthetic ``kirocrew token`` frame the rejoin-budget fail-close emits, marked so the
+    walk can leave it out when :data:`_WITHOUT_REJOIN_BUDGET_FRAME` is set."""
+
+
+def _mark_rejoin_budget_incomplete() -> None:
+    """Record, in this gate call's view cache, that the rejoin-budget fail-close fired. The deny
+    gate then re-runs the mint check without the synthetic frame and reports the refusal as
+    ``credential-exfil-rejoin-budget-incomplete`` only when no real frame mints; the verdict is
+    unchanged either way."""
+    views = _CALL_VIEWS.get()
+    if views is not None:
+        views[_REJOIN_BUDGET_INCOMPLETE] = True
+
 
 #: The step standing for a substitution read on its own: it may expand to nothing.
 SUBST = "\1"
@@ -621,7 +647,7 @@ def xargs_handed_on(head: str) -> "list[str]":
             if past == 2:
                 break
             past = 1
-        elif past == 1 and _shell._program_basename(word) == "xargs":
+        elif past == 1 and _programs._program_basename(word) == "xargs":
             past = 2
         elif past == 2 and not word.startswith("-"):
             past = 0  # the program itself is not handed on

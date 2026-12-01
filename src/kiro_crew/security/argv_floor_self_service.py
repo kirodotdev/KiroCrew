@@ -18,8 +18,10 @@ from __future__ import annotations
 from fnmatch import fnmatchcase
 
 from . import shell_normalizer as _shell_normalizer
-from .argv_floor_self import _self_cli_operands, _self_floor_can_fire, _self_subcommand_frames
+from . import shell_normalizer_programs as _programs
+from .argv_floor_self import _self_floor_can_fire, _self_subcommand_frames
 from .shell_normalizer import _argv_programs, _data_consumer_exempt
+from .shell_normalizer_self import _self_cli_operands
 
 #: The service managers whose verbs this floor reads.
 _SERVICE_MANAGER_PROGRAMS: frozenset[str] = frozenset({"systemctl", "launchctl"})
@@ -182,7 +184,7 @@ def _is_self_service_manager_stop(text_lower: str) -> bool:
         programs = _argv_programs(tokens)
         disqualified: "bool | None" = None
         for i, token in enumerate(tokens):
-            manager = _shell_normalizer._program_basename(token)
+            manager = _programs._program_basename(token)
             if manager not in _SERVICE_MANAGER_PROGRAMS:
                 continue
             if disqualified is None:

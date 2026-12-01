@@ -1019,6 +1019,24 @@ def is_denied(
         floor_hit = _windows_ssh_self_hit(lower, tool_name, floor_enabled)
     if floor_hit is not None:  # never waived: a self-guard rule (``_DenyWaiver``)
         rule_id, floor_pattern = floor_hit
+        # A credential-mint hit that is ONLY the synthetic rejoin-budget frame reports as an
+        # incomplete analysis, not a kirocrew-token mint. When the payload walk recorded that
+        # fail-close in this call's view cache, the mint check runs again with that one frame
+        # left out (the walk itself is cached, so only the matching repeats); if any real frame
+        # still mints, the mint rule stays. The verdict is unchanged either way.
+        if rule_id == "credential-exfil-kirocrew-token":
+            from .call_views import _CALL_VIEWS
+            from .shell_commands import _REJOIN_BUDGET_INCOMPLETE, _WITHOUT_REJOIN_BUDGET_FRAME
+
+            _views = _CALL_VIEWS.get()
+            if _views is not None and _views.get(_REJOIN_BUDGET_INCOMPLETE):
+                _skip = _WITHOUT_REJOIN_BUDGET_FRAME.set(True)
+                try:
+                    _real = _submodule("argv_floor")._is_credential_mint(lower, raw_text=tool_name)
+                finally:
+                    _WITHOUT_REJOIN_BUDGET_FRAME.reset(_skip)
+                if not _real:
+                    rule_id, floor_pattern = "credential-exfil-rejoin-budget-incomplete", None
         # The kill floor derives its matched target's offsets so the diagnostic
         # points at the token, not the whole command.  Offsets index ``lower`` and
         # the diagnostic renders ``tool_name``, so a width-changing lowercase

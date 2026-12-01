@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from .call_views import once_per_call
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 
 #: Any one of these in a view means it is not a single plain command: it can
@@ -131,6 +131,73 @@ _LOCAL_ASSIGN_RE = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z", re.DOTALL)
 
 
 _VAR_USE_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+# ``${VAR:0}`` / ``${VAR^^}`` / ``${VAR/x/y}`` and friends TRANSFORM a variable's own
+# value.  The ``:-``/``:+``/``:=``/``:?`` default forms are deliberately NOT matched here --
+# those carry a literal of their own and are handled by ``_resolve_param_defaults``.
+_PARAM_TRANSFORM_RE = re.compile(r"\$\{([A-Za-z_]\w*)(?::(?![-+=?])[^}]*|[#%^,/@][^}]*)\}")
+# A RHS that is EXACTLY one variable reference (plain, braced, transform, or ``${!V}``
+# indirection), which marks a whole-value alias apart from a concatenation
+# (``_aliased_operand``).
+_WHOLE_VALUE_REF_RE = re.compile(
+    r"\$([A-Za-z_]\w*)|\$\{(?:!(?P<ind>[A-Za-z_]\w*)|([A-Za-z_]\w*)(?::(?![-+=?])[^}]*|[#%^,/@][^}]*|)?)\}"
+)
+# ``${!VAR}`` expands to the value of the variable NAMED by ``VAR`` -- one more hop
+# than ``${VAR}``, through the same table.
+_INDIRECT_VAR_USE_RE = re.compile(r"\$\{!([A-Za-z_][A-Za-z0-9_]*)\}")
+
+#: The operand glued after a redirection operator (``<<<token``/``cat<<<token`` -> ``token``),
+#: longest operator first, so the fail-closed verb read sees a verb a here-string hides in a word.
+_REDIR_OPERAND_RE = re.compile(r"(?:<<<|<<|<|>>|>)([a-z0-9_.:/\\-]*)")
+
+
+def _merge_carry(a: "dict | None", b: "dict | None") -> "dict | None":
+    """Union two frame carries over ALL THREE facets, so a descended ``eval`` / ``-c``
+    payload inherits both the parent frame's bindings and its own alternative-frame
+    bindings: a program named in the outer frame and a verb named in the inner frame both
+    reach the inner script (``export P=$(…kirocrew); bash -c "T=$(…token); eval \\"$P $T\\""``).
+    ``b`` (the nearer frame) wins a per-name clash on the value dicts."""
+    if not a:
+        return b
+    if not b:
+        return a
+    av, bv = a.get("values") or {}, b.get("values") or {}
+    ap, bp = a.get("program_only") or set(), b.get("program_only") or set()
+    ao, bo = a.get("operand") or {}, b.get("operand") or {}
+    return {
+        "values": {**av, **bv},
+        "program_only": set(ap) | set(bp),
+        "operand": {**ao, **bo},
+    }
+
+
+def _unquoted_ref_names(command: str) -> "set[str]":
+    """Names referenced as an UNQUOTED expansion in *command*, in every form the resolver
+    reads: plain ``$NAME`` / ``${NAME}``, a transform ``${NAME:0}`` / ``${NAME^^}``, and the
+    source of an indirection ``${!NAME}``. An unquoted expansion word-splits in the shell, so
+    a multi-word value bound to such a name splits into its own words (``$X`` and ``eval
+    "${X:0}"`` both run ``kirocrew token``); a double-quoted ``"$NAME"`` stays one word and
+    does not (``kirocrew token`` is one argv word, no mint)."""
+    state_at: "dict[int, int]" = {}
+    for step in _iter_shell_chars(command):
+        for k in range(len(step.text)):
+            state_at[step.offset + k] = step.state
+    names: "set[str]" = set()
+    for m in _VAR_USE_RE.finditer(command):
+        if state_at.get(m.start(), 0) == 0:
+            names.add(m.group(1) or m.group(2))
+    for regex in (_PARAM_TRANSFORM_RE, _INDIRECT_VAR_USE_RE):
+        for m in regex.finditer(command):
+            if state_at.get(m.start(), 0) == 0:
+                names.add(m.group(1))
+    return names
+
+
+#: Builtins whose simple command produces NO output, so their argument words never reach
+#: a command substitution's captured value: ``$(: kirocrew)`` and ``$(true kirocrew)``
+#: print nothing, so neither names a facet of what ``$X`` would run.
+_NO_OUTPUT_COMMANDS = frozenset({":", "true", "false", "test", "[", "[["})
 
 
 _COMPUTED_VALUE_RE = re.compile(r"\$\(|`|\$\{[^}]*\}")
@@ -1134,6 +1201,37 @@ def _matching_close_backtick(text: str, start: int) -> "tuple[int, bool]":
     return (len(text), False)
 
 
+def _assignment_word_bodies(value: str, pos: int) -> "list[str]":
+    """Every ``$( )`` and backtick body of the assignment word that starts at *pos*, in
+    order: bash runs all of them (``T=$(true)$(: "'"; echo token)`` prints ``token``). The
+    word ends at an unquoted blank or operator; each body is read with its own closers (a
+    fresh quote state). An unproven close reads the whole remainder and ends the word."""
+    bodies: "list[str]" = []
+    dquote = False
+    while pos < len(value):
+        if value.startswith("$(", pos) and not value.startswith("$((", pos):
+            end, proven = _matching_close_paren(value, pos + 2, (0, False))
+            bodies.append(value[pos + 2 : end - 1] if proven else value[pos + 2 :])
+        elif value[pos] == "`":
+            end, proven = _matching_close_backtick(value, pos + 1)
+            bodies.append(value[pos + 1 : end - 1] if proven else value[pos + 1 :])
+        elif value[pos] == '"':
+            dquote, end, proven = not dquote, pos + 1, True
+        elif value[pos] == "'" and not dquote:
+            close = value.find("'", pos + 1)
+            end, proven = (close + 1, True) if close >= 0 else (len(value), False)
+        elif value[pos] == "\\":
+            end, proven = pos + 2, True
+        elif not dquote and (value[pos].isspace() or value[pos] in ";&|<>()"):
+            break
+        else:
+            end, proven = pos + 1, True
+        if not proven:
+            break
+        pos = end
+    return bodies
+
+
 def _backtick_closer(source: str, start: int) -> int:
     """Index of the backtick that CLOSES a substitution opened before *start*.
 
@@ -1173,6 +1271,45 @@ def _resolved_word_view(word: str) -> str:
     default), so callers search the BARE word too -- this view is additive.
     """
     return _debracket(_EMPTY_SUBST_RE.sub("", _resolve_param_defaults(word)))
+
+
+def _double_quoted_payloads(
+    source: str, operands: set[str], word: Callable[[str], str]
+) -> list[str]:
+    """The script of each double-quoted ``-c`` / ``eval`` operand in *source* that holds a
+    backslash escape, as bash hands it on: inside double quotes bash removes the ``\\`` before
+    ``$``, `` ` ``, ``"``, ``\\`` and a newline, so ``bash -c "T=\\$(echo token)"`` runs
+    ``T=$(echo token)``. The word splitter keeps ``\\$``, which hides the substitution.
+
+    *operands* are the payloads the caller's payload finder took from the frame's argv, and
+    *word* is how its splitter reads one double-quoted span. Each operand holding a span's
+    reading is returned with that part as bash hands it on, so a glued ``)`` or ``''`` stays
+    as written. With no operand nothing is walked."""
+    found: list[str] = []
+    if not operands:
+        return found
+    spans: list[tuple[str, str]] = []
+    start = None
+    prev_state = 0
+    for step in _iter_shell_chars(source):
+        if step.state == 2 and prev_state == 0 and step.char == '"':
+            start = step.offset + 1
+        elif step.state == 0 and prev_state == 2 and start is not None:
+            raw = source[start : step.offset]
+            if "\\" in raw:
+                # A backslash-newline is a line continuation and is dropped whole.
+                handed = re.sub(r'\\([$`"\\\n])', lambda m: m[1].strip("\n"), raw)
+                spans.append((word(raw), handed))
+            start = None
+        prev_state = step.state
+    for operand in operands:
+        read = operand
+        for written, handed in spans:
+            if written and written in read:
+                read = read.replace(written, handed, 1)
+        if read != operand:
+            found.append(read)
+    return found
 
 
 def _split_brace_alternatives(body: str) -> "list[str]":
@@ -1593,3 +1730,11 @@ _EMPTY_QUOTE_RE = re.compile(r'""|\'\'')
 
 # Regex for $HOME or ${HOME} variable expansion.
 _HOME_VAR_RE = re.compile(r"\$\{HOME\}|\$HOME", re.IGNORECASE)
+
+
+def _subshell_bodies(command: str) -> "list[tuple[str, int, list[str]]]":
+    """Re-exported from ``shell_normalizer_subshell`` (split out to stay under the line cap);
+    kept importable here because callers and tests reach it through ``_walk``."""
+    from .shell_normalizer_subshell import _subshell_bodies as _impl
+
+    return _impl(command)
