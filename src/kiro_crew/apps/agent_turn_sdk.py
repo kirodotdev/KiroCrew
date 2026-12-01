@@ -55,9 +55,11 @@ it fixes the parts an app must not choose:
   session id), and :meth:`AgentTurnSDK.run` refuses, before any session opens,
   a key whose entry names another app. An entry that names none predates the
   field: only the longest installed app whose prefix covers the key may resume
-  it, and it is stamped that app's (:func:`_legacy_owner_denial`). The SDK is
-  not a boundary against the app's own in-gateway Python, which could reach the
-  manager anyway.
+  it, and it is stamped that app's (:func:`_legacy_owner_denial`). The session
+  allocation checks the owner again before it reads the saved session id and
+  before it records a new one, so a race with another app's start refuses too.
+  The SDK is not a boundary against the app's own in-gateway Python, which could
+  reach the manager anyway.
 
 Present on ``ctx.turns`` only when the manifest declares
 ``permissions.agentTurns``. The session manager and the gate are looked up on
@@ -486,9 +488,16 @@ class AgentTurnSDK:
         # them) judge under the same app. ``crew_agent=""`` states the template
         # namespace: without it the crew-namespace fallback makes a name that is
         # also a ``config.agents`` key that Bot's session (resolve_crew_identity).
-        provider, is_new, _resumed = await sessions.get_or_create(
-            key, agent=asked, crew_agent="", owning_app=self._app
-        )
+        from kiro_crew.session_map_selection import AppConversationRefused
+
+        try:
+            provider, is_new, _resumed = await sessions.get_or_create(
+                key, agent=asked, crew_agent="", owning_app=self._app
+            )
+        except AppConversationRefused as exc:
+            # The allocation's own check: another app's session took the key after
+            # the one above, or the map stopped being readable.
+            raise self._refuse(agent, str(exc), by="key ownership") from exc
         try:
             running = await self._require_recorded_agent(sessions, key, asked)
             # Only a turn on one of the app's own agents may follow the gateway's

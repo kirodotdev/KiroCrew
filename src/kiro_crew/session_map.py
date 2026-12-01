@@ -37,6 +37,7 @@ from kiro_crew.messaging.link import (  # noqa: F401
 from kiro_crew.messaging.privacy_mode import PRIVACY_LRU_MAX, needs_tightening
 from kiro_crew.sel import _infer_source, sel
 from kiro_crew.session_map_links import ConversationOwnershipConflict  # noqa: F401
+from kiro_crew.session_map_selection import AppConversationRefused  # noqa: F401
 from kiro_crew.session_map_store import (  # noqa: F401
     _MAP_LOCK,
     _P,

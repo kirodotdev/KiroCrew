@@ -8799,13 +8799,19 @@ core session. The separator is a plain `-`, so app `x` can spell a key of app
 a stateless prefix, so it resumes its native conversation across restarts. The
 session map therefore records the app each conversation was opened under: the
 entry's `owning_app` field (`session_map_selection.OWNING_APP_FIELD`), stamped by
-`get_or_create` beside the session id when the allocation names its `owning_app`, as
-`run` does (`SessionMap.stamp_app_owner`, written once, never over another app's).
-Before any session opens, `run` asks the live map whose the key is
-(`_require_key_owner`, through `SessionMap.app_owner`): no entry is a new
+`get_or_create` beside the session id when the allocation names its `owning_app` for
+one of that app's own keys, as `run` does (`SessionMap.stamp_app_owner`, written once,
+never over another app's). Before any session opens, `run` asks the live map whose the
+key is (`_require_key_owner`, through `SessionMap.app_owner`): no entry is a new
 conversation; this app's entry runs; another app's is refused ("refused by key
 ownership: session key ... belongs to another app"); and a map that cannot say
-refuses. An entry with no `owning_app` was written before the field: it is resumed
+refuses, including one whose file could not be read (`app_owner` raises while
+`writes_refused()` holds). The allocation asks again
+(`session_map_selection.require_app_conversation`), before it reads the key's saved
+session id and under its registration lock before it records one, so two apps racing
+for one fresh key cannot leave one app's session recorded under the other's owner;
+`run` turns that `AppConversationRefused` into the same refusal and denial row
+([session](session.md), "The app a conversation belongs to"). An entry with no `owning_app` was written before the field: it is resumed
 only when this app is the longest installed app whose `<name>-` prefix covers the
 key (`_legacy_owner_denial`: every covering name is probed for a regular
 `installed.json`, this app's included, and an unreadable record refuses), and it is

@@ -6,8 +6,10 @@ name may contain ``-``, so a key alone does not say whose it is: ``review-follow
 app ``review``'s id ``followup-x`` and app ``review-followup``'s id ``x``. The field is written
 once, beside the session id, when an allocation that names its app records that id
 (``session_allocation_parts.get_or_create``), and :mod:`kiro_crew.apps.agent_turn_sdk` refuses a
-turn on a key whose entry names another app. An entry without it predates the field; the SDK
-decides which app such an entry is and stamps it (:func:`stamp_app_owner`). The per-thread agent
+turn on a key whose entry names another app. The allocation itself refuses such a key too
+(:func:`require_app_conversation`), before it reads the key's saved session id and again under its
+registration lock before it records one. An entry without the field predates it; the SDK decides
+which app such an entry is and stamps it (:func:`stamp_app_owner`). The per-thread agent
 and project overrides a channel command records live here too. New work on what a conversation
 is recorded as belonging to, or running as, goes here.
 
@@ -38,12 +40,28 @@ OWNING_APP_FIELD = "owning_app"
 UNREADABLE_OWNER = "<unreadable>"
 
 
+class AppConversationRefused(PermissionError):
+    """An allocation for one app named a key whose saved conversation another app opened.
+
+    Also raised when the map cannot say whose the key is. Raised before anything is
+    written, so the entry is left as it was.
+    """
+
+
+# Named by the path callers import it from, as the facade's other moved names are.
+AppConversationRefused.__module__ = "kiro_crew.session_map"
+
+
 def app_owner(self: SessionMap, key: str) -> str | None:
     """The app *key*'s entry is recorded as belonging to; ``""`` when it names none.
 
     ``None`` when the map holds no entry for *key*. Resolved through the same alias folds as
-    :meth:`SessionMap.get`. An in-memory probe: no disk I/O, nothing pruned or saved.
+    :meth:`SessionMap.get`. An in-memory probe: no disk I/O, nothing pruned or saved. Raises
+    ``RuntimeError`` while the map file could not be read (:meth:`SessionMap.writes_refused`):
+    the entries in memory are then not the file's, so no answer here would be the key's.
     """
+    if self.writes_refused():
+        raise RuntimeError("the session map file could not be read, so no key's owner is known")
     _matched, entry = self._resolve_alias(key)
     if not entry:
         return None
@@ -72,6 +90,24 @@ def stamp_app_owner(self: SessionMap, key: str, app: str) -> bool:
     entry[OWNING_APP_FIELD] = app
     self._save()
     return True
+
+
+def require_app_conversation(session_map: SessionMap, key: str, app: str) -> None:
+    """Raise :class:`AppConversationRefused` unless *key*'s conversation may be *app*'s.
+
+    For an allocation of one of *app*'s own keys (``<app>-<id>``): an entry another app owns
+    is refused, and so is a map that cannot say (:func:`app_owner` raising). No entry, and an
+    entry that names no app, pass: the agent-turn SDK has already decided an unowned entry
+    before it allocates. Reads only; never writes the entry.
+    """
+    try:
+        owner = session_map.app_owner(key)
+    except Exception as exc:
+        raise AppConversationRefused(
+            f"whose session key {key!r} is could not be read from the session map"
+        ) from exc
+    if owner not in (None, "", app):
+        raise AppConversationRefused(f"session key {key!r} belongs to another app")
 
 
 # Per-thread overrides set by a channel's ``!agent`` / ``!project`` commands. Stored on the

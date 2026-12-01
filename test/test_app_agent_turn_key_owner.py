@@ -264,3 +264,110 @@ async def test_a_session_start_records_its_app_beside_the_id(monkeypatch, owning
         assert mgr._session_map.app_owner(KEY) == owning_app
     finally:
         await mgr.close_all()
+
+
+# ── the allocation's own check, and a map that could not be read ───────────
+
+
+def _manager_with(factory: Any) -> Any:
+    from kiro_crew import session
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    return session.SessionManager(KiroCrewConfig(), provider_factory=factory)
+
+
+@pytest.mark.asyncio
+async def test_an_allocation_refuses_another_apps_key_before_reading_its_saved_id():
+    from test_session import _mock_provider_factory
+
+    from kiro_crew.session_map import AppConversationRefused
+
+    started: list[Any] = []
+    inner = _mock_provider_factory()
+
+    def factory(*args: Any, **kwargs: Any) -> Any:
+        started.append(kwargs)
+        return inner(*args, **kwargs)
+
+    mgr = _manager_with(factory)
+    try:
+        mgr._session_map.set(KEY, "sid-longer")
+        mgr._session_map.stamp_app_owner(KEY, LONG)
+        with pytest.raises(AppConversationRefused, match="belongs to another app"):
+            await mgr.get_or_create(KEY, agent="a1", owning_app=SHORT)
+        assert started == []
+        assert (mgr._session_map.mapped_sid(KEY), mgr._session_map.app_owner(KEY)) == (
+            "sid-longer",
+            LONG,
+        )
+    finally:
+        await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_another_apps_session_raced_records_nothing_over_it():
+    """Another app's session took the key while this start ran: registration refuses it."""
+    from test_session import _mock_provider_factory
+
+    from kiro_crew.session_map import AppConversationRefused
+
+    inner = _mock_provider_factory()
+    holder: dict[str, Any] = {}
+
+    def factory(*args: Any, **kwargs: Any) -> Any:
+        # The other app's session registers and records the key during this start.
+        smap = holder["mgr"]._session_map
+        smap.set(KEY, "sid-shorter")
+        smap.stamp_app_owner(KEY, SHORT)
+        return inner(*args, **kwargs)
+
+    mgr = _manager_with(factory)
+    holder["mgr"] = mgr
+    try:
+        with patch.object(mgr, "_dispatch_hard_kill") as hard_kill:
+            with pytest.raises(AppConversationRefused, match="belongs to another app"):
+                await mgr.get_or_create(KEY, agent="a1", owning_app=LONG)
+        assert hard_kill.call_count == 1
+        assert not mgr.has_session(KEY)
+        assert (mgr._session_map.mapped_sid(KEY), mgr._session_map.app_owner(KEY)) == (
+            "sid-shorter",
+            SHORT,
+        )
+    finally:
+        await mgr.close_all()
+
+
+def test_the_sdk_refuses_and_audits_an_allocation_that_refused_the_key(smap, denials):
+    from kiro_crew.session_map import AppConversationRefused
+
+    class _Refusing(_Manager):
+        async def get_or_create(self, key: str, agent: str | None = None, **kwargs: Any):
+            raise AppConversationRefused(f"session key {key!r} belongs to another app")
+
+    _refused(LONG, _Refusing(smap), "belongs to another app")
+
+    _one_denial(denials, LONG)
+
+
+def test_a_map_whose_file_could_not_be_read_refuses(tmp_path, denials):
+    import errno
+
+    from kiro_crew import session_map_store
+
+    (tmp_path / "session_map.json").write_text("{}", encoding="utf-8")
+
+    def _eio(*_args: object, **_kwargs: object) -> bytes:
+        raise OSError(errno.EIO, "read failed")
+
+    with (
+        patch("kiro_crew.session_map.config_dir", return_value=tmp_path),
+        patch.object(session_map_store, "read_bytes_with_retry", _eio),
+    ):
+        unread = SessionMap()
+    assert unread.writes_refused() is True
+    with pytest.raises(RuntimeError, match="could not be read"):
+        unread.app_owner(KEY)
+
+    _refused(LONG, _Manager(unread), "could not be read")
+
+    _one_denial(denials, LONG)

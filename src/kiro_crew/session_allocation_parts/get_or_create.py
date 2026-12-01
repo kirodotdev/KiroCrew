@@ -92,6 +92,7 @@ from kiro_crew.session_allocation_parts.scratch_cwd import (  # noqa: F401 (re-e
     _stored_cwd_is_hidden_scratch,
 )
 from kiro_crew.session_lifecycle import adopt_parked_queue, allocation_identity
+from kiro_crew.session_map_selection import require_app_conversation
 from kiro_crew.start_priority import (
     START_QUEUE_COLD_START,
     START_QUEUE_LOG_MIN_MS,
@@ -841,6 +842,10 @@ async def _get_or_create_impl(
         or key in constants.stateless_keys
         or any(key.startswith(prefix) for prefix in constants.stateless_prefixes)
     ) and not owner._is_continuable_key(key)
+    # An app's own ``<app>-<id>`` key: asked here and at registration whose it is.
+    app_keyed = bool(owning_app) and not is_stateless and key.startswith(f"{owning_app}-")
+    if app_keyed:
+        require_app_conversation(owner._session_map, key, owning_app)
     if not is_stateless:
         resume_sid = owner._session_map.get(key)
         if not resume_sid:
@@ -1661,6 +1666,8 @@ async def _get_or_create_impl(
             # and ``get_or_create`` allocates again once the fence has
             # lifted, so the request lands under the recorded key.
             self._refuse_if_ending(key, _reservation)
+            if app_keyed:
+                require_app_conversation(owner._session_map, key, owning_app)
             # Through the spawn door's far side: from here to the end of
             # this lock hold there is no await, and the process is either
             # published below (visible to any map read) or a won race's
@@ -1839,7 +1846,7 @@ async def _get_or_create_impl(
                             cwd=provider_cwd,
                             kas_memory="",
                         )
-                if owning_app and not is_stateless:
+                if app_keyed:
                     # Beside the id just recorded: the app this conversation is (``ctx.turns``).
                     owner._session_map.stamp_app_owner(key, owning_app)
 
