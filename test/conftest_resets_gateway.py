@@ -16,7 +16,8 @@ from conftest_guards import per_test_guard
 def _forget_stub_agent_bindings():
     """Start each test with no agent bound to any stub session token.
 
-    ``mcp_gateway.claim._BOUND_AGENTS`` (what the gateway re-sends with each claim)
+    ``mcp_gateway.claim._BOUND_AGENTS`` (what the gateway re-sends with each claim),
+    ``mcp_gateway.claim._SENT_CLAIMS`` (the claims it replays to a restarted daemon)
     and ``mcp_gateway.daemon.identity._AGENT_BINDINGS`` (what the daemon serves a
     stub's declared env by) are process-wide, and tests reuse tokens, so one test's
     binding would grant an agent to, or send a frame for, the next test's stub.
@@ -35,6 +36,7 @@ def _forget_stub_agent_bindings():
         for name, table in (
             ("kiro_crew.mcp_gateway.claim", "_BOUND_AGENTS"),
             ("kiro_crew.mcp_gateway.claim", "_CONFINED_BINDINGS"),
+            ("kiro_crew.mcp_gateway.claim", "_SENT_CLAIMS"),
             ("kiro_crew.mcp_gateway.daemon.identity", "_AGENT_BINDINGS"),
             ("kiro_crew.mcp_gateway.daemon.identity", "_CONFINED_RUNTIMES"),
             ("kiro_crew.mcp_gateway.daemon.identity", "_CONFINED_TOKENS"),

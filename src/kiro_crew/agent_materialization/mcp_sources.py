@@ -14,7 +14,6 @@ App ownership is read from the manifests that mint the keys
 from __future__ import annotations
 
 import functools
-import hashlib
 import itertools
 import json
 import os
@@ -27,6 +26,7 @@ from kiro_crew import agent as agent_mod
 from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
 from kiro_crew.agent_materialization import auto_approve, mcp_aliases
+from kiro_crew.agent_spec_format import mcp_file_digest
 from kiro_crew.env import (
     MCP_PATH_HINT,
     dedup_path,
@@ -540,7 +540,7 @@ def sources_fingerprint() -> tuple[tuple[str, bytes | None], ...]:
     answer: list[tuple[str, bytes | None]] = []
     for path in user_mcp_files():
         try:
-            digest: bytes | None = hashlib.sha256(Path(path).read_bytes()).digest()
+            digest: bytes | None = mcp_file_digest(Path(path).read_bytes())
         except OSError:
             digest = None
         answer.append((str(path), digest))

@@ -524,7 +524,17 @@ review dialog or folder question for such a server.
   switched back on with nothing new to share, applies without one. An unrelated
   spec edit restarts nothing.
   A launch is keyed by its declaring file too, so the same server added to one
-  more agent counts as a change. The watch runs for the gateway's lifetime and
+  more agent counts as a change. That change is not a restart: when only the
+  files that declare a routed server moved and its launch did not
+  (`auto_share.edited_launch_names` names no routed server), the daemon already
+  holds the launch, so the watch rewrites the agent overlays in place
+  (`_refresh_mcp_overlays`) and resets no chat. New chats of the agent that
+  gained the server get its stub, and an open chat whose backend applies an MCP
+  change at its next turn is marked for it (`mark_sessions_for_mcp_change`), as
+  after an MCP Servers write. A refresh that did not rewrite the overlays (it
+  refused, or no broker is up yet) falls back to the forced restart. Without this, a program that writes its
+  server into a spec after every rebuild restarts the broker on each turn. A
+  forced restart logs a WARNING that names why. The watch runs for the gateway's lifetime and
   starts even when sharing is off at boot: a poll while sharing is off does
   nothing, and the first poll after it is turned on runs the pass once. A pass
   that fails (the config write raises, or the live apply left no broker at all,

@@ -163,16 +163,18 @@ def mcp_sources_fingerprint() -> tuple[tuple[str, bytes | None], ...]:
 
     ``~/.kiro/crew/mcp.json`` and kiro-cli's ``~/.kiro/settings/mcp.json``
     (``agent.user_mcp_files``): a hand edit there reaches the agent spec the
-    rewriter wraps only through a rebuild.
+    rewriter wraps only through a rebuild. Each file's digest is the one the
+    session start compares (``agent_spec_format.mcp_file_digest``), so a
+    per-launch env nonce re-stamped into one of these files is not an edit here
+    either.
     """
-    import hashlib
-
     from kiro_crew.agent import user_mcp_files
+    from kiro_crew.agent_spec_format import mcp_file_digest
 
     answer: list[tuple[str, bytes | None]] = []
     for path in user_mcp_files():
         try:
-            digest: bytes | None = hashlib.sha256(path.read_bytes()).digest()
+            digest: bytes | None = mcp_file_digest(path.read_bytes())
         except OSError:
             digest = None
         answer.append((str(path), digest))
@@ -219,7 +221,26 @@ def changed_launch_names(
     """
     if before is None or after is None:
         return frozenset()
-    return frozenset(digest.rpartition(":")[0] for digest in before ^ after)
+    return frozenset(digest.rsplit(":", 2)[0] for digest in before ^ after)
+
+
+def edited_launch_names(
+    before: frozenset[str] | None, after: frozenset[str] | None
+) -> frozenset[str]:
+    """The names among :func:`changed_launch_names` whose launch itself differs.
+
+    A name it leaves out moved only between declaring files: every launch it has
+    after was already declared before, by some file, and none was dropped. The
+    daemon holds that launch already, so only the agents' overlays are stale.
+    A read that was not complete (``None``) names none. Pure.
+    """
+    if before is None or after is None:
+        return frozenset()
+
+    def launches(digests: frozenset[str]) -> set[str]:
+        return {digest.rsplit(":", 1)[0] for digest in digests}
+
+    return frozenset(pair.rsplit(":", 1)[0] for pair in launches(before) ^ launches(after))
 
 
 def _overlay_section() -> dict:
