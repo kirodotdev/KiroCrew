@@ -297,6 +297,7 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
     _auto_approve_reason,
+    _fold_host_refusals,
     _on_permission_request,
     _operator_confirms_call,
     _persistable_session_policy,
@@ -1427,6 +1428,8 @@ async def _run_chat(
 
         # A stream that ended with no terminal event still ends the segment.
         await _settle_echo_hold(turn)
+        # Before every arm that reads ``_refusal_reasons``.
+        _fold_host_refusals(turn)
         _flow = await _turn_stop_recovery(turn)
         if _flow is _Flow.END:
             return

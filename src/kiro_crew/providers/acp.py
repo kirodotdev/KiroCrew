@@ -1511,6 +1511,16 @@ class AcpProvider(LLMProvider):
         err = getattr(self._client, "last_infra_error", None)
         return err if isinstance(err, InfraError) else None
 
+    @property
+    def undelivered_host_refusals(self) -> tuple[tuple[str, str, str], ...]:
+        """The inner session's refusals of this turn that no steer delivered.
+
+        Read through like ``last_infra_error``: only the runtime's
+        ``AcpSessionProvider`` records any, so the placeholder AcpClient answers none.
+        """
+        refusals = getattr(self._client, "undelivered_host_refusals", ())
+        return refusals if isinstance(refusals, tuple) else ()
+
     def touch_activity(self) -> None:
         """Refresh the CLIENT's activity clock.
 

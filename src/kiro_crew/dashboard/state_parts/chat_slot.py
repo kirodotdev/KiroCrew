@@ -159,6 +159,7 @@ class _ChatSlot:
         "_channel_folder_filed",
         "_resumed_count",
         "_hook_continuation_depth",
+        "_refusal_recovery_depth",
         "_todo",
         "_todo_overrides",
         "_todo_sync_rendered",
@@ -614,6 +615,7 @@ class _ChatSlot:
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
     _hook_continuation_depth: int
+    _refusal_recovery_depth: int
     _on_message: object | None
     _on_row: object | None
     _on_card_event: object | None

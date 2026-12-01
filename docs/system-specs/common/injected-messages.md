@@ -699,9 +699,25 @@ low-fidelity sub-agent request on a consumer that never opted into child
 fidelity (`child_low_fidelity_unaware_consumer`, cause `surface_policy`).
 `AcpClient`'s own auto-approve path (`_handle_permission`) steers the `policy`
 notice before its permission-floor refusal, through the same `_steer_host_deny`.
-The agent-spec refusals (`spec_disabled_tool`, `spec_disabled_tool_unidentified_call`)
-steer nothing: only the codex mirror fills the deny set they read, and codex is
-not in `ACP_BACKENDS_STEER`, so a notice there would never reach the model. The
+Four more handle refusals go through `_reject_with_host_notice`: the agent-spec
+refusals (`spec_zero_tools` and `spec_disabled_tool`, cause `surface_policy`;
+`spec_disabled_tool_unidentified_call`, cause `unreadable_identity`) and the
+harness identity refusal (`_refuse_by_harness`, cause `unreadable_identity`).
+
+On a backend with no steer (codex is not in `ACP_BACKENDS_STEER`),
+`_reject_with_host_notice` records a parent turn's refusal in the handle's
+`undelivered_host_refusals` instead. The record holds at most
+`batch_guard.MAX_KEPT_REFUSALS` entries, the last one an overflow count, each
+reason redacted by `permission_floor.loggable_reason`. `_run_turn` empties it at
+the start of every turn. A stream that ends before that reset (an agent-started
+turn that never began, a compaction the KAS build does not offer) empties it
+when no turn is in flight, so the next read never hands over the previous turn's
+refusals. Both providers read it through as `undelivered_host_refusals`. The
+dashboard chat folds it after the stream loop (`_fold_host_refusals`): each
+refusal gets a refused row and joins `_refusal_reasons`, with its cause in
+`_refusal_causes`, so the refusal recovery below carries that cause's guidance.
+A sub-agent run resumes on the last one, inside its existing
+`REFUSED_TURN_RESUME_MAX` bound (`subagent_manager/run_turn.py`). The
 other transport refusals steer nothing: the security floor inside
 `approve_tool` backstops a surface that approved, and a stranded request drained
 before a new turn has no turn in flight to steer into.
@@ -714,8 +730,19 @@ time. Metadata survives every queue transformation (merge, prefixing, truncation
 and cannot collide with a user pasting the transcript-visible recovery text back
 in, which must classify as a plain user message.
 
-There is deliberately no retry cap on refusal recovery: the model decides when to
-stop, and the user's Stop button remains the hard breaker.
+Refusal recovery for a surface's own refusals has no retry cap: the model decides
+when to stop, and the user's Stop button remains the hard breaker. Recovery for
+the handle's recorded refusals is capped. `slot._refusal_recovery_depth` counts
+the refusal recoveries in a row, on the same provenance gate as
+`_hook_continuation_depth`. A Stop-hook continuation between two recoveries keeps
+the count. Every other turn resets it, a person's message and the gateway's own
+turns alike, so a slot that only heartbeats or workflow follow-ups drive still
+counts recoveries in a row and not over its whole life. A turn whose depth
+has reached `REFUSED_TURN_RESUME_MAX` (3) still shows the rows and still lists
+the reasons in `_refusal_reasons`, which every empty-response retry reads to
+tell a refused turn from an empty one. It also lists them in `_unowed_refusals`,
+and `_owed_refusal_reasons` leaves those out of the Stop hook's recovery, so no
+further recovery is queued for them.
 
 ## Stop-hook continuation
 

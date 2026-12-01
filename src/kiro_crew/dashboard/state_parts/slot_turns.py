@@ -399,6 +399,10 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # any turn that is not a hook continuation. Surfaced to Stop hooks as
     # `hook_continuation_count` for diagnostics or stricter hook-owned limits.
     self._hook_continuation_depth = 0
+    # Depth of the current unbroken run of tool-refusal recovery turns, counted
+    # like ``_hook_continuation_depth``. Bounds the recoveries a transport-made
+    # refusal is owed (``chat_turn.tool_approval._fold_host_refusals``).
+    self._refusal_recovery_depth = 0
     # Callback for broadcasting messages via global SSE
     self._on_message = None  # Callable[[str, dict], None] | None
     # Every appended row, RECORDED rather than rendered: Callable[[str,
