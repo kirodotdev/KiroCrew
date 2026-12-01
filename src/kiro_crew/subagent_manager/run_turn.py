@@ -10,7 +10,8 @@ over none of the turn's locals live in ``turn_session`` (the inherited approval 
 session acquisition, the spawn records, the prompt hooks). The rest is one function, kept
 whole so its locals and nested closures stay as they are. The per-prompt usage row's body is
 in ``usage_row`` (the nested ``_persist_usage_row`` calls it), which adds the row's task to
-the manager's ``_report_tasks``.
+the manager's ``_report_tasks``. How a run ends the prompt it stops at its turn or
+child-escalation limit is in ``limit_bail`` (the nested ``_end_limited_prompt`` calls it).
 
 A function here whose first parameter is ``self`` is a ``RunEventCoordinator`` member: the
 class binds it under the same name in ``subagent_manager/run.py``. The ``*_impl`` ones are
@@ -715,6 +716,10 @@ async def _run_inner_impl(
     # cause), set by the permission branch below and read by the stream when
     # the turn then ends on it; and how many such turns this run resumed.
     _refused_call: list[tuple[str, str, str]] = []
+    # Set when the run stops at a limit: the prompt's end is then final (``limit_bail``);
+    # and the first terminal after it, the one its Stop hooks and its usage row read.
+    _limit_bailed = [False]
+    _limit_end: list[Any] = []
     _person_rejected = [False]
     _refusal_resumes = [0]
     # Whether the model wrote or called anything after the latest refusal.
@@ -960,6 +965,14 @@ async def _run_inner_impl(
                         # through the stop-recovery path.
                         self.lane_wait_for_status(info, _ev)
                     if _ev.kind == EVENT_COMPLETE:
+                        if _limit_bailed[0]:
+                            # A limit's prompt: its terminal goes out at once, ahead of
+                            # its Stop hooks, and nothing recovers, resumes or retries it,
+                            # so the transport's refusals below are not read for it.
+                            if not _limit_end:
+                                _limit_end.append(_ev)
+                            yield _ev
+                            continue
                         # The transport's own refusals that no steer delivered
                         # are owed the same bounded resume as this run's.
                         _host_refused = getattr(client, "undelivered_host_refusals", ())
@@ -1011,6 +1024,13 @@ async def _run_inner_impl(
                     if _refused_call and _ev.kind in (EVENT_TEXT_CHUNK, EVENT_TOOL_CALL):
                         _refusal_answered[0] = True
                     yield _ev
+                if _limit_bailed[0]:
+                    # A limit's prompt ends here, whatever this attempt held back: its
+                    # Stop hooks fire once, as for a stopped prompt, and cannot continue it.
+                    await _fire_stop_hooks(
+                        _limit_end[0] if _limit_end else None, may_continue=False
+                    )
+                    return
                 if _refused_turn is not None:
                     # Every prompt end fires Stop, a resumed one included.
                     await _fire_stop_hooks(_refused_turn, may_continue=False)
@@ -1075,6 +1095,9 @@ async def _run_inner_impl(
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if _limit_bailed[0]:
+                    # The limit's helper settles this attempt; nothing retries it.
+                    raise
                 usage.settle()
                 if not acp_error_is_transient(exc):
                     raise
@@ -1268,7 +1291,34 @@ async def _run_inner_impl(
         info.streaming_thinking = cap_streaming_text(info.streaming_thinking + text)
         await self._manager._fire_event("subagent_thinking", info, {"text": text})
 
-    async for event in _stream_with_transient_retry():
+    import weakref
+
+    # Only the loop holds the stream strongly, so the stream goes when the loop ends,
+    # however it ends; a limit's bail reads it through this weak reference.
+    _held_stream = [_stream_with_transient_retry()]
+    _stream_ref = weakref.ref(_held_stream[0])
+
+    async def _end_limited_prompt(cause: tool_permission.BailReason) -> None:
+        # The limit's prompt is cancelled and read on to the terminal that bills it.
+        from kiro_crew.subagent_manager.limit_bail import end_limited_prompt
+
+        _limit_bailed[0] = True
+        try:
+            await end_limited_prompt(
+                client,
+                _stream_ref,
+                lambda request: tool_permission.bail(
+                    tool_permission.Ask(request, _wire, session_key), _policy, cause
+                ),
+                usage,
+                _persist_usage_row,
+                log=logger,
+                run_id=info.id,
+            )
+        finally:
+            self._manager._write_tombstone(info, cause)
+
+    async for event in _held_stream.pop():
         # Refresh the activity clock for every event kind that BELONGS to
         # this session (thinking chunks, tool-call updates, etc.) before
         # dispatch, so idle-stall detection only trips on a genuine no-event
@@ -1389,8 +1439,8 @@ async def _run_inner_impl(
             # session teardown; when the teardown and its kill both fail, the
             # stream keeps going, and a request read here would otherwise be
             # settled for a run the user stopped. The request is answered
-            # (it is already dequeued) and the run ends here, as at the limit
-            # bails below; the stream's own ending arms record the stop.
+            # (it is already dequeued) and the run ends here; the stream's own
+            # ending arms record the stop.
             if self._stop_in_progress(info):
                 logger.warning(
                     "Subagent %s: rejecting a tool request, a stop is in progress",
@@ -1439,8 +1489,7 @@ async def _run_inner_impl(
                         info.id,
                         child_escalation_limit,
                     )
-                    usage.settle()
-                    self._manager._write_tombstone(info, "child_escalation_limit")
+                    await _end_limited_prompt("child_escalation_limit")
                     return
             # Diagnostic pointer is written for BOTH origins — orphan
             # recovery must see child activity too; only the turn
@@ -1492,8 +1541,7 @@ async def _run_inner_impl(
                 self._manager.arm_report_in_flight(info)
                 Stats().inc_subagent_failed()
                 logger.warning("Subagent %s hit turn limit (%d)", info.id, turn_limit)
-                usage.settle()
-                self._manager._write_tombstone(info, "turn_limit")
+                await _end_limited_prompt("turn_limit")
                 return
             settled = await tool_permission.settle(_ask, _policy)
             if settled.outcome == "rejected":
