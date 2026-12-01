@@ -403,10 +403,15 @@ stop this reuse.
 An Identity Center start URL is canonicalized before `StartDeviceAuthorization`
 (`auth/service._canonical_start_url`, through the cloud login target's
 `normalize_start_url`, so the vault and a cloud target record the same string): a
-missing `https://` and a missing `/start` are added and a `#/...` fragment is dropped,
-because SSO-OIDC answers `Invalid start url provided` to `<org>.awsapps.com/start`
-and to `https://<org>.awsapps.com`. A URL it cannot canonicalize (`http://`, a port,
-shell characters, which include a query's `?`) is refused with `invalid_start_url`
+missing `https://` is added and a `#/...` fragment is dropped, because SSO-OIDC
+answers `Invalid start url provided` to `<org>.awsapps.com/start`. A missing path
+becomes `/start` on an `<org>.awsapps.com` host only: SSO-OIDC gives that same
+answer to `https://<org>.awsapps.com`, and also to an instance-named portal
+(`https://ssoins-<id>.<region>.portal.amazonaws.com`,
+`https://ssoins-<id>.portal.<region>.app.aws`) once `/start` is added, so those
+hosts are sent with no path. A path the user typed is kept. A URL it cannot
+canonicalize (`http://`, a port, shell characters, which include a query's `?`) is
+refused with `invalid_start_url`
 before AWS is called; the message says what is wrong in plain words ("That does not
 look like a web address."), then shows the access portal URL's shape, and the
 answer's `reason` names the broken rule (`characters`, `not_a_url`, `not_https`,

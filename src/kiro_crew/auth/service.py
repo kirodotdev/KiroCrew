@@ -186,10 +186,12 @@ class InvalidStartUrlError(Exception):
 def _canonical_start_url(raw: str) -> str:
     """The start URL in the canonical form the cloud login target also stores.
 
-    Adds a missing ``https://`` and a missing ``/start`` (SSO-OIDC refuses
-    ``https://<org>.awsapps.com`` with "Invalid start url provided"), and drops
-    the ``#/...`` fragment the portal's own address bar shows: a fragment never
-    leaves the browser, so it names the same portal. ``""`` for blank input.
+    Adds a missing ``https://``, and a missing ``/start`` on an
+    ``<org>.awsapps.com`` host only (SSO-OIDC refuses ``https://<org>.awsapps.com``
+    with "Invalid start url provided", and refuses a ``ssoins-<id>`` portal host
+    the same way once ``/start`` is added). Drops the ``#/...`` fragment the
+    portal's own address bar shows: a fragment never leaves the browser, so it
+    names the same portal. ``""`` for blank input.
     """
     value = (raw or "").strip().split("#", 1)[0]
     if not value:
