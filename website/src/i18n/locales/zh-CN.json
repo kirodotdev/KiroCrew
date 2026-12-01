@@ -7189,7 +7189,8 @@
         "crew_mode_chats_not_moved_title": "有 Conductor mode 对话未能切换",
         "crew_mode_chats_not_moved_body": "这些对话仍使用各自的智能体，而不是 {{target}}：{{names}}。{{productName}} 会在下次配置更改或重启后再试。",
         "crew_mode_agent_unusable_title": "Conductor mode 智能体未更改",
-        "crew_mode_agent_unusable_body": "agent.crew_mode_agent 指定的 {{configured}} 不是智能体模板（{{why}}）。在安装它或更改此设置之前，Conductor mode 对话仍使用 {{fallback}}。"
+        "crew_mode_agent_unusable_body": "agent.crew_mode_agent 指定的 {{configured}} 不是智能体模板（{{why}}）。在安装它或更改此设置之前，Conductor mode 对话仍使用 {{fallback}}。",
+        "heartbeat_result_title": "心跳"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",

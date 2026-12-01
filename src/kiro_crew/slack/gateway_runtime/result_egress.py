@@ -372,6 +372,9 @@ async def _deliver_result(
         except Exception:
             logger.debug("heartbeat default_deliver lookup failed", exc_info=True)
     body = f"{task_summary}\n\n{result_text}"
+    # The bell note names its dashboard copy (notifMeta.tsx), so its title reads
+    # in the dashboard's language; the body, the task and its result, stays as written.
+    note_copy = {"id": "heartbeat_result"}
 
     # A Reconnect clears ``self.slack`` for its window. Slack-bound delivery
     # waits for that attempt and reads the client it publishes once, so a
@@ -447,7 +450,9 @@ async def _deliver_result(
                     # Only push UI updates when the prompt actually started —
                     # queued prompts produce no visible change until dequeued.
                     self.dashboard_state.push_slots_update()
-                    self.dashboard_state.notify("heartbeat", title, body, meta={"slot": slot.key})
+                    self.dashboard_state.notify(
+                        "heartbeat", title, body, meta={"slot": slot.key}, i18n=note_copy
+                    )
                 else:
                     logger.info(
                         "Heartbeat prompt queued for busy slot %s (queue depth=%d)",
@@ -482,7 +487,9 @@ async def _deliver_result(
                 )
                 slot.append("assistant", f"{title}\n\n{result_text}", "msg msg-a")
                 self.dashboard_state.push_slots_update()
-                self.dashboard_state.notify("heartbeat", title, body, meta={"slot": slot.key})
+                self.dashboard_state.notify(
+                    "heartbeat", title, body, meta={"slot": slot.key}, i18n=note_copy
+                )
             else:
                 sel().log_api_access(
                     caller="heartbeat",
@@ -515,7 +522,9 @@ async def _deliver_result(
             slot.append("assistant", f"{title}\n\n{result_text}", "msg msg-a")
             self.dashboard_state.push_slot_title(slot.key, slot.title)
             self.dashboard_state.push_slots_update()
-            self.dashboard_state.notify("heartbeat", title, body, meta={"slot": slot.key})
+            self.dashboard_state.notify(
+                "heartbeat", title, body, meta={"slot": slot.key}, i18n=note_copy
+            )
         return
 
     # ── slack (no thread) → new Slack DM only ──
@@ -531,7 +540,7 @@ async def _deliver_result(
         elif slack_lost_to_reconnect and self.dashboard_state:
             # The reconnect failed: this branch sends no notification of its
             # own, so without one the report would be lost silently.
-            self.dashboard_state.notify("heartbeat", title, body)
+            self.dashboard_state.notify("heartbeat", title, body, i18n=note_copy)
         return
 
     # ── slack:<channel>[:<thread_ts>] → thread reply, else a new channel post ──
@@ -602,7 +611,7 @@ async def _deliver_result(
         except Exception:
             logger.exception("Heartbeat Slack delivery failed")
         if self.dashboard_state:
-            self.dashboard_state.notify("heartbeat", title, body)
+            self.dashboard_state.notify("heartbeat", title, body, i18n=note_copy)
         return
 
     # ── default: Slack DM + dashboard notification ──
@@ -615,4 +624,4 @@ async def _deliver_result(
         except Exception:
             logger.exception("Heartbeat Slack delivery failed")
     if self.dashboard_state:
-        self.dashboard_state.notify("heartbeat", title, body)
+        self.dashboard_state.notify("heartbeat", title, body, i18n=note_copy)
