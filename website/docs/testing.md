@@ -569,6 +569,8 @@ floor (`engines.node >=22.12.0`), while CI runs 24 — and added two rules:
   `node --require`, which sets `ELECTRON_OVERRIDE_DIST_PATH` before any source loads;
   with that variable set `index.js` returns a path without touching the network. A test
   never needs the real binary — if yours seems to, it is testing Electron, not our code.
+  The same preload exits 2 before any spec loads when a package `electron/package.json`
+  declares is not installed, and names the `npm ci` to run in `website/electron`.
 
 ### What a second set of full runs found
 
