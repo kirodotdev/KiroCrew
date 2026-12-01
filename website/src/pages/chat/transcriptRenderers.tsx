@@ -76,8 +76,6 @@ import { renderUserContent } from './ChatPageMessageContent'
 import { fmtMessageTimeFull } from './messageTime'
 import type { ChatMessage } from '../../types'
 import { isToolCallRow } from '../../lib/toolRowContract'
-import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
-import { replyTurnStats } from './replyFooter'
 
 /** Disclosure-map identity for a tool row (#8204). messageRowKey is
  *  `${role}-${clientTs ?? ts}` and tool rows are never clientTs-stamped, so a
@@ -97,11 +95,6 @@ export function toolDisclosureKey(m: ChatMessage, key: string): string {
   if (m.role !== 'tool') return key
   const tcid = m.meta?.tool_call_id
   return typeof tcid === 'string' && tcid ? `${key}-${tcid}` : key
-}
-
-/** A reply that has no visible content in a crewmate chat. */
-function isHiddenCrewmateReply(m: ChatMessage): boolean {
-  return isHiddenInvisibleAssistantRow(m, { fileChips: false, steerChip: false })
 }
 
 export interface TranscriptRendererOptions {
@@ -777,12 +770,7 @@ export function createTranscriptRenderers(
           render: (m: ChatMessage, ctx: MessageRenderContext) => {
             // Run position reads turn boundaries off the UNFILTERED transcript
             // (a patrol wake between two replies is filtered from `ctx.messages`).
-            const transcript = crewmateTranscriptOf()
-            const pos = crewmateRunPosition(ctx.messages, ctx.index, transcript)
-            const transcriptIndex = transcript?.indexOf(m) ?? -1
-            const turnStats = transcript && transcriptIndex >= 0
-              ? replyTurnStats(m, transcript, transcriptIndex, isHiddenCrewmateReply)
-              : replyTurnStats(m, ctx.messages, ctx.index)
+            const pos = crewmateRunPosition(ctx.messages, ctx.index, crewmateTranscriptOf())
             // The run ends here (single / end): the row after it is a boundary
             // the user sees or the turn ended, so this bubble is the one that
             // carries the hover actions. No "Steered" chip on any bubble: in a
@@ -791,12 +779,16 @@ export function createTranscriptRenderers(
             // mechanics this surface hides (#17838). The marker is still
             // stripped from the prose. No file-change chips either: the
             // mate's writes (notes, scripts, its page) are not what the user
-            // reviews here (#30233).
+            // reviews here (#30233). No turn stats line either: the chat
+            // hides the turn's tool steps, quiet wakes and say-nothing
+            // replies, so the model, credits and elapsed time of the whole
+            // turn describe work the reader cannot see and read as wrong
+            // next to the short reply they do see (#45202).
             const bubble = renderAssistantBubble(m, ctx, crewmateBubbleClass(pos), {
               forceFooter: pos === 'single' || pos === 'end',
               suppressSteerAck: true,
               hideFileChanges: true,
-              turnStats,
+              hideTurnStats: true,
               // A crewmate's reply is prose about the crew's own work, so it
               // names sessions constantly. Same triple the single-chat page
               // hands its bubble, and `m.ts` with it so the SHORT form resolves
