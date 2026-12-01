@@ -123,6 +123,64 @@ class TestCliVerbs:
         pod_cli._url(cfg, argparse.Namespace(name="alpha"))
         assert "http://127.0.0.1:7811" in capsys.readouterr().out
 
+    def test_url_json(self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        monkeypatch.setattr(rt, "derive_port", lambda c, n: 7811)
+        pod_cli._url(cfg, argparse.Namespace(name="alpha", json=True))
+        assert json.loads(capsys.readouterr().out) == {
+            "name": "alpha",
+            "port": 7811,
+            "base_url": "http://127.0.0.1:7811",
+        }
+
+    @pytest.mark.parametrize("host", ["linux", "macos", "windows"])
+    def test_status_json_names_the_unit_and_home(
+        self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys, host: str
+    ) -> None:
+        """Names only: the service manager's name for the pod on this host, and its home."""
+        monkeypatch.setattr(rt, "IS_LINUX", host == "linux")
+        monkeypatch.setattr(rt, "IS_MACOS", host == "macos")
+        monkeypatch.setattr(rt, "IS_WINDOWS", host == "windows")
+        monkeypatch.setattr(rt, "require_backend", lambda: None)
+        monkeypatch.setattr(rt, "derive_port", lambda c, n: 7811)
+        monkeypatch.setattr(rt, "is_active", lambda c, n: False)
+        pod_cli._status(cfg, argparse.Namespace(name="alpha", json=True))
+        row = json.loads(capsys.readouterr().out)
+        unit = {
+            "linux": rt.pod_unit(cfg, "alpha"),
+            "macos": rt.launchd.pod_label(cfg, "alpha"),
+            "windows": rt.win_backend.task_name(cfg, "alpha"),
+        }[host]
+        assert (row["status"], row["unit"], row["home"]) == (
+            "down",
+            unit,
+            str(cfg.home_dir("alpha")),
+        )
+
+    def test_logs_json_reads_the_tail_whole(
+        self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        """One document on every backend: the journal is read, never streamed to stdout."""
+        monkeypatch.setattr(rt, "require_backend", lambda: None)
+        monkeypatch.setattr(rt, "recent_journal", lambda c, n, lines: f"{n}: last {lines}")
+        monkeypatch.setattr(
+            pod_cli.subprocess, "run", lambda *a, **k: pytest.fail("--json streams nothing")
+        )
+        pod_cli._logs(cfg, argparse.Namespace(name="alpha", lines=7, json=True))
+        assert json.loads(capsys.readouterr().out) == {
+            "name": "alpha",
+            "lines": 7,
+            "log": "alpha: last 7",
+        }
+
+    def test_the_read_verbs_accept_json(self) -> None:
+        from kiro_crew import cli_parser_admin
+
+        parser = argparse.ArgumentParser()
+        cli_parser_admin.register_pod_parser(parser.add_subparsers(dest="command"))
+        for argv in (["pod", "url", "alpha", "--json"], ["pod", "logs", "alpha", "--json"]):
+            assert parser.parse_args(argv).json is True, argv
+        assert parser.parse_args(["pod", "url", "alpha"]).json is False
+
     @requires_posix_pod_lifecycle
     def test_install_writes_unit(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys

@@ -2379,6 +2379,30 @@ recorded in the Security Event Log as operation `<app>.session_check`, and every
 leaves a denial row, as the host's own memory routes record theirs. No permission gates
 it, because it only removes access. On a host without it, refuse the write, as above.
 
+### Local internal caller (`ctx.is_local_internal_caller`)
+
+Level 31. Whether a request to one of your in-process routes came from a local Kiro Crew
+process, such as the gateway's MCP servers acting for an agent's tool call, and not from
+a person or another app. It answers `True` only when the gateway itself verified the
+caller: the request arrived on the dashboard's local socket or from a loopback address,
+and the gateway checked the internal secret it holds. It reads what the gateway recorded
+on the request, never a header, so a caller cannot claim it. A route that starts a
+process or deletes data for an agent asks it first.
+
+```python
+async def handle_pod_up(request, ctx):
+    local = getattr(ctx, "is_local_internal_caller", None)
+    if local is None or not local(request):
+        return web.json_response({"error": "local callers only"}, status=403)
+    ...
+```
+
+Every `False` is recorded in the Security Event Log as a denial, operation
+`<app>.local_internal_caller`, naming the path and which half failed. A request it cannot
+read answers `False`. No permission gates it, because it only refuses. A spawned backend
+has no such check: the request it sees is the gateway's proxied copy, not the one the
+gateway verified. On a host without it, refuse, as above.
+
 ### Agent refresh (`ctx.refresh_agents`)
 
 Level 22. A coroutine that rewrites your app's own declared agents now, instead of at the
@@ -3211,8 +3235,11 @@ the backend SDK's `serve_mcp_tools` and `neutralizeAmbient` in your
 the [sandboxed children](#sandboxed-children-ctxstart_sandboxed_child)
 (`ctx.start_sandboxed_child` and the backend SDK's `start_sandboxed_child`,
 `SandboxedChild` and `SandboxedChildRefused`, behind `permissions.sandboxedChildren`), and level 30 adds
-the chat slots' crew log (`append_log_entry` and `read_log`); each level includes
-every level below it. Several seams
+the chat slots' crew log (`append_log_entry` and `read_log`), and level 31 adds
+[`ctx.is_local_internal_caller`](#local-internal-caller-ctxis_local_internal_caller) and one
+JSON document from each of the `kirocrew pod` read verbs (`pod url --json` and
+`pod logs --json`, and the service unit and home in `pod status --json`); each level
+includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it

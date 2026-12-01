@@ -258,6 +258,9 @@ def test_a_copy_that_supplied_no_limit_freezes_only_its_e9_input(tmp_path, monke
         {"agentTools": "agent-tools"},
         {"credentialMasks": "state/"},
         {"agentReadOnlyDirs": [1]},
+        {"hostGrants": []},
+        {"hostGrants": {"app": NAME}},
+        {"hostGrants": {"app": "other-app", "build_rlimit": True}},
         {"seams": ["anything"]},
     ],
 )

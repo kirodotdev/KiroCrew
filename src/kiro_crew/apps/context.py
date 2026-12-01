@@ -439,6 +439,25 @@ class AppContext:
 
         return await session_is_restricted(self.name, request, self.logger)
 
+    def is_local_internal_caller(self, request: Any) -> bool:
+        """Whether the gateway verified *request* as a local Kiro Crew process (seam level 31).
+
+        ``apps.local_caller_sdk.is_local_internal_caller`` for this context's ``name``:
+        the token middleware's own condition for an internal caller, read from what it
+        recorded on the request and never from a header. The transport is the
+        dashboard's unix socket or a loopback peer, and the middleware verified the
+        internal secret or an agent-socket capability on a strict internal path. Only
+        an in-process route's handler has such a request. Every ``False`` writes a
+        denial row as operation ``<app>.local_internal_caller``, and a request that
+        cannot be read is ``False``.
+
+        Not gated by a permission: it only ever refuses. The import is lazy so this
+        module keeps its aiohttp-free import.
+        """
+        from kiro_crew.apps.local_caller_sdk import is_local_internal_caller
+
+        return is_local_internal_caller(self.name, request)
+
 
 def manifest_declares_routes(manifest: dict[str, Any]) -> bool:
     """Whether *manifest* declares a ``routes`` hook, read defensively.

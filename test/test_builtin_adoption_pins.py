@@ -806,8 +806,9 @@ def test_no_wheel_copy_a_security_limit_reads_is_deleted():
     """A pinned app may lose its wheel copy only if every limit reading it there keeps a source.
 
     The tests above skip a pinned app with no wheel copy, so this is what stops a
-    deletion that drops a limit: the relay credential refusal (§ 33 row 6) fails open.
-    A limit in ``limits.FROZEN`` keeps the app when its row carries the frozen input, so
+    deletion that drops a limit: without its frozen row the relay credential refusal
+    (§ 33 row 6) would fail open. A limit in ``limits.FROZEN`` keeps the app when its row
+    carries the frozen input, so
     such a deletion passes only with ``adoption_pin.py freeze``'s ``deletedCopy`` in the
     row. The apps are pinned by name, so deleting one copy while another starts
     supplying the same limit still fails.
@@ -846,6 +847,15 @@ def test_the_seam_scan_holds_every_seam_but_the_tombstone(tmp_path):
         assert limits._registers_a_limit(tombstone), body
 
 
+#: A fixture copy's ``host_grants`` data module, as a shipped built-in writes one.
+_FIXTURE_HOST_GRANTS = (
+    "HOST_GRANTS = {\n"
+    f'    "app": "{NAME}",\n'
+    f'    "relay_credential_paths": ("/apps/{NAME}/api/mint",),\n'
+    "}\n"
+)
+
+
 def test_a_deleted_copy_keeps_its_limits_only_through_its_frozen_row(tmp_path, monkeypatch):
     """The derivation behind the list above, on a fixture wheel and table.
 
@@ -867,6 +877,7 @@ def test_a_deleted_copy_keeps_its_limits_only_through_its_frozen_row(tmp_path, m
             agentTools={"route": "agent-tools", "tools": [{"name": "fixture_former_x"}]},
             credentialMasks=["secrets.json"],
         ),
+        {"host_grants.py": _FIXTURE_HOST_GRANTS},
     )
     table = tmp_path / "adoption-pins.json"
     monkeypatch.setattr(limits, "_BUILTINS", builtins)
@@ -1287,6 +1298,11 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
                 "backend/runner.py": "async def f(ctx):\n    return await ctx.start_sandboxed_child([])\n"
             },
             {"ctx.start_sandboxed_child": 29},
+        ),
+        (
+            {},
+            {"backend/routes.py": "def f(r, ctx):\n    return ctx.is_local_internal_caller(r)\n"},
+            {"ctx.is_local_internal_caller": 31},
         ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),

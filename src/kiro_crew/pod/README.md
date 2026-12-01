@@ -38,10 +38,10 @@ kirocrew pod api  <wt> GET sessions    # authenticated request → fixed-key JSO
 kirocrew pod exec <wt> -- status        # run a kirocrew command in the pod environment
 kirocrew pod ls [--json]          # what's running (≈ kubectl get pods) + orphaned HOMEs (with age)
 kirocrew pod prune [--older-than 3d] [--all] [--dry-run] [--json]  # bulk-reclaim orphaned HOMEs
-kirocrew pod status <wt> [--json] # up/down + health
+kirocrew pod status <wt> [--json] # up/down + health; --json also names its service unit and home
 kirocrew pod token  <wt> [--ttl]  # (re)mint a dashboard token for a running pod
-kirocrew pod url    <wt>          # print its base_url
-kirocrew pod logs   <wt> [-n N]   # tail its log (the user journal on Linux, log files on macOS and Windows)
+kirocrew pod url    <wt> [--json] # print its base_url (--json: {name, port, base_url})
+kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal on Linux, log files on macOS and Windows)
 kirocrew pod down   <wt>          # evict → delete its HOME, verified (zero residue)
 ```
 

@@ -160,6 +160,14 @@ from the writer's own completion of that append; ``read_log`` reads back only th
 entries across the units the slot ran under, in their durable succession, with a cursor
 that continues a read. A session's crew log takes the app guest for it, and the session
 folds pass its entries by as known.
+
+Level 31 adds ``ctx.is_local_internal_caller``: an in-process route's check that the
+gateway itself verified its request as a local Kiro Crew process (the dashboard's unix
+socket or loopback, plus the internal secret or an agent-socket capability), read from
+what the token middleware recorded and never from a header; every refusal writes a
+denial row. It also gives the pod CLI's read verbs one JSON document each: ``pod url
+--json`` and ``pod logs --json`` are new, and ``pod status --json`` names the pod's
+service unit and isolated home, so an app that drives the CLI reads no pod internals.
 """
 
-APP_SDK_LEVEL = 30
+APP_SDK_LEVEL = 31
