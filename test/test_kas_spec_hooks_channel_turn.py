@@ -273,6 +273,35 @@ async def test_a_spec_pre_tool_use_deny_refuses_a_granted_call(tmp_path, runs, s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["spec", "hooks-page", "hook-file"])
+async def test_a_native_sub_agents_call_is_refused_by_each_hook_the_turn_fires(
+    tmp_path, monkeypatch, runs, store, wire, source
+):
+    """A native sub-agent's request arrives on its parent's session, so the session
+    agent's spec guard, the Hooks page's and a ``~/.kiro/hooks`` file's each get the
+    sub-agent's own command, and an exit 2 from any of them refuses the call."""
+    import dataclasses
+
+    _write_spec(_SPEC_HOOKS if source == "spec" else {})
+    if source == "hooks-page":
+        store.create({"name": "store-guard", "event": HOOK_EVENT_PRE_TOOL_USE, "command": "deny"})
+    if source == "hook-file":
+        _write_user_hook_file(tmp_path, monkeypatch)
+    command = {"spec": "guard", "hooks-page": "deny", "hook-file": "file-guard"}[source]
+    runs.exits[command] = 2
+    events = _shell_call(finished=False)
+    events[1] = dataclasses.replace(events[1], native_child_call=True, requesting_subagent="kid")
+    provider = _Provider(events, tmp_path)
+
+    await _driver(provider).run("run touch")
+
+    gate = [e for e in runs.seen if e[0] == HOOK_EVENT_PRE_TOOL_USE and e[1] == command][-1]
+    assert gate[3]["tool_input"] == {"command": "touch /tmp/hooktest-ran"}
+    assert provider.approved == []
+    assert provider.rejected == ["r1"]
+
+
+@pytest.mark.asyncio
 async def test_an_allowed_call_runs_and_its_post_tool_use_meets_execute_bash(
     tmp_path, runs, store, wire
 ):

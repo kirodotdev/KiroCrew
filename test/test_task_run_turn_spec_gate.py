@@ -203,3 +203,30 @@ def test_a_task_run_turn_asks_its_agents_spec_guard(
     assert guard["runs"] == [("guard.sh", key)] * runs
     assert guard["agents"] == ["a1"] * runs
     assert spec_hook_denials() == [(refusal_outcome, "rq1")] * refused
+
+
+class _ChildSession(_Session):
+    """A task run's session whose native sub-agent asks to run the shell command."""
+
+    async def stream(self, message, **_kw):
+        yield AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            request_id="rq1",
+            tool_call_id="child-tc",
+            title="Running: echo hi",
+            native_child_call=True,
+            requesting_subagent="kid",
+        )
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+
+@pytest.mark.parametrize("turn", [_planning, _review], ids=["planning", "review"])
+def test_a_task_run_turn_asks_the_guard_for_a_native_sub_agents_call(
+    guard, spec_hook_denials, turn
+):
+    """The sub-agent's request arrives on the run's session, so the session agent's
+    spec guard meets it and its exit 2 refuses the call."""
+    session = _ChildSession(ACP_BACKEND_KAS)
+    key = asyncio.run(turn(session))
+    assert (session.rejected, session.approved) == (["rq1"], [])
+    assert guard["runs"] == [("guard.sh", key)]
