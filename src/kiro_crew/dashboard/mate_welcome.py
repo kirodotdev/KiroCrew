@@ -99,7 +99,9 @@ FIRST_WELCOME_WITH_CREW_NO_TOOLS = (
 
 #: A created crewmate's first message: a hello with its name, then one plain
 #: question about its goal. The user just picked its name and look on the
-#: card, so the hello stays short and the question carries the message. The
+#: card, so the hello stays short and the question carries the message. A name
+#: that points at work is read for two or three goal guesses the user may pick
+#: from or pass over for a goal of their own; a plain name gets none. The
 #: answer becomes a ``set_goal`` card, and the goal's follow-up comes from the
 #: check-ins proposed once it is saved (``dashboard/goal_setup.py``,
 #: ``set_check_ins``), so the kickoff offers no schedule of its own.
@@ -113,7 +115,8 @@ GOAL_WELCOME = _GOAL_HELLO + crewmate_prompts.text("welcome.goal_tools")
 GOAL_WELCOME_NO_TOOLS = _GOAL_HELLO + crewmate_prompts.text("welcome.goal_no_tools")
 
 #: Appended to :data:`GOAL_WELCOME` when the create carried a description, so
-#: the crewmate confirms that goal instead of asking blind.
+#: the crewmate confirms that goal instead of asking blind. The draft comes
+#: first: guesses from the name follow it and never replace it.
 _GOAL_DRAFT = crewmate_prompts.text("welcome.goal_draft")
 _GOAL_KNOWN = _GOAL_DRAFT + crewmate_prompts.text("welcome.goal_known_tools")
 _GOAL_KNOWN_NO_TOOLS = _GOAL_DRAFT + crewmate_prompts.text("welcome.goal_known_no_tools")

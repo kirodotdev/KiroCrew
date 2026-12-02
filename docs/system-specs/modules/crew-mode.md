@@ -1918,13 +1918,19 @@ A Bot created on the New Bot card owes a goal welcome (`kind: "goal"`).
 Its first turn runs the same once-only claim, emptiness and busy checks and the
 same "no transcript row" dispatch, with the hidden kickoff
 `mate_welcome.goal_kickoff` (`GOAL_WELCOME`): the Bot's first message is
-two short sentences of everyday words, a hello with its name and then a question
-asking what its goal is, with no plan until they answer. The user chose a name
+short and in everyday words, a hello with its name and then a question
+asking what its goal is, with no plan until they answer. The kickoff tells the
+Bot to read its name: a name that points at work ("Release Watcher") gets two or
+three goal guesses, and the user may pick one or give a goal of their own; a
+name that points at no work ("Alex") gets no guess, only the question. The first
+Bot never runs this kickoff: its welcome kind is Mate's, whatever it has been
+renamed to, so its hello asks what to call it and guesses nothing. The user chose a name
 and a look, not a template, so the kickoff also keeps its template, role and
 agent type out of that message. When the record carries a `description`, or
 failing that the Bot's goal record already holds goals (what a
 `crewmate.create` card writes), the kickoff appends it as a first draft of the
-goal, which the Bot restates and asks the user to confirm or change. An
+goal, which the Bot restates first and asks the user to confirm or change;
+guesses from the name follow that draft and never replace it. An
 unreadable goal record only means the kickoff asks for the goal. Once the user
 states or confirms the goal, the Bot proposes it with `set_goal` (a
 `crewmate.goal` card) rather than offering a schedule: follow-up on a goal is

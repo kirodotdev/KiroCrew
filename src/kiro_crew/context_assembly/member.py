@@ -426,6 +426,13 @@ def build_member_section(
     _trig = getattr(crew, "triggers", "") if crew else ""
     description = _desc.strip() if isinstance(_desc, str) else ""
     triggers = _trig.strip() if isinstance(_trig, str) else ""
+    # The name the user typed and sees, which a rename changes; the key stays.
+    # A non-string ``display_name`` reads as none, so the label is the key.
+    from kiro_crew.agent_files import member_label
+
+    display = member_label(
+        crew_key, crew if isinstance(getattr(crew, "display_name", ""), str) else None
+    )
     # Rules are read OUTSIDE the total-degrade guard, deliberately: every
     # other failure degrades this section to an ordinary session, but for
     # the one safety-relevant layer that degrade IS the fail-open — a
@@ -466,13 +473,14 @@ def build_member_section(
     # minted around it — see _MEMBER_MARKER_RES for why this runs at
     # content time rather than in the structural-marker scan.
     member = _markers._scrub_member_payload(member)
+    display = _markers._scrub_member_payload(display)
     description = _markers._scrub_member_payload(description)
     triggers = _markers._scrub_member_payload(triggers)
     rules = _markers._scrub_member_payload(rules)
     briefing = _markers._scrub_member_payload(briefing)
     goals = _markers._scrub_member_payload(goals)
 
-    identity = [_fill("conductor.identity_head", member=member)]
+    identity = [_fill("conductor.identity_head", name=display, member=member)]
     if description:
         identity.append(_fill("conductor.identity_role", description=description))
     if triggers:
