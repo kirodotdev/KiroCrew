@@ -613,6 +613,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # attached or a record is written.
     if _refuse_app_bot_turn(slot, bindings):
         return _Flow.END
+    # A local grant's session starts only on an engine that asks for every tool call.
+    from kiro_crew.dashboard import crew_api_grant_engine as _grant_engine
+
+    if await _grant_engine.refuse_turn(
+        state, slot, session_key, loaded_cfg, _retire_app_agent_session
+    ):
+        return _Flow.END
     # A session a palette command opened to run as its app's OWN agent runs the
     # app's registered spec and nothing else. Refuse the turn -- before any
     # app-authored prompt reaches the provider -- when that spec is not the one
@@ -1342,6 +1349,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # arm above (app + agent names, several variants, some embedding another
         # formatter's message), which a token cannot localize without losing it.
         slot.append("error", refusal, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
+        return _Flow.END
+    if _grant_engine.refuse_claimed(slot, session_key, client):
+        needs_session_reset = True
+        turn.needs_session_reset = needs_session_reset
         return _Flow.END
     # This turn holds the session now: the launch copy's skills and prompt are read
     # from the app's registered file, and every other turn of the key reads by name.
