@@ -40,7 +40,8 @@ from kiro_crew.apps import core_route_grants
 from kiro_crew.dashboard.handlers import gateway_cutover as routes
 from kiro_crew.dashboard.handlers import updates_apply
 from kiro_crew.gateway_cutover import cutover, leases
-from kiro_crew.slack import events_slash
+from kiro_crew.slack import events
+from kiro_crew.testing.wait import await_until, finished
 
 OWNER = "owner-subject"
 APP = "some-app"
@@ -82,7 +83,7 @@ def audit(monkeypatch: pytest.MonkeyPatch) -> _RecordingSel:
     recorder = _RecordingSel()
     monkeypatch.setattr(routes, "sel", lambda: recorder)
     monkeypatch.setattr(sel_module, "sel", lambda: recorder)
-    monkeypatch.setattr(events_slash, "sel", lambda: recorder)
+    monkeypatch.setattr(events, "sel", lambda: recorder)
     return recorder
 
 
@@ -142,7 +143,7 @@ async def _gateway(state: SimpleNamespace) -> AsyncIterator[TestClient]:
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.wait_for(task, 5)
+                    await await_until(task, what="the cancelled restart task")
 
 
 async def _restart(client: TestClient) -> tuple[int, dict[str, Any]]:
@@ -217,7 +218,7 @@ async def test_no_lease_is_granted_while_a_restart_is_under_way(audit, restart_c
         assert not leases.removal_in_progress()
         # Only now does the stand-in restart end; the task gives its hold back.
         restart_calls.release.set()
-        await asyncio.wait_for(state._gateway_restart_task, 5)
+        await await_until(state._gateway_restart_task, what="the released restart task")
         assert not restart_pending.held()
         assert (await _take_lease(client))["granted"] is True
     outcomes = [r["outcome"] for r in audit.rows if r.get("operation") == routes.LEASE_OPERATION]
@@ -257,7 +258,7 @@ async def test_a_cutover_during_a_pending_restart_is_refused(
         result = await cutover.make_live("/wt/feat", dry_run, target_check=check)
         assert (result["ok"], result["code"]) == (False, "restart_pending")
         restart_calls.release.set()
-        await asyncio.wait_for(state._gateway_restart_task, 5)
+        await await_until(state._gateway_restart_task, what="the released restart task")
     check.assert_not_awaited()
     assert not restart_pending.held()
 
@@ -266,7 +267,7 @@ async def test_a_cutover_during_a_pending_restart_is_refused(
 async def test_dev_fleets_restart_refuses_while_another_restart_is_pending() -> None:
     claim = object()
     restart_pending.hold(claim)
-    assert await asyncio.wait_for(cutover._restart_gateway(), 5) == {
+    assert await finished(cutover._restart_gateway(), "Dev Fleet's restart") == {
         "ok": False,
         "error": "the gateway is already restarting",
     }
@@ -285,7 +286,7 @@ async def test_the_restarts_own_claim_refuses_during_a_removal_and_lets_go() -> 
         _gateway_restart_in_progress=False,
         push_update_progress=lambda step, detail="": progress.append((step, detail)),
     )
-    assert await asyncio.wait_for(updates_apply._restart_gateway(state), 5) is False
+    assert await finished(updates_apply._restart_gateway(state), "the restart's claim") is False
     assert progress == [("error", REMOVAL["error"])]
     assert state._gateway_restart_in_progress is False
     assert not restart_pending.held()
@@ -296,7 +297,7 @@ async def test_the_restarts_own_claim_refuses_during_a_removal_and_lets_go() -> 
 
 @pytest.fixture
 def slack_owner(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(events_slash, "is_owner", lambda user: user == "U_OWNER")
+    monkeypatch.setattr(events, "is_owner", lambda user: user == "U_OWNER")
     monkeypatch.setenv("INVOCATION_ID", "unit-test")
 
 
@@ -306,7 +307,7 @@ async def test_slacks_restart_is_refused_during_a_removal_or_a_cutover(
     overlap: str, audit, slack_owner, monkeypatch
 ) -> None:
     approved = AsyncMock(side_effect=AssertionError("no restart over a removal or a cutover"))
-    monkeypatch.setattr(events_slash, "_restart_approved", approved)
+    monkeypatch.setattr(events, "_restart_approved", approved)
     if overlap == "removal":
         assert cutover.acquire_removal_lease("/wt/rm-me") is not None
         expected = REMOVAL
@@ -314,7 +315,7 @@ async def test_slacks_restart_is_refused_during_a_removal_or_a_cutover(
         monkeypatch.setattr(cutover, "_MAKE_LIVE_COMMITTED", True)
         expected = CUTOVER
     respond = AsyncMock()
-    await asyncio.wait_for(events_slash._handle_restart(MagicMock(), "U_OWNER", "", respond), 5)
+    await finished(events._handle_restart(MagicMock(), "U_OWNER", "", respond), "Slack's restart")
     approved.assert_not_awaited()
     respond.assert_awaited_once_with(f"⛔ {expected['error']}")
     assert [(r["outcome"], r["resources"]) for r in audit.rows] == [
@@ -335,10 +336,10 @@ async def test_slacks_restart_holds_the_restart_until_it_exits(
         seen.append((restart_pending.held(), cutover.acquire_removal_lease("/wt/feat")))
         raise RuntimeError("the teardown failed before the exit")
 
-    monkeypatch.setattr(events_slash, "_restart_approved", approved)
+    monkeypatch.setattr(events, "_restart_approved", approved)
     with pytest.raises(RuntimeError):
-        await asyncio.wait_for(
-            events_slash._handle_restart(MagicMock(), "U_OWNER", "", AsyncMock()), 5
+        await finished(
+            events._handle_restart(MagicMock(), "U_OWNER", "", AsyncMock()), "Slack's restart"
         )
     assert seen == [(True, None)]
     assert not restart_pending.held()

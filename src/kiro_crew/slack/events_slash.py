@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
 import aiohttp
 
-from kiro_crew import slack_manifest
+from kiro_crew import restart_pending, slack_manifest
 from kiro_crew.agent_discovery import agent_spec_stems
 from kiro_crew.agent_spec_format import (
     is_markdown_spec,
@@ -703,8 +703,6 @@ async def _handle_restart(
     # The successor reaps every app backend, and the exit can land between a cutover's
     # writes: refused while a removal lease is live or a cutover is in flight, and
     # otherwise held with no await since that read, so neither starts until the exit.
-    from kiro_crew import restart_pending
-
     overlap = restart_pending.refusal()
     if overlap is not None:
         sel().log_tool_invocation(
