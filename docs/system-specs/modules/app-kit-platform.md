@@ -12735,7 +12735,8 @@ its own module is seen.
 **The built-in.** Spec Builder's last wheel copy declared `chatSlots`, so an adopted
 copy that reads `ctx.chat_slots` is not a widening. That copy is deleted: the wheel pins
 Spec Builder (`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-spec-builder`
-release 0.1.3 with `minAppSdkLevel` 21, whose backend reaches the host only through the
+release 0.1.4 with `minAppSdkLevel` 21 (its `minKiroCrewVersion` is 0.15.0, the first
+release line at that level), whose backend reaches the host only through the
 App Kit context (this section's seam among it) and the backend SDK (§ 40), and the row's `deletedCopy` carries the deleted copy's `permissions` (`chatSlots`
 included), its grants and the `agentReadOnlyDirs` entry `trust` (§ 39), which E9 and the
 swap read for a host that never adopted. A host whose record is builtin-owned swaps it in
