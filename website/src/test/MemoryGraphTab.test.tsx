@@ -1421,6 +1421,26 @@ describe('the memory graph over every memory', () => {
     expect(screen.getByRole('radio', { name: /Words/ }).getAttribute('aria-checked')).toBe('true')
   })
 
+  it('a box drawn while meaning is not ready shows the meaning notice, not a failed read', async () => {
+    const notReady = () => Object.assign(new Error('model not ready'), { status: 409 })
+    vi.mocked(api.memoryGraphSearch).mockRejectedValue(notReady())
+    vi.mocked(api.memoryGraphSelect).mockRejectedValueOnce(notReady())
+    renderTab()
+    await drawn()
+    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
+    await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 200, clientY: 150 })
+    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+    expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
+    expect(screen.getByTestId('memory-graph-meaning-unavailable')).toBeTruthy()
+    expect(screen.queryByText(/selected/)).toBeNull()
+  })
+
   it('reports a failed box count and counts it again on Retry', async () => {
     vi.mocked(api.memoryGraphSelect).mockRejectedValueOnce(new Error('select down')).mockResolvedValue({ status: 'ready', layout: 'L1', count: 7 } as never)
     renderTab()
