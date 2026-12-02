@@ -6,7 +6,9 @@ bearer tokens (``hooks.py`` classifies it as a token path). So the file is never
 The gateway reads it read-only under one snapshot and writes a FRESH database holding only
 the tables in :data:`CONVERSATION_TABLES` (an allowlist, so no identity or token table can
 leave even if kiro-cli adds one; the bound is per table, not per column), with every text
-cell passed through the tool-output redactor (``security.redact``) first. A cell wider than
+cell passed through the credential pass every text an app is handed runs
+(``apps.app_redaction.redacted_for_app``: the active policy, a loaded companion's patterns
+included) first. A cell wider than
 :data:`MAX_CELL_BYTES` refuses the whole export rather than shipping a partial copy.
 
 Only fixed, home-anchored store locations are read (``identity_stores.state_db_candidates``
@@ -104,13 +106,13 @@ def store_location() -> tuple[Path | None, str]:
 
 
 def _redacted_row(row: tuple[Any, ...]) -> tuple[Any, ...]:
-    from kiro_crew.security import redact  # noqa: PLC0415
+    from kiro_crew.apps.app_redaction import redacted_for_app  # noqa: PLC0415
 
     out: list[Any] = []
     for value in row:
         if isinstance(value, str):
             try:
-                value = redact(value)
+                value = redacted_for_app(value)
             except Exception as exc:  # noqa: BLE001 - any failure here means do not ship
                 raise _Unredactable(type(exc).__name__) from exc
         out.append(value)

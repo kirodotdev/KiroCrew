@@ -2720,7 +2720,8 @@ app's own `exports` folder under `ctx.data_dir`. Declare `"export.snapshot"`,
 `"export.sessions"` and, for kiro-cli's conversations, `"export.conversations"` in
 [`permissions.hostData`](manifest-reference.md); `ctx.host_exports` is `None` without one.
 You name no path: the Gateway builds each archive in its own masked staging folder, redacts
-it, and creates the file in `exports/` itself. Every member is blocking and can take minutes:
+it with the same credential pass every text your app is handed goes through (a credential
+policy the person runs is applied too), and creates the file in `exports/` itself. Every member is blocking and can take minutes:
 call it through `asyncio.to_thread`.
 
 | Member | Description |

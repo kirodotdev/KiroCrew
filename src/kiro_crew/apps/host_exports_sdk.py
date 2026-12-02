@@ -7,15 +7,21 @@ data folder, each a declared permission shown at install (``permissions.hostData
 
 * ``export.snapshot``: :meth:`HostExportsSDK.snapshot`, the data-home snapshot
   ``kirocrew snapshot`` builds, then always redacted by the snapshot format's own egress
-  pass (``snapshot.redacted_bundle_copy``: credentials and exfiltration URLs scrubbed
-  through the tool-output redactor, the signing key and salt dropped, a file that cannot
-  be shown clean refuses the whole export). The operator's upload switch does not apply:
-  an app's copy is redacted every time.
+  pass (``snapshot.redacted_bundle_copy(for_app=True)``: credentials and exfiltration
+  URLs scrubbed through the tool-output redactor's shared pair and then the active
+  credential policy, the signing key and salt dropped, a file that cannot be shown clean
+  refuses the whole export). The operator's upload switch does not apply: an app's copy
+  is redacted every time.
 * ``export.sessions``: :meth:`HostExportsSDK.sessions`, the gateway's chat transcripts
   (``crew/``), and with ``cli=True`` kiro-cli's own session files (``cli/``). Each file is
   read through a descriptor-pinned, no-follow walk (a link, a hard link, a FIFO or a file
   past :data:`MAX_FILE_BYTES` is left out), must be UTF-8 text, and is redacted before it
   is archived; a member name the redactor would change is left out.
+
+Every text bound for the app (a file, a member name, a table cell, a refusal's message)
+runs through ``apps.app_redaction.redacted_for_app``, the pass every app seam uses: the
+active credential policy under ``always_scan``, a loaded companion's patterns included,
+failing closed when the policy cannot be composed.
 * ``export.conversations``: ``sessions(conversations=True)`` adds kiro-cli's conversation
   tables, table-scoped and redacted, under core's own credential-read audit
   (``apps/host_export_conversations.py``).
@@ -83,13 +89,23 @@ class _Counts:
 
 
 def _redacted_name(rel: str) -> bool:
-    from kiro_crew.security import redact  # noqa: PLC0415
+    from kiro_crew.apps.app_redaction import redacted_for_app  # noqa: PLC0415
 
-    return redact(rel) == rel
+    return redacted_for_app(rel) == rel
+
+
+def _refusal_text(exc: BaseException) -> str:
+    """*exc*'s text for the app, its credentials masked; nothing when the pass fails."""
+    from kiro_crew.apps.app_redaction import redacted_for_app  # noqa: PLC0415
+
+    try:
+        return redacted_for_app(str(exc))
+    except Exception:  # noqa: BLE001 - an unmaskable message is left out, never sent raw
+        return ""
 
 
 def _add_file(tar: tarfile.TarFile, fd: int, arcname: str, counts: _Counts) -> None:
-    from kiro_crew.security import redact  # noqa: PLC0415
+    from kiro_crew.apps.app_redaction import redacted_for_app  # noqa: PLC0415
 
     info = os.fstat(fd)
     if info.st_nlink != 1 or info.st_size > MAX_FILE_BYTES or not _redacted_name(arcname):
@@ -102,7 +118,7 @@ def _add_file(tar: tarfile.TarFile, fd: int, arcname: str, counts: _Counts) -> N
     except UnicodeDecodeError:
         counts.left_out += 1
         return
-    body = redact(text).encode("utf-8")
+    body = redacted_for_app(text).encode("utf-8")
     member = tarfile.TarInfo(arcname)
     member.size = len(body)
     member.mtime = int(info.st_mtime)
@@ -192,7 +208,6 @@ class HostExportsSDK:
         with admitted(self._app, EXPORT_SNAPSHOT, "host_export_snapshot") as call:
             from kiro_crew import snapshot as snapshot_mod  # noqa: PLC0415
             from kiro_crew.deploy.transfer_staging import pinned_staging  # noqa: PLC0415
-            from kiro_crew.security import redact  # noqa: PLC0415
 
             with pinned_staging("export-") as (stage, _stage_fd):
                 # The snapshot's own unredacted staging tree is made here too, under the
@@ -216,9 +231,11 @@ class HostExportsSDK:
                 work = stage / "redact"
                 work.mkdir(mode=0o700)
                 try:
-                    redacted, report = snapshot_mod.redacted_bundle_copy(built[-1], work)
+                    redacted, report = snapshot_mod.redacted_bundle_copy(
+                        built[-1], work, for_app=True
+                    )
                 except snapshot_mod.RedactionFailed as exc:
-                    raise HostDataRefused(REDACTION_FAILED, redact(str(exc))) from None
+                    raise HostDataRefused(REDACTION_FAILED, _refusal_text(exc)) from None
                 except Exception:  # noqa: BLE001 - a copy that cannot be proven clean never leaves
                     logger.warning(
                         "app %s: the snapshot redaction raised", self._app, exc_info=True

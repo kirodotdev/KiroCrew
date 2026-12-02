@@ -456,7 +456,7 @@ def _upload_advice(cause: BaseException | None) -> str:
 
 
 def redacted_bundle_copy(
-    outfile: Path, workdir: Path
+    outfile: Path, workdir: Path, *, for_app: bool = False
 ) -> "tuple[Path, snapshot_redact.RedactionReport]":
     """A redacted copy of the bundle *outfile*, built inside *workdir*, and its report.
 
@@ -464,7 +464,9 @@ def redacted_bundle_copy(
     copy to an app's own folder (``apps/host_exports_sdk.py``) redacts every time.
     Raises `RedactionFailed` when the pass cannot complete, naming what could not be
     shown clean and no remedy: each caller has its own (:func:`_upload_advice`).
-    *workdir* must be a directory the caller controls and removes.
+    *workdir* must be a directory the caller controls and removes. *for_app* marks a copy
+    bound for an app's own folder: the pass then also runs the active credential policy,
+    a loaded companion's patterns included (``snapshot_redact.for_app_policy``).
     """
     stage = workdir / "redacted"
     try:
@@ -487,7 +489,8 @@ def redacted_bundle_copy(
         raise RedactionFailed(f"expected one bundle root to redact, found {len(roots)}")
 
     try:
-        report = _redactor().redact_bundle_for_egress(roots[0])
+        with _redactor().for_app_policy(for_app):
+            report = _redactor().redact_bundle_for_egress(roots[0])
     except _redactor().PayloadDatabaseUnprovable as e:
         shown = ", ".join(_safe_name(x) for x in sorted(e.details))
         raise RedactionFailed(

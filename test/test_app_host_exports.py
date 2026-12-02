@@ -166,8 +166,9 @@ def bundle(monkeypatch) -> dict[str, Any]:
     class _Report:
         total = 3
 
-    def _redact(outfile, workdir):
+    def _redact(outfile, workdir, *, for_app=False):
         seen["redacted"].append(Path(outfile).name)
+        seen["for_app"] = for_app
         copy = Path(workdir) / "copy.redacted.tar.gz"
         copy.write_bytes(b"redacted-bytes")
         return copy, _Report()
@@ -184,6 +185,7 @@ def test_the_snapshot_is_always_redacted_and_only_the_copy_reaches_the_app(
 ) -> None:
     result = _sdk(homes).snapshot()
     assert bundle["redacted"] == ["kirocrew-snapshot-20261201-000000.tar.gz"]
+    assert bundle["for_app"] is True, "the app's copy runs the active credential policy"
     assert bundle["argv"][1:] == ["--keep", "1"]
     # The snapshot's own staging tree is made inside this export's masked directory.
     assert bundle["scratch_was_dir"] and Path(bundle["scratch"]).parent == Path(bundle["argv"][0])
@@ -203,7 +205,7 @@ def test_a_redaction_that_cannot_complete_exports_nothing(
 ) -> None:
     from kiro_crew import snapshot
 
-    def _fail(outfile, workdir):
+    def _fail(outfile, workdir, **_kwargs):
         raise snapshot.RedactionFailed(f"1 file(s) are not text: notes.bin {SECRET}")
 
     monkeypatch.setattr(snapshot, "redacted_bundle_copy", _fail)
@@ -301,7 +303,9 @@ def test_the_upload_switch_still_decides_the_cli_upload(monkeypatch, tmp_path) -
     from kiro_crew import snapshot, snapshot_redact
 
     calls: list[Path] = []
-    monkeypatch.setattr(snapshot, "redacted_bundle_copy", lambda o, w: calls.append(o) or (o, None))
+    monkeypatch.setattr(
+        snapshot, "redacted_bundle_copy", lambda o, w, **_k: calls.append(o) or (o, None)
+    )
     monkeypatch.setattr(snapshot_redact, "outbound_redaction_enabled", lambda: False)
     assert snapshot._redacted_upload_copy(tmp_path / "b.tar.gz", tmp_path) is None
     monkeypatch.setattr(snapshot_redact, "outbound_redaction_enabled", lambda: True)
@@ -416,6 +420,127 @@ def test_a_platform_without_the_pinned_walk_refuses(granted, rows, homes, monkey
 
 
 # ── the conversation store ──────────────────────────────────────────────────
+
+
+# ── the credential pass every app text takes ────────────────────────────────
+
+#: A credential only a companion policy knows: the baseline redactor leaves it alone.
+COMPANION = "CORPKEY-ALPHA-BRAVO-7731"
+
+
+@pytest.fixture()
+def companion(monkeypatch) -> dict[str, Any]:
+    """A loaded companion policy that also masks :data:`COMPANION`; switchable to fail."""
+    import re
+
+    import kiro_crew.platform as crew_platform
+    from kiro_crew import security
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    state: dict[str, Any] = {"broken": False}
+    pattern = re.compile(r"CORPKEY-[A-Z]+-[A-Z]+-[0-9]{4}")
+
+    def _composed(text: str) -> str:
+        if state["broken"]:
+            raise PlatformCompositionError("the host's credential policy did not compose")
+        return pattern.sub("[REDACTED:corp]", security.redact(text))
+
+    monkeypatch.setattr(crew_platform, "redact_via_context", _composed)
+    assert security.redact(COMPANION) == COMPANION, "the baseline alone misses it"
+    return state
+
+
+@_POSIX_ONLY
+def test_a_companion_only_credential_is_masked_in_the_sessions_export(
+    granted, homes, companion
+) -> None:
+    (homes["data"] / "sessions" / "a.jsonl").write_text(f"ref {COMPANION}\n")
+    (homes["cli"] / "x.json").write_text(f'{{"t": "{COMPANION}"}}')
+    members = _members(_sdk(homes).sessions(cli=True)["path"])
+    assert sorted(members) == ["cli/x.json", "crew/a.jsonl"]
+    assert all(COMPANION.encode() not in body for body in members.values())
+    assert b"[REDACTED:corp]" in members["crew/a.jsonl"]
+
+
+@_POSIX_ONLY
+def test_a_member_name_only_the_companion_recognizes_is_left_out(granted, homes, companion) -> None:
+    (homes["data"] / "sessions" / f"{COMPANION}.jsonl").write_text("{}\n")
+    (homes["data"] / "sessions" / "b.jsonl").write_text("{}\n")
+    result = _sdk(homes).sessions()
+    assert sorted(_members(result["path"])) == ["crew/b.jsonl"] and result["leftOut"] == 1
+
+
+@_POSIX_ONLY
+def test_a_companion_only_credential_is_masked_in_the_conversation_tables(
+    granted, homes, store, companion, tmp_path
+) -> None:
+    with sqlite3.connect(store["db"]) as c:
+        c.execute("UPDATE conversations_v2 SET value = ?", (f"said {COMPANION}",))
+    (homes["data"] / "sessions" / "a.jsonl").write_text("{}\n")
+    members = _members(_sdk(homes).sessions(conversations=True)["path"])
+    copy = tmp_path / "copy.sqlite3"
+    copy.write_bytes(members[conv.DB_ARCNAME])
+    with sqlite3.connect(copy) as c:
+        (value,) = c.execute("SELECT value FROM conversations_v2").fetchone()
+    assert COMPANION not in value and "[REDACTED:corp]" in value
+
+
+@_POSIX_ONLY
+def test_a_companion_only_credential_is_masked_in_the_snapshot_export(
+    granted, rows, homes, companion, monkeypatch
+) -> None:
+    """The real snapshot and its egress pass, with the app's credential policy on top."""
+    from kiro_crew import snapshot
+
+    data = homes["data"]
+    (data / "workspace").mkdir()
+    (data / "workspace" / "note.md").write_text(f"ticket {COMPANION}\n", encoding="utf-8")
+    monkeypatch.setattr(snapshot, "_mc_dir", lambda: data)
+    result = _sdk(homes).snapshot()
+    members = _members(result["path"])
+    assert all(COMPANION.encode() not in body for body in members.values())
+    assert any(b"[REDACTED:corp]" in body for body in members.values())
+
+
+@_POSIX_ONLY
+def test_a_credential_policy_that_cannot_compose_exports_nothing(
+    granted, rows, homes, store, companion, monkeypatch
+) -> None:
+    """Fail closed on every sink: no copy, and no unmasked text, leaves for the app."""
+    from kiro_crew import snapshot
+
+    data = homes["data"]
+    (data / "sessions" / "a.jsonl").write_text(f"ref {COMPANION}\n")
+    (data / "workspace").mkdir()
+    (data / "workspace" / "note.md").write_text("notes\n", encoding="utf-8")
+    monkeypatch.setattr(snapshot, "_mc_dir", lambda: data)
+    companion["broken"] = True
+    with pytest.raises(grants.HostDataRefused) as raised:
+        _sdk(homes).sessions(conversations=True)
+    assert raised.value.reason == ex.BUILD_FAILED
+    with pytest.raises(grants.HostDataRefused) as raised:
+        _sdk(homes).snapshot()
+    assert raised.value.reason == ex.REDACTION_FAILED
+    assert _exports(homes) == []
+
+
+def test_a_refusal_message_is_masked_for_the_app(
+    granted, rows, homes, bundle, companion, monkeypatch
+) -> None:
+    from kiro_crew import snapshot
+
+    def _fail(outfile, workdir, **_kwargs):
+        raise snapshot.RedactionFailed(f"1 file(s) are not text: notes-{COMPANION}.bin")
+
+    monkeypatch.setattr(snapshot, "redacted_bundle_copy", _fail)
+    with pytest.raises(grants.HostDataRefused) as raised:
+        _sdk(homes).snapshot()
+    assert raised.value.reason == ex.REDACTION_FAILED
+    assert COMPANION not in str(raised.value) and "notes-" in str(raised.value)
+    companion["broken"] = True
+    with pytest.raises(grants.HostDataRefused) as raised:
+        _sdk(homes).snapshot()
+    assert COMPANION not in str(raised.value), "an unmaskable message is left out"
 
 
 @pytest.fixture()

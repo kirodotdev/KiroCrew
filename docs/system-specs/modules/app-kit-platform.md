@@ -14442,7 +14442,8 @@ makes each copy, redacts it before it is written, and writes it into the app's o
 folder. Three more `hostData` entries give it: `export.snapshot` is `snapshot()`, the
 snapshot `kirocrew snapshot` builds, then always redacted by the snapshot format's own egress
 pass (`snapshot.redacted_bundle_copy`: credentials and exfiltration URLs through the
-tool-output redactor's shared pair, the signing key and salt dropped, and a file that cannot
+tool-output redactor's shared pair and then the active credential policy (`snapshot_redact.for_app_policy`,
+`apps.app_redaction.redacted_for_app`), the signing key and salt dropped, and a file that cannot
 be shown clean refuses the whole export as `redaction_failed`, its message naming the files
 and no remedy: the upload's advice, `--components` and the backup directory's switch, is
 added only on the upload path, `_redacted_upload_copy`), whatever the operator's upload
@@ -14453,14 +14454,16 @@ cannot stage through descriptors (Windows) it refuses, as `kirocrew snapshot` do
 gateway's chat transcripts under `crew/` and, with `cli`, kiro-cli's session files under
 `cli/`: a descriptor-pinned, no-follow walk (a link, a hard link, a FIFO, a file past 64 MiB
 and a tree past 32 levels left out and counted), each file UTF-8 text and redacted
-(`security.redact`) before it is archived, a member name the redactor would change left out;
+(`apps.app_redaction.redacted_for_app`, the pass every app seam uses: the active credential
+policy under `always_scan`, a loaded companion's patterns included, failing closed) before
+it is archived, a member name the redactor would change left out;
 a platform without the pinned walk refuses (`unsupported_platform`), as the built-in's
 sessions backup did on Windows, an archive that cannot be built is `build_failed`, and one
 with no file in it `nothing_to_export`. `export.conversations` lets `sessions(conversations=True)`
 add kiro-cli's conversation tables under `conversations/` (`apps/host_export_conversations.py`):
 the store at a fixed, home-anchored location only (a relocated or linked one is skipped with
 a reason), read read-only under one snapshot, the two allowlisted tables copied into a fresh
-database with every text cell redacted and every cell bounded, under core's own
+database with every text cell redacted by the same pass and every cell bounded, under core's own
 credential-read audit row (`apps.host_export.conversations` in `hooks._AUDIT_ONLY_READ_IDS`),
 fail-closed when the audit cannot be recorded; the answer's `conversationsSkipped` names why
 they were not carried. Each archive is built in the gateway's masked staging root
