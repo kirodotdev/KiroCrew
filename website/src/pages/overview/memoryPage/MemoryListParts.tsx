@@ -239,6 +239,14 @@ export const FilterPanel = memo(function FilterPanel({ view, facets, decay, trai
   // from the next one, so opening it never lays out the values in its first frame.
   const [budget, setBudget] = useState(capped ? Infinity : 0)
   const nextBatch = useFrameBudget()
+  // The two sliders hold most of the sheet's first elements (a tick per step), so
+  // they mount in the frame after the sheet opens, and the value rows after them.
+  const [slidersIn, setSlidersIn] = useState(capped)
+  useEffect(() => {
+    if (slidersIn) return
+    const frame = requestAnimationFrame(() => setSlidersIn(true))
+    return () => cancelAnimationFrame(frame)
+  }, [slidersIn])
   // New counts render at transition priority, between frames: most values'
   // counts change on every filter change, and the ticks must not wait for them.
   const counted = useDeferredValue(facets)
@@ -274,10 +282,10 @@ export const FilterPanel = memo(function FilterPanel({ view, facets, decay, trai
     return () => cancelAnimationFrame(frame)
   }, [tipsReady, allMounted])
   useEffect(() => {
-    if (budget >= rowCount) return
+    if (!slidersIn || budget >= rowCount) return
     const frame = requestAnimationFrame(time => { const add = nextBatch(time); setBudget(old => old + add) })
     return () => cancelAnimationFrame(frame)
-  }, [budget, rowCount, nextBatch])
+  }, [slidersIn, budget, rowCount, nextBatch])
   const mounted = useMemo(() => {
     let left = budget
     return shown.map(item => { const values = item.values.slice(0, Math.max(0, left)); left -= values.length; return { ...item, values } }).filter(item => item.values.length)
@@ -293,10 +301,10 @@ export const FilterPanel = memo(function FilterPanel({ view, facets, decay, trai
     </div>
     {view.kind !== 'episode' && !needle && <section aria-label={t('memoryPage.facet_confidence')}>
       <PanelSectionHeader label={view.kind === 'all' ? t('memoryPage.for_facts_lessons', { group: t('memoryPage.facet_confidence') }) : t('memoryPage.facet_confidence')} />
-      <div className="space-y-3 pt-1">
+      {slidersIn && <div className="space-y-3 pt-1">
         <SettledSlider label={t('memoryPage.conf_lowest')} showValue min={0} max={1} step={0.05} value={low} formatValue={fmtScore} resetKey={rangeReset} onSettle={value => onRange('conf_min', value)} />
         <SettledSlider label={t('memoryPage.conf_highest')} showValue min={0} max={1} step={0.05} value={high} formatValue={fmtScore} resetKey={rangeReset} onSettle={value => onRange('conf_max', value)} />
-      </div>
+      </div>}
     </section>}
     {needle && !shown.length && <p role="status" className="text-[13px] text-muted">{t('memoryV2.no_matches')}</p>}
     <FacetGroups mounted={mounted} kind={kind} capped={capped} bot={bot} decay={decay} handler={handler} tipsReady={tipsReady} />
