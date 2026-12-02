@@ -375,7 +375,9 @@ async def api_memory_recall(request: web.Request) -> web.Response:
         watched = tier is not None and memory_graph_activity.owner_watching(state)
         filter_kwargs: dict[str, Any] = {} if filters is None else {"filters": filters}
         with (
-            injection_receipts.collect() if tracing or watched else contextlib.nullcontext({}) as sink,
+            (
+                injection_receipts.collect() if tracing or watched else contextlib.nullcontext({})
+            ) as sink,
             memory_usage.collect() as uses,
         ):
             result = (
@@ -511,11 +513,13 @@ async def api_memory_recall(request: web.Request) -> web.Response:
         stored = [
             i for i in memory_graph_activity.recalled_ids(result) if _redact_memory_field(i) in kept
         ]
+        # Bounding can drop the whole lesson block; its lessons then never reached the caller.
+        lessons = list(recalled_lessons) if payload.get("lessons_context") else []
         memory_graph_activity.announce(
             state,
             name or "",
             memory_graph_activity.RECALL,
-            list(recalled_lessons) + stored,
+            lessons + stored,
         )
     return web.json_response(
         payload,

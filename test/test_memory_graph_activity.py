@@ -137,6 +137,41 @@ async def test_a_recall_announces_the_stored_id_of_a_key_that_redaction_changes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lessons_kept", [True, False])
+async def test_a_recall_lights_its_lessons_only_when_the_reply_still_carries_them(
+    env, monkeypatch, lessons_kept
+):
+    from kiro_crew import injection_receipts
+
+    async def recall_with_a_lesson(fn, *args, **kwargs):
+        injection_receipts.note_recalled_lessons([({"key": "lesson.a"}, "use rg")])
+        return {"lessons_context": "use rg", "retrieval": {"facts": [], "episodes": []}}
+
+    real_bound = memory_member.bound_recall_payload
+
+    def bound(payload, **kwargs):
+        out = real_bound(payload, **kwargs)
+        # The transport budget can drop the whole lesson block from the reply.
+        return out if lessons_kept else {**out, "lessons_context": ""}
+
+    monkeypatch.setattr(memory_member, "run_in_embed_pool", recall_with_a_lesson)
+    monkeypatch.setattr(memory_member, "bound_recall_payload", bound)
+    announced: list[list[str]] = []
+    monkeypatch.setattr(
+        activity, "announce", lambda state, store, kind, ids: announced.append(list(ids))
+    )
+    _Sockets().attach(env.state)
+
+    response = await memory_member.api_memory_recall(
+        request(env, query={"q": "search tool", "store": "default"}, owner=True)
+    )
+
+    assert response.status == 200
+    assert len(announced) == 1
+    assert ("lesson.a" in announced[0]) is lessons_kept
+
+
+@pytest.mark.asyncio
 async def test_a_recall_with_no_owner_dashboard_open_sends_nothing(env):
     tier = env.tiers[""]
     assert tier.write_episodic("PostgreSQL database decision", importance=1.0, defer_embedding=True)
