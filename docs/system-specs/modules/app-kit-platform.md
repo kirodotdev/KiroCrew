@@ -7197,14 +7197,27 @@ aside (no `-update-out-` or `-update-old-` tree, `.<name>-data-tmp` or
 `recover_interrupted_adoption` and `register_builtin_apps` acting on a killed
 swap's files. `.<name>-data-tmp` and `.<name>-secret-tmp` are never touched.
 
-**Data in two places.** An install or uninstall whose move-aside stopped part-way
-(a file held open on Windows), or an update of the earlier shape, leaves `data/`
-partial beside a `.<name>-data-tmp` that may be the only complete copy. `update_app` refuses that state before its
-transaction opens, naming both paths, with an SEL `data_in_two_places` record: it
-deletes neither copy, and the user moves what they need back into `data/`. With no
-`data/`, the copy is what the update puts back.
+**Moved by rename only.** Every move of `data/` or `.app_secret` to or from
+`.<name>-data-tmp` / `.<name>-secret-tmp` (an install over kept data, a keep-data
+uninstall, an adoption's recovery) is one rename on the apps folder's volume
+(`atomic_write.rename_with_retry`), never a copy. Windows refuses to rename a folder
+while a file in it is open; the rename retries that short window, then the step fails
+with the folder where it was. `install_app` sets kept data aside before its
+transaction opens, so a refusal returns before the cleanup that removes a failed
+install's directory; a keep-data uninstall's refusal says to stop the app's backend or
+close the program using the file.
 
-Writers: `apps/manager_install.py::install_app`, `update_app`,
+**Data in two places.** An earlier version's install or uninstall whose move-aside
+fell back to a copy and stopped part-way (a file held open on Windows), or an update
+of the earlier shape, leaves `data/` partial beside a `.<name>-data-tmp` that may be
+the only complete copy. A failed install whose cleanup (`rmtree_force`, which clears
+read-only entries) cannot remove the copied `data/` leaves the kept data set aside
+beside it the same way. `install_app` and `update_app` refuse that state before their
+transaction opens, naming both paths, with an SEL `data_in_two_places` record: neither
+deletes either copy, and the user moves what they need back into `data/`. With no
+`data/`, the copy is what the install or update puts back.
+
+Writers: `apps/manager_install.py::install_app`, `update_app`, `apps/manager_uninstall.py::uninstall_app`,
 `apps/manager_tree.py::copy_app_tree_as_installed`, `_remove_any_shape`, `gateway_data_dir_obstruction`,
 `_update_trees`, `_move_out_old_entries`, `_move_in_new_entries`, `_restore_old_entries`;
 `apps/manager_adopt.py::recover_interrupted_adoption`, `_sweep_dead_leftovers`;
@@ -7225,7 +7238,8 @@ shipped `data` link, the root `data` file refused before the record),
 sandbox keeps its seal and mask across an update; the rollback at each swap step;
 a hard kill at every forward and restore step settling whole; the taken-name stop;
 the no-record sweep; the earlier-shape recovery; the case-folded `Data/`),
-`test/test_app_update_swap_leftovers.py`.
+`test/test_app_update_swap_leftovers.py`,
+`test/test_app_data_moves_by_rename.py`.
 
 
 
@@ -10876,9 +10890,9 @@ directory (0700) in each of the app's data directories that is a real directory:
 `apps/<name>/data/` and the move-aside `apps/.<name>-data-tmp/`, which holds the data while
 an install over kept data or a keep-data uninstall replaces the tree and is moved back as a whole.
 It never creates `apps/<name>` or a data directory itself: the lifecycle moves the data
-aside and back by rename, and a `data/` made while it is away would turn the move back into
-a move into it (a keep-data uninstall restores with `shutil.move` once the app tree is
-gone). An app tree on disk with a data directory at neither spelling refuses the spawn,
+aside and back by rename, and a `data/` made while it is away would block the move back
+(a keep-data uninstall restores by rename once the app tree is gone). An app tree on disk
+with a data directory at neither spelling refuses the spawn,
 because the `data/` it gets next would hold the directory unmasked for that agent's whole
 session. `install_app` calls `app_data_dir` right after publishing the tree, before any
 record write that can fail, and removes the tree when it cannot, so that state is the
@@ -11069,9 +11083,9 @@ reaches while the name stays replaceable. On Linux it also creates an absent `da
 spelling inside an `apps/<name>/data` that is already a real directory, since `mount(2)`
 cannot seal an absent path and an agent could otherwise create it and write inside, and
 hands each one to the launcher as a required target with its identity. It never creates
-`data/` itself: the lifecycle reads an owned `data/` beside held-aside data as proof the
-held copy is stale, so a `data/` made by a spawn after an interrupted keep-data uninstall
-would have the next install delete the only copy (`_app_data_dir_settled`). It does not
+`data/` itself: an owned `data/` beside held-aside data is data in two places, so a
+`data/` made by a spawn after an interrupted keep-data uninstall would have the next
+install refuse instead of putting the only copy back (`_app_data_dir_settled`). It does not
 consult the move-aside name, which an agent can create. The staged spelling is never
 created. An absent app gets nothing created.
 
