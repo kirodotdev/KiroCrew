@@ -462,6 +462,19 @@ def _init_database(self: VectorMemoryStore) -> None:
         self._memory_version = 2
         self._db.execute("PRAGMA busy_timeout=5000")
         self._wal_kept_on_close = sqlite_wal.keep_wal_on_close(self._db)
+        # A store provisioned before the search path index gets it once, here. Every
+        # statement is correct without it, so a busy store keeps the next open's try.
+        if not self._db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='memory_fts_path'"
+        ).fetchone():
+            try:
+                self._db.execute(memory_schema.MEMBER_FTS_PATH_INDEX_SQL)
+            except sqlite3.OperationalError as exc:
+                logger.warning(
+                    "member memory: could not add the search path index to %s; will retry: %s",
+                    self._db_path,
+                    exc,
+                )
         # This path skips _schema_steps, so it strips a switched-off index's log here.
         if index_log_unwanted(self):
             index_changelog.strip_now(self.db)

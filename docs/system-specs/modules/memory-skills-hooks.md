@@ -99,9 +99,11 @@ checks remain necessary before publishing a vector.
 
 `create_member_database(path, member_id=..., store_id=...)` exclusively provisions
 a new database. `open_member_database` uses SQLite `mode=rw`, validates the stored
-identity, format and required schema, and never creates or migrates a database.
-`read_member_database_identity` inspects an existing database read-only. Missing,
-corrupt, mismatched and unsupported files produce an error and retain their bytes.
+identity, format and required schema, and never creates or migrates a database;
+it only adds the search path index once to a store made before it (see *V1 keeps
+its existing lineage*). `read_member_database_identity` inspects an existing
+database read-only. Missing, corrupt, mismatched and unsupported files produce
+an error and retain their bytes.
 Its full check (`PRAGMA quick_check`, which reads every page) runs once per file
 state: a passed answer is kept per resolved path while the database and its
 non-empty `-wal` keep the same device, inode, size, mtime and ctime, so a
@@ -1736,6 +1738,13 @@ the crew row schema, record metadata/revisions, history/revisions, consolidation
 receipts and FTS. The `member_database` singleton records `format_version=1`,
 `member_id` and `store_id`. The expected stable identity comes from canonical
 admission. Ordinary opens validate it and the schema without repair or migration.
+The one exception is additive: `memory_fts` declares `path UNINDEXED`, so a write
+finds its old search row through the index `memory_fts_path` on FTS5's own content
+table (`memory_schema.MEMBER_FTS_PATH_INDEX_SQL`) instead of reading the whole table.
+A new store is created with it, and an admitted open adds it once to a store made
+before it (a busy store retries at the next open). The format stays 1: an older
+build opens, reads and writes a store that has it, and SQLite keeps the index
+current through that build's writes too.
 Legacy unowned crew-lineage files retain V1 behavior. Unsupported old private V2
 files are refused unchanged; no path reinterprets them as V1.
 
