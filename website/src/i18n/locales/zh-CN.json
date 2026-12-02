@@ -13661,6 +13661,7 @@
       "folder_order_unread_first_note": "开启时无法拖动文件夹排序；如需排序请关闭此项",
       "unfiled_sessions_above_folders": "未归档会话显示在文件夹上方",
       "sort_sessions_by": "会话排序方式",
+      "sort_search_ranked_note": "搜索时，匹配结果按匹配度从高到低列出。清除搜索后将重新应用此排序。",
       "sort_newest": "最新",
       "sort_oldest": "最早",
       "source_links_expand_failed": "无法加载其余项，点击重试。",

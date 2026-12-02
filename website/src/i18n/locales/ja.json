@@ -13660,6 +13660,7 @@
       "folder_order_unread_first_note": "オンの間はフォルダーをドラッグして別の位置に置くことはできません。並べ替えるにはオフにしてください",
       "unfiled_sessions_above_folders": "未分類のセッションをフォルダーの上に表示",
       "sort_sessions_by": "セッションの並べ替え",
+      "sort_search_ranked_note": "検索中は一致度の高い順に表示されます。検索をクリアすると、この並び替えに戻ります。",
       "sort_newest": "新しい順",
       "sort_oldest": "古い順",
       "stale_collapse_caption": "次の期間より長く操作がない場合",

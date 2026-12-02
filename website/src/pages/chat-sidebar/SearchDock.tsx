@@ -203,7 +203,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     hasRemoteExecutedRow, hiddenFilters, hiddenFolderCount, instanceSessions, isMobile, lane,
     laneSwitchLabel, listNarrowed, manualOrderError, modelFilterInverted, modelFilterRows, newChatError, nextLane, pinnedOrderError, prStatusRefreshError,
     recentAmountDraft, recentUnitDraft, recentWindowMs, refetchColumns, refetchFolders, remoteSessionsError,
-    renameError, seedError, seedStateLanesMutation, selectRecentPreset, setAllFiltersPaused, toggleFilterPaused,
+    renameError, searchRanked, seedError, seedStateLanesMutation, selectRecentPreset, setAllFiltersPaused, toggleFilterPaused,
     setAutoTitleError, setFilterSortOpen, setFolderActionError, setFolderOfflineNotice, setManualOrderError, setModelFilterExcluded, setNewChatError,
     setPinnedOrderError, setPrStatusRefreshError, setRecentAmountDraft, setRenameError, setSeedError, setSlotFilter, setSortKey, setStaleCollapseMs,
     setToggleSaveFailed, showAllFolders, slotFilter, sortError, sortKey, staleCollapseMs, tagFilterRows, toggleFilter,
@@ -625,6 +625,18 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     </DropdownMenuRadioItem>
                   ))}
                 </DropdownMenuRadioGroup>
+                {/* While a search ranks the list, rows are drawn best match first
+                    and the sort above orders only the rows the server did not
+                    rank. The saved sort stays checked (it is still the setting a
+                    cleared search returns to, and a pick still saves), so the
+                    caption says which order is in effect -- a checked row that
+                    does not describe the list is a lie. Bounded like the folder
+                    notes below: the menu sizes to its widest child. */}
+                {searchRanked && (
+                  <div className="px-2 pt-0.5 pb-1.5 text-[11px] text-muted italic whitespace-normal max-w-[300px]" data-testid="sort-search-ranked-note">
+                    {i18nT('pages.chatSidebar.sort_search_ranked_note')}
+                  </div>
+                )}
                 {/* Folder order: the same row grammar as Sort by, one section down,
                     because it answers the same kind of question about this list.
                     Custom is the person's own arrangement (drag, or an agent's
