@@ -250,9 +250,13 @@ def _claude_credential_ask_rules() -> tuple[str, ...]:
 
 
 def _fits_credential_ask_argv_budget(settings: dict[str, Any]) -> bool:
-    """Whether envelope *settings* stays within :data:`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET`."""
-    encoded = json.dumps(settings, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return len(encoded) <= _CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET
+    """Whether envelope *settings* stays within :data:`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET`.
+
+    A lone surrogate, such as a held project server name, counts as the three bytes of
+    the U+FFFD the frame carries in its place (``transport_framing.encode_frame``).
+    """
+    text = json.dumps(settings, ensure_ascii=False, separators=(",", ":"))
+    return len(text.encode("utf-8", "surrogatepass")) <= _CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET
 
 
 def _log_credential_asks_over_argv_budget() -> None:
