@@ -82,8 +82,8 @@ async def pre_tool_refusal(
 class SessionSpecGate:
     """:func:`pre_tool_refusal` for an unattended turn on a live session.
 
-    The ``spec_hooks`` a ``stream_and_collect`` turn asks on each permission request:
-    a sub-agent report in its parent's session, a plain Slack auto-nudge. Read on each
+    The ``spec_hooks`` a ``stream_and_collect`` turn asks on each permission request,
+    such as a sub-agent report in its parent's session or a plain Slack auto-nudge. Read on each
     request as a native Slack turn reads it, for the agent the session runs, so a
     mid-turn switch is followed. Only the PreToolUse gate; no other spec event fires.
     """
