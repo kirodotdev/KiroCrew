@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any, NamedTuple
 
-from kiro_crew.dashboard.system_notices import is_speech_row
+from kiro_crew.dashboard.system_notices import is_restart_notice, is_speech_row
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 
 
@@ -114,9 +114,13 @@ class RowSummary(NamedTuple):
     last_conv_role: str
     last_activity_ts: str
     last_agent_ts: str
+    #: The newest durable row somebody wrote (not a boot's Trust row): what the
+    #: session list orders the chat by (``last_turn_ts`` while no turn runs).
+    last_written_ts: str = ""
     #: The newest assistant reply the crewmate's chat draws, what badges a crewmate thread.
     last_reply_ts: str = ""
-    #: The newest durable row that badges any other chat: not a prompt or a recycle notice.
+    #: The newest durable row that badges any other chat: not a prompt, a recycle
+    #: notice or a restart's Trust row.
     last_unread_ts: str = ""
     unread_failed: bool = False
 
@@ -163,6 +167,21 @@ def summarize_rows(
         ),
         "",
     )
+    # The same row, unless it is a boot's Trust row: nobody wrote that, so the
+    # list must not rank the chat by it, while the watermark above still covers it.
+    # shortcut: the rows scanned are the transcript's tail (100 rows for a restored
+    # row, 500 once its window loads), and a restart adds one such row each boot, so
+    # a chat left idle through that many restarts reads as having no written row;
+    # fix when the row is written once per chat and replaced, not once per boot.
+    last_written_ts = next(
+        (
+            message.get("ts", "")
+            for message in reversed(rows)
+            if message.get("role") not in transient_roles
+            and not is_restart_notice(message.get("role"), message.get("meta"))
+        ),
+        "",
+    )
     last_msg = ""
     has_options = False
     options_ts = ""
@@ -170,7 +189,8 @@ def summarize_rows(
     prompt_preview = ""
     last_conv_role = ""
     # When the session last moved: the newest durable row of any role that is
-    # not a system notice (a reload card is not activity). The scan runs
+    # not a system notice (a reload card is not activity) nor a boot's Trust row
+    # (skipped below with the say-nothing reply). The scan runs
     # newest-first, so the first match IS the newest row by position; no
     # timestamp text is compared (rows mix naive and offset-aware formats).
     last_activity_ts = ""
@@ -193,6 +213,11 @@ def summarize_rows(
             continue
         role = message.get("role")
         msg_meta = message.get("meta") or {}
+        # A boot's row about the chat's Trust: nobody wrote in the chat, so it is
+        # neither activity nor unread, and no other field reads a system row.
+        # ``last_ts`` above still counts it, so the unread watermark covers it.
+        if is_restart_notice(role, msg_meta):
+            continue
         notice = is_system_notice(role, msg_meta)
         if role == "nudge" and not found_conv and not notice:
             cycle_after_reply = True
@@ -262,6 +287,7 @@ def summarize_rows(
         last_conv_role=last_conv_role,
         last_activity_ts=last_activity_ts,
         last_agent_ts=last_agent_ts,
+        last_written_ts=last_written_ts,
         last_reply_ts=last_reply_ts,
         last_unread_ts=last_unread_ts,
         unread_failed=unread_failed,
