@@ -2259,6 +2259,14 @@ first and never twice: a taken name falls to the next term alone, then to the
 title of a row near the centre. A name is one to three title-case words
 (`topic_name`), a phrase alone ("PR Review"), within 30 characters with an "&",
 acronyms in capitals and small words lower case inside it ("Drive to Green").
+A name comes from the rows' own text, so forgetting a memory clears the name of
+the topic it was in (`LayoutSidecar.remove`) and counts toward `REBUILD_DRIFT`,
+and a row that moves to another topic clears the name of the one it left
+(`LayoutSidecar.place`);
+the topic draws no name until the next build names it from the rows left, and
+its hover text is its count. A file built before this (no `forget_clears_names`
+in its meta) is rebuilt once, in the background, while it keeps serving with
+its topics unnamed (`LayoutSidecar.clusters`).
 The build applies the shared credential and unsafe-URL redactor (`security.redact`)
 to each full source text, tag and dot-separated fact-key namespace before
 extracting terms or changing case. Fallback titles use that same scrubbed text,
