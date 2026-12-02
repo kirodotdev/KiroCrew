@@ -28,6 +28,7 @@ import {
   type SharedKind,
   CrewRosterToolbar,
   CrewRosterList,
+  CrewModelReadNotice,
 } from './KiroCrewAgentsPageRoster'
 
 export {
@@ -352,6 +353,7 @@ export default function KiroCrewAgentsPage({ embedded }: { embedded?: boolean } 
           askAgent={!editingCrew && !createOpen}
           testId="crews-roster-load-error"
         />
+        <CrewModelReadNotice agents={agents} askAgent={!editingCrew && !createOpen} />
 
         <CrewRosterToolbar agents={agents} filter={filter} setFilter={setFilter} view={view} pickView={pickView} openCreate={openCreate} />
 

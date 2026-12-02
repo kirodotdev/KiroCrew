@@ -16167,6 +16167,8 @@
       "failed_to_update_agent": "No se pudo actualizar el Bot",
       "filter_agents": "Filtrar Bots…",
       "inherited": "Heredado",
+      "inherited_model_unknown": "Desconocido",
+      "inherited_model_unknown_notice": "No se pudo leer el modelo de un Bot, así que aparece como Desconocido.",
       "isolated_memory_and_files_for_this_crew": "La carpeta que este Bot lee y escribe. Si la cambias, los chats nuevos empiezan de cero en la carpeta nueva; la anterior se conserva.",
       "keep_editing": "Seguir editando",
       "manage_agent_workspace_memory_store_bindings": "Asistentes distintos para trabajos distintos. Cada agente guarda sus propios archivos.",

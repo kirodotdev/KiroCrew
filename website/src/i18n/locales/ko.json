@@ -15319,6 +15319,8 @@
       "failed_to_update_agent": "Bot을 업데이트하지 못했습니다",
       "filter_agents": "Bot 필터…",
       "inherited": "상속됨",
+      "inherited_model_unknown": "알 수 없음",
+      "inherited_model_unknown_notice": "Bot의 모델을 읽지 못해 알 수 없음으로 표시됩니다.",
       "isolated_memory_and_files_for_this_crew": "이 Bot이 읽고 쓰는 폴더입니다. 바꾸면 새 채팅은 새 폴더에서 새로 시작하고, 이전 폴더는 그대로 남습니다.",
       "keep_editing": "계속 편집",
       "manage_agent_workspace_memory_store_bindings": "작업마다 별도의 어시스턴트. 각 에이전트는 자체 파일을 유지합니다.",

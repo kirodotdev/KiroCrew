@@ -134,6 +134,7 @@ from kiro_crew.config.loader import (  # noqa: F401
     read_config_text,
     resolve_agent_config_path,
     resolve_agent_identity,
+    resolve_agent_tier_model,
     resolve_effective_model,
     update_config_locked,
     write_config_atomically,
@@ -279,6 +280,7 @@ from kiro_crew.dashboard.agent_admin.roster import (  # noqa: F401
     _name_would_be_masked,
     _roster_avatar,
     _roster_mask,
+    _roster_own_models,
 )
 from kiro_crew.dashboard.agent_admin.template_lineage import (  # noqa: F401
     _AmbiguousTemplateName,
@@ -1639,6 +1641,11 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
         }
 
     mate_owners = await asyncio.to_thread(_mate_file_owners)
+
+    # May read template files, so off the loop too.
+    own_models = await asyncio.to_thread(
+        _roster_own_models, cfg, [name for name in cfg.agents if name not in hidden]
+    )
     agents = []
     for name, agent_cfg in cfg.agents.items():
         if name in hidden:
@@ -1646,6 +1653,7 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
         row = _agent_roster_row(name, "global", agent_cfg, redact=redact)
         # Keyed on the config name: the row's own ``name`` may be masked.
         row["owns_mate_file"] = name in mate_owners
+        row["own_model"] = own_models.get(name)
         agents.append(row)
 
     # Project rows come from a directory scan, so it runs on the discovery

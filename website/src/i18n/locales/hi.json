@@ -15743,6 +15743,8 @@
       "failed_to_update_agent": "Bot अपडेट नहीं हो सका",
       "filter_agents": "Bot फ़िल्टर करो…",
       "inherited": "विरासत में मिला",
+      "inherited_model_unknown": "अज्ञात",
+      "inherited_model_unknown_notice": "किसी Bot का मॉडल पढ़ा नहीं जा सका, इसलिए वह अज्ञात दिखता है।",
       "isolated_memory_and_files_for_this_crew": "वह फ़ोल्डर जिसे यह Bot पढ़ता और लिखता है। इसे बदलने पर नई चैट नए फ़ोल्डर में नई शुरू होती हैं; पुराना फ़ोल्डर रहता है।",
       "keep_editing": "संपादन जारी रखो",
       "manage_agent_workspace_memory_store_bindings": "अलग-अलग कामों के लिए अलग-अलग सहायक। हर एजेंट की अपनी फ़ाइलें होती हैं।",

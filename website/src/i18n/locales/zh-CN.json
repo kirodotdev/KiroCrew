@@ -15319,6 +15319,8 @@
       "failed_to_update_agent": "更新 Bot 失败",
       "filter_agents": "筛选 Bot…",
       "inherited": "继承",
+      "inherited_model_unknown": "未知",
+      "inherited_model_unknown_notice": "无法读取某个 Bot 的模型，因此显示为未知。",
       "isolated_memory_and_files_for_this_crew": "这个 Bot 读写的文件夹。换成别的以后，新对话会在新文件夹里从头开始；旧文件夹会保留。",
       "keep_editing": "继续编辑",
       "manage_agent_workspace_memory_store_bindings": "不同的工作交给不同助手。每个代理有自己的文件。",

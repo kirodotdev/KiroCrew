@@ -7798,6 +7798,8 @@
       "effort_unavailable_on_this_model": "{{model}} takes no reasoning effort, so there is none to set.",
       "filter_agents": "Filter bots…",
       "inherited": "Inherited",
+      "inherited_model_unknown": "Unknown",
+      "inherited_model_unknown_notice": "A bot's model could not be read, so it shows as Unknown.",
       "isolated_memory_and_files_for_this_crew": "The folder this bot reads and writes. Switch it and new chats start fresh in the new folder; the old one is kept.",
       "keep_editing": "Keep editing",
       "manage_agent_workspace_memory_store_bindings": "Separate assistants for separate jobs. Each agent keeps its own files.",

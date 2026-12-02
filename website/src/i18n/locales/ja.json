@@ -15319,6 +15319,8 @@
       "failed_to_update_agent": "Bot を更新できませんでした",
       "filter_agents": "Bot を絞り込む…",
       "inherited": "継承済み",
+      "inherited_model_unknown": "不明",
+      "inherited_model_unknown_notice": "Bot のモデルを読み取れなかったため、不明と表示しています。",
       "isolated_memory_and_files_for_this_crew": "この Bot が読み書きするフォルダーです。切り替えると新しいチャットは新しいフォルダーで始まり、古いフォルダーは残ります。",
       "keep_editing": "編集を続ける",
       "manage_agent_workspace_memory_store_bindings": "異なるジョブのための個別のアシスタント。各エージェントは独自のファイルを保持します。",

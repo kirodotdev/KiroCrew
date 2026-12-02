@@ -4,6 +4,7 @@
 import { Link } from 'react-router-dom'
 import { Boxes, FolderOpen, Database, Sparkles, Plus, Users, LayoutGrid, Rows3, ChevronRight } from 'lucide-react'
 import Clickable from '../components/Clickable'
+import ErrorNotice from '../components/ErrorNotice'
 import { SendBtn, Badge, SearchInput, EmptyState } from '../components/ui'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import SegmentedControl from '../components/SegmentedControl'
@@ -126,6 +127,30 @@ export function showsCrewSourceBadge(source?: string): source is string {
   return Boolean(source && source !== 'kirocrew')
 }
 
+/** The model a crew runs on, for the card and the row alike: its own pin, else
+ *  its template's (`own_model`). "Inherited" only when the Default Model applies;
+ *  a `null` `own_model` means the server could not tell, so it says so. */
+export function crewModelLabel(agent: KiroCrewAgent): { text: string; inherited: boolean } {
+  if (!agent.model && agent.own_model === null) return { text: i18nT('pages.kiroCrewAgentsPage.inherited_model_unknown'), inherited: true }
+  const model = agent.model || agent.own_model || ''
+  return model ? { text: model, inherited: false } : { text: i18nT('pages.kiroCrewAgentsPage.inherited'), inherited: true }
+}
+
+/** Says, once above the roster, that a crew's model could not be read: those
+ *  rows show Unknown, and this is where the failure gets its hand-off. */
+export function CrewModelReadNotice({ agents, askAgent }: { agents: KiroCrewAgent[]; askAgent: boolean }) {
+  const failed = agents.some(a => !a.model && a.own_model === null)
+  return (
+    <ErrorNotice
+      className="mb-3.5"
+      impact="partial"
+      message={failed ? i18nT('pages.kiroCrewAgentsPage.inherited_model_unknown_notice') : null}
+      askAgent={askAgent}
+      testId="crews-model-read-error"
+    />
+  )
+}
+
 /** One crew in the roster. The whole card opens the editor panel. */
 function CrewCard({ agent, isDefault, shared, memoryStores, onOpen }: {
   agent: KiroCrewAgent
@@ -139,6 +164,7 @@ function CrewCard({ agent, isDefault, shared, memoryStores, onOpen }: {
   const filesShared = shared === 'files' || shared === 'both'
   const memoryShared = shared === 'memory' || shared === 'both'
   const desc = describeCrew(agent, isDefault)
+  const model = crewModelLabel(agent)
   return (
     <Clickable
       onClick={onOpen}
@@ -192,8 +218,8 @@ function CrewCard({ agent, isDefault, shared, memoryStores, onOpen }: {
         <Binding
           icon={<Sparkles className="lucide-inline" aria-hidden="true" />}
           label={i18nT('pages.kiroCrewAgentsPage.model')}
-          value={agent.model || i18nT('pages.kiroCrewAgentsPage.inherited')}
-          muted={!agent.model}
+          value={model.text}
+          muted={model.inherited}
         />
       </div>
     </Clickable>
@@ -232,6 +258,7 @@ function CrewRow({ agent, isDefault, shared, memoryStores, onOpen }: {
   const filesShared = shared === 'files' || shared === 'both'
   const memoryShared = shared === 'memory' || shared === 'both'
   const desc = describeCrew(agent, isDefault)
+  const model = crewModelLabel(agent)
   return (
     <TableRow
       data-testid="crew-row"
@@ -288,8 +315,8 @@ function CrewRow({ agent, isDefault, shared, memoryStores, onOpen }: {
         {memoryStoreLabel(agent.name, agent.memory_store, memoryStores)}
         {memoryShared && <Badge variant="warn" className="ml-1.5">{sharedNote}</Badge>}
       </TableCell>
-      <TableCell className={`font-mono ${agent.model ? 'text-muted' : 'italic text-muted'}`}>
-        {agent.model || i18nT('pages.kiroCrewAgentsPage.inherited')}
+      <TableCell className={`font-mono ${model.inherited ? 'italic text-muted' : 'text-muted'}`}>
+        {model.text}
       </TableCell>
     </TableRow>
   )

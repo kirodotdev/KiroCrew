@@ -7,9 +7,12 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.agents import (
         KiroCrewAgentConfig,
+        KiroCrewConfig,
         _redact_external,
         _safe_avatar,
+        logger,
         refuses,
+        resolve_agent_tier_model,
     )
 
 
@@ -213,6 +216,31 @@ def _name_would_be_masked(name: str) -> bool:
     return _roster_mask(name) != name
 
 
+def _roster_own_models(cfg: KiroCrewConfig, names: list[str]) -> dict[str, str | None]:
+    """The model each named crewmate itself runs on, masked, for its ``own_model``.
+
+    Its own pin, else its template's (``resolve_agent_tier_model``), scoped to
+    the harness its sessions run on, as ``_crew_harness_readout`` does; ``""``
+    when the Default Model applies. ``None`` when that read fails (a harness pin
+    that cannot start included), so the roster says the model is unknown rather
+    than Inherited, and the endpoint still answers.
+    """
+    from kiro_crew.acp_backends import resolve_selected_backend
+    from kiro_crew.crewmate_harness import pinned_backend
+
+    models: dict[str, str | None] = {}
+    for name in names:
+        try:
+            runtime = pinned_backend(
+                cfg, name, resolve_selected_backend(cfg.agent.member_acp_backend)
+            )
+            models[name] = _roster_mask(resolve_agent_tier_model(cfg, name, backend=runtime))
+        except Exception as exc:
+            logger.warning("roster: could not resolve the model of %s: %s", name, exc)
+            models[name] = None
+    return models
+
+
 def _agent_roster_row(
     name: str, scope: str, agent_cfg: KiroCrewAgentConfig, *, redact: bool
 ) -> dict[str, object]:
@@ -256,7 +284,8 @@ def _agent_roster_row(
 
     ``scope`` and ``owns_mate_file`` are never masked: each is a literal, not
     record content. ``owns_mate_file`` starts ``False`` here; the roster handler
-    sets it for a row whose binding resolves to its own mate file.
+    sets it for a row whose binding resolves to its own mate file. ``own_model``
+    starts ``""`` the same way and the handler sets it from ``_roster_own_models``.
     The annotation is ``dict[str, object]`` rather than ``dict[str, str]`` because
     of two fields: ``avatar`` is a structured ``dict`` the dashboard needs verbatim
     (see ``_roster_avatar``), and ``owns_mate_file`` is a ``bool``. Every other
@@ -306,6 +335,10 @@ def _agent_roster_row(
         "workspace": _roster_mask(agent_cfg.workspace),
         "memory_store": _roster_mask(agent_cfg.memory_store),
         "model": _roster_mask(agent_cfg.model),
+        # The model the crewmate itself runs on: its own pin, else its template's
+        # (``resolve_agent_tier_model``). ``""`` here; the roster handler sets it,
+        # so a template's pin is not shown as Inherited. Masked like ``model``.
+        "own_model": "",
         "reasoning_effort": _roster_mask(agent_cfg.reasoning_effort),
         # Presentation label only — masked like every other user-authored string.
         # The picker and roster render it in place of ``name`` when non-empty;

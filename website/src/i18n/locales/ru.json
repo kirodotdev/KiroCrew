@@ -16591,6 +16591,8 @@
       "failed_to_update_agent": "Не удалось обновить Bot",
       "filter_agents": "Фильтр Bot…",
       "inherited": "Наследуется",
+      "inherited_model_unknown": "Неизвестно",
+      "inherited_model_unknown_notice": "Не удалось прочитать модель Bot, поэтому она показана как Неизвестно.",
       "isolated_memory_and_files_for_this_crew": "Папка, которую читает и в которую пишет этот Bot. Смени её — новые чаты начнутся с чистого листа в новой папке; старая сохранится.",
       "keep_editing": "Продолжить редактирование",
       "manage_agent_workspace_memory_store_bindings": "Отдельные помощники для отдельных задач. У каждого агента свои файлы.",

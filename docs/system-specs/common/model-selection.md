@@ -911,6 +911,18 @@ its own once the cache refreshes with a list that carries it.
   A pin, or a default the surface cannot read, carries no marker. When the config
   read or the agent-pin read fails (`useSettingsDefaultModel` reports `failed`),
   the composer shows an inline "failed to load config" notice instead.
+- The Bots roster's Model column (`crewModelLabel` in
+  `website/src/pages/KiroCrewAgentsPageRoster.tsx`, card and list view) reads
+  the Bot's own pin, else `own_model` on its `GET /api/agents` row: tiers 1 and 2
+  from the same `resolve_agent_tier_model` (its `templates.<name>.model` or its
+  template file's `model`), scoped to the harness the Bot's sessions run on
+  (`pinned_backend`, as the crew detail readout does), masked like every row
+  value. It says Inherited only
+  when both are empty, so the Default Model applies. A project-scope row has no
+  crew record and carries `own_model: ""`. A row whose tier read raises
+  (`_roster_own_models`, logged at warning) carries `own_model: null`: the
+  column says Unknown, not Inherited, one `ErrorNotice` above the roster
+  (`CrewModelReadNotice`) reports the failed read, and the roster still answers.
 - When the configured list failed with `kiro_prerequisite_required` (kiro-cli's
   own login is missing or expired; `markModelsAuthRequired` in
   `providers/adapters/acp.ts`), both composer pickers and the Settings ▸ Chat

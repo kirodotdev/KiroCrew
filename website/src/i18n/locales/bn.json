@@ -15743,6 +15743,8 @@
       "failed_to_update_agent": "Bot আপডেট করা যায়নি",
       "filter_agents": "Bot ফিল্টার করো…",
       "inherited": "ইনহেরিট করা",
+      "inherited_model_unknown": "অজানা",
+      "inherited_model_unknown_notice": "একটি Bot-এর মডেল পড়া যায়নি, তাই সেটি অজানা দেখাচ্ছে।",
       "isolated_memory_and_files_for_this_crew": "এই Bot যে ফোল্ডার পড়ে ও লেখে। বদলালে নতুন চ্যাট নতুন ফোল্ডারে নতুন করে শুরু হয়; পুরোনোটা থেকে যায়।",
       "keep_editing": "সম্পাদনা চালিয়ে যান",
       "manage_agent_workspace_memory_store_bindings": "আলাদা কাজের জন্য আলাদা সহকারী। প্রতিটি এজেন্ট নিজের ফাইল রাখে।",

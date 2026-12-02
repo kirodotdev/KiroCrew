@@ -12,7 +12,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { i18nT } from '../i18n/t'
 import type { KiroCrewAgent } from '../components/AgentSelector'
 
-import { CrewRosterList, type CrewView } from './KiroCrewAgentsPageRoster'
+import { CrewModelReadNotice, CrewRosterList, type CrewView } from './KiroCrewAgentsPageRoster'
 
 const ADA: KiroCrewAgent = {
   name: 'ada', display_name: 'Ada', kiro_agent: 'ada', workspace: 'member-ada',
@@ -86,5 +86,40 @@ describe.each<CrewView>(['cards', 'list'])('crew roster labels (%s)', view => {
     expect(builtFrom(ops)).toHaveTextContent(/^oncall-agent$/)
     expect(within(ops).getByText(i18nT('pages.kiroCrewAgentsPage.memory_label_shared'))).toBeInTheDocument()
     expect(within(ops).queryByText('shared-mem')).not.toBeInTheDocument()
+  })
+
+  it('shows the model a template pins rather than Inherited', () => {
+    renderRoster([{ ...OPS, model: '', own_model: 'claude-opus-5' }], view)
+    const ops = holder('ops', view)
+    expect(within(ops).getByText('claude-opus-5')).toBeInTheDocument()
+    expect(within(ops).queryByText(i18nT('pages.kiroCrewAgentsPage.inherited'))).not.toBeInTheDocument()
+  })
+
+  it('says Inherited only when nothing pins a model', () => {
+    renderRoster([{ ...OPS, model: '', own_model: '' }], view)
+    expect(within(holder('ops', view)).getByText(i18nT('pages.kiroCrewAgentsPage.inherited'))).toBeInTheDocument()
+  })
+
+  it('says the model is unknown, not Inherited, when the server could not resolve it', () => {
+    renderRoster([{ ...OPS, model: '', own_model: null }], view)
+    const ops = holder('ops', view)
+    expect(within(ops).getByText(i18nT('pages.kiroCrewAgentsPage.inherited_model_unknown'))).toBeInTheDocument()
+    expect(within(ops).queryByText(i18nT('pages.kiroCrewAgentsPage.inherited'))).not.toBeInTheDocument()
+  })
+})
+
+describe('CrewModelReadNotice', () => {
+  function renderNotice(agents: KiroCrewAgent[]) {
+    return render(<MemoryRouter><CrewModelReadNotice agents={agents} askAgent={false} /></MemoryRouter>)
+  }
+
+  it('reports a model the server could not read through the error notice', () => {
+    renderNotice([{ ...OPS, model: '', own_model: null }])
+    expect(screen.getByTestId('crews-model-read-error')).toHaveTextContent(i18nT('pages.kiroCrewAgentsPage.inherited_model_unknown_notice'))
+  })
+
+  it('stays away when every model was read, or the bot pins its own', () => {
+    renderNotice([{ ...OPS, model: '', own_model: '' }, { ...REVIEWER, model: 'claude-opus-5', own_model: null }])
+    expect(screen.queryByTestId('crews-model-read-error')).not.toBeInTheDocument()
   })
 })
