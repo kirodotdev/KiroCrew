@@ -70,6 +70,11 @@ export const MOTION_GRACE_MS = 250
 const REFRESH_RANK = { camera: 0, tiles: 1, reset: 2 } as const
 /** Longest the last picture is kept while a re-read's tiles come in. */
 const HOLD_MAX_MS = 15_000
+/** About how often the tab reads all its memories again whatever the `revision`
+ *  says, checked at each poll on the tab's own clock, which runs only while the
+ *  tab does. That read asks the server to reconcile first, so a write that
+ *  bypasses Kiro Crew's own memory writers shows within it. */
+const REREAD_AFTER_MS = 10 * 60_000
 /** Tile reads in flight at once. */
 const FETCH_LANES = 4
 /** The zoom controls' corner (bottom-3 right-3, Fit above a vertical +/− group),
@@ -238,15 +243,22 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   focusRef.current = focusId
   const [tick, setTick] = useState(0)
   /** A node, search or box read that failed, with the step that tries it again. */
-  const [liveError, setLiveError] = useState<{ error: unknown; retry: () => void } | null>(null)
+  const [liveError, setLiveError] = useState<{ error: unknown; retry: () => void; tiles?: true } | null>(null)
   /** The canvas could not load or start (no WebGL, a failed chunk). */
   const [canvasError, setCanvasError] = useState<unknown>(null)
   /** Bumped by Refresh, so the search runs again too. */
   const [reloads, setReloads] = useState(0)
 
+  /** The next overview read asks the server to reconcile first: set by Refresh
+   *  and the periodic full re-read, never by a plain poll. */
+  const reconcileRef = useRef(false)
   const overviewRead = useQuery({
     queryKey: ['memory-graph', 'overview', store],
-    queryFn: () => api.memoryGraphOverview(store),
+    queryFn: () => {
+      if (!reconcileRef.current) return api.memoryGraphOverview(store)
+      // Cleared once answered, so a read that was cancelled and asked again still asks.
+      return api.memoryGraphOverview(store, { reconcile: true }).then(r => { reconcileRef.current = false; return r })
+    },
     // The first open of a store starts its layout build: check again until it is in.
     refetchInterval: q => (q.state.data?.status === 'building' ? 1000 : false),
   })
@@ -267,6 +279,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   totalRef.current = selectedTotal
   /** The full build the drawn positions came from; a reply from another one means it moved. */
   const layoutRef = useRef(overview?.layout)
+  /** The overview `revision` the cached nodes were read under; cleared to read them again. */
+  const revisionRef = useRef(overview?.revision)
+  /** When the tab last started reading all its memories (the tab's one clock). */
+  const readAtRef = useRef(0)
+  /** A tile read failed: its notice shows only while a tile in view is missing.
+   *  `nodes` says the view draws memories; over clusters no tile is missing. */
+  const settleTileNotice = useCallback((nodes: boolean) => {
+    const visible = neededTiles(viewRef.current, sizeRef.current, kindsRef.current, boundsRef.current, totalRef.current, true)
+    if (!nodes || visible.tiles.every(t => cacheRef.current.has(`${visible.kindKey}|${t.key}`))) setLiveError(e => (e?.tiles ? null : e))
+  }, [])
 
   // ---- drawing -------------------------------------------------------------
 
@@ -679,9 +701,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     swapFrame.current = window.setTimeout(swap, wait)
   }, [])
   const fetchVisible = useCallback(() => {
+    const nodes = wholeRef.current || showsNodes(viewRef.current, sizeRef.current, clusters)
+    // Every view change asks the notice rule first, even while a pass is in flight.
+    settleTileNotice(nodes)
     const pass = passRef.current
     if (pass.running) { pass.again = true; return }
-    if (!wholeRef.current && !showsNodes(viewRef.current, sizeRef.current, clusters)) return
+    if (!nodes) return
     const gen = fetchGen.current
     // One filter per tile read: a reply is stored under the filter it was asked for.
     const askKinds = kindsRef.current
@@ -713,6 +738,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const visible = neededTiles(viewRef.current, sizeRef.current, kindsRef.current, boundsRef.current, totalRef.current, true)
         const keep = new Set(visible.tiles.map(t => `${visible.kindKey}|${t.key}`))
         cacheRef.current.add(key, rows, keep)
+        settleTileNotice(true)
         swapIn()
       } finally {
         inflight.current.delete(key)
@@ -722,12 +748,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       for (let tile = queue.shift(); tile; tile = queue.shift()) await readTile(tile)
     })
     void Promise.all(lanes).catch(error => {
-      if (gen === fetchGen.current) setLiveError({ error, retry: fetchVisible })
+      if (gen === fetchGen.current) setLiveError({ error, retry: fetchVisible, tiles: true })
     }).finally(() => {
       pass.running = false
       if (pass.again) { pass.again = false; liveFns.current.fetchVisible() }
     })
-  }, [clusters, store, swapIn])
+  }, [clusters, settleTileNotice, store, swapIn])
 
   /**
    * Every view change, at most once a frame: move the camera, swap clusters and
@@ -868,17 +894,42 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     window.addEventListener(MEMORY_ACTIVITY_EVENT, onRead)
     return () => window.removeEventListener(MEMORY_ACTIVITY_EVENT, onRead)
   }, [store])
-  // Every successful overview refresh can change node text or membership without
+  // A successful overview refresh can change node text or membership without
   // moving the layout. React Query may share an identical overview object.
+  // The server's `revision` moves with every change made through Kiro Crew's own
+  // memory writers that the server's cheap check sees (the store's file stamp,
+  // then its revision counter), so an answer at the revision the cache was read
+  // under keeps everything drawn. About every REREAD_AFTER_MS while the tab runs
+  // (checked at each poll), and on Refresh, the overview is asked again with
+  // `reconcile`, so the server reconciles whatever the stamps say, and that
+  // answer reads every memory again. An answer without a revision (an older
+  // gateway) reads the nodes again.
   useEffect(() => {
     const was = layoutRef.current
+    const wasRevision = revisionRef.current
     layoutRef.current = overview?.layout
+    revisionRef.current = overview?.revision
     if (relayoutPending.current) {
       // The relayout already dropped the cache and the selection; draw the new build.
       relayoutPending.current = false
+      readAtRef.current = performance.now()
       if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
       return
     }
+    const fresh = performance.now() - readAtRef.current < REREAD_AFTER_MS
+    if (!fresh && wasRevision !== undefined && overview?.revision !== undefined && was === overview?.layout) {
+      // The backstop: reconcile first, then read under the answer that brings.
+      revisionRef.current = undefined
+      reconcileRef.current = true
+      void refetch()
+      return
+    }
+    if (wasRevision !== undefined && wasRevision === overview?.revision && was === overview?.layout) {
+      // Only a tile that never arrived (a failed read) is asked for again.
+      if (cosmosRef.current) liveFns.current.fetchVisible()
+      return
+    }
+    readAtRef.current = performance.now()
     if (was !== undefined) {
       fetchGen.current++
       if (was !== overview?.layout) clearSelection()
@@ -893,7 +944,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       cacheRef.current.clear()
       if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
     }
-  }, [clearSelection, overview, overviewRead.dataUpdatedAt])
+  }, [clearSelection, overview, overviewRead.dataUpdatedAt, refetch])
 
   // ---- the canvas ---------------------------------------------------------
 
@@ -1257,6 +1308,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const reload = () => {
     setLiveError(null)
     fetchGen.current++; clearSelection()
+    // The user asked: the server reconciles first, and the nodes are read again
+    // whatever revision comes back.
+    revisionRef.current = undefined
+    reconcileRef.current = true
     setReloads(n => n + 1)
     void refetch()
   }

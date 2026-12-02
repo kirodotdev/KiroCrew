@@ -2005,6 +2005,47 @@ and the re-read on a tab shown again are `lib/pollWhileVisible.ts`'s. Neither
 the return nor the timer re-reads while a draft is open or a document editor
 has focus (a pending read disables the editor and drops its focus); closing the
 draft, or the next tick after the editor loses focus, catches up.
+On the Graph tab that re-read asks only for the overview: its memories are read
+again when the overview's `revision` or `layout` differs from the one they were
+read under, when the overview has no `revision` (an older gateway), after a
+rebuilt layout, on Refresh, and about every 10 minutes while the tab is running,
+checked at each poll (`REREAD_AFTER_MS`, on the tab's own clock, which does not
+run while the computer sleeps; a hidden tab does not poll, so a window that
+ended while it was hidden is caught at the first poll after it is shown again).
+Refresh and that periodic re-read ask the overview with `reconcile=1` first, and
+the server reconciles the layout whatever the store's stamps say, at most once
+every 5 s per store (`StoreGraph.refresh`'s `force`, `FORCED_RECONCILE_SECS`;
+any other value of the parameter is the plain poll); the memories are read again
+under that answer. A plain poll reconciles only when the store's file stamp or
+its revision counter moved, so it shows a change when one of those moved, and
+anything else shows at the next Refresh or periodic re-read. At the same
+revision a plain poll asks again only for a tile that never arrived (a failed
+read). A tile's read-error notice shows only while a tile in view is missing:
+it goes when the last missing tile arrives, when a pan leaves only cached tiles
+in view, and when the view zooms out to topics (`settleTileNotice`); a search
+or box-count notice stays.
+The revision (`memory_graph_layout_api._nodes_revision`) joins three parts. The
+first is the layout's build time and three counters in its meta
+(`LayoutSidecar.nodes_revision`): placements (a new row, or one whose vector
+appeared or changed, is placed and moves it), weights (bumped only when a
+stored weight changes; weights are computed for the start of the current UTC
+day, so on a store that fades they move at the UTC day change, seen by the first
+refresh after it, when the decay rates change, or when the row itself changes:
+its importance, its tags, or a new row) and
+content. Content is bumped when a row leaves the file, and when the store's
+`memory_revisions` AUTOINCREMENT counter moved since the last reconcile
+(`memory_graph_service._revision_seq`); every accepted add, edit or forget
+advances that counter in its own transaction. A reconcile runs when the store's
+files change, and also when that counter moved with the files' stamp
+unchanged; a failed counter read keeps the last value. The second part is a
+token of the gateway process, since label code can change with an upgrade; the
+third is a digest of the redaction chain's inputs besides the text
+(`memory_graph_redact.exemptions`: its code and the installed context's two
+exemption sets), since labels and the salted node ids depend on them. A write
+that changes no memory record (a recall's `last_accessed_at`, an audit event, a
+`memory_meta` row) leaves the revision as it was, and a vector write leaves the
+content counter alone. A change of confidence or source alone, a new conflict
+proposal or a gateway restart moves it with no label changed.
 
 The Memories list filters on the lesson fields, the write origin (Source), an
 experience's tags and, on a bot's store, the **Channel** (`surface`) and
@@ -2223,8 +2264,9 @@ the store, so a build that a gateway restart cut short leaves nothing behind
 failure cannot fail a write. Until the first build finishes every route answers
 `{"status": "building"}` and the tab says so. Each node carries
 `weight`, recall's weight for it (`episodic_search.recall_weight`, the same age
-decay recall ranks by), refreshed on a new day or when the tier's effective
-default or per-tag decay rates change, which sets an experience's fade (never below 45%
+decay recall ranks by, computed for the start of the current UTC day by
+`memory_graph_service._weight_day`, the same day that keys the refresh), refreshed at the UTC day change (seen by the first refresh after it), when the tier's effective
+default or per-tag decay rates change, or when the row itself changes (its importance, its tags, or a new row), which sets an experience's fade (never below 45%
 opacity); a V2 store does not decay (`memory_decay.applies`), so its
 experiences carry weight 1 and none fades. The look follows data-map tools
 (DataMapPlot, Embedding Atlas, deepscatter). A memory takes its topic cluster's
@@ -4596,7 +4638,7 @@ before reading transcript bodies, opening learned memory or billing a model.
 | DELETE | `/api/memory/semantic/{key}` | Tombstone + log event (gated). Optional JSON body for `kirocrew memory forget`: `expect_value_json` (compare-and-delete, 409 `value_changed`) and `superseded_by` (must be live and differ from the key: 409 `superseded_by_absent` / 400 `superseded_by_self`); other fields 400 `invalid_forget_body`. The dashboard sends no body |
 | GET | `/api/memory/events` | The write log, filtered by `event`/`kind`/`source`, `q`, `since`/`until` and `order`, one page with `total`, `has_more` and exact per-value `facets` (`memory_audit.list_events`) |
 | GET | `/api/memory/graph` | Memory as nodes and edges for the legacy graph API: preferences, projects, recent history, at most 200 semantic rows (first by key, lessons excluded, read on the key index) and the 200 newest lessons; `partial` (`{"semantic": bool, "lessons": bool}`) says which capped population left rows out. No longer read by the dashboard |
-| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label) and the layout's bounds and counts, or `{"status": "building"}` |
+| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), or `{"status": "building"}` |
 | GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`) |
 | GET | `/api/memory/graph/search` | Laid-out points matching the Memories list's default word search for `q` (`meaning: false`); optional `kind`; each match carries `x`, `y`, `cluster` and `score: 1`; at most 50,000 matches plus the `total` |
 | GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected" |

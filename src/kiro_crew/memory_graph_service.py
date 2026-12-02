@@ -13,7 +13,10 @@ One :class:`StoreGraph` per store database, from :func:`graph_for`:
   (database and WAL) with the last one it reconciled against.
 * Each row's weight is recall's own weight for it
   (:func:`kiro_crew.vector_memory_runtime.episodic_search.recall_weight`),
-  refreshed on a new day or when the tier's decay rates change. Facts and lessons do not fade,
+  computed for the start of the current UTC day (:func:`_weight_day`), so it
+  changes at the UTC day change (seen by the first refresh after it), when the
+  tier's decay rates change, or when the row itself changes (its importance or
+  tags, or a new row). Facts and lessons do not fade,
   and neither does any row of a V2 store (:func:`kiro_crew.memory_decay.applies`).
 """
 
@@ -48,7 +51,11 @@ BUILD_RETRY_SECS = 60.0
 #: its drift waits, so the layout is rebuilt once when embedding stops, not on
 #: every fifth of it.
 EMBEDDING_QUIET_SECS = 120.0
-#: The clock embedding progress is timed on (tests replace it).
+#: Fewest seconds between two reconciles a request forces (Refresh, and the
+#: graph tab's periodic full re-read); one asked for sooner gets the usual check.
+FORCED_RECONCILE_SECS = 5.0
+#: The clock embedding progress and forced reconciles are timed on (tests
+#: replace it).
 _embedding_clock = time.monotonic
 #: Rows read per fetch while reconciling.
 _CHUNK = 1024
@@ -64,6 +71,18 @@ _LIVE_SQL = (
 )
 
 
+def _weight_day(now: datetime) -> datetime:
+    """The one day the graph's weights are computed for, and keyed by: the start
+    of *now*'s UTC day. ``refresh`` makes *now* with ``datetime.now(tz=utc)``;
+    an aware *now* in another zone is read in UTC, so the key and the weights
+    turn over at the same instant whatever the host's zone. A weight is then the
+    row's unrounded strength at that day's start: at most one day's decay away
+    from its unrounded strength now with the same settings (the Memory page
+    shows it rounded to four decimals)."""
+    day = now.astimezone(timezone.utc).date()
+    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+
+
 def _files_stamp(db_path: Path) -> tuple:
     out: list[tuple[int, int, int] | None] = []
     for name in (db_path, Path(f"{db_path}-wal")):
@@ -73,6 +92,30 @@ def _files_stamp(db_path: Path) -> tuple:
         except OSError:
             out.append(None)
     return tuple(out)
+
+
+def _revision_seq(db: sqlite3.Connection, last: int | None = None) -> int | None:
+    """The store's last accepted record change: ``memory_revisions``'s
+    AUTOINCREMENT counter, which every memory write that changes a record's
+    content (an add, an edit of any kind, a forget) advances in the write's own
+    transaction (``memory_record_metadata.sync_record``). An access stamp or a
+    vector never does: both are outside the record's content hash. A change of
+    confidence or source alone, and a new conflict proposal, also advance it,
+    with no label changed. A few small reads, never a scan.
+
+    None when the store has no such table; 0 before its first row (SQLite makes
+    ``sqlite_sequence`` with the table, and its row with the first insert);
+    *last* when the read fails (a busy store), so a failed read never looks like
+    a change."""
+    try:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'memory_revisions'").fetchone():
+            return None
+        row = db.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'memory_revisions'"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return last
+    return int(row[0]) if row else 0
 
 
 def _drop_unadopted_builds(store_dir: Path) -> None:
@@ -113,14 +156,25 @@ class StoreGraph:
         #: Rows with no vector at the last reconcile, and when that count last fell.
         self._unembedded: int | None = None
         self._embedded_at = 0.0
+        #: The store's revision counter at the last reconcile (None: unknown).
+        self._seq: int | None = None
+        #: When a request last forced a reconcile (None: never).
+        self._forced_at: float | None = None
 
     # --- the one entry point ---------------------------------------------
 
-    def refresh(self, tier: Any, now: datetime | None = None) -> str:
+    def refresh(self, tier: Any, now: datetime | None = None, force: bool = False) -> str:
         """Bring the layout up to date; return :data:`STATUS_READY` or
-        :data:`STATUS_BUILDING`. Blocking: call it from a worker thread."""
-        now = now or datetime.now(tz=timezone.utc)
+        :data:`STATUS_BUILDING`. Blocking: call it from a worker thread.
+
+        *force* reconciles whatever the store's stamps say, at most once every
+        :data:`FORCED_RECONCILE_SECS`; a request inside that window gets the
+        usual check."""
         with self._lock:
+            # Read inside the lock, so requests apply their clocks in the order
+            # they read them: a request that read the old day cannot run after
+            # one that read the new day and put the old weights back.
+            now = now or datetime.now(tz=timezone.utc)
             # While a build runs, a usable older file keeps serving and
             # reconciling; the finished build is reconciled again on adoption.
             building = self._build is not None and not self._finish_build(tier, now)
@@ -133,7 +187,18 @@ class StoreGraph:
                     self._start_build()
             if self.sidecar.meta() is None:
                 return STATUS_BUILDING
-            if stamp != self._stamp:
+            # The usual check: the store's file stamp, then its revision counter
+            # (the stamp can hold still across a commit in the same mtime tick
+            # with a WAL of the same size). A write that moves neither, made
+            # around this build's memory writers, is seen only by a forced
+            # reconcile: Refresh and the tab's periodic full re-read ask for one.
+            clock = _embedding_clock()
+            forced = force and (
+                self._forced_at is None or clock - self._forced_at >= FORCED_RECONCILE_SECS
+            )
+            if forced:
+                self._forced_at = clock
+            if forced or stamp != self._stamp or self._revisions_moved():
                 self._reconcile(tier, now)
                 self._stamp = stamp
             elif self._weights_key != self._weight_key(tier, now):
@@ -219,6 +284,10 @@ class StoreGraph:
             return
         db = _connect_ro(self.db_path)
         try:
+            # One read transaction, so the counter and the rows are one snapshot:
+            # a commit after it moves the counter past what is recorded here.
+            db.execute("BEGIN")
+            seq = _revision_seq(db, self._seq)
             live = {str(rid): (kind, fp) for rid, kind, fp in db.execute(_LIVE_SQL)}
         finally:
             db.close()
@@ -239,7 +308,29 @@ class StoreGraph:
             self.sidecar.remove(gone)
         if todo:
             self.sidecar.place(self._items(todo))
+        # shortcut: a write that bypasses this build's memory writers (no revision
+        # row) is not seen here; the tab reads its memories again at least every
+        # 10 minutes (MemoryGraphTab's REREAD_AFTER_MS), or at once on Refresh.
+        # "No re-read while nothing a person can see changed" holds for a store
+        # whose revision counter can be read. A store without one (its
+        # memory_revisions table could not be made) has every reconcile counted
+        # as a change, so the tab reads it again after each reconcile. A
+        # reconcile runs when the store's files changed or on a forced one
+        # (Refresh, the tab's periodic full re-read), never by itself.
+        self.sidecar.note_content(None if seq is None else str(seq))
+        self._seq = seq
         self._refresh_weights(tier, now)
+
+    def _revisions_moved(self) -> bool:
+        """True when the store's revision counter differs from the last
+        reconcile's: one row read (about 0.1 ms with the connection)."""
+        if self._seq is None:
+            return False
+        db = _connect_ro(self.db_path)
+        try:
+            return _revision_seq(db, self._seq) != self._seq
+        finally:
+            db.close()
 
     def _items(self, rows: list[tuple[str, str]]) -> list[PlaceItem]:
         """The vector and tags of each ``(id, kind)``, read from the store."""
@@ -271,7 +362,7 @@ class StoreGraph:
     @staticmethod
     def _weight_key(tier: Any, now: datetime) -> tuple:
         return (
-            now.date().isoformat(),
+            _weight_day(now).date().isoformat(),
             getattr(tier, "_decay_default", None),
             tuple(sorted(getattr(tier, "_decay_by_tag", {}).items())),
         )
@@ -282,6 +373,10 @@ class StoreGraph:
 
         # A V2 store does not fade experiences, so none of them fades here either.
         fades = memory_decay.applies(tier)
+        # Ages counted from the day's start, not this instant: every row's age
+        # moves together at the UTC day change, so a reconcile inside one day
+        # (a recall's access stamp moves the store's files) changes no weight.
+        day = _weight_day(now)
         weights: dict[str, float] = {}
         db = _connect_ro(self.db_path)
         db.row_factory = sqlite3.Row
@@ -291,7 +386,7 @@ class StoreGraph:
             )
             while rows := cur.fetchmany(_CHUNK):
                 for row in rows:
-                    weights[str(row["id"])] = recall_weight(tier, row, now) if fades else 1.0
+                    weights[str(row["id"])] = recall_weight(tier, row, day) if fades else 1.0
         finally:
             db.close()
         self.sidecar.set_weights(weights)
