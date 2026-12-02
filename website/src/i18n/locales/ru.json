@@ -15504,7 +15504,7 @@
       "undo_make_live_failed": "Не удалось вернуть предыдущую версию панели",
       "undo_to_name": "Вернуться к {{name}}",
       "make_name_live": "Сделать «{{name}}» активным?",
-      "make_live_runs_this_checkout": "Дальше шлюз запустит этот checkout:",
+      "make_live_runs_path": "Дальше шлюз запустит {{path}}.",
       "manage_the_git_worktrees_of_your_main_checkout_s": "Управляйте git worktree основной рабочей копии — синхронизация, перебазирование, QA-поды и очистка в одном месте.",
       "more_actions": "Другие действия",
       "needs_provision": "Требуется подготовка",

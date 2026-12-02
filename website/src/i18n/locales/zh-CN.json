@@ -14265,7 +14265,7 @@
       "undo_make_live_failed": "无法将仪表板切换回之前的版本",
       "undo_to_name": "切换回 {{name}}",
       "make_name_live": "将“{{name}}”设为运行版本？",
-      "make_live_runs_this_checkout": "网关接下来运行这个检出目录：",
+      "make_live_runs_path": "网关接下来将运行 {{path}}。",
       "manage_the_git_worktrees_of_your_main_checkout_s": "在一处管理主检出的 git 工作树 — 同步、变基、QA pod 和清理。",
       "more_actions": "更多操作",
       "needs_provision": "需要预配",

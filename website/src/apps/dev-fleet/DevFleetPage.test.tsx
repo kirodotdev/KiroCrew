@@ -840,7 +840,7 @@ describe('DevFleetPage', () => {
     // The gateway accepts any operator-owned worktree root, so the confirm names the
     // full path it will run, not only the row.
     expect(screen.getByTestId('make-live-target-path')).toHaveTextContent(
-      'The gateway runs this checkout next: /wt/feature-x',
+      'The gateway will run /wt/feature-x next.',
     )
   })
 

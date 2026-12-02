@@ -15091,7 +15091,7 @@
       "undo_make_live_failed": "No se pudo volver a la versión anterior del panel",
       "undo_to_name": "Volver a {{name}}",
       "make_name_live": "¿Activar “{{name}}”?",
-      "make_live_runs_this_checkout": "El gateway ejecutará a continuación este checkout:",
+      "make_live_runs_path": "El gateway ejecutará {{path}} a continuación.",
       "manage_the_git_worktrees_of_your_main_checkout_s": "Gestiona los worktrees de git de tu checkout principal — sincronización, rebase, pods de QA y limpieza en un solo lugar.",
       "more_actions": "Más acciones",
       "needs_provision": "Necesita aprovisionamiento",

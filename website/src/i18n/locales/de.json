@@ -14678,7 +14678,7 @@
       "undo_make_live_failed": "Das Dashboard konnte nicht zurückgesetzt werden",
       "undo_to_name": "Zu {{name}} zurückkehren",
       "make_name_live": "„{{name}}“ live schalten?",
-      "make_live_runs_this_checkout": "Als Nächstes führt das Gateway diesen Checkout aus:",
+      "make_live_runs_path": "Als Nächstes führt das Gateway {{path}} aus.",
       "manage_the_git_worktrees_of_your_main_checkout_s": "Die Git-Worktrees Ihres Haupt-Checkouts verwalten — Synchronisieren, Rebasen, QA-Pods und Aufräumen an einem Ort.",
       "more_actions": "Weitere Aktionen",
       "needs_provision": "Benötigt Bereitstellung",

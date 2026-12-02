@@ -14265,7 +14265,7 @@
       "undo_make_live_failed": "ダッシュボードを元に戻せませんでした",
       "undo_to_name": "「{{name}}」に戻す",
       "make_name_live": "「{{name}}」をライブにしますか？",
-      "make_live_runs_this_checkout": "ゲートウェイが次に実行するチェックアウト:",
+      "make_live_runs_path": "ゲートウェイは次に {{path}} を実行します。",
       "manage_the_git_worktrees_of_your_main_checkout_s": "メインチェックアウトのGitワークツリーを管理します — 同期、リベース、QAポッド、クリーンアップを1か所で行います。",
       "more_actions": "その他のアクション",
       "needs_provision": "プロビジョニングが必要",
