@@ -2314,7 +2314,8 @@ ladder decides it in strict priority order and answers it on the wire:
    POSIX, except in two host states that still decline every name grant:
    `windows_lookup_not_modelled` when Windows cannot report where the user's
    Documents folder is, and `inherited_env_can_redefine_programs` (`AMBIGUOUS_ENV`) when a per-user PowerShell profile
-   sits at one of the paths derived from it. In those two states a headless
+   sits at one of the paths derived from it; neither applies to a session whose engine is one
+   measured to start its shell without loading a profile. In those two states a headless
    subagent (no parent `auto` policy, no interactive approver) rejects shell
    tools its allowlist would otherwise grant.
 3. **Parent policy** — `parent_policy == "auto"` → auto-approve. Resolved once
