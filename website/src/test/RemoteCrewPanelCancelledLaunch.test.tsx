@@ -78,7 +78,7 @@ const REMOVED = `Removed ${TAG} after cancellation.`
 const UNCONFIRMED_ERROR =
   `Cancelled, and the delete of EC2 stack ${TAG} was requested but did NOT confirm `
   + '(it may be DELETE_FAILED). Check your crews — it may still be running and billing.'
-const RUNS_ON_GATEWAY = /This runs on the gateway, not in this tab/
+const RUNS_ON_GATEWAY = /The removal runs on the gateway, not in this tab/
 
 /** The job as the gateway saves it, with the provision step in `state`. */
 const cancelledJob = (state: 'active' | 'done' | 'failed', detail: string, error = '') => ({
@@ -129,8 +129,11 @@ describe('a launch cancelled after its instance exists — the progress card', (
     expect(await card.findByText(REMOVING)).toBeInTheDocument()
     expect(card.getByText('Cancelled')).toBeInTheDocument()
     expect(card.queryByText('Setting up')).toBeNull()
-    // The removal does keep going on the gateway, so the footer still says so.
+    // The removal runs on the gateway, so the footer says so, in the removal's words.
     expect(card.getByText(RUNS_ON_GATEWAY)).toBeInTheDocument()
+    expect(card.queryByText(/keeps going/)).toBeNull()
+    // The launch's estimate and timer do not describe the removal.
+    expect(card.queryByTestId('provision-elapsed')).toBeNull()
 
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(cancelledJob('done', REMOVED) as never)
     await act(() => vi.advanceTimersByTimeAsync(3_100))

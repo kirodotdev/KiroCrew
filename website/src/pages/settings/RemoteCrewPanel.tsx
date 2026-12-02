@@ -1152,6 +1152,13 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const launchFailedCrewListed = launchFailed && isRegistered(activeJob)
     && !!activeJob.instance_id && instances.some(i => i.ssm_target === activeJob.instance_id)
   const alreadyLaunched = launchedKey === builtinLaunchKey && !launchFailedNothingCreated
+  // The launch these settings went out with was cancelled: its line says so,
+  // never "Launched".
+  const launchCancelled = launchedKey === builtinLaunchKey
+    && !!activeJob && activeJob.id === activeLaunchId && activeJob.status === 'cancelled'
+  // Cancelled before provisioning started: nothing was created, so no removal runs.
+  const launchCancelledNothingCreated = launchCancelled
+    && activeJob.steps.some(st => st.key === 'provision' && (st.state === 'pending' || st.state === 'skipped'))
   // The gateway refuses a launch while any crew setup is still running
   // (`launch_already_running`), so neither launch button is offered until it ends.
   const setupRunning = !!activeJob && !isTerminal(activeJob)
@@ -1383,7 +1390,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           identityRegionOk={identityRegionOk} onIdentity={chooseIdentity} launchBuiltin={launchBuiltin}
           launchReady={launchReady} alreadyLaunched={alreadyLaunched} launching={launchMutation.isPending}
           setupRunning={setupRunning} launchFailed={launchFailed} launchFailedNothingCreated={launchFailedNothingCreated}
-          launchFailedCrewListed={launchFailedCrewListed} identityResolving={identityResolving} identityUnknown={identityUnknown}
+          launchFailedCrewListed={launchFailedCrewListed} launchCancelled={launchCancelled}
+          launchCancelledNothingCreated={launchCancelledNothingCreated} identityResolving={identityResolving} identityUnknown={identityUnknown}
           identityOk={identityOk} regionOk={regionOk} blockingOk={blockingOk} blockingCheck={blockingCheck}
           signinOnLaunch={signinOnLaunch} setSigninOnLaunch={setSigninOnLaunch}
         />
