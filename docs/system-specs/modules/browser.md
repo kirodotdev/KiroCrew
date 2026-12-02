@@ -622,8 +622,27 @@ plain `http`. Only the op's own re-open of its URL after a sign
 leaves the chain as it is, since it is failed and the navigation goes nowhere. A
 page that moves itself by script, a frame, a `tabs new`, any other op, and the next
 op add nothing.
-A page's own `fetch` or XHR to a sign-in host is failed and signs nothing. On the
-tab's main frame it is reported on the tab's next op as `not_signed` with reason
+A page's own `fetch` or XHR to a sign-in host is always failed. It signs nothing
+unless the provider has the optional `page_request_origin(sign_in_url)`, which
+reads the bare `https://host` origin that URL would sign in (a console's API host,
+named in the sign-in URL). Then that origin is signed for itself
+(`SignInGuard._sign_page_request`), under the owner's decision
+`docs/decisions/2026-12-01-a-page-request-signs-the-listed-origin-it-names.md`, when
+every one of these holds: the request is
+the tab's main frame's, from any page; the caller's URL gate passes both the page
+and the named origin; and the named
+origin passes the same check a sign makes now (both domain lists, not a sign-in
+host, the live settings, the governance ceiling). There is no limit on how many
+origins one page names. The provider gets `target.reason` `page_request` and an
+empty sign-in URL, never the page's: the page built that URL, so the provider starts
+its own sign-in at the origin. Each (context, host) is asked at most once per 30 s,
+signed or not, and one at a time. The request stays failed and nothing is
+re-opened: the page's own retry carries the new cookie. A request it refuses (no
+origin named, an origin off the lists or the gate, the ceiling, a held tab) is
+reported as below; a host asked within the window, or in flight, is not. A sign
+that ran is recorded on the tab and in SEL with `via=page_request`. The
+public Default has no such method, so there it signs nothing. Without the method,
+or when it refuses, the request is reported on the tab's next op as `not_signed` with reason
 `page_request_blocked` and the sign-in host (once per host until an op reads it,
 since such a page retries; no SEL row, since nothing is signed); a sign reported for
 the same op outranks it. A frame's request is not reported. The sign is
@@ -634,7 +653,7 @@ signed under 30 s ago that bounces again is not signed again
 on that sign and is opened again with it. The provider gets the origin, the sign-in URL and the site's
 own cookies for that host (the context's jar plus the failed redirect's
 `Set-Cookie`, which the failure would otherwise lose), in a worker thread bounded
-at 15 s; `target.reason` is `navigate` or `renew`. Its cookies are kept only when
+at 15 s; `target.reason` is `navigate`, `renew` or `page_request`. Its cookies are kept only when
 each names the origin's host exactly or no domain (`cross_host` when none is
 left), written host-only (`url=origin`), `secure`, as session cookies into that
 tab's browser context, then read back by name, host, path and value: every cookie must have landed and
