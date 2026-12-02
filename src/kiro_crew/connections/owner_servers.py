@@ -10,10 +10,12 @@ hand the owner a consent screen for a server an agent chose.
 So the owner's add is recorded separately, in ``config.json`` under
 ``connections.owner_mcp_servers``: ``{name: {"url": url}}``. ``config.json`` is
 sealed read-only for every sandboxed process, and the only writers of this key
-are the owner-only dashboard routes that add, edit and remove a custom server.
-A server is eligible for the dashboard sign-in only while its spec entry's URL
-equals the URL recorded for its name. A server added any other way (by an
-agent, by a session, by hand) has no record and keeps the chat guidance.
+are owner-only dashboard routes: the ones that add, edit and remove a custom
+server, and the owner's confirmation (``handlers/mcp_owner_sign_in.py``). A
+server is eligible for the dashboard sign-in only while its spec entry's URL
+equals the URL recorded for its name. A server added any other way (a Power, a
+session, a hand edit, an agent) has no record until the owner confirms it from
+the MCP Servers table, which shows its URL first and records only that URL.
 """
 
 from __future__ import annotations
@@ -65,6 +67,34 @@ def recorded_url(config: object, name: str) -> str | None:
     if not isinstance(servers, Mapping):
         return None
     return remote_url(servers.get(name))
+
+
+def main_spec_urls() -> dict[str, str]:
+    """Each remote server the main agent spec starts, by name, with its url. Blocking.
+
+    Empty when the spec is unreadable, so the MCP Servers table offers no row
+    the owner's confirmation (``handlers/mcp_owner_sign_in.py``).
+    """
+    from kiro_crew import agent as _agent
+    from kiro_crew.agent_discovery import _read_agent_spec
+    from kiro_crew.agent_files import AGENT_FILENAME
+
+    try:
+        spec = _read_agent_spec(
+            _agent.kiro_agents_dir_path() / AGENT_FILENAME,
+            operation="mcp_owner_confirmable",
+            source="dashboard",
+        )
+    except Exception:  # noqa: BLE001 -- an unreadable spec offers nothing
+        return {}
+    servers = spec.get("mcpServers") if isinstance(spec, dict) else None
+    if not isinstance(servers, dict):
+        return {}
+    return {
+        name: url
+        for name, entry in servers.items()
+        if isinstance(name, str) and (url := remote_url(entry)) is not None
+    }
 
 
 def card_yields(provider: Mapping[str, Any]) -> bool:
