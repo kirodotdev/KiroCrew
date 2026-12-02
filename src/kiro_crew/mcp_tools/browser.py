@@ -89,6 +89,8 @@ COMMAND_TIMEOUT_SECS = SLOW_COMMAND_TIMEOUT_SECS
 
 
 _RESULT_CAP = 20_000
+#: The line a snapshot ends with when the header pushed its outline past the cap.
+_OUTLINE_CUT = "\n(outline cut: the elements after this line are not listed)"
 
 _NOT_INSTALLED_TEXT = (
     "Error: browsing is not set up on this host. Ask the user to install it from "
@@ -315,7 +317,14 @@ def _result_text(op: str, result: Any) -> str:
         # The gateway's own fixed text (ops.py), never page content.
         note = f"\n(note: {result['note']})" if isinstance(result.get("note"), str) else ""
         popup = _popup_note(result)
-        return _redacted(f"{head}{partial}{note}{popup}\n{outline}")[:_RESULT_CAP]
+        text = _redacted(f"{head}{partial}{note}{popup}\n{outline}")
+        if len(text) <= _RESULT_CAP:
+            return text
+        # The header sits in front of an outline that may already fill the cap: keep
+        # whole lines only, since a cut line can end inside a ref (`[ref=e7` for e712).
+        room = _RESULT_CAP - len(_OUTLINE_CUT)
+        end = text.rfind("\n", 0, room + 1)
+        return (text[:end] if end > 0 else text[:room]) + _OUTLINE_CUT
     if op == "read":
         return _read_text(result)
     if op in HARNESS_HELPER_OPS:
