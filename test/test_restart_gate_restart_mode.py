@@ -24,6 +24,7 @@ from kiro_crew import update_ownership
 from kiro_crew.dashboard import chat as dashboard_chat
 from kiro_crew.dashboard.handlers import restart_gate, updates, updates_apply
 from kiro_crew.dashboard.token_auth import token_auth_middleware
+from kiro_crew.gateway_cutover import cutover, leases
 from kiro_crew.shared_crew.contracts import SSM_REQUEST_KEY
 from kiro_crew.slack import gateway
 from kiro_crew.testing.wait import await_until
@@ -357,6 +358,40 @@ class TestJoinBeforeThePreflight:
             assert gate.tasks() == 0
         finally:
             running.cancel()
+
+
+@pytest.fixture
+def overlap(monkeypatch):
+    """Start a worktree removal or a cutover, the work a restart must not cut."""
+    monkeypatch.setattr(leases, "_REMOVAL_LEASES", {})
+    monkeypatch.setattr(leases, "_POD_STARTS", {})
+    monkeypatch.setattr(cutover, "_MAKE_LIVE_COMMITTED", False)
+
+    def start(code: str) -> None:
+        if code == "removal_in_progress":
+            assert cutover.acquire_removal_lease("/wt/rm-me") is not None
+        else:
+            monkeypatch.setattr(cutover, "_MAKE_LIVE_COMMITTED", True)
+
+    return start
+
+
+@pytest.mark.asyncio
+class TestHeldOffByARemovalOrACutover:
+    """A restart now would cut a worktree removal or a cutover. The restart mode refuses it
+    with a code the CLI does not answer with its stop and spawn."""
+
+    @pytest.mark.parametrize("code", ["removal_in_progress", "cutover_in_progress"])
+    async def test_the_restart_mode_refuses_with_the_code_and_starts_nothing(
+        self, gate, overlap, code
+    ):
+        overlap(code)
+
+        status, body = await gate.ask(_RESTART)
+
+        assert (status, body["ok"], body["code"]) == (409, False, code)
+        assert gate.tasks() == 0 and gate.state._gateway_restart_task is None
+        assert gate.decision() == ("denied", f"reason={code}")
 
 
 @pytest.mark.asyncio

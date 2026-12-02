@@ -361,7 +361,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _reset_materialized_agents_snapshot,
     _reset_persisted_truncation_reports,
     _reset_resource_subscription_state,
-    _reset_restart_pending_holds,
     _reset_runtime_ownership_tables,
     _reset_safety_override_between_tests,
     _reset_session_switch_locks,
@@ -495,6 +494,7 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_running_build,
+    _reset_restart_pending_holds,
 )
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,

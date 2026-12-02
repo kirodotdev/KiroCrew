@@ -306,8 +306,6 @@ def slack_owner(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_slacks_restart_is_refused_during_a_removal_or_a_cutover(
     overlap: str, audit, slack_owner, monkeypatch
 ) -> None:
-    approved = AsyncMock(side_effect=AssertionError("no restart over a removal or a cutover"))
-    monkeypatch.setattr(events, "_restart_approved", approved)
     if overlap == "removal":
         assert cutover.acquire_removal_lease("/wt/rm-me") is not None
         expected = REMOVAL
@@ -316,7 +314,6 @@ async def test_slacks_restart_is_refused_during_a_removal_or_a_cutover(
         expected = CUTOVER
     respond = AsyncMock()
     await finished(events._handle_restart(MagicMock(), "U_OWNER", "", respond), "Slack's restart")
-    approved.assert_not_awaited()
     respond.assert_awaited_once_with(f"⛔ {expected['error']}")
     assert [(r["outcome"], r["resources"]) for r in audit.rows] == [
         ("denied", f"user=U_OWNER,reason={expected['code']}")
@@ -330,18 +327,21 @@ async def test_slacks_restart_holds_the_restart_until_it_exits(
 ) -> None:
     """While Slack's restart tears down no lease is granted and no cutover starts; a
     teardown that raises instead of exiting gives the hold back."""
+    from kiro_crew import cron
+
     seen: list[tuple[bool, str | None]] = []
 
-    async def approved(*_a: Any) -> None:
+    async def teardown_step(*_a: Any) -> None:
         seen.append((restart_pending.held(), cutover.acquire_removal_lease("/wt/feat")))
         raise RuntimeError("the teardown failed before the exit")
 
-    monkeypatch.setattr(events, "_restart_approved", approved)
+    monkeypatch.setattr(cron, "stop_cron_before_restart", teardown_step)
+    orch = MagicMock()
+    orch.dashboard_state = None
     with pytest.raises(RuntimeError):
-        await finished(
-            events._handle_restart(MagicMock(), "U_OWNER", "", AsyncMock()), "Slack's restart"
-        )
+        await finished(events._handle_restart(orch, "U_OWNER", "", AsyncMock()), "Slack's restart")
     assert seen == [(True, None)]
+    assert [r["outcome"] for r in audit.rows] == ["approved"]
     assert not restart_pending.held()
 
 

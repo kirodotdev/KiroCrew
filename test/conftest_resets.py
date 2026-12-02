@@ -284,21 +284,6 @@ def _forget_tracing_switch():
 
 
 @per_test_guard
-def _reset_restart_pending_holds(_floor_monkeypatch):
-    """Start each test with no restart of the gateway claimed or pending.
-
-    ``kiro_crew.restart_pending`` keeps every restart a test accepted until it execs or
-    gives up. One left held, by a test that ended with its restart task still waiting,
-    makes the next test's ``POST /api/restart`` and cutover see a restart under way,
-    and its removal-lease grant refuse. Each test gets an empty table and the undo
-    puts the original back. A run that never imported the module pays one lookup.
-    """
-    module = sys.modules.get("kiro_crew.restart_pending")
-    if module is not None:
-        _floor_monkeypatch.setattr(module, "_HOLDERS", {})
-
-
-@per_test_guard
 def _reset_browser_media_watches():
     """Start each test with no media watch and no ending already handed over.
 

@@ -435,14 +435,13 @@ class TestSelFlushPrecedesGatewayLogDrain:
     _LOG_DRAINS = {"_stop_log_queue_listener", "drain_log_queue_before_hard_exit"}
 
     # module path -> function names that drain BOTH sinks before a hard exit.
-    # ``_restart_approved`` (the approved half of ``_handle_restart``) drains SEL
-    # with the inline ``sel().flush`` spelling, which the ``sel`` marker in
-    # ``_SEL_DRAINS`` catches. ``_force_exit`` is
+    # ``_handle_restart`` drains SEL with the inline ``sel().flush`` spelling,
+    # which the ``sel`` marker in ``_SEL_DRAINS`` catches. ``_force_exit`` is
     # the second-signal force exit's thread body.
     _PATHS = {
         "src/kiro_crew/slack/gateway_runtime/exit_path.py": {"_shutdown_and_exit", "_force_exit"},
         "src/kiro_crew/platform_compat_runtime.py": {"exit_after_failed_restart_exec"},
-        "src/kiro_crew/slack/events_slash.py": {"_restart_approved"},
+        "src/kiro_crew/slack/events_slash.py": {"_handle_restart"},
     }
 
     @staticmethod

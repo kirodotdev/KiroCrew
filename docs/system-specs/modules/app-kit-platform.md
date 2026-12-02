@@ -14017,8 +14017,15 @@ on the gateway's event loop, so each check and its claim are one step; a hold be
 the loop it was taken on, and a closed loop holds nothing. `POST /api/restart` answers
 the refusal as `409 {ok: false, code, error}` with a denied `update.restart` row; Slack
 answers it with a denied row. A process holding the lease route's app token can so delay
-a dashboard restart, as it could already delay a cutover; `kirocrew restart` and the
-service manager stop the gateway from outside and are not held.
+a dashboard restart, as it could already delay a cutover. `kirocrew restart` meets the
+same refusal where it asks the gateway first: a supervised POSIX gateway's in-place
+restart answers `409 removal_in_progress` or `409 cutover_in_progress`, and the CLI
+prints the gateway's sentence, writes a denied `gateway_restart` row and exits 75 with
+the gateway still running. It never turns those two codes into its stop and spawn, and
+it does not wait for the work to finish. The stop and spawn itself is not held
+(`/api/shutdown` has no such check, as before; #46230): `kirocrew stop`, `kirocrew
+restart` of a gateway that does not restart in place (an unsupervised or a Windows
+gateway, a service restart) and the service manager stop the gateway from outside.
 
 **Unreachable from an agent.** A sandboxed agent holds no owner session (the dashboard
 token files are hidden from it), an internal-secret or agent-socket caller is no host

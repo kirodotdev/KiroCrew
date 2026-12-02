@@ -874,8 +874,9 @@ take the hold in `cli.main` after argument parsing.
   refused caller is named by the middleware's `app` claim, else as `session` or
   `unknown`. The records are best-effort (not `critical=True`), as
   `POST /api/shutdown`'s are: refusing the restart over a record that could not be
-  written would not stop it, because the CLI answers any refusal with the stop and
-  spawn through `/api/shutdown`; it would only cost the supervisor. A committed
+  written would not stop it, because the CLI answers every refusal but a removal's or
+  a cutover's with the stop and spawn through `/api/shutdown`; it would only cost the
+  supervisor. A committed
   hold (`_restart_commit_hold`, from `--when-idle`) is taken over: the restart
   calls `_restart_gateway(admission_held=True)`, which does not ask
   `admit_restart` again (that would refuse `pause_held_elsewhere`), is not
@@ -888,7 +889,8 @@ take the hold in `cli.main` after argument parsing.
   before the 200 as `409 {"ok": false, "error", "code"}`: the restart target
   (`restart_launcher_invalid`, `restart_interpreter_missing`), a removal lease or a
   cutover the restart must not cut (`removal_in_progress`, `cutover_in_progress`, read
-  after the last await with no await before the task's hold) and, without a
+  after the last await with no await before the task's hold; the CLI reports these two
+  and stops nothing, see [cli](cli.md) → Restart Command) and, without a
   hold, the preflight (`shutting_down`, `pause_held_elsewhere`; with a hold,
   `shutting_down` only). Accepted:
   `200 {"ok": true, "status": "restarting"}`. A restart already running (its
