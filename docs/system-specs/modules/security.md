@@ -7917,6 +7917,21 @@ file.
   read from**, so a different file cannot be swapped in between the size check
   and the send. A file that grows while it streams is cut at the fstat size; one
   that shrinks drops the connection, so the client sees a failed download.
+- **An open that outlives the probe's execution ceiling is answered like a
+  stalled read** (500 `read_failed`, SEL `error="open_stalled"`), and the file
+  the worker hands back afterwards is closed on a thread of its own. The
+  open-and-check runs on the transfer pool through `_run_path_probe`, whose
+  ceiling and a cancelled request both end the wait and not the worker; without
+  `_run_path_probe`'s `on_late_result` the late `_CheckedFile` would land in a
+  future nobody reads and be closed by the loop thread's finalizer, which on a
+  dead mount freezes the dashboard. `/api/file-stream` opens its media the same
+  way (`_open_media` returns the open file to the loop) and takes the same
+  answer and the same off-loop close (`file-stream-close`). The other callers of
+  `_open_checked_file` (file-read, file-raw, file-sheet, the office previews,
+  the diff) close the file on the worker thread that opened it, so nothing late
+  can reach the loop there. Pinned by
+  `test_an_open_past_its_ceiling_answers_and_closes_the_late_file_off_the_loop`
+  in `test_file_download.py` and `test_file_stream.py`.
 
 #### Slack Delivery Audience — Strict Caller-Identity Classification (`file_send`)
 
