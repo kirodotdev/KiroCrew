@@ -205,6 +205,11 @@ export interface KasBundleStatus {
    * kiro-cli until Kiro Crew is signed in once, then move to the built-in engine.
    */
   sign_in_moves_to_engine?: boolean
+  /**
+   * `sign_in_moves_to_engine` for the chat's sign-in prompt: false while a `KIRO_API_KEY`
+   * signs kiro-cli in, as the key is a whole sign-in. Optional: an older gateway sends none.
+   */
+  chat_sign_in_moves_to_engine?: boolean
   /** The engine version this Kiro Crew release pins. */
   pinned_version: string
   /** The version the harness runs: the pin, unless the gateway's environment overrides it. */

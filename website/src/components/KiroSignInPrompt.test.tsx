@@ -30,9 +30,13 @@ const CHAIN_TIMEOUT_MS = 5_000
 
 const SIGNED_OUT = { authenticated: false, provider: null, identity: null, transport: 'device' }
 
-function setup({ backend = 'kas', needs = true, moves = false, signedIn = false } = {}) {
+function setup({ backend = 'kas', needs = true, moves = false, chatMoves = moves, signedIn = false } = {}) {
   kirocrewConfig.mockResolvedValue({ agent: { acp_backend: backend } } as never)
-  kasBundleStatus.mockResolvedValue({ chat_needs_sign_in: needs, sign_in_moves_to_engine: moves } as never)
+  kasBundleStatus.mockResolvedValue({
+    chat_needs_sign_in: needs,
+    sign_in_moves_to_engine: moves,
+    chat_sign_in_moves_to_engine: chatMoves,
+  } as never)
   kasLoginStatus.mockResolvedValue(
     (signedIn ? { ...SIGNED_OUT, authenticated: true, provider: 'Google', identity: 'social' } : SIGNED_OUT) as never,
   )
@@ -72,6 +76,9 @@ describe('KiroSignInPrompt', () => {
   it.each([
     ['the gateway says no', { needs: false }],
     ['another harness is selected', { backend: 'claude' }],
+    // A KIRO_API_KEY signs kiro-cli in: Settings still says a sign-in moves chats,
+    // the chat does not ask for one.
+    ['an API key signs kiro-cli in', { needs: false, moves: true, chatMoves: false }],
   ])('shows nothing when %s', async (_label, opts) => {
     setup(opts)
     renderWithProviders(<KiroSignInPrompt />)
