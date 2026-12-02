@@ -1023,7 +1023,10 @@ pass over its one file. Slot folds go first and drop before they advance on a cl
 session folds advance first and drop after, because they READ the closer -- `status`
 reports the session closed -- so the closing value is one a dashboard must be handed.
 The session cell is dropped only when no entry of that unit in the batch came after the
-closer.
+closer. A reader that runs on every growth of a unit and needs no revision (a root card's
+numbers) continues from the cell without storing into it (`fold_session_from_memo`): a
+store or a mint there would leave the worker's pass with nothing moved to publish. With no
+cell held it resumes from the savepoint, as any other read does, and leaves no cell.
 
 **The session memo keeps the slot memo's discipline.** A cell is continued only from a
 bundle `fold_session` itself accepts as `since=` (same file, same origin, not ahead of the
