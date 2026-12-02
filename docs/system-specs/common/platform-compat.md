@@ -59,12 +59,15 @@ is defined in an owner module beside it. Import and patch every one as
   - `platform_compat_descendants`: a process's descendants, walked from one snapshot of
     the parent map, with the bounds that keep a Windows Toolhelp snapshot finite;
   - `platform_compat_winproc`: exact Windows process handles, asyncio's handle
-    duplicated for a tree anchor, the handles of a tree's descendants, closing a
-    handle, and the Job object and main-thread resume a suspended child is bounded and
-    started with;
+    duplicated for a tree anchor, the handles of a tree's descendants and the
+    lineage-validated pid set they make (`windows_lineage_tree_pids`, read with those
+    handles held so no member's PID is reused mid-read), closing a handle, and the Job
+    object and main-thread resume a suspended child is bounded and started with;
   - `platform_compat_wintree`: the Windows process trees the gateway owns: the cleanup
     reservation, the owned spawn and its capture, the pending check, terminating an
-    exact handle and the drains that retire a tree;
+    exact handle, the drains that retire a tree, and the members of the Job object a
+    live tree keeps (`windows_tree_job_member_pids`: read under the registry lock,
+    complete or None);
   - `platform_compat_kill`: ending processes: a pid, a group or a tree, the pinned
     variants, kill-and-reap and terminate-and-reap. It holds every public kill or reap
     helper and every call to `os.killpg`, `kill_pid` or `kill_process_tree` (pinned
@@ -75,7 +78,8 @@ is defined in an owner module beside it. Import and patch every one as
     memory, CPU load, memory pressure and power source (`power_source`).
     `proc_subtree_sample` reads `/proc` on Linux. On Windows it sums the members of
     the lineage-validated tree `descendant_termination_handles` returns (two Toolhelp
-    snapshots), the walk `proc_rss_tree_mb_for_pid` reads too:
+    snapshots, through `windows_lineage_tree_pids`), the walk
+    `proc_rss_tree_mb_for_pid` reads too:
     `rss_kb` is the summed working sets in KiB, `jiffies` the summed
     `GetProcessTimes` in 100 Hz ticks. `procs`, `matched` and `pss_kb` stay at their
     sentinels there. A root that cannot be anchored, a recycled root PID or a failed

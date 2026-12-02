@@ -2775,8 +2775,15 @@ against sweep completeness, and are torn down at `close_all`.
   the runtime's process group under `set -m`) counts against its runtime's
   ceiling. macOS counts the same members in `darwin_footprint_tree_mb`: xnu has
   no `KERN_PROC_SESSION` listing (`sysctl_prochandle` answers ENOTSUP), so the
-  members are `KERN_PROC_ALL` filtered by `getsid`. Windows has no sessions and
-  measures live descendants only. The orphan kill paths build their own map
+  members are `KERN_PROC_ALL` filtered by `getsid`. Windows has no sessions: there
+  the runtime's session is the Job object its admitted cleanup tree keeps
+  (`platform_compat.windows_tree_job_member_pids`, read only while that tree pins
+  the root), which every descendant joins and stays in after its parent exits. The
+  tick's reading (`get_session_rss_mb(pid, session_members=True)`, the
+  `CleanupDeps.get_session_rss_mb` wiring) is the lineage-validated tree plus the
+  working sets of the job's members outside it, from one walk and one job read;
+  `get_session_rss_mb` without the flag, which the background recycle reads, stays
+  the tree alone. The orphan kill paths build their own map
   without session members. **Leftovers** (`session_pid.find_session_leftovers`:
   members of the runtime's session outside its live parent tree, read twice
   around their start identities while the root is alive) are then handled by
@@ -2802,6 +2809,12 @@ against sweep completeness, and are torn down at `close_all`.
   on a Linux host that refuses it (a kernel before 5.3, a seccomp filter),
   `can_end_leftovers` is False, so the turn's notice says they cannot be ended
   and promises neither the recycle nor the opt-in, and teardown leaves them running.
+  Windows reads the leftovers as the Job object's members outside the
+  lineage-validated tree (pid, working set, image name) and logs them and posts the
+  notice the same way. `can_end_leftovers` is False there too, so nothing ends one
+  mid-turn, opt-in or not; but ending the runtime ends its job, so the notice keeps
+  only its promise of the recycle after the turn. A runtime whose ceiling was not
+  applied has no job, and its leftovers stay unreadable.
   Resident pages are summed across the
   tree and converted to MiB once at the end. The tree RSS is measured once per
   distinct runtime pid per tick (`rss_by_pid`), since co-tenants share one tree,
