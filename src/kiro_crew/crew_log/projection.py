@@ -402,6 +402,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _session_memo_guard,
         _session_memos,
         _SessionMemo,
+        fold_session_from_memo,
         fold_session_warm,
         forget_session_folds,
         read_projection,
