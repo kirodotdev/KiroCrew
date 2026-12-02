@@ -14385,6 +14385,7 @@
       "folder_order_unread_first_note": "Não é possível arrastar pastas para outra posição enquanto isto estiver ativo; desative para reordená-las",
       "unfiled_sessions_above_folders": "Sessões sem pasta acima das pastas",
       "sort_sessions_by": "Ordenar sessões por",
+      "sort_search_ranked_caption": "Durante a pesquisa, os resultados são listados do mais relevante para o menos relevante. A ordenação que você escolheu volta a valer quando você limpa a pesquisa.",
       "sort_newest": "Mais recentes",
       "sort_oldest": "Mais antigas",
       "source_links_expand_failed": "Não foi possível carregar o restante. Clique para tentar novamente.",

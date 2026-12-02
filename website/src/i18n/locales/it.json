@@ -14385,6 +14385,7 @@
       "folder_order_unread_first_note": "Le cartelle non si possono trascinare in un’altra posizione mentre questa opzione è attiva; disattivala per riordinarle",
       "unfiled_sessions_above_folders": "Sessioni non archiviate sopra le cartelle",
       "sort_sessions_by": "Ordina le sessioni per",
+      "sort_search_ranked_caption": "Durante la ricerca, i risultati sono elencati dal più pertinente. L’ordinamento che hai scelto torna attivo quando cancelli la ricerca.",
       "sort_newest": "Più recenti",
       "sort_oldest": "Più vecchie",
       "source_links_expand_failed": "Impossibile caricare il resto. Fai clic per riprovare.",

@@ -7264,6 +7264,7 @@
       "folder_order_unread_first_note": "Folders cannot be dragged into place while this is on",
       "unfiled_sessions_above_folders": "Unfiled sessions above folders",
       "sort_sessions_by": "Sort sessions by",
+      "sort_search_ranked_caption": "While you search, matches are listed best first. The sort you chose applies again when you clear the search.",
       "clear_named_filter": "Clear {{filter}} filter",
       "pause_all_filters": "Pause all filters",
       "pause_named_filter": "Pause {{filter}} filter",
