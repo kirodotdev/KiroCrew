@@ -367,7 +367,8 @@ class AcpClient:
         # Length of the notification buffer when the routing write answered: the
         # config reports below it were superseded by that answer.
         self._routing_answer_floor = 0
-        # Mode reports the start's drain read, kept for the drift check after it.
+        # Mode reports the start's drain read, and the config reports naming another
+        # session it did not store, kept for the drift check after it.
         self._drain_mode_reports: list = []
         # Every server name that handoff carried (the member mounts AND the pooled
         # stubs), which is what a pi MCP tool title is spelled after.
