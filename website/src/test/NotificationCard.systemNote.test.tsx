@@ -85,6 +85,16 @@ describe('a gateway-written note', () => {
     expect(screen.getByText('check the deploy · All green')).toBeInTheDocument()
   })
 
+  // A damaged knowledge library was moved aside: the body names the file it was kept as.
+  it('renders the knowledge_reset copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    const file = 'knowledge.db.corrupt-20261202T040000.123456Z-4242'
+    renderWithProviders(<NotificationCard n={note({ title: 'Knowledge library was reset', body: 'English body', i18n: { id: 'knowledge_reset', params: { file } } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy.knowledge_reset_title)).toBeInTheDocument()
+    expect(screen.getByText(copy.knowledge_reset_body.replace('{{file}}', file))).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

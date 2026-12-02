@@ -3228,7 +3228,9 @@
         "crew_mode_chats_not_moved_body": "These chats stay on their own agent instead of {{target}}: {{names}}. {{productName}} tries again after the next config change or restart.",
         "crew_mode_agent_unusable_title": "Conductor mode agent not changed",
         "crew_mode_agent_unusable_body": "agent.crew_mode_agent names {{configured}}, which is not an agent template ({{why}}). Conductor mode chats stay on {{fallback}} until it is installed or the setting changes.",
-        "heartbeat_result_title": "Heartbeat"
+        "heartbeat_result_title": "Heartbeat",
+        "knowledge_reset_title": "Knowledge library was reset",
+        "knowledge_reset_body": "Your knowledge library file was damaged, so a new empty library was started. The old file was kept as {{file}}. Add your sources again."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",

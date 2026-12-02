@@ -7317,7 +7317,9 @@
         "crew_mode_chats_not_moved_body": "এই চ্যাটগুলো {{target}}-এর বদলে নিজেদের এজেন্টেই থাকছে: {{names}}। পরের কনফিগ বদল বা রিস্টার্টের পর {{productName}} আবার চেষ্টা করে।",
         "crew_mode_agent_unusable_title": "Conductor mode-এর এজেন্ট বদলায়নি",
         "crew_mode_agent_unusable_body": "agent.crew_mode_agent-এ {{configured}} লেখা আছে, যা কোনো এজেন্ট টেমপ্লেট নয় ({{why}})। এটি ইনস্টল না হওয়া বা সেটিং না বদলানো পর্যন্ত Conductor mode-এর চ্যাটগুলো {{fallback}}-এ থাকে।",
-        "heartbeat_result_title": "Heartbeat"
+        "heartbeat_result_title": "Heartbeat",
+        "knowledge_reset_title": "নলেজ লাইব্রেরি রিসেট করা হয়েছে",
+        "knowledge_reset_body": "তোমার নলেজ লাইব্রেরির ফাইলটি নষ্ট হয়ে গিয়েছিল, তাই একটি নতুন খালি লাইব্রেরি শুরু করা হয়েছে। পুরোনো ফাইলটি {{file}} নামে রাখা হয়েছে। তোমার সোর্সগুলো আবার যোগ করো।"
       },
       "notificationBanner": {
         "dismiss_notification": "বিজ্ঞপ্তি সরাও",

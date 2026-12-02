@@ -7317,7 +7317,9 @@
         "crew_mode_chats_not_moved_body": "Diese Chats bleiben bei ihrem eigenen Agenten statt bei {{target}}: {{names}}. {{productName}} versucht es nach der nächsten Konfigurationsänderung oder dem nächsten Neustart erneut.",
         "crew_mode_agent_unusable_title": "Agent für Conductor mode nicht geändert",
         "crew_mode_agent_unusable_body": "agent.crew_mode_agent nennt {{configured}}, das keine Agentenvorlage ist ({{why}}). Chats im Conductor mode bleiben bei {{fallback}}, bis es installiert ist oder sich die Einstellung ändert.",
-        "heartbeat_result_title": "Heartbeat"
+        "heartbeat_result_title": "Heartbeat",
+        "knowledge_reset_title": "Wissensbibliothek wurde zurückgesetzt",
+        "knowledge_reset_body": "Die Datei deiner Wissensbibliothek war beschädigt, daher wurde eine neue, leere Bibliothek angelegt. Die alte Datei wurde als {{file}} aufbewahrt. Füge deine Quellen erneut hinzu."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",

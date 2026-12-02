@@ -7317,7 +7317,9 @@
         "crew_mode_chats_not_moved_body": "ये चैट {{target}} की जगह अपने ही एजेंट पर रहती हैं: {{names}}। {{productName}} अगले कॉन्फ़िग बदलाव या रीस्टार्ट के बाद फिर कोशिश करता है।",
         "crew_mode_agent_unusable_title": "Conductor mode का एजेंट नहीं बदला",
         "crew_mode_agent_unusable_body": "agent.crew_mode_agent में {{configured}} लिखा है, जो एजेंट टेम्पलेट नहीं है ({{why}})। जब तक इसे इंस्टॉल नहीं किया जाता या सेटिंग नहीं बदलती, Conductor mode की चैट {{fallback}} पर रहती हैं।",
-        "heartbeat_result_title": "हार्टबीट"
+        "heartbeat_result_title": "हार्टबीट",
+        "knowledge_reset_title": "ज्ञान लाइब्रेरी रीसेट हो गई",
+        "knowledge_reset_body": "तुम्हारी ज्ञान लाइब्रेरी की फ़ाइल खराब हो गई थी, इसलिए एक नई खाली लाइब्रेरी शुरू की गई। पुरानी फ़ाइल {{file}} नाम से रखी गई है। अपने स्रोत फिर से जोड़ो।"
       },
       "notificationBanner": {
         "dismiss_notification": "सूचना हटाओ",
