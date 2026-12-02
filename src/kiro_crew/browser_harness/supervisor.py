@@ -162,6 +162,10 @@ _CHROMIUM_ARGS: tuple[str, ...] = (
     "--disable-background-networking",
     "--use-mock-keychain",
     "--password-store=basic",
+    # No extension is loaded into this profile, yet Chromium starts the background
+    # page of its own component extensions: one more process and one more
+    # service-worker target per launch.
+    "--disable-component-extensions-with-background-pages",
     "--window-size=1280,800",
 )
 #: The keystore pair above, by name, so the regression test and the spec can point at it.
