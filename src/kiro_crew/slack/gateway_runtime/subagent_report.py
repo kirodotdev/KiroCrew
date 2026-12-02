@@ -262,6 +262,15 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     if isinstance(_withheld, str) and _withheld:
         _withheld_note = f"Warning: Agent `{info.id}` {_withheld}"
         no_tools_note = f"{no_tools_note}\n{_withheld_note}" if no_tools_note else _withheld_note
+    # A wave member's digest line names the served and requested models itself,
+    # so only a lone completion carries this note.
+    announce_notes = no_tools_note
+    _downgrade = "" if _flush_only or single_outcome != OUTCOME_OK else info.served_model_downgrade
+    if _downgrade:
+        _downgrade_note = f"Warning: Agent `{info.id}` ran on {_downgrade}."
+        announce_notes = (
+            f"{announce_notes}\n{_downgrade_note}" if announce_notes else _downgrade_note
+        )
     announce = (
         f"{SUBAGENT_COMPLETION_PREFIX}\n"
         f"Agent `{info.id}`"
@@ -269,7 +278,7 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         f" {header_status}\n"
         f"Task: {task_text}\n\n"
         f"Usage: {usage}\n\n"
-        f"{detail}" + (f"\n\n{no_tools_note}" if no_tools_note else "")
+        f"{detail}" + (f"\n\n{announce_notes}" if announce_notes else "")
     )
     # Structured header facts for the dashboard card, stamped on the row
     # so a reword of the prose above cannot silently break rendering.
@@ -416,23 +425,21 @@ def _subagent_wave_digest(
         # model inline there — rather than in a structured meta field
         # with no consumer.
         #
-        # Print the SERVED model id only (no "(requested …)" qualifier):
-        # served != requested is NOT how the card decides a
-        # downgrade — `isModelDowngrade` folds auto/default to "no pin"
-        # and treats alias-vs-canonical / routing-prefix pairs as the
-        # same model, so a raw inequality would print a false downgrade
-        # on every member of a normal wave (default agent.model is
-        # "auto"). Until this uses the same fold (or the registry
-        # fold), show only the served id, and show nothing when there is
-        # no served model — matching what the card renders in that case.
-        # The value is caller-influenceable (spawn_run.model), so redact
-        # it through the display context before it enters the digest
-        # text broadcast to the dashboard/channels: credential-shaped
-        # input must not reach metadata.
+        # The served id, with the requested one beside it only when
+        # ``served_model_downgrade`` finds them different models: the card's
+        # ``isModelDowngrade`` rule, so an ``auto`` member or an alias of its
+        # pin never reads as a downgrade. Nothing when no model served. The
+        # ids are caller-influenceable (spawn_run.model), so both pass through
+        # the display redaction before they enter text broadcast to the
+        # dashboard and channels.
+        _downgrade = info.served_model_downgrade
         _res_model = info.resolved_model or ""
         if _res_model:
             _res_model, _ = redact_for_display(_res_model, redact_via_context)
-        _model_tag = f" · model {_res_model}" if _res_model else ""
+        if _downgrade:
+            _model_tag = f" · {_downgrade}"
+        else:
+            _model_tag = f" · model {_res_model}" if _res_model else ""
         # Exception-first digest content: failures/stops carry detail,
         # successes are one pointer line (full output stays on disk).
         if _oc == "completed":
