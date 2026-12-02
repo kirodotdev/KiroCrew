@@ -10983,8 +10983,13 @@ refuses a manifest with a bad entry, `signing_payload` covers a non-empty declar
 (sorted; absent when empty, so an older signature still verifies), and `to_dict` and the
 built-in snapshot (`discovery._manifest_to_builtin_dict`) keep it.
 
-**Where it is read.** Per spawn, cached on each manifest's device, inode, size and mtime:
-every shipped package's `apps/builtins/<package>/app.json` whose `name` is the package
+**Where it is read.** Per spawn, cached on each manifest's device, inode, size and mtime.
+A namespace spawn reads it once: `wrap_argv` opens `credential_masks.read_once_per_spawn`
+around the spawn, so every pre-spawn pass and the plan judge the same reading, a recorded
+install, update or uninstall retires it at once, and the next spawn reads again. A reading
+that a failed read was part of is not kept, so the next pass reads again, as it would
+outside a spawn. The files
+read are every shipped package's `apps/builtins/<package>/app.json` whose `name` is the package
 name hyphenated (and, for a pinned app whose package has no `app.json` left, the entries
 its pin row froze from the deleted copy, section 33, which no backend lift reads; the
 package listing is kept while the `apps/builtins/` directory's inode and mtime stay the
