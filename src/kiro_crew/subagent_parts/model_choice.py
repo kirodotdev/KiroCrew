@@ -194,6 +194,16 @@ async def _apply_shared_start_model(info: "SubagentInfo", handle: Any, runtime: 
         )
 
 
+def _task_kind_pins_model(task_kind: str) -> bool:
+    """Whether the owner's ``agent.task_kind_models`` names a model for *task_kind*."""
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        return bool(KiroCrewConfig.load().agent.task_kind_model(task_kind))
+    except Exception:
+        return False
+
+
 async def _route_unpinned_start(info: "SubagentInfo", kind: str, sessions: Any) -> None:
     """Route an UNPINNED start through ``model.route``'s derived tiers. Never raises.
 
@@ -234,6 +244,12 @@ async def _route_unpinned_start(info: "SubagentInfo", kind: str, sessions: Any) 
             return
         if await asyncio.to_thread(_subagent_default_model):
             return
+        kind_pinned = await asyncio.to_thread(_task_kind_pins_model, info.task_kind)
+        if info.task_kind and kind_pinned:
+            # The owner's per-kind default IS a chosen model: a kind the owner
+            # pinned is never routed. A kind the owner left unpinned decides
+            # nothing and is routed as before.
+            return
         provider = sessions.get_provider(info.parent_session_key)
         if provider is None:
             return
@@ -262,7 +278,12 @@ async def _route_unpinned_start(info: "SubagentInfo", kind: str, sessions: Any) 
 
 
 def _spawn_effective_model(
-    model: str, agent: str, *, crew_agent: str | None = None, backend: str | None = None
+    model: str,
+    agent: str,
+    *,
+    crew_agent: str | None = None,
+    backend: str | None = None,
+    task_kind: str | None = None,
 ) -> str | None:
     """Resolve the factory's model; ``""`` means auto, ``None`` means unavailable.
 
@@ -302,7 +323,11 @@ def _spawn_effective_model(
             # No kwarg: get_or_create resolves the session chain and passes
             # its result (possibly None) as model_override.
             override = _session_model(
-                cfg, agent or None, crew_agent=claim, backend_override=backend
+                cfg,
+                agent or None,
+                crew_agent=claim,
+                backend_override=backend,
+                task_kind=task_kind or None,
             )
         # A per-spawn backend is translated into ITS namespace, as the factory
         # does once the override wins the selection gate.
@@ -311,7 +336,12 @@ def _spawn_effective_model(
             from kiro_crew.agent_sdk.capabilities import capabilities_for
 
             namespace = capabilities_for(backend).model_id_namespace
-        return cfg.acp_effective_model(agent or None, override, namespace=namespace) or ""
+        return (
+            cfg.acp_effective_model(
+                agent or None, override, namespace=namespace, task_kind=task_kind or None
+            )
+            or ""
+        )
     except Exception:
         return None
 
@@ -361,6 +391,7 @@ def effort_drop_reason(
     *,
     crew_agent: str | None = None,
     backend: str | None = None,
+    task_kind: str | None = None,
 ) -> str:
     """Why a requested per-spawn effort will not take effect, or ``""``.
 
@@ -378,7 +409,9 @@ def effort_drop_reason(
         return ""
     if _effort_channel(backend) is None:
         return f"backend '{backend}' takes no reasoning-effort level, so it is not applied"
-    resolved = _spawn_effective_model(model, agent, crew_agent=crew_agent, backend=backend)
+    resolved = _spawn_effective_model(
+        model, agent, crew_agent=crew_agent, backend=backend, task_kind=task_kind
+    )
     if not resolved:
         return ""
     if not model_supports_effort(resolved):
@@ -407,6 +440,7 @@ def effort_applied_note(
     *,
     crew_agent: str | None = None,
     backend: str | None = None,
+    task_kind: str | None = None,
 ) -> str:
     """The delivery mirror of :func:`effort_drop_reason`, or ``""``.
 
@@ -422,7 +456,9 @@ def effort_applied_note(
     """
     if not reasoning_effort or _effort_judged_at_session_start(backend):
         return ""
-    resolved = _spawn_effective_model(model, agent, crew_agent=crew_agent, backend=backend)
+    resolved = _spawn_effective_model(
+        model, agent, crew_agent=crew_agent, backend=backend, task_kind=task_kind
+    )
     if not resolved or not model_supports_effort(resolved):
         return ""
     channel = _effort_channel(backend)
@@ -442,6 +478,7 @@ def effort_pending_note(
     *,
     crew_agent: str | None = None,
     backend: str | None = None,
+    task_kind: str | None = None,
 ) -> str:
     """Why a requested per-spawn effort can only be judged at session start, or ``""``.
 
@@ -459,7 +496,9 @@ def effort_pending_note(
         return ""
     if _effort_channel(backend) is None:
         return ""
-    resolved = _spawn_effective_model(model, agent, crew_agent=crew_agent, backend=backend)
+    resolved = _spawn_effective_model(
+        model, agent, crew_agent=crew_agent, backend=backend, task_kind=task_kind
+    )
     if resolved != "":
         return ""
     return (

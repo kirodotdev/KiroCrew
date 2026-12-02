@@ -353,6 +353,7 @@ def _session_model(
     app_name: str = "",
     session_key: str | None = None,
     backend_override: str | None = None,
+    task_kind: str | None = None,
 ) -> "str | None":
     """The model a new session on *agent* starts on, for EVERY surface.
 
@@ -362,8 +363,10 @@ def _session_model(
     (a slot pin) outranks this and is handled before it is reached; below it,
     highest first: the crew's pin, the bound template's model (the user's
     ``templates.<name>.model``, else the template's pin), the app's
-    ``apps.<name>.model`` (*app_name*), the global ``agent.model``, the
-    installed agent file. ``""`` and ``"auto"`` inherit at every tier.
+    ``apps.<name>.model`` (*app_name*), the owner's
+    ``agent.task_kind_models.<kind>`` for the kind the caller named
+    (*task_kind*), the global ``agent.model``, the installed agent file. ``""``
+    and ``"auto"`` inherit at every tier.
 
     ``crew_agent`` carries the allocation's explicit member identity, including
     "" for a literal template. The empty claim excludes a same-named member's
@@ -410,12 +413,19 @@ def _session_model(
             )
         crew_name = _resolve_allocation_crew_identity(cfg, agent, crew_agent)
         if crew_name and crew_name in cfg.agents:
-            model = resolve_effective_model(cfg, crew_name, app_name=app_name, backend=backend)
+            model = resolve_effective_model(
+                cfg, crew_name, app_name=app_name, backend=backend, task_kind=task_kind
+            )
         else:
             # No crew: the template tier is the agent this session launches,
             # never a crew that happens to share its name.
             model = resolve_effective_model(
-                cfg, None, template=agent or "", app_name=app_name, backend=backend
+                cfg,
+                None,
+                template=agent or "",
+                app_name=app_name,
+                backend=backend,
+                task_kind=task_kind,
             )
     except Exception:  # noqa: BLE001 — includes StopIteration from a malformed config
         logger.warning("Failed to resolve the session model for agent %r", agent, exc_info=True)

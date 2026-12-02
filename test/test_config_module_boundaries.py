@@ -296,10 +296,15 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.fields",
         "kiro_crew.config.sections_defaults",
     },
+    "kiro_crew.config.sections_agent_task_kind": {
+        "kiro_crew.config.fields",
+        "kiro_crew.config.sections_agent_fields",
+    },
     "kiro_crew.config.sections_agent": {
         "kiro_crew.config.fields",
         "kiro_crew.config.sections_agent_env",
         "kiro_crew.config.sections_agent_fields",
+        "kiro_crew.config.sections_agent_task_kind",
         "kiro_crew.config.sections_defaults",
     },
     "kiro_crew.config.sections_session": {

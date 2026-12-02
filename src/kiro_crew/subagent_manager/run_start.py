@@ -197,6 +197,19 @@ def _kas_shared_places_left(
     return None
 
 
+def _task_kind_pinned(task_kind: str, cfg: Any) -> bool:
+    """Whether the owner pinned a model or an effort for *task_kind*. Never raises."""
+    try:
+        if cfg is None:
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            cfg = KiroCrewConfig.load()
+        agent_cfg = cfg.agent
+        return bool(agent_cfg.task_kind_model(task_kind) or agent_cfg.task_kind_effort(task_kind))
+    except Exception:
+        return False
+
+
 def _sharing_plan_impl(
     self: RunEventCoordinator,
     info: SubagentInfo,
@@ -234,6 +247,11 @@ def _sharing_plan_impl(
     kind = _selection_kind(info)
     eff_model = info.model or _subagent_default_model(cfg) or info.routed_model
     eff_effort = info.reasoning_effort or _subagent_default_effort(cfg)
+    # The owner's per-kind default (agent.task_kind_models / task_kind_efforts)
+    # resolves INSIDE the provider factory, below every pin above, so it is
+    # never an override here; but like a pin it cannot reach the parent's
+    # already-started runtime, so a kind the owner pinned starts dedicated.
+    kind_pinned = bool(info.task_kind) and _task_kind_pinned(info.task_kind, cfg)
     # Not coerced: the eligibility answer is passed through as the run has
     # always read it, and admission prices a start shared only on a real
     # ``True``, so an answer it cannot trust is priced dedicated.
@@ -241,6 +259,7 @@ def _sharing_plan_impl(
         kind == "template"
         and not info.keep
         and not eff_effort
+        and not kind_pinned
         and self._manager._should_use_session_sharing(info)
     )
     if kind != "template":
@@ -249,6 +268,8 @@ def _sharing_plan_impl(
         reason = "a kept or continued run"
     elif eff_effort:
         reason = "a reasoning-effort pin"
+    elif kind_pinned:
+        reason = f"the owner's default for {info.task_kind!r} work"
     elif not shared:
         reason = getattr(info, "_placement_reason", "") or "not eligible"
     else:

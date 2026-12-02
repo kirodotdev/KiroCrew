@@ -376,6 +376,9 @@ async def _run_inner_impl(
     # is a Kiro request and must reach the factory under a non-Kiro default.
     if info.backend is not None:
         extra_kwargs["backend_override"] = info.backend
+    # The kind the caller named: resolved by the factory, below every pin above.
+    if info.task_kind:
+        extra_kwargs["task_kind"] = info.task_kind
     if info.bare:
         extra_kwargs["bare"] = True
     if info.allowed_tools:
