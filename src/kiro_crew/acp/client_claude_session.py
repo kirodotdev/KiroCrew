@@ -801,11 +801,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     when Crew's seed does not govern it and they fit the command line
     (:data:`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET`).
 
-    Otherwise empty options, unless this session leaves a project-owned
-    ``settings.local.json`` out: then ``settingSources`` is ``user`` alone,
-    Crew's payload rides ``settings``, and ``allowDangerouslySkipPermissions``
-    is off so no settings file can start the session in
-    ``bypassPermissions``. The exclusion is read from the
+    Otherwise only the settings' delivery (``claude_mod.name_settings_delivery``),
+    unless this session leaves a project-owned ``settings.local.json`` out: then
+    ``settingSources`` is ``user`` alone, Crew's payload rides ``settings``, and
+    ``allowDangerouslySkipPermissions`` is off so no settings file can start the
+    session in ``bypassPermissions``. The exclusion is read from the
     projection's record as well as the live flag, so an array delivered
     under it always ships beside it; excluding the tier is never the
     widening direction.
@@ -1039,6 +1039,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         flag = dict(options.get("settings") or {})
         flag["env"] = {**dict(flag.get("env") or {}), _CLAUDE_DISABLE_AUTO_MEMORY_ENV: "1"}
         options["settings"] = flag
+    claude_mod.name_settings_delivery(options)
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)
     # moves the live inline settings without reaching the session.

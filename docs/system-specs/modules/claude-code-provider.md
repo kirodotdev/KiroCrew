@@ -262,6 +262,34 @@ start. A Side Chat's seed carries them, so its seed matches a sibling's, while i
 envelope and its inline settings carry its own deny rules for the same paths instead.
 Pinned by `test/test_claude_credential_ask_rules.py`.
 
+**The envelope names the flag as the delivery.** Every session envelope sends
+`settingsDelivery: "argv"` (`harness.claude.name_settings_delivery`), so the SDK passes
+`settings` in the CLI's `--settings` flag on every adapter release, the delivery the
+budget above is sized for. claude-agent-acp 0.114.0 otherwise sends them in the SDK's
+initialize request over stdin and starts the CLI with `--initialize-fields=settings`,
+which Claude Code refuses beside a `--settings` flag ("--initialize-fields=settings
+cannot be used with --settings."). A launcher that `CLAUDE_CODE_EXECUTABLE` names and
+that adds its own `--settings` then fails every session at startup. The adapter spreads
+the client's options over its own choice (its `cliDelivery` function, which both its v1
+and v2 agents read), and the SDK that 0.107.x ships reads no such option and uses the
+flag, so the key changes nothing there.
+
+- Settings past `_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without the key: one argument
+  that long can fail the spawn, so the adapter's own choice stands, which on 0.114.0 is
+  stdin and has no such limit. Behind such a launcher that session is still refused.
+- A model probe or a parking load builds no session envelope. When its project MCP hold
+  sends `settings.disabledMcpjsonServers` (`project_mcp_holds._apply_session_hold`), the
+  hold names the delivery the same way. A probe that sends no settings sends no key, so
+  settings the adapter adds by itself (`CLAUDE_MODEL_CONFIG`, a provider route) travel
+  as the adapter chooses.
+- Only settings are named: MCP servers travel as each adapter release sends them (the
+  `--mcp-config` flag on 0.107.x, the initialize request on 0.114.0).
+- Crew does not reconcile its `--settings` with one a launcher adds: Claude Code is
+  handed both, on every adapter release, and which it applies is the launcher's to
+  arrange.
+
+This does not move the tested range. Pinned by `test/test_claude_settings_delivery.py`.
+
 **What escapes is a call that was already pre-approved, because it never asks.** The
 SDK evaluates permissions in a fixed order and `allow` rules sit at step 5, ahead of
 the callback at step 6. Anthropic's documentation states the consequence in bold:
