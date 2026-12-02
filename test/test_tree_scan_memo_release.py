@@ -1,13 +1,15 @@
 """A ``tree_scan`` group's module memos are emptied when the worker leaves the group.
 
 That covers the group's own test modules and the helper modules under ``test/`` they
-import. ``test/conftest.py``'s teardown hook calls ``release_tree_scan_memos``. Driven
-here on stand-in items so each case is exact; the hook itself runs around every test.
+import, less the memos ``KEPT_ACROSS_GROUPS`` names. ``test/conftest.py``'s teardown
+hook calls ``release_tree_scan_memos``. Driven here on stand-in items so each case is
+exact; the hook itself runs around every test.
 """
 
 from __future__ import annotations
 
 import functools
+import importlib
 import os
 import sys
 import types
@@ -147,6 +149,36 @@ def test_a_helper_memo_survives_inside_the_group(monkeypatch: pytest.MonkeyPatch
     release_tree_scan_memos(_Item("tree_scan_a", scan), _Item("tree_scan_a", scan))
 
     assert helper.memo.cache_info().currsize == 1
+
+
+def test_a_memo_kept_across_groups_survives_leaving_the_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    helper = _helper(monkeypatch, "scan_helpers", _TEST_DIR)
+    dropped = functools.lru_cache(maxsize=None)(lambda: ["text"])
+    dropped.__module__ = "scan_helpers"
+    helper.dropped = dropped
+    dropped()
+    scan = _module("scan_a")
+    scan.scan_helpers = helper
+    monkeypatch.setattr(
+        conftest_tree_scan, "KEPT_ACROSS_GROUPS", frozenset({("scan_helpers", "memo")})
+    )
+
+    release_tree_scan_memos(_Item("tree_scan_a", scan), None)
+
+    assert helper.memo.cache_info().currsize == 1
+    assert dropped.cache_info().currsize == 0
+
+
+@pytest.mark.parametrize("kept", sorted(conftest_tree_scan.KEPT_ACROSS_GROUPS), ids=".".join)
+def test_every_kept_memo_is_one_its_module_defines(kept: tuple[str, str]) -> None:
+    """A row naming a memo that was renamed or moved keeps nothing, and the release would
+    empty the memo at every group's end without anything going red."""
+    module_name, name = kept
+    memo = vars(importlib.import_module(module_name)).get(name)
+    assert isinstance(memo, functools._lru_cache_wrapper)
+    assert memo.__module__ == module_name
 
 
 def test_a_module_outside_the_test_tree_keeps_its_memos(monkeypatch: pytest.MonkeyPatch) -> None:
