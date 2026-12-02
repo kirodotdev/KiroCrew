@@ -25,6 +25,8 @@
   "permissions": {
     "api": ["/api/apps/auto-research", "=/api/knowledge/ingest", "=/api/artifacts"],
     "agentTurns": true,
+    "chatSlots": true,
+    "workerAutoApprove": true,
     "workflows": ["research"]
   },
   "ui": {
