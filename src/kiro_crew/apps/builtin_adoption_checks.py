@@ -248,6 +248,7 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     """E9 of *manifest* against *baseline*, or None. Reads nothing from disk."""
     from kiro_crew.apps.app_workflows import GRANT_FAMILY as WORKFLOWS_GRANT_FAMILY
     from kiro_crew.apps.manager import _approved_grants_after_manifest_change, _held_back_entries
+    from kiro_crew.apps.members_grant import GRANT_FAMILY as MEMBERS_GRANT_FAMILY
     from kiro_crew.apps.point_grants import grant_source
 
     old = baseline.permissions
@@ -262,6 +263,9 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
         return "permission_widening"
     # The same for its long-lived sandboxed children, also declared at the trust prompt.
     if manifest.permissions.sandboxedChildren and not (old and old.sandboxedChildren):
+        return "permission_widening"
+    # The same for the Bots it creates and retires, also declared at the trust prompt.
+    if manifest.permissions.members and not (old and old.members):
         return "permission_widening"
     # The same for the chats its page may open: no prefix, folder, agent or memory
     # mode the wheel copy does not declare.
@@ -286,6 +290,10 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     if any(workflow not in wheel_workflows for workflow in workflows):
         return "permission_widening"
     held.pop(WORKFLOWS_GRANT_FAMILY, None)
+    # ``permissions.members`` is the flag compared with the wheel copy's above. Its
+    # approval is the owner's, asked on the app's page and read on every call
+    # (``app_members_sdk.grant_refusal``), so it is no widening when both declare it.
+    held.pop(MEMBERS_GRANT_FAMILY, None)
     if any(held.values()):
         return "permission_widening"
     return None

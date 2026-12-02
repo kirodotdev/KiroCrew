@@ -1257,6 +1257,8 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {},
             {"app.json permissions.sandboxedChildren": 29},
         ),
+        ({"permissions": {"members": True}}, {}, {"app.json permissions.members": 36}),
+        ({"permissions": {"members": "true"}}, {}, {}),
         (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},
@@ -1303,6 +1305,11 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {},
             {"backend/routes.py": "def f(r, ctx):\n    return ctx.is_local_internal_caller(r)\n"},
             {"ctx.is_local_internal_caller": 31},
+        ),
+        (
+            {},
+            {"backend/crew.py": "async def f(ctx):\n    return await ctx.members.list()\n"},
+            {"ctx.members": 36},
         ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),

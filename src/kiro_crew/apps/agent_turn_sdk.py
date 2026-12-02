@@ -73,6 +73,7 @@ import asyncio
 import logging
 import re
 import uuid
+from collections.abc import Awaitable
 from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
@@ -527,9 +528,122 @@ class AgentTurnSDK:
         except BaseException:
             sessions.release(key)
             raise
+        return await self._drive(
+            provider,
+            sessions,
+            key,
+            text,
+            running=running,
+            own_agent=own_agent,
+            timeout_secs=timeout_secs,
+            cancel_ack_secs=cancel_ack_secs,
+        )
+
+    async def run_member_turn(
+        self,
+        key: str,
+        text: str,
+        *,
+        bot: str,
+        agent: str,
+        cwd: str,
+        before_open: Callable[[], Awaitable[None]],
+        verify_open: Callable[[Any], Awaitable[None]],
+        timeout_secs: float | None,
+        cancel_ack_secs: float,
+    ) -> str:
+        """The turn ``ctx.members.run`` runs for one of this app's own Bots; the reply.
+
+        Not an app's door: *key* is a host-derived Bot turn key
+        (``members.member_app_turn_session_key``), which :meth:`check_key` never admits,
+        and ``apps/app_members_sdk.py`` calls this only once the Bot is the app's own.
+        *agent* is the agent the Bot's work runs on (its worker), asked of the spawn
+        ceiling under this app like any turn's agent but not held to the own-agent rule,
+        since the app does not choose it. *cwd* is the folder the session works in (the
+        Bot's own workspace). *before_open* is awaited once the ceiling
+        permits it and before the session is acquired (the Bot's execution is bound
+        there); *verify_open* is awaited with the session manager once the session is
+        held, and a refusal there releases it. Each call has a session of its own: whatever
+        the key held is ended before it opens (a turn a crash cut off left its session
+        mapped), and it is ended when the turn ends, whatever its outcome, so nothing one
+        turn was granted or said reaches another. The hook gate judges every call under the Bot's name *bot* and the agent
+        the session runs, the stricter verdict holding (``also_agent``), and a call it
+        does not settle asks the owner, never following the ``auto`` approval mode.
+        """
+        sessions = self._manager()
+        asked = await self._require_spawn_permit(key, agent, own_only=False)
+        # Whatever a turn the gateway lost (a crash, a kill) left on the key ends first,
+        # so this turn opens fresh and never resumes that conversation.
+        await self._end(sessions, key, release=False)
+        await before_open()
+        try:
+            provider, _is_new, _resumed = await sessions.get_or_create(
+                key, agent=asked, crew_agent="", owning_app=self._app, cwd=cwd
+            )
+        except BaseException:
+            await self._end(sessions, key, release=False)
+            raise
+        try:
+            running = await self._require_recorded_agent(sessions, key, asked, own_only=False)
+            if running != asked:
+                raise self._refuse(running, "the session does not run the Bot's worker")
+            await verify_open(sessions)
+        except BaseException:
+            await self._end(sessions, key)
+            raise
+        try:
+            return await self._drive(
+                provider,
+                sessions,
+                key,
+                text,
+                running=running,
+                own_agent=False,
+                timeout_secs=timeout_secs,
+                cancel_ack_secs=cancel_ack_secs,
+                gate_agent=bot,
+                release=False,
+            )
+        finally:
+            await self._end(sessions, key)
+
+    async def _end(self, sessions: Any, key: str, *, release: bool = True) -> None:
+        """Release *key*'s lease (when held) and end its session. Never raises."""
+        if release:
+            try:
+                sessions.release(key)
+            except Exception:
+                logger.debug("%s: session release failed for %s", self._app, key, exc_info=True)
+        try:
+            await sessions.destroy(key)
+        except Exception:
+            logger.warning("%s: could not end session %s", self._app, key, exc_info=True)
+        _own_agent_by_session.pop(key, None)
+
+    async def _drive(
+        self,
+        provider: Any,
+        sessions: Any,
+        key: str,
+        text: str,
+        *,
+        running: str,
+        own_agent: bool,
+        timeout_secs: float | None,
+        cancel_ack_secs: float,
+        gate_agent: str = "",
+        release: bool = True,
+    ) -> str:
+        """Stream *text* on the held session *key* through the gate, admitted; the reply.
+
+        *gate_agent* is the name the hook gate judges each call under, with *running*
+        (the agent the session runs) judged too when it differs; empty is *running*
+        alone. With *release* the turn lease is released at the end, never the session.
+        """
         app = self._app
         hooks = self._hooks()
         approver = _approver_for(app, own_agent=own_agent) or _refuse_unsettled
+        also_agent = running if gate_agent and gate_agent != running else ""
 
         async def _run_turn() -> str:
             from kiro_crew.channel_spec_hooks import SessionSpecGate
@@ -546,7 +660,9 @@ class AgentTurnSDK:
                 approval_policy=ToolApprovalPolicy.HOOK_BASED,
                 hooks=hooks,
                 session_key=key,
-                agent=running,
+                agent=gate_agent or running,
+                # A Bot's turn only; a plain turn's is empty, judged under one name.
+                also_agent=also_agent,
                 app=app,
                 on_tool_approval=approver,
                 on_event=person_only_directive_refuser(key, refusals),
@@ -593,10 +709,11 @@ class AgentTurnSDK:
             if not turn_task.done():
                 turn_task.cancel()
             await asyncio.gather(turn_task, return_exceptions=True)
-            try:
-                sessions.release(key)
-            except Exception:
-                logger.debug("%s: session release failed for %s", app, key, exc_info=True)
+            if release:
+                try:
+                    sessions.release(key)
+                except Exception:
+                    logger.debug("%s: session release failed for %s", app, key, exc_info=True)
 
     async def _cancel_or_reset(
         self, provider: Any, sessions: Any, key: str, cancel_ack_secs: float

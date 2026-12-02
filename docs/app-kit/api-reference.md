@@ -2601,6 +2601,67 @@ and a person's run (a rerun the person started from one of yours included) are r
 credentials removed. Every refusal writes a Security Event Log row under your app; a start
 and a cancel write one naming the run, never your `args`.
 
+### Bots of your own (`ctx.members`)
+
+Level 36. Bots your app adds to the person's crew, gives work and removes: a standing team
+your app keeps, each an ordinary Bot made as the dashboard makes one, with its own memory and
+workspace, chatting on the same conductor every Bot uses. Declare
+[`permissions.members`](manifest-reference.md) as `true`; the trust prompt and the CLI's
+install summary show it, and `ctx.members` is `None` without it. An install approves it; an
+update of your app that newly declares it gets nothing until the owner approves it on your
+app's page. Every call checks the declaration, that approval and the owner's enable again.
+
+A turn you run (`run`) is the Bot's work, so it runs on the Bot's worker, the agent its
+scheduled turns run on, with the Bot's own tools, limits and memory. It runs on a session of
+your app's own for that Bot, never the thread the person chats with it in, starting fresh
+for each turn and ending when the turn ends; turns for one Bot run one at a time. That
+session cannot start other work: it has no session control, sub-agent, task, workflow,
+monitor, webhook or scheduling tool, so do the work in the turn. Each tool call is judged
+under your app, the Bot's name and the agent it runs, the strictest answer holding, and a
+call nothing approves asks the person. Your text is the whole prompt, so put the Bot's role
+in it. A Bot whose worker runs on a harness that cannot hold those tools off runs no turn
+(`harness_unsupported`).
+
+```python
+async def ensure_scout(ctx, known_id: str | None) -> str:
+    members = getattr(ctx, "members", None)
+    if members is None:
+        raise RuntimeError("this host cannot make Bots for the app")  # older host
+    if known_id and any(m.member_id == known_id for m in await members.list()):
+        return known_id
+    scout = await members.create("Scout", description="Finds work")
+    return scout.member_id
+
+
+async def scout_once(ctx, scout_id: str) -> str:
+    return await ctx.members.run(
+        scout_id, "You are the Scout. List three concrete fixes in this repo.", timeout_secs=900
+    )
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await list()` | `tuple[AppMember, ...]` | Your app's own Bots still in the crew, in roster order: `member_id` (the Bot's immutable identity), `name` (its key, which the person may rename), `display_name`, `description`. A Bot the person deleted is left out |
+| `await create(name, *, description="")` | `AppMember` | Creates a Bot of your own, as the dashboard's create makes one: its own agent file, a private memory store and workspace. *name* follows the rules of that create: no credential-shaped text, no line breaks, tabs or edge whitespace; a name that is not a plain id becomes the label of an id derived from it. A name another Bot already has or shows is refused, and that Bot is never changed. `description` follows the rule every Bot description follows: at most 4,000 characters, never credential-shaped, control characters dropped |
+| `await run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` | `str` | Runs one turn of your own Bot *member_id* on *text* and returns its reply. Past *timeout_secs* the turn is cancelled and `asyncio.TimeoutError` raised. The turn also raises what a `ctx.turns` turn raises for its own refusals: `AgentTurnRefused` (the person's spawn settings refuse it) and `TurnRefused` (Crew is too busy) |
+| `await retire(member_id)` | `bool` | Deletes your own Bot *member_id* as the dashboard's delete does: its thread sessions and a turn of yours in flight end, and its memory store is kept. `True` once deleted, `False` when the person already deleted it. A Bot renamed by the person is still found by its id |
+
+Every refusal raises `AppMemberRefused` (a `PermissionError`) with a `code`, and writes a
+Security Event Log row under your app: `not_declared`, `not_approved` (an update added the
+grant and the owner has not approved it yet), `not_enabled`, `reserved_name` (your app is
+named like a source the Gateway writes on a person's Bot, such as `kirocrew`), and
+`roster_unreadable` (nothing can be read safely, so nothing is done), `invalid_name`,
+`name_taken`, `name_is_an_agent` (the name is an agent's: one in the person's agents folder,
+the Bot template's, or the conductor's or worker's), `invalid_description`,
+`too_many_members` (64 Bots at a time), `invalid_member`, `invalid_text`,
+`harness_unsupported`, `member_unavailable` (the Bot has no private store, or its file is
+gone), `session_not_member` (the turn's session is not the Bot's worker), `not_owned` (any Bot but your own:
+a person's, another app's, or a Bot no longer yours), `member_changed` (it was re-made under
+its name while you retired it), `member_is_default` and `write_failed`. A Bot is yours while
+its roster record names your app as its source, so keep the `member_id`s you get back. An
+uninstall leaves your Bots in the crew under your app's name, and a reinstall of your app
+finds them again.
+
 ### Data home (`ctx.data_home`)
 
 Level 26. The absolute path of the Gateway's data home (`~/.kiro/crew`, or the
@@ -3424,8 +3485,9 @@ JSON document from each of the `kirocrew pod` read verbs (`pod url --json` and
 `permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli), level 33 adds
 the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`), level
 34 adds the [live-target routes](#live-target-routes) under `/api/gateway/live-target`,
-and level 35 adds `permissions.workflows` with your app's own
-[workflows](#workflows-ctxworkflows); each level
+level 35 adds `permissions.workflows` with your app's own
+[workflows](#workflows-ctxworkflows), and level 36 adds `permissions.members` with
+[Bots of your own](#bots-of-your-own-ctxmembers) (`ctx.members`); each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one

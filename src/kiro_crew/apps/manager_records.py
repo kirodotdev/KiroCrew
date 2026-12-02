@@ -1520,16 +1520,23 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     For the hook-context builders, which start from a ``get_app``/``list_apps``
     row; the live manifest and record are re-read through ``staged_app_grants``.
     """
+    # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
+    from kiro_crew.apps.members_grant import MEMBERS_GRANT_FAMILIES  # noqa: PLC0415
 
     name = str(app_info.get("name", ""))
     manifest = app_info.get("manifest") or {}
     permissions = dict(manifest.get("permissions") or {})
     for family in STAGED_GRANT_FAMILIES:
-        if family not in permissions or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES:
-            # ``permissions.workerAutoApprove`` is a flag, not an entry list: it stays
-            # as declared, because every grant re-reads the owner's approval itself
-            # (``worker_auto_approve.app_holds_worker_auto_approve``).
+        if (
+            family not in permissions
+            or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES
+            or family in MEMBERS_GRANT_FAMILIES
+        ):
+            # ``permissions.workerAutoApprove`` and ``permissions.members`` are flags,
+            # not entry lists: they stay as declared, because every use re-reads the
+            # owner's approval itself (``worker_auto_approve.app_holds_worker_auto_approve``,
+            # ``app_members_sdk.grant_refusal``).
             continue
 
         if family == browser_recipes.GRANT_FAMILY:
