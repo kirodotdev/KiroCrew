@@ -192,10 +192,19 @@ export function TokenStackedAreaChart({ metric = 'credits' }: { metric?: UsageSe
   const shownBy = data?.by ?? prefs.by
   const liveErr = queryErr ? (queryErr instanceof Error ? queryErr.message : String(queryErr)) : ''
   // A retry with nothing cached clears `error` while it reads; the last
-  // message is held so the notice stays up beside the busy Try again.
-  const [heldErr, setHeldErr] = useState('')
-  if (liveErr && liveErr !== heldErr) setHeldErr(liveErr)
-  const err = liveErr || (failedWithNoData(seriesQuery) ? heldErr : '')
+  // message is held so the notice stays up beside the busy Try again. It is
+  // held for its own view, so one dimension's failure never titles another's.
+  const seriesKey = `${prefs.by}:${metric}`
+  const [held, setHeld] = useState({ key: '', msg: '' })
+  if (liveErr && (liveErr !== held.msg || held.key !== seriesKey)) setHeld({ key: seriesKey, msg: liveErr })
+  const heldErr = held.key === seriesKey ? held.msg : ''
+  // The view whose Try again was pressed; leaving that view forgets the press.
+  const [retriedKey, setRetriedKey] = useState('')
+  if (retriedKey && retriedKey !== seriesKey) setRetriedKey('')
+  // While that retry reads, a stand-in stack kept from another view is not data
+  // this view loaded. A re-read the user did not ask for keeps the stand-in.
+  const retrying = isPlaceholderData && retriedKey === seriesKey
+  const err = liveErr || (failedWithNoData({ data: retrying ? undefined : data, errorUpdatedAt: seriesQuery.errorUpdatedAt }) ? heldErr : '')
 
   const layers = useMemo(() => {
     if (!data) return []
@@ -290,7 +299,7 @@ export function TokenStackedAreaChart({ metric = 'credits' }: { metric?: UsageSe
 
   // With nothing drawn there are no "last values" to keep showing, so a failed
   // refresh over an empty window reads like a failed first load.
-  const nothingDrawn = !data || data.total <= 0 || days === 0
+  const nothingDrawn = !data || (retrying && !!err) || data.total <= 0 || days === 0
   // `err` holds through a first-load retry (see heldErr), so this branch, and
   // the Try again the user just pressed, stay mounted instead of swapping for
   // the skeleton. The busy button is aria-disabled, not disabled, so it keeps
@@ -300,7 +309,7 @@ export function TokenStackedAreaChart({ metric = 'credits' }: { metric?: UsageSe
       <div>
         {controls}
         <ErrorNotice title={i18nT('pages.overview.usageSeriesChart.load_failed')} message={err} messagePlacement="below" askAgent />
-        <Btn className="mt-3 min-h-11 aria-disabled:opacity-60 aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:hover:border-border aria-disabled:active:scale-100" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}>
+        <Btn className="mt-3 min-h-11 aria-disabled:opacity-60 aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:hover:border-border aria-disabled:active:scale-100" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) { setRetriedKey(seriesKey); void refetch() } }}>
           {isFetching ? i18nT('pages.sessionsTab.retrying') : i18nT('pages.overview.usageSeriesChart.retry')}
         </Btn>
       </div>
