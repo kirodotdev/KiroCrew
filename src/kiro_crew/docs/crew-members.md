@@ -327,7 +327,8 @@ profile. **Add abilities** appears for a Bot that owns its own config.
 
 ### Goals
 
-A Bot's **Goals** tab (Profile card) holds what it works toward:
+A Bot's **Goals** tab (Profile card) holds what it works toward. Its
+check-ins and Heartbeat are on its Schedules tab ([Proactive](#proactive)).
 
 - **Goals.** As many as you like, each one paragraph, numbered and coloured on
   the tab. A new goal starts as a conversation: **Create a goal** (the last
@@ -345,39 +346,9 @@ A Bot's **Goals** tab (Profile card) holds what it works toward:
   (`key_result_progress`). A reading is a number or a short note of up to 120
   characters. A goal that cannot be measured has none. You can edit or remove
   any of them; a removal can be undone right after, readings included.
-- **Check-ins.** Three switches, each off by default and only available once a
-  goal is set, sharing one time of day: **Daily Goal Reminder** (the Bot
-  takes fresh readings, then carries on with its next task), **Weekly report** (on
-  a weekday you pick) and **Monthly review** (on a day of the month you pick).
-  These check-ins do not appear on the Schedule page or the Bot's Schedules
-  tab; the switches are their only control.
-  The weekly report and the monthly review cover the readings and the tasks the
-  Bot finished in the period, and are saved as reports under
-  `Crewmates/<name>/Reports` in Artifacts, with a notification linking each.
-  A report reads like a printed document: A4 pages with a header, numbered
-  sections and a footer, the conclusion first, and charts drawn from the
-  readings. To keep a PDF, choose **Download** in the report's **More actions**
-  menu, open the file in your browser and print it.
-- **Heartbeat.** A fourth switch, off by default and only available once a goal
-  is set. It lives on the Bot's **Schedules** tab, the first row there, since
-  it is what wakes the Bot on its own rather than a goal check-in. While it is on,
-  the Bot wakes in its own chat every 30 minutes, hour (the default),
-  2 hours or 4 hours, looks for what it can move forward toward its goals,
-  and does it. Under the interval, **Only between** limits the wakes to a
-  window of whole hours (for example 08:00 to 20:00), in the zone the
-  schedule runs in, so the Bot does not wake all night. The
-  whole day is the default; the window does not cross midnight and has no
-  weekdays, and it is set only on this tab, not by the Bot's card. It works quietly: what it did shows on its **Dashboard** tab and
-  its task list, and it writes in the chat only when it needs your decision,
-  when something you asked for is done, or when something needs your attention
-  now. When it has nothing to move, it ends the wake without a word. Anything
-  it does write during a wake shows in the chat. A wake is skipped while the chat is busy or a monitor loop is running in it. Each run uses credits. The
-  Bot can suggest turning it on with a card; only you can press it.
-  A wake cannot reset the bot's conversation, because no person sent it; to keep
-  a long chat small, set **Summarize old messages at** under **Settings** on the
-  bot's **Profile** tab.
 - **Reports.** The newest weekly reports and monthly reviews, each linking its
-  artifact.
+  artifact. With none yet, a link to **Schedules** shows where to turn them on;
+  the Check-ins card there links back here.
   When the monthly review finds the goal or its key results no longer fit the
   work, it puts a card in the chat proposing new ones; nothing changes until you
   press it.
@@ -399,6 +370,45 @@ Deleting a Bot removes it, along with its picture and its goal check-ins. Its
 workspace, its memory and its past chats are kept. A new Bot can take that
 memory over: pick it under **Memory** in the New Bot dialog's **Advanced
 settings**, and the new Bot owns that store and its past chats.
+
+### Proactive
+
+The first section of a Bot's **Schedules** tab (Profile card), **Proactive**,
+holds what wakes the Bot on its own rather than a schedule you wrote. With no
+goal set, its switches are off and it says **Set a goal to turn these on.**
+
+- **Heartbeat.** The first switch, off by default and only available once a goal
+  is set. While it is on,
+  the Bot wakes in its own chat every 30 minutes, hour (the default),
+  2 hours or 4 hours, looks for what it can move forward toward its goals,
+  and does it. Under the interval, **Only between** limits the wakes to a
+  window of whole hours (for example 08:00 to 20:00), in the zone the
+  schedule runs in, so the Bot does not wake all night. The
+  whole day is the default; the window does not cross midnight and has no
+  weekdays, and it is set only here, not by the Bot's card. It works quietly: what it did shows on its **Dashboard** tab and
+  its task list, and it writes in the chat only when it needs your decision,
+  when something you asked for is done, or when something needs your attention
+  now. When it has nothing to move, it ends the wake without a word. Anything
+  it does write during a wake shows in the chat. A wake is skipped while the chat is busy or a monitor loop is running in it. Each run uses credits. The
+  Bot can suggest turning it on with a card; only you can press it.
+  A wake cannot reset the bot's conversation, because no person sent it; to keep
+  a long chat small, set **Summarize old messages at** under **Settings** on the
+  bot's **Profile** tab.
+- **Check-ins.** The card under the Heartbeat shows three tiles, each saying
+  on or off and when it runs; tap them to open the **Check-ins** page with the
+  three switches, each off by default and only available once a goal is set,
+  sharing one time of day: **Daily Goal Reminder** (the Bot
+  takes fresh readings, then carries on with its next task), **Weekly report** (on
+  a weekday you pick) and **Monthly review** (on a day of the month you pick).
+  These check-ins do not appear on the Schedule page or in the Bot's list of
+  schedules; the switches are their only control.
+  The weekly report and the monthly review cover the readings and the tasks the
+  Bot finished in the period, and are saved as reports under
+  `Crewmates/<name>/Reports` in Artifacts, with a notification linking each.
+  A report reads like a printed document: A4 pages with a header, numbered
+  sections and a footer, the conclusion first, and charts drawn from the
+  readings. To keep a PDF, choose **Download** in the report's **More actions**
+  menu, open the file in your browser and print it.
 
 ## Memory
 

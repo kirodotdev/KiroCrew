@@ -25,7 +25,7 @@ vi.mock('../../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => touch.o
 
 import CrewGoalsPane, { CrewSpendSections, GOAL_COLORS, goalColor, keyResultProgress } from './CrewGoals'
 import CrewHeartbeatRow from './CrewHeartbeat'
-import { ProfilePagePushContext } from './CrewProfilePanel'
+import { ProfilePagePushContext, ProfileTabSwitchContext } from './CrewProfilePanel'
 
 const NEW_GOAL_MESSAGE = 'I want to set a goal for you. Ask me what matters, then write it down for me to approve.'
 
@@ -114,46 +114,90 @@ describe('CrewGoalsPane', () => {
     expect(screen.queryByTestId('crew-goals-long-term-input')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Edit milestone' })).toBeNull()
     expect(screen.queryByTestId('crew-goals-kr-remove')).toBeNull()
-    // Every section's header carries its icon: Goals, Milestones, Check-ins, Reports.
+    // Every section's header carries its icon: Goals, Milestones, Reports.
     const icons = screen.getAllByTestId('goal-section-icon')
-    expect(icons).toHaveLength(4)
+    expect(icons).toHaveLength(3)
     // Each header leads with a tinted icon tile, followed by its title.
     for (const icon of icons) {
       expect(icon.nextElementSibling?.textContent).toMatch(/\S/)
       expect(icon.className).toMatch(/bg-/)
     }
-    expect(icons.map(icon => icon.nextElementSibling?.textContent)).toEqual(['Goals', 'Milestones', 'Check-ins', 'Reports'])
+    expect(icons.map(icon => icon.nextElementSibling?.textContent)).toEqual(['Goals', 'Milestones', 'Reports'])
     // The header is each card's FIRST row, inside it, with the rows below.
-    for (const id of ['crew-goals-long-term', 'crew-goals-key-results', 'crew-goals-checkins', 'crew-goals-reports']) {
+    for (const id of ['crew-goals-long-term', 'crew-goals-key-results', 'crew-goals-reports']) {
       const card = screen.getByTestId(id)
       expect(card.tagName).toBe('SECTION')
       expect(card.firstElementChild).toContainElement(within(card).getByTestId('goal-section-icon'))
       expect(within(card).getByRole('heading')).toBe(within(card).getByTestId('goal-section-icon').nextElementSibling)
     }
-    // The three check-in tiles sit inside ONE button, the door to the
-    // Check-ins page: no row of three controls.
-    const door = screen.getByTestId('crew-goals-checkins-open')
-    expect(door.tagName).toBe('BUTTON')
-    expect(within(door).queryAllByRole('button')).toHaveLength(0)
-    for (const id of ['crew-goals-checkin-daily', 'crew-goals-checkin-weekly', 'crew-goals-checkin-monthly']) {
-      expect(door).toContainElement(screen.getByTestId(id))
-    }
-    // The door's name is the tiles' content, so a screen reader hears each state.
-    expect(door).toHaveAccessibleName(/Daily Goal Reminder Off/)
-    expect(screen.getByTestId('crew-goals-checkin-daily')).toHaveAttribute('data-on', 'false')
-    expect(screen.getByTestId('crew-goals-checkin-daily')).toHaveTextContent('Off')
-    // The heartbeat is the Schedules tab's, not a check-in.
-    expect(screen.queryByTestId('crew-goals-checkin-heartbeat')).toBeNull()
   })
 
-  it('shows when an on check-in runs', async () => {
+  it('has no Check-ins card or page: the check-ins are on the Schedules tab', async () => {
+    const base = record()
+    memberGoals.get.mockResolvedValue(record({ schedules: { ...base.schedules, daily: true } }))
+    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    await screen.findByTestId('crew-goals-key-results')
+    expect(screen.queryByTestId('crew-goals-checkins')).toBeNull()
+    expect(screen.queryByText('Check-ins')).toBeNull()
+    expect(screen.queryByText('Daily Goal Reminder')).toBeNull()
+  })
+
+  it('shows the Check-ins card under the Heartbeat: three tiles in one button, each on or off', async () => {
     const base = record()
     memberGoals.get.mockResolvedValue(record({ schedules: { ...base.schedules, daily: true, monthly: true, month_day: 3 } }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
-    expect(await screen.findByTestId('crew-goals-checkin-daily')).toHaveTextContent('09:00')
-    expect(screen.getByTestId('crew-goals-checkin-daily')).toHaveAttribute('data-on', 'true')
-    expect(screen.getByTestId('crew-goals-checkin-monthly')).toHaveTextContent('Day 3 · 09:00')
-    expect(screen.getByTestId('crew-goals-checkin-weekly')).toHaveTextContent('Off')
+    renderWithProviders(<CrewHeartbeatRow slug="scout" member="scout" />)
+    const card = await screen.findByTestId('crew-checkins')
+    expect(card.tagName).toBe('SECTION')
+    expect(within(card).getByRole('heading', { name: 'Check-ins' })).toBeInTheDocument()
+    // The tiles carry no switches: they are the door to the Check-ins page.
+    expect(within(card).queryAllByRole('switch')).toHaveLength(0)
+    const door = within(card).getByTestId('crew-checkins-open')
+    expect(door.tagName).toBe('BUTTON')
+    for (const id of ['crew-checkin-daily', 'crew-checkin-weekly', 'crew-checkin-monthly']) expect(door).toContainElement(screen.getByTestId(id))
+    expect(screen.getByTestId('crew-checkin-daily')).toHaveAttribute('data-on', 'true')
+    expect(screen.getByTestId('crew-checkin-daily')).toHaveTextContent('09:00')
+    expect(screen.getByTestId('crew-checkin-monthly')).toHaveTextContent('Day 3 · 09:00')
+    expect(screen.getByTestId('crew-checkin-weekly')).toHaveAttribute('data-on', 'false')
+    expect(screen.getByTestId('crew-checkin-weekly')).toHaveTextContent('Off')
+    expect(door).toHaveAccessibleName(/Weekly report Off/)
+  })
+
+  it('opens the Check-ins page from the tiles, where the switches and the time are', async () => {
+    const base = record()
+    memberGoals.get.mockResolvedValue(record({ schedules: { ...base.schedules, daily: true } }))
+    const { page, tiles } = await openCheckInsWithTiles()
+    // The page has one switch per tile, named as the tile is.
+    expect(tiles.every(Boolean)).toBe(true)
+    expect(within(page).getAllByRole('switch').map(sw => sw.getAttribute('aria-label'))).toEqual(tiles)
+    expect(within(page).getByRole('switch', { name: 'Daily Goal Reminder' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(page).getByTestId('crew-checkins-time')).toHaveValue('09:00')
+    fireEvent.click(screen.getByTestId('crew-checkins-back'))
+    expect(screen.queryByTestId('crew-checkins-page')).toBeNull()
+    expect(screen.getByTestId('crew-checkins')).toBeInTheDocument()
+  })
+
+  it('links the check-ins and the reports they write both ways between Schedules and Goals', async () => {
+    memberGoals.get.mockResolvedValue(record({ reports: [] }))
+    const switchTab = vi.fn()
+    const { unmount } = renderWithProviders(
+      <ProfileTabSwitchContext.Provider value={switchTab}>
+        <CrewHeartbeatRow slug="scout" member="scout" />
+      </ProfileTabSwitchContext.Provider>,
+    )
+    const toGoals = await screen.findByTestId('crew-checkins-reports')
+    expect(toGoals).toHaveTextContent('Reports appear on the Goals tab')
+    fireEvent.click(toGoals)
+    expect(switchTab).toHaveBeenLastCalledWith('goals')
+    unmount()
+    renderWithProviders(
+      <ProfileTabSwitchContext.Provider value={switchTab}>
+        <CrewGoalsPane slug="scout" member="scout" name="Scout" />
+      </ProfileTabSwitchContext.Provider>,
+    )
+    const none = await screen.findByTestId('crew-goals-reports-none')
+    expect(none).toHaveTextContent('No reports yet. Turn on Weekly report or Monthly review in Schedules.')
+    fireEvent.click(within(none).getByRole('button', { name: 'Schedules' }))
+    expect(switchTab).toHaveBeenLastCalledWith('schedule')
   })
 
   it('opens a milestone page with its earlier updates and its actions, and comes back', async () => {
@@ -205,23 +249,32 @@ describe('CrewGoalsPane', () => {
     expect(within(section).getAllByText(/^Aiming for · /).length).toBeGreaterThan(0)
   })
 
-  /** Any check-in tile is a door to the Check-ins page. */
-  const openCheckIns = async () => {
-    fireEvent.click(await screen.findByTestId('crew-goals-checkin-daily'))
-    return screen.getByTestId('crew-goals-checkins-page')
+  /** The name each tile shows, read from the rendered card. */
+  const tileLabels = () => Array.from(screen.getByTestId('crew-checkins-open').children).map(tile => tile.children[1]?.textContent ?? '')
+
+  /** Any check-in tile is a door to the Check-ins page (outside the card it
+   *  replaces the Check-ins card, with its own back control). Returns the page
+   *  and the tile names read before it opened. */
+  const openCheckInsWithTiles = async () => {
+    renderWithProviders(<CrewHeartbeatRow slug="scout" member="scout" />)
+    await screen.findByTestId('crew-checkins-open')
+    const tiles = tileLabels()
+    fireEvent.click(screen.getByTestId('crew-checkins-open').children[0])
+    return { page: screen.getByTestId('crew-checkins-page'), tiles }
   }
+  const openCheckIns = async () => (await openCheckInsWithTiles()).page
 
   it('keeps every check-in switch disabled while there is no goal', async () => {
     memberGoals.get.mockResolvedValue(record({ goals: [], key_results: [] }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
-    const page = await openCheckIns()
+    const { page, tiles } = await openCheckInsWithTiles()
     const switches = within(page).getAllByRole('switch')
-    // Daily, weekly, monthly: the heartbeat is not a check-in.
-    expect(switches).toHaveLength(3)
-    expect(switches.map(sw => sw.getAttribute('aria-label'))).toEqual(['Daily Goal Reminder', 'Weekly report', 'Monthly review'])
+    // One switch per check-in tile: the Heartbeat is its own row above.
+    expect(switches.map(sw => sw.getAttribute('aria-label'))).toEqual(tiles)
+    expect(switches.map(sw => sw.getAttribute('aria-label'))).not.toContain('Heartbeat')
     for (const sw of switches) expect(sw).toHaveAttribute('aria-disabled', 'true')
-    expect(within(page).queryByTestId('crew-goals-heartbeat-settings')).toBeNull()
-    expect(within(page).queryByRole('switch', { name: 'Heartbeat' })).toBeNull()
+    fireEvent.click(switches[0])
+    expect(memberGoals.setSchedules).not.toHaveBeenCalled()
+    expect(page).toHaveTextContent('Set a goal to turn these on.')
   })
 
   it('shows the heartbeat row off by default, with what it would do', async () => {
@@ -246,8 +299,9 @@ describe('CrewGoalsPane', () => {
     renderWithProviders(<CrewHeartbeatRow slug="scout" member="scout" />)
     const row = await screen.findByTestId('crew-heartbeat-row')
     expect(row).toHaveAttribute('data-on', 'true')
-    expect(row).toHaveTextContent('Every 2 hr, finds work on its own')
-    expect(row).toHaveTextContent('Each run uses credits. · up to 12 runs a day')
+    // One short line under the name: the cost. The picker says how often and how many.
+    expect(within(row).getByTestId('crew-heartbeat-sub').textContent).toBe('Each run uses credits.')
+    expect(within(row).getByRole('combobox', { name: 'How often' })).toHaveTextContent(/Every 2 hr · up to 12 runs a day/)
     expect(within(row).getByRole('switch', { name: 'Heartbeat' })).toHaveAttribute('aria-checked', 'true')
     expect(within(row).getByRole('combobox', { name: 'How often' })).toBeEnabled()
   })
@@ -262,7 +316,7 @@ describe('CrewGoalsPane', () => {
     fireEvent.click(within(row).getByRole('switch', { name: 'Heartbeat' }))
     await waitFor(() => expect(memberGoals.setSchedules).toHaveBeenCalledWith('scout', 'scout', { heartbeat: true }))
     expect(await within(row).findByRole('combobox', { name: 'How often' })).toBeEnabled()
-    expect(row).toHaveTextContent('Each run uses credits. · up to 24 runs a day')
+    expect(within(row).getByTestId('crew-heartbeat-sub').textContent).toBe('Each run uses credits.')
   })
 
   it('changes the heartbeat interval through its picker', async () => {
@@ -301,8 +355,12 @@ describe('CrewGoalsPane', () => {
       renderWithProviders(<CrewHeartbeatRow slug="scout" member="scout" />)
       const row = await screen.findByTestId('crew-heartbeat-row')
       expect(within(row).getByTestId('crew-heartbeat-hours')).toHaveTextContent('Only between')
+      // Start, dash and end wrap as one group, so the end never sits alone.
+      const range = within(row).getByTestId('crew-heartbeat-hours-range')
+      expect(range.className).toMatch(/\bwhitespace-nowrap\b/)
+      expect(range.querySelectorAll('select')).toHaveLength(2)
       // Twelve hours at the hourly default make twelve wakes, not twenty-four.
-      expect(row).toHaveTextContent('Each run uses credits. · up to 12 runs a day')
+      expect(within(row).getByRole('combobox', { name: 'How often' })).toHaveTextContent(/Every 1 hr · up to 12 runs a day/)
       const from = within(row).getByRole('combobox', { name: 'Active from' }) as HTMLSelectElement
       const until = within(row).getByRole('combobox', { name: 'Active until' }) as HTMLSelectElement
       expect(from.value).toBe('8')
@@ -366,13 +424,12 @@ describe('CrewGoalsPane', () => {
   it('shows the weekday and day-of-month pickers only under their switch while it is on', async () => {
     const off = record()
     memberGoals.get.mockResolvedValue(off)
-    const { unmount } = renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
-    await openCheckIns()
+    const { unmount } = renderWithProviders(<CrewHeartbeatRow slug="scout" member="scout" />)
+    fireEvent.click(await screen.findByTestId('crew-checkin-daily'))
     expect(screen.queryByRole('combobox', { name: 'Day of the week' })).toBeNull()
     expect(screen.queryByRole('combobox', { name: 'Day of the month' })).toBeNull()
     unmount()
     memberGoals.get.mockResolvedValue(record({ schedules: { ...off.schedules, weekly: true } }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
     await openCheckIns()
     expect(await screen.findByRole('combobox', { name: 'Day of the week' })).toBeEnabled()
     expect(screen.queryByRole('combobox', { name: 'Day of the month' })).toBeNull()
@@ -381,7 +438,6 @@ describe('CrewGoalsPane', () => {
   it('disables both pickers when there is no goal, whatever the switches say', async () => {
     const base = record()
     memberGoals.get.mockResolvedValue(record({ goals: [], schedules: { ...base.schedules, weekly: true, monthly: true } }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
     await openCheckIns()
     expect(await screen.findByRole('combobox', { name: 'Day of the week' })).toBeDisabled()
     expect(screen.getByRole('combobox', { name: 'Day of the month' })).toBeDisabled()
@@ -457,11 +513,14 @@ describe('CrewGoalsPane', () => {
 
   it('turns on one check-in at a time', async () => {
     memberGoals.get.mockResolvedValue(record())
-    memberGoals.setSchedules.mockResolvedValue(record())
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    const base = record()
+    memberGoals.setSchedules.mockResolvedValue(record({ schedules: { ...base.schedules, weekly: true } }))
     const page = await openCheckIns()
     fireEvent.click(within(page).getByRole('switch', { name: 'Weekly report' }))
     await waitFor(() => expect(memberGoals.setSchedules).toHaveBeenCalledWith('scout', 'scout', { weekly: true }))
+    // The saved record is what the switch shows next.
+    await waitFor(() => expect(within(page).getByRole('switch', { name: 'Weekly report' })).toHaveAttribute('aria-checked', 'true'))
+    expect(memberGoals.setSchedules).toHaveBeenCalledTimes(1)
   })
 
   it('sizes the touch day pickers on their wrapper, so the chevron sits inside the box', async () => {
@@ -469,7 +528,6 @@ describe('CrewGoalsPane', () => {
     try {
       const base = record()
       memberGoals.get.mockResolvedValue(record({ schedules: { ...base.schedules, weekly: true, monthly: true } }))
-      renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
       const page = await openCheckIns()
       const pickers = Array.from(page.querySelectorAll('select'))
       expect(pickers).toHaveLength(2)
@@ -704,7 +762,7 @@ describe('CrewGoalsPane', () => {
     memberGoals.get.mockResolvedValue(record())
     const onSendToChat = vi.fn().mockResolvedValue('dispatched')
     renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" onSendToChat={onSendToChat} />)
-    await screen.findByTestId('crew-goals-checkins')
+    await screen.findByTestId('crew-goals-key-results')
     expect(screen.queryByTestId('crew-goals-track')).toBeNull()
     expect(screen.queryByText(/should track/)).toBeNull()
     expect(screen.getByTestId('crew-goals-add')).toBeInTheDocument()
@@ -736,10 +794,10 @@ describe('CrewGoalsPane', () => {
   it('offers an error hand-off for a failed check-in change', async () => {
     memberGoals.get.mockResolvedValue(record())
     memberGoals.setSchedules.mockRejectedValue(new Error('save failed'))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
     const page = await openCheckIns()
     fireEvent.click(within(page).getByRole('switch', { name: 'Weekly report' }))
-    const notice = await within(page).findByTestId('crew-goals-save-error')
+    // The page is over the card, so the failure is said on the page itself.
+    const notice = await within(page).findByTestId('crew-checkins-error')
     expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeEnabled()
     expect(within(page).getByRole('switch', { name: 'Weekly report' })).toHaveAttribute('aria-checked', 'false')
   })
