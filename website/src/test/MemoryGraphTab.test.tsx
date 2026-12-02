@@ -495,6 +495,24 @@ describe('the memory graph over every memory', () => {
     expect(g.view).toEqual(before)
   })
 
+  it('opens the pressed memory when the shown set changes between the press and the click (#46192)', async () => {
+    motion.reduced = true
+    // cc is a fact here, so the Facts filter leaves aa and cc and moves cc to bb's index.
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [NODES[0], NODES[1], { ...NODES[2], kind: 'fact' }], cursor: null } as never)
+    renderTab()
+    const g = await drawn()
+    await zoomIn(g, 2)
+    // The press: cosmos.gl picks bb (index 1) and keeps that index for the click.
+    pointer('pointerdown', screen.getByTestId('memory-graph-canvas'), { button: 0, clientX: 10, clientY: 10 })
+    act(() => g.config.onPointMouseOver!(indexOf('bb')))
+    // Before the click, a kind filter drops bb: index 1 now holds cc.
+    fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
+    await waitFor(() => expect([...g.positions]).toEqual([NODES[0], NODES[2]].flatMap(n => [n.x, n.y])))
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    await waitFor(() => expect(api.memoryRecords).toHaveBeenCalled())
+    expect(vi.mocked(api.memoryRecords).mock.calls.at(-1)![1]).toEqual({ q: '', kind: 'all', filters: { ref: [NODES[1].ref] } })
+  })
+
   it.each(['forget', 'edit'] as const)('refreshes cached nodes after a detail %s with the same layout revision', async action => {
     const cached = vi.spyOn(NodeCache.prototype, 'all')
     onTestFinished(() => cached.mockRestore())
