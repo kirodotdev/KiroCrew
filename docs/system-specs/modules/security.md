@@ -2323,7 +2323,7 @@ Security properties:
   reaches the agent, a log, the SEL, the replay, the poll or the tool result. A login is offered by base domain (eTLD+1 from the
   bundled Public Suffix List), exact host and port where there is none, and never
   from https onto an http page. The same quick ask stores what the person TYPED
-  only when they ticked "Save to Secrets store" (off by default, offered whenever they
+  only when "Save to Secrets store" was left ticked (on by default and untickable, offered whenever they
   type, beside a match too), only after the fill landed, and only as a new item
   (`SecretVault.add_item_under_free_name` picks a free name under the store
   lock, so nothing is overwritten, and skips every name `POST /api/secrets` would
