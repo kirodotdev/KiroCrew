@@ -770,6 +770,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _resolved_install_root_targets,
         _resolved_kiro_agents_targets,
         _resolved_mate_ledger_targets,
+        _resolved_site_package_dir_targets,
         _resolved_startup_surface_targets,
         _resolves_to,
         _sandbox_policy,
@@ -785,6 +786,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         effective_sandbox_mode,
         enterprise_policy_cache_view,
         install_root_targets_for,
+        site_package_dir_targets_for,
         startup_surface_targets_for,
         warn_readonly_layer_unenforced,
     )

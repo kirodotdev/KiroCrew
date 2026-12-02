@@ -1034,12 +1034,19 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                     {"error": f"{pip_err}. Click Enable to retry."}, status=500
                 )
             try:
+                from kiro_crew.sandbox_site_prefix import sandbox_install_prefix
+
+                _prefix = sandbox_install_prefix()
+                await asyncio.to_thread(lambda: _prefix.mkdir(parents=True, exist_ok=True))
                 sandboxed_argv, cleanup = await wrap_argv_async(
                     isolated_python_argv(
                         "-m",
                         "pip",
                         "install",
                         "-q",
+                        "--target",
+                        str(_prefix),
+                        "--upgrade",
                         "faiss-cpu",
                         "--only-binary=:all:",
                     ),

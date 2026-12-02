@@ -93,15 +93,14 @@ def install_root_targets_for(package_dir: str) -> list[str]:
     holds the gateway's own sources and its served static assets (``static/dist`` with
     the precompressed ``.br``/``.gz`` siblings). The surrounding ``site-packages`` and
     the rest of the environment (its ``bin`` scripts, ``pyvenv.cfg``, other
-    distributions, ``.pth`` files) stay writable to the child: sandboxed provisioning
-    steps (an optional extra, an app's Python build) install into that same
-    ``site-packages``, so sealing it would break them. The individual start-up files in
-    that environment that the interpreter reads or runs at the start of its next run --
-    ``pyvenv.cfg``, the ``*.pth`` files, ``sitecustomize``/``usercustomize``, and the
-    ``bin`` entry script -- are sealed file-by-file by
-    :func:`startup_surface_targets_for` instead, so those paths are read-only to the
-    child while the directory around them stays writable for provisioning; this seal
-    covers the package directory only.
+    distributions, ``.pth`` files) are sealed read-only for the child by
+    :func:`_resolved_site_package_dir_targets` (the whole ``site-packages`` directory),
+    and ``pyvenv.cfg``, the ``bin`` entry script and the ``~/.local/bin`` launcher by
+    :func:`startup_surface_targets_for`. Sandboxed provisioning (an optional extra, an
+    app's Python build) installs into the separate writable prefix
+    (:mod:`kiro_crew.sandbox_site_prefix`) the gateway adds to its own path, so those
+    installs keep working without writing a directory the interpreter reads at start.
+    This seal covers the package directory only.
 
     An editable or from-source checkout (``pip install -e``, ``install.sh``, a Dev Fleet
     worktree) imports from a source tree, never directly from such a directory, and returns
@@ -249,10 +248,13 @@ def startup_surface_targets_for(
     * ``~/.local/bin/kirocrew`` and, when it is a symlink, its target -- the launcher on
       ``PATH``.
 
-    Adding a NEW distribution to ``site-packages`` stays writable: the seal lists the
-    start-up files themselves, not the directories that hold them, so sandboxed
-    provisioning that installs a package still works (see :func:`install_root_targets_for`
-    for the companion package-directory seal).
+    This function lists the start-up files that sit OUTSIDE ``site-packages`` --
+    ``pyvenv.cfg`` at the prefix root, the ``bin`` entry script, and the ``~/.local/bin``
+    launcher. The ``*.pth`` and ``sitecustomize``/``usercustomize`` entries it also names
+    sit inside ``site-packages``, which :func:`_resolved_site_package_dir_targets` seals
+    whole; listing them here too is a redundant file-level floor. Sandboxed provisioning
+    installs into the separate writable prefix (:mod:`kiro_crew.sandbox_site_prefix`), so
+    nothing a sandboxed child legitimately writes lands in a sealed directory.
 
     Only paths that EXIST now: an absent file cannot be bind-mounted read-only, and the
     seal is a file-by-file floor. Lexical only, so it never stats here; the resolver
@@ -335,6 +337,67 @@ def _resolved_startup_surface_targets() -> tuple[str, ...]:
         except (OSError, ValueError):
             continue
         if real != target:
+            spellings.append(real)
+    return tuple(dict.fromkeys(spellings))
+
+
+def site_package_dir_targets_for(site_dirs: tuple[str, ...]) -> list[str]:
+    """The ``site-packages`` directories to seal read-only for every sandboxed child.
+
+    The gateway's interpreter reads or runs several files from these directories at the
+    start of its next run (the ``*.pth`` import lines and ``sitecustomize``/
+    ``usercustomize``), and the installer and the gateway's own updater own them. Sealing
+    the directory -- not only the files in it now -- also stops a sandboxed child
+    CREATING a new ``.pth`` or ``sitecustomize`` there, which a per-file seal cannot.
+
+    Sandboxed provisioning that needs to add a distribution installs into the separate
+    writable prefix instead (:mod:`kiro_crew.sandbox_site_prefix`), which the gateway puts
+    on its own ``sys.path`` after these directories, so nothing a sandboxed child
+    legitimately writes lands here any more. The gateway process itself is never wrapped,
+    so the installer and the updater keep writing these directories.
+
+    Lexical only (never stats here); the resolver adds the canonical spelling and the
+    exists-and-is-a-directory check. Returns the normalized spellings in a stable order.
+    """
+    return list(dict.fromkeys(os.path.normpath(d) for d in site_dirs if d))
+
+
+@functools.lru_cache(maxsize=1)
+def _resolved_site_package_dir_targets() -> tuple[str, ...]:
+    """The running gateway's ``site-packages`` directories, each sealed read-only for
+    every sandboxed child, in both spellings and only where the directory exists now.
+
+    Computed once per process: the gateway's ``site-packages`` do not move under a running
+    gateway. Never raises.
+    """
+    import site
+
+    try:
+        site_dirs: list[str] = []
+        try:
+            site_dirs.extend(site.getsitepackages())
+        except Exception:
+            pass
+        user_site = site.getusersitepackages() if hasattr(site, "getusersitepackages") else ""
+        if isinstance(user_site, str) and user_site:
+            site_dirs.append(user_site)
+        site_dirs = list(dict.fromkeys(os.path.normpath(d) for d in site_dirs if d))
+    except Exception:
+        return ()
+
+    spellings: list[str] = []
+    for target in site_package_dir_targets_for(tuple(site_dirs)):
+        try:
+            if not os.path.isdir(target):
+                continue
+        except OSError:
+            continue
+        spellings.append(target)
+        try:
+            real = os.path.realpath(target)
+        except (OSError, ValueError):
+            continue
+        if real != target and os.path.isdir(real):
             spellings.append(real)
     return tuple(dict.fromkeys(spellings))
 

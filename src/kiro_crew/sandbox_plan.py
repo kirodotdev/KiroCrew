@@ -232,6 +232,12 @@ class PlanHost:
     #: the start of its next run, sealed read-only while the directories around them stay
     #: writable for provisioning. Only paths that exist now.
     startup_surface_targets: tuple[str, ...] = ()
+    #: The running gateway's ``site-packages`` directories (both spellings), sealed
+    #: read-only so a sandboxed child cannot write, or CREATE a new ``.pth`` /
+    #: ``sitecustomize`` in, a directory the interpreter reads at the start of its next
+    #: run. Sandboxed provisioning installs into the separate writable prefix instead
+    #: (:mod:`kiro_crew.sandbox_site_prefix`). Only directories that exist now.
+    sealed_site_dir_targets: tuple[str, ...] = ()
     #: Every entry resolving a read-only seal (``run``, the kiro agents tree, the Bot-move
     #: ledger, the crew-home ceilings, the install tree) steps on, links included, and the
     #: parents of its own spelling: renaming one carries the seal away. Seatbelt gets every
@@ -1282,6 +1288,10 @@ def _namespace_plan(
     # start of its next run. Sealed file-by-file so the directories around them stay
     # writable; the legitimate writer is the installer/updater, which runs unwrapped.
     readonly.extend(path for path in host.startup_surface_targets if path not in kept)
+    # The gateway's own site-packages directories: read-only so a sandboxed child cannot
+    # write, or create a new .pth / sitecustomize in, a directory the interpreter reads at
+    # the start of its next run. Provisioning installs into the separate writable prefix.
+    readonly.extend(path for path in host.sealed_site_dir_targets if path not in kept)
     # The seals an operator's write exception is refused for holding: every one above,
     # and not the git control files below (:attr:`PlanHost.git_control_readonly`).
     exception_guards = list(readonly)
@@ -1516,6 +1526,7 @@ def _seatbelt_plan(
         + list(host.mate_ledger_targets)
         + list(host.install_root_targets)
         + list(host.startup_surface_targets)
+        + list(host.sealed_site_dir_targets)
     )
     readonly = exception_guards + list(host.git_control_readonly)
     caller_targets = list(

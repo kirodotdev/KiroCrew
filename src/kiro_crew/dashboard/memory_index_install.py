@@ -85,10 +85,25 @@ async def _pip_install() -> str:
     pip_ok, pip_err = await _ensure_pip_available()
     if not pip_ok:
         return pip_err
+    from kiro_crew.sandbox_site_prefix import sandbox_install_prefix
+
+    prefix = sandbox_install_prefix()
+    try:
+        prefix.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return f"could not create the install prefix: {exc}"
     try:
         argv, cleanup = await wrap_argv_async(
             isolated_python_argv(
-                "-m", "pip", "install", "-q", *requirements_for_extra(EXTRA), "--only-binary=:all:"
+                "-m",
+                "pip",
+                "install",
+                "-q",
+                "--target",
+                str(prefix),
+                "--upgrade",
+                *requirements_for_extra(EXTRA),
+                "--only-binary=:all:",
             ),
             mode="standard",
             _prepare=wrap_argv,

@@ -941,6 +941,16 @@ def ensure_data_home() -> Path:
     # directory at the process umask. The helper reports its own failure, so a
     # filesystem that refuses both still boots.
     _ensure_crew_log_root(home, restrict_dir_to_owner)
+    # Put the separate writable install prefix on sys.path, after the main
+    # site-packages and with a plain append so no .pth file in it is processed.
+    # Sandboxed provisioning installs there, which lets the gateway's own
+    # site-packages stay read-only to sandboxed children.
+    from kiro_crew.sandbox_site_prefix import ensure_sandbox_site_on_path
+
+    try:
+        ensure_sandbox_site_on_path()
+    except Exception:  # best-effort: provisioning reports its own failure later
+        logger.debug("Could not set up the sandbox install prefix", exc_info=True)
     return home
 
 

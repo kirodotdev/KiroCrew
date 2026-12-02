@@ -2956,7 +2956,8 @@ with coverage unproven, so that pass reclaims no directory. The rest is carved i
 job: `sandbox_leaves` names the crew-home leaves and the data-home prefixes and holds each
 leaf's `HIDDEN` / `READONLY` / `VISIBLE` disposition, with the leaves a foreign child is
 withheld or may read (`crew_host_runtime_leaves`); `sandbox_tiers` each tier's mask lists
-and carve-outs (the install-root, the gateway's start-up-surface files, kiro-agents and
+and carve-outs (the install-root, the gateway's start-up-surface files and its
+``site-packages`` directories, kiro-agents and
 app-backend targets), the environment
 scrubs, and the configured mode with the governance-floor clamp; `sandbox_precreate` the
 leaves the launcher may create or no-follow pin before sealing, and what it creates them
@@ -3091,22 +3092,31 @@ Tightening only: no read+write row, mask or core disposition reads a declaration
 `test_sandbox_governance_mask.py`'s pin is unchanged.
 
 The gateway's own start-up files are read-only to every sandboxed child, in every tier,
-on both launchers (`sandbox_tiers._resolved_startup_surface_targets`, carried on
-`PlanHost.startup_surface_targets` beside `install_root_targets`). These are the files the
-gateway's interpreter reads or runs at the start of its next run: the venv `pyvenv.cfg`,
-the `*.pth` files and `sitecustomize`/`usercustomize` in its `site-packages`, the venv
+on both launchers. These are the files the gateway's interpreter reads or runs at the
+start of its next run: the whole `site-packages` directory (carried on
+`PlanHost.sealed_site_dir_targets` from `sandbox_tiers._resolved_site_package_dir_targets`,
+which covers the `*.pth` files, `sitecustomize`/`usercustomize`, and a BRAND-NEW `.pth` or
+`sitecustomize` a child would otherwise create there), plus the venv `pyvenv.cfg`, the
 `bin` entry script, and the `~/.local/bin` launcher (and the launcher's target when it is
-a symlink). Each is sealed as a FILE, resolved per process and listed only where it exists
-now, so the `site-packages` directory around them stays writable and sandboxed
-provisioning that installs a new distribution keeps working. The legitimate writer of all
-of them is the installer or the gateway's own updater, which runs in the gateway process
-and is never wrapped, so the seal costs it nothing. They ride the same read-only floor as
-the install-root seal: not liftable by `extra_visible_dirs`, and an operator write
-exception that holds the venv is refused for holding them. Stated residual: a BRAND-NEW
-`.pth` or `sitecustomize` written into a `site-packages` that stays writable for
-provisioning is not covered by a per-file seal; closing that needs the installer to write
-new distributions into a separate prefix the gateway adds to its path so the live
-`site-packages` can be sealed whole.
+a symlink; carried on `PlanHost.startup_surface_targets` from
+`_resolved_startup_surface_targets`). Each target is resolved per process and listed only
+where it exists now, in both spellings. The legitimate writer of all of them is the
+installer or the gateway's own updater, which runs in the gateway process and is never
+wrapped, so the seal costs it nothing. They ride the same read-only floor as the
+install-root seal: not liftable by `extra_visible_dirs`, and an operator write exception
+that holds the venv is refused for holding them.
+
+Sandboxed provisioning that must add a distribution (the `memory-index` (usearch) and
+FAISS installs, and a Python app's build step) installs into a separate writable prefix,
+`<data home>/sandbox-site` (`sandbox_site_prefix`), not the sealed `site-packages`. The
+gateway puts that prefix on its own `sys.path` at start, AFTER the main `site-packages`
+(so a shipped distribution always wins) and with a PLAIN append rather than
+`site.addsitedir`, so no `.pth` file in the prefix is processed: packages are imported from
+it on demand and nothing in it runs at interpreter start. The prefix is a plain writable
+directory with no sandbox disposition, so a sandboxed child can install into it while every
+`site-packages` stays read-only. Editable and from-source installs import from a source
+tree, which the gateway process (never wrapped) keeps writing, so developer workflows are
+unaffected.
 
 Hides credential paths from kiro-cli subprocess tree using platform-native isolation:
 

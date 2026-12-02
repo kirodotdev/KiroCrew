@@ -307,13 +307,22 @@ async def _run_app_build(
             )
         else:
             pip_cmd = platform_compat.isolated_python_argv("-m", "pip")
+            # Install into the separate writable prefix the gateway adds to its own
+            # sys.path, not the venv site-packages the gateway seals read-only to
+            # sandboxed children. The gateway interpreter's pip still runs it, so the
+            # package lands importable by the gateway with the right ABI.
+            from kiro_crew.sandbox_site_prefix import sandbox_install_prefix
+
+            _prefix = sandbox_install_prefix()
+            await asyncio.to_thread(lambda: _prefix.mkdir(parents=True, exist_ok=True))
+            _into_prefix = ["--target", str(_prefix), "--upgrade"]
             if await asyncio.to_thread((build_dir / "requirements.txt").is_file) and not (
                 await asyncio.to_thread((build_dir / "pyproject.toml").is_file)
                 or await asyncio.to_thread((build_dir / "setup.py").is_file)
             ):
-                build_cmds.append([*pip_cmd, "install", "-r", "requirements.txt"])
+                build_cmds.append([*pip_cmd, "install", *_into_prefix, "-r", "requirements.txt"])
             else:
-                build_cmds.append([*pip_cmd, "install", "."])
+                build_cmds.append([*pip_cmd, "install", *_into_prefix, "."])
 
     if not build_cmds:
         log_lines.append("No build step detected — using source as-is")
