@@ -221,6 +221,16 @@ class TeeRenderer(Renderer):
     def localize_notice(self, notice: str) -> str:
         return self.primary.localize_notice(notice)
 
+    async def close(self, *args: Any, **kwargs: Any) -> None:
+        # The shared pipeline closes the renderer it was handed; the channel's own
+        # must be the one that is closed.
+        await self.primary.close(*args, **kwargs)
+
+    @property
+    def delivery_failed(self) -> bool:
+        """The channel renderer's own delivery verdict, which the pipeline reads."""
+        return getattr(self.primary, "delivery_failed", False) is True
+
     async def dispatch(self, event: OutputEvent) -> None:
         if event.kind == DONE:
             # The channel renderer may write the reply from ``on_done`` (Slack
