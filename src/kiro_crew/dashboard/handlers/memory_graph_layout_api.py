@@ -1,7 +1,8 @@
 """The memory graph over every memory in a store, served from its layout file.
 
-``GET /api/memory/graph/overview`` -- clusters, per-kind totals and bounds, or
-``{"status": "building"}`` while the first build runs.
+``GET /api/memory/graph/overview`` -- clusters, per-kind totals and bounds, and
+the ``revision`` its node pages were read at, or ``{"status": "building"}``
+while the first build runs.
 ``GET /api/memory/graph/nodes`` -- the nodes inside a box, heaviest first, paged.
 ``GET /api/memory/graph/search`` -- id, position, cluster and score of every
 record the Memories list's default word search finds.
@@ -17,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import secrets
 from pathlib import Path
 from typing import Any, Callable
 
@@ -53,6 +55,23 @@ def _read_at_one_layout(graph: Any, read: Callable[[], dict]) -> dict:
     body = read()
     after = graph.sidecar.revision()
     return {**body, "layout": before if before == after else LAYOUT_CHANGED}
+
+
+#: This gateway process. A node page's label and record text come from code
+#: (``memory_graph_service.node_labels``, ``record_ref``) that an upgrade can
+#: change with the layout file untouched, so a new process reads them again once.
+_PROCESS = secrets.token_hex(4)
+
+
+def _nodes_revision(graph: Any) -> str:
+    """What a node page was read under: the layout file's counters
+    (:meth:`~kiro_crew.memory_graph_sidecar.LayoutSidecar.nodes_revision`), this
+    process, and a digest of the redaction chain's inputs besides the text
+    (:func:`kiro_crew.memory_graph_redact.exemptions`: its code and the installed
+    context's two exemption sets). A redacted label and the salted ids depend on
+    those, so a rule that masks more moves it and the browser asks again."""
+    exempt = hashlib.blake2b(repr(graph_redact.exemptions()).encode(), digest_size=4)
+    return f"{graph.sidecar.nodes_revision()}.{_PROCESS}.{exempt.hexdigest()}"
 
 
 #: A graph node kind -> the Memories list's record kind for the same row.
@@ -106,8 +125,9 @@ def _kinds(request: web.Request) -> list[str] | None:
     return kinds or None
 
 
-async def _ready_graph(request: web.Request):
-    """``(graph, tier, status)`` for the store the request names, or a refusal."""
+async def _ready_graph(request: web.Request, force: bool = False):
+    """``(graph, tier, status)`` for the store the request names, or a refusal;
+    *force* asks the layout for a reconcile whatever the store's stamps say."""
     state = request.app["state"]
     store, denial = await resolve_requested_memory_store(request, state, "graph.read")
     if denial is not None:
@@ -126,7 +146,7 @@ async def _ready_graph(request: web.Request):
 
     graph = graph_for(Path(db_path))
     try:
-        status = await asyncio.to_thread(graph.refresh, tier)
+        status = await asyncio.to_thread(graph.refresh, tier, force=force)
     except (OSError, sqlite3.Error):
         logger.exception("memory graph: layout refresh failed for %s", db_path)
         return None, None, None, _unavailable()
@@ -134,7 +154,11 @@ async def _ready_graph(request: web.Request):
 
 
 async def api_memory_graph_overview(request: web.Request) -> web.Response:
-    graph, _tier, status, refusal = await _ready_graph(request)
+    # ``reconcile=1`` (Refresh, and the tab's periodic full re-read) reconciles
+    # the layout whatever the store's stamps say, rate-limited per store; any
+    # other value is the plain poll.
+    force = request.query.get("reconcile") == "1"
+    graph, _tier, status, refusal = await _ready_graph(request, force=force)
     if refusal is not None:
         return refusal
     if status != STATUS_READY:
@@ -145,7 +169,14 @@ async def api_memory_graph_overview(request: web.Request) -> web.Response:
         for c in clusters:
             if c["label"] is not None:
                 c["label"] = _redact_memory_field(c["label"])
-        return {"status": STATUS_READY, "clusters": clusters, **graph.sidecar.summary()}
+        # ``revision`` moves whenever a node page could differ, so the browser
+        # reads its memories again only when it does.
+        return {
+            "status": STATUS_READY,
+            "clusters": clusters,
+            **graph.sidecar.summary(),
+            "revision": _nodes_revision(graph),
+        }
 
     return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
 

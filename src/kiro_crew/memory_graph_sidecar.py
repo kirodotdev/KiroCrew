@@ -40,6 +40,15 @@ _IN_CHUNK = 500
 Box = tuple[float, float, float, float]  # x0, y0, x1, y1
 
 
+def _bump(db: sqlite3.Connection, key: str) -> None:
+    """Add one to the meta counter *key*, starting it at 1."""
+    db.execute(
+        "INSERT INTO meta (key, value) VALUES (?, '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+        (key,),
+    )
+
+
 @dataclass(frozen=True)
 class PlaceItem:
     """One row to place: its vector blob (or None) and its tags as stored."""
@@ -108,6 +117,44 @@ class LayoutSidecar:
         if meta is None:
             return ""
         return f"{meta['built_at']}.{meta.get('positions', 0)}"
+
+    def nodes_revision(self) -> str:
+        """:meth:`revision`, the weights counter and the content counter, or ""
+        with no usable file.
+
+        A node page differs only when a row is placed (``positions``), a stored
+        weight changes (:meth:`set_weights`), a row leaves (:meth:`remove`) or a
+        memory's content changes (:meth:`note_content`); each bumps one of them.
+        """
+        meta = self.meta()
+        if meta is None:
+            return ""
+        return (
+            f"{meta['built_at']}.{meta.get('positions', 0)}"
+            f".{meta.get('weights', 0)}.{meta.get('content', 0)}"
+        )
+
+    def note_content(self, mark: str | None) -> None:
+        """Bump the content counter when the store's content *mark* moved since
+        the last call, or is unknown (None). A file with no mark yet (a fresh
+        build, already under a new ``built_at``) only records it."""
+        meta = self.meta()
+        if meta is None:
+            return
+        last = meta.get("content_mark")
+        with self._lock:
+            db = self._connect()
+            try:
+                if mark is None or (last is not None and last != mark):
+                    _bump(db, "content")
+                db.execute(
+                    "INSERT INTO meta (key, value) VALUES ('content_mark', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (json.dumps(mark),),
+                )
+                db.commit()
+            finally:
+                db.close()
 
     def id_salt(self) -> bytes:
         """This file's random key for the graph's node ids, made on first use.
@@ -330,14 +377,17 @@ class LayoutSidecar:
         with self._lock:
             db = self._connect()
             try:
+                before = db.total_changes
+                # Only rows whose weight differs are written: the same inputs give
+                # the same float, so an unchanged store writes none.
                 db.executemany(
-                    "UPDATE nodes SET weight = ? WHERE id = ?",
-                    ((float(w), i) for i, w in weights.items()),
+                    "UPDATE nodes SET weight = ? WHERE id = ? AND weight IS NOT ?",
+                    ((float(w), i, float(w)) for i, w in weights.items()),
                 )
-                db.execute(
-                    "INSERT INTO meta (key, value) VALUES ('weights', '1') "
-                    "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1"
-                )
+                # The counter names the order node pages were paged under, and
+                # moves the overview's revision: only when a weight changed.
+                if db.total_changes != before:
+                    _bump(db, "weights")
                 db.commit()
             finally:
                 db.close()
@@ -369,6 +419,7 @@ class LayoutSidecar:
                         "UPDATE meta SET value = CAST(value AS INTEGER) + ? WHERE key = 'incr_count'",
                         (removed,),
                     )
+                    _bump(db, "content")
                 db.commit()
             finally:
                 db.close()
