@@ -6,6 +6,7 @@ import base64
 from pathlib import Path
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.messaging.outbound_files import (
     REASON_NOT_RASTER,
@@ -66,12 +67,14 @@ class TestLimits:
 class TestPlanning:
     def test_a_raster_is_planned_and_its_markup_leaves_the_text(self, tmp_path: Path) -> None:
         path = _write(tmp_path, "chart.png")
-        plan = plan_uploads(f"Here it is:\n\n![the chart]({path})\n", within_root=str(tmp_path))
+        plan = plan_uploads(
+            f"Here it is:\n\n![the chart]({md_image_dest(path)})\n", within_root=str(tmp_path)
+        )
         assert [file.path for file in plan.files] == [str(path)]
         assert plan.files[0].data == _PNG
         assert plan.files[0].mime == "image/png"
         assert plan.files[0].alt == "the chart"
-        assert str(path) not in plan.text
+        assert md_image_dest(path, angle_wrapped=True) not in plan.text
         assert plan.text.strip() == "Here it is:"
         assert plan.rejections == []
 
@@ -84,18 +87,18 @@ class TestPlanning:
 
     def test_a_script_named_png_is_refused_by_its_leading_bytes(self, tmp_path: Path) -> None:
         path = _write(tmp_path, "chart.png", b"#!/bin/sh\necho pwned\n")
-        plan = plan_uploads(f"![c]({path})", within_root=str(tmp_path))
+        plan = plan_uploads(f"![c]({md_image_dest(path)})", within_root=str(tmp_path))
         assert plan.files == []
         assert [item.reason for item in plan.rejections] == [REASON_NOT_RASTER]
         # A refused reference keeps its markup, so the path stays readable.
-        assert str(path) in plan.text
+        assert md_image_dest(path, angle_wrapped=True) in plan.text
 
     def test_an_oversize_file_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(wa_files, "WHATSAPP_MAX_FILE_BYTES", len(_PNG) - 1)
         path = _write(tmp_path, "chart.png")
-        plan = plan_uploads(f"![c]({path})", within_root=str(tmp_path))
+        plan = plan_uploads(f"![c]({md_image_dest(path)})", within_root=str(tmp_path))
         assert plan.files == []
         assert [item.reason for item in plan.rejections] == [REASON_OVER_FILE_BYTES]
 
@@ -103,7 +106,7 @@ class TestPlanning:
         root = tmp_path / "root"
         root.mkdir()
         outside = _write(tmp_path / "elsewhere", "chart.png")
-        plan = plan_uploads(f"![c]({outside})", within_root=str(root))
+        plan = plan_uploads(f"![c]({md_image_dest(outside)})", within_root=str(root))
         assert plan.files == []
         assert [item.reason for item in plan.rejections] == [REASON_SENSITIVE]
 
@@ -114,7 +117,7 @@ class TestPlanning:
 
     def test_a_reference_inside_a_code_fence_is_documentation(self, tmp_path: Path) -> None:
         path = _write(tmp_path, "chart.png")
-        text = f"```\n![c]({path})\n```"
+        text = f"```\n![c]({md_image_dest(path)})\n```"
         plan = plan_uploads(text, within_root=str(tmp_path))
         assert plan.files == []
         assert plan.rejections == []
@@ -127,7 +130,7 @@ class TestPlanning:
         first = _write(tmp_path, "a.png")
         second = _write(tmp_path, "b.png")
         plan = plan_uploads(
-            f"![a]({first})\n\n![b]({second})",
+            f"![a]({md_image_dest(first)})\n\n![b]({md_image_dest(second)})",
             within_root=str(tmp_path),
         )
         assert [file.path for file in plan.files] == [str(first)]
@@ -148,7 +151,7 @@ class TestDecodeScreen:
     def test_a_raster_the_transport_cannot_decode_is_refused(self, tmp_path: Path) -> None:
         """neonize opens the bytes with Pillow to build a thumbnail before uploading."""
         path = _write(tmp_path, "chart.png", _TRUNCATED_PNG)
-        plan = plan_uploads(f"![c]({path})", within_root=str(tmp_path))
+        plan = plan_uploads(f"![c]({md_image_dest(path)})", within_root=str(tmp_path))
         assert plan.files == []
         assert [item.reason for item in plan.rejections] == [REASON_UNDECODABLE]
         assert plan.rejections[0].dest == str(path)
@@ -158,7 +161,7 @@ class TestDecodeScreen:
     ) -> None:
         monkeypatch.setattr(wa_files, "WHATSAPP_MAX_IMAGE_PIXELS", 3)  # the fixture is 2x2
         path = _write(tmp_path, "chart.png")
-        plan = plan_uploads(f"![c]({path})", within_root=str(tmp_path))
+        plan = plan_uploads(f"![c]({md_image_dest(path)})", within_root=str(tmp_path))
         assert plan.files == []
         assert [item.reason for item in plan.rejections] == [REASON_OVER_PIXEL_BUDGET]
         assert "2x2" in plan.rejections[0].detail
@@ -169,7 +172,7 @@ class TestDecodeScreen:
         """Nothing is verifiable then, and refusing every picture helps nobody."""
         monkeypatch.setattr(wa_files, "pil_available", lambda: False)
         path = _write(tmp_path, "chart.png", _TRUNCATED_PNG)
-        plan = plan_uploads(f"![c]({path})", within_root=str(tmp_path))
+        plan = plan_uploads(f"![c]({md_image_dest(path)})", within_root=str(tmp_path))
         assert [file.path for file in plan.files] == [str(path)]
         assert plan.rejections == []
 
@@ -178,7 +181,7 @@ class TestOffLoop:
     @pytest.mark.asyncio
     async def test_the_async_form_plans_the_same_thing(self, tmp_path: Path) -> None:
         path = _write(tmp_path, "chart.png")
-        text = f"look\n\n![c]({path})"
+        text = f"look\n\n![c]({md_image_dest(path)})"
         assert await plan_uploads_off_loop(text, within_root=str(tmp_path)) == plan_uploads(
             text, within_root=str(tmp_path)
         )

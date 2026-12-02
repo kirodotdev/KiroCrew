@@ -100,6 +100,7 @@ vi.mock('../components/appstore/TrustAppModal', async importOriginal => {
 })
 
 import DiscoverPage from '../pages/apps/DiscoverPage'
+import { pressMouse } from './mousePress'
 
 // LibraryApp rows at exactly the fields the Updates surfaces read: identity +
 // version diff for the row, origin/source for the recorded-source routing
@@ -206,7 +207,7 @@ describe('Discover sub-tabs — URL sync', () => {
     // The Updates worklist replaced the storefront.
     expect(rowUpdateButtons()).toHaveLength(2)
 
-    fireEvent.mouseDown(featuredTab())
+    pressMouse(featuredTab())
     await waitFor(() => expect(screen.getByTestId('path').textContent).toBe('/apps'))
     expect(featuredTab().getAttribute('aria-selected')).toBe('true')
   })

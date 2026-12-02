@@ -1,6 +1,6 @@
 {
   "name": "code-review-sage",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "displayName": "Code Review Sage",
   "description": "Deep-reviews GitHub pull requests and tells you which changes actually deserve your attention. Each pull request is reviewed in its own isolated agent session that covers every changed file, weighted by how much blast radius it carries, and rolled up into a prioritized Focus Report. Findings are read in the app and staged as a draft GitHub review only when you publish them or turn on automatic posting, and the reviewer keeps learning your repository's real standards from shipped fixes and past review comments.",
   "author": "kirocrew",
@@ -37,6 +37,17 @@
     ],
     "network": true,
     "storage": true,
+    "githubCli": [
+      "GET user",
+      "GET user/repos",
+      "GET users/{login}/events",
+      "GET repos/{owner}/{repo}/pulls",
+      "GET repos/{owner}/{repo}/pulls/{number}",
+      "GET repos/{owner}/{repo}/pulls/{number}/files",
+      "GET repos/{owner}/{repo}/pulls/{number}/reviews",
+      "GET repos/{owner}/{repo}/pulls/{number}/reviews/{id}/comments",
+      "search prs --review-requested=@me"
+    ],
     "chatLaunch": {
       "keyPrefix": "sage-followup-",
       "agents": ["code-review-sage-reviewer", "kirocrew"],

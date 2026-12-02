@@ -397,6 +397,7 @@ from kiro_crew.dashboard.server_runtime.security_middleware import (  # noqa: F4
     _make_deny_audit_middleware,
     _make_host_validation_middleware,
     _mixed_internal_api_paths,
+    _strict_internal_api_paths,
     _would_soften_a_strict_path,
     audit_actor,
     build_host_canonical_redirect,
@@ -1320,6 +1321,10 @@ async def start_dashboard(
         # ``_register_instances_hooks`` for why ordering matters.
         _register_instances_hooks(app, state, _dashboard_sock.getsockname()[1])
         _register_browser_harness_lifecycle(app, state)
+        # The computer-use driver child stops with the gateway and before a restart.
+        from kiro_crew.computer_use.driver_runtime import lifecycle as _cu_driver_lifecycle
+
+        _cu_driver_lifecycle.register(app)
         _register_connections_warm_lifecycle(app, state)
         _register_workflow_lifecycle(app, state)
         _register_crewmate_prune_gate(app, state)

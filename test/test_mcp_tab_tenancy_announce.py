@@ -2,18 +2,22 @@
 
 The owner's verified announce turns tab tenancy on only when its ceiling has
 no companion-bundled tier; a respawned daemon that lost the answer is told
-again. The gateway reads its own tab listing whole, and a chat's long browser
-reply is limited to its own tabs before it is spilled and cut.
+again. The gateway reads its own tab listing whole, reads the failure a
+backend-gone broadcast sets on its own call while that call's write drains, and
+a chat's long browser reply is limited to its own tabs before it is spilled and
+cut.
 """
 
 from __future__ import annotations
 
 import asyncio
+import errno
 from pathlib import Path
 from typing import Any
 
 import pytest
 from test_mcp_folder_scope import PW_TABS, _caller, _frames, _make_backend, _two_chats
+from unread_future_helpers import unread_failures
 
 from kiro_crew.mcp_gateway import backend_caller_scope
 from kiro_crew.mcp_gateway import backend_caller_scope as caller_scope
@@ -22,7 +26,7 @@ from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import manager as mgr
 from kiro_crew.mcp_gateway import tab_tenancy
 from kiro_crew.mcp_gateway.daemon import control
-from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 OWNER_PORT = 47211
 
@@ -189,6 +193,44 @@ async def test_the_gateways_own_tab_listing_is_read_whole_past_the_spill_size(
     await backend._handle_stdout_line(json.dumps(reply).encode() + b"\n")
     got = await finished(call, "the gateway's own tab call")
     assert got["result"]["content"][0]["text"] == text
+    assert not caller_scope.state(backend).internal_fids
+
+
+@pytest.mark.asyncio
+async def test_a_backend_that_exits_while_the_own_call_drains_leaves_no_unread_failure() -> None:
+    """The backend stopped reading, so the gateway's own ``tools/call`` parks in ``drain()``.
+
+    It then exits: the backend-gone broadcast fails the call's future, and the broken
+    pipe reaches the drain next. The call raises the pipe error, and the failure the
+    broadcast set must have been read, or asyncio reports it as never retrieved once
+    the future is collected.
+    """
+    backend = _make_backend()
+    parked, broken = asyncio.Event(), asyncio.Event()
+
+    async def _drain_until_the_pipe_breaks() -> None:
+        parked.set()
+        await broken.wait()
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    backend.stdin.drain = _drain_until_the_pipe_breaks
+    params = {"name": "browser_tabs", "arguments": {"action": "list"}}
+    with unread_failures() as unread:
+        call = asyncio.ensure_future(
+            caller_scope._internal_send(backend, params, handshake_first=False)
+        )
+        await await_until(parked, what="the call's write to park in drain")
+        (pending,) = backend._pending_requests.values()
+        assert pending.apps_future is not None
+        unread.watch(pending.apps_future)
+        del pending
+        await backend._broadcast_backend_gone("exited")
+        assert not call.done(), "the call left its drain before the pipe broke"
+        broken.set()
+        with pytest.raises(BrokenPipeError):
+            await await_until(call, what="the call the backend hung up on")
+        del call
+        assert unread.collect() == []
     assert not caller_scope.state(backend).internal_fids
 
 

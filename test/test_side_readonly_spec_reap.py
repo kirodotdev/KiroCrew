@@ -654,3 +654,155 @@ def test_the_gateway_reaps_in_the_boot_janitor_and_on_the_hourly_wake():
     wake = source[hourly:hourly_end]
     assert wake.index("await asyncio.sleep(3600)") < wake.index("reap_orphaned_readonly_specs,")
     assert "_live_session_agents(" in wake
+
+
+# ── stale install paths (doctor's removal; the reaper judges only the base) ──
+
+
+def _point_servers_at(spec: Path, command: str) -> None:
+    """Rewrite *spec*'s ``mcpServers`` the way an older install left them."""
+    data = json.loads(spec.read_text(encoding="utf-8"))
+    data["mcpServers"] = {"kirocrew-core": {"command": command}}
+    _write(spec, data)
+
+
+def test_the_reaper_leaves_a_spec_with_dead_paths_to_doctor(agents_dir, tmp_path):
+    """The gateway never stats paths the spec text names; a live base keeps the file."""
+    derived = _publish_user(agents_dir)
+    _point_servers_at(derived, str(tmp_path / "previous-install" / "bin" / "kirocrew"))
+    before = derived.read_bytes()
+
+    assert srs.reap_orphaned_readonly_specs() == []
+    assert derived.read_bytes() == before
+
+
+def test_remove_stale_readonly_spec_unlinks_a_stale_owned_file(agents_dir, tmp_path):
+    """The base still resolves, but the install the spec was derived under is gone."""
+    derived = _publish_user(agents_dir)
+    _point_servers_at(derived, str(tmp_path / "previous-install" / "bin" / "kirocrew"))
+
+    assert srs.remove_stale_readonly_spec(derived) == "removed"
+    assert not derived.exists()
+    assert (agents_dir / "ghost.json").exists()
+    assert srs.remove_stale_readonly_spec(derived) == "refused"
+
+
+def test_remove_stale_readonly_spec_keeps_a_healthy_owned_file(agents_dir, tmp_path):
+    """Doctor judged an older inode; a side turn that rewrote the file meanwhile wins."""
+    derived = _publish_user(agents_dir)
+    _point_servers_at(derived, str(tmp_path))
+    before = derived.read_bytes()
+
+    assert srs.remove_stale_readonly_spec(derived) == "kept"
+    assert derived.read_bytes() == before
+
+
+def test_a_dead_path_the_base_also_carries_is_not_staleness(agents_dir, tmp_path, monkeypatch):
+    """The next side turn would derive the same path back: the base's finding, not the copy's."""
+    from kiro_crew import doctor_deadpath
+
+    derived = _publish_user(agents_dir)
+    gone = str(tmp_path / "rotated" / "notes_server.py")
+    _point_servers_at(agents_dir / "ghost.json", gone)
+    _point_servers_at(derived, gone)
+    probed: list[str] = []
+    real_probe = doctor_deadpath._path_is_dead
+
+    def recording(value: str) -> bool:
+        probed.append(value)
+        return real_probe(value)
+
+    monkeypatch.setattr(doctor_deadpath, "_path_is_dead", recording)
+    assert srs.remove_stale_readonly_spec(derived) == "kept"
+    assert derived.exists()
+    # The base is compared by text; only the copy's own path was stat-ed.
+    assert probed == [gone]
+
+
+def test_a_redacted_env_row_is_compared_by_its_real_value(agents_dir, tmp_path):
+    """A credential-shaped key is redacted in reports; the base is still compared by the path."""
+    derived = _publish_user(agents_dir)
+    live, gone = str(tmp_path), str(tmp_path / "old" / "key.json")
+    for spec, value in ((agents_dir / "ghost.json", live), (derived, gone)):
+        data = json.loads(spec.read_text(encoding="utf-8"))
+        data["mcpServers"] = {"tool": {"command": live, "env": {"APP_CREDENTIALS": value}}}
+        _write(spec, data)
+
+    assert srs.remove_stale_readonly_spec(derived) == "removed"
+    assert not derived.exists()
+
+
+def test_remove_stale_readonly_spec_refuses_a_file_without_the_marker(agents_dir):
+    mine = agents_dir / "mine--readonly.json"
+    _write(mine, {"name": "mine--readonly", "description": "my own", "mcpServers": {}})
+
+    assert srs.remove_stale_readonly_spec(mine) == "refused"
+    assert mine.exists()
+
+
+def test_a_unc_spelling_is_never_probed_on_windows(agents_dir, monkeypatch):
+    """A UNC path names a host: on Windows the file is kept without any stat."""
+    from kiro_crew import doctor_deadpath
+
+    derived = _publish_user(agents_dir)
+    data = json.loads(derived.read_text(encoding="utf-8"))
+    data["mcpServers"] = {"tool": {"command": "C:\\tools\\run.exe", "args": ["\\\\host\\share\\x"]}}
+    _write(derived, data)
+    monkeypatch.setattr(srs, "_WINDOWS", True)
+    monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
+
+    def never(value: str) -> bool:
+        raise AssertionError(f"probed {value!r}")
+
+    monkeypatch.setattr(doctor_deadpath, "_path_is_dead", never)
+    assert srs.remove_stale_readonly_spec(derived) == "kept"
+    assert derived.exists()
+
+
+def test_a_project_base_behind_a_refused_checkout_is_never_read(agents_dir, tmp_path, monkeypatch):
+    """The orphan check keeps a checkout it cannot screen; the staleness check must not follow it."""
+    from kiro_crew import hooks
+
+    project = _project(tmp_path)
+    derived = agents_dir / f"{_publish_project(project)}.json"
+    _point_servers_at(derived, str(tmp_path / "previous-install" / "bin" / "helper"))
+    real_validate = hooks.validate_file_path
+    refused = str(project.resolve())
+
+    def refuse_checkout(raw, *args, **kwargs):
+        return None if str(raw) == refused else real_validate(raw, *args, **kwargs)
+
+    monkeypatch.setattr(hooks, "validate_file_path", refuse_checkout)
+
+    def never_read(*args, **kwargs):
+        raise AssertionError(f"read the base through {args!r}")
+
+    monkeypatch.setattr(srs, "_read_base_spec", never_read)
+    assert srs.remove_stale_readonly_spec(derived) == "kept"
+    assert derived.exists()
+
+
+def test_a_project_base_behind_a_refused_agents_dir_is_never_read(
+    agents_dir, tmp_path, monkeypatch
+):
+    """The second screen: the checkout passes, its `.kiro/agents` does not."""
+    from kiro_crew import hooks
+    from kiro_crew.config.paths import project_agents_dir
+
+    project = _project(tmp_path)
+    derived = agents_dir / f"{_publish_project(project)}.json"
+    _point_servers_at(derived, str(tmp_path / "previous-install" / "bin" / "helper"))
+    real_validate = hooks.validate_file_path
+    refused = str(project_agents_dir(str(project.resolve())))
+
+    def refuse_agents_dir(raw, *args, **kwargs):
+        return None if str(raw) == refused else real_validate(raw, *args, **kwargs)
+
+    monkeypatch.setattr(hooks, "validate_file_path", refuse_agents_dir)
+
+    def never_read(*args, **kwargs):
+        raise AssertionError(f"read the base through {args!r}")
+
+    monkeypatch.setattr(srs, "_read_base_spec", never_read)
+    assert srs.remove_stale_readonly_spec(derived) == "kept"
+    assert derived.exists()

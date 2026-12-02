@@ -39,6 +39,8 @@ logger = logging.getLogger(__name__)
 
 #: Raised by both runners when the host cannot isolate a git spawn.
 SandboxUnavailable = _wt.SandboxUnavailable
+#: The per-repository lock the follow-up card's route serializes creates under.
+repo_lock = _wt._repo_lock
 
 #: Ceiling for one capped git read (a diff of a large tree is not instant).
 _CAPPED_TIMEOUT = 60.0
@@ -58,9 +60,11 @@ _SLUG_STRIP_RE = re.compile(r"[^a-z0-9]+")
 _SHA_RE = re.compile(r"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
 
-def run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
+def run_git(
+    args: list[str], cwd: str, *, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     """One small sandboxed git call (see the module docstring)."""
-    return _wt._run_git(args, cwd)
+    return _wt._run_git(args, cwd, env=env)
 
 
 def run_git_capped(
@@ -327,13 +331,21 @@ def _checkout_kept_branch(root: str, branch: str) -> str | None:
         os.mkdir(dest)
     except OSError:
         return None
+    # The path was free, so any receipt for it names a directory that is gone.
+    _wt.leftovers.drop_receipt(root, dest)
     try:
-        proc = run_git(["worktree", "add", dest, branch], root)
+        made = _wt.leftovers.dir_identity(dest)
+    except OSError:
+        made = None
+    try:
+        # Under the C locale, as the route's own add: the lock a killed add leaves
+        # must read `initializing` for `_deregister_missing` to lift it.
+        proc = run_git(["worktree", "add", dest, branch], root, env=_wt._c_locale_env())
     except subprocess.TimeoutExpired:
-        _wt._cleanup_partial(root, dest, branch, claimed=False, created=True)
+        _wt._cleanup_partial(root, dest, branch, claimed=False, created=True, made=made)
         raise
     if proc.returncode != 0 or not os.path.isdir(dest):
-        _wt._cleanup_partial(root, dest, branch, claimed=False, created=True)
+        _wt._cleanup_partial(root, dest, branch, claimed=False, created=True, made=made)
         logger.info("channel branch %s could not be checked out again", branch)
         return None
     return dest
@@ -348,7 +360,8 @@ class WorktreeRefused(str):
 #: Statuses of ``_create_worktree_sync`` that describe the repository or the
 #: destination, not a passing failure (403 refused path, 409 filter or occupied
 #: destination or branch). A 400 is one only when there is no commit to branch
-#: from; a failed ``git worktree add`` (a lock, say) and any 5xx are retried.
+#: from; a failed ``git worktree add`` (a lock, say), a 409 ``worktree_leftover``
+#: (a failed create's tree still held open) and any 5xx are retried.
 _REFUSED_STATUSES = frozenset({403, 409})
 
 
@@ -369,6 +382,17 @@ def create_or_adopt_worktree(root: str, branch: str) -> CreatedWorktree | str:
         path = str(payload.get("path") or "")
         sha = resolve_commit(root, f"refs/heads/{branch}")
         return CreatedWorktree(path, branch, sha, recorded_ref, bool(payload.get("reused")))
+    reason = str(payload.get("error") or "worktree could not be created")[:300]
+    if payload.get("code") == "worktree_leftover":
+        # A tree an earlier failed create left behind, still held by some process
+        # (a scanner's open file): the next bind can pass once it lets go. Judged
+        # BEFORE the adoption below, since a registration that survived the
+        # failed create would otherwise hand the channel that half-built tree.
+        return reason
+    if payload.get("code") == "worktree_leftover_touched":
+        # The same tree, written into since: no retry clears that, and it is still
+        # not a worktree to adopt.
+        return WorktreeRefused(reason)
     existing = _registered_path_for(root, branch) or _checkout_kept_branch(root, branch)
     if existing:
         # Resolve the base in the MAIN checkout: inside the worktree "HEAD" is
@@ -376,7 +400,6 @@ def create_or_adopt_worktree(root: str, branch: str) -> CreatedWorktree | str:
         base_sha = resolve_commit(root, base_ref)
         sha = (merge_base(existing, "HEAD", base_sha) if base_sha else "") or base_sha
         return CreatedWorktree(existing, branch, sha, recorded_ref, True)
-    reason = str(payload.get("error") or "worktree could not be created")[:300]
     if resolve_commit(root, f"refs/heads/{branch}") or reason.startswith("Branch already exists"):
         # The channel's branch is kept and checking it out again failed: that
         # fallback also fails on a passing lock or an unreadable worktree list,

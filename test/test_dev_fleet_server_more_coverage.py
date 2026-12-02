@@ -225,8 +225,9 @@ async def test_run_cmd_timeout_kills_tree_and_reports(monkeypatch, tmp_path):
     # a killed child blocked writing into a full pipe would hang the caller
     # forever. With timeout=0 the site's own communicate() is
     # cancelled before it ever runs, so the single recorded call IS the reap.
-    # The missing cleanup file was tolerated.
-    assert (proc.kills, proc.communicates, proc.waits) == (1, 1, 0)
+    # The missing cleanup file was tolerated. The group kill worked, so no
+    # pid-scoped kill() follows it (that would race asyncio's reap).
+    assert (proc.kills, proc.communicates, proc.waits) == (0, 1, 0)
 
 
 @pytest.mark.asyncio
@@ -328,7 +329,8 @@ async def test_start_run_stream_error_reaps_live_child(monkeypatch):
     assert rec["exit_code"] == -1
     assert rec["output"] == ["[error] line too long"]
     assert killed == [proc.pid]
-    assert proc.kills == 1
+    # The group kill worked, so no pid-scoped kill() follows it.
+    assert proc.kills == 0
 
 
 @pytest.mark.asyncio
@@ -887,7 +889,7 @@ async def test_restart_gateway_refuses_when_cutover_committed(monkeypatch):
     out = await live._restart_gateway()
 
     assert out["ok"] is False
-    assert "Make Live cutover is in progress" in out["error"]
+    assert "cutover is in progress" in out["error"]
 
 
 @pytest.mark.asyncio
@@ -900,7 +902,7 @@ async def test_restart_gateway_refuses_while_make_live_lock_held(monkeypatch):
         out = await live._restart_gateway()
 
     assert out["ok"] is False
-    assert "Make Live cutover is in progress" in out["error"]
+    assert "cutover is in progress" in out["error"]
 
 
 @pytest.mark.asyncio

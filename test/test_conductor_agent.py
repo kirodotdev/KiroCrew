@@ -111,6 +111,15 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert "Patrol with `monitor_start`, never with `wait`" in prompt
         assert "a worker's report cannot wake a busy turn" in prompt
 
+    def test_prompt_arms_nothing_over_a_kept_stop(self, tmp_path, monkeypatch):
+        """A kept stop refuses every re-arm, so the patrol rule must not ask for one."""
+        data = self._install(tmp_path, monkeypatch)
+        prompt = " ".join(data["prompt"].split())
+        assert (
+            "When it is `refused (user-stopped)`, your loop was stopped and is kept: "
+            "arm nothing and do not `wait` on the round" in prompt
+        )
+
     def test_prompt_names_the_tools_it_expects_to_be_used(self, tmp_path, monkeypatch):
         """The charter mounts whole servers, so the prompt must name what it wants.
 

@@ -84,6 +84,16 @@ def _host_default(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(agent_turn_sdk, "_default_agent", lambda: "host-default")
 
 
+@pytest.fixture(autouse=True)
+def _every_agent_is_the_apps_own(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every agent here passes the own-agent refusal, which has its own file.
+
+    ``test_app_agent_turn_own_agents.py`` pins that refusal against a real agents
+    folder; these tests are about the ceiling, the gate and admission.
+    """
+    _floor_monkeypatch.setattr(agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None)
+
+
 @pytest.fixture
 def streamed(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Every ``stream_and_collect`` call's keywords; each answers ``"reply"``."""
@@ -164,7 +174,7 @@ def test_a_turn_carries_the_contexts_identity_and_the_hook_gate(streamed, admitt
     ]
     # The session is kept for the next turn: released, never destroyed.
     assert manager.events == [
-        ("get_or_create", f"{APP}-n-1", "a1", "owning_app"),
+        ("get_or_create", f"{APP}-n-1", "a1", "crew_agent", "owning_app"),
         ("release", f"{APP}-n-1"),
     ]
 
@@ -182,7 +192,13 @@ def test_an_empty_agent_starts_the_default_it_was_asked_as(monkeypatch, streamed
 
     # One name for all three: the ceiling's question, the session start, the gate.
     assert ("capabilities.spawn", "agents:host-default", APP) in asked
-    assert manager.events[0] == ("get_or_create", f"{APP}-k", "host-default", "owning_app")
+    assert manager.events[0] == (
+        "get_or_create",
+        f"{APP}-k",
+        "host-default",
+        "crew_agent",
+        "owning_app",
+    )
     assert streamed[0]["agent"] == "host-default"
 
 
@@ -216,7 +232,7 @@ def test_a_turn_past_its_budget_is_cancelled_then_released(monkeypatch, admitted
 
     asyncio.run(asyncio.wait_for(_go(), _BOUND))
     assert manager.provider.cancels == [0.25]
-    expected = [("get_or_create", f"{APP}-k", "host-default", "owning_app")]
+    expected = [("get_or_create", f"{APP}-k", "host-default", "crew_agent", "owning_app")]
     if reset:
         expected.append(("reset", f"{APP}-k"))
     assert manager.events == [*expected, ("release", f"{APP}-k")]
@@ -236,7 +252,7 @@ def test_a_oneshot_turn_rejects_every_tool_and_leaves_no_session(streamed, admit
     assert admitted[0]["automation"] is True
     assert admitted[0]["operation"] is OperationKind.BACKGROUND
     assert manager.events == [
-        ("get_or_create", key, "kirocrew-lite"),
+        ("get_or_create", key, "kirocrew-lite", "crew_agent"),
         ("release", key),
         ("destroy", key),
     ]
@@ -266,7 +282,13 @@ def test_the_managers_are_read_off_the_application_on_each_call(streamed, admitt
     assert streamed[0]["hooks"] is hooks
 
 
-def test_no_session_open_claims_a_start_priority():
+def test_no_session_open_names_a_start_priority_of_its_own():
+    """The app never picks a start priority: only a request's own answer reaches one.
+
+    ``run`` opens with none. ``run_oneshot`` spreads ``_charge_for``'s keywords, which
+    carry ``owner_start_priority`` of the request it is made for and nothing without
+    one (``test_app_agent_turn_sdk_on_behalf_of.py`` pins both answers).
+    """
     tree = ast.parse(Path(agent_turn_sdk.__file__).read_text(encoding="utf-8"))
     opens = [
         node
@@ -277,6 +299,14 @@ def test_no_session_open_claims_a_start_priority():
     ]
     assert len(opens) == 2
     assert [kw.arg for call in opens for kw in call.keywords if kw.arg == "start_priority"] == []
+    spread = [
+        kw.value.id
+        for call in opens
+        for kw in call.keywords
+        if kw.arg is None and isinstance(kw.value, ast.Name)
+    ]
+    assert spread == ["open_kwargs"]
+    assert agent_turn_sdk._charge_for(None) == ("", {})
 
 
 def test_an_app_that_does_not_declare_agent_turns_gets_no_sdk(tmp_path: Path):
@@ -338,7 +368,7 @@ def test_control_a_permitted_named_agent_asks_both_questions_then_runs(
 
     assert reply == "reply"
     assert asked == [("capabilities.spawn", "", APP), ("capabilities.spawn", "agents:a1", APP)]
-    assert manager.events[0] == ("get_or_create", f"{APP}-k", "a1", "owning_app")
+    assert manager.events[0] == ("get_or_create", f"{APP}-k", "a1", "crew_agent", "owning_app")
 
 
 def test_a_disabled_spawn_ceiling_refuses_every_turn_before_a_session_opens(
@@ -364,7 +394,7 @@ def test_the_agents_scope_refuses_only_the_agent_outside_it(monkeypatch, streame
     assert manager.events == []
 
     asyncio.run(asyncio.wait_for(sdk.run(f"{APP}-k", "hi", agent="a2"), _BOUND))
-    assert manager.events[0] == ("get_or_create", f"{APP}-k", "a2", "owning_app")
+    assert manager.events[0] == ("get_or_create", f"{APP}-k", "a2", "crew_agent", "owning_app")
 
 
 def test_an_empty_agent_is_asked_as_the_default_it_starts_as(monkeypatch, streamed, admitted):
@@ -527,9 +557,9 @@ def test_a_session_whose_record_names_no_agent_is_refused_on_every_path(
     assert streamed == []
     oneshot_key = admitted[0]["session_key"]
     assert manager.events == [
-        ("get_or_create", f"{APP}-k", "a1", "owning_app"),
+        ("get_or_create", f"{APP}-k", "a1", "crew_agent", "owning_app"),
         ("release", f"{APP}-k"),
-        ("get_or_create", oneshot_key, "kirocrew-lite"),
+        ("get_or_create", oneshot_key, "kirocrew-lite", "crew_agent"),
         ("release", oneshot_key),
         ("destroy", oneshot_key),
     ]

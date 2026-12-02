@@ -8,7 +8,8 @@
         }
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
@@ -26,15 +27,18 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
+        "status": {},
         "systemPrompt": {
           "mode": {
             "override": {}
           }
-        }
+        },
+        "title": {}
       }
     },
-    "agent_version": "0.94.0",
+    "agent_version": "0.107.0",
     "frame": "response",
     "id": 0,
     "protocol_version": 1
@@ -59,11 +63,11 @@
   },
   {
     "error": {
-      "code": -32603,
+      "code": -32002,
       "data": {
-        "details": "Session not found"
+        "sessionId": "sess-1"
       },
-      "message": "Internal error"
+      "message": "Resource not found"
     },
     "frame": "response",
     "id": 5

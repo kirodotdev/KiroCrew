@@ -1162,7 +1162,11 @@ list's one copy in the docs. The two Bot specs (`kirocrew-mate-conductor.json`,
 recognised, but Crew writes and reads them in `~/.kiro/mates/agents/`.
 The MCP gateway's overlay pass reads that folder too: each Bot's own file
 there gets a broker overlay under `<overlay_dir>/mates/`, so a server routed
-through the gateway reaches the Bot's worker as it reaches a chat. The Bot
+through the gateway reaches the Bot's worker as it reaches a chat. A Bot's own
+file is `<id>.json`, except that a Bot whose name starts with a Windows device
+name (`Nul`, `Con`, `Aux`, `Prn`, `Com1` to `Com9`, `Lpt1` to `Lpt9`, any case)
+has it as `_<id>.json` (`_Nul.json`) on every platform, since Windows cannot
+create the bare name; its overlay takes the same name. The Bot
 conductor and worker specs themselves get none (architecture/mcp.md, "Bot
 overlays").
 
@@ -1214,8 +1218,8 @@ not resurrected on the next boot.
 | `kirocrew-knowledge.json` | generated | every gateway start, and before every knowledge worker spawn when the file is not the template (any other content is rewritten) |
 | `kirocrew-research.json` | generated from the template and `agent.json`; NOT derived from `kirocrew.json`, so servers, app registrations and the model added there stay off it | every gateway start |
 | `kirocrew-dashboard-manager.json` | generated | every gateway start (a page-work subagent; no Bot prompt routes to it, because the gateway refuses a subagent's dashboard calls with `no_dashboard_slot`, so a Bot changes its page in its own thread) |
-| `kirocrew-mate-conductor.json` | generated into `~/.kiro/mates/agents/`, not here, so kiro-cli does not list it; an earlier build's copy here is removed at start; (the default template under its own name, with only Crew's own platform MCP servers, `includeMcpJson` off, the default built-ins, and no sub-agent, `task_run` or `workflow_run`; your own servers reach a Bot's worker, never this chat; with the `bot_chat_app_tools` feature preview on, a Bot's chat also gets the servers an enabled app offers in `contributes.botChatServers` once you approve the app's `tools` scope and tick that Bot, added per session and never written to this file) | every gateway start (what a Bot's own chat runs on) |
-| `kirocrew-mate-worker.json` | generated into `~/.kiro/mates/agents/`, not here, so kiro-cli does not list it; an earlier build's copy here is removed at start; (the default template under its own name) | every gateway start (what a Bot's worker sessions run on; on KAS the Bot's own `~/.kiro/mates/agents/<id>.json` adds its `prompt`, servers, skills and those servers' approvals at session start, under the governance ceiling) |
+| `kirocrew-mate-conductor.json` | generated into `~/.kiro/mates/agents/`, not here, so kiro-cli does not list it (the Kiro CLI harness selects it through the managed skill view it writes for it); an earlier build's copy here is removed at start; (the default template under its own name, with only Crew's own platform MCP servers, `includeMcpJson` off, the default built-ins, and no sub-agent, `task_run` or `workflow_run`; your own servers reach a Bot's worker, never this chat; with the `bot_chat_app_tools` feature preview on, a Bot's chat also gets the servers an enabled app offers in `contributes.botChatServers` once you approve the app's `tools` scope and tick that Bot, added per session and never written to this file) | every gateway start (what a Bot's own chat runs on) |
+| `kirocrew-mate-worker.json` | generated into `~/.kiro/mates/agents/`, not here, so kiro-cli does not list it (the Kiro CLI harness selects it through the managed skill view it writes for it); an earlier build's copy here is removed at start; (the default template under its own name) | every gateway start (what a Bot's worker sessions run on; on KAS the Bot's own `~/.kiro/mates/agents/<id>.json` adds its `prompt`, servers, skills and those servers' approvals at session start, under the governance ceiling) |
 | `kirocrew-heartbeat.json` | DERIVED from `kirocrew.json` (its `kirocrew-core` entry, `autoApprove` included) | every gateway start, and re-checked before every heartbeat session |
 | an app's generated agent | the App Kit | regenerated on app refresh; containment fields are framework-owned |
 | your own `<name>.json` / `<name>.md` | yours | `model` / `skills` via the Template pane and `toolAliases` on rebuild; nothing else. `.md` is read-only to Crew entirely |

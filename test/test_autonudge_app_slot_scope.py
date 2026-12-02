@@ -362,6 +362,34 @@ def test_the_fire_backstop_judges_the_slots_app_record(monkeypatch: Any) -> None
     assert _app_loops().app_disabled_for_slot(_slot("gone", "uninstalled-app")) is False
 
 
+def _torn_record(app: str, text: str = '{"enabled": true,') -> None:
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
+
+    record = app_dir(app) / INSTALLED_META_FILENAME
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("text", ['{"enabled": true,', "[]"])
+def test_a_record_that_cannot_be_read_reads_disabled_but_a_missing_one_does_not(text: str) -> None:
+    _torn_record(APP, text)
+    assert _app_loops().app_disabled_for_slot(_slot(OWN, APP)) is True
+    assert _app_loops().app_disabled_for_slot(_slot("gone", "uninstalled-app")) is False
+
+
+def test_the_owners_disable_stands_over_a_torn_record(monkeypatch: Any) -> None:
+    from kiro_crew.apps import protected_app_state
+
+    _torn_record(APP)
+    monkeypatch.setattr(protected_app_state, "owner_disabled", lambda name: name == APP)
+
+    def _no_read(name: str, **_: Any) -> Any:
+        raise AssertionError("the app-writable record was read before the owner's disable")
+
+    monkeypatch.setattr("kiro_crew.apps.manager._read_installed", _no_read)
+    assert _app_loops().app_disabled_for_slot(_slot(OWN, APP)) is True
+
+
 # ── audit names the app ─────────────────────────────────────────────────────
 
 
@@ -462,6 +490,24 @@ async def test_a_fire_on_a_disabled_apps_slot_stops_the_loop_and_sends_nothing(
     orch.autonudge_svc.update.assert_awaited_once_with(
         "own", active=False, stopped_reason="app_disabled"
     )
+    spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_fire_on_an_unreadable_record_is_skipped_and_the_loop_stays_active(
+    monkeypatch: Any,
+) -> None:
+    from kiro_crew.slack import gateway as gw
+
+    _torn_record(APP)
+    slot = _slot(OWN, APP)
+    orch = _fire_orchestrator(slot)
+    orch.dashboard_state = SimpleNamespace(get_slot=lambda key: slot, _background_tasks=set())
+    orch.autonudge_svc.update = AsyncMock(return_value=None)
+    spawn = MagicMock()
+    monkeypatch.setattr(gw, "spawn_guarded_turn", spawn)
+    assert await orch._fire_dashboard_nudge(_loop("own", OWN)) is False
+    orch.autonudge_svc.update.assert_not_awaited()
     spawn.assert_not_called()
 
 

@@ -370,8 +370,8 @@ def pinned_package(record: Instance) -> PinnedPackage | None:
 def keeps_older_package_rule(record: Instance) -> bool:
     """Whether a bound package is chosen by the rule from before packages were pinned.
 
-    True only for a record that has no ``package`` key at all -- written before this
-    change.
+    True only for a record that has no ``package`` key at all -- written before
+    packages could be applied.
     """
     return not record.package_slug and not record.package_released
 
@@ -552,7 +552,7 @@ def _pinned_session_dir(directory: Path) -> int | None:
     descriptor, which leaves the ``lstat`` walk in :func:`_refuse_linked_session_dir`
     and :func:`_refuse_linked_member_dir` as the guard.
     """
-    if not (pinned_fs.supports_pinned_walk() and pinned_parent_replace_supported()):
+    if not _can_pin():
         return None
     first, *rest = directory.relative_to(data_home()).parts
     mkdirs_owner_only(data_home())
@@ -1106,8 +1106,7 @@ def history(slug: str, *, session_id: str = "") -> tuple[dict[str, Any], ...]:
     state = _read_history_state(slug)
     if state is None:
         state = _fold_history_from_log(slug, session_id)
-    rows = state.get("rows")
-    return tuple(row for row in rows if isinstance(row, dict)) if isinstance(rows, list) else ()
+    return tuple(row for row in state["rows"] if isinstance(row, dict))
 
 
 # Writing
@@ -1575,16 +1574,16 @@ def edit(
     -- it can name fields and fold paths, so the worst a wrong one does is draw a
     cell nothing fills, and the parity rule refuses even that.
     """
-    if html is None and manifest is None:
-        raise InstanceRefused("an edit must change the page, the manifest, or both")
     if html is not None:
         raise InstanceRefused(EDITED_PAGE_REFUSAL)
+    if manifest is None:
+        raise InstanceRefused("an edit must change the page, the manifest, or both")
     with _locked(instance_dir(slug)):
         current = read(slug)
         if current.instance_version == 0:
             raise InstanceRefused("this Bot has no dashboard yet; adopt a template first")
         new_html = current.html
-        new_manifest = dict(current.manifest) if manifest is None else dict(manifest)
+        new_manifest = dict(manifest)
         checked = _check(new_manifest, new_html)
         return _commit(
             slug,

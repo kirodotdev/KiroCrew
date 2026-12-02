@@ -236,7 +236,7 @@ class TestEveryHydrationPathRestoresOrDefers:
         state = _make_state(tmp_path)
         key = _identity_key(PR_A)
         hkey = "dashboard:resume1"
-        self._seed(state, hkey, key, PR_A, PR_B)
+        await asyncio.to_thread(self._seed, state, hkey, key, PR_A, PR_B)
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post("/api/chat/slots/resume1/resume", json={"key": hkey})

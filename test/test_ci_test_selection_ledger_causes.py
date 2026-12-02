@@ -705,3 +705,63 @@ def test_every_note_a_pass_writes_reads_back(gh: FakeGh, tmp_path: Path) -> None
         (41, []),
         (42, []),
     ]
+
+
+# -- RUNS: the Linux bar counts a run once, however many files it missed ------------------
+
+
+def _failure(run: int, file: str, miss: bool, attempt: int = 1, rerun_green: bool = False) -> dict:
+    return {"run": run, "attempt": attempt, "file": file, "miss": miss, "rerun_green": rerun_green}
+
+
+def test_misses_with_a_selected_failure_in_their_run_stayed_red() -> None:
+    missed = [_failure(1, "test/test_a.py", True), _failure(1, "test/test_b.py", True)]
+    failures = [*missed, _failure(1, "test/test_gate.py", False)]
+    assert causes.run_outcomes(missed, failures) == (
+        " In 1 run: 1 stayed red (a selected file failed too), 0 would have gone green."
+    )
+
+
+@pytest.mark.parametrize(
+    "selected",
+    [
+        pytest.param([], id="no selected failure"),
+        pytest.param(
+            [_failure(1, "test/test_gate.py", False, rerun_green=True)], id="it passed on a rerun"
+        ),
+        pytest.param(
+            [_failure(1, "test/test_gate.py", False, attempt=2)], id="it failed in another attempt"
+        ),
+        pytest.param([_failure(2, "test/test_gate.py", False)], id="it failed in another run"),
+    ],
+)
+def test_misses_alone_in_their_run_would_have_gone_green(selected: list[dict]) -> None:
+    missed = [_failure(1, "test/test_a.py", True)]
+    assert causes.run_outcomes(missed, [*missed, *selected]) == (
+        " In 1 run: 0 stayed red (a selected file failed too), 1 would have gone green (run 1)."
+    )
+
+
+def test_runs_are_counted_once_each_and_no_miss_says_nothing() -> None:
+    missed = [
+        _failure(1, "test/test_a.py", True),
+        _failure(1, "test/test_b.py", True),
+        _failure(2, "test/test_c.py", True),
+    ]
+    failures = [*missed, _failure(2, "test/test_gate.py", False)]
+    assert causes.run_outcomes(missed, failures) == (
+        " In 2 runs: 1 stayed red (a selected file failed too), 1 would have gone green (run 1)."
+    )
+    assert causes.run_outcomes([], failures) == ""
+
+
+def test_a_rerun_held_red_by_a_selected_failure_is_named_to_read_by_hand() -> None:
+    # Rows of a rerun carry its newest attempt and every attempt's failures.
+    held = [_failure(11, "test/test_a.py", True, 2), _failure(11, "test/test_gate.py", False, 2)]
+    alone = [_failure(10, "test/test_a.py", True, 2), _failure(9, "test/test_a.py", True)]
+    red = [_failure(3, "test/test_a.py", True), _failure(3, "test/test_gate.py", False)]
+    missed = [row for row in [*held, *alone, *red] if row["miss"]]
+    assert causes.run_outcomes(missed, [*held, *alone, *red]) == (
+        " In 4 runs: 1 stayed red (a selected file failed too), 2 would have gone green"
+        " (run 9, run 10), 1 rerun to read by hand (run 11)."
+    )

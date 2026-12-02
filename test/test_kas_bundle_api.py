@@ -90,6 +90,7 @@ async def test_status_reports_the_pin_and_nothing_installed(cfg, monkeypatch):
         "chat_needs_sign_in": False,
         "engine_choice": "kiro_cli",
         "choice_saved": False,
+        "restart_pending": False,
         "sign_in_moves_to_engine": False,
     }
 
@@ -312,6 +313,97 @@ async def test_status_names_the_route_the_last_spawn_took(cfg, monkeypatch):
         "reason": "no_kiro_cli",
         "summary": "KAS runs on Kiro Crew's own engine because kiro-cli is not installed",
     }
+
+
+async def _restart_pending(cfg, monkeypatch, *, saved, last, next_bundle=False):
+    """``restart_pending`` with ``agent.kas_bundle`` saved as *saved* (``None``: not
+    saved), the last KAS spawn on *last*, and a spawn started now taking the engine
+    when *next_bundle*."""
+    from kiro_crew.acp import kas_route
+    from kiro_crew.config import loader_document
+
+    cfg.kas_bundle = bool(saved)
+    monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
+    monkeypatch.setattr(loader_document, "kas_bundle_declared", lambda: saved is not None)
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", last)
+    monkeypatch.setattr(
+        kas_bundle, "kas_route", lambda *a, **k: kas_route.KasRoute(bundle=next_bundle)
+    )
+    return _body(await handler.api_kas_bundle_status(_FakeRequest()))["restart_pending"]
+
+
+@pytest.mark.asyncio
+async def test_no_restart_is_pending_when_nothing_changed_since_start(cfg, monkeypatch):
+    """The saved engine is the one the last KAS process started on: nothing waits."""
+    from kiro_crew.acp.kas_route import REASON_CONFIGURED, RELAY, KasRoute
+
+    on_engine = KasRoute(bundle=True, reason=REASON_CONFIGURED)
+    assert await _restart_pending(cfg, monkeypatch, saved=True, last=on_engine) is False
+    assert await _restart_pending(cfg, monkeypatch, saved=False, last=RELAY) is False
+
+
+@pytest.mark.asyncio
+async def test_a_restart_is_pending_while_the_saved_engine_is_not_the_one_running(cfg, monkeypatch):
+    """Saved after a KAS process started on the other engine, and no restart since:
+    that process keeps its engine, in either direction. Saved off ends the engine
+    when a spawn started now takes kiro-cli."""
+    from kiro_crew.acp.kas_route import REASON_BUILD_DEFAULT, REASON_CONFIGURED, RELAY, KasRoute
+
+    assert await _restart_pending(cfg, monkeypatch, saved=True, last=RELAY) is True
+    for reason in (REASON_CONFIGURED, REASON_BUILD_DEFAULT):
+        on_engine = KasRoute(bundle=True, reason=reason)
+        assert (
+            await _restart_pending(cfg, monkeypatch, saved=False, last=on_engine, next_bundle=False)
+            is True
+        )
+
+
+@pytest.mark.asyncio
+async def test_no_restart_is_pending_after_the_restart(cfg, monkeypatch):
+    """A restarted gateway has started no KAS process, and its first one takes the
+    saved engine: nothing waits before it or after it."""
+    from kiro_crew.acp.kas_route import REASON_CONFIGURED, KasRoute
+
+    assert await _restart_pending(cfg, monkeypatch, saved=True, last=None) is False
+    on_engine = KasRoute(bundle=True, reason=REASON_CONFIGURED)
+    assert await _restart_pending(cfg, monkeypatch, saved=True, last=on_engine) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("saved", "reason", "next_bundle"),
+    [
+        (False, "no_kiro_cli", True),
+        (False, "configured", True),
+        (False, "build_default", True),
+        (False, "", True),
+        (True, "build_default", True),
+        (None, "", True),
+    ],
+    ids=[
+        "saved-off-no-kiro-cli",
+        "saved-off-configured-kiro-cli-absent",
+        "saved-off-build-default-kiro-cli-absent",
+        "saved-off-a-bots-own-kiro-cli-pin",
+        "saved-the-builds-own-pick",
+        "nothing-saved",
+    ],
+)
+async def test_no_restart_is_pending_where_a_restart_would_change_nothing(
+    cfg, monkeypatch, saved, reason, next_bundle
+):
+    """Saved off, the engine still runs where kiro-cli cannot, whatever reason the
+    last spawn recorded, and a restart keeps it; a last spawn on kiro-cli (a Bot's
+    own pin) is not the saved engine left running; saving the engine the build
+    already chose moves nothing; and with nothing saved, a route that moved on its
+    own (a sign-in) is not a saved change waiting."""
+    from kiro_crew.acp.kas_route import KasRoute
+
+    last = KasRoute(bundle=bool(reason), reason=reason)
+    assert (
+        await _restart_pending(cfg, monkeypatch, saved=saved, last=last, next_bundle=next_bundle)
+        is False
+    )
 
 
 @pytest.mark.asyncio

@@ -389,6 +389,7 @@ export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, s
   return (
     <div
       ref={containerRef}
+      data-fills-bubble=""
       className={`group my-2 transition-colors ${expanded ? 'fixed inset-4 z-[100] flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-2xl' : ''}`}
     >
       {!visible ? (

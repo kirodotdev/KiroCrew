@@ -116,7 +116,7 @@ class TestClassifyStopReason:
 
     def test_no_stop_reason_is_ever_an_unknown_success(self):
         """Anything the table does not know is `failed`, never `succeeded`."""
-        for reason in ("timeout", "max_tokens", "error", "ERROR: x", "end_turn "):
+        for reason in ("timeout", "max_turns", "error", "ERROR: x", "end_turn "):
             cls = classify_stop_reason(reason)
             assert cls.name == STOP_CLASS_FAILED and cls.known is False, reason
 

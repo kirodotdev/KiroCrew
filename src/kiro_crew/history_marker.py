@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import time as _time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -153,17 +154,10 @@ def mark_consolidated(
     # the cross-process lock only if the file (and the path for this key) is
     # still exactly what it read; otherwise it runs it again under the lock, so
     # a concurrent append or restore cannot be lost or redirect the write.
-    def build(path: Path, text: str | None) -> bytes | None:
-        if text is None:
+    def build(path: Path, head: str | None, rows: Callable[[], int]) -> bytes | None:
+        if not head:
             return None
-        lines = text.splitlines(keepends=True)
-        if not lines:
-            return None
-        meta = json.loads(lines[0])
-        # Reconcile the caller's absolute *offset* against the messages
-        # actually present now. Line 0 is the metadata line; every other
-        # non-blank line is a message.
-        msg_count = sum(1 for ln in lines[1:] if ln.strip())
+        meta = json.loads(head)
         current_generation = int(meta.get("rotation_generation", 0) or 0)
         if generation is not None and current_generation != generation:
             # Content changed since the snapshot (rotation or rewrite). The
@@ -178,7 +172,9 @@ def mark_consolidated(
                 key,
             )
             safe_offset = 0
-        elif offset > msg_count:
+        elif offset > (msg_count := rows()):
+            # Reconciles the caller's absolute *offset* against the messages
+            # actually present now: every non-blank line after line 0.
             # A rotation truncated the file during the await. Clamping to
             # ``msg_count`` would mark new, unread messages consolidated.
             logger.warning(
@@ -206,12 +202,11 @@ def mark_consolidated(
         # head remains; a stale sub-offset would seek into the next message.
         for _sub_key in _CONSOLIDATION_SUBOFFSET_META_KEYS:
             meta.pop(_sub_key, None)
-        lines[0] = json.dumps(meta) + "\n"
         # The helper fsyncs the whole file (an unsynced rename can come back
         # empty after power loss), keeps the mtime so housekeeping does not
         # reorder list_sessions, and invalidates the cache under the lock.
         # Bytes, so Windows does not turn LF into CRLF.
-        return "".join(lines).encode("utf-8")
+        return (json.dumps(meta) + "\n").encode("utf-8")
 
     rewrite_metadata_line(self, key, build)
 
@@ -233,13 +228,10 @@ def advance_consolidation_sub_offset(
     still equals *generation*, and ``last_consolidated`` still equals *offset*.
     """
 
-    def build(path: Path, text: str | None) -> bytes | None:
-        if text is None:
+    def build(path: Path, head: str | None, _rows: Callable[[], int]) -> bytes | None:
+        if not head:
             return None
-        lines = text.splitlines(keepends=True)
-        if not lines:
-            return None
-        meta = json.loads(lines[0])
+        meta = json.loads(head)
         current_generation = int(meta.get("rotation_generation", 0) or 0)
         if current_generation != generation:
             logger.info(
@@ -274,9 +266,61 @@ def advance_consolidation_sub_offset(
         for _acct_key in _CONSOLIDATION_META_KEYS:
             meta.pop(_acct_key, None)
         meta["updated_at"] = metadata_now_iso()
-        lines[0] = json.dumps(meta) + "\n"
         # Same synced, mtime-preserving bytes write as mark_consolidated.
-        return "".join(lines).encode("utf-8")
+        return (json.dumps(meta) + "\n").encode("utf-8")
+
+    rewrite_metadata_line(self, key, build)
+
+
+def prefs_position(self: ConversationLog, key: str) -> tuple[int, int] | None:
+    """``(window end, generation)`` the preference-only pass last completed, or None.
+
+    The threshold pass keeps its window in memory and reads this once per key, so a
+    gateway restart resumes where the last completed window ended instead of at the
+    ``last_consolidated`` marker. ``None`` when nothing was recorded, a value
+    cannot be read, or it was recorded under another ``rotation_generation`` (a
+    rotation or rewrite replaced the rows it counted); the caller then seeds the
+    window itself, under the same bound as a transcript that never recorded one.
+    """
+    meta = self._read_metadata(key)
+    position = _prefs_position_of(meta)
+    if position is None or position[1] != int(meta.get("rotation_generation", 0) or 0):
+        return None
+    return position
+
+
+def _prefs_position_of(meta: dict) -> tuple[int, int] | None:
+    try:
+        end = int(meta["prefs_consolidated"])
+        generation = int(meta["prefs_consolidated_generation"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if end < 0 or generation < 0:
+        return None
+    return end, generation
+
+
+def mark_prefs_consolidated(self: ConversationLog, key: str, end: int, generation: int) -> None:
+    """Record that the preference-only pass completed its window up to row *end*.
+
+    *generation* is the ``rotation_generation`` the pass's snapshot read. Nothing is
+    written when the transcript is gone, when its generation moved since (the rows
+    *end* counted were replaced), or when a later end is already recorded for the
+    same generation, so the position never moves back.
+    """
+
+    def build(path: Path, head: str | None, _rows: Callable[[], int]) -> bytes | None:
+        if not head:
+            return None
+        meta = json.loads(head)
+        if int(meta.get("rotation_generation", 0) or 0) != generation:
+            return None
+        stored = _prefs_position_of(meta)
+        if stored is not None and stored[1] == generation and stored[0] >= end:
+            return None
+        meta["prefs_consolidated"] = end
+        meta["prefs_consolidated_generation"] = generation
+        return (json.dumps(meta) + "\n").encode("utf-8")
 
     rewrite_metadata_line(self, key, build)
 
@@ -292,20 +336,21 @@ def unconsolidated_count(self: ConversationLog, key: str) -> int:
 
 
 def consolidation_counts(self: ConversationLog, key: str) -> tuple[int, int]:
-    """Return ``(total_messages, unconsolidated)`` from a SINGLE read.
+    """Return ``(total_messages, unconsolidated)`` from a SINGLE count.
 
     The consolidator's entry points need both: the unconsolidated count to
     decide there is anything to do, and the total as the extent
-    :meth:`consolidation_retry_state` compares the charged span against. Both
-    come from one ``_read_messages`` call so the eligibility check costs no
-    additional transcript read on the event loop.
+    :meth:`consolidation_retry_state` compares the charged span against.
 
-    This reads through the message cache on purpose, unlike
-    :meth:`unconsolidated_count`: the idle sweep calls it on the event loop
-    every tick for each tracked session, so a warm entry keeps that a cache
-    hit instead of a full stream of the file per tick.
+    A transcript the message cache can hold is read through it, so a later
+    read of the same rows is a hit. One too big to cache is counted with
+    :meth:`_count_messages`, which keeps no rows, so it is not parsed into
+    memory just to learn its length.
     """
-    total = len(self._read_messages(key))
+    if self._read_projection._too_big_to_cache(key, chained=False):
+        total = self._count_messages(key)
+    else:
+        total = len(self._read_messages(key))
     return total, max(0, total - self.consolidated_offset(key))
 
 

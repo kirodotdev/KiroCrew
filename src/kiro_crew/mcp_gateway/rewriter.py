@@ -122,7 +122,9 @@ _FINGERPRINT_NAME = ".rewrite-fingerprint"
 # 15: an agent's own server is wrapped only when its ``tools`` names it.
 # 16: unchanged launches inherit their pre-fold approval instead of a cached refusal.
 # 17: roots-requesting servers with vault references keep their gateway stubs.
-_FINGERPRINT_SCHEMA = 17
+# 18: a routed name's own folder decision wins over its alias twin's.
+# 19: a server that opts into the per-session label is not wrapped.
+_FINGERPRINT_SCHEMA = 19
 
 # The fingerprint inputs of the latest pass into each overlay directory, kept so
 # a caller can read the settings a pass was built from without a second scan.
@@ -645,6 +647,16 @@ def rewrite_agents(
         if observed_roots
         else frozenset()
     )
+    # The gateway start's pass records every launch with no review, so on that
+    # pass a launch that names the chat's folder stays per chat on every start,
+    # not only when it is first shared: only a ``not_used`` answer given for this
+    # launch routes it. That reads the declarations, so it runs only on a cache
+    # miss below; the specs are already in the cache key, and the answers it
+    # reads are added to it on every wrapping pass. The app refresh's probe and
+    # rewrite carry the start's ``auto`` policy (``_refresh_mcp_overlays``), so
+    # the live refresh wraps exactly what the start wrapped.
+    folder_pass = bool(configured_stub_set) and not getattr(approvals, "probe", False)
+    folder_census = folder_pass and getattr(approvals, "auto", False)
 
     # An install upgraded from an older release can still carry a settings
     # overlay at ``<overlay_dir>/../settings/mcp.json``; this pass never
@@ -737,6 +749,13 @@ def rewrite_agents(
     # Keep the configured roster and its managed launches fixed for live refresh;
     # observed roots only invalidate cached overlays, not the broker's policy.
     current_inputs["roots_excluded"] = sorted(roots_excluded)
+    if folder_pass:
+        # JSON-native (lists, not tuples): compared with the stored copy.
+        current_inputs["folder_answers"] = [
+            [list(pair) for pair in sorted((cwd_answers or {}).items())],
+            [list(pair) for pair in sorted((cwd_bindings or {}).items())],
+            sorted(folder_free or ()),
+        ]
     if approvals is not None:
         current_inputs["launch_approvals"] = approvals.digest()
     with _PASS_INPUTS_LOCK:
@@ -776,6 +795,18 @@ def rewrite_agents(
             return cached
     if approvals is not None:
         approvals.full_pass = True
+    if folder_census:
+        census = read_declarations(source_dir, mate_source_dir)
+        # A server that opted into the per-session label stays per chat on
+        # every start as well: a ``stub_overrides`` on recorded before the
+        # opt-in was declared must not pool a backend no chat's label can reach.
+        roots_excluded = (
+            roots_excluded
+            | census.folder_users(
+                configured_stub_set, folder_free, cwd_answers or {}, cwd_bindings or {}
+            )
+            | census.labelled_among(configured_stub_set)
+        )
 
     written: set[str] = set()
     # The ``name`` of every agent overlay this pass published: a crewmate whose
@@ -1045,6 +1076,11 @@ def rewrite_agents(
         # the pass. A source skipped above claims nothing, like one skipped for
         # bad content.
         overlay_keys_claimed.setdefault(overlay_key, overlay_name)
+        if path.parent == mate_source_dir:
+            from kiro_crew.mcp_gateway.folder_use import withhold_vault_launches
+
+            # The crewmate service specs: a session can write that folder.
+            withhold_vault_launches(approvals, spec)
         try:
             new_spec, wrapped = _rewrite_single_spec(
                 spec,
@@ -1144,7 +1180,12 @@ def rewrite_agents(
             # The agent loop's rewrite and publish, for one crewmate file. No
             # settings injection and no keep: a failure leaves no overlay, and
             # no sidecar of this crewmate either.
+            from kiro_crew.mcp_gateway.folder_use import withhold_vault_launches
+
             ledgered = set(written_sidecars.names)
+            # A crewmate file is agent-writable: read its vault servers from the
+            # very content this rewrite admits.
+            withhold_vault_launches(approvals, spec)
             try:
                 new_spec, wrapped = _rewrite_single_spec(
                     spec,
@@ -1523,6 +1564,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _admit_launch,
         _build_stub_entry,
         _hashable_args,
+        _kept_per_chat,
         _named_in_tools,
         _refusing_stub_entry,
         is_unpoolable,

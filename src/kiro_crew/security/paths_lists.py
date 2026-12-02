@@ -377,6 +377,11 @@ _CREW_SECRET_LEAVES: list[str] = [
     "browser-harness",
     # The optional channel SDKs the gateway imports (``sdk_extras``). Same fences.
     "extras",
+    # The computer-use driver runtime (``computer_use.driver_runtime.install.RUNTIME_LEAF``):
+    # the pinned desktop driver the gateway EXECUTES, its install record and private
+    # home, and the setup progress file. Same class as ``browser-harness``: READONLY
+    # in-sandbox, fenced from file tools so the driver and its record cannot be swapped.
+    "computer-use",
     # The Harness daemon's runtime directory: its IPC socket (the Windows port file
     # carries the IPC token), pid file and log (``browser_harness.supervisor``).
     # Whoever can open the socket drives the user's Chrome, so only the gateway may.
@@ -1129,6 +1134,20 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # shell, and this one covers the file-edit tool, which is present on every host
     # whether or not the OS sandbox is.
     f"{prefix}/decisions"
+    for prefix in _CREW_HOME_PREFIXES
+]
+
+
+_WRITE_PROTECTED_HOME_PATHS += [
+    # Worktree leftover receipts (``dashboard/handlers/worktree_leftovers``): a
+    # receipt authorizes the next worktree create for its branch to delete the
+    # directory at the derived path, so an agent that could write one could have
+    # the gateway delete the user's own folder. Readable (a path, a branch and an
+    # inode, no secret); there is no legitimate agent WRITE, the gateway writes it
+    # directly from its own cleanup. The directory is also mounted read-only in
+    # the sandbox (``sandbox._CREW_READONLY_LEAVES``); this entry covers the
+    # file-edit tool on a host with no OS sandbox.
+    f"{prefix}/worktree-leftovers"
     for prefix in _CREW_HOME_PREFIXES
 ]
 

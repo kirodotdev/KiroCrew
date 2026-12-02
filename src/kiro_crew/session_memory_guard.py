@@ -16,9 +16,10 @@ which:
 * picks ONE tree: the largest test-runner tree (tier 1), else the largest tree
   rooted at a shell the agent process itself started (tier 2), never one under :data:`TREE_FLOOR_MB`, preferring a
   session not stopped in the last :data:`COOLDOWN_SECS`;
-* on Linux stops it leaf first through ``terminate_pids_pinned`` (SIGTERM, SIGKILL
-  after :data:`GRACE_SECS`), which re-identifies each pid before signalling it;
-  elsewhere it stops nothing, because the pinned terminator signals nothing there;
+* on Linux with pidfd support stops it leaf first through ``terminate_pids_pinned``
+  (SIGTERM, SIGKILL after :data:`GRACE_SECS`), which re-identifies each pid before
+  signalling it; elsewhere it stops nothing, because the pinned terminator signals
+  nothing there;
 * writes one log line, and hands the owning chat's notice and, for a stop, the
   ledger summary to ``SessionManager.on_memory_guard_stop``.
 
@@ -36,7 +37,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.session_pid_harness import (
     _MANAGED_AGENT_RUNTIME_BASENAMES,
     _argv_tokens,
@@ -220,8 +221,9 @@ def scan_host(
 
 
 def can_stop_trees() -> bool:
-    """Whether this host can stop a tree: the pinned terminator signals on Linux only."""
-    return platform_compat.IS_LINUX is True
+    """Whether this host can stop a tree: the pinned terminator signals only through a
+    Linux pidfd, which a kernel before 5.3 or a seccomp filter refuses."""
+    return platform_compat.IS_LINUX is True and _process_group_supervisor.can_reap()
 
 
 def is_test_runner(cmdline: bytes) -> bool:

@@ -29,8 +29,16 @@ vi.mock('../components/AppIcon', () => ({
 }))
 
 import AppDetailPage from '../pages/AppDetailPage'
+import { APP_MANIFEST_KEY } from '../components/appstore/appManifest'
+import { i18nT } from '../i18n/t'
 
-function renderDetail(name = 'agent-worlds') {
+// A built-in whose catalog localises one use case and one setup line, the shape
+// the manifest below declares, so the page reads that copy from the catalog.
+const [BUILTIN_NAME, BUILTIN_KEYS] = Object.entries(APP_MANIFEST_KEY).find(
+  ([, keys]) => keys.useCases.length === 1 && keys.configuration.length === 1,
+)!
+
+function renderDetail(name = BUILTIN_NAME) {
   // `useTrustGate` invalidates the ['trusted-apps'] / ['apps'] queries after a
   // grant, so it needs a QueryClient in scope. The app root always provides
   // one; the harness has to as well.
@@ -51,23 +59,23 @@ function renderDetail(name = 'agent-worlds') {
 // feed, with icon/hero metadata living on the manifest (preserved via
 // AppManifest.extra on the backend).
 const BUILTIN = {
-  name: 'agent-worlds',
+  name: BUILTIN_NAME,
   version: '1.0.0',
-  displayName: 'Agent Worlds',
+  displayName: 'Fixture App',
   enabled: false,
   origin: 'builtin',
   resources: 'gateway',
   lifecycle: 'locked',
   installed: true,
   manifest: {
-    displayName: 'Agent Worlds',
-    description: 'Visualize your agents in interactive pixel-art scenes',
-    iconUrl: '/app-assets/worlds/icon.svg',
-    heroImage: '/app-assets/worlds/hero-light.svg',
-    heroImageDark: '/app-assets/worlds/hero-dark.svg',
+    displayName: 'Fixture App',
+    description: 'A built-in app used as a fixture',
+    iconUrl: '/app-assets/fixture-app/icon.svg',
+    heroImage: '/app-assets/fixture-app/hero-light.svg',
+    heroImageDark: '/app-assets/fixture-app/hero-dark.svg',
     useCases: ['raw use case'],
     configuration: ['raw configuration'],
-    ui: { pages: [{ route: '/worlds', label: 'Worlds', icon: 'Gamepad2' }] },
+    ui: { pages: [{ route: `/${BUILTIN_NAME}`, label: 'Fixture', icon: 'Package' }] },
   },
 }
 
@@ -88,7 +96,7 @@ describe('AppDetailPage — built-in icon/hero resolution', () => {
     renderDetail()
 
     const icon = await screen.findByTestId('app-icon')
-    expect(icon.getAttribute('data-icon-url')).toBe('/app-assets/worlds/icon.svg')
+    expect(icon.getAttribute('data-icon-url')).toBe('/app-assets/fixture-app/icon.svg')
   })
 
   it('renders the hero banner from the manifest heroImage (light theme)', async () => {
@@ -96,7 +104,7 @@ describe('AppDetailPage — built-in icon/hero resolution', () => {
     renderDetail()
 
     await screen.findByTestId('app-icon')
-    const hero = document.querySelector('img[src="/app-assets/worlds/hero-light.svg"]')
+    const hero = document.querySelector('img[src="/app-assets/fixture-app/hero-light.svg"]')
     expect(hero).not.toBeNull()
   })
 
@@ -106,25 +114,25 @@ describe('AppDetailPage — built-in icon/hero resolution', () => {
 
     expect(await screen.findByText('Use cases')).toBeInTheDocument()
     expect(screen.getByText('Configuration')).toBeInTheDocument()
-    expect(screen.getByText(/second-screen view of live agents/)).toBeInTheDocument()
-    expect(screen.getByText(/no credentials or external service/)).toBeInTheDocument()
+    expect(screen.getByText(i18nT(BUILTIN_KEYS.useCases[0]))).toBeInTheDocument()
+    expect(screen.getByText(i18nT(BUILTIN_KEYS.configuration[0]))).toBeInTheDocument()
   })
 
   it('shows no hero banner when the built-in ships no hero image', async () => {
     getApp.mockResolvedValue({
       ...BUILTIN,
       manifest: {
-        displayName: 'Agent Worlds',
+        displayName: 'Fixture App',
         description: 'no hero here',
-        iconUrl: '/app-assets/worlds/icon.svg',
-        ui: { pages: [{ route: '/worlds', label: 'Worlds', icon: 'Gamepad2' }] },
+        iconUrl: '/app-assets/fixture-app/icon.svg',
+        ui: { pages: [{ route: `/${BUILTIN_NAME}`, label: 'Fixture', icon: 'Package' }] },
       },
     })
     renderDetail()
 
     await screen.findByTestId('app-icon')
     // Icon still resolves, but no hero <img> is present.
-    expect(document.querySelector('img[src^="/app-assets/worlds/hero"]')).toBeNull()
+    expect(document.querySelector('img[src^="/app-assets/fixture-app/hero"]')).toBeNull()
   })
 })
 

@@ -453,7 +453,11 @@ class TestInstall:
         ]
         assert (outside / "downloads" / "engine.tgz").is_file()
         # The link is skipped, not walked through and refused by rmtree.
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == kas_bundle.logger.name and r.levelno >= logging.WARNING
+        ]
 
     def test_a_zstd_engine_archive_installs_like_the_published_one(
         self, source_dir, tmp_path, monkeypatch

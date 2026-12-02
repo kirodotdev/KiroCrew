@@ -120,11 +120,17 @@ def _raise_taskkill_error(pid: int, rc: int, stderr: bytes) -> None:
     OSError with the stderr blob.
     """
     msg = (stderr or b"").decode("utf-8", "replace").strip() or f"taskkill rc={rc}"
+    exc: OSError
     if rc == 128:
-        raise ProcessLookupError(f"[taskkill rc=128] {msg}")
-    if rc in (1, 5):
-        raise PermissionError(f"[taskkill rc={rc}] {msg}")
-    raise OSError(f"[taskkill rc={rc}] {msg}")
+        exc = ProcessLookupError(f"[taskkill rc=128] {msg}")
+    elif rc in (1, 5):
+        exc = PermissionError(f"[taskkill rc={rc}] {msg}")
+    else:
+        exc = OSError(f"[taskkill rc={rc}] {msg}")
+    # The exit code as data, so an audit row records it without reading it
+    # back out of the message.
+    exc.taskkill_exit = rc  # type: ignore[attr-defined]
+    raise exc
 
 
 def kill_pid(pid: int, sig: int = SIGTERM) -> bool:
@@ -282,30 +288,60 @@ def kill_process_tree_pinned(
     """
     if not IS_WINDOWS:
         return kill_process_tree(pid, sig)
-    try:
-        key = (pid, int(expected_start_time))
-    except (TypeError, ValueError):
+    state = _pin_windows_tree_root(pid, expected_start_time)
+    if state is None:
         return False
-    state = reserve_windows_tree_cleanup(key)
     with state.lock:
         if state.retired:
             return state.root_pid > 0
-        if not state.handles:
-            try:
-                handle = open_process_termination_handle(pid, expected_start_time)
-            except BaseException:
-                release_windows_tree_reservation(state)
-                raise
-            if handle is None:
-                release_windows_tree_reservation(state)
-                return False
-            state.root_pid = pid
-            state.handles[pid] = handle
         state.retire_app_tracking |= app_tracking
         with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
-            _PENDING_WINDOWS_TREE_CLEANUPS[key] = state
+            _PENDING_WINDOWS_TREE_CLEANUPS[state.key] = state
     drained, _ = _advance_owned_windows_tree(state)
     return drained
+
+
+def pin_windows_process_tree(pid: int, expected_start_time: str) -> bool:
+    """Admit *pid*'s Windows tree for cleanup with its root pinned, signalling nothing.
+
+    For a root that is still running: the admitted tree is what a Job handed to
+    ``apply_job_limits`` or ``assign_windows_tree_job`` is kept by, so a later
+    :func:`kill_process_tree_pinned` on the same identity reuses this pin and ends
+    the Job after its drain. The tree is NOT queued for maintenance retry, which
+    would drain a live root. Returns False on POSIX, when the identity cannot be
+    pinned, or when the cleanup reservation is refused (never raises for those).
+    """
+    if not IS_WINDOWS:
+        return False
+    try:
+        state = _pin_windows_tree_root(pid, expected_start_time)
+    except OSError as exc:  # WindowsCleanupCapacityError included
+        logger.warning("pid %d tree not admitted for cleanup: %s", pid, exc)
+        return False
+    return state is not None and not state.retired
+
+
+def _pin_windows_tree_root(pid: int, expected_start_time: str) -> Any:
+    """Return the admitted cleanup state for *pid* with its root handle pinned, or None."""
+    try:
+        key = (pid, int(expected_start_time))
+    except (TypeError, ValueError):
+        return None
+    state = reserve_windows_tree_cleanup(key)
+    with state.lock:
+        if state.retired or state.handles:
+            return state
+        try:
+            handle = open_process_termination_handle(pid, expected_start_time)
+        except BaseException:
+            release_windows_tree_reservation(state)
+            raise
+        if handle is None:
+            release_windows_tree_reservation(state)
+            return None
+        state.root_pid = pid
+        state.handles[pid] = handle
+    return state
 
 
 def kill_pid_pinned(pid: int, expected_start_time: str, sig: int = SIGTERM) -> bool:
@@ -659,6 +695,9 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
     (``proc.returncode is not None``) is skipped: its pid may have been
     recycled onto a different process, and the pid-scoped ``kill()`` below is
     harmless because the handle refers to a child that has already exited.
+    The pid-scoped ``kill()`` is only the fallback for a tree kill that was
+    skipped or failed; after a successful one it would race asyncio's child
+    watcher for the reap (see the comment at the call).
 
     The reap goes through ``communicate()`` rather than ``wait()`` so the
     pipes are drained: ``wait_for`` already cancelled the original
@@ -684,6 +723,7 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
         # reach a stranger's tree. A child that has not been reaped yet still
         # owns its pid. This is the same ``reaped=proc.returncode is not None``
         # test ``_isolated_group_of_live_child`` / ``terminate_and_reap`` use.
+        tree_killed = False
         if proc.returncode is None and not _shares_own_process_group(proc.pid):
             # Bare-name lookup resolves through this module's namespace at
             # call time, where a patch of ``kiro_crew.platform_compat.
@@ -691,8 +731,16 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
             # so tests still intercept the tree kill.
             with contextlib.suppress(Exception):
                 await kill_process_tree_async(proc.pid, SIGKILL)
-        with contextlib.suppress(Exception):
-            proc.kill()
+                tree_killed = True
+        # The pid-scoped kill runs only when the tree kill did not: a group
+        # SIGKILL that succeeded already reached the leader. ``proc.kill()``
+        # goes through ``Popen.send_signal``, which polls first, and that
+        # ``waitpid`` can reap the just-killed child before asyncio's own
+        # child watcher does; the watcher then logs "Unknown child process"
+        # and reports returncode 255 instead of -SIGKILL.
+        if not tree_killed:
+            with contextlib.suppress(Exception):
+                proc.kill()
         with contextlib.suppress(Exception, asyncio.TimeoutError):
             await asyncio.wait_for(
                 proc.communicate(),

@@ -28,6 +28,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import token_auth_sessionless as _sessionless
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.session_control_parts.caller_access import _created_by_other
 from kiro_crew.executors import local_auth_executor
 from kiro_crew.sel import sel
 
@@ -47,6 +48,10 @@ OWN_SLOT_ROUTES: frozenset[tuple[str, str]] = frozenset(
 #: handlers compare the session they are about to act on with it
 #: (:func:`rebound_refusal`), so a slot rebound while they await is refused.
 OWN_SESSION_KEY = "sandboxed_internal_caller.own_session"
+
+#: Request key for the ``cron:`` creator a cron was admitted as; a slot replaced
+#: under the same key while the request awaits does not name it, so it is refused.
+OWN_CREATOR_KEY = "sandboxed_internal_caller.own_creator"
 
 
 class SessionRebound(Exception):
@@ -123,15 +128,24 @@ async def own_slot_route_refusal(
     if slot is not None and effective_session_key(slot) == session:
         request[OWN_SESSION_KEY] = session
         return None
+    if slot is not None and session.startswith("cron:") and not _created_by_other(slot, session):
+        # A script cron's own slots are the ones it opened (``cron_creator_admission``).
+        request[OWN_SESSION_KEY] = effective_session_key(slot)
+        request[OWN_CREATOR_KEY] = session
+        return None
     _audit(request, session, "not the caller's own session")
     return not_own_session()
 
 
-def rebound_refusal(request: Any, target_key: str) -> web.Response | None:
+def rebound_refusal(request: Any, target_key: str, slot: Any = None) -> web.Response | None:
     """Refuse acting on *target_key* when the checkpoint held this request to another
-    session; ``None`` for every request it did not hold."""
+    session, or on a *slot* a cron admitted as its creator did not create; ``None``
+    for every request it did not hold."""
     pinned = request.get(OWN_SESSION_KEY)
-    if not pinned or target_key == pinned:
+    if not pinned:
+        return None
+    creator = request.get(OWN_CREATOR_KEY)
+    if target_key == pinned and not (creator and _created_by_other(slot, creator)):
         return None
     _audit(request, pinned, "the slot was rebound to another session")
     return not_own_session()

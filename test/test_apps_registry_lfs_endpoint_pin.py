@@ -145,20 +145,55 @@ async def test_the_checkout_smudge_step_sees_the_pinned_lfs_url(tmp_path, monkey
     assert seen == f"{_PUBLIC_URL}/info/lfs"
 
 
+def _git_lfs_that_runs_under_an_isolated_home(home) -> str | None:
+    """The first ``git-lfs`` on PATH that answers ``version`` with ``home`` as HOME.
+
+    A toolbox or version-manager shim ahead of the real binary picks its tool from
+    HOME, so under the test's isolated HOME it exits non-zero or never execs, while a
+    real git-lfs further down PATH still runs.
+    """
+    home.mkdir()
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home)}
+    for directory in env["PATH"].split(os.pathsep):
+        candidate = shutil.which("git-lfs", path=directory)
+        if candidate is None:
+            continue
+        try:
+            completed = subprocess.run(
+                # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- no shell; the argv is a git-lfs found on this process's own PATH and one fixed word
+                [candidate, "version"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=FALLBACK_TIMEOUT_SECS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if completed.returncode == 0:
+            return candidate
+    return None
+
+
 @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="real Git smudge filter run")
-@pytest.mark.skipif(shutil.which("git-lfs") is None, reason="git-lfs is not installed")
 @pytest.mark.asyncio
 async def test_git_lfs_in_the_smudge_step_ignores_the_repository_lfs_url(tmp_path, monkeypatch):
-    # The operator's HOME only for this one call, so a version-manager shim in front
-    # of git-lfs still resolves; GIT_CONFIG_GLOBAL stays os.devnull.
-    real_home = os.path.expanduser("~")
+    git_lfs = _git_lfs_that_runs_under_an_isolated_home(tmp_path / "probe-home")
+    if git_lfs is None:
+        pytest.skip("no git-lfs on PATH runs under an isolated HOME")
+    # The smudge step keeps the isolated HOME; the binary that runs there goes first
+    # on PATH so `git lfs` reaches it instead of a HOME-dependent shim.
+    lfs_bin = tmp_path / "lfs-bin"
+    lfs_bin.mkdir()
+    (lfs_bin / "git-lfs").symlink_to(git_lfs)
     seen = await _fetch_repo_with_hostile_lfsconfig(
         tmp_path,
         monkeypatch,
         "import os\n"
-        "out = subprocess.run(['git', 'lfs', 'env'], capture_output=True, text=True,"
-        f" env={{**os.environ, 'HOME': {real_home!r}}}).stdout\n"
-        "marker.write_text(next(l for l in out.splitlines() if l.startswith('Endpoint=')))",
+        "lfs = subprocess.run(['git', 'lfs', 'env'], capture_output=True, text=True,"
+        f" env={{**os.environ, 'PATH': {str(lfs_bin)!r} + os.pathsep + os.environ['PATH']}})\n"
+        "marker.write_text(next((l for l in lfs.stdout.splitlines() if l.startswith('Endpoint=')),"
+        " 'no Endpoint= line: ' + lfs.stdout + lfs.stderr))",
     )
     assert "127.0.0.1" not in seen
     assert seen.startswith("Endpoint=")

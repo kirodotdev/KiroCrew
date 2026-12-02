@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { McpServer, McpApplyChange } from '../types'
@@ -60,7 +60,20 @@ const switchOf = (name: string): HTMLElement => {
   return sw
 }
 
-const allOff = () => screen.getByTestId('mcp-all-off')
+const switchAll = () => screen.getByTestId('mcp-switch-all')
+
+/** A Switch all menu item, opening the menu first when it is closed. Radix opens a
+ *  dropdown on a primary-button pointerdown, as in AllTabsMenu.test.tsx. */
+const menuItem = (id: string): HTMLElement => {
+  if (!screen.queryByTestId(id)) {
+    act(() => { fireEvent.pointerDown(switchAll(), { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
+  }
+  return screen.getByTestId(id)
+}
+// The open menu hides the rest of the page from role queries, so close it first.
+const closeMenu = () => act(() => { fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' }) })
+
+const allOff = () => menuItem('mcp-all-off')
 
 /** The changes the one Apply sent, by server name. */
 async function applied(): Promise<Record<string, McpApplyChange>> {
@@ -100,7 +113,8 @@ describe('McpTab: All off stages every listed Kiro Crew switch off', () => {
     expect(switchOf('core')).toHaveAttribute('aria-checked', 'true')
     expect(switchOf('fresh-install')).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByText(/3 pending changes/)).toBeInTheDocument()
-    expect(allOff()).toBeDisabled()
+    expect(allOff()).toHaveAttribute('aria-disabled', 'true')
+    closeMenu()
     const sent = await applied()
     expect(Object.keys(sent).sort()).toEqual(['notes', 'old', 'weather'])
     expect(sent.weather.kirocrew).toBe(false)
@@ -129,18 +143,19 @@ describe('McpTab: All off stages every listed Kiro Crew switch off', () => {
     mockApi.mcpApply.mockReturnValue(new Promise(resolve => { finish = resolve }))
     renderTab()
     await screen.findByText('weather', { selector: 'code' }, ROW_WAIT)
-    expect(allOff()).not.toBeDisabled()
+    expect(allOff()).not.toHaveAttribute('aria-disabled')
+    closeMenu()
 
     fireEvent.click(switchOf('notes'))
     expect(screen.getByText(/1 pending change/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Apply/ }))
     await waitFor(() => expect(mockApi.mcpApply).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(allOff()).toBeDisabled())
+    await waitFor(() => expect(switchAll()).toBeDisabled())
 
     finish({ applied: 1 })
     await waitFor(() => expect(screen.queryByText(/1 pending change/)).toBeNull())
-    await waitFor(() => expect(allOff()).not.toBeDisabled())
+    await waitFor(() => expect(switchAll()).not.toBeDisabled())
     fireEvent.click(allOff())
-    expect(allOff()).toBeDisabled()
+    expect(allOff()).toHaveAttribute('aria-disabled', 'true')
   })
 })

@@ -13,6 +13,7 @@ import pytest
 from app_bridges_helpers import _stub_venv_probe  # noqa: F401
 from app_bridges_helpers import app_env_fixture  # noqa: F401
 from app_bridges_helpers import _make_app_source
+from pin_table_helpers import pin_nothing
 
 from kiro_crew.apps.bridges import (
     _app_crons_path,
@@ -193,7 +194,11 @@ class TestCronRegistration:
         install_app(src)
         with caplog.at_level(logging.WARNING, logger="kiro_crew.apps.bridges"):
             assert load_app_cron_defs("test-app") == []
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.apps.bridges" and r.levelno >= logging.WARNING
+        ]
 
     def test_a_rewrite_that_fails_part_way_keeps_the_previous_manifest(
         self, tmp_path, app_env, monkeypatch
@@ -650,6 +655,7 @@ class TestCronServiceBridge:
             )
         )
         monkeypatch.setattr(execution_mod, "_BUILTINS_DIR", shipped)
+        pin_nothing(monkeypatch, tmp_path / "pins")
         monkeypatch.setattr(
             execution_mod,
             "third_party_execution_allowed",

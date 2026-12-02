@@ -268,7 +268,7 @@ class FakeConvLog:
         self.titles: dict[str, str] = {}
         self.metadata: dict[str, dict] = {}
 
-    def append(self, key, role, text, agent=None, mid=None) -> None:
+    def append(self, key, role, text, agent=None, mid=None, ingested_images=()) -> None:
         self.appended.append((key, role, text))
 
     def set_title(self, key, title) -> None:

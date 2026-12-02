@@ -29,6 +29,7 @@ import MemoryFailuresCard from './MemoryFailuresCard'
 import MemberMemoryPanel from './MemberMemoryPanel'
 import MemoryPageShell from './memoryPage/MemoryPageShell'
 import MemoryList from './memoryPage/MemoryList'
+import { MEMORY_PAGE_POLL_MS, useReturnCount } from './memoryPage/useReturnCount'
 import MemoryDocCard from './MemoryDocCard'
 import Modal from '../../components/Modal'
 import { useConfirm } from '../../components/ConfirmDialog'
@@ -205,7 +206,19 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
     liveRead.current = null
     setStoreChanges(n => n + 1)
   }, [stores.dataUpdatedAt, stores.data])
-  const trigger = refreshTrigger + storeChanges
+  // A change made from a terminal sends no event, and a store list whose counts
+  // did not move can still hide a changed row: coming back to the page re-reads
+  // it all, and so does a page left open, on a timer. Neither re-reads under an
+  // open draft or a focused document editor (a pending read disables the editor
+  // and drops its focus); the draft closing, or the next tick once the editor
+  // has lost focus, catches up on what was held.
+  const [dirty, setDirty] = useState(false)
+  const returns = useReturnCount(MEMORY_PAGE_POLL_MS)
+  const [cues, setCues] = useState(0)
+  useEffect(() => {
+    if (!dirty && !(document.activeElement instanceof HTMLTextAreaElement)) setCues(returns)
+  }, [dirty, returns])
+  const trigger = refreshTrigger + storeChanges + cues
   const [store, setStore] = useState(() => {
     const selected = new URLSearchParams(window.location.search).get('store') || ''
     return selected === 'default' ? '' : selected
@@ -221,7 +234,6 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
   useEffect(() => {
     if (selectedStore !== undefined) setStore(selectedStore === 'default' ? '' : selectedStore)
   }, [selectedStore])
-  const [dirty, setDirty] = useState(false)
   useSidePanelLeaveGuard(() => !dirty || window.confirm(i18nT('memoryV2.leave_discard_explanation')), dirty)
   useEffect(() => {
     if (!dirty) return

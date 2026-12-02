@@ -3,10 +3,11 @@ import { screen, waitFor, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
 import MemoryTab from '../src/pages/overview/MemoryTab'
+import { pressMouse } from '../src/test/mousePress'
 
 /** Open one of the memory page's tabs. Radix selects a tab on a primary-button mousedown. */
 function openTab(name: 'Profile' | 'Settings') {
-  fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false })
+  pressMouse(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false })
 }
 
 describe('MemoryTab Integration Tests', () => {

@@ -48,7 +48,6 @@ describe('window.confirm ratchet (converted files)', () => {
   // undo candidate owned by #700. The ceiling may go DOWN, never up.
   it.each([
     ['pages/ArtifactDetailPage.tsx', 1],
-    ['apps/papyrus/PapyrusPage.tsx', 1],
   ])('%s keeps at most %i deferred window.confirm site(s)', (rel, ceiling) => {
     expect(count(rel as string)).toBeLessThanOrEqual(ceiling as number)
   })

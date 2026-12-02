@@ -1,12 +1,12 @@
-"""The design_tweak preview check and the deploy scans run the credential scan in linear time.
+"""The shared credential scanner and the deploy scans run the credential scan in linear time.
 
 The PEM branch of the credential pattern ends in a lazy full-block tail that reads to the end
 of the text when no END marker follows. A text that repeats the header paid that read once per
 header: quadratic. Every caller takes its matches from ``security.iter_credential_matches``,
 which never lets such a header reach the tail. The raw ``search`` is quadratic on a long ``eyJ``
 run too. These tests count the scans the full-block pattern runs, which does not depend on the
-clock, and pin that a real key is still refused and a quoted marker with no key body is still
-let through by the preview.
+clock, and pin that a real key is still found. ``security.iter_credential_matches`` is the
+scanner an app backend reads as ``backend_sdk.iter_credential_matches``.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.apps.builtins.design_tweak.backend import server
+from kiro_crew import security
 from kiro_crew.deploy import scan
 from kiro_crew.security import redaction
 
@@ -31,9 +31,9 @@ _ER = f"{_D}END RSA PRIVATE KEY{_D}"
 _BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
 
 
-def _preview(text: str) -> bool:
-    """The preview server's own check, on the real runtime module."""
-    return server._contains_credential(text.encode())
+def _shared(text: str) -> bool:
+    """Whether the shared scanner yields any match, walking every match it yields."""
+    return bool(list(security.iter_credential_matches(text)))
 
 
 def _scan(text: str) -> list[scan.Finding]:
@@ -72,12 +72,12 @@ def full_pattern(monkeypatch: pytest.MonkeyPatch) -> _CountingPattern:
 
 
 @pytest.mark.parametrize("headers", [500, 2_000, 8_000])
-def test_preview_never_runs_a_repeated_header_through_the_full_block_tail(
+def test_shared_scan_never_runs_a_repeated_header_through_the_full_block_tail(
     full_pattern: _CountingPattern, headers: int
 ) -> None:
     """No header is run through the pattern that reads on to an END marker, which is what
     made the raw scan quadratic. The raw ``finditer`` over the whole text counts as a run."""
-    _preview((_B + "\n") * headers)
+    _shared((_B + "\n") * headers)
     assert full_pattern.matches == 0
 
 
@@ -141,27 +141,21 @@ def test_both_callers_finish_a_large_text_of_repeated_headers() -> None:
     """Hang protection only: 3 MiB of unterminated headers did not finish under the raw
     pattern. The count tests above carry the linearity claim."""
     text = (_B + "\n") * (3 * 1024 * 1024 // (len(_B) + 1))
-    assert _preview(text) is False
+    _shared(text)
     assert _scan(text)
 
 
 def test_both_callers_still_refuse_a_real_private_key_block() -> None:
     block = f"{_BR}\n{_BODY}\n{_BODY}\n{_ER}\n"
-    assert _preview(block) is True
-    assert _preview(f"cert notes\n{block}trailing text") is True
+    assert _shared(block) is True
+    assert _shared(f"cert notes\n{block}trailing text") is True
     assert any(f.severity == "credential" for f in _scan(block))
 
 
 def test_both_callers_still_refuse_a_real_block_after_many_headers() -> None:
     text = (_B + "\n") * 1_000 + f"{_BR}\n{_BODY}\n{_ER}\n"
-    assert _preview(text) is True
+    assert _shared(text) is True
     assert any(f.severity == "credential" for f in _scan(text))
-
-
-def test_preview_still_allows_a_quoted_marker_with_no_key_body() -> None:
-    assert _preview(f"<p>Paste {_BR} here</p>") is False
-    assert _preview(f"{_B}\n") is False
-    assert _preview((_B + "\n") * 1_000) is False
 
 
 def test_deploy_scan_still_flags_a_quoted_marker() -> None:
@@ -173,5 +167,5 @@ def test_deploy_scan_still_flags_a_quoted_marker() -> None:
 
 def test_other_credentials_are_still_found_by_both_callers() -> None:
     text = "aws key AKIAIOSFODNN7EXAMPLE in a page"
-    assert _preview(text) is True
+    assert _shared(text) is True
     assert any(f.kind == "credential" for f in _scan(text))

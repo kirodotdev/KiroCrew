@@ -15,7 +15,6 @@ gate admits the owner without the handler doing real work.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,8 +25,11 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.apps.builtins.code_review_sage.tests.backend_routes_helpers import (
+    _load_routes_module,
+)
+
 _APP_ROOT = Path(__file__).resolve().parent.parent
-_ROUTES = _APP_ROOT / "backend" / "routes.py"
 if str(_APP_ROOT) not in sys.path:
     sys.path.insert(0, str(_APP_ROOT))
 
@@ -69,14 +71,6 @@ _SEAMS = [
 ]
 
 
-def _load_routes() -> Any:
-    spec = importlib.util.spec_from_file_location("sage_routes_owner_gate", str(_ROUTES))
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 @web.middleware
 async def _identity(request: web.Request, handler):
     request["user"] = request.headers.get("X-Test-User", _OWNER)
@@ -88,7 +82,7 @@ async def _call(
     method: str, path: str, handler: str, body: dict, headers: dict[str, str]
 ) -> tuple[int, dict, list[str]]:
     """Send one request through the real handler; return status, JSON, seams hit."""
-    routes = _load_routes()
+    routes = _load_routes_module()
     calls: list[str] = []
     patches: list[Any] = [mock.patch.object(routes, "is_app_enabled", lambda _name: True)]
     for name, owner in _SEAMS:

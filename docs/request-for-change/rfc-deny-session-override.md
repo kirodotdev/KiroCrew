@@ -73,8 +73,8 @@ one call, or the one session, and nothing more.
 `deny_waiver.deny_key_is_self_guard` names them, and they keep today's flat refusal:
 
 - every ungated self-protection floor, which has no catalog row and no opt-out:
-  `restart`, `update`, `gateway restart`, destructive `cloud` operations and
-  `skills authority-retire`;
+  `restart`, `update`, `gateway restart`, destructive `cloud` operations,
+  `skills authority-retire` and `cron remove`;
 - every argv self-protection floor the security spec lists: credential minting,
   process termination, the dev-mode attestation flag and the ssh-to-self escape;
 - every catalog rule of the `self-protection` or `credential-exfil` category,

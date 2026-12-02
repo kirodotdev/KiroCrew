@@ -6,7 +6,7 @@
  * `requiresRestart` shows the pill, and a hot field, an unknown path, and a
  * schema that has not loaded yet all show NOTHING.
  */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render } from '@testing-library/react'
 import { RestartRequiredBadge, SchemaRestartBadge, schemaRequiresRestart } from './RestartRequiredBadge'
 import type { SchemaEntry } from './resolveSettingRef'
@@ -19,6 +19,11 @@ vi.mock('./useConfigSchema', () => ({
   useConfigSchema: () => hookSchema,
   useConfigSchemaQuery: () => ({ schema: hookSchema, error: hookError }),
 }))
+
+beforeEach(() => {
+  hookSchema = undefined
+  hookError = null
+})
 
 function entry(path: string, requiresRestart?: boolean): SchemaEntry {
   return { path, type: 'string', ...(requiresRestart ? { requiresRestart } : {}) }

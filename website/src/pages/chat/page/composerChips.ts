@@ -180,6 +180,7 @@ export function useComposerChips({
     _pinShownModel,
     chipDefault.settingsDefault,
     chipDefault.agentPinned,
+    chipDefault.agentModel,
   )
   // True when the pin row would be a no-op: the agent already stores the
   // selected base model. 'auto' is the inherit spelling, never a stored pin.

@@ -29,7 +29,7 @@ from typing import Any
 from kiro_crew.agent_files import is_mate_service_agent
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.mate_config import MateConfigError, write_mate_spec
+from kiro_crew.mate_config import MateConfigError, mate_config_path, write_mate_spec
 from kiro_crew.mate_ledger_lock import ledger_lock
 from kiro_crew.mate_restriction_carry import _hold
 from kiro_crew.mate_spec_policy import SpecPolicyUncarried
@@ -84,7 +84,7 @@ def _carries_hold_asks(mate_file: Any) -> bool:
 def _file_carries_hold_asks(name: str) -> bool:
     """:func:`_carries_hold_asks` for Bot *name*'s file; False when it cannot be read."""
     try:
-        doc = json.loads((paths_mod.mate_agents_dir() / f"{name}.json").read_text(encoding="utf-8"))
+        doc = json.loads(mate_config_path(name).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return _carries_hold_asks(doc)
@@ -222,7 +222,7 @@ def _rewrite(
     from kiro_crew.mate_held_rules import HELD_KEY, _bundle_beside_rules
     from kiro_crew.mate_mount_repair import _old_agent
 
-    path = paths_mod.mate_agents_dir() / f"{name}.json"
+    path = mate_config_path(name)
     try:
         mate_file = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

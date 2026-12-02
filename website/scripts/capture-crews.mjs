@@ -47,10 +47,7 @@ async function main() {
     if (page) await page.close()
     page = await context.newPage()
     logPageProblems(page)
-    await stubDashboardApi(page, { theme, extra })
-    await page.addInitScript((entries) => {
-      for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v)
-    }, seedState(crewUi, ui))
+    await stubDashboardApi(page, { theme, extra, localStorageEntries: seedState(crewUi, ui) })
     await page.goto(`${base}/issue-radar`, { waitUntil: 'domcontentloaded' })
     // Wait on a REAL locator — a blank page must fail loudly, not silently
     // produce an empty screenshot.

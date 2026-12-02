@@ -858,6 +858,95 @@ describe('GitPanel log route outage', () => {
   })
 })
 
+describe('GitPanel dubious ownership (#44940)', () => {
+  // git's own refusal of a repository another user owns. The cause is repo-level,
+  // so the status and log routes refuse together with one code; each half names
+  // the cause and git's safe.directory setting, untitled like an outage, and
+  // keeps its Retry, because trusting the folder is the user's own git config.
+  const serverMessage =
+    "git refuses this repository because another user owns it (see git's safe.directory setting)"
+  const dubious = () =>
+    Object.assign(new Error(serverMessage), {
+      body: JSON.stringify({ error: serverMessage, code: 'git_dubious_ownership' }),
+    })
+
+  it('names the refusal and safe.directory in the changes and history notices', async () => {
+    recordError({ source: 'api', message: serverMessage, code: 'git_dubious_ownership' })
+    H.api.projectGitStatus.mockRejectedValue(dubious())
+    H.api.projectGitLog.mockRejectedValue(dubious())
+
+    mount()
+
+    const copy = i18next.t('components.gitPanel.dubious_ownership')
+    expect(copy).toMatch(/safe\.directory/)
+    const statusNotice = await screen.findByTestId('git-panel-status-error')
+    const logNotice = await screen.findByTestId('git-panel-log-error')
+    for (const notice of [statusNotice, logNotice]) {
+      expect(notice).toHaveTextContent(copy)
+      expect(notice).not.toHaveTextContent(serverMessage)
+      expect(notice).not.toHaveTextContent(i18next.t('components.gitPanel.status_failed'))
+      expect(notice).not.toHaveTextContent(i18next.t('components.gitPanel.log_failed'))
+      expect(notice.querySelector('strong')).toBeNull()
+    }
+    expect(screen.queryByTestId('git-panel-filter-refused')).toBeNull()
+    expect(within(statusNotice).getByTestId('git-panel-status-retry')).toBeEnabled()
+    expect(within(logNotice).getByTestId('git-panel-log-retry')).toBeEnabled()
+    expect(
+      screen.getByRole('button', { name: i18next.t('components.gitPanel.refresh') }),
+    ).toBeEnabled()
+    // The hand-off still carries the structured report with the code.
+    await userEvent.click(within(statusNotice).getByRole('button', { name: /ask the agent/i }))
+    expect(consumeChatHandoff()).toContain('git_dubious_ownership')
+  })
+
+  it('re-reads the history once the status route recovers from the refusal', async () => {
+    // The status poll clears itself once the folder is trusted; the log has no
+    // interval, so its cached refusal would otherwise outlive the cause.
+    H.api.projectGitStatus
+      .mockRejectedValueOnce(dubious())
+      .mockRejectedValueOnce(dubious())
+      .mockResolvedValue({ repo: true, repoRoot: PROJECT, branch: 'main', files: [] })
+    H.api.projectGitLog
+      .mockRejectedValueOnce(dubious())
+      .mockRejectedValueOnce(dubious())
+      .mockResolvedValue({ repo: true, commits: [] })
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <GitPanel projectDir={PROJECT} section={{ label: PROJECT, defaultOpen: true }} />
+      </QueryClientProvider>,
+    )
+
+    await screen.findByTestId('git-panel-status-error')
+    await screen.findByTestId('git-panel-log-error')
+    const logBefore = H.api.projectGitLog.mock.calls.length
+    // The status poll's own re-read, with no Retry click: a click refetches
+    // the log itself and would pass whether or not the recovery effect fires.
+    await act(() => queryClient.invalidateQueries({ queryKey: ['git-status', PROJECT] }))
+
+    await waitFor(() => expect(screen.queryByTestId('git-panel-status-error')).toBeNull())
+    await waitFor(() => expect(H.api.projectGitLog.mock.calls.length).toBeGreaterThan(logBefore), {
+      timeout: LOG_REFETCHED,
+    })
+    await waitFor(() => expect(screen.queryByTestId('git-panel-log-error')).toBeNull())
+  })
+
+  it('leaves every other coded outage on its own copy', async () => {
+    H.api.projectGitStatus.mockRejectedValue(
+      Object.assign(new Error('STATUS-OUTAGE'), {
+        body: JSON.stringify({ error: 'STATUS-OUTAGE', code: 'git_status_unavailable' }),
+      }),
+    )
+
+    mount()
+
+    const notice = await screen.findByTestId('git-panel-status-error')
+    expect(notice).not.toHaveTextContent(i18next.t('components.gitPanel.dubious_ownership'))
+    expect(notice).toHaveTextContent(i18next.t('components.gitPanel.status_failed'))
+  })
+})
+
 describe('GitPanel request-error retry', () => {
   // The Refresh icon beside the header and the in-notice action read as two
   // different retries, so each request-error notice carries its own "Retry"

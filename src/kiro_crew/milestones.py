@@ -46,6 +46,7 @@ from typing import Any, Literal
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
 from kiro_crew.metrics.events import emit_counter
+from kiro_crew.metrics.feature_usage import record_onboarding_step
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
 from kiro_crew.user_json import loads_user_json
 
@@ -75,6 +76,10 @@ M_MARK_ALL_DONE = "kirocrew.milestone.mark_all_done"
 M_PANEL_OPENED = "kirocrew.milestone.panel_opened"
 M_NOTICE_SHOWN = "kirocrew.milestone.notice_shown"
 M_FEATURES_COMPLETED = "kirocrew.milestone.features_completed"
+
+#: The event for the first message a person sends on this install. Not a metric
+#: name: :func:`_emit` hands it to ``record_onboarding_step`` as first run's last step.
+_FIRST_MESSAGE = "first_message"
 
 # ── Recommendation attribution ──
 #
@@ -589,6 +594,13 @@ def _op_count(milestone_id: str) -> Op:
         _mark_reached(st, row, "event", now, events)
         if not was_complete and _features_complete(st):
             _features_completed_event(st, events)
+        # The counter is this install's own record of its first message, so a
+        # restart never counts it again.
+        # shortcut: an install that has sent no message since messages were first
+        # counted reads as new on its next one; tell them apart in the backfill
+        # if such installs show up in the count.
+        if milestone_id == "turns-sent" and st["counters"][milestone_id]["count"] == 1:
+            events.append((_FIRST_MESSAGE, {}))
 
     return apply
 
@@ -669,6 +681,9 @@ def closed_attrs(attrs: dict[str, Any]) -> dict[str, str | int | bool | float]:
 def _emit(name: str, attrs: dict[str, Any]) -> None:
     """Emit one milestone counter with closed attributes. Never raises."""
     try:
+        if name == _FIRST_MESSAGE:
+            record_onboarding_step("first_message", "done")
+            return
         emit_counter(name, closed_attrs(attrs))
     except Exception:
         logger.debug("milestone metric %s failed", name, exc_info=True)

@@ -118,7 +118,7 @@ class TestRemintKeepsTheStoredFolder:
     ) -> None:
         from kiro_crew.dashboard.cron_inject import (
             inject_cron_result_to_dashboard,
-            stored_cron_folder,
+            stored_cron_line,
         )
 
         state = _closed_tab(tmp_path, monkeypatch)
@@ -128,7 +128,7 @@ class TestRemintKeepsTheStoredFolder:
             _job(),
             "run two",
             history=log.read_messages("cron:job42"),
-            stored_folder=await stored_cron_folder(state, "job42"),
+            stored_line=await stored_cron_line(state, "job42"),
         )
         slot = state.get_slot("cron-job42")
         assert slot is not None and slot.folder_id == FOLDER
@@ -195,25 +195,78 @@ class TestRemintKeepsTheStoredFolder:
 
         state = _closed_tab(tmp_path, monkeypatch)
         found = state.get_or_create_slot("cron-job42")  # dragged out to the root
-        slot = _bind_cron_slot(state, _job(), [], [], stored_folder=FOLDER)
+        slot = _bind_cron_slot(state, _job(), [], [], stored_line={"folder_id": FOLDER})
         assert slot is found and slot.folder_id == ""
 
     @pytest.mark.asyncio
     async def test_a_tab_found_in_the_table_reads_nothing(self, tmp_path, monkeypatch) -> None:
-        from kiro_crew.dashboard.cron_inject import stored_cron_folder
+        from kiro_crew.dashboard.cron_inject import stored_cron_line
 
         state = _closed_tab(tmp_path, monkeypatch)
         state.get_or_create_slot("cron-job42")
-        assert await stored_cron_folder(state, "job42") == ""
+        assert await stored_cron_line(state, "job42") == {}
 
     @pytest.mark.asyncio
     async def test_an_unreadable_line_answers_no_folder(self, tmp_path, monkeypatch) -> None:
-        from kiro_crew.dashboard.cron_inject import stored_cron_folder
+        from kiro_crew.dashboard.cron_inject import stored_cron_line
 
         state = _closed_tab(tmp_path, monkeypatch)
         log = state.conversation_log
         monkeypatch.setattr(log, "get_metadata_status", MagicMock(side_effect=OSError("disk")))
-        assert await stored_cron_folder(state, "job42") == ""
+        assert await stored_cron_line(state, "job42") == {}
+
+
+def _mark_closed_tab(state: DashboardState) -> None:
+    """Give the closed ``cron:job42`` line a pin, a known tag and a colour."""
+    log = state.conversation_log
+    state._tags = [{"id": "tag00001", "name": "daily"}]
+    log.update_metadata(
+        "cron:job42",
+        {"pinned": True, "tags": ["tag00001"], "color_index": 3, "color_hex": "#a1b2c3"},
+    )
+
+
+def _assert_marked(state: DashboardState) -> None:
+    slot = state.get_slot("cron-job42")
+    assert slot is not None
+    assert (slot.pinned, slot.tags, slot.color_index, slot.color_hex) == (
+        True,
+        ["tag00001"],
+        3,
+        "#a1b2c3",
+    )
+    meta = state.conversation_log.get_metadata("cron:job42")
+    assert meta["pinned"] is True and meta["tags"] == ["tag00001"]
+    assert meta["color_index"] == 3 and meta["color_hex"] == "#a1b2c3"
+
+
+class TestRemintKeepsTheStoredMarks:
+    @pytest.mark.asyncio
+    async def test_run_start_keeps_the_pin_tags_and_colour(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.dashboard.cron_inject import ensure_cron_slot
+
+        state = _closed_tab(tmp_path, monkeypatch)
+        _mark_closed_tab(state)
+        await ensure_cron_slot(state, _job())
+        _save_run(state, "run two")
+        _assert_marked(state)
+
+    @pytest.mark.asyncio
+    async def test_to_chat_for_a_deleted_job_keeps_the_pin_tags_and_colour(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from kiro_crew.dashboard.handlers.cron import api_cron_to_chat
+
+        state = _closed_tab(tmp_path, monkeypatch)
+        _mark_closed_tab(state)
+        app = web.Application()
+        app["state"] = state
+        app.router.add_post("/api/crons/{job_id}/to-chat", api_cron_to_chat)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/crons/job42/to-chat")
+            assert resp.status == 200
+        assert _flush(state)
+        _assert_marked(state)
 
 
 class TestToChat:
@@ -240,9 +293,10 @@ class TestToChat:
             "the brief",
             history=ANY,
             dismissed=ANY,
-            stored_folder=FOLDER,
+            stored_line=ANY,
             include_prompt=False,
         )
+        assert inject.call_args.kwargs["stored_line"]["folder_id"] == FOLDER
 
     @pytest.mark.asyncio
     async def test_to_chat_for_a_deleted_job_files_the_tab_back(
@@ -302,4 +356,4 @@ class TestGatewayDelivery:
             ),
             PLACEMENT_CEILING_SECS,
         )
-        assert inject.call_args.kwargs["stored_folder"] == FOLDER
+        assert inject.call_args.kwargs["stored_line"] == {"folder_id": FOLDER}

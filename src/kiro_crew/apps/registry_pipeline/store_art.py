@@ -54,6 +54,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.caches import (
     _EXTERNAL_REGISTRY_CACHE_TTL,
@@ -416,9 +417,9 @@ def _store_art_cache_path(entry: dict[str, Any], asset_path: str) -> Path | None
     # a file outside the blob cache.
     try:
         resolved_root = cache_root.resolve()
-        resolved = cache_path.resolve()
+        resolved = platform_compat.resolve_refusing_loops(cache_path)
     except (OSError, RuntimeError):
-        # ``RuntimeError`` is what non-strict ``Path.resolve`` raises for a
+        # ``RuntimeError`` is what ``resolve_refusing_loops`` raises for a
         # symlink loop under the cache root; a loop is an escape, so it fails
         # closed like every other one instead of surfacing as a 500.
         return None

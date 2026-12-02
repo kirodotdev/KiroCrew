@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api, type KasBundleStatus } from '../api/client'
 import type { KiroPrerequisiteStatus } from '../api/client/onboarding'
 import { useKasLoginStatus } from '../hooks/useKasLogin'
+import { reportOnboardingStep, type OnboardingStartAction } from '../lib/onboardingTelemetry'
 import FirstRunHarnessSetup from './FirstRunHarnessSetup'
 import KasLoginGate from './KasLoginGate'
 
@@ -119,9 +120,24 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
   const signIn = useKasLoginStatus({ enabled: held && needed.current === 'sign-in' })
   const through = !held || (needed.current === 'sign-in'
     && (signIn.data?.authenticated === true || (signIn.isError && !signIn.data)))
+  // How the person got past the first page, counted once per page load: the
+  // first way past it is the answer ("Start chatting" after a saved pick is not
+  // a second one). An admission the person did not choose reports nothing.
+  const reported = useRef(false)
+  const answer = useCallback((action: OnboardingStartAction) => {
+    if (reported.current) return
+    reported.current = true
+    reportOnboardingStep({ step: 'start', action })
+  }, [])
+  // Only a sign-in made on this screen is an answer: a status that was never
+  // seen signed out here is a stored sign-in, which no one chose on this page.
+  const sawSignedOut = useRef(false)
+  if (held && signIn.data?.authenticated === false) sawSignedOut.current = true
+  const signedInHere = held && through && signIn.data?.authenticated === true && sawSignedOut.current
   useEffect(() => {
+    if (signedInHere) answer('sign_in')
     if ((answered && !held) || (held && through)) admit()
-  }, [answered, held, through, admit])
+  }, [answered, held, through, signedInHere, answer, admit])
   const waiting = undecided || (reading && !answered)
   const early = useQuery<KasBundleStatus>({
     queryKey: EARLY_BUNDLE_QUERY_KEY,
@@ -149,8 +165,8 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
         <div style={{ display: shown ? 'contents' : 'none' }}>{children}</div>
       </HeldContext.Provider>
       {through ? null : needed.current === 'setup'
-        ? <FirstRunHarnessSetup status={status} onDone={admit} />
-        : <KasLoginGate onSkip={admit} />}
+        ? <FirstRunHarnessSetup status={status} onDone={admit} onAnswer={answer} />
+        : <KasLoginGate onSkip={() => { answer('skip'); admit() }} />}
     </>
   )
 }

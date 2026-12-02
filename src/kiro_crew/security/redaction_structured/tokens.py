@@ -5,7 +5,9 @@ finds candidates; around each, the token is read by set membership and checked i
 order: prefix, body alphabet and length per part, right boundary, checksum. A row
 with a checksum skips both boundaries, because the checksum alone decides it. A
 Secret row without one skips a body a documented example writes
-(``xoxb-your-bot-token``, ``sk_live_xxxxxxxx``).
+(``xoxb-your-bot-token``, ``sk_live_xxxxxxxx``). Two Secret tokens written with
+nothing between them, the first after a character no Secret token holds, are read
+as a pair (``_glued_pair``).
 
 Every detector here returns ``(hits, opens)``. ``opens`` lists the start of each unit
 that the text read so far cannot decide yet (``final=False`` only): a token whose run
@@ -62,11 +64,12 @@ def _prefix_groups(
 
 
 def detect_formats(
-    text: str, rows: tuple[FormatRow, ...], final: bool
+    text: str, rows: tuple[FormatRow, ...], final: bool, origin: int = 0
 ) -> tuple[list[Hit], list[int]]:
     n = len(text)
     hits: list[Hit] = []
     opens: list[int] = []
+    token_chars = cached(rows, _token_chars)
     # Prefix gate: one substring test per two-character head before any per-prefix search.
     for head, members in cached(rows, _prefix_groups):
         if head not in text:
@@ -84,6 +87,7 @@ def detect_formats(
                         opens.append(i)
                     else:
                         e = _match_parts(text, i + len(prefix), row.parts)
+                        covered = i
                         if (
                             e is not None
                             and (glued or e == n or text[e] not in row.right)
@@ -95,8 +99,110 @@ def detect_formats(
                             )
                         ):
                             hits.append(Hit(i, e, row.id, row.tier, "token_format", row.certainty))
+                            covered = e
+                        # A pair starts only after a character no format token holds,
+                        # so no pair starts inside another token, and only after the
+                        # stream's look-behind, whose hits a stream drops.
+                        if (
+                            row.tier == SECRET
+                            and i >= origin
+                            and (i == 0 or text[i - 1] not in token_chars)
+                        ):
+                            pair = _glued_pair(text, i, prefix, row, rows, final, opens)
+                            if pair is not None and pair.end > covered:
+                                hits.append(pair)
                 i = text.find(prefix, i + 1)
     return hits, opens
+
+
+def _secret_heads(
+    rows: tuple[FormatRow, ...],
+) -> dict[str, tuple[tuple[str, FormatRow], ...]]:
+    """Every Secret row's prefixes by their first character."""
+    heads: dict[str, list[tuple[str, FormatRow]]] = {}
+    for row in rows:
+        if row.tier == SECRET:
+            for prefix in row.prefixes:
+                heads.setdefault(prefix[0], []).append((prefix, row))
+    return {c: tuple(m) for c, m in heads.items()}
+
+
+def _token_chars(rows: tuple[FormatRow, ...]) -> frozenset[str]:
+    """Every character a Secret format reading can hold."""
+    return frozenset("".join(row.run_chars for row in rows if row.tier == SECRET))
+
+
+def _reads(text: str, i: int, prefix: str, row: FormatRow, e: int) -> bool:
+    """Whether ``text[i:e]`` passes ``row``'s value checks (checksum or placeholder)."""
+    if row.checksum is not None:
+        return CHECKSUMS[row.checksum](text[i:e])
+    return not is_placeholder_body(text[i + len(prefix) : e])
+
+
+def _glued_pair(
+    text: str,
+    i: int,
+    prefix: str,
+    row: FormatRow,
+    rows: tuple[FormatRow, ...],
+    final: bool,
+    opens: list[int],
+) -> Hit | None:
+    """One hit over a token of ``row`` at ``i`` and a Secret token glued to its end.
+
+    The first token may end at any length its last part allows; the second starts
+    there with no left boundary and must end at its own right boundary (or pass its
+    checksum). Each passes its own value check. Neither is read recursively, so a
+    pair is decided within both rows' maximum lengths. None when no token follows.
+    """
+    last = row.parts[-1]
+    s = _match_parts(text, i + len(prefix), row.parts[:-1])
+    if s is None:
+        return None
+    n = len(text)
+    hi = run_end(text, s, last.chars, last.max)
+    if last.lengths is not None:
+        ends = [s + k for k in sorted(last.lengths) if s + k <= hi]
+    else:
+        ends = list(range(s + last.min, hi + 1))
+    heads = cached(rows, _secret_heads)
+    best = -1
+    name = row
+    for e in ends:
+        if e >= n:
+            break
+        members = heads.get(text[e])
+        if not members:
+            continue
+        for p, other in members:
+            if not final and n - e < len(p):
+                # The second reading's prefix may still be arriving.
+                if p.startswith(text[e:]):
+                    opens.append(i)
+                continue
+            if not text.startswith(p, e):
+                continue
+            if not final and n - e <= other.max_total:
+                r = run_end(text, e, other.run_chars, other.max_total + 1)
+                if r == n and r - e <= other.max_total:
+                    opens.append(i)
+                    continue
+            f = _match_parts(text, e + len(p), other.parts)
+            if f is None:
+                continue
+            if other.checksum is None and f < n and text[f] in other.right:
+                continue
+            # A second token the loop above reads on its own keeps its own hit.
+            end = e if other.checksum is not None or text[e - 1] not in other.left else f
+            if end <= best:
+                continue
+            if not _reads(text, e, p, other, f) or not _reads(text, i, prefix, row, e):
+                continue
+            best = end
+            name = other if end - e > e - i else row
+    if best < 0:
+        return None
+    return Hit(i, best, name.id, SECRET, "token_format", name.certainty)
 
 
 # ── JOSE ──

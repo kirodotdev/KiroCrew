@@ -29,6 +29,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { pressMouse } from './mousePress'
 
 type AnyFn = (...args: never[]) => unknown
 
@@ -768,7 +769,7 @@ describe('ChatPanel pointer feedback', () => {
     expect(send.style.transform).toBe('scale(0.88)')
     fireEvent.mouseUp(send)
     expect(send.style.transform).toBe('scale(1)')
-    fireEvent.mouseDown(send)
+    pressMouse(send)
     fireEvent.mouseLeave(send)
     // Releasing outside the button must not leave it stuck pressed.
     expect(send.style.transform).toBe('scale(1)')

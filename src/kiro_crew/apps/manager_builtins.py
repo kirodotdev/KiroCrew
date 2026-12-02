@@ -219,21 +219,17 @@ def _audit_default_on_backfill(name: str) -> None:
         logger.warning("could not audit the default-on backfill for %r", name, exc_info=True)
 
 
-# EMPTY, and that is a finished migration rather than an oversight. Every builtin now
-# ships as a file-based manifest under ``builtins/<dir>/app.json`` and is picked up by
-# ``discover_builtin_apps()``. ``agent-worlds`` and ``channels`` were the last two
-# hardcoded entries; they moved to file manifests with every field byte-identical,
-# including the ``defaultEnabled: false`` / ``hidden: true`` flags, which survive
+# EMPTY on purpose. Every builtin ships as a file-based manifest under
+# ``builtins/<dir>/app.json`` and is picked up by ``discover_builtin_apps()``, every
+# field included: the ``defaultEnabled: false`` / ``hidden: true`` flags survive
 # because ``_manifest_to_builtin_dict`` copies ``AppManifest.extra`` verbatim.
-# ``hidden`` gates store visibility, nothing else. ``channels`` has since folded into
-# core as the ``dashboard.channels_enabled`` setting (``builtins._FOLDED_BUILTIN_SWITCHES``).
+# ``hidden`` gates store visibility, nothing else.
 #
-# Why it had to happen for i18n: the display copy of a builtin is localised by the
-# ``APP_MANIFEST_KEY`` table in ``website/src/components/appstore/appManifest.ts``, and
-# ``scripts/check-app-manifest-sync.mjs`` proves the English catalog value still equals
-# the manifest's own prose. A manifest that lives in a Python literal has no file for
-# that check to read, so these two apps would have been the only builtins whose copy
-# could drift silently.
+# A file manifest is also what i18n needs: the display copy of a builtin is localised
+# by the ``APP_MANIFEST_KEY`` table in ``website/src/components/appstore/appManifest.ts``,
+# and ``scripts/check-app-manifest-sync.mjs`` proves the English catalog value still
+# equals the manifest's own prose. A manifest that lives in a Python literal has no
+# file for that check to read, so its copy could drift silently.
 #
 # It stays a list rather than being deleted because it is still the ADD-only precedence
 # seam: ``register_builtin_apps`` and ``detect_orphaned_builtins`` union it with the

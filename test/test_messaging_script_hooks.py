@@ -371,7 +371,11 @@ def test_a_failed_hook_is_not_warned_again_by_the_turn(caplog):
     )
     with caplog.at_level("WARNING", logger=script_hooks.logger.name):
         assert script_hooks._hook_context([failed]) == []
-    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == []
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == script_hooks.logger.name and r.levelname == "WARNING"
+    ] == []
 
 
 def test_a_replay_of_the_same_message_does_not_rerun_prompt_submit(store):

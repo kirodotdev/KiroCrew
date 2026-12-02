@@ -45,6 +45,7 @@ from kiro_crew.autonudge_service.model import (
     RUNTIME_BUDGET_REASON,
     SERVICE_SHUTTING_DOWN_MESSAGE,
     STOP_SENTINEL_REASON,
+    UNVERIFIED_ROW_REASON,
     AutoNudgeStaleBaseline,
     MonitorUpdateConflict,
     NudgeAdmissionReason,
@@ -953,8 +954,9 @@ async def _update_unserialized(
             loop.max_cycles = max(0, int(max_cycles))
         if max_runtime_secs is not None:
             loop.max_runtime_secs = max(0, int(max_runtime_secs))
-        #: Set when ``active=True`` reached a FINISHED row, or a row with an
-        #: unreadable stored bound, and was declined.
+        #: Set when ``active=True`` reached a FINISHED row, a row with an
+        #: unreadable stored bound, or a row held for the owner's review, and was
+        #: declined.
         refused_revival = False
         if active is not None:
             if (
@@ -1008,6 +1010,28 @@ async def _update_unserialized(
                     unreadable_bound_field(loop),
                 )
                 refused_revival = True
+            elif (
+                active
+                and not loop.active
+                and loop.stopped_reason == UNVERIFIED_ROW_REASON
+                and not fresh_run
+            ):
+                # Loaded stopped because the gateway did not commit the stored row:
+                # only a resume through the dashboard route (``fresh_run``) re-arms it,
+                # never an in-process app reconciler or an agent's update.
+                logger.info(
+                    "AutoNudge: loop %s is held for the owner's review — not reviving it",
+                    loop.id,
+                )
+                refused_revival = True
+            elif not active and not loop.active and loop.stopped_reason == UNVERIFIED_ROW_REASON:
+                # Any later stop keeps the hold: a reason over it would hand the
+                # revival back to a plain ``active=True`` caller.
+                logger.info(
+                    "AutoNudge: loop %s stays held for the owner's review on a %s stop",
+                    loop.id,
+                    stopped_reason or MANUAL_STOP_REASON,
+                )
             # TERMINAL-TRANSITION ATOMICITY: a bound-tagged deactivation (the timer's
             # cycle_cap / runtime_budget, with stopped_reason) must never OVERWRITE one
             # that landed first, or a user pause just before it becomes budget-revivable.

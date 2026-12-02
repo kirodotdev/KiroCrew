@@ -340,7 +340,7 @@ function LocalMedia({ kind, src, label, title, compact, onError }: {
             aria-label={label}
             title={title}
             onError={onError}
-            className={compact ? 'ms-auto block w-[240px] max-w-full' : 'block w-full max-w-md'}
+            className={compact ? 'ms-auto block w-[240px] max-w-full' : 'block w-[28rem] max-w-full'}
           />
         )}
     </span>

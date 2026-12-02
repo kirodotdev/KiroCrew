@@ -29,6 +29,7 @@ from ci_runner_watchdog_helpers import (
 EXEMPT = sorted(wd.heal_exempt_workflows())[0]
 HEAL_SAFE = sorted(wd.HEAL_SAFE_WORKFLOWS)[0]
 ORPHAN_MINUTES = _policy().orphan_after.total_seconds() / 60
+CAP_MINUTES = _policy().exempt_saturation_cap.total_seconds() / 60
 
 
 def _sweep_logged(api: FakeApi, **overrides: Any) -> tuple[list[Any], dict[int, str], list[str]]:
@@ -107,20 +108,62 @@ def test_a_heal_exempt_orphan_is_judged_however_many_heal_eligible_runs_are_past
     assert len(job_reads) == wd.LIVE_CLASSIFY_READS, "the held read displaces one, it adds none"
 
 
+@pytest.mark.parametrize(
+    ("queued_minutes", "fork", "fails"),
+    [
+        (6 * 60, False, True),
+        (CAP_MINUTES, False, True),
+        (CAP_MINUTES - 1, False, False),
+        (6 * 60, True, False),
+    ],
+)
 def test_without_the_held_reads_the_same_orphan_goes_unread(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, queued_minutes: float, fork: bool, fails: bool
 ) -> None:
-    """The control: the held reads are what judges it, not the shape of the fixture."""
+    """The control: the held reads are what judges it, not the shape of the fixture.
+
+    Unread, the run is named on the line of queued runs the tick did not judge, and once
+    its attempt started ``Policy.exempt_saturation_cap`` ago it fails the tick,
+    unless it is a fork's, which the watchdog never fails when it does read one.
+    """
     monkeypatch.setattr(wd, "LIVE_EXEMPT_CLASSIFY_READS", 0)
     eligible, jobs = _healthy_heal_eligible(wd.LIVE_CLASSIFY_READS)
-    orphan, orphan_jobs = _exempt_orphan(1, queued_minutes=6 * 60)
+    orphan, orphan_jobs = _exempt_orphan(1, queued_minutes=queued_minutes)
+    if fork:
+        orphan["head_repository"] = {"fork": True, "full_name": "someone/example-repo"}
     api = FakeApi({"in_progress": eligible, "queued": [orphan]}, {**jobs, 1: orphan_jobs})
 
     verdicts, outcomes, logged = _sweep_logged(api)
 
     assert 1 not in {v.run_id for v in verdicts}
-    assert not wd.FAILED_OUTCOMES & set(outcomes.values())
-    # Still said: the run is in the line of queued runs the tick did not judge.
+    assert wd.unjudged_line([orphan], _policy()) in logged
+    assert bool(wd.FAILED_OUTCOMES & set(outcomes.values())) is fails
+    assert outcomes == ({wd.UNJUDGED_MARKER_ID: wd.OUTCOME_UNJUDGED_PAST_CAP} if fails else {})
+    errors = [line for line in logged if line.startswith("::error::")]
+    if fails:
+        assert errors == [f"::error::{wd.unjudged_past_cap_note([orphan], _policy())}"]
+    else:
+        assert errors == []
+    job_reads = [path for path in api.gets if "/jobs" in path]
+    assert len(job_reads) == wd.LIVE_CLASSIFY_READS, "read off the listing rows: no added call"
+
+
+def test_a_tick_a_rate_limit_cut_short_adds_no_unjudged_outcome() -> None:
+    """A spent quota stops the reads, so every listed run is unread; the abort says why."""
+    eligible, jobs = _healthy_heal_eligible(3)
+    orphan, orphan_jobs = _exempt_orphan(1, queued_minutes=6 * 60)
+    api = FakeApi({"in_progress": eligible, "queued": [orphan]}, {**jobs, 1: orphan_jobs})
+    original_get = api.get
+
+    def get(path: str) -> Any:
+        if "/jobs" in path:
+            raise wd.ApiError(403, "API rate limit exceeded", remaining="0")
+        return original_get(path)
+
+    api.get = get  # type: ignore[method-assign]
+    _, outcomes, logged = _sweep_logged(api)
+
+    assert outcomes == {wd.RATE_LIMIT_MARKER_ID: wd.OUTCOME_QUOTA_EXHAUSTED}
     assert wd.unjudged_line([orphan], _policy()) in logged
 
 

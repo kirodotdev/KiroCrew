@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import unittest.mock
 from pathlib import Path
@@ -296,6 +297,42 @@ class TestSpecPathRefusesSymlinks:
         monkeypatch.setattr(agent_mod, "kiro_agents_dir_path", lambda: agents)
 
         assert agent_mod.agent_spec_path("kirocrew") == agents / "kirocrew.json"
+
+
+class _ResolvesExtendedLength:
+    """A spec name whose ``resolve()`` returns Windows' extended-length spelling."""
+
+    def __init__(self, real: Path) -> None:
+        self._real = real
+
+    def is_symlink(self) -> bool:
+        return False
+
+    def resolve(self) -> Path:
+        return Path("\\\\?\\" + str(self._real))
+
+
+def test_the_outside_refusal_logs_whether_only_the_prefix_differs(tmp_path: Path, caplog):
+    """The containment refusal says, in booleans only, whether the two sides differ
+    by the extended-length prefix alone; the returned reason is unchanged."""
+    import kiro_crew.agent as agent_mod
+
+    agents = tmp_path.resolve() / "agents"
+    agents.mkdir()
+    spelled = _ResolvesExtendedLength(agents / "kirocrew.json")
+    outside = tmp_path.resolve() / "elsewhere" / "kirocrew.json"
+    refused = "the path resolves outside the agents directory"
+
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.agent"):
+        assert agent_mod._spec_path_shape_refusal(spelled, agents) == refused
+        assert agent_mod._spec_path_shape_refusal(outside, agents) == refused
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("spec path")]
+    head = "spec path refused: outside agents dir; "
+    assert lines == [
+        head + "resolved_ext_prefix=True agents_ext_prefix=False equal_after_prefix_strip=True",
+        head + "resolved_ext_prefix=False agents_ext_prefix=False equal_after_prefix_strip=False",
+    ]
 
 
 class TestSpecPathPrefersTheDeclaredName:

@@ -47,3 +47,12 @@ LLM-generated UI components (widgets, HTML, markdown, SVG, JSON, text).
 | `kirocrew app dev NAME` | Toggle an app into dev mode (no-store UI serving + live reload on file change) |
 | `kirocrew app dev NAME --off` | Leave dev mode |
 | `kirocrew app mcp NAME` | Run an app's MCP server on stdio (spawned by kiro-cli, not for humans) |
+
+## Skills
+
+Read-only views of skills.
+
+| Command | Description |
+|---------|-------------|
+| `kirocrew skills list` | List pending skill candidates (`--live` for live skills, `--all` for both, `--json` for JSON) |
+| `kirocrew skills show SLUG` | Show one pending candidate |

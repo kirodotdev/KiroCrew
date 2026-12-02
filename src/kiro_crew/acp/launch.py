@@ -59,6 +59,7 @@ from kiro_crew.env import (
     describe_search_path,
     mise_data_dir,
 )
+from kiro_crew.mcp_gateway.runtime_confinement import stricter_tier
 from kiro_crew.platform.interfaces import SpawnIdentity
 
 # Re-exported: the launcher was these helpers' first home, and their callers and
@@ -69,7 +70,9 @@ from kiro_crew.port_resolution import _well_formed_port, drop_foreign_inherited_
 from kiro_crew.sandbox import (
     RLIMIT_PROFILE_SESSION_HOST,
     RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+    RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
     kiro_internal_sandbox_enabled,
+    shielded_prepare_off_loop,
     ssh_auth_sock_consent_notice,
 )
 
@@ -665,6 +668,131 @@ async def _run_preflight_bounded(
         ) from None
 
 
+# ── The Windows harness mask ──
+
+
+def _windows_mask_argv(
+    backend: str,
+    argv: list[str],
+    mode: str,
+    hidden: tuple[str, ...],
+    expose: tuple[str, ...],
+    write: tuple[str, ...],
+    grant: tuple[str, ...],
+    project: str,
+) -> tuple[list[str], str | None] | None:
+    """The Windows-mask launcher argv for one child of *backend*, or ``None``.
+
+    ``None`` whenever the Windows harness mask is not what masks this harness here
+    (``tool_gate.windows_mask_state``): off Windows, an unlisted harness, or a host
+    where a sandbox backend applies the mask itself. Blocking.
+    """
+    from kiro_crew import sandbox_windows
+    from kiro_crew.agent_sdk import tool_gate
+
+    state = tool_gate.windows_mask_state(backend, mode)
+    if state is None:
+        return None
+    return sandbox_windows.mask_argv(
+        argv,
+        mode=mode,
+        hidden=tool_gate.windows_mask_hidden(hidden),
+        expose=tool_gate.windows_mask_expose_files(backend, hidden, expose),
+        state=state,
+        other_state=tool_gate.windows_mask_other_state(backend),
+        write=write,
+        grant=grant,
+        project=project,
+    )
+
+
+async def wrap_harness_child(
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]],
+    backend: str,
+    argv: list[str],
+    *,
+    mode: str,
+    write: tuple[str, ...] = (),
+    grant: tuple[str, ...] = (),
+    project: str = "",
+    **options: Any,
+) -> tuple[list[str], str | None]:
+    """Wrap one child of a harness the Windows harness mask covers.
+
+    Called by that harness's own adapter for every child it starts: the session host
+    (:func:`wrap_harness_session`, its ``SpawnPlan.wrap_child``), and the version and
+    read-back children it starts before it. On native Windows the child is started
+    through the mask's launcher (``sandbox_windows.mask_argv``), with *write* and
+    *grant* naming the session's own folders and *project* the folder it works in.
+    Everywhere else this is exactly ``wrap(argv, mode=mode, **options)``.
+
+    One function decides, so an adapter cannot mask its session and leave the child
+    it starts first unmasked. A caller that hands over no hidden path does not reach
+    the plain wrap either: the launcher refuses a plan that hides nothing. No other
+    host's spawn comes through here.
+    """
+    hidden = tuple(options.get("extra_hidden_dirs", ()))
+    if platform_compat.IS_WINDOWS:
+
+        def prepare() -> tuple[list[str], dict[str, str], str | None]:
+            masked = _windows_mask_argv(
+                backend,
+                list(argv),
+                mode,
+                hidden,
+                tuple(options.get("extra_expose_files", ())),
+                write,
+                grant,
+                project,
+            )
+            return ([], {}, None) if masked is None else (masked[0], {}, masked[1])
+
+        # Shielded: the worker writes the plan, and a plan left behind by a cancelled
+        # start would keep its exposed files readable to every other masked harness.
+        masked_argv, _env, plan = await shielded_prepare_off_loop(prepare)
+        if plan is not None:
+            return masked_argv, plan
+    return await wrap(argv, mode=mode, **options)
+
+
+def wrap_harness_session(
+    backend: str,
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]],
+    argv: list[str],
+    *,
+    mode: str,
+    **options: Any,
+) -> Awaitable[tuple[list[str], str | None]]:
+    """The session child of *backend*, through :func:`wrap_harness_child`.
+
+    An adapter the Windows harness mask covers hands this over, bound to its backend,
+    as its ``SpawnPlan.wrap_child``. The folders the launcher labels are read off what
+    the launch tail hands every wrap: the session's own folder, and the scratch
+    windows made for this process.
+    """
+    project = str(options.get("project_folder") or "")
+    scratch = tuple(options.get("extra_private_dirs", ()))
+    return wrap_harness_child(
+        wrap,
+        backend,
+        argv,
+        mode=mode,
+        # A Low-integrity child writes only where a folder is labelled for it. The
+        # scratch windows are folders Kiro Crew made, which an elevated gateway
+        # creates for administrators only.
+        write=tuple(p for p in (project, *scratch) if p),
+        grant=scratch,
+        project=project,
+        **options,
+    )
+
+
+def _wrap_as_is(
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]], argv: list[str], **options: Any
+) -> Awaitable[tuple[list[str], str | None]]:
+    return wrap(argv, **options)
+
+
 # ── A host's read-back child ──
 
 
@@ -900,6 +1028,7 @@ class LaunchHost(Protocol):
     _sandbox_cleanup: str | None
     _sandbox_wrapped_by_crew: bool
     _sandbox_hidden_dirs: tuple[str, ...]
+    _spawn_sandbox_tier: str
     _ssh_auth_sock_forwarded: bool
     _child_env_names: frozenset[str]
     _spawn_work_dir: str
@@ -951,6 +1080,9 @@ class LaunchTools:
     remember_namespace_launcher: Callable[[int, Sequence[str], str | None], None] = field(
         default_factory=lambda: _remember_namespace_launcher
     )
+    #: The tier ``wrap_argv`` applies for a mode (``_effective_tier``); blocking
+    #: (the governance floor), run off-loop.
+    effective_sandbox_tier: Callable[[str], str] = field(default_factory=lambda: _effective_tier)
 
 
 def _remember_namespace_launcher(
@@ -1011,6 +1143,9 @@ class LaunchRequest:
     env_after_marker: Callable[[dict[str, str]], None] = field(default=_no_env_step)
     env_after_scratch: Callable[[dict[str, str]], None] = field(default=_no_env_step)
     scope_argv: Callable[[list[str]], tuple[list[str], str]] = field(default=_unscoped)
+    #: How the child's argv reaches the sandbox wrap (``SpawnPlan.wrap_child``). The
+    #: default hands the wrap its arguments as they are.
+    wrap_child: Callable[..., Awaitable[tuple[list[str], str | None]]] = field(default=_wrap_as_is)
     #: ``agent.env`` as the driver already read it for this spawn, or ``None`` to
     #: read it here. A driver whose harness verifies its config before the spawn
     #: passes the snapshot that verification used, so both see the same values.
@@ -1178,6 +1313,16 @@ def process_directory(host: LaunchHost) -> tuple[str, int | None]:
     return host._spawn_work_dir, host._bound_workspace_fd
 
 
+def _effective_tier(mode: str) -> str:
+    """The tier ``wrap_argv`` applies for *mode*, or ``"strict"`` when it cannot be read."""
+    from kiro_crew.sandbox_tiers import effective_sandbox_mode
+
+    try:
+        return effective_sandbox_mode(mode)
+    except Exception:  # fail closed: an unreadable floor records the strictest tier
+        return "strict"
+
+
 def exec_cwd_options(host: LaunchHost) -> dict[str, str]:
     """The sandbox wrap's ``exec_cwd`` for a launch copy, as keyword arguments."""
     process_cwd = getattr(host, "_launch_process_cwd", "")
@@ -1317,7 +1462,14 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             tools.forward_ssh_auth_sock, request.sandbox_mode, tuple(request.extra_hidden_dirs)
         )
     forward_applied = [forward_ssh_auth_sock]
-    argv, host._sandbox_cleanup = await tools.wrap_argv_async(
+    # The tier this process is wrapped at, for the MCP gateway's confinement
+    # check (``runtime_confinement.confinement_mode``). Read on both sides of the
+    # wrap, which reads the governance floor itself, keeping the stricter, so a
+    # floor change racing the wrap cannot record a tier looser than the one it
+    # applied.
+    tier_before = await asyncio.to_thread(tools.effective_sandbox_tier, request.sandbox_mode)
+    argv, host._sandbox_cleanup = await request.wrap_child(
+        tools.wrap_argv_async,
         argv,
         mode=request.sandbox_mode,
         strip_python_env=True,
@@ -1352,6 +1504,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             "this session must run with some folders hidden, but its sandbox wrap did "
             "not apply Kiro Crew's sandbox, so it was not started"
         )
+    # Guarded: the wrap above allocated the sandbox temp file, so a cancellation
+    # here must not orphan it.
+    tier_after = await host._to_thread_guarding_sandbox(
+        tools.effective_sandbox_tier, request.sandbox_mode
+    )
+    host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
     # The verdict this child's environment is built with -- the wrap's own, so a
@@ -1370,11 +1528,15 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     argv = await host._to_thread_guarding_sandbox(tools.cgroup_scope_argv, argv)
     # No scope means no memory.max over this tree, so the host OOM killer is its
     # only ceiling: bias the tree so that killer takes an agent, not the gateway.
-    session_host_profile = (
-        RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
-        if argv == unscoped_argv
-        else RLIMIT_PROFILE_SESSION_HOST
-    )
+    # A scope without CPUWeight (cpu controller not delegated) sets no CPU share,
+    # so that tree is lowered by nice instead, like an unscoped one.
+    scope_prefix = argv[: len(argv) - len(unscoped_argv)]
+    if argv == unscoped_argv:
+        session_host_profile = RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
+    elif any(arg.startswith("CPUWeight=") for arg in scope_prefix):
+        session_host_profile = RLIMIT_PROFILE_SESSION_HOST
+    else:
+        session_host_profile = RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
     argv, scope_unit = request.scope_argv(argv)
 
     env = {**os.environ}

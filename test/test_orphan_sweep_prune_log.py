@@ -3,8 +3,9 @@
 A row whose tracked root already exited is pruned with one INFO line naming the root pid,
 its owning gateway pid and how many live processes still list that root as an ancestor.
 Malformed rows get one DEBUG summary per sweep, not a line each. On Windows the first
-``_our_orphan_pids`` call in a process says the scan does not run there. No line carries
-a path or a command line, and the rows each sweep keeps and removes are unchanged.
+``_our_orphan_pids`` call in a process says the scan does not run there, and a row whose
+root exited while a process that may be its child still runs is kept instead, with one
+line and no signal. No line carries a path or a command line.
 """
 
 from __future__ import annotations
@@ -69,8 +70,12 @@ def _sweep(lines: list[str]) -> set[str]:
 
 
 def test_a_dead_root_row_logs_one_info_line_with_owner_and_descendants(
-    caplog: pytest.LogCaptureFixture, parent_map: list[int], tmp_path: Path
+    caplog: pytest.LogCaptureFixture,
+    parent_map: list[int],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     caplog.set_level(logging.DEBUG, logger=_LOGGER)
     row = f"{_DEAD_GW}:{_DEAD_ROOT}:TOKEN"
     with patch.object(platform_compat, "pid_liveness", side_effect=_dead(_DEAD_ROOT)):
@@ -164,8 +169,12 @@ def test_malformed_rows_log_one_debug_summary_and_no_line_each(
 
 
 def test_session_root_sweep_logs_a_dead_root_and_a_malformed_summary(
-    caplog: pytest.LogCaptureFixture, parent_map: list[int], session_pid_file: Path
+    caplog: pytest.LogCaptureFixture,
+    parent_map: list[int],
+    session_pid_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     caplog.set_level(logging.DEBUG, logger=_LOGGER)
     dead_row = f"{_DEAD_GW}:{_DEAD_ROOT}:TOKEN"
     malformed = ["1:2:3:4", "0:7"]
@@ -186,6 +195,118 @@ def test_session_root_sweep_logs_a_dead_root_and_a_malformed_summary(
     assert _records(caplog, logging.DEBUG, "malformed") == [
         "Orphan sweep: 2 malformed row(s) dropped"
     ]
+
+
+_KEPT = (
+    f"Orphan sweep: tracked root pid={_DEAD_ROOT} already exited but its tree may still "
+    f"run; row kept, nothing ended (owner gateway pid={_DEAD_GW}, possible children=%s)"
+)
+
+
+@pytest.fixture()
+def windows(monkeypatch: pytest.MonkeyPatch) -> dict[int, str | None]:
+    """Run the sweep as Windows does, with a settable creation time per pid."""
+    starts: dict[int, str | None] = {}
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat, "process_start_time", lambda pid: starts.get(pid))
+    return starts
+
+
+@pytest.mark.parametrize(
+    ("child_start", "kept"),
+    [("200", True), ("100", True), (None, True), ("50", False)],
+    ids=["after-root", "same-time", "unreadable", "before-root"],
+)
+def test_on_windows_a_dead_root_row_stays_while_a_child_may_postdate_it(
+    caplog: pytest.LogCaptureFixture,
+    parent_map: list[int],
+    windows: dict[int, str | None],
+    child_start: str | None,
+    kept: bool,
+) -> None:
+    windows[5001] = child_start
+    caplog.set_level(logging.INFO, logger=_LOGGER)
+    row = f"{_DEAD_GW}:{_DEAD_ROOT}:100"
+    with (
+        patch.object(platform_compat, "pid_liveness", side_effect=_dead(_DEAD_ROOT)),
+        patch.object(platform_compat, "kill_process_tree") as kill_tree,
+        patch.object(platform_compat, "kill_pid") as kill_pid,
+    ):
+        dropped = _sweep([row])
+
+    kept_lines = _records(caplog, logging.WARNING, "row kept")
+    pruned_lines = _records(caplog, logging.INFO, "row pruned")
+    if kept:
+        assert dropped == set()
+        assert kept_lines == [_KEPT % "5001"]
+        assert pruned_lines == []
+    else:
+        assert dropped == {row}
+        assert kept_lines == []
+        assert len(pruned_lines) == 1
+    assert not kill_tree.called and not kill_pid.called
+    assert len(parent_map) == 1
+
+
+@pytest.mark.parametrize("failure", ["raises", "empty"])
+def test_on_windows_an_unreadable_process_table_keeps_the_row(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    windows: dict[int, str | None],
+    failure: str,
+) -> None:
+    def snapshot() -> dict[int, int]:
+        if failure == "raises":
+            raise OSError("snapshot failed")
+        return {}
+
+    monkeypatch.setattr(platform_compat, "_windows_process_parent_map", snapshot)
+    caplog.set_level(logging.INFO, logger=_LOGGER)
+    row = f"{_DEAD_GW}:{_DEAD_ROOT}:100"
+    with patch.object(platform_compat, "pid_liveness", side_effect=_dead(_DEAD_ROOT)):
+        assert _sweep([row]) == set()
+    assert _records(caplog, logging.WARNING, "row kept") == [_KEPT % "unknown"]
+
+
+def test_on_windows_a_tokenless_or_own_gateway_dead_row_is_still_pruned(
+    caplog: pytest.LogCaptureFixture, parent_map: list[int], windows: dict[int, str | None]
+) -> None:
+    windows[5001] = "200"
+    caplog.set_level(logging.INFO, logger=_LOGGER)
+    own_row = f"{_DEAD_GW}:{_DEAD_ROOT}:100"
+    with patch.object(platform_compat, "pid_liveness", side_effect=_dead(_DEAD_ROOT)):
+        assert _sweep([f"{_DEAD_GW}:{_DEAD_ROOT}"]) == {f"{_DEAD_GW}:{_DEAD_ROOT}"}
+        _, dropped, _ = session_pid._sweep_pid_entries(
+            [own_row],
+            should_skip_tagged=lambda _gw, _pid: False,
+            should_skip_bare=lambda _pid: True,
+            dry_run=True,
+        )
+    assert dropped == {own_row}
+    assert _records(caplog, logging.WARNING, "row kept") == []
+
+
+def test_on_windows_the_session_root_sweep_keeps_the_row_at_debug_only(
+    caplog: pytest.LogCaptureFixture,
+    parent_map: list[int],
+    windows: dict[int, str | None],
+    session_pid_file: Path,
+) -> None:
+    windows[5001] = "200"
+    caplog.set_level(logging.DEBUG, logger=_LOGGER)
+    row = f"{_DEAD_GW}:{_DEAD_ROOT}:100"
+    session_pid_file.write_text(row + "\n", encoding="utf-8")
+
+    with (
+        patch.object(platform_compat, "pid_liveness", side_effect=_dead(_DEAD_GW, _DEAD_ROOT)),
+        patch.object(platform_compat, "retry_pending_windows_process_trees", return_value=[]),
+        patch.object(platform_compat, "windows_tree_cleanup_pending", return_value=False),
+    ):
+        assert session_pid.cleanup_orphaned_session_roots() == 0
+
+    assert session_pid_file.read_text(encoding="utf-8").split() == [row]
+    assert _records(caplog, logging.DEBUG, "row kept") == [_KEPT % "5001"]
+    assert [r for r in caplog.records if r.name == _LOGGER and r.levelno >= logging.WARNING] == []
 
 
 def test_the_windows_orphan_scan_says_once_per_process_that_it_was_skipped(

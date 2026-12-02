@@ -1,0 +1,16 @@
+apiVersion: v2
+name: kiro-crew
+description: >-
+  Crew Hub (the Kiro Crew gateway) as one Kubernetes Deployment, private and
+  hardened by default: loopback-only dashboard and no Service, restricted pod
+  security, egress limited to DNS and HTTPS, agent commands in the inner
+  sandbox under a Localhost seccomp profile, and an optional SPIFFE workload
+  identity as the Crew's Kiro credential.
+type: application
+version: 0.1.0
+appVersion: "0.14.0"
+home: https://github.com/kirodotdev/KiroCrew/tree/main/deploy/helm/kiro-crew
+# helm push writes the first source as the org.opencontainers.image.source
+# annotation, which links the GHCR package to this repository.
+sources:
+  - https://github.com/kirodotdev/KiroCrew

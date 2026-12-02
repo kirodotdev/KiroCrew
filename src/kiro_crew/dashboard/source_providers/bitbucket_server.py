@@ -23,7 +23,7 @@ from urllib.parse import quote
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from kiro_crew.config import loader as config_loader
-from kiro_crew.dashboard.handlers import _shared
+from kiro_crew.dashboard import upstream_read
 from kiro_crew.dashboard.source_providers import (
     LOGGER_NAME,
     contract,
@@ -224,7 +224,7 @@ class _Client:
                     raise SourceProviderError(
                         f"Bitbucket Server at {host} returned HTTP {resp.status}. Try again later."
                     )
-                body = await _shared.read_capped_response(resp, cap)
+                body = await upstream_read.read_capped_response(resp, cap)
         except SourceProviderError:
             raise
         except (ClientError, asyncio.TimeoutError) as exc:
@@ -363,6 +363,8 @@ def _file_rows(changes: Any, diff: Any, partial: list[str]) -> list[dict[str, An
                 "additions": additions,
                 "deletions": deletions,
                 "patch": patch,
+                # The changes page carries no file mode.
+                "symlink": False,
             }
         )
     return rows

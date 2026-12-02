@@ -20,7 +20,7 @@ import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
 import BotChatStopActions from '../../components/appstore/BotChatStopActions'
-import { botChatStopFailedNotice } from '../../components/appstore/backendRefused'
+import { botChatStopBotName, botChatStopFailedNotice } from '../../components/appstore/backendRefused'
 
 /* ── Third-party trust confirm target ── */
 type TrustConfirmTarget =
@@ -163,11 +163,7 @@ export function ThirdPartyAppsCard() {
   // Set when that notice came from turning blanket trust off: its retry re-runs
   // the same request, which repeats the sweep.
   const [retryAllOff, setRetryAllOff] = useState(false)
-  const botName = (slug: string): string => {
-    if (slug === 'unknown') return i18nT('pages.appsPage.bot_chat_stop_unknown_bot')
-    const row = (qc.getQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY) ?? []).find(r => r.slug === slug)
-    return row?.display_name || row?.name || slug
-  }
+  const botName = (slug: string): string => botChatStopBotName(slug, qc.getQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY))
 
   // The acknowledgment checkbox resets whenever the modal opens or closes.
   useEffect(() => { setAck(false) }, [confirm])
@@ -254,16 +250,9 @@ export function ThirdPartyAppsCard() {
             const slugs = Array.isArray(rawBots)
               ? rawBots.filter((s): s is string => typeof s === 'string')
               : []
-            const roster = qc.getQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY) ?? []
-            const resolveSlug = (slug: string): string =>
-              slug === 'unknown'
-                ? i18nT('pages.appsPage.bot_chat_stop_unknown_bot')
-                : roster.find(r => r.slug === slug)?.display_name
-                  || roster.find(r => r.slug === slug)?.name
-                  || slug
-            const displayNames = slugs.map(resolveSlug).join(', ')
+            const displayNames = slugs.map(botName).join(', ')
             setTrustError(null)
-            setTrustRevokedMessage(botChatStopFailedNotice('revoke', name, slugs, resolveSlug))
+            setTrustRevokedMessage(botChatStopFailedNotice('revoke', name, slugs, botName))
             setRevokedBots({ names: displayNames, count: slugs.length })
             setRevokedAppName(name)
             setRetryAllOff(false)

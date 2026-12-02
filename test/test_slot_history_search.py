@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.dashboard import chat_history_search as shs
 from kiro_crew.history import ConversationLog
@@ -152,7 +153,11 @@ def test_kind_files_and_images_filter_by_what_the_row_carries(tmp_path):
     rows = [
         _row(0, "[attached_file 1] /home/u/report.pdf"),
         _row(1, "look", files=[str(cat)]),
-        _row(2, f"drawn ![chart](<{chart.as_posix()}>)", role="assistant"),
+        _row(
+            2,
+            f"drawn ![chart](<{md_image_dest(chart.as_posix(), angle_wrapped=True)}>)",
+            role="assistant",
+        ),
         _row(3, "plain words"),
     ]
     log = _PagedRows(rows)
@@ -166,6 +171,14 @@ def test_kind_files_and_images_filter_by_what_the_row_carries(tmp_path):
     assert images["hits"][0]["snippet"] == "drawn"
     assert files["hits"][1]["snippet"] == ""
     assert files["hits"][1]["file_count"] == 1
+
+
+def test_a_reference_inside_another_ones_title_goes_with_it_and_the_words_after_stay():
+    # The scan reports the inner reference as well as the outer one, and
+    # cutting the inner one first moves the text under the outer span.
+    row = 'see ![a](/home/u/a.png "next to ![b](/home/u/b.png) here") and pick one'
+
+    assert shs.readable_text(row) == "see  and pick one"
 
 
 def test_kind_links_keeps_rows_with_a_web_link_and_the_snippet_reads_as_text():
@@ -265,9 +278,9 @@ def test_a_widget_reply_is_found_by_its_title_and_prose_never_its_body():
 def test_only_a_markdown_widget_body_counts_its_pictures_and_videos(tmp_path):
     quoted, shot = tmp_path / "example.png", tmp_path / "shot.png"
     replies = [
-        f'<mcwidget title="Ex"><pre>![example](<{quoted.as_posix()}>)</pre></mcwidget>',
+        f'<mcwidget title="Ex"><pre>![example](<{md_image_dest(quoted.as_posix(), angle_wrapped=True)}>)</pre></mcwidget>',
         '<mcwidget title="Ex"><pre>![clip](/home/u/clip.mp4)</pre></mcwidget>',
-        f'<mcwidget title="Board">![shot](<{shot.as_posix()}>)</mcwidget>',
+        f'<mcwidget title="Board">![shot](<{md_image_dest(shot.as_posix(), angle_wrapped=True)}>)</mcwidget>',
         '<mcwidget title="Reel">![reel](/home/u/reel.mp4)</mcwidget>',
     ]
     log = _PagedRows([_row(i, text, role="assistant") for i, text in enumerate(replies)])
@@ -1104,6 +1117,45 @@ def test_a_user_hit_keeps_its_sender_stamps_and_a_reply_keeps_none():
     by_index = {h["index"]: h for h in hits}
     assert by_index[0]["meta"] == {"author": author, "turnActor": "app", "appLabel": "notes"}
     assert "meta" not in by_index[1]
+
+
+def test_a_credential_in_a_user_hits_sender_stamps_is_redacted():
+    token = SAMPLE_SLACK_BOT_TOKEN
+    author = {"id": "u1", "kind": "user", "display": {"name": f"ann {token}"}}
+    log = _PagedRows([_row(0, "plum", author=author, turnActor="app", appLabel=token)])
+
+    hits = _search(log, query=shs.message_query("plum"))["hits"]
+
+    assert [h["index"] for h in hits] == [0]
+    assert token not in json.dumps(hits[0]["meta"])
+    assert hits[0]["meta"]["author"]["id"] == "u1"
+    assert hits[0]["meta"]["turnActor"] == "app"
+
+
+def test_a_search_cache_stored_with_raw_sender_stamps_is_rebuilt(tmp_path):
+    """Format 3 stored a user hit's sender stamps unredacted, and a cached hit is
+    served as stored, so a format-3 cache is dropped and rebuilt."""
+    import sqlite3
+
+    from kiro_crew import chat_search_cache as csc
+    from kiro_crew._sqlite_compat import fts5_available
+    from kiro_crew.dashboard import chat_history_cached as chc
+    from kiro_crew.history import ConversationLog
+
+    if not fts5_available():
+        pytest.skip("SQLite has no FTS5")
+    log = ConversationLog(base_dir=tmp_path)
+    key = "dashboard:chat-1"
+    log.append(key, "user", "plum")
+    store = csc.store_for(log._dir)
+    store.update(log, key, chc.cache_entry)
+    store.close_all()
+    conn = sqlite3.connect(store.path(key))
+    conn.execute("PRAGMA user_version=3")
+    conn.close()
+    with store._use(key, 0) as reopened:
+        assert reopened.execute("SELECT count(*) FROM rows").fetchone()[0] == 0
+    store.close_all()
 
 
 def _mixed_rows(n: int, pic: Path) -> list[dict]:

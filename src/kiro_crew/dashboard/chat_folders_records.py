@@ -71,6 +71,10 @@ LAYOUT_ONLY_FIELDS = frozenset({"collapsed", "order"})
 #: whole folder list, so this bounds what each folder adds to every frame.
 MAX_FOLDER_DEFAULT_PROMPT_CHARS = 4000
 
+#: The longest Chat expiry time a folder takes, in hours: 3650 days, the most
+#: ``dashboard.idle_slot_sweep_days`` takes.
+MAX_FOLDER_CHAT_EXPIRY_HOURS = 3650 * 24
+
 #: The data-home file :func:`migrate_folder_member_labels` writes once it has run.
 #: Builds v0.12.1 and lts-v0.1.0 wrote it too, after rewriting each such label to
 #: the crewmate's key.
@@ -96,6 +100,31 @@ def clean_folder_default_prompt(raw: object) -> str:
             "default_prompt_invalid",
         )
     return raw if raw.strip() else ""
+
+
+def clean_folder_chat_expiry_hours(raw: object) -> int:
+    """A folder's ``chat_expiry_hours`` as stored; ``None`` or ``""`` is ``0``, not set.
+
+    ``0`` is refused rather than read as "never": a subfolder set to it would
+    still follow its parent's expiry.
+
+    Raises:
+        FolderCreateError: anything but a whole number of hours from 1 to
+            :data:`MAX_FOLDER_CHAT_EXPIRY_HOURS`.
+    """
+    if raw is None or raw == "":
+        return 0
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, int)
+        or not 1 <= raw <= MAX_FOLDER_CHAT_EXPIRY_HOURS
+    ):
+        raise FolderCreateError(
+            "chat_expiry_hours must be a whole number of hours from 1 to"
+            f" {MAX_FOLDER_CHAT_EXPIRY_HOURS}",
+            "chat_expiry_hours_invalid",
+        )
+    return raw
 
 
 def _validate_folder_tags(state: DashboardState, raw: Any) -> tuple[list[str] | None, str | None]:
@@ -539,6 +568,7 @@ async def create_folder_record(
     default_agent: str = "",
     default_destination_crew: str = "",
     default_prompt: object = "",
+    chat_expiry_hours: object = None,
     color: str = "",
     icon: str = "",
     request_app: str = "",
@@ -590,8 +620,8 @@ async def create_folder_record(
     Raises:
         FolderCreateError: if the folder was refused (unusable name, missing
             parent, unusable ``project_dir``, unknown color, non-emoji
-            ``icon``, an unusable ``default_prompt``, or a
-            ``unique_project_dir`` collision).
+            ``icon``, an unusable ``default_prompt`` or ``chat_expiry_hours``,
+            or a ``unique_project_dir`` collision).
         FolderOwnershipError: if an app tried to nest under a folder it does
             not own.
         FolderMateHomeLockedError: if the parent is a mate's home folder, or
@@ -640,6 +670,7 @@ async def create_folder_record(
         # grapheme-exact emoji, whichever caller created the folder.
         raise FolderCreateError("icon must be a single emoji", "icon_invalid")
     default_prompt = clean_folder_default_prompt(default_prompt)
+    chat_expiry_hours = clean_folder_chat_expiry_hours(chat_expiry_hours)
     # Off-loop like project_dir: each entry's realpath + isdir + sensitive-path
     # scan touches the filesystem, and the scaffold calls this once per folder.
     resolved_steering: list[str] = []
@@ -671,6 +702,8 @@ async def create_folder_record(
         folder["icon"] = icon
     if default_prompt:
         folder["default_prompt"] = default_prompt
+    if chat_expiry_hours:
+        folder["chat_expiry_hours"] = chat_expiry_hours
     if resolved_steering:
         # Omitted when empty, like ``color``/``tags``: "absent means none" stays
         # the single on-disk representation.

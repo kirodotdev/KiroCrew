@@ -19,7 +19,10 @@ function createWindowPrompts({
   getMainWindow,
 }) {
   async function getDashboardThemeVars() {
-    const win = BaseWindow.getFocusedWindow() || getMainWindow();
+    // A dashboard window's own page only: a focused pop-out may hold another
+    // Crew's page, whose values must never reach a local form.
+    const focused = BaseWindow.getFocusedWindow();
+    const win = focused && focused._mcView ? focused : getMainWindow();
     if (!win || win.isDestroyed()) return null;
     try {
       return await win.webContents.executeJavaScript(`

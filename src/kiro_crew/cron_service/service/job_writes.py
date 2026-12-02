@@ -58,6 +58,7 @@ def add_job(
     member_id: str = "",
     model: str = "",
     silent: bool = False,
+    header: str | None = None,
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
@@ -117,6 +118,7 @@ def add_job(
         member_id=member_id,
         model=model,
         silent=silent,
+        header=header,
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
@@ -456,7 +458,8 @@ def update_job(self: CronService, job_id: str, **kwargs: Any) -> CronJob | None:
     """Update fields on an existing job. Returns updated job or None if not found.
 
     Accepted kwargs: name, message, every_secs, cron_expr, agent_id, channel,
-    approval_mode, silent, skip_dates, timezone, thread_ts, model,
+    approval_mode, silent, header (None = the default caption, "" = none),
+    skip_dates, timezone, thread_ts, model,
     project_path ("" clears it; agent jobs only),
     timeout_secs (per-wake execution budget, 1..86400),
     auto_pause_after_failures (0..10000; 0 = never auto-pause),

@@ -25,8 +25,10 @@ signed; a frame is blocked only.
 script that went to the sign-in host itself, the page the tab is on), never the
 sign-in URL. It must be ``https``, in BOTH ``domains()`` and
 ``browser.credentials.domains``, not a sign-in host, and either the host the agent's
-own ``navigate`` asked for (:meth:`SignInGuard.begin`) or a host already signed in
-this browser context (a renewal). Anything else is ``origin_not_requested``.
+own ``navigate`` asked for (:meth:`SignInGuard.begin`), a host that an HTTP redirect
+of that navigation's own requests led to from a listed host it may sign
+(:meth:`SignInGuard._follow_chain`), or a host already signed in this browser context
+(a renewal). Anything else is ``origin_not_requested``.
 
 **Which cookies.** Each one the provider returns must name ``origin``'s host
 exactly (or no domain): it is written host-only (``url=origin``), ``secure``, as a
@@ -48,7 +50,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from kiro_crew.browser_harness import credentials
 from kiro_crew.browser_harness.budgets import SIGN_IN_PROVIDER_S
@@ -100,6 +102,9 @@ REASON_TEXT = {
 
 #: A host signed in a context this recently that bounces again is not re-signed.
 RENEW_WINDOW_S = 30.0
+#: The statuses a browser follows as a redirect: with a ``Location`` header, CDP's
+#: ``Fetch.requestPaused`` marks a redirect response by one of these.
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 #: Outcomes kept per tab until an op reads them.
 _OUTCOME_CAP = 8
 _MESSAGE_CAP = 200
@@ -187,6 +192,49 @@ def _join(url: str, location: str) -> str:
         return urljoin(url, location)
     except ValueError:
         return ""
+
+
+#: What a browser strips from both ends of a URL it parses (C0 controls and space),
+#: and what it removes from anywhere in it (tab and newlines).
+_URL_TRIM = "".join(map(chr, range(0x21)))
+_URL_DROP = str.maketrans("", "", "\t\n\r")
+
+
+def _as_sent(url: str) -> str:
+    """The URL a browser requests for *url* (the navigate's, or a resolved
+    ``Location``), to compare with the URL of a request it did send, which is compared
+    as it is and never rewritten; ``""`` when it does not parse or carries a user name.
+
+    Only what every browser does to such a URL is applied: both ends trimmed of
+    controls and space, tab and newlines removed, the fragment dropped, scheme and
+    host lowercase, a default port and an empty path dropped or made ``/``, an empty
+    ``?`` kept, and a control character, space or non-ASCII character in the path or
+    query percent-encoded as UTF-8. So the result is either the request the browser
+    sends, or a spelling it never sends (one it would rewrite in another way, such as
+    a bracket it encodes or a dot segment), which matches no request and fails closed.
+    Two requests the browser sent differently never compare equal."""
+    text = url.strip(_URL_TRIM).translate(_URL_DROP).split("#", 1)[0]
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+        path = _encode_unsafe(parts.path or "/")
+        query = _encode_unsafe("?" + parts.query) if "?" in text else ""
+    except (ValueError, UnicodeError):
+        return ""
+    scheme, host = parts.scheme.lower(), (parts.hostname or "").lower()
+    if not scheme or not host or "@" in parts.netloc:
+        return ""
+    if ":" in host:
+        host = f"[{host}]"
+    if port is not None and port != {"https": 443, "http": 80}.get(scheme):
+        host = f"{host}:{port}"
+    return f"{scheme}://{host}{path}{query}"
+
+
+def _encode_unsafe(part: str) -> str:
+    """*part* with each character no browser sends as it is (a control character, a
+    space, DEL, anything past ASCII) percent-encoded as UTF-8, and the rest kept."""
+    return "".join(ch if " " < ch < "\x7f" else quote(ch, safe="") for ch in part)
 
 
 def _header(event: Mapping[str, Any], name: str) -> str:
@@ -284,6 +332,12 @@ class SignInGuard:
     _requested: dict[str, set[str]] = field(default_factory=dict)
     #: Tabs an agent ``navigate`` runs on: that op opens the page again, not the guard.
     _navigating: set[str] = field(default_factory=set)
+    #: Tab -> the URL its running ``navigate`` asked for, as sent (:func:`_as_sent`):
+    #: where its redirect chain starts, and starts again for the op's re-open.
+    _navigate_url: dict[str, str] = field(default_factory=dict)
+    #: Tab -> the one URL, as sent, whose answer is the next of that navigation's
+    #: redirect chain (``_follow_chain``); none once the chain has ended.
+    _chain_next: dict[str, str] = field(default_factory=dict)
     #: The host a ``tabs new`` asked for, and its caller; the next adopted tab gets them.
     _expect_new: str = ""
     _expect_caller: str = ""
@@ -375,6 +429,7 @@ class SignInGuard:
         if not isinstance(request_id, str):
             return
         action, sign_in_url = classify(event, self.hosts)
+        await self._follow_chain(target_id, event)
         if action == "continue" and self._off_gate_landing(target_id, event):
             # A page the guard re-opened went on to one its caller may not open.
             await self._answer(
@@ -411,13 +466,73 @@ class SignInGuard:
         except Exception:  # noqa: BLE001 - a request whose tab closed needs no answer
             logger.debug("browser sign-in: %s not answered", method, exc_info=True)
 
+    async def _follow_chain(self, target_id: str, event: Mapping[str, Any]) -> None:
+        """While the agent's own ``navigate`` runs, a main-frame HTTP redirect in that
+        navigation's own chain, answered by a host the op may sign (the one it asked
+        for, or one an earlier redirect in it added), adds the host it leads to, when
+        both hosts are ``https`` and each passes :meth:`_allowed_now`: both domain
+        lists, never a sign-in host, the ceiling.
+
+        The chain is one request at a time: its first answer is the one to the URL the
+        op asked for, and each next one is the answer to the exact URL the last
+        redirect named, a ``GET`` compared as the browser sent it. Any other answer
+        (another URL, a ``POST``, an earlier page's own navigation) is not this
+        navigation's and adds nothing. The first answer of the chain that does not
+        extend it ends it for the rest of the op: a page that loads (and may then move
+        itself, even to the same URL), or a redirect from or to a host off the lists.
+        Only the op's own re-open of its URL (:meth:`restart_chain`) starts it again.
+        The bounce to a sign-in host leaves it as it is, since that answer is failed and
+        the navigation goes nowhere. A frame adds nothing. An added host is signed only
+        for itself, through every check a sign makes."""
+        requested = self._requested.get(target_id)
+        expected = self._chain_next.get(target_id)
+        if requested is None or not expected:
+            return
+        if event.get("frameId") != target_id or event.get("resourceType") != "Document":
+            return
+        status = event.get("responseStatusCode")
+        if status is None or classify(event, self.hosts)[0] == "sign":
+            return  # a request, or the bounce to sign-in: neither moves the navigation
+        request = event.get("request") or {}
+        url = str(request.get("url") or "")
+        if url != expected or str(request.get("method") or "GET").upper() != "GET":
+            return  # another navigation's answer, compared as the browser sent it
+        location = _header(event, "location")
+        to = _join(url, location) if location else ""
+        linked = (
+            isinstance(status, int)
+            and status in _REDIRECT_STATUSES
+            and host_of(url) in requested
+            and bool(origin_of(url) and origin_of(to))
+            and await self._allowed_now(target_id, host_of(url))
+            and await self._allowed_now(target_id, host_of(to))
+        )
+        current = self._requested.get(target_id) is requested
+        if not current or self._chain_next.get(target_id) != expected:
+            return  # the op, or the chain, that saw this answer has moved on
+        if linked:
+            requested.add(host_of(to))
+            self._chain_next[target_id] = _as_sent(to)
+        else:
+            self._chain_next.pop(target_id, None)
+
     # ── what an op sees ──
 
     def begin(self, target_id: str, requested_url: str) -> None:
         """An agent ``navigate`` to *requested_url* starts on *target_id*."""
         self._requested[target_id] = {host_of(requested_url)}
         self._navigating.add(target_id)
+        self._navigate_url[target_id] = _as_sent(requested_url)
+        self._chain_next.pop(target_id, None)
+        self.restart_chain(target_id)
         self._pass_gate(target_id, requested_url)
+
+    def restart_chain(self, target_id: str) -> None:
+        """The running ``navigate`` on *target_id* requests its URL (again, for the op's
+        re-open): that request's answer is the first of its redirect chain."""
+        asked = self._navigate_url.get(target_id)
+        if asked and target_id in self._navigating:
+            self._chain_next[target_id] = asked
 
     def _pass_gate(self, target_id: str, url: str) -> None:
         if self._gate_allows(target_id, url):
@@ -471,6 +586,8 @@ class SignInGuard:
         so none re-opens a page the person has moved on from."""
         self._requested.pop(target_id, None)
         self._navigating.discard(target_id)
+        self._navigate_url.pop(target_id, None)
+        self._chain_next.pop(target_id, None)
         for task in self._pending.pop(target_id, set()):
             task.cancel()
 

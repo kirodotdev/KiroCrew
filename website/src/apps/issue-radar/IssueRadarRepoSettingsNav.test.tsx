@@ -71,6 +71,7 @@ const PROTOCOL: Record<string, CrewSettings> = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  ctx.value = {}
   api.labels.mockResolvedValue({ owner: 'o', repo: 'other-one', labels: [], from_cache: true })
   api.getSettings.mockResolvedValue({
     owner: 'o', repo: 'other-one',
@@ -375,6 +376,8 @@ describe('RepoSettings — Open Tagging', () => {
 describe('RepoSettings — the crew protocol card is keyed by scope', () => {
   const GITHUB: RepoRef = { owner: 'o', repo: 'widget', provider: 'github', host: 'github.com' }
   const GITLAB: RepoRef = { owner: 'o', repo: 'widget', provider: 'gitlab', host: 'gitlab.example.com' }
+
+  beforeEach(() => setCtx({ owner: 'o', repo: 'other-one' }))
 
   const ttl = () => screen.getByTestId('crew-desk-claim-ttl') as HTMLInputElement
   const state = () => screen.getByTestId('crew-desk-protocol-status').getAttribute('data-state')

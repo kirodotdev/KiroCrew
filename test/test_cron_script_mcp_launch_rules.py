@@ -128,6 +128,39 @@ class TestUnlaunchableEntry:
 
         assert _resolve_mcp_server("bare") is None
 
+    @pytest.mark.parametrize(
+        "args",
+        ["-y server", "", 8080, {"a": 1}, ["-y", 1]],
+        ids=["string", "empty-string", "number", "object", "non-string-item"],
+    )
+    def test_args_that_are_not_a_list_of_strings_are_refused_by_name(self, home, args):
+        _write_servers(home["spec"], {"half-args": {"command": "node", "args": args}})
+
+        with pytest.raises(
+            RuntimeError,
+            match="MCP server 'half-args' declares 'args' that is not a list of strings",
+        ):
+            _resolve_mcp_server("half-args")
+
+    def test_null_args_read_as_no_args(self, home):
+        _write_servers(home["spec"], {"nullargs": {"command": "node", "args": None}})
+
+        assert _resolve_mcp_server("nullargs") == (("node",), {})
+
+    def test_a_list_of_strings_or_no_args_resolves_as_before(self, home):
+        _write_servers(
+            home["spec"],
+            {
+                "listed": {"command": "node", "args": ["-y", "server"]},
+                "unlisted": {"command": "node"},
+                "emptied": {"command": "node", "args": []},
+            },
+        )
+
+        assert _resolve_mcp_server("listed") == (("node", "-y", "server"), {})
+        assert _resolve_mcp_server("unlisted") == (("node",), {})
+        assert _resolve_mcp_server("emptied") == (("node",), {})
+
 
 def test_env_placeholders_resolve_as_kiro_cli_resolves_them(home, monkeypatch):
     """Both spellings resolve from the environment; a secret-named variable is never

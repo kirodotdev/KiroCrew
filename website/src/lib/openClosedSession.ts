@@ -31,22 +31,25 @@ export async function openClosedSession(
 
 /** True while the person has picked nothing since this call: no switch of
  *  theirs (`activeSlotMoves`), no open of theirs, the active session's
- *  included (`userOpen`), no resume or fork (`requestBurst`), no
- *  foreground create pending, and no request made since that opened
- *  (`activatedRequestSeq`). A background create or the page's own automatic
- *  switch is not a pick, so it leaves the click to open. */
+ *  included (`userOpen`), no session they asked for by a link or from another
+ *  window and no foreground create they started (`pickedOpens`), no resume
+ *  or fork (`requestBurst`), and no request made since that opened
+ *  (`activatedRequestSeq`). A background create is not a pick, and neither
+ *  is a move the chat page makes on its own: dropping a session its list
+ *  lacks and its automatic switch (`activeSlotAutoMoves`), a re-read of the
+ *  session on screen, or its automatic create. */
 export function noLaterPick(getState: () => RootState): () => boolean {
   const at = getState().chat
   const seq = at.requestSeq ?? 0
   const moves = at.activeSlotMoves ?? 0
+  const picks = at.pickedOpens ?? 0
   const burst = at.requestBurst ?? 0
-  const create = at.foregroundCreateId
   const opens = at.userOpen?.seq ?? 0
   return () => {
     const now = getState().chat
-    return (now.activeSlotMoves ?? 0) === moves && (now.requestBurst ?? 0) === burst
+    return (now.activeSlotMoves ?? 0) === moves && (now.pickedOpens ?? 0) === picks
+      && (now.requestBurst ?? 0) === burst
       && (now.userOpen?.seq ?? 0) === opens
-      && (now.foregroundCreateId === null || now.foregroundCreateId === create)
       && (now.activatedRequestSeq ?? 0) <= seq
   }
 }

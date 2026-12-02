@@ -619,6 +619,10 @@ class AcpSessionProvider(LLMProvider):
             self._handle.session_id, server_name
         )
 
+    def starts_mcp_sign_in_when_named(self) -> bool:
+        """See LLMProvider. The same live-host test ``begin_mcp_sign_in`` makes."""
+        return self._runtime.reattempts_mcp_servers is True
+
     async def release_runtime_lease(self) -> None:
         """Give up this provider's lease on the runtime, if it holds one.
 
@@ -1904,6 +1908,16 @@ class AcpSessionProvider(LLMProvider):
         """
         err = getattr(self._handle, "last_infra_error", None)
         return err if isinstance(err, InfraError) else None
+
+    @property
+    def undelivered_host_refusals(self) -> tuple[tuple[str, str, str], ...]:
+        """The live handle's refusals of this turn that no steer delivered, read THROUGH.
+
+        A copy, so no consumer can add to or clear the handle's record. Anything but
+        the handle's list (a stand-in that auto-creates attributes) reads as none.
+        """
+        refusals = getattr(self._handle, "undelivered_host_refusals", None)
+        return tuple(refusals) if isinstance(refusals, list) else ()
 
     # ── Streaming (AcpClient-compatible method name) ──
 

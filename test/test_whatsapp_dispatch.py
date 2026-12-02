@@ -238,6 +238,7 @@ class FakeTransport:
         self.pending_message_id: dict[int, str] = {}
         self.pending_original: dict[int, tuple[str, tuple[str, ...]]] = {}
         self.pending_voice_note: set[int] = set()
+        self.pending_images: dict[int, tuple[str, ...]] = {}
         #: Text and voice sends in order, so a test can see which landed first.
         self.outbound: list[str] = []
         self.voice: list[tuple[str, bytes, str]] = []
@@ -666,7 +667,7 @@ def test_persist_turn_writes_user_and_assistant_rows():
             self.rows: list[tuple[str, str]] = []
             self.title = ""
 
-        def append(self, key, role, text, mid=None):
+        def append(self, key, role, text, mid=None, ingested_images=()):
             self.rows.append((role, text))
 
         def set_title(self, key, title):

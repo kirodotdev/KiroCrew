@@ -443,7 +443,9 @@ class SessionMetadataProjection:
         the lock.
         """
         rewrite_metadata_line(
-            self._log, key, lambda _path, text: self._metadata_replacement(key, text, fields)
+            self._log,
+            key,
+            lambda _path, head, _rows: self._metadata_replacement(key, head, fields),
         )
         if "tab_id" in fields:
             self._log.invalidate_tab_id_cache()

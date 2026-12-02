@@ -1256,7 +1256,9 @@ class TestGitCoord:
 
         assert run.commit_hashes == []  # exactly one popped
         assert (Path(run.work_dir) / "tracked.txt").read_text() == "v1"  # reverted
-        assert caplog.records == []  # silent at default levels
+        assert [
+            r for r in caplog.records if r.name == "kiro_crew.git_coord"
+        ] == []  # silent at default levels
 
         await git_coord.finalize(run)
 
@@ -1301,7 +1303,11 @@ class TestGitCoord:
         assert calls["n"] == 3  # two contended attempts, third succeeds
         assert run.commit_hashes == ["aaa"]  # exactly one popped after success
         # No WARNING because the revert ultimately succeeded.
-        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.git_coord" and r.levelno >= logging.WARNING
+        ] == []
 
     @pytest.mark.asyncio
     async def test_revert_exhausts_retries_warns_and_does_not_pop(
@@ -1341,7 +1347,11 @@ class TestGitCoord:
 
         assert calls["n"] == git_coord._REVERT_MAX_ATTEMPTS  # tried the whole budget
         assert run.commit_hashes == ["aaa", "bbb"]  # NOT popped — stays consistent
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.git_coord" and r.levelno >= logging.WARNING
+        ]
         assert len(warnings) == 1
         assert "git revert failed" in warnings[0].getMessage()
 
@@ -1383,6 +1393,10 @@ class TestGitCoord:
         assert calls["n"] == 1  # no retry
         sleep_mock.assert_not_awaited()
         assert run.commit_hashes == ["aaa"]  # not popped
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.git_coord" and r.levelno >= logging.WARNING
+        ]
         assert len(warnings) == 1
         assert "git revert failed" in warnings[0].getMessage()

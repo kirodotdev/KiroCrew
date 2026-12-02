@@ -93,6 +93,17 @@ jobs:
             min_zip_bytes: "0"
             drive_timeout: "300"
             blockmap: wrong
+          # A universal install updating onto the arm64 build (#38151): every
+          # universal install on Apple Silicon takes this path. The installed
+          # app is the fat build with no stamp, the update the arm64 build
+          # stamped desktopDistArch=arm64.
+          - payload: universal-to-arm64
+            pad_bytes: "0"
+            min_zip_bytes: "0"
+            drive_timeout: "300"
+            blockmap: none
+            installed_mac_arch: universal
+            update_mac_arch: arm64
           - payload: over-1gib
             # 1.1 GiB of random bytes; the app itself adds the rest.
             pad_bytes: "1181116007"
@@ -111,6 +122,8 @@ jobs:
       CDP_PORT: "9222"
       OTA_PAD_BYTES: ${{ matrix.pad_bytes }}
       MIN_ZIP_BYTES: ${{ matrix.min_zip_bytes }}
+      OTA_INSTALLED_MAC_ARCH: ${{ matrix.installed_mac_arch }}
+      OTA_UPDATE_MAC_ARCH: ${{ matrix.update_mac_arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -176,6 +189,16 @@ jobs:
           [ "$zip_bytes" -ge "$MIN_ZIP_BYTES" ] \
             || { echo "update zip is too small to test the size this leg exists for"; exit 1; }
 
+      - name: Assert the installed app is universal on an Apple Silicon runner
+        if: matrix.installed_mac_arch == 'universal'
+        run: |
+          set -euo pipefail
+          [ "$(uname -m)" = arm64 ] || { echo "this leg needs an Apple Silicon runner, got $(uname -m)"; exit 1; }
+          archs=$(lipo -archs "$INSTALLED_BIN")
+          echo "installed binary: $archs"
+          case " $archs " in *" x86_64 "*) ;; *) echo "not universal"; exit 1 ;; esac
+          case " $archs " in *" arm64 "*) ;; *) echo "not universal"; exit 1 ;; esac
+
       # The state a block download starts from: the zip the installed version
       # came in, cached where MacUpdater keeps the last download, and a
       # blockmap for each version built by the script the release uses.
@@ -210,7 +233,9 @@ jobs:
           # The feed hashes the whole ZIP before it listens; allow for a
           # padded one.
           for i in $(seq 1 60); do
-            if curl -fsS "http://127.0.0.1:${PORT}/feed/stable/latest-mac.yml" >/dev/null; then
+            # /stats, not a channel file: the universal-to-arm64 leg asserts
+            # from this log that the app never asked the channel root.
+            if curl -fsS "http://127.0.0.1:${PORT}/stats" >/dev/null; then
               echo "feed up"; exit 0
             fi
             sleep 1
@@ -282,6 +307,21 @@ jobs:
               || { echo "expected a full download after the bad blockmap, got $served of $size"; cat /tmp/ota-feed.log; exit 1; }
             echo "FALLBACK CONFIRMED: full download ($served bytes served for a $size-byte zip)"
           fi
+
+      # The local feed answers any *.yml path, so only its log shows which
+      # feed the universal app asked, and only lipo shows which build landed.
+      - name: Assert the universal app followed the arm64 feed and became arm64
+        if: matrix.update_mac_arch == 'arm64'
+        run: |
+          set -euo pipefail
+          grep -E '\[feed\] /feed/[a-z]+/arm64/latest-mac\.yml -> 200' /tmp/ota-feed.log \
+            || { echo "the app never asked feed/<channel>/arm64/"; cat /tmp/ota-feed.log; exit 1; }
+          if grep -E '\[feed\] /feed/[a-z]+/latest-mac\.yml -> ' /tmp/ota-feed.log; then
+            echo "the app also asked the universal feed"; exit 1
+          fi
+          archs=$(lipo -archs "$INSTALLED_BIN")
+          [ "$archs" = arm64 ] || { echo "swapped binary is '$archs', expected arm64"; exit 1; }
+          echo "ARM64 MIGRATION CONFIRMED"
 
       - name: Confirm the swapped app is signed and launchable
         run: |

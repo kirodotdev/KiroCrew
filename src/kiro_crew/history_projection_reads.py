@@ -50,6 +50,8 @@ from kiro_crew.transcript_count import count_messages, message_row
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 
 if TYPE_CHECKING:
+    from typing import Any
+
     from kiro_crew.history import ConversationLog
     from kiro_crew.history_files import CacheIdentity
 
@@ -344,6 +346,117 @@ class TranscriptReadProjection:
         for chained_key in keys:
             messages.extend(self._log._read_messages(chained_key))
         return messages or self._log._read_messages(key)
+
+    def read_newest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over :meth:`read_messages` (*chained*: :meth:`read_messages_chained`), newest row first.
+
+        The same rows in reverse. A transcript the message cache cannot hold is
+        decoded a page at a time from the end through the row index, and only
+        as far back as *consume* reads, so a caller that wants the last few
+        hundred rows of a 100 MB transcript holds only those pages in memory.
+        A warm cache entry or a cacheable file is served by the full read.
+        *consume* may run more than once (a file that changes during the paged
+        read is read again), so it must not have side effects. A file the row
+        index cannot frame the way the full reader does is handed to the full
+        reader, which answers or raises for it.
+        """
+        from kiro_crew.jsonl_util import UnreadableRecord
+
+        if self._too_big_to_cache(key, chained=chained):
+            for _attempt in range(_TRANSCRIPT_PAGE_READ_ATTEMPTS):
+                keys = self._chain_keys(key) if chained else [key]
+                try:
+                    indexed = [(k, self._row_index(k)) for k in keys]
+                    if chained and keys != [key] and not any(i.row_count for _k, i in indexed):
+                        # read_messages_chained's terminal fallback to *key*'s own file.
+                        indexed = [(key, self._row_index(key))]
+                    result = consume(self._pages_newest_first(indexed))
+                    stable = (not chained or self._chain_keys(key) == keys) and all(
+                        self._file_stamp(self._log._path(k)) == i.stamp
+                        and self._log._cache_gen(k) == i.generation
+                        for k, i in indexed
+                    )
+                except (UnreadableRecord, ValueError, OSError):
+                    break
+                if stable:
+                    return result
+        rows = self.read_messages_chained(key) if chained else self._log._read_messages(key)
+        return consume(reversed(rows))
+
+    def read_oldest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over :meth:`read_messages` (*chained*: :meth:`read_messages_chained`), oldest row first.
+
+        The same rows in the same order. A transcript the message cache cannot
+        hold is streamed one line at a time with the full reader's own line
+        rule (:func:`~kiro_crew.transcript_count.message_row`), so a caller that
+        keeps a few hundred rows of a 100 MB transcript holds only those. A
+        warm cache entry or a cacheable file is served by the full read.
+        *consume* may run twice (a read error mid-stream hands the read to the
+        full reader, which retries or raises), so it must not have side effects.
+        """
+        if self._too_big_to_cache(key, chained=chained):
+            keys = self._chain_keys(key) if chained else [key]
+            try:
+                return consume(self._stream_rows(key, keys))
+            except (OSError, UnicodeDecodeError, ValueError):
+                pass
+        rows = self.read_messages_chained(key) if chained else self._log._read_messages(key)
+        return consume(iter(rows))
+
+    def _stream_rows(self, key: str, keys: list[str]) -> Iterator[dict]:
+        """The rows of *keys*' files in order, as ``read_messages_chained`` concatenates them."""
+        found = False
+        for k in keys:
+            for row in self._stream_file_rows(k):
+                found = True
+                yield row
+        if not found and keys != [key]:
+            # read_messages_chained's terminal fallback to *key*'s own file.
+            yield from self._stream_file_rows(key)
+
+    def _stream_file_rows(self, key: str) -> Iterator[dict]:
+        """``_read_messages_locked``'s rows for one file, yielded as they are read."""
+        try:
+            handle = open(self._log._path(key), encoding="utf-8")
+        except FileNotFoundError:
+            return
+        with handle:
+            for line in _iter_splitlines(handle):
+                data = message_row(line)
+                if data is not None:
+                    yield data
+
+    def _too_big_to_cache(self, key: str, *, chained: bool) -> bool:
+        """Whether a full read of *key* would parse a file the message cache cannot hold."""
+        from kiro_crew.history_cache import _PARSED_BYTES_PER_FILE_BYTE, _TRANSCRIPT_CACHE_MAX_BYTES
+
+        for k in self._chain_keys(key) if chained else [key]:
+            try:
+                size = self._log._path(k).stat().st_size
+            except OSError:
+                continue
+            if size * _PARSED_BYTES_PER_FILE_BYTE > _TRANSCRIPT_CACHE_MAX_BYTES:
+                return True
+        return False
+
+    def _pages_newest_first(
+        self, indexed: list[tuple[str, _TranscriptRowIndexEntry]]
+    ) -> Iterator[dict]:
+        """The indexed files' rows, newest first, decoded one page at a time."""
+        for k, index in reversed(indexed):
+            # Each range read decodes from the checkpoint at or before its start,
+            # so a page of several strides keeps that overhead a fraction of it.
+            points = index.checkpoints
+            stride = (
+                points[1][0] - points[0][0] if len(points) > 1 else _TRANSCRIPT_PAGE_INDEX_STRIDE
+            )
+            page = stride * 4
+            for end in range(index.row_count, 0, -page):
+                yield from reversed(self._read_message_range(k, max(0, end - page), end, index))
 
     def read_messages_chained_tail(self, key: str, limit: int) -> list[dict]:
         """The newest *limit* rows of :meth:`read_messages_chained`, read from the end.

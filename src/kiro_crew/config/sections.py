@@ -418,6 +418,8 @@ from kiro_crew.config.sections_session import (  # noqa: F401
     BOT_MAX_WORKERS_DEFAULT,
     BOT_MAX_WORKERS_MAX,
     BOT_MAX_WORKERS_MIN,
+    CLAUDE_PROMPT_CACHE_TTL_AUTO,
+    CLAUDE_PROMPT_CACHE_TTL_CHOICES,
     DEFAULT_KIRO_TEMPLATE,
     STAR_ORDER_MAX,
     KiroCrewAgentConfig,

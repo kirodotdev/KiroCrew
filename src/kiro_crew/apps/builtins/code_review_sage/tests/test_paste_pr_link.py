@@ -12,13 +12,30 @@ from __future__ import annotations
 import json
 import os
 import unittest
+from typing import Any
 
 import pytest
 from aiohttp import web
-from backend import routes
 from sage_lib import discovery, store
 
+from kiro_crew.apps.builtins.code_review_sage.tests.backend_routes_helpers import (
+    _load_routes_module,
+)
 from kiro_crew.apps.builtins.code_review_sage.tests.fixtures import OwnerRequest
+
+#: This test's own copy of ``backend/routes.py``, bound by ``_fresh_routes``.
+routes: Any
+
+
+@pytest.fixture(autouse=True)
+def _fresh_routes():
+    """Give each test its own copy of ``backend/routes.py``, named inside the package.
+
+    The handlers keep process state on the module, so a fresh copy per test starts that
+    state empty and nothing one test leaves there reaches the next.
+    """
+    global routes
+    routes = _load_routes_module()
 
 
 class _FakeRequest(OwnerRequest):

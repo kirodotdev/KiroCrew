@@ -14,7 +14,7 @@ pipelines), so it runs on macOS, Linux, and Windows wherever Kiro Crew's
 python3 plus git/gh are available.
 
 Usage:  python3 preflight.py
-Exit:   0 READY | 30 BLOCKER (see printed reason) | 2 environment error
+Exit:   0 READY | 30 BLOCKER (see printed reason) | 2 environment or usage error
 """
 
 import json
@@ -379,7 +379,16 @@ def base_namesakes(base):
     return namesakes
 
 
-def main():
+def main(argv=None):
+    argv = sys.argv if argv is None else argv
+    if any(a in ("-h", "--help") for a in argv[1:]):
+        print(__doc__)
+        return 0
+    unknown = [a for a in argv[1:] if a.startswith("-")]
+    if unknown:
+        # The checks take no flags; running them would fetch and probe the remote.
+        err("ERROR: unrecognized argument '{}'. Run with --help for usage.".format(unknown[0]))
+        return 2
     previous = install_termination_handlers()
     try:
         return _main()

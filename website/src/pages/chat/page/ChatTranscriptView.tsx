@@ -141,15 +141,15 @@ export default function ChatTranscriptView({
   // The scroller is what the on-screen backstop probes.
   useMarkTranscriptShown(activeSlot, !slotLoading && !virt.restoreGate && !isWelcomeState && renderedDisplayItems.length > 0, () => scrollerRef.current)
   // Exploratory tips beside "Thinking…" (ThinkingTip.tsx): the dashboard chat
-  // on a desktop or a phone. Embedded and popped-out chats and temporary
-  // sessions show none.
+  // on a desktop or a phone. Embedded and popped-out chats, crew worker chats
+  // (no ghost loader) and temporary sessions show none.
   const [thinkingTipRow, setThinkingTipRow] = useState<ThinkingTipRowFn | null>(null)
   const thinkingTipController = (
     <ThinkingTipController
       running={slotRunning}
       slotKey={activeSlot}
       localKey={currentSlot && currentSlot.executor !== 'remote' ? currentSlot.key : null}
-      blocked={!!embedded || !!popout || currentSlot?.memory_mode === 'temporary'}
+      blocked={!!embedded || !!popout || steerOnly || currentSlot?.memory_mode === 'temporary'}
       turnId={currentSlot?.turn != null ? `${currentSlot.turn_gen ?? ''}:${currentSlot.turn}` : null}
       projectDir={projectDir}
       splitSend={!steerOnly}

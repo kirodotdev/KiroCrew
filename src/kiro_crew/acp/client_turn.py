@@ -1733,6 +1733,7 @@ async def _send_prompt(
 
 async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) -> str:
     output: list[str] = []
+    self._observed_tool_calls.clear()
     getattr(self, "_sel_settled_tool_calls", set()).clear()
     self.last_prompt_stats = self.last_prompt_stats.carry_over()
     self._reset_native_child_turn()

@@ -9,9 +9,9 @@ message job is told and writes a row at each held slot a day apart, and a Bot's
 tick writes no row. The public default answers ``None``, so every run starts as
 before.
 
-The callback is the real one ``_init_cron`` builds; only the turn itself (session
-acquire, stream) is a stand-in, and the cron service is a stand-in except where a
-test drives the real one through its timer passes.
+The callback is the real one ``_init_cron`` builds; only the fire-time gate's pool
+and the turn itself (session acquire, stream) are stand-ins, and the cron service
+is a stand-in except where a test drives the real one through its timer passes.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from typing import AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from cron_gateway_integration_helpers import _make_command_job, _make_gw_for_llm, _make_llm_job
 
 from kiro_crew import preflight
@@ -90,12 +91,18 @@ def install_identity() -> Iterator:
 
 @contextlib.asynccontextmanager
 async def _gateway_callback(gw, *, trigger: str = "scheduled") -> AsyncIterator:
-    """The gateway's cron callback, with the turn itself stood in, as *trigger*."""
+    """The gateway's cron callback, with the gate's pool and the turn stood in, as *trigger*.
+
+    The fire-time check still runs, inline: the pool is process-wide and its queue
+    bound is a quarter of the job's gate budget, so a pool busy with other gates
+    would starve the run before the sign-in check is reached.
+    """
     captured = {}
     gw.sessions.get_or_create = AsyncMock(return_value=(MagicMock(), True, False))
     stream = AsyncMock(return_value="PONG")
     with (
         patch("kiro_crew.slack.gateway.CronService") as cron_cls,
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.run_in_embed_pool", AsyncMock(return_value=("p", None))),
         patch("kiro_crew.slack.gateway.stream_and_collect", stream),
         patch("kiro_crew.slack.gateway.sel"),
@@ -143,7 +150,6 @@ def _bot_tick(kind: str) -> Iterator[AsyncMock]:
     with (
         patch.object(module, is_job, return_value=True),
         patch.object(module, "fire", fire),
-        patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=None),
     ):
         yield fire
 
@@ -377,7 +383,7 @@ async def test_a_recurring_job_held_two_nights_running_is_told_and_recorded_twic
 async def test_a_short_job_bounds_the_probe_by_its_own_budget(install_identity) -> None:
     install_identity(_Identity(None))
     gw = _make_gw_for_llm()
-    job = _make_llm_job(timeout_secs=4)  # flake-ok: only read for the bound; nothing waits on it
+    job = _make_llm_job(timeout_secs=4)  # flake-ok: sets the probe's bound; the gate pool is a stub
     probe = AsyncMock(return_value=None)
 
     with patch.object(preflight, "expired_host_credential", probe):

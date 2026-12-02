@@ -96,7 +96,8 @@ The caller that acts on exit 3 is CI (`ci.yml` decides the matrix from
 `--targets`), and CI running the full suite is exactly right: that is where the
 full suite belongs. The LOCAL gate does not consume this script's verdict at all --
 `scripts/local-gate.py` and `run_scoped_tests.py` run the change-related set and
-leave the full suite to CI regardless of whether a diff is leaf-only.
+leave the full suite to CI regardless of whether a diff is leaf-only. Their
+pre-push tier does run this script's gate list (`gates_for`) for any `test/` change.
 """
 
 from __future__ import annotations
@@ -487,6 +488,26 @@ def _tree_reading_helpers(test_dir: Path) -> set[str]:
     }
 
 
+def gates_for(paths: list[str], root: Path = REPO_ROOT) -> list[str] | None:
+    """The tests an edit to the test files *paths* can flip while naming none of them.
+
+    Every corpus gate, and every test that reads one of the changed leaf modules by its
+    file name (:func:`readers_of`), less *paths* themselves, sorted. The leaf lane runs
+    them once beside the edit, and ``run_scoped_tests.tree_scan_tier`` runs the same
+    list before a push for any change under ``test/``, so the local gate cannot skip a
+    gate this lane would run. None when the corpus-gate derivation found nothing, which
+    cannot be true in this repo: the scan is broken, and an empty list would read as
+    "nothing to run".
+    """
+    gates = corpus_gates(root)
+    if not gates:
+        return None
+    stems = {
+        Path(p).stem for p in paths if p.startswith("test/") and _LEAF_NAME.match(p[len("test/") :])
+    }
+    return sorted(set(gates).union(readers_of(stems, root)).difference(paths))
+
+
 def classify(
     status: dict[str, str], root: Path = REPO_ROOT
 ) -> tuple[tuple[list[str], list[str]] | None, str]:
@@ -549,17 +570,13 @@ def classify(
     if missing:
         return None, f"full suite: {missing[0]} is not on disk, so it cannot be run"
 
-    gates = corpus_gates(root)
-    if not gates:
+    gates = gates_for(paths, root)
+    if gates is None:
         return None, (
             "full suite: the corpus-gate derivation found no test that scans the "
             "test/ tree, which cannot be true in this repo -- treating the scan as "
             "broken rather than trusting an empty result"
         )
-
-    # The tests that read a changed module by name run once beside it.
-    gates = sorted(set(gates).union(readers_of(stems, root)))
-    gates = [g for g in gates if g not in set(paths)]
     return (paths, gates), (
         f"leaf tests: {len(paths)} modified leaf test file(s) repeated, plus "
         f"{len(gates)} corpus gate(s) that read the test/ tree, run once"

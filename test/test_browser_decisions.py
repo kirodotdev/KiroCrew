@@ -762,7 +762,7 @@ def test_the_image_header_is_sent_only_with_an_image_or_a_box(monkeypatch):
             sent.append(kwargs["headers"])
             return _Resp()
 
-    monkeypatch.setattr(impl, "_session_for_running_loop", lambda: _Session())
+    monkeypatch.setattr(impl, "_session_for_running_loop", lambda proxy=None: _Session())
     provider = impl.SystemOneProvider(
         SimpleNamespace(
             endpoint="http://127.0.0.1:9/v1/systemone", model="m", api_key="", timeout_ms=1000

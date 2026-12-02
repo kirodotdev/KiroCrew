@@ -1,13 +1,12 @@
 /**
  * Screenshots for the apps-3 batch of the error-state sweep
- * (capture/error-notice-apps-3.html): ops-mission-control / papyrus /
- * workflows failure surfaces before (hand-written) and after
- * (shared ErrorNotice), side by side.
+ * (capture/error-notice-apps-3.html): ops-mission-control / workflows
+ * failure surfaces before (hand-written) and after (shared ErrorNotice), side
+ * by side.
  *
- * Self-checking: the AFTER column must render exactly four `role="alert"`
- * notices, expose the agent hand-off on the three surfaces that hold no draft
- * (ops dispatch, signals claim, workflow run tree) and none on the one beside
- * a draft (papyrus editor buffer); the BEFORE
+ * Self-checking: the AFTER column must render exactly three `role="alert"`
+ * notices and expose the agent hand-off on all three surfaces, none of which
+ * holds a draft (ops dispatch, signals claim, workflow run tree); the BEFORE
  * column must expose no hand-off at all — a screenshot of the wrong state is
  * worse evidence than none.
  *
@@ -33,7 +32,7 @@ for (const theme of ['dark', 'light']) {
 
   const after = page.locator('text=After (this branch)').locator('..')
   const alerts = await after.getByRole('alert').count()
-  if (alerts !== 4) throw new Error(`expected 4 role=alert notices in the AFTER column, got ${alerts}`)
+  if (alerts !== 3) throw new Error(`expected 3 role=alert notices in the AFTER column, got ${alerts}`)
   const handoffs = await after.getByRole('button', { name: /Ask the agent/ }).count()
   if (handoffs !== 3) throw new Error(`expected 3 agent hand-offs (dispatch, claim, run tree), got ${handoffs}`)
   const before = page.locator('text=Before (origin/main)').locator('..')

@@ -523,7 +523,7 @@ _READY_TIMEOUT = "timeout"
 _READY_UNCONFIRMED = "unconfirmed"
 
 
-def _probe_gateway_ready(port: int, timeout: int = 3) -> int:
+def _probe_gateway_ready(port: int, timeout: int = 3, *, timed_out: int = 0) -> int:
     """HTTP status of ``GET /api/ready`` on the loopback gateway, ``0`` if unreachable.
 
     Same contract as :func:`kiro_crew.pod.runtime.health` (the status code, or
@@ -542,6 +542,12 @@ def _probe_gateway_ready(port: int, timeout: int = 3) -> int:
     is exactly the case this probe exists to survive: a wedged fork holding the
     port is the reason restart is being run at all, and it must produce a
     "not ready" verdict, never an uncaught traceback out of the CLI.
+
+    A probe that ran out of *timeout* returns *timed_out*: by
+    ``loopback_http.deadline_expired`` (a read timeout, or a connect timeout
+    inside ``URLError``) a gateway is listening and has not answered yet. The
+    default ``0`` keeps the restart callers reading it as unreachable;
+    ``kirocrew resume`` passes its own value, since ``0`` ends its wait at once.
     """
     url = f"http://{_CLI_LOOPBACK}:{port}/api/ready"
     try:
@@ -552,8 +558,12 @@ def _probe_gateway_ready(port: int, timeout: int = 3) -> int:
             return int(resp.status)
     except urllib.error.HTTPError as e:
         return int(e.code)
-    except (urllib.error.URLError, OSError, http.client.HTTPException):
-        return 0
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        # Imported in-function: a module-scope import would surface on the
+        # ``cli_server`` star-import facade.
+        from kiro_crew.loopback_http import deadline_expired
+
+        return timed_out if deadline_expired(e) else 0
 
 
 def _replacement_is_serving(port: int, prior_pid: int | None) -> bool:

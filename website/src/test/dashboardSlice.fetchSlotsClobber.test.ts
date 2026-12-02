@@ -420,8 +420,8 @@ describe('a fetchSlots reply cannot drop a slot whose creation raced it', () => 
 
   it('re-adds a mid-flight addSlotOptimistic (resume/fork/companion) the reply omits', () => {
     // Every add site routes through addSlotOptimistic, so the one stamp there
-    // covers resume, fork, companion-chat and Papyrus — not just the New chat
-    // button's createSlot path.
+    // covers resume, fork, companion-chat and an app's chat panel — not just
+    // the New chat button's createSlot path.
     const base = loaded(mk('a'))
     const inFlight = reducer(base, started('r1'))
     const added = reducer(inFlight, addSlotOptimistic(mk('b', { title: 'resumed' })))

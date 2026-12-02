@@ -1165,7 +1165,7 @@ class TestDraft:
 
     @pytest.mark.asyncio
     async def test_a_restricted_parent_chain_publishes_no_draft(self, chats, model, audit):
-        _restrict_parent_chain(chats)
+        await asyncio.to_thread(_restrict_parent_chain, chats)
 
         async with _client(chats.state) as client:
             status, body = await _draft(client)

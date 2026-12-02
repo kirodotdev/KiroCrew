@@ -353,6 +353,49 @@ def events(rows: list[Row]) -> list[Row]:
     return out
 
 
+def miss_line(title: str, misses: list[Row], failures: list[Row], by_run: bool) -> str:
+    """A summary line of misses: their count, and with `by_run` the runs they fall in."""
+    return f"{title}: {len(misses)}." + (run_outcomes(misses, failures) if by_run else "")
+
+
+def run_outcomes(misses: list[Row], failures: list[Row]) -> str:
+    """The runs `misses` fall in, and what selection would have left each of them, as one sentence.
+
+    A run counts once however many files it missed. A run stays red when a file selection
+    would have run failed too and did not pass on a rerun; otherwise it would have gone green,
+    and the sentence names it. A rerun run's rows hold the failures of every attempt under its
+    newest one, so they cannot say whether that selected file failed in the last attempt: such
+    a run is named apart, to be read by hand. Empty when there is no miss.
+    """
+    runs = sorted(
+        {(str(row["run"]), str(row["attempt"])) for row in misses},
+        key=lambda key: (len(key[0]), key[0]),
+    )
+    if not runs:
+        return ""
+    held = {
+        (str(row["run"]), str(row["attempt"]))
+        for row in failures
+        if not row.get("miss") and not row.get("rerun_green")
+    }
+    green = [key for key in runs if key not in held]
+    by_hand = [key for key in runs if key in held and key[1] != "1"]
+    red = len(runs) - len(green) - len(by_hand)
+    noun = "run" if len(runs) == 1 else "runs"
+    text = (
+        f" In {len(runs)} {noun}: {red} stayed red (a selected file failed too),"
+        f" {len(green)} would have gone green{_named(green)}"
+    )
+    if by_hand:
+        text += f", {len(by_hand)} rerun to read by hand{_named(by_hand)}"
+    return text + "."
+
+
+def _named(keys: list[tuple[str, str]]) -> str:
+    """The runs of `keys` in brackets, or nothing for none."""
+    return f" ({', '.join(f'run {run}' for run, _ in keys)})" if keys else ""
+
+
 def reasons(row: Row) -> str:
     """The reasons a classified row is not diff-caused, as one table cell."""
     named = [key for key in REASONS if row.get(key)]

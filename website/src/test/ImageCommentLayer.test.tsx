@@ -10,6 +10,7 @@ import { ImageCommentLayer, MIN_BOX_PX, RELEASE_CLICK_MS } from '../components/I
 import { LocalOverlayRoot } from '../components/overlayRoot'
 import { WHOLE_IMAGE } from '../utils/imageComments'
 import type { ImageBox, ImageCommentHost } from '../utils/imageComments'
+import { pressMouse } from './mousePress'
 
 const RECT = { left: 100, top: 50, width: 400, height: 200, right: 500, bottom: 250, x: 100, y: 50, toJSON: () => ({}) } as DOMRect
 
@@ -223,7 +224,7 @@ describe('ImageCommentLayer', () => {
 
   it('refuses the press default, so no text selection or image drag-out starts', () => {
     const { img } = setup()
-    expect(fireEvent.mouseDown(img, { button: 0 })).toBe(false)
+    expect(pressMouse(img, { button: 0 })).toBe(false)
     expect(fireEvent.dragStart(img)).toBe(false)
   })
 

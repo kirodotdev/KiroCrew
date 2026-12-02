@@ -42,10 +42,11 @@ async function main() {
   })
   const page = await context.newPage()
   logPageProblems(page)
-  await stubDashboardApi(page, { theme: 'dark', extra: makeExtra(json) })
-  await page.addInitScript((entries) => {
-    for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v)
-  }, seedState({ crewView: { kind: 'crew', id: 'c_7f3a01' }, crewFilter: 'all' }))
+  await stubDashboardApi(page, {
+    theme: 'dark',
+    extra: makeExtra(json),
+    localStorageEntries: seedState({ crewView: { kind: 'crew', id: 'c_7f3a01' }, crewFilter: 'all' }),
+  })
 
   await page.goto(`${base}/issue-radar`, { waitUntil: 'domcontentloaded' })
   await page.locator(CREATE).first().waitFor({ state: 'visible', timeout: 20000 })

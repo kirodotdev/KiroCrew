@@ -661,7 +661,11 @@ def test_registered_webhooks_corrupt_file_warns_once_across_export_intervals(
         with caplog.at_level(logging.DEBUG):
             for _ in range(3):
                 assert ig.read_registered_webhooks() is None
-        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == ig.logger.name and r.levelno >= logging.WARNING
+        ]
         assert len(warnings) == 1, warnings
         assert repr(ig.PROBE_WEBHOOKS) in warnings[0]
         assert ig.read_probe_failures() == {ig.PROBE_WEBHOOKS: 3}
@@ -1038,10 +1042,24 @@ def test_first_probe_failure_warns_then_falls_back_to_debug(caplog):
     try:
         with caplog.at_level(logging.WARNING, logger=ig.logger.name):
             ig._note_probe_failure(ig.PROBE_SKILLS)
-            assert sum(1 for r in caplog.records if r.levelno == logging.WARNING) == 1
+            assert (
+                sum(
+                    1
+                    for r in caplog.records
+                    if r.name == ig.logger.name and r.levelno == logging.WARNING
+                )
+                == 1
+            )
             ig._note_probe_failure(ig.PROBE_SKILLS)
             ig._note_probe_failure(ig.PROBE_SKILLS)
-            assert sum(1 for r in caplog.records if r.levelno == logging.WARNING) == 1
+            assert (
+                sum(
+                    1
+                    for r in caplog.records
+                    if r.name == ig.logger.name and r.levelno == logging.WARNING
+                )
+                == 1
+            )
         assert ig.read_probe_failures()[ig.PROBE_SKILLS] == 3
     finally:
         ig.reset_for_testing()

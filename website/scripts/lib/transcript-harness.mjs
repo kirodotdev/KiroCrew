@@ -66,6 +66,11 @@ export async function openTranscriptHarness({
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/chat/slots') return json(route, slots)
+    // The slot's environment: local, so the side panel renders its Files, Git
+    // and file tabs instead of the placement skeleton it shows while the
+    // environment is unknown. Before the prefix match below, which would answer
+    // this path with the transcript body.
+    if (/^\/api\/chat\/slots\/[^/]+\/environment$/.test(path)) return json(route, { profile: null, profiles: [] })
     if (path.startsWith('/api/chat/slots/')) return json(route, detail)
     return handleBootRoute(route, path, { project, theme: scene.theme, fixedApi })
   })

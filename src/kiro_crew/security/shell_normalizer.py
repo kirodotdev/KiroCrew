@@ -12,18 +12,19 @@ blinds every tier at once, and no OS sandbox sees shell text, so this layer
 over-approximates on purpose and the tiers above it are where precision belongs.
 Narrowing a matcher means narrowing the site that DECIDES, never this one.
 
-The reader is four modules below this one, and this one keeps attribution -- which
+The reader is five modules below this one, and this one keeps attribution -- which
 program a token reaches, nested shell payloads, local assignments and function
 aliases, the data-consumer exemption, the glob reading of a program name and the
 normalized token view. ``shell_normalizer_walk`` reads characters, quotes, words and
 structure; ``shell_normalizer_redirects`` reads the carriers that bring program text
 outside argv; ``shell_normalizer_escapes`` decodes escapes; ``shell_normalizer_programs``
-holds the program vocabulary. Every name a caller imports from this module still
-resolves here, and a name a test patches lives in the same module as every reader of
-it.
+holds the program vocabulary; ``shell_normalizer_values`` reads the computed and
+transformed variable values the local-assignment resolver meets. Every name a caller
+imports from this module still resolves here, and a name a test patches lives in the
+same module as every reader of it.
 
 Imports only ``vocabulary``, the layer below, for the product's own name, and its own
-four owners, which never import it: the tiers depend on the reader, never the reverse.
+five owners, which never import it: the tiers depend on the reader, never the reverse.
 """
 
 from __future__ import annotations
@@ -70,6 +71,11 @@ from .shell_normalizer_redirects import (  # noqa: F401  (also re-exported for i
     _shell_c_carrier_payloads,
     _stdin_program_text,
     _xargs_here_string_rebuild,
+)
+from .shell_normalizer_values import (  # noqa: F401  (also re-exported for importers)
+    _INDIRECT_VAR_USE_RE,
+    _PARAM_TRANSFORM_RE,
+    _protected_name_in_substitution,
 )
 from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for importers)
     _AMBIGUOUS_EXPANSION_RE,
@@ -119,7 +125,6 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
 )
 from .vocabulary import (
     _KILL_BY_NAME_PROGRAMS,
-    _SELF_NAME_RE,
     _SELF_PROGRAM_RE,
     _SELF_PROGRAM_SPELLINGS,
 )
@@ -575,7 +580,28 @@ def _data_consumer_command_disqualified(tokens: "list[str]") -> bool:
     Splitting them out cannot change any verdict: each is a pure function of
     *tokens* and each REFUSES the exemption, so hoisting alters only how often
     the same answer is computed, never what it is.
+
+    The answer is also memoized for the length of ONE gate call, keyed by the exact
+    argv, so the several self-protection predicates that each ask it about the same
+    frame pay the ``_SCRIPT_EXECUTES_RE`` sweep once between them, not once each. The
+    memo lives only inside ``sharing_views`` (the ``is_denied`` call) and keys on the
+    whole token tuple, so two different argv -- two frames -- never share a result,
+    and outside a call it computes afresh.
     """
+    from .shell_commands import _CALL_VIEWS  # circular import: the reader imports this module
+
+    memo = _CALL_VIEWS.get()
+    if memo is None:
+        return _data_consumer_command_disqualified_uncached(tokens)
+    key = ("dc_disqualified", tuple(tokens))
+    answer = memo.get(key)
+    if answer is None:
+        answer = memo[key] = _data_consumer_command_disqualified_uncached(tokens)
+    return answer
+
+
+def _data_consumer_command_disqualified_uncached(tokens: "list[str]") -> bool:
+    """:func:`_data_consumer_command_disqualified` without the per-call memo."""
     if _pipes_into_evaluator(tokens):
         return True
     # ``$(printf <name>) <verb>`` puts the consumer INSIDE a substitution that occupies
@@ -1172,38 +1198,6 @@ def _self_tokens(
         return []
 
 
-def _protected_name_in_substitution(tokens: "list[str]", start: int) -> str:
-    """The protected program name a substitution starting at *start* could produce.
-
-    Scans forward until the substitution closes (``shlex`` splits it across tokens
-    because it splits on whitespace only) and returns the product name, or a
-    by-name kill program, if either appears inside it.  Returns "" when neither does.
-
-    The depth is read from the shared quote-aware walk, with the quote state
-    carried ACROSS tokens because ``shlex`` splits on whitespace and a quoted word
-    can span one. A private ``str.count`` walk closed the substitution at a QUOTED
-    ``)`` and stopped scanning there, so a name hidden after it was never seen --
-    an UNDER-deny for this rule, not the over-deny a previous audit of this line
-    recorded.
-    """
-    depth = 0
-    state = 0
-    ansi = False
-    for token in tokens[start:]:
-        walk = _shell_quote_walk(token, state=state, ansi=ansi)
-        depth += walk.paren_delta
-        state, ansi = walk.end_state, walk.end_ansi
-        m = _SELF_NAME_RE.search(token)
-        if m:
-            return m.group(0)
-        for verb in _KILL_BY_NAME_PROGRAMS:
-            if verb in token:
-                return verb
-        if depth <= 0 and state == 0 and token is not tokens[start]:
-            break
-    return ""
-
-
 _FUNC_DEF_RE = re.compile(r"\A(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)")
 
 
@@ -1249,17 +1243,6 @@ def _resolve_function_aliases(tokens: "list[str]") -> "list[str]":
     if not aliases:
         return tokens
     return [aliases.get(tk, tk) for tk in tokens]
-
-
-# ``${VAR:0}`` / ``${VAR^^}`` / ``${VAR/x/y}`` and friends TRANSFORM a variable's own
-# value.  The ``:-``/``:+``/``:=``/``:?`` default forms are deliberately NOT matched here --
-# those carry a literal of their own and are handled by ``_resolve_param_defaults``.
-_PARAM_TRANSFORM_RE = re.compile(r"\$\{([A-Za-z_]\w*)(?::(?![-+=?])[^}]*|[#%^,/@][^}]*)\}")
-
-
-# ``${!VAR}`` expands to the value of the variable NAMED by ``VAR`` -- one more hop
-# than ``${VAR}``, through the same table.
-_INDIRECT_VAR_USE_RE = re.compile(r"\$\{!([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 def _mint_verb_in_substitution(tokens: "list[str]", idx: int) -> bool:

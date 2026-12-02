@@ -9,7 +9,9 @@ backend's own installer (``kas_bundle.install_bundle``, every byte checked again
 the pinned manifest) and trimmed by ``kas_bundle.trim_for_shipping``, exactly as
 ``packaging/build-desktop.sh`` stages the desktop app's copy. Run it on the host
 the wheel is for (``build-platform-wheels.yml``'s matrix): the installer runs the
-staged Node once, so a build that cannot run its own engine fails here.
+staged Node once, so a build that cannot run its own engine fails here. The engine's
+notices (``packaging/kas_notices.py``) are written into the tree after the trim, so
+a package with no license text fails the build too.
 
 ``verify`` is the release gate: it opens a platform wheel and fails unless it holds
 the pinned engine and a Node for the right host, with the recorded digests equal to
@@ -28,6 +30,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -39,7 +42,8 @@ import zipfile
 from email.parser import Parser
 from pathlib import Path, PurePosixPath
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_REPO / "src"))
 
 from kiro_crew.acp import kas_bundle  # noqa: E402
 from kiro_crew.acp.kas_pin import KAS_PIN_MANIFEST_SHA256, KAS_PIN_VERSION  # noqa: E402
@@ -100,8 +104,21 @@ def _flatten_links(root: Path) -> int:
     return count
 
 
+def _write_notices(home: Path) -> None:
+    """Write the engine's notices into *home*, as the desktop app's staging does."""
+    packaging = _REPO / "packaging"
+    spec = importlib.util.spec_from_file_location("kas_notices", packaging / "kas_notices.py")
+    assert spec is not None and spec.loader is not None
+    notices = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(notices)
+    kept = packaging / "kas-licenses"
+    output = home / "THIRD-PARTY-NOTICES.txt"
+    if notices.main(["--extra-licenses", str(kept), "--output", str(output)]) != 0:
+        raise GateError("a package in the staged KAS engine has no license text")
+
+
 def stage_engine(dest: Path, tag: str, base_url: str) -> kas_bundle.InstalledKasBundle:
-    """Stage and trim the pinned engine for *tag* under *dest*/<pin>/."""
+    """Stage and trim the pinned engine for *tag* under *dest*/<pin>/, with its notices."""
     system, machine = PLATFORM_TAGS[tag]
     manifest, url = kas_bundle.fetch_manifest(
         base_url, version=KAS_PIN_VERSION, sha256=KAS_PIN_MANIFEST_SHA256
@@ -111,6 +128,7 @@ def stage_engine(dest: Path, tag: str, base_url: str) -> kas_bundle.InstalledKas
     )
     freed = kas_bundle.trim_for_shipping(installed)
     links = _flatten_links(installed.root)
+    _write_notices(installed.root)
     print(
         f"  staged KAS {installed.version} for {tag}; trimmed {freed / 1048576:.0f} MiB, {links} link(s) copied"
     )

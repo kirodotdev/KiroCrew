@@ -79,7 +79,9 @@ def schemas() -> list[dict[str, Any]]:
                             "content is a JSON Canvas 1.0 document "
                             "(https://jsoncanvas.org/spec/1.0/), an object with "
                             "'nodes' (text and group nodes with id, x, y, width, "
-                            "height) and 'edges' (fromNode/toNode ids). Content the "
+                            "height) and 'edges' (fromNode/toNode ids). A line with an "
+                            "end on no node goes in a top-level 'freeLines' list instead, "
+                            "that end given as fromPoint/toPoint {x, y}. Content the "
                             "canvas reader cannot parse opens as unreadable and is "
                             "never saved over."
                         ),

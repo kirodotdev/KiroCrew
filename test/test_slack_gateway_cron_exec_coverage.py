@@ -1073,6 +1073,63 @@ class TestDeliverScriptResult:
             assert await cb(job) == "finished"
         svc.defer_removal.assert_called_once_with(job.id)
 
+    @pytest.fixture
+    def governed(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+        """Install a ceiling and one profile in a temp profiles dir; return the audit double."""
+        import json
+
+        from governance_chokepoints_helpers import _install
+
+        from kiro_crew.platform import governance_profiles as gp
+
+        profiles = tmp_path / "profiles"
+        profiles.mkdir()
+        monkeypatch.setattr(gp, "_PROFILES_DIR", profiles)
+        audit = MagicMock(name="sel")
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+
+        def _apply(profile: dict[str, Any]) -> MagicMock:
+            (profiles / f"{profile['name']}.json").write_text(json.dumps(profile), encoding="utf-8")
+            gp.reset_store()
+            _install({"version": 1, "boot": {"fail_closed": True}})
+            return audit
+
+        yield _apply
+        gp.reset_store()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["allow", "deny"])
+    async def test_a_report_reaches_the_jobs_channel_only_while_its_profile_permits(
+        self, governed: Any, mode: str
+    ) -> None:
+        """A ``--channel`` job's Report is posted there under its cron profile's ``channels``."""
+        audit = governed(
+            {
+                "name": "cron",
+                "bind": {"type": "surface", "id": "cron"},
+                "channels": {"members": {"mode": mode, mode: ["slack"]}},
+            },
+        )
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        orch.slack = MagicMock()
+        orch.slack.post_message = AsyncMock(return_value="111.9")
+        job = _job(script="probes.py:check", session_key="", channel="C1")
+        result = {"status": "report", "message": "still red"}
+        async with _cron_cb(orch, script_result=result) as cb:
+            assert await cb(job) == "still red"
+        orch.dashboard_state.notify.assert_called_once()
+        [row] = [c.kwargs for c in audit.log_governance_decision.call_args_list]
+        assert (row["session_key"], row["scope"]) == (f"cron:{job.id}", "channels")
+        if mode == "allow":
+            assert row["outcome"] == "allowed"
+            [call] = orch.slack.post_message.await_args_list
+            assert call.args[0] == "C1"
+            assert "still red" in call.args[1]
+        else:
+            assert row["outcome"] == "denied"
+            orch.slack.post_message.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_silent_job_delivers_nothing(self):
         """A silent job's Report reaches neither a slot nor the bell."""

@@ -36,15 +36,6 @@ test.describe('Builtin App Route resolution', () => {
     await expect(page.locator('text=Artifacts').first()).toBeVisible({ timeout: 10000 })
   })
 
-  // ── /worlds — WorldsPage ─────────────────────────────────────────────────
-
-  test('/worlds renders Agent Worlds page', async ({ page }) => {
-    await page.goto('/worlds', { waitUntil: 'domcontentloaded' })
-    await expect(page).toHaveURL(/\/worlds/)
-    await expect(page.getByText('Agent Worlds')).toBeVisible({ timeout: 10000 })
-    await expect(page.getByTestId('collapse-panel')).toBeVisible({ timeout: 10000 })
-  })
-
   // ── /channels — ChannelPage ───────────────────────────────────────────────
 
   test('/channels renders Channels page with empty state', async ({ page }) => {

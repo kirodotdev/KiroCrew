@@ -4,17 +4,15 @@
 boundary guard (``test_hooks_composition_contract.py``'s "nothing but the facade
 imports an owner") fails on a new file anywhere under ``src/``, a file whose path
 and module it never names, so no per-file selection reaches it. This module tells
-such a guard from its text, and says when a diff needs the guards at all. The
-runner walks the test trees and reads each file; this module only judges one text
-at a time. It uses the standard library only and imports nothing from the runner,
-which imports it at load time, for the reason ``run_scoped_tests_facades.py``
-gives.
+such a guard from its text. The runner walks the test trees, reads each file and
+decides when a diff needs the guards; this module only judges one text at a time.
+It uses the standard library only and imports nothing from the runner, which
+imports it at load time, for the reason ``run_scoped_tests_facades.py`` gives.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
 
 # A whole-tree guard reads `src/` through one of source_corpus's tree readers,
 # walks a root that names `src` or a package module's `__file__`, or declares itself one with the
@@ -38,8 +36,3 @@ def scans_the_whole_tree(text: str) -> bool:
         or ("source_corpus" in text and _TREE_READER.search(text))
         or (_TREE_WALK.search(text) and _SRC_ROOT_NAME.search(text))
     )
-
-
-def needs_tree_scans(paths: Iterable[str]) -> bool:
-    """Whether a diff of *paths* can break a whole-tree guard: only a change under ``src/`` can."""
-    return any(path.startswith("src/") for path in paths)

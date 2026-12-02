@@ -46,6 +46,7 @@ function dashboardWindowHarness({ platform, frameless = false, remoteHosts = nul
     },
     isDestroyed: () => false,
     mainFrame: { url: "http://localhost:5476/" },
+    getURL() { return this.mainFrame.url; },
     session: {
       webRequest: {
         onBeforeSendHeaders() { log.push("view.session.onBeforeSendHeaders"); },

@@ -8,7 +8,7 @@ import { i18nT } from '../../i18n/t'
  * owned by the Python side — `apps/builtins/<app>/app.json` -> `discovery.py` -> `GET
  * /api/apps` — and the App Store components interpolate them raw. So a Chinese user
  * gets a translated "功能" heading directly above five English sentences, and the nav
- * rail reads "Papyrus" while that app's own page header is translated. No amount of
+ * rail reads "Mochi" while that app's own page header is translated. No amount of
  * frontend i18n reaches them: the value never passes through a catalog.
  *
  * WHY THE MANIFEST IS NOT TOUCHED. The obvious fix is VS Code's shape — put `%key%`
@@ -67,20 +67,6 @@ type ManifestKeys = {
 }
 
 export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
-  'agent-worlds': {
-    displayName: 'apps.agentWorlds.manifest.display_name',
-    description: 'apps.agentWorlds.manifest.description',
-    pageLabel: 'apps.agentWorlds.manifest.page_label',
-    highlights: [
-      'apps.agentWorlds.manifest.highlight_1',
-      'apps.agentWorlds.manifest.highlight_2',
-      'apps.agentWorlds.manifest.highlight_3',
-      'apps.agentWorlds.manifest.highlight_4',
-      'apps.agentWorlds.manifest.highlight_5',
-    ],
-    useCases: ['apps.agentWorlds.manifest.use_case_1'],
-    configuration: ['apps.agentWorlds.manifest.configuration_1'],
-  },
   'auto-improvement': {
     displayName: 'apps.autoImprovement.manifest.display_name',
     description: 'apps.autoImprovement.manifest.description',
@@ -154,34 +140,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.crewCompanion.manifest.use_case_1'],
     configuration: ['apps.crewCompanion.manifest.configuration_1'],
   },
-  'design-critique': {
-    displayName: 'apps.designCritique.manifest.display_name',
-    description: 'apps.designCritique.manifest.description',
-    pageLabel: 'apps.designCritique.manifest.page_label',
-    highlights: [
-      'apps.designCritique.manifest.highlight_1',
-      'apps.designCritique.manifest.highlight_2',
-      'apps.designCritique.manifest.highlight_3',
-      'apps.designCritique.manifest.highlight_4',
-      'apps.designCritique.manifest.highlight_5',
-      'apps.designCritique.manifest.highlight_6',
-      'apps.designCritique.manifest.highlight_7',
-      'apps.designCritique.manifest.highlight_8',
-    ],
-    useCases: ['apps.designCritique.manifest.use_case_1'],
-    configuration: ['apps.designCritique.manifest.configuration_1'],
-  },
-  // `design-tweak` ships no `highlights` (matching `spec-builder`'s precedent
-  // below): app.json declares no `highlights` field, so the App Store card
-  // shows displayName/description/pageLabel only.
-  'design-tweak': {
-    displayName: 'apps.designTweak.manifest.display_name',
-    description: 'apps.designTweak.manifest.description',
-    pageLabel: 'apps.designTweak.manifest.page_label',
-    highlights: [],
-    useCases: ['apps.designTweak.manifest.use_case_1'],
-    configuration: ['apps.designTweak.manifest.configuration_1'],
-  },
   'dev-fleet': {
     displayName: 'apps.devFleet.manifest.display_name',
     description: 'apps.devFleet.manifest.description',
@@ -231,38 +189,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.issueRadar.manifest.use_case_1'],
     configuration: ['apps.issueRadar.manifest.configuration_1'],
   },
-  'md-notebook': {
-    displayName: 'apps.mdNotebook.manifest.display_name',
-    description: 'apps.mdNotebook.manifest.description',
-    pageLabel: 'apps.mdNotebook.manifest.page_label',
-    highlights: [
-      'apps.mdNotebook.manifest.highlight_1',
-      'apps.mdNotebook.manifest.highlight_2',
-      'apps.mdNotebook.manifest.highlight_3',
-      'apps.mdNotebook.manifest.highlight_4',
-      'apps.mdNotebook.manifest.highlight_5',
-      'apps.mdNotebook.manifest.highlight_6',
-      'apps.mdNotebook.manifest.highlight_7',
-      'apps.mdNotebook.manifest.highlight_8',
-    ],
-    useCases: ['apps.mdNotebook.manifest.use_case_1'],
-    configuration: ['apps.mdNotebook.manifest.configuration_1'],
-  },
-  'mochi': {
-    displayName: 'apps.mochi.manifest.display_name',
-    description: 'apps.mochi.manifest.description',
-    pageLabel: 'apps.mochi.manifest.page_label',
-    highlights: [
-      'apps.mochi.manifest.highlight_1',
-      'apps.mochi.manifest.highlight_2',
-      'apps.mochi.manifest.highlight_3',
-      'apps.mochi.manifest.highlight_4',
-      'apps.mochi.manifest.highlight_5',
-      'apps.mochi.manifest.highlight_6',
-    ],
-    useCases: ['apps.mochi.manifest.use_case_1'],
-    configuration: ['apps.mochi.manifest.configuration_1'],
-  },
   'ops-mission-control': {
     displayName: 'apps.opsMissionControl.manifest.display_name',
     description: 'apps.opsMissionControl.manifest.description',
@@ -277,33 +203,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     ],
     useCases: ['apps.opsMissionControl.manifest.use_case_1'],
     configuration: ['apps.opsMissionControl.manifest.configuration_1'],
-  },
-  'papyrus': {
-    displayName: 'apps.papyrus.manifest.display_name',
-    description: 'apps.papyrus.manifest.description',
-    pageLabel: 'apps.papyrus.manifest.page_label',
-    highlights: [
-      'apps.papyrus.manifest.highlight_1',
-      'apps.papyrus.manifest.highlight_2',
-      'apps.papyrus.manifest.highlight_3',
-      'apps.papyrus.manifest.highlight_4',
-      'apps.papyrus.manifest.highlight_5',
-      'apps.papyrus.manifest.highlight_6',
-      'apps.papyrus.manifest.highlight_7',
-    ],
-    useCases: ['apps.papyrus.manifest.use_case_1'],
-    configuration: ['apps.papyrus.manifest.configuration_1'],
-  },
-  // `spec-builder` ships no `highlights`, so its list is empty on both sides and
-  // `appHighlights()` returns the manifest's own empty array. An entry is still
-  // required: the sync gate derives keys from the app id, not from this table.
-  'spec-builder': {
-    displayName: 'apps.specBuilder.manifest.display_name',
-    description: 'apps.specBuilder.manifest.description',
-    pageLabel: 'apps.specBuilder.manifest.page_label',
-    highlights: [],
-    useCases: ['apps.specBuilder.manifest.use_case_1'],
-    configuration: ['apps.specBuilder.manifest.configuration_1'],
   },
   'workflows': {
     displayName: 'apps.workflows.manifest.display_name',

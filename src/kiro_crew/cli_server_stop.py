@@ -749,6 +749,8 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
 
     sent: set[int] = set()
     denied: list[int] = []
+    # taskkill's exit code for each denied pid, in ``denied`` order (Windows).
+    denied_taskkill_exits: list[int | None] = []
     timed_out: list[int] = []
     for pid in pids:
         if platform_compat.IS_WINDOWS:
@@ -772,13 +774,15 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
                     sent.add(pid)
             except TimeoutError:
                 timed_out.append(pid)
-            except PermissionError:
+            except PermissionError as exc:
                 denied.append(pid)
-            except OSError:
+                denied_taskkill_exits.append(getattr(exc, "taskkill_exit", None))
+            except OSError as exc:
                 # Generic taskkill failure — re-check liveness rather than
                 # guessing whether the pid is denied vs really gone.
                 if platform_compat.pid_exists(pid):
                     denied.append(pid)
+                    denied_taskkill_exits.append(getattr(exc, "taskkill_exit", None))
             continue
         try:
             os.kill(pid, signal.SIGTERM)
@@ -807,12 +811,15 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
         print(f"✅ {_verb} gateway (pid {', '.join(str(p) for p in sorted(sent))}).")
         _stop_mcp_gateway_daemon()
     if denied:
+        resources = f"pids={denied} port={port}"
+        if platform_compat.IS_WINDOWS:
+            resources += f" taskkill_exit={denied_taskkill_exits}"
         sel().log_api_access(
             caller="cli",
             operation="gateway_stop",
             outcome="denied",
             source="cli",
-            resources=f"pids={denied} port={port}",
+            resources=resources,
         )
         # Windows has no sudo: taskkill is denied across an elevation
         # boundary, so the remedy is an elevated terminal.

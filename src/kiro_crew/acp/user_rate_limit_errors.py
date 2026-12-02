@@ -12,12 +12,20 @@ come from the frame's throttle tokens, exactly as for any other throttle. The
 text keeps "is throttling" so the string classifiers that restored transcripts
 use (``llm_helpers`` "throttl", the fleet probe's "is throttling") still match.
 
+It also remembers when the last such frame arrived (:func:`note_user_rate_limit`,
+written by ``_raise_acp_error``), so the dashboard's automatic background one-liners
+(chat title, title refresh, tips, welcome suggestions) can stand down for the minute
+the text tells the user to wait (:func:`user_rate_limit_in_force`, read for them by
+``kiro_crew.agent_sdk.user_rate_limit_pause``): while
+the limit holds they would be throttled too, and each would add to the user's count.
+
 Split out of ``transport_errors.py`` to keep that module under the file-line cap.
 """
 
 from __future__ import annotations
 
 import re
+from time import monotonic
 
 #: The reason token, or the engine's own sentence (any apostrophe before it).
 _RE_USER_RATE_LIMIT = re.compile(
@@ -32,7 +40,26 @@ USER_RATE_LIMIT_TEXT = (
     "toward the same limit. Wait a minute, then retry."
 )
 
+#: The minute ``USER_RATE_LIMIT_TEXT`` tells the user to wait; background one-liners
+#: pause for it after the last per-user frame. Change the two together.
+USER_RATE_LIMIT_PAUSE_SECS = 60.0
+
+#: ``time.monotonic()`` of the last per-user frame on a Kiro harness; ``None`` before one.
+_last_user_rate_limit_at: float | None = None
+
 
 def is_user_rate_limit(text: str) -> bool:
     """Whether *text* (the frame's ``data`` and ``message``) names the per-user rate limit."""
     return bool(_RE_USER_RATE_LIMIT.search(text))
+
+
+def note_user_rate_limit() -> None:
+    """Record that Kiro answered a request with its per-user rate limit just now."""
+    global _last_user_rate_limit_at
+    _last_user_rate_limit_at = monotonic()
+
+
+def user_rate_limit_in_force() -> bool:
+    """Whether a per-user frame arrived less than ``USER_RATE_LIMIT_PAUSE_SECS`` ago."""
+    at = _last_user_rate_limit_at
+    return at is not None and monotonic() - at < USER_RATE_LIMIT_PAUSE_SECS

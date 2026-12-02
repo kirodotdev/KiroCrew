@@ -60,6 +60,140 @@ Level 20 adds the verified download: ``ctx.verified_download`` in-process and th
 backend SDK's ``verified_download`` and ``VerifiedDownloadError`` in a spawned backend.
 One https file, pinned by its sha256 and exact size, into the app's own data
 directory, with one fetch per destination folder at a time.
+
+Level 21 adds backend SDK names, one batch, each by reference to the gateway's own:
+``read_bytes_with_retry``, ``replace_with_retry`` and ``rename_with_retry``, the
+Windows sharing-violation retries; ``restrict_to_owner``, the owner-only lockdown of an
+existing file; ``redact_local_paths``, the local-path pass over an error body;
+``WINDOWS_DEVICE_STEMS``, the reserved device names; ``worktree_probe_failure_is_empty_scope``,
+the empty worktree config scope; ``open_file_no_reparse``, ``rename_noreplace`` and
+``RENAME_NOREPLACE_AVAILABLE``, the no-reparse open and the no-replace rename; and
+``iter_fence_spans``, the fenced-code scan. Level 21 also adds ``hide_data_home_secrets``
+on the spawn names, which hides the gateway's own secret list from a child at the
+default and live data home and leaves only the four governance ceilings readable.
+Level 21 also adds ``ctx.appearance_packs``: the gateway's appearance-pack library
+(list, read, save, recolour and delete packs, bundles and the PetDex fetch), by
+reference over the app's own data directory. On ``ctx.chat_slots``, ``open`` takes ``project`` and ``model``,
+stamped on a new slot as ``POST /api/chat/slots`` stamps a create's, with the project
+judged by that route's own check; ``archive`` keeps a slot registered and open while
+its cancelled turn outlives the wait; and ``send`` drops a ``sendId`` the dashboard's
+own check refuses. A spawned backend's platform context is resolved inside the backend
+SDK, so its spawn, git hook, scrub and audit names run under the edition's policy
+(composed as boot composes it, with only its policy slots installed and none of boot's
+registrations, so no edition credential provider) instead of failing on a
+non-standalone edition; no name is added for it. Level 21 also adds
+``ui.pages[].opensPathParam``: the query parameter an installed or adopted app's page
+reads a file path from, which the file viewer's "Open in <app>" hands it.
+
+Level 22 adds backend SDK names, one batch, each by reference to the gateway's own:
+``mkdirs_owner_only``, ``owner_only_opener_for`` and ``prepare_owner_only_sqlite``, the
+owner-only creation helpers; ``read_json_or``, the tolerant JSON read;
+``open_lock_file``, ``open_create_or_existing`` and ``stat_owned_by_current_user``, the
+lock-file open and the owner check on a held descriptor; ``node_bin_dirs``,
+``find_node_tool`` and ``isolated_python_argv``, the Node search and the Python child
+argv; ``awake_now``, the suspend-aware clock; ``reap_stale_tmp_packs``, the reaper for
+git's orphaned temporary packs; ``checkout_filter_reason``, the sandboxed checkout filter
+refusal; ``configured_sandbox_mode`` and
+``effective_sandbox_mode``, the sandbox tier reads; ``publish_denied_reason``,
+``gitlab_hosts`` and ``gitlab_ambient_token_allowed``, the publish verdict, the
+operator's GitLab list and the ambient GitLab token rule;
+``contains_credential_finding`` and ``sanitize_json_values``, the pre-publish verdict
+and the hidden-character pass; and ``JobError``, ``UnknownJobKind`` and ``SpawnError``,
+the classes ``ctx.job`` and ``ctx.spawn`` raise. It also adds ``ctx.skills_dir``,
+``ctx.is_restricted_session`` and ``ctx.refresh_agents``.
+
+Level 23 adds a ``permissions.api`` entry whose inner ``*`` part stands for one path
+segment: ``/api/crons/*/enable`` reaches that one route of each job, and the SDK's
+scoped client matches it the same way.
+
+Level 24 extends ``ctx.chat_slots`` for an app's own worker slots: ``open`` takes
+``agent`` and ``workspace``, the agent resolved by the new-chat route's own resolution
+and refused when it would run the session as a Bot's own; ``slots`` lists the app's
+live slots and ``status`` answers one with no transcript; a former built-in's pin row
+may carry ``legacySlotKeyPrefixes``, under which it keeps reaching the slots it already
+holds and creates none; ``set_model`` switches the model between turns through the
+deferred session reset; ``revoke_trust`` only removes the slot's trust;
+``set_close_hooks`` and ``clear_close_hooks`` register the slot-close pair under the
+app's own name; and ``nudge_stop_reasons`` names the gateway's AutoNudge stop reasons.
+
+Level 25 adds ``permissions.mcpInventory`` and ``ctx.mcp_inventory``: the operator's MCP
+server and tool names, never a server's command, environment or headers, and a probe of a
+server no MCP scope switches off, both checked against the live declaration and the
+owner's enable on every call and shown at install.
+
+Level 26 adds the reads and the one-shot the remaining former built-ins took by private
+name: ``on_behalf_of`` on ``ctx.turns.run_oneshot``, which charges the one-shot to the
+person whose request it answers and starts its session at the priority the dashboard
+gives that request; ``ctx.lifecycle.host_exec_granted``, the owner's enable read from the
+sandbox-sealed marker; ``ctx.data_home``; ``ctx.model_list`` and ``ctx.agent_roster``,
+the dashboard's own model list and agent roster answered for the app's route;
+``ctx.entry_point_admission``, the fleet's read-only, fail-closed plugin admission answer
+for a package in the app's own entry-point group; and the backend SDK's ``ui_language``,
+``normalize_ui_language_tag`` and ``is_model_picker_id``.
+
+Level 27 adds the file, process and cron helpers the remaining former built-ins took by
+private name: the backend SDK's ``parent_dir_fd`` on ``atomic_write`` with
+``pinned_parent_replace_supported``, the atomic write through a pinned parent;
+``current_process_identity`` and ``pid_identity_alive``, the liveness of the process a
+record names, keyed on its start identity; and, on ``ctx.cron``, ``list_jobs_async``, the
+app's own jobs read fresh from the store, and ``raise_if_store_unreadable``, the store's
+unreadable latch, whose class the backend SDK names as ``CronStoreUnreadable``.
+
+Level 28 adds the backend SDK's ``serve_mcp_tools``: an app's own stdio MCP server on the
+gateway's loop, each call's arguments checked against the schema it lists and audited
+as ``app:<name>``; and ``neutralizeAmbient`` in an agent's ``agent_mcp_policy.json``
+entry, which neutralizes every ambient MCP server the entry does not grant.
+
+Level 29 adds the long-lived sandboxed child: ``ctx.start_sandboxed_child`` in-process
+and the backend SDK's ``start_sandboxed_child``, ``SandboxedChild`` and
+``SandboxedChildRefused`` in a spawned backend, granted by
+``permissions.sandboxedChildren`` (shown at install, read with the owner's enable on
+every start). The child runs in the ``standard`` or ``strict`` sandbox under the host's
+fixed resource ceiling; the handle reads its redacted output in bounded lines, and its
+stop ends only the child's own process tree. It has no pid, no signal and no port.
+
+Level 30 adds the crew log of an app's own chat slots to ``ctx.chat_slots``:
+``append_log_entry`` appends one entry under the app's own ``app:<name>/`` type
+namespace, signed with its name, to the session crew log of a live slot it owns that
+runs on its own session, bounded to one log line and a per-app byte budget, and answered
+from the writer's own completion of that append; ``read_log`` reads back only those
+entries across the units the slot ran under, in their durable succession, with a cursor
+that continues a read. A session's crew log takes the app guest for it, and the session
+folds pass its entries by as known.
+
+Level 31 adds ``ctx.is_local_internal_caller``: an in-process route's check that the
+gateway itself verified its request as a local Kiro Crew process (the internal secret or
+an agent-socket capability the token middleware checked, not through an SSM port
+forward, on the dashboard's unix socket or loopback), read from what the middleware
+recorded and never from a header or an address alone; every refusal writes a denial
+row. It also gives the pod CLI's read verbs one JSON document each: ``pod url
+--json`` and ``pod logs --json`` are new, and ``pod status --json`` names the pod's
+service unit and isolated home, so an app that drives the CLI reads no pod internals.
+
+Level 32 adds ``permissions.githubCli`` and ``ctx.github_cli``: the gateway runs an app's
+own ``gh`` commands with the person's ``gh`` login, only the shapes of the frozen catalog
+the app declares (shown at install, an added one held for the owner), each call matched
+whole, checked against the live declaration, the approved set and the owner's enable,
+audited, and answered with redacted output. The token never reaches the app.
+
+Level 33 adds ``permissions.awsCli`` and ``ctx.aws_cli``: the AWS CLI through the
+gateway's chokepoint in the standard sandbox, for the operations the app declares from a
+frozen table, each with its own flags only and the profile and region set by the gateway;
+local files only inside a staging directory the gateway cut for the app, which the child
+sees as a private window; and an ``s3`` or ``ce`` call only under a ticket the gateway
+issued against the operator's recorded consent, the grant and the live account checked
+again right before the call, all shown at install. Level 33 also cuts that staging
+directory under core's own root, which the MicroVM control calls use with no app, and
+loads the seam providers of a former built-in whose wheel copy is gone from its tree
+adopted under pin trust, in every process; neither adds a name.
+
+Level 34 adds the live-target routes under ``/api/gateway/live-target``: ``POST
+.../cutover``, the gateway's cutover onto another worktree of the repository it runs
+from, which the gateway checks itself and answers to the machine owner alone (an app's
+page calls it with the owner's session, through an exact ``permissions.api`` entry it
+declares); and ``GET /api/gateway/live-target`` and ``.../removal-lease``, the pointer
+state and the removal lease that holds a cutover off, answered only to an app token
+whose app holds that route's approved exact entry.
 """
 
-APP_SDK_LEVEL = 20
+APP_SDK_LEVEL = 34

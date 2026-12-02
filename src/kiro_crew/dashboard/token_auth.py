@@ -99,6 +99,7 @@ from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401  # re-export t
     APP_IAT_CLAIM,
     FAMILY_CLAIM,
     FAMILY_STATE_UNAVAILABLE,
+    INVALID_SIGNATURE_REASON,
     LINK_NOT_A_SESSION,
     MAX_SESSION_TTL_SECS,
     OWNER_MINT_CLAIM,
@@ -1179,7 +1180,17 @@ def token_auth_middleware(
                 )
                 return await spa_shell_handler(request)  # type: ignore[operator]
             _log_auth(request, "", "denied", reason)
-            return _deny(request, reason)
+            # A sign-in link whose signature this gateway's key cannot verify may
+            # come from another install reached through this address (a forwarded
+            # port) or be cut short, and minting another link here cannot fix
+            # either, so its code tells the banner it is not an expired link. A
+            # cookie or bearer (``from_cookie``) and an app token keep their codes.
+            unverified_link = (
+                not from_cookie
+                and reason == INVALID_SIGNATURE_REASON
+                and not claims_an_app_unverified(token)
+            )
+            return _deny(request, reason, "invalid_signature" if unverified_link else "")
 
         # The session pin key (RFC §3): the daemon-verified peer identity when
         # one resolved, else the immediate address — byte-for-byte today's pin.

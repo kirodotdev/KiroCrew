@@ -594,10 +594,12 @@ class TestEveryWholeTranscriptReplaceIsSynced:
         ]
         # The staged half the hot metadata writes use has no sync switch either;
         # its one option is the file mode, which keeps a transcript owner-only.
+        # on_staged only appends bytes before the one sync, which still runs.
         assert list(inspect.signature(history_rewrite.stage_replacement).parameters) == [
             "path",
             "content",
             "mode",
+            "on_staged",
         ]
 
     @pytest.mark.parametrize(

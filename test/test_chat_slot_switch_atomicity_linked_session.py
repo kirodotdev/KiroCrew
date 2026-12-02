@@ -18,6 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_slot_switch_atomicity_helpers import _MODEL_A, _MODEL_B, _make_app, _mock_state
 from dashboard_owner_helpers import as_owner
 
+from kiro_crew.dashboard import transcript_binding
 from kiro_crew.dashboard.chat import (
     api_chat_slot_agent,
     api_chat_slot_model,
@@ -580,6 +581,49 @@ class TestLinkedSlotSessionKey:
             assert resp.status == 409
             assert data["code"] == "session_rebound"
             assert slot.reasoning_effort == ""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("route", "body", "adopted"),
+        [
+            (
+                "reasoning-effort",
+                {"reasoning_effort": "high"},
+                {"reasoning_effort": "high", "effort_overlay_clear": True},
+            ),
+            ("model", {"model": _MODEL_B}, {"model": _MODEL_B}),
+        ],
+    )
+    async def test_a_rebind_during_the_reset_leaves_the_adopted_peer_binding_untouched(
+        self, route, body, adopted
+    ):
+        """A rebind that adopts a peer's binding already holding the requested value
+        still answers 409, and the rollback leaves that peer's model unit as it was."""
+        slot = _ChatSlot("test")
+        slot.model = _MODEL_A
+        peer = transcript_binding.TranscriptBinding()
+        for field, value in adopted.items():
+            setattr(peer, field, value)
+        # The generation this pick bumps the slot to, so the model rollback's CAS matches.
+        peer.model_pick_gen = slot._model_pick_gen + 1
+        # A chosen unit, the only kind a join adopts while the joiner's own is chosen.
+        peer.model_set = True
+        model_unit = transcript_binding.MODEL_UNIT
+        peer_before = {field: getattr(peer, field) for field in model_unit}
+        state = _mock_state(slot, provider=None)
+
+        async def _reset_and_adopt(*_a, **_k):
+            slot.linked_session_key = "cron:job-1"
+            slot._binding = peer
+            return True
+
+        state.sessions.reset = AsyncMock(side_effect=_reset_and_adopt)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(f"/api/chat/slots/test/{route}", json=body)
+            data = await resp.json()
+            assert resp.status == 409
+            assert data["code"] == "session_rebound"
+            assert {field: getattr(peer, field) for field in model_unit} == peer_before
 
     @pytest.mark.asyncio
     async def test_project_set_defers_the_reset_under_the_linked_session_key(self, tmp_path):

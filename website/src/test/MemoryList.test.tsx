@@ -173,6 +173,16 @@ describe('the memory list', () => {
     await waitFor(() => expect(screen.queryByTestId('memory-record-detail')).toBeNull())
   })
 
+  it('shows a cut-off record key in the tip on keyboard focus, never in a native title', async () => {
+    renderWithProviders(<List />)
+    const key = await screen.findByText('lesson.tool')
+    expect(key).toHaveAttribute('title', '')
+    expect(key).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(key)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('lesson.tool')
+    fireEvent.blur(key)
+  })
+
   it('slides the detail panel in and out, crossfades a switch, and snaps under reduced motion', async () => {
     renderWithProviders(<List />)
     fireEvent.click((await screen.findAllByRole('button', { name: 'View details' }))[0])

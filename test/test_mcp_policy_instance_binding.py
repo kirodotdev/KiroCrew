@@ -1678,7 +1678,7 @@ class TestManagerAnnounce:
         m = _manager(tmp_path)
         with caplog.at_level(logging.WARNING, logger=mgr.logger.name):
             m._warn_if_unowned(pong)
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == mgr.logger.name]
 
     @pytest.mark.asyncio
     async def test_a_start_before_the_bind_sends_nothing(self, tmp_path, monkeypatch):

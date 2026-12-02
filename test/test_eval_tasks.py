@@ -41,6 +41,8 @@ def _bounded_subprocess_waits(_floor_monkeypatch):
 
 
 S1 = SUITE / "cases" / "simple" / "S1-image-name-cap"
+#: One simple and one medium case, for the tests that count runs per tier.
+TWO_CASES = ["S1-image-name-cap", "M1-ics-feed"]
 
 
 def _case_copy(tmp_path: Path, **over) -> Path:
@@ -57,7 +59,23 @@ def _case_copy(tmp_path: Path, **over) -> Path:
 # ---------- cases ----------
 def test_every_shipped_case_loads():
     cases = tasks.find_cases(SUITE, "all", [])
-    assert {c.id: c.tier for c in cases} == {"S1-image-name-cap": "simple", "M1-ics-feed": "medium"}
+    assert cases
+    for c in cases:
+        assert c.tier in tasks.TIERS, c.id
+        assert c.kind in tasks.CASE_KINDS, c.id
+        assert c.path.parent.name == c.tier, c.id
+        if c.kind == "report":
+            assert c.outputs, c.id
+        else:
+            assert c.outputs == [], c.id
+    # The cases this suite's other tests name; together they cover both kinds and tiers.
+    assert {
+        "S1-image-name-cap",
+        "S2-sprint-status",
+        "M1-ics-feed",
+        "L1-ledger-eur",
+        "L2-incident-review",
+    } <= {c.id for c in cases}
 
 
 def test_every_shipped_case_bites_on_its_base_and_passes_on_its_reference():
@@ -388,7 +406,7 @@ def test_summary_counts_pass_k_per_case_and_leaves_void_runs_out_of_the_medians(
 
 
 def test_requested_runs_are_the_repeat_or_the_tier_k():
-    cases = tasks.find_cases(SUITE, "all", [])
+    cases = tasks.find_cases(SUITE, "all", TWO_CASES)
     assert tasks.requested_runs(cases, None) == {"S1-image-name-cap": 5, "M1-ics-feed": 3}
     assert tasks.requested_runs(cases, 2) == {"S1-image-name-cap": 2, "M1-ics-feed": 2}
 
@@ -635,7 +653,7 @@ def test_a_batch_runs_each_case_its_tier_k_times_by_default(tmp_path, monkeypatc
     monkeypatch.setattr(
         tasks, "run_one", lambda case, arm, i, *a: calls.append((case.id, arm.name, i)) or {}
     )
-    cases = tasks.find_cases(SUITE, "all", [])
+    cases = tasks.find_cases(SUITE, "all", TWO_CASES)
     tasks.run_batch(cases, [ARMS["codex"]], None, tmp_path, tmp_path, SUITE, "", {})
     assert sorted(calls) == sorted(
         [("S1-image-name-cap", "codex", i) for i in range(1, 6)]
@@ -685,7 +703,8 @@ def test_the_two_eval_forms_do_not_mix(argv, error):
 def test_check_from_the_command_line(monkeypatch, capsys):
     monkeypatch.chdir(SUITE.parents[1])
     assert cli_commands_eval._run_eval_tasks(_parse(["run", "--suite", "tasks", "--check"])) == 0
-    assert "2/2 cases bite and are solvable" in capsys.readouterr().out
+    n = len(tasks.find_cases(SUITE, "all", []))
+    assert f"{n}/{n} cases bite and are solvable" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("suite", ["tasks", str(SUITE)])
@@ -726,6 +745,7 @@ def test_a_batch_writes_the_summary_and_exits_by_the_scored_runs(tmp_path, monke
     monkeypatch.setattr(tasks, "preflight", lambda arms, env: [])
     out = tmp_path / "out"
     argv = ["run", "--suite", str(SUITE), "--harness", "codex", "--tier", "simple", "--repeat", "1"]
+    argv += ["--case", "S1-image-name-cap"]
     argv += ["--eval-home", str(tmp_path / "h"), "--out", str(out), "--json"]
     # Only a VOID run: nothing scored, so the batch does not claim a pass.
     assert cli_commands_eval._run_eval_tasks(_parse(argv)) == 1

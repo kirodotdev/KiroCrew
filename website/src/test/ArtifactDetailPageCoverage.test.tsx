@@ -35,6 +35,7 @@ import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import type { Artifact, ArtifactComment } from '../types'
 import { chooseMore, findMoreItem, hasMoreItem, moreButton } from './artifactMoreMenu'
+import { pressMouse } from './mousePress'
 
 // The sandboxed frame mints its document URL through the api client. The
 // automock resolves every method to `undefined`, which the component cannot
@@ -76,6 +77,7 @@ vi.mock('../hooks/useArtifactPopouts', () => ({
     bringBack: (s: string) => { popoutCalls.push(`back:${s}`) },
   }),
 }))
+beforeEach(() => { poppedOut = false })
 
 // Monaco never mounts under jsdom, so stand in a textarea for the editable body
 // and one activate button per comment (the real overlay's click target).
@@ -1221,7 +1223,7 @@ describe('ArtifactDetailPage — mutation paths', () => {
     // A real click starts with a mousedown, which the popover's outside-dismiss
     // listener sees; answering the prompt must not close the popover.
     const cancel = within(dialog).getByRole('button', { name: 'Cancel' })
-    fireEvent.mouseDown(cancel)
+    pressMouse(cancel)
     fireEvent.click(cancel)
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /Discard your unsaved comment/ })).toBeNull())
     expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()

@@ -287,6 +287,8 @@ class IMessageDispatcher:
             ChannelTurn(
                 start_priority=person_priority(inbound.person_origin),
                 channel_type="imessage",
+                # The token ``/stop`` names this sender by.
+                owner=owner_token("imessage", (handle,)),
                 session_key=session_key,
                 inbound_route=inbound_route,
                 # Session-directive consumer: monitor_start / autonudge_stop /
@@ -371,6 +373,7 @@ class IMessageDispatcher:
         refused), so the running turn is all ``/stop`` owns here.
         """
         session_key = self._session_key(handle)
+        owner = owner_token("imessage", (handle,))
         # Before the Stop record: a Stop the automatic compaction declines ends
         # nothing and must record nothing. A repeat within the window forces.
         if compaction_in_flight(self.sessions, session_key):
@@ -381,14 +384,14 @@ class IMessageDispatcher:
                     lambda: self._notify(handle, STOP_DECLINED_COMPACTING_TEXT),
                 )
                 return
-            note_user_stop(self.sessions, session_key)
+            await note_user_stop(self.sessions, session_key, owner)
             try:
                 # Under a unified ``dm_scope`` the key is shared with channels
                 # that queue; the hard reset keeps their entries.
                 forced = await force_stop_keeping_others(
                     self.sessions,
                     session_key,
-                    entries_queued_by(owner_token("imessage", (handle,))),
+                    entries_queued_by(owner),
                 )
             except Exception:
                 logger.warning(
@@ -399,7 +402,7 @@ class IMessageDispatcher:
             return
         # Recorded before the busy check, so a Stop landing between an abandoned
         # attempt and its replay still counts (see ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         ack = _NOTHING_RUNNING
         if self.sessions.is_busy(session_key):
             # Branch on the RETURNED outcome: ``cancel`` reports its own failures

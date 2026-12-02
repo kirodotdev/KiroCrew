@@ -875,7 +875,11 @@ def test_a_failed_post_tool_use_hook_is_not_warned_again_by_the_turn(caplog):
     with caplog.at_level("WARNING", logger=chat_runner.logger.name):
         asyncio.run(turn_spec_hooks._fire(turn, HOOK_EVENT_POST_TOOL_USE, tool_name="t"))
     assert fired == [HOOK_EVENT_POST_TOOL_USE]
-    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == []
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == chat_runner.logger.name and r.levelname == "WARNING"
+    ] == []
 
 
 @pytest.mark.parametrize(

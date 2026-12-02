@@ -1163,6 +1163,7 @@ describe('SessionAutomationPopover', () => {
       id: 'legacy-1', slot_key: 'chat-1', message: 'edited', idle_secs: 300, max_cycles: 24,
       cycle_count: 2, active: true, last_fire_ts: 1_899_999_700, next_due_ts: 1_900_000_300, stopped_reason: '',
     }
+    vi.spyOn(Date, 'now').mockReturnValue(1_899_999_880_000)
     const nowTs = Math.floor(Date.now() / 1000)
     const delivered = { ...written, cycle_count: 3, last_fire_ts: nowTs, next_due_ts: nowTs + 300 }
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
@@ -1200,6 +1201,7 @@ describe('SessionAutomationPopover', () => {
       id: 'legacy-1', slot_key: 'chat-1', message: 'edited', idle_secs: 300, max_cycles: 24,
       cycle_count: 2, active: true, last_fire_ts: 1_899_999_700, next_due_ts: 1_900_000_300, stopped_reason: '',
     }
+    vi.spyOn(Date, 'now').mockReturnValue(1_899_999_880_000)
     const nowTs = Math.floor(Date.now() / 1000)
     const delivered = { ...written, cycle_count: 3, last_fire_ts: nowTs, next_due_ts: nowTs + 300 }
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {

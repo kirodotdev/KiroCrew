@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.background_failure_log import log_background_failure
 from kiro_crew.config.loader import KiroCrewConfig
@@ -1306,11 +1307,18 @@ async def refresh_tips(state: DashboardState, cache: TipsCache) -> None:
 
 
 async def maybe_refresh(state: DashboardState, cache: TipsCache) -> None:
-    """Trigger a background refresh if tips are stale."""
+    """Trigger a background refresh if tips are stale.
+
+    Not while Kiro's per-user rate limit is in force: the call would be throttled
+    and its fallback would replace the cached tips for the whole interval. The
+    first poll after the pause regenerates.
+    """
     now = time.time()
     if now - cache.state.last_generated < _REFRESH_INTERVAL_SECS:
         return
     if cache._task and not cache._task.done():
+        return
+    if user_rate_limit_pauses_background(state.sessions):
         return
     task = asyncio.create_task(refresh_tips(state, cache))
     cache._task = task

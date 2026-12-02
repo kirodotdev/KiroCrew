@@ -2,7 +2,8 @@
 
 :func:`_sync_kill_provider` resolves the provider's root, consults the runtime-ownership
 gate, commits the teardown, then TERMs and KILLs the isolated group and every recorded
-descendant, each signal pinned to the identity captured before the first one;
+descendant, each signal pinned to the identity captured before the first one, and on
+Linux ends the jobs the root left in its session outside its tree once the root is gone;
 :func:`signal_orphaned_spawn_group` and the runtime teardown signal the members of a
 reaped leader's group that the per-spawn instance marker vouches for; and
 :func:`_tracked_child_has_runtime_identity`, the argv check a vouched member of the ACP
@@ -39,6 +40,11 @@ from kiro_crew.session_pid_orphan_scan import (
     _env_spawn_instance,
     _is_marked_mcp_launcher,
     _is_orphan_mcp,
+)
+from kiro_crew.session_pid_rss import (
+    SessionLeftovers,
+    end_session_leftovers,
+    find_session_leftovers,
 )
 
 #: The family logs as ``kiro_crew.session_pid``, the name callers, log filters and
@@ -1214,6 +1220,10 @@ def _sync_kill_provider(provider: object) -> None:
     if root_verified and not seed_claim_handed_back:
         _release_client_seed_registrations(client)
         seed_claim_handed_back = True
+    # Read while the root is alive and verified, ended once it is gone: the jobs its
+    # shell left in its session outside the tree, which neither the group signal nor
+    # the descendant sweep reaches.
+    leftovers = _read_provider_leftovers(pid, recorded_start) if root_verified else None
     try:
         for sig in (platform_compat.SIGTERM, platform_compat.SIGKILL):
             # killpg is authorized by GROUP OWNERSHIP, not by the root still being
@@ -1291,7 +1301,68 @@ def _sync_kill_provider(provider: object) -> None:
         # here for every path out of the escalation. Left standing it would refuse
         # this pid's tenancies for the life of the gateway -- the leak that made a
         # reservation released at each early exit the wrong shape.
-        release_runtime_teardown(pid)
+        try:
+            _end_provider_leftovers(pid, leftovers)
+        finally:
+            release_runtime_teardown(pid)
+
+
+def _read_provider_leftovers(pid: int, recorded_start: str | None) -> SessionLeftovers | None:
+    """Root *pid*'s session leftovers, or None unless the reading names the recorded root.
+
+    Linux only, as the pinned terminator that ends them is. *recorded_start* is None
+    for a root read from a live handle, whose pid cannot have been recycled.
+    """
+    if not platform_compat.IS_LINUX:
+        return None
+    try:
+        leftovers = find_session_leftovers(pid)
+    except Exception:
+        logger.debug(
+            "_sync_kill_provider: session leftovers of pid %d unreadable", pid, exc_info=True
+        )
+        return None
+    if leftovers is None or not leftovers.items:
+        return None
+    if recorded_start is not None and leftovers.root_start != recorded_start:
+        return None
+    return leftovers
+
+
+def _end_provider_leftovers(pid: int, leftovers: SessionLeftovers | None) -> None:
+    """End the *leftovers* still in root *pid*'s session, once the root is gone.
+
+    A SIGKILL lands asynchronously and the reap before this is a WNOHANG one, so the
+    root's exit is waited for here, bounded by the TERM grace. An exited root that is
+    still a zombie keeps its start identity, which the root-gone check would read as
+    alive, so a root seen exited is ended past that check; each leftover stays pinned
+    to its own start identity and the root's pid stays protected.
+    """
+    if leftovers is None:
+        return
+    deadline = time.monotonic() + _PROVIDER_TERM_GRACE_SECONDS
+    exited = _pid_exited_but_unreaped(pid)
+    while not exited and time.monotonic() < deadline:
+        time.sleep(_PROVIDER_TERM_POLL_SECONDS)
+        exited = _pid_exited_but_unreaped(pid)
+    try:
+        ended = end_session_leftovers(pid, leftovers, only_if_root_gone=not exited)
+    except Exception:
+        logger.warning(
+            "_sync_kill_provider: could not end the leftover processes of pid %d",
+            pid,
+            exc_info=True,
+        )
+        return
+    if ended:
+        logger.warning(
+            "_sync_kill_provider: ended %d of the %d leftover process(es) read in pid %d's "
+            "session outside its tree (read: %s)",
+            ended,
+            len(leftovers.items),
+            pid,
+            ", ".join(f"pid {item.pid} {item.name}" for item in leftovers.items),
+        )
 
 
 def _tracked_child_has_runtime_identity(child_pid: int) -> bool:

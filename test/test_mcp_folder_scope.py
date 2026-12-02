@@ -1165,9 +1165,11 @@ async def test_a_departed_chats_call_in_flight_frees_the_slot_after_grace(
         await backend.forward_from_stub(stub, frame, caller=_caller(chat))
     await async_wait_until(lambda: len(_calls()) == 1)
     # The chat stops: its call is cancelled upstream and gets no reply.
-    await backend.cancel_in_flight_for_stub("stub-a")
+    (cancelled,) = await backend.cancel_in_flight_for_stub("stub-a")
     await backend.detach_stub("stub-a")
     await async_wait_until(lambda: len(_calls()) == 2)
+    notes = [f for f in _frames(backend) if f.get("method") == "notifications/cancelled"]
+    assert [f["params"]["requestId"] for f in notes] == [cancelled]
 
 
 @pytest.mark.asyncio

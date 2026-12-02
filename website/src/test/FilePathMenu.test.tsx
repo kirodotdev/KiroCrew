@@ -60,6 +60,7 @@ vi.mock('../utils/clipboard', () => ({
 
 import { api } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -376,6 +377,7 @@ describe('FilePathMenu', () => {
 
       expect(consumeChatHandoff()).toContain('Couldn’t open this path on the machine running Kiro Crew.')
       expect(api.revealPath).toHaveBeenCalledTimes(2)
+      await waitForMenuFocusRestore()
     })
 
     it('gives an editor-launch failure its own described hand-off item', async () => {
@@ -403,6 +405,7 @@ describe('FilePathMenu', () => {
 
       expect(consumeChatHandoff()).toContain('editor refused')
       expect(editorEnv.open).toHaveBeenCalledTimes(1)
+      await waitForMenuFocusRestore()
     })
   })
 

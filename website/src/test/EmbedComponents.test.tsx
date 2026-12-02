@@ -39,6 +39,7 @@ vi.mock('../pages/settings/NotificationsPanel', () => ({ NotificationsPanel: () 
 import EmbedTabStrip from '../components/EmbedTabStrip'
 import KiroCrewNavBridge from '../components/KiroCrewNavBridge'
 import EmbedSettingsPage from '../pages/EmbedSettingsPage'
+import { pressMouse } from './mousePress'
 
 let queryClient: QueryClient
 
@@ -293,7 +294,7 @@ describe('EmbedSettingsPage', () => {
   it('switches to Chat panel on tab press', () => {
     wrap(<EmbedSettingsPage />)
     // Radix selects on the mouse press, not the click.
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Chat' }))
+    pressMouse(screen.getByRole('tab', { name: 'Chat' }))
     expect(screen.getByTestId('chat-panel')).toBeTruthy()
   })
 

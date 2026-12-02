@@ -598,6 +598,7 @@ async def _cron_single_failure(
     _hand_over_streak: bool,
     *,
     _auth_expiry: bool = False,
+    _rerun_exc: Exception | None = None,
 ) -> None:
     """Alert a failed single-agent cron run, or suppress a duplicate, and charge it.
 
@@ -606,6 +607,9 @@ async def _cron_single_failure(
     ``_auth_expiry`` (see ``_cron_auth_expiry``) is passed on to the charge, so
     the failure counts like any other but never auto-pauses the job, and to the
     alert threshold, which then reads ``alert_after_failures`` alone.
+    ``_rerun_exc`` is the error the handler's one retry ended with, when it
+    retried the turn after a reset and that failed too. The alert then opens with
+    how the retry ended, whatever *exc*, the error that caused the retry, says.
     """
     # ── Failure dedup: suppress repeated identical crash notifications ──
     # A chain-exhaustion failure carries the fallback story on the
@@ -618,13 +622,38 @@ async def _cron_single_failure(
     # redacted+capped centrally in fallback_story_of.
     _exc_text = f"{type(exc).__name__}: {exc}"
     _snf_text = str(exc)
-    if (
+    # What the retry did, when the alert opens with it rather than with a
+    # sentence about the first attempt's error.
+    _rerun_text = ""
+    if _rerun_exc is not None:
+        from kiro_crew.llm_helpers import (
+            acp_error_needs_fresh_credentials,
+            credential_give_up_text,
+        )
+
+        # What the retry did decides the sentence. A retry that ran a tool had
+        # reconnected, so whatever ended it is named as its own failure. Before
+        # any tool, a credential failure gets the provider's remedy and a lost
+        # session means the reconnect failed. Any other retry failed for a
+        # reason of its own.
+        _rerun_ran_a_tool = acp_error_after_tool_activity(_rerun_exc)
+        if not _rerun_ran_a_tool and acp_error_needs_fresh_credentials(_rerun_exc):
+            _rerun_text = credential_give_up_text(_rerun_exc)
+        elif not _rerun_ran_a_tool and acp_error_is_session_not_found(_rerun_exc):
+            _exc_text = f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {_exc_text}"
+        else:
+            _rerun_text = (
+                "The run was retried and failed again: "
+                f"{type(_rerun_exc).__name__}: {_rerun_exc}"
+            )
+    elif (
         acp_error_is_session_not_found(exc)
         and SESSION_NOT_FOUND_GIVE_UP_TEXT not in _snf_text
         and SESSION_NOT_FOUND_NOT_REPLAYED_TEXT not in _snf_text
     ):
-        # Name the outcome, not just the backend's words: the retry
-        # was skipped after a tool ran, or it ran and failed too.
+        # Name the outcome, not just the backend's words: a lost session that
+        # was not re-run, after a tool ran so its tools do not run twice, or
+        # because no reconnect could start.
         _exc_text = (
             f"{SESSION_NOT_FOUND_NOT_REPLAYED_TEXT} {_exc_text}"
             if acp_error_after_tool_activity(exc)
@@ -637,6 +666,18 @@ async def _cron_single_failure(
     # floored at half the cap — an oversized story trims its own
     # tail past that point instead of evicting the error.
     exc_detail = append_fallback_story(_exc_text, exc, budget=_CRON_FAILURE_DETAIL_CAP)
+    if _rerun_exc is not None and _rerun_text:
+        # The retry's error ended the run, so it leads with its own walk right
+        # after it, and the first attempt's error and walk follow: the cap
+        # trims from that end.
+        _rerun_text, _ = redact_exfiltration_urls(_rerun_text)
+        _rerun_text, _ = redact_credentials(_rerun_text)
+        _rerun_detail = append_fallback_story(
+            _rerun_text, _rerun_exc, budget=_CRON_FAILURE_DETAIL_CAP
+        )
+        exc_detail = f"{_rerun_detail.rstrip('.')}. The first attempt failed with {exc_detail}"
+        exc_detail = exc_detail[:_CRON_FAILURE_DETAIL_CAP]
+        _exc_text = f"{_rerun_text.rstrip('.')}. The first attempt failed with {_exc_text}"
     # Dedup hashes the STORY-FREE error text: the walk can differ
     # between two occurrences of the same backend error (a
     # candidate momentarily unadvertised changes `walked`; a

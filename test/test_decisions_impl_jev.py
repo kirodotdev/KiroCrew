@@ -17,6 +17,7 @@ import json
 import logging
 import sys
 
+import httpx
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -1437,3 +1438,78 @@ class TestPersistentClient:
                 return await serving.oracle().ask("hi", [URGENT])
 
         assert asyncio.run(scenario())["is_urgent"].p == pytest.approx(0.8)
+
+
+# ---------------------------------------------------------------------------
+# A host whose only way out is a forward proxy
+# ---------------------------------------------------------------------------
+
+
+class _TargetRecorder(_Recorder):
+    """A :class:`_Recorder` that notes each request's target as it came over the wire."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.targets: list[str] = []
+
+    async def handle(self, request: web.Request) -> web.Response:
+        # A request a forward proxy carries names the whole URL; one sent straight
+        # to the server names only the path.
+        self.targets.append(request.raw_path)
+        return await super().handle(request)
+
+
+class TestForwardProxy:
+    @pytest.mark.parametrize(
+        ("host", "proxy", "proxied"),
+        [
+            ("decisions.invalid", "http://{recorder}", True),
+            # A bare host:port is an HTTP proxy, as httpx reads one from the environment.
+            ("decisions.invalid", "{recorder}", True),
+            ("localhost", "http://proxy.invalid:3128", False),
+            ("127.0.0.1", "http://proxy.invalid:3128", False),
+        ],
+        ids=["proxied", "proxied-host-port", "loopback-name", "loopback-address"],
+    )
+    def test_a_decision_goes_through_the_configured_proxy(self, monkeypatch, host, proxy, proxied):
+        async def scenario(timeout_ms=5000):
+            rec = _TargetRecorder(body=_ok_body({"is_urgent": _yes()}))
+            server = TestServer(rec.app(), host="127.0.0.1")
+            await server.start_server()
+            try:
+                # The recorder is the proxy of a proxied decision, whose provider name
+                # never resolves; dialing the unreachable proxy would fail the others.
+                monkeypatch.setenv("HTTPS_PROXY", proxy.format(recorder=f"127.0.0.1:{server.port}"))
+                port = "" if proxied else f":{server.port}"
+                endpoint = f"http://{host}{port}/v1/systemone"
+                provider = DecisionProviderConfig(
+                    endpoint=endpoint, api_key=VAULT_REF, model="jev-latest", timeout_ms=timeout_ms
+                )
+                try:
+                    answers = await JevOracle(provider).ask("hi", [URGENT])
+                except httpx.HTTPError as exc:
+                    # Sent somewhere other than the recorder; the target check says so.
+                    answers = {"error": repr(exc)}
+                return answers, rec.targets
+            finally:
+                await close_sessions()
+                await server.close()
+
+        answers, targets = asyncio.run(scenario())
+        expected = f"http://{host}/v1/systemone" if proxied else "/v1/systemone"
+        assert targets == [expected], answers
+        assert answers["is_urgent"].value == "yes"
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        ["http://localhost.:8080/v1/systemone", "http://127.0.0.1.:8080/v1/systemone"],
+        ids=["localhost-root-dot", "loopback-address-root-dot"],
+    )
+    def test_a_loopback_host_with_the_root_dot_is_never_proxied(self, monkeypatch, endpoint):
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+        assert asyncio.run(impl_jev._proxy_for(endpoint)) is None
+
+    def test_a_socks_proxy_is_not_passed_to_the_client(self, monkeypatch):
+        # httpx needs its socks extra for one, which the product does not ship.
+        monkeypatch.setenv("HTTPS_PROXY", "socks5://proxy.invalid:1080")
+        assert asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone")) is None

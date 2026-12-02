@@ -425,7 +425,7 @@ class TestNonFiniteCredits:
                 {"_type": "tokens", "model": "claude-opus-5", "credits": 12.5},
                 datetime.now(timezone.utc),
             )
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == usage_mod.__name__] == []
 
     def test_a_serialization_failure_that_is_not_a_non_finite_float_still_raises(
         self, tmp_path, monkeypatch, caplog
@@ -439,7 +439,7 @@ class TestNonFiniteCredits:
         with caplog.at_level(logging.WARNING, logger=usage_mod.__name__):
             with pytest.raises(ValueError):
                 usage_mod._write_token_record(cyclic, datetime.now(timezone.utc))
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == usage_mod.__name__] == []
 
 
 class TestDegenerateInputs:

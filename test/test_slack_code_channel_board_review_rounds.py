@@ -1442,7 +1442,7 @@ def test_a_stop_mid_pass_on_the_last_helper_event_still_ends_with_a_published_bo
         await h.svc.drain()
 
     try:
-        asyncio.run(go())
+        suite.run_holding_rearms(go())
     finally:
         _unstop("C1")
         board_pkg._unsent.pop("C1", None)

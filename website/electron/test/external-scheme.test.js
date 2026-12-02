@@ -33,9 +33,9 @@ describe("pane constants agree across backend, panel and this allowlist", () => 
     assert.deepEqual(panesIn("src/kiro_crew/computer_use/permissions.py"), [...EXTERNAL_URLS].sort());
   });
 
-  it("matches website/src/pages/settings/ComputerUsePanel.tsx", () => {
+  it("matches website/src/pages/settings/computerUseSetup.ts", () => {
     assert.deepEqual(
-      panesIn("website/src/pages/settings/ComputerUsePanel.tsx"),
+      panesIn("website/src/pages/settings/computerUseSetup.ts"),
       [...EXTERNAL_URLS].sort(),
     );
   });
@@ -234,7 +234,7 @@ describe("parity with the previous inline handler", () => {
   const SHAPES = [
     `${ORIGIN}/popout/chat/x?sid=slot1`, // chatPopout
     `${ORIGIN}/popout/artifact/slug`, // artifactPopout
-    `${ORIGIN}/worlds-popout`, // usePopoutSync
+    `${ORIGIN}/popout/app/thing`, // appPopout
     `${ORIGIN}/apps/detail/thing`, // AppsPage cmd-click
     `${ORIGIN}/api/file-raw?path=/tmp/a.pdf`, // FileRenderers
     `blob:${ORIGIN}/0388b437`, // WidgetFrame popout

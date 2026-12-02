@@ -827,7 +827,10 @@ def _memory_dream(args: argparse.Namespace) -> None:
         sys.exit(1)
     listing: dict = {"proposals": [], "last_run": None, "state": {}}
     if db_path.exists():
-        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+        # Imported here so the split facade does not serve the name.
+        from kiro_crew.sqlite_uri import read_only_uri
+
+        conn = sqlite3.connect(read_only_uri(db_path.resolve()), uri=True)
         try:
             listing = memory_dream.read_list(conn)
         except (sqlite3.Error, StdlibSQLiteError):
@@ -847,6 +850,8 @@ def _memory_dream(args: argparse.Namespace) -> None:
         print(f"  [{p.get('kind')}] {safe_terminal_line(keys)}  (run {p.get('run')})")
         if p.get("changes"):
             print(f"    would change: {safe_terminal_line(', '.join(map(str, p['changes'])))}")
+        if p.get("kind") == memory_dream.KIND_MISLABELED:
+            print("    would relabel: source user_explicit -> consolidation, applies on_topic")
         if p.get("text"):
             print(f"    merged: {safe_terminal_line(str(p['text']))}")
     run = listing["last_run"]

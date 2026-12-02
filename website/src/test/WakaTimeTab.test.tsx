@@ -93,6 +93,14 @@ describe('WakaTimeTab', () => {
     mount()
     expect(await screen.findByText('Python')).toBeInTheDocument()
     expect(screen.getByText('noscere')).toBeInTheDocument()
+    // A long name is cut to one line; its whole text shows in the tip on
+    // keyboard focus, never in a native title.
+    const project = screen.getByText('noscere')
+    expect(project).toHaveAttribute('title', '')
+    expect(project).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(project)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('noscere')
+    fireEvent.blur(project)
     // 3600s renders as "1h" (fmtDuration drops the zero-minute part)
     expect(screen.getAllByText('1h').length).toBeGreaterThan(0)
   })

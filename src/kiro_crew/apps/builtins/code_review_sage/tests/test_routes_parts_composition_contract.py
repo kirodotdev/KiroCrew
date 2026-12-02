@@ -32,7 +32,6 @@ import asyncio
 import builtins
 import dis
 import importlib
-import importlib.util
 import types
 from pathlib import Path
 from typing import Any
@@ -40,6 +39,7 @@ from typing import Any
 import pytest
 
 import kiro_crew
+from kiro_crew.testing.module_table import load_private_copy
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_code_review_sage_routes_parts_composition")
 
@@ -149,8 +149,9 @@ _KEPT_IN_FACADE = (
 _WRAPPED_IN_FACADE = ("_handle_chat_get", "_handle_followup_start")
 
 #: The spellings a test reaches the routes module by: the loader the app's tests share, a
-#: local loader that calls ``spec_from_file_location`` on the routes path, the top-level
-#: ``backend.routes`` import (the app root is on ``sys.path``), and the canonical import.
+#: local loader that calls ``spec_from_file_location`` on the routes path or
+#: ``load_private_copy`` on the facade, the top-level ``backend.routes`` import (the app
+#: root is on ``sys.path``), and the canonical import.
 _LOADERS = frozenset({"_load_routes_module"})
 _TOP_LEVEL = "backend.routes"
 #: Text one of those spellings needs, so the corpus scan parses only the files that can hold one.
@@ -193,12 +194,9 @@ def _part_defined() -> dict[str, str]:
 
 
 def _load_copy(name: str) -> Any:
-    """A private copy of the facade, loaded by file path the way the app's tests load it."""
-    spec = importlib.util.spec_from_file_location(name, str(FACADE_PATH))
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """A private copy of the facade, loaded the way the app's tests load it."""
+    with pytest.MonkeyPatch.context() as patcher:
+        return load_private_copy(FACADE, name, patcher)
 
 
 def part_functions(namespace: dict[str, object]) -> dict[str, types.FunctionType]:
@@ -288,12 +286,20 @@ def _routes_paths(tree: ast.Module) -> set[str]:
 
 
 def _loads_the_routes_file(fn: ast.FunctionDef | ast.AsyncFunctionDef, paths: set[str]) -> bool:
-    """Whether *fn* calls ``spec_from_file_location`` on the routes file's path."""
+    """Whether *fn* loads a copy of the routes file.
+
+    By ``spec_from_file_location`` on the routes file's path, or ``load_private_copy`` on
+    the facade's module name.
+    """
     for node in ast.walk(fn):
-        if (
-            isinstance(node, ast.Call)
-            and ast.unparse(node.func).rpartition(".")[2] == "spec_from_file_location"
-        ):
+        if not isinstance(node, ast.Call):
+            continue
+        callee = ast.unparse(node.func).rpartition(".")[2]
+        if callee == "load_private_copy" and node.args:
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and first.value == FACADE:
+                return True
+        if callee == "spec_from_file_location":
             args = " ".join(ast.unparse(a) for a in [*node.args, *(k.value for k in node.keywords)])
             if "'routes.py'" in args or any(
                 n.id in paths for a in node.args for n in ast.walk(a) if isinstance(n, ast.Name)
@@ -307,7 +313,8 @@ def _module_aliases(tree: ast.Module) -> set[str]:
 
     The result of a loader call assigned to a name or attribute, where a loader is the
     app suite's ``_load_routes_module``, a local function that calls
-    ``spec_from_file_location`` on the routes path, or a local function returning either;
+    ``spec_from_file_location`` on the routes path or ``load_private_copy`` on the facade, or
+    a local function returning either;
     and the name a ``backend.routes`` or canonical-module import binds.
     """
     paths = _routes_paths(tree)
@@ -634,7 +641,7 @@ class TestPatchReach:
         )
         assert patched_names(planted) == {"_RUNS", "_first", "_second", "_third", "_fourth"}
 
-    def test_the_corpus_scan_reads_the_top_level_import_and_a_local_spec_loader(self) -> None:
+    def test_the_corpus_scan_reads_the_top_level_import_and_the_local_loaders(self) -> None:
         planted = (
             "import importlib.util\n"
             "from pathlib import Path\n"
@@ -648,21 +655,27 @@ class TestPatchReach:
             "    mod = importlib.util.module_from_spec(spec)\n"
             "    spec.loader.exec_module(mod)\n"
             "    return mod\n"
+            "def _load_copy(patcher):\n"
+            "    return load_private_copy(\n"
+            "        'kiro_crew.apps.builtins.code_review_sage.backend.routes', 'z', patcher\n"
+            "    )\n"
             "def _load_other():\n"
             '    spec = importlib.util.spec_from_file_location("y", str(_OTHER))\n'
             "    return importlib.util.module_from_spec(spec)\n"
             "def test(monkeypatch):\n"
             "    r = _load_routes()\n"
+            "    c = _load_copy(monkeypatch)\n"
             "    o = _load_other()\n"
             "    with mock.patch.object(routes, '_first'):\n"
             "        pass\n"
             "    top._second = 1\n"
             "    mock.patch.object(r, '_third', None)\n"
+            "    c._fourth = 1\n"
             "    o._not_the_routes = 1\n"
             "    for name in ('_computed',):\n"
             "        mock.patch.object(r, name, None)\n"
         )
-        assert patched_names(planted) == {"_first", "_second", "_third"}
+        assert patched_names(planted) == {"_first", "_second", "_third", "_fourth"}
 
     def test_the_corpus_is_the_suites_that_reach_the_routes(self) -> None:
         names = {path.name for path in _corpus()}

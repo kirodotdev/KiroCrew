@@ -105,12 +105,13 @@ def card_text(key: IdentityKey | None, profile: str, task: str, detail: str = ""
         ]
     else:
         lines += [
-            "First use of this AWS account and role by an agent in this chat",
+            "First use of this AWS account and role by an agent since Kiro Crew started",
             f"Account: {key.account}",
             f"{_KIND_LABELS.get(key.kind, key.kind)}: {key.name or '(root)'}",
             f"Partition: {key.partition}",
             f"Asked with: {profile_label(profile)}",
-            "Yes lets this chat use it until the chat ends. It is a guard, not a wall.",
+            "Yes lets every chat of this Kiro Crew use it, with no further ask, until "
+            "Kiro Crew restarts. It is a guard, not a wall.",
         ]
     shown = _one_line(redact(task), TASK_MAX_CHARS)
     if shown:

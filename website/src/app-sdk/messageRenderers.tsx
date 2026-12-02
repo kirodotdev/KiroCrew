@@ -26,7 +26,7 @@ import { deriveToolCallTitle } from '../utils/toolCallTitle'
 import { isSafePath } from '../utils/safePath'
 import { pathBasename } from '../utils/pathBasename'
 import { isHiddenInvisibleAssistantRow } from '../utils/invisibleText'
-import AssistantMessage, { type TurnStats } from '../pages/chat/AssistantMessage'
+import AssistantMessage from '../pages/chat/AssistantMessage'
 import { type FileChangeEntry } from '../components/FileChangeChips'
 import { FileCard } from '../components/FileCard'
 import { parseFileRecord } from '../lib/fileRecord'
@@ -556,10 +556,13 @@ export interface AssistantBubbleOptions {
    *  crewmate's chat: its notes, scripts and page writes) sets it. Off
    *  (default) the chips draw as on every other surface. */
   hideFileChanges?: boolean
-  /** The stats this surface resolved for the row. Omitted, the renderer reads
-   *  them from `ctx.messages`; a host whose drawn transcript omits hidden rows
-   *  can resolve them against its unfiltered transcript instead. */
-  turnStats?: TurnStats
+  /** Never draw the turn stats line (model, credits, elapsed), whatever the
+   *  turn's `meta.turn_stats` holds. A host whose drawn transcript omits the
+   *  work those figures describe (a crewmate's chat: tool steps, quiet wakes
+   *  and say-nothing replies are filtered out) sets it, since there the
+   *  figures read as wrong next to the short reply the reader sees. Off
+   *  (default) the line draws as on every other surface. */
+  hideTurnStats?: boolean
   /** Session routing for the reply's markdown: open a session chip, plus the
    *  roster and the active key the chip resolver needs. All three or none — the
    *  renderer gates on (`onSessionOpen` AND `sessions`), so a half-wired host
@@ -683,7 +686,7 @@ export function renderAssistantBubble(
       messageTs={opts.messageTs}
       variants={m.variants}
       variantIdx={m.variant_idx}
-      turnStats={'turnStats' in opts ? opts.turnStats : replyTurnStats(m, ctx.messages, ctx.index)}
+      turnStats={opts.hideTurnStats ? undefined : replyTurnStats(m, ctx.messages, ctx.index)}
       decisionsStrip={decisionStripFieldOf(m)}
       fileChanges={opts.hideFileChanges ? undefined : (m.meta as Record<string, unknown> | undefined)?.file_changes as FileChangeEntry[] | undefined}
       fileChangesOmittedFiles={opts.hideFileChanges ? undefined : (m.meta as Record<string, unknown> | undefined)?.file_changes_omitted_files}

@@ -41,6 +41,38 @@ class TestHelpers:
         snip = mcp_core._extract_history_snippet([{"role": "user", "content": long}], "needle")
         assert len(snip) <= mcp_core._SNIPPET_MAX_LEN
 
+    def test_a_phrase_anchor_cut_by_the_cap_still_ends_in_an_ellipsis(self):
+        # The window is three times the anchor wide, so a 26-character phrase builds a
+        # snippet past the cap. The cap cuts text; it must not cut the mark that the
+        # message goes on.
+        phrase = "deploy the staging cluster"
+        content = "release notes. " * 12 + phrase + " before Friday. " * 20
+        snip = mcp_core._extract_history_snippet([{"role": "user", "content": content}], phrase)
+        assert f"<<<{phrase}>>>" in snip
+        assert len(snip) <= mcp_core._SNIPPET_MAX_LEN
+        assert snip.endswith("…"), f"len={len(snip)} tail={snip[-30:]!r}"
+
+    def test_the_cap_never_cuts_the_ellipsis_or_the_closing_marker(self):
+        # Whatever the anchor's length, the snippet stays in the cap and ends in "…" (a
+        # cut in the text after the match) or in ">>>" (a cut inside the match).
+        for length in range(1, 260):
+            anchor = "q" * length
+            content = "before " * 30 + anchor + " after" * 200
+            snip = mcp_core._extract_history_snippet([{"role": "user", "content": content}], anchor)
+            where = (length, len(snip), snip[-20:])
+            assert len(snip) <= mcp_core._SNIPPET_MAX_LEN, where
+            assert snip.count("<<<") == snip.count(">>>") == 1, where
+            assert snip.endswith(("…", ">>>")), where
+
+    def test_the_cap_marks_a_cut_even_when_the_window_reaches_the_message_end(self):
+        # No "…" is built when the window reaches the message's last character, but the
+        # cap can still drop text, and the reader must see that.
+        anchor = "q" * 150
+        content = "before " * 30 + anchor + " after" * 10
+        snip = mcp_core._extract_history_snippet([{"role": "user", "content": content}], anchor)
+        assert f"<<<{anchor}>>>" in snip
+        assert snip.endswith("…"), f"len={len(snip)} tail={snip[-30:]!r}"
+
     def test_snippet_truncation_never_leaves_open_delimiter(self):
         # A long query whose match + delimiters exceed the cap must not produce
         # a dangling "<<<" without its ">>>" (review-bot f-8cbcdff3).
@@ -144,6 +176,18 @@ class TestSearchChatHistoryHandler:
         out = mcp_core._call_tool_inner("search_chat_history", {"query": "redis"})
         assert "dashboard_chat-1" in out  # EB-1
         assert "<<<redis>>>" in out or "redis" in out  # EB-3
+
+    def test_a_long_phrase_hit_shows_that_the_message_goes_on(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        sessions = tmp_path / "sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        phrase = "deploy the staging cluster"
+        content = "release notes. " * 12 + phrase + " before Friday. " * 20
+        ConversationLog(base_dir=sessions).append("dashboard_chat-deploy", "user", content)
+        out = mcp_core._call_tool_inner("search_chat_history", {"query": phrase})
+        snippet_line = out.rstrip("\n").splitlines()[-1]
+        assert f"<<<{phrase}>>>" in snippet_line
+        assert snippet_line.endswith("…"), f"tail={snippet_line[-30:]!r}"
 
     def test_no_match_returns_message_not_error(self, tmp_path, monkeypatch):
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))

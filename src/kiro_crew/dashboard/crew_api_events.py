@@ -15,8 +15,9 @@ What this route serves so far:
 * ``since=c``: the events with ``seq > c``, at most ``limit`` of them (0 to
   :data:`LIMIT_MAX`, default :data:`LIMIT_DEFAULT`). Without ``since``: only events
   from now on. ``410 resync_required`` for a cursor past the newest event, for one
-  below an event that could not be written, and for any cursor while the stream is
-  broken (``crew_api_event_records``).
+  below an event that could not be written, for one that would pass over an event
+  a full stream dropped, and for any cursor while the stream is broken
+  (``crew_api_event_records``).
 * ``wait=n`` (0 to :data:`WAIT_MAX_SECS`): when there is nothing to answer yet, the
   request stays open until the conversation's next event or for ``n`` seconds, and
   then answers what there is. At most :data:`MAX_WAITING` requests wait at once; one

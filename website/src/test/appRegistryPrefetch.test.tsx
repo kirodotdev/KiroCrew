@@ -1,17 +1,43 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 
 // The app registry is a 126 KB gz chunk. Hovering an app entry point starts it
 // so the first open does not wait on it, and repeat hovers must not refetch.
-const loads = vi.hoisted(() => ({ count: 0 }))
-vi.mock('../app-sdk/shared-modules', () => {
-  loads.count += 1
-  return {}
+const loads = vi.hoisted(() => {
+  const counter = {
+    count: 0,
+    sharedModules: () => {
+      counter.count += 1
+      return {}
+    },
+  }
+  return counter
 })
+vi.mock('../app-sdk/shared-modules', () => loads.sharedModules())
 vi.mock('../components/AppIcon', () => ({ default: () => null }))
 
-import { SessionControlChips } from '../components/chat-input/ContextShelf'
-import { isSpeculativeAppRegistryChunkError, loadAppRegistry } from '../components/appRegistryPrefetch'
+// Loaded once while the file is collected, so each test's fresh graph below
+// re-runs these modules from the transform cache instead of transforming them
+// inside beforeEach's timeout. Neither import loads the registry chunk.
+import '../components/chat-input/ContextShelf'
+import '../components/appRegistryPrefetch'
+
+type Prefetch = typeof import('../components/appRegistryPrefetch')
+
+let SessionControlChips: typeof import('../components/chat-input/ContextShelf').SessionControlChips
+let isSpeculativeAppRegistryChunkError: Prefetch['isSpeculativeAppRegistryChunkError']
+let loadAppRegistry: Prefetch['loadAppRegistry']
+
+// The registry promise lives once per module graph, and vi.resetModules() keeps
+// a mock factory's result. Each test gets a fresh graph with the registry mock
+// registered again, so it starts with nothing loaded or in flight.
+beforeEach(async () => {
+  vi.resetModules()
+  vi.doMock('../app-sdk/shared-modules', () => loads.sharedModules())
+  loads.count = 0
+  ;({ SessionControlChips } = await import('../components/chat-input/ContextShelf'))
+  ;({ isSpeculativeAppRegistryChunkError, loadAppRegistry } = await import('../components/appRegistryPrefetch'))
+})
 
 const chunkError = new Error('Failed to fetch dynamically imported module: http://x/assets/shared-modules-AbC123.js')
 
@@ -51,12 +77,10 @@ describe('app registry prefetch', () => {
   })
 
   it('treats a startup mount (demanded: false) as speculative, like a hover', async () => {
-    vi.resetModules()
-    const fresh = await import('../components/appRegistryPrefetch')
-    const p = fresh.loadAppRegistry({ demanded: false })
-    expect(fresh.isSpeculativeAppRegistryChunkError(chunkError)).toBe(true)
-    fresh.loadAppRegistry() // an app the user opens joins it and may reload
-    expect(fresh.isSpeculativeAppRegistryChunkError(chunkError)).toBe(false)
+    const p = loadAppRegistry({ demanded: false })
+    expect(isSpeculativeAppRegistryChunkError(chunkError)).toBe(true)
+    loadAppRegistry() // an app the user opens joins it and may reload
+    expect(isSpeculativeAppRegistryChunkError(chunkError)).toBe(false)
     await p
   })
 })

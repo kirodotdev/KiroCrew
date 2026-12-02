@@ -113,6 +113,9 @@ _FEATURES = frozenset(
         "kirocrew.app.foreground_time",
         "kirocrew.channel.message.received",
         "kirocrew.ui.control.clicked",
+        # First run, one count per finished step (metrics/feature_usage.py):
+        # `step` and `action` are tuple-backed enums with `other` as the remainder.
+        "kirocrew.onboarding.step",
     }
 )
 

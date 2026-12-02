@@ -64,10 +64,8 @@ from kiro_crew.apps.manifest import PlatformConfig
 #: `agent.sandbox_allow_unsandboxed_exec` — see this module's docstring.
 _NEEDS_BACKEND_CHILD_PROCESS = frozenset(
     {
-        "design_tweak",
         "dev_fleet",
         "file_explorer",
-        "md_notebook",
         "workflows",
     }
 )

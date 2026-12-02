@@ -40,6 +40,7 @@ vi.mock('../utils/clipboard', () => ({
 
 import { api } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -395,6 +396,7 @@ describe('MarkdownRenderer file links — context menu (FilePathMenu)', () => {
       .find(el => el.textContent?.includes('Open in side panel'))
     fireEvent.click(openInPanel!)
     expect(onFileOpen).toHaveBeenCalledWith(FILE)
+    await waitForMenuFocusRestore()
   })
 
   it('a confirmed path chip used as the link label opens its own menu on right-click', async () => {

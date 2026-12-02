@@ -390,31 +390,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "apps/builtins/code_review_sage/tests/test_backend_routes_coverage.py::_drive",
         "apps/builtins/code_review_sage/tests/test_routes_parts_composition_contract.py"
         "::test_a_patched_function_on_a_copy_is_what_a_moved_caller_awaits",
-        # md-notebook shells out to the real git binary rather than a pure-Python
-        # implementation, because a server refuses a push from the shallow clone
-        # isomorphic-git produces. The command is the literal "git"; the remote
-        # URL and branch are validated by `validate_remote_url` / `validate_ref`
-        # before they reach argv (rejecting a leading "-" and the ext::/fd::
-        # transport helpers, which name a program for git to run), and a "--"
-        # terminates option parsing ahead of the positionals. No shell.
-        "apps/builtins/md_notebook/git_ops.py::run_git",
-        # Fixed argv `<gh> auth token`: the subcommand is constant and the
-        # binary comes from `_find_gh()`, which probes known install paths —
-        # neither is caller- or agent-supplied.
-        "apps/builtins/md_notebook/server.py::_gh_token_sync",
-        # Fixed argv `osascript -e <constant AppleScript>` for the macOS folder
-        # picker; the script is a module constant with nothing substituted in.
-        "apps/builtins/md_notebook/server_host.py::_pick_folder_sync",
-        # Fixed argv `<file manager> <dir>` to reveal a vault's `.trash` in
-        # Finder / the desktop file manager. No shell. The binary is an absolute
-        # module constant (`/usr/bin/open`, `/usr/bin/xdg-open`) resolved from a
-        # platform map and existence-checked — deliberately NOT from PATH, whose
-        # front is agent-writable and could hold an `open` shim. The single
-        # argument is not caller-supplied: `api_trash_open` takes no path and
-        # derives the directory from the vault descriptor via
-        # `vault_mutation_path`, which rejects `..`, absolute values and any
-        # symlink escaping the vault, so the argv cannot be pointed elsewhere.
-        "apps/builtins/md_notebook/server_host.py::_reveal_folder_sync",
         # Issue Radar GitLab access — the glab counterpart of _gh_run, and benign
         # for the same reasons, with ONE extra agent-reachable input that gh does
         # not have: the HOST.
@@ -478,9 +453,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         #     visible in the process table nor left behind.
         # No binary or cwd is agent-selected.
         "apps/builtins/issue_radar/backend/azure_client_cli.py::_az_run",
-        "apps/builtins/design_tweak/backend/server.py::_h_pick_folder",
-        "apps/builtins/design_tweak/backend/server.py::_lsof_fields",
-        "apps/builtins/design_tweak/backend/server.py::_start_dev_proc",
         "apps/builtins/workflows/server.py::handle_run",
         # _start_run's worker spawns argv that is ALWAYS pre-wrapped by its
         # callers through sandboxed_spawn_argv (sync wraps each step with
@@ -578,15 +550,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # lifecycle scripts). Same class as npm_preflight.py::probe, whose npm
         # spawn is listed above.
         "apps/builtins/dev_fleet/npm_preflight.py::_frontend_tree_complete",
-        # Foreground last-resort restart (Make Live on hosts with no drivable
-        # service manager): a detached `kirocrew restart --port <marker port>`,
-        # fixed argv whose binary is validated (basenamed kirocrew, absolute,
-        # executable) from the gateway's own keystone-fenced run-marker or
-        # shutil.which — never agent input. Deliberately NOT sandboxed for the
-        # same reason as cli_server_restart.py::_spawn_detached_gateway above: the child
-        # must outlive and REPLACE the gateway (kill + respawn + own session),
-        # which a scoped/sandboxed child cannot do.
-        "apps/builtins/dev_fleet/gateway_service.py::default_detached_spawn",
         # TEST-ONLY, and the spawn IS the thing under test: the crew bundle
         # curator's contract (PACKAGING-CONTRACT T1) is a COMMAND -- `python -m
         # packaging.build ... ` printing `SMC_BUNDLE_JSON=<path>` as its last
@@ -614,15 +577,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # which a scrubbed-env/filesystem-scoped wrapper would move or forbid.
         "apps/builtins/aws_control/crew/packaging/tests/test_producer.py"
         "::test_cli_subprocess_leaves_no_pycache_in_the_source_tree",
-        # TEST-ONLY, and the spawn is the thing under test: Design Critique's capture
-        # scripts are Node ESM modules, so the only way to call their shipped pure
-        # functions (``hostResolverRule``, ``installSsrfGuard``, ``getPlaywright``) is
-        # a ``node --input-type=module -e <program>`` child. Fixed argv, no shell=True;
-        # the program is a literal built in the test from a ``file://`` URI of the
-        # app's own script and JSON-encoded fixture inputs, the cwd and environment
-        # overrides are the test's own ``tmp_path``. Nothing here is agent-derived.
-        "apps/builtins/design_critique/tests/test_capture_site_resolver_rule.py::_rules",
-        "apps/builtins/design_critique/tests/test_ssrf_guard_fail_closed.py::_run_node",
         # TEST-ONLY: auto-improvement's git-safety tests. Each builds a repository
         # under ``tmp_path`` with a fixed ``git`` argv (``init``, ``config``, ``add``,
         # ``commit``, ``--version``), plants a hook, filter or merge driver in it, then

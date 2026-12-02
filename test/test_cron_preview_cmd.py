@@ -492,9 +492,10 @@ class TestCronPreviewMatchesScriptContext:
             "    key = 'aws_secret_access_key=' + 'Qh4Tm2Vx9KpRc/Z8Nw3Hd/' 'Jf1Lb5Gs0Ye9Ua2WkE'\n"
             "    sent = ctx.send_to_session(slot, key)['ok']\n"
             "    mode = ctx.set_session_mode(slot, 'trust_reads')['mode']\n"
+            "    closed = ctx.close_session(slot)['ok']\n"
             "    logged = ctx.crew_log_append('note', {'text': key}, max_age_s=120)\n"
             "    logged = logged['recorded']['type']\n"
-            "    raise Report(f'{len(folders)} {slot} {sent} {mode} {logged}')\n",
+            "    raise Report(f'{len(folders)} {slot} {sent} {mode} {closed} {logged}')\n",
         )
         with _patch_resolve(tmp_path):
             _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
@@ -505,9 +506,10 @@ class TestCronPreviewMatchesScriptContext:
             "open_session",
             "send_to_session",
             "set_session_mode",
+            "close_session",
             "crew_log_append",
         ):
             assert f"[{method} suppressed]" in out, out
         assert SAMPLE_AWS_SECRET not in out
         assert "REDACTED" in out
-        assert "0 preview-dry-run-slot True trust_reads note" in out, out
+        assert "0 preview-dry-run-slot True trust_reads True note" in out, out

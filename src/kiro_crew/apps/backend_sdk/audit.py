@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 from kiro_crew.apps.audit_sdk import AuditSDK
+from kiro_crew.apps.backend_sdk import _platform
 
 #: The variable a spawned backend's app name arrives in (api-reference.md,
 #: "Backend Environment Variables").
@@ -24,7 +25,10 @@ def audit_log(app_name: str | None = None) -> AuditSDK:
 
     Raises ``LookupError`` when no name is given and the variable is unset or
     blank, so a writer that would attribute rows to nobody is refused when it is
-    built rather than dropping every row silently.
+    built rather than dropping every row silently. In a backend that booted no
+    platform, building the writer resolves the context its rows are redacted under,
+    the one boot would compose (seam level 21), and raises
+    ``PlatformCompositionError`` where boot would refuse it.
 
     Its ``record_or_raise`` (seam level 17), the fail-closed form of ``record``,
     writes only under the name the gateway set: with no *app_name*, or with the same
@@ -38,4 +42,5 @@ def audit_log(app_name: str | None = None) -> AuditSDK:
             f"no app name: pass app_name, or call this from a backend the gateway "
             f"spawned (it sets {APP_NAME_ENV})"
         )
+    _platform.ensure_context()
     return AuditSDK(name, named_by_gateway=name == spawned_as)

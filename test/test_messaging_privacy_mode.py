@@ -700,12 +700,10 @@ class TestTranscriptHeaderDurability:
         applies). Mutation: compare the raw string -- the header reads
         ``incognito``.
         """
-        from kiro_crew import history as history_mod
         from kiro_crew.history import transcript_privacy_mode
 
         log = self._log()
-        with history_mod.allow_on_loop_persist():
-            log.update_metadata(_TG_KEY, {"memory_mode": "Temporary"})
+        await asyncio.to_thread(log.update_metadata, _TG_KEY, {"memory_mode": "Temporary"})
         sm = session_map()
         await privacy_mode.apply_mode(
             privacy_mode.MODE_INCOGNITO,

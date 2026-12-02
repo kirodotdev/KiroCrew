@@ -318,6 +318,39 @@ def test_a_broken_corpus_scan_forfeits_the_reduction(
     assert _resolved([clean_leaf]) is None
 
 
+def test_the_leaf_lane_runs_the_gate_list_the_local_tier_runs(
+    clean_leaf: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``run_scoped_tests.tree_scan_tier`` runs ``gates_for`` before a push, so the lane
+    answers with that function's list too, and the two cannot drift apart."""
+    monkeypatch.setattr(mod, "gates_for", lambda paths, root: ["test/test_stand_in_gate.py"])
+    assert _resolved([clean_leaf]) == ([clean_leaf], ["test/test_stand_in_gate.py"])
+
+
+def test_the_gates_for_a_test_edit_add_only_the_readers_of_its_leaf_modules(
+    tmp_path: Path,
+) -> None:
+    """The local tier passes any ``test/`` path, a helper or a subtree included. Only a
+    leaf module's readers join the corpus gates, and an edited file never runs as a gate."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    files = {
+        "test_gate.py": "FILES = sorted(Path(__file__).parent.glob('test_*.py'))\n",
+        "test_target.py": "def test_kept():\n    pass\n",
+        "test_reader.py": 'SOURCE = Path(__file__).parent / "test_target.py"\n',
+        "test_helper_reader.py": 'SOURCE = Path(__file__).parent / "helper.py"\n',
+        "helper.py": "X = 1\n",
+    }
+    for name, body in files.items():
+        test_dir.joinpath(name).write_text(body, encoding="utf-8")
+
+    edit = ["test/test_target.py", "test/helper.py", "test/fixtures/data.json"]
+    assert mod.gates_for(edit, tmp_path) == ["test/test_gate.py", "test/test_reader.py"]
+    assert mod.gates_for(["test/test_gate.py"], tmp_path) == []
+    test_dir.joinpath("test_gate.py").unlink()
+    assert mod.gates_for(edit, tmp_path) is None
+
+
 def test_an_edit_to_a_file_another_test_reads_by_name_runs_that_test(
     all_corpus_gates: list[str],
 ) -> None:

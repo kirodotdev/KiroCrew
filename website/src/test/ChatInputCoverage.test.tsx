@@ -9,6 +9,7 @@ import { api, ApiError } from '../api/client'
 import { crewLogProjectionsKey } from '../hooks/useWebSocket'
 import { SlotProvider } from '../providers/SlotContext'
 import type { PasteBlock } from '../utils/pasteTokens'
+import { pressMouse } from './mousePress'
 
 // Collapsed-paste tokens are the composer's most intricate keyboard surface:
 // the token is a literal string in the textarea, so every delete / arrow /
@@ -599,14 +600,14 @@ describe('ChatInput + menu trigger shortcuts', () => {
     renderWithProviders(<ChatInput {...base} onChange={vi.fn()} />)
     openPlusMenu()
     expect(screen.getByTitle('Slash commands')).toBeInTheDocument()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByTitle('Slash commands')).toBeNull()
   })
 
   it('a mousedown INSIDE the portaled menu keeps it open', () => {
     renderWithProviders(<ChatInput {...base} onChange={vi.fn()} />)
     openPlusMenu()
-    fireEvent.mouseDown(screen.getByTitle('Slash commands'))
+    pressMouse(screen.getByTitle('Slash commands'))
     expect(screen.getByTitle('Slash commands')).toBeInTheDocument()
   })
 

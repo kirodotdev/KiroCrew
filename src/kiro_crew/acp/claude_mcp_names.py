@@ -4,7 +4,7 @@ Claude Code names a tool of an MCP server ``mcp__<server>__<tool>``, writing eac
 character of either half outside ``[A-Za-z0-9_-]`` as ``_``. A ``permissions.deny``
 rule is matched against that name, so a rule spelled with the raw server name of a
 server called ``dot.probe`` names a tool that does not exist and denies nothing.
-Measured on claude-agent-acp 0.94.0 delegating to the host ``claude``
+Measured on claude-agent-acp 0.107.0 delegating to the host ``claude``
 (``test/fixtures/acp_frames/claude/member-tool-limits-live.jsonl``): the tool
 arrived as ``mcp__dot_probe__dot_hidden``, the rule spelled
 ``mcp__dot.probe__dot_hidden`` did not stop it, and the rule spelled the way this

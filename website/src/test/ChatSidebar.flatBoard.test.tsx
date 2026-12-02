@@ -69,7 +69,7 @@ vi.mock('../components/FolderConfigModal', () => ({
     open ? (
       <button
         data-testid="stub-folder-modal-submit"
-        onClick={() => { void onSubmit({ name: 'New folder', touched: [] }) }}
+        onClick={() => { void onSubmit({ name: 'New folder', chatExpiryHours: '', touched: [] }) }}
       >
         submit
       </button>

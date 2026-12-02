@@ -74,8 +74,10 @@ class TestListSessionsTool:
         _seed_sessions(tmp_path)
 
         def _fake_post(path, body=None, *, timeout=30, session_key=None):
-            assert path == "/api/sessions/summarize"
             assert session_key == "dashboard:global-v1"
+            if path == "/api/sessions/history-access":
+                return {"ok": True}
+            assert path == "/api/sessions/summarize"
             # Return a summary only for chat-1 to prove per-key attach + fallback.
             return {"summaries": {"dashboard_chat-1": "Configuring the redis timeout"}}
 
@@ -91,6 +93,8 @@ class TestListSessionsTool:
 
         def _fake_post(path, body=None, *, timeout=30, session_key=None):
             assert session_key == "dashboard:global-v1"
+            if path == "/api/sessions/history-access":
+                return {"ok": True}
             return {"error": "backend unavailable"}
 
         monkeypatch.setattr(mcp_core, "_post", _fake_post)
@@ -103,12 +107,17 @@ class TestListSessionsTool:
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         _seed_sessions(tmp_path)
 
-        def _boom(*a, **k):
-            raise AssertionError("_post must not be called when summarize is false")
+        posted: list[str] = []
 
-        monkeypatch.setattr(mcp_core, "_post", _boom)
+        def _record(path, *a, **k):
+            posted.append(path)
+            return {"ok": True}
+
+        monkeypatch.setattr(mcp_core, "_post", _record)
         out = mcp_core._call_tool_inner("list_sessions", {})
         assert "dashboard_chat-1" in out
+        # Only the history question; no summarize call.
+        assert posted == ["/api/sessions/history-access"]
 
     def test_workspace_scoping_excludes_other_workspace(self, tmp_path, monkeypatch):
         # list_sessions() rows omit `workspace`, so scoping MUST

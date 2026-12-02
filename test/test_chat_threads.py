@@ -397,7 +397,9 @@ async def test_a_chat_replaced_between_lookup_and_write_is_refused(tmp_path, mon
         rows = await real_transcript(state_, slot_)
         assert log.delete_session(key)
         log.append(key, "user", "a new chat under the same key")
-        log.update_metadata(key, {"created_at": "2026-09-22T08:00:00+00:00"})
+        await asyncio.to_thread(
+            log.update_metadata, key, {"created_at": "2026-09-22T08:00:00+00:00"}
+        )
         return rows
 
     monkeypatch.setattr(chat_threads, "_transcript", _replace_then_lookup)

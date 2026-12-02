@@ -948,6 +948,13 @@ async def test_legacy_guard_http_healthy_controls(
         else:
             response = await _legacy_guard_request(client, action)
         assert response.status == (409 if enrolled else 200), await response.text()
+        if enrolled:
+            # The refusal by design, never a stale binding that says to retry.
+            refusal = await response.json()
+            assert refusal["code"] == "capabilities_editor_required"
+            if action != "patch":
+                assert f"Template '{target}' is managed" in refusal["error"]
+                assert "Capabilities panel" in refusal["error"]
     if enrolled:
         assert await asyncio.to_thread(_capability_data_snapshot, home) == before
     elif action == "patch":

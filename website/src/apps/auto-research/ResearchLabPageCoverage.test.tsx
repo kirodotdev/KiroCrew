@@ -434,7 +434,7 @@ describe('ResearchLabPage — a ready campaign', () => {
     }
   })
 
-  it('starts it once, stays disabled until the campaign and the list are re-read, and Back lists it as active', async () => {
+  it('starts it once, stays busy until the campaign and the list are re-read, and Back lists it as active', async () => {
     const running = { ...READY, status: 'running' }
     let finishStart: (value: unknown) => void = () => {}
     let finishReread: (value: unknown) => void = () => {}
@@ -448,12 +448,12 @@ describe('ResearchLabPage — a ready campaign', () => {
     await user.click(start)
     await waitFor(() => expect(vi.mocked(api.researchAction)).toHaveBeenCalledWith('dddd4444', 'start'))
     // A second click while the start is in flight sends nothing.
-    expect(start).toBeDisabled()
+    expect(start).toHaveAttribute('aria-disabled', 'true')
     expect(start).toHaveTextContent('Starting...')
     await user.click(start)
     expect(vi.mocked(api.researchAction)).toHaveBeenCalledTimes(1)
 
-    // Accepted, but the campaign's re-read has not landed: Start stays disabled.
+    // Accepted, but the campaign's re-read has not landed: Start stays busy.
     const listReads = vi.mocked(api.researchCampaigns).mock.calls.length
     const campaignReads = vi.mocked(api.researchCampaign).mock.calls.length
     vi.mocked(api.researchCampaigns).mockResolvedValue([running])
@@ -461,7 +461,7 @@ describe('ResearchLabPage — a ready campaign', () => {
     await act(async () => { finishStart({ id: READY.id, status: 'running' }) })
     await waitFor(() => expect(vi.mocked(api.researchCampaign).mock.calls.length).toBeGreaterThan(campaignReads))
     await waitFor(() => expect(vi.mocked(api.researchCampaigns).mock.calls.length).toBeGreaterThan(listReads))
-    expect(start).toBeDisabled()
+    expect(start).toHaveAttribute('aria-disabled', 'true')
     await act(async () => { finishReread(running) })
     expect(await screen.findByRole('button', { name: 'Pause' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Start Campaign' })).not.toBeInTheDocument()
@@ -846,7 +846,7 @@ describe('ResearchLabPage — knowledge and artifact hand-off', () => {
     await screen.findByRole('alert')
     await user.click(screen.getByRole('button', { name: label }))
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.getByRole('button', { name: action === 'knowledge' ? /Adding/i : /Exporting/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: action === 'knowledge' ? /Adding/i : /Exporting/i })).toHaveAttribute('aria-disabled', 'true')
     await act(async () => { finish({ ok: true, slug: 'recovered-report' }); await pending })
     if (action === 'knowledge') {
       expect(await screen.findByText(/Added to Knowledge/i)).toBeInTheDocument()
@@ -890,7 +890,7 @@ describe('ResearchLabPage — knowledge and artifact hand-off', () => {
     await user.click(within(notice).getByRole('button', { name: 'Dismiss' }))
     await user.click(screen.getByRole('button', { name: /Regenerate/i }))
     await waitFor(() => expect(api.researchToArtifact).toHaveBeenCalledTimes(2))
-    expect(screen.getByRole('button', { name: /Regenerating/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Regenerating/i })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.queryByRole('alert')).toBeNull()
     await act(async () => { finish({ slug: 'earlier-export' }); await pending })
     await waitFor(() => expect(screen.getByRole('button', { name: /Regenerate/i })).toBeEnabled())
@@ -993,13 +993,13 @@ describe('ResearchLabPage — fork flow', () => {
     sessionStorage.setItem(FORK_TREE_KEY, JSON.stringify([researchNode('r1', 'What contradicts the finding?')]))
     const user = userEvent.setup()
     await openForkFlow(user)
-    expect(await screen.findByRole('button', { name: /Fork with 1 sub-questions/i })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /Fork with 1 sub-question →/ })).toBeInTheDocument()
     const box = screen.getByLabelText('Add your own sub-question or guidance')
     fireEvent.change(box, { target: { value: 'Re-check the 2024 data' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByRole('button', { name: /Fork with 2 sub-questions/i })).toBeInTheDocument()
     await user.click(screen.getByLabelText('Remove sub-question'))
-    expect(await screen.findByRole('button', { name: /Fork with 1 sub-questions/i })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /Fork with 1 sub-question →/ })).toBeInTheDocument()
   })
 
   it('forking creates the child, starts it, clears the draft and returns to the list', async () => {
@@ -1008,7 +1008,7 @@ describe('ResearchLabPage — fork flow', () => {
       Promise.resolve(action === 'fork' ? { id: 'ffff9999' } : { ok: true }))
     const user = userEvent.setup()
     await openForkFlow(user)
-    await user.click(await screen.findByRole('button', { name: /Fork with 1 sub-questions/i }))
+    await user.click(await screen.findByRole('button', { name: /Fork with 1 sub-question →/ }))
     await waitFor(() => expect(vi.mocked(api.researchAction)).toHaveBeenCalledWith(
       DONE.id, 'fork', expect.objectContaining({
         // suggestedMaxCycles(1) === 1 + 1 + 1
@@ -1027,7 +1027,7 @@ describe('ResearchLabPage — fork flow', () => {
       action === 'fork' ? Promise.resolve({ id: 'ffff9999' }) : Promise.reject(new Error('start refused')))
     const user = userEvent.setup()
     await openForkFlow(user)
-    await user.click(await screen.findByRole('button', { name: /Fork with 1 sub-questions/i }))
+    await user.click(await screen.findByRole('button', { name: /Fork with 1 sub-question →/ }))
     await waitFor(() => expect(screen.getByRole('heading', { name: /Research Lab/i })).toBeInTheDocument())
     expect(screen.queryByText(/Fork failed/i)).not.toBeInTheDocument()
   })
@@ -1037,7 +1037,7 @@ describe('ResearchLabPage — fork flow', () => {
     vi.mocked(api.researchAction).mockResolvedValue({})
     const user = userEvent.setup()
     await openForkFlow(user)
-    await user.click(await screen.findByRole('button', { name: /Fork with 1 sub-questions/i }))
+    await user.click(await screen.findByRole('button', { name: /Fork with 1 sub-question →/ }))
     expect(await screen.findByText(/no campaign was created/i)).toBeInTheDocument()
     // The draft survives a failed fork so the user can retry.
     expect(sessionStorage.getItem(FORK_TREE_KEY)).toContain('r1')
@@ -1048,9 +1048,9 @@ describe('ResearchLabPage — fork flow', () => {
     vi.mocked(api.researchAction).mockRejectedValue(new Error('gateway down'))
     const user = userEvent.setup()
     await openForkFlow(user)
-    await user.click(await screen.findByRole('button', { name: /Fork with 1 sub-questions/i }))
+    await user.click(await screen.findByRole('button', { name: /Fork with 1 sub-question →/ }))
     expect(await screen.findByText(/Fork failed\. Please try again/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Fork with 1 sub-questions/i })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Fork with 1 sub-question →/ })).toBeEnabled()
   })
 
   it('cancelling the fork clears the persisted draft and returns to the list', async () => {

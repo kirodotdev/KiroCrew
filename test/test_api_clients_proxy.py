@@ -3,11 +3,13 @@
 aiohttp ignores ``HTTPS_PROXY``, so on a host whose only way out is the proxy a
 call that dials directly never reaches the service: a connection's sign-in token
 and revoke calls and the tool calls Kiro Crew relays to the provider, the
-Tailscale API and the Sprites API.
+Tailscale API, the Sprites API, and the git requests a remote session relays to
+its code host.
 """
 
 from __future__ import annotations
 
+import asyncio
 import types
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -18,6 +20,7 @@ from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew.connections import crew_oauth, crew_oauth_proxy
 from kiro_crew.connections.crew_oauth import Tokens
+from kiro_crew.remote_session.git_gateway import GitProxyChannel, parse_request
 from kiro_crew.shared_crew.tailscale_api import TailscaleApi
 from kiro_crew.sprites_session.client import SpritesClient
 
@@ -118,6 +121,12 @@ async def _sprites_ws(monkeypatch: pytest.MonkeyPatch, session: _Session) -> Non
     await SpritesClient("token-probe")._ws("/v1/sprites/probe/exec", [])
 
 
+async def _git_relay(monkeypatch: pytest.MonkeyPatch, session: _Session) -> None:
+    channel = GitProxyChannel(None, "probe-session", agent="researcher", http_session=session)
+    request = parse_request("GET", "/github.com/acme/w/info/refs?service=git-upload-pack")
+    await channel._forward(1, {}, request, "", asyncio.Queue())
+
+
 _Call = Callable[[pytest.MonkeyPatch, _Session], Awaitable[None]]
 #: call -> (the host its request names, one call through its own request path)
 _CALLS: dict[str, tuple[str, _Call]] = {
@@ -125,6 +134,7 @@ _CALLS: dict[str, tuple[str, _Call]] = {
     "connection_revoke_form": ("slack.com", _connection_revoke_form),
     "connection_revoke_github": ("api.github.com", _connection_revoke_github),
     "connection_token": ("github.com", _connection_token),
+    "git_relay": ("github.com", _git_relay),
     "sprites_api": ("api.sprites.dev", _sprites_api),
     "sprites_ws": ("api.sprites.dev", _sprites_ws),
     "tailscale_api": ("api.tailscale.com", _tailscale_api),

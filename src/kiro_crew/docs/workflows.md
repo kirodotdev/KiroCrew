@@ -108,6 +108,13 @@ than switching to Global memory. Restore the member's memory before retrying.
 Private execution needs the supported Linux/WSL namespace sandbox or macOS outer
 Seatbelt sandbox; turning the sandbox off is not a recovery path.
 
+## Who can start one
+
+You, from a chat or the dashboard. An app cannot start, list or read workflow runs,
+and neither can a cron job or subagent the app owns. A script cron an app registered
+that calls `/api/workflows/run` gets `403 dashboard_user_required`, with an error
+that says an app-owned caller cannot use the workflow routes.
+
 ## Related docs
 
 - [Subagents](subagents.md): parallel fan-out when the work needs no phases or restarts

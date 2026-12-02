@@ -38,6 +38,7 @@ vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), reread
 
 import { api, ApiError } from '../api/client'
 import { probe, status } from './KiroPrerequisiteGateTestUtils'
+import { pressMouse } from './mousePress'
 
 const locked = { lts_login_required: true, installed: true }
 
@@ -261,7 +262,7 @@ describe('KiroPrerequisiteGate LTS login gate', () => {
     for (const t of types) document.addEventListener(t, record)
     try {
       fireEvent.pointerDown(notice)
-      fireEvent.mouseDown(notice)
+      pressMouse(notice)
       fireEvent.click(notice)
       fireEvent.keyDown(notice, { key: ',', altKey: true })
       fireEvent.focusIn(notice)

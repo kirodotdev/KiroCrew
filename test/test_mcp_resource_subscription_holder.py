@@ -44,6 +44,7 @@ from mcp_resource_subscription_helpers import (
     running_daemon,
     running_stub,
 )
+from resource_holder_helpers import SESSION, URI, _bare_holder, _GapListener
 
 from kiro_crew import platform_compat as pc
 from kiro_crew.config.integration_sections import McpResourceSubscriptionsConfig
@@ -84,9 +85,7 @@ pytestmark = [
     pytest.mark.skipif(pc.IS_WINDOWS, reason="claims resolve the peer's ancestry via SO_PEERCRED"),
 ]
 
-SESSION = "dashboard:held-session"
 CHANNEL = "C_HELD"
-URI = "crux://reviews/CR-1"
 TRIGGER = "dashboard:update-sender"
 
 
@@ -512,25 +511,6 @@ def test_the_config_section_defaults_and_coercion() -> None:
         _build_mcp_gateway_config({"resource_subscriptions": "on"}).resource_subscriptions
         == McpResourceSubscriptionsConfig()
     )
-
-
-class _GapListener:
-    def __init__(self) -> None:
-        self.gaps: list[list[str]] = []
-
-    def on_update(self, uri: str) -> None:
-        del uri
-
-    def on_gap(self, uris: list[str]) -> None:
-        self.gaps.append(uris)
-
-    async def on_paused(self, reason: str, uris: list[str]) -> bool:
-        del reason, uris
-        return True
-
-    async def on_refused(self, uri: str, reason: str) -> bool:
-        del uri, reason
-        return True
 
 
 class _ScriptedConnection:
@@ -1007,11 +987,6 @@ class _ReasonListener(_GapListener):
     async def on_refused(self, uri: str, reason: str) -> bool:
         self.refused.append((uri, reason))
         return True
-
-
-def _bare_holder(listener: Any, **kwargs: Any) -> ResourceHolder:
-    spec = HolderSpec(session_key=SESSION, channel_id="", server="fake", register={}, initialize={})
-    return ResourceHolder(spec, lambda: Path("unused"), listener, **kwargs)
 
 
 @pytest.mark.asyncio

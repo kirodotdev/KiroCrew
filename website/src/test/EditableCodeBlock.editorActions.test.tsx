@@ -44,7 +44,7 @@ vi.mock('../components/CodeBlock', () => ({
   CodeBlock: ({ code, lang, headerActions, footerActions }: {
     code: string; lang?: string; headerActions?: React.ReactNode; footerActions?: React.ReactNode
   }) => (
-    <div data-testid="rendered-block" data-lang={lang ?? ''}>
+    <div data-testid="rendered-block" className="code-block" data-lang={lang ?? ''}>
       <span data-testid="rendered-code">{code}</span>
       <div data-testid="header-actions">{headerActions}</div>
       <div data-testid="footer-actions">{footerActions}</div>
@@ -149,6 +149,28 @@ describe('EditableCodeBlock editor height cap', () => {
       expect(el.className).not.toMatch(/max-h-/)
       el = el.parentElement
     }
+  })
+})
+
+describe('EditableCodeBlock editor width', () => {
+  // The editor's scroller adds no content width, so a host that sizes to its
+  // content (a Thread panel crewmate bubble) would collapse the open editor to
+  // its header line. The editor carries the read-only block's width instead.
+  it.each([
+    ['header', headerActions],
+    ['footer', footerActionsRow],
+  ])('keeps the width the block had when opened from the %s pencil', (_row, row) => {
+    render(<EditableCodeBlock code="const a = 1" lang="ts" complete />)
+    Object.defineProperty(screen.getByTestId('rendered-block'), 'clientWidth', { value: 548 })
+    fireEvent.click(row().getByLabelText('Edit code block'))
+    expect(screen.getByTestId('editor-width-spacer')).toHaveStyle({ width: '548px' })
+    // A host that narrows while the editor is open still bounds it.
+    expect(screen.getByTestId('editor-width-spacer')).toHaveClass('max-w-full')
+
+    fireEvent.click(screen.getByLabelText('Close editor'))
+    Object.defineProperty(screen.getByTestId('rendered-block'), 'clientWidth', { value: 320 })
+    fireEvent.click(row().getByLabelText('Edit code block'))
+    expect(screen.getByTestId('editor-width-spacer')).toHaveStyle({ width: '320px' })
   })
 })
 

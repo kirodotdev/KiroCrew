@@ -271,7 +271,8 @@ class FakeApi:
     def get(self, path: str) -> Any:
         self.gets.append(path)
         base, _, query = path.partition("?")
-        params = dict(urllib.parse.parse_qsl(query))
+        # Blank values are kept so an empty `branch=` filter reaches the branch table.
+        params = dict(urllib.parse.parse_qsl(query, keep_blank_values=True))
         if "/contents/.github/workflows/" in base:
             workflow = urllib.parse.unquote(base.split("/contents/.github/workflows/", 1)[1])
             key = (params.get("ref", ""), workflow)

@@ -1284,13 +1284,13 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
     }
     case 'mermaid':
       return block.complete ? <MermaidBlock code={block.content} /> : (
-        <div className="my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
+        <div data-fills-bubble="" className="my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
       )
     case 'excalidraw':
       // Held back until the fence closes: a half-streamed scene is invalid JSON,
       // so attempting to draw it would only flash the raw-source fallback.
       return block.complete ? <ExcalidrawBlock code={block.content} /> : (
-        <div className="my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
+        <div data-fills-bubble="" className="my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
       )
     case 'code': {
       // A ```markdown / ```md / ```mdx fence (or an untagged one that is
@@ -1305,11 +1305,13 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
         const mdNode = <MarkdownContentCard content={block.content} lang={block.language} markers={markers} />
         return smooth ? <SmoothResize enabled={!block.complete}>{mdNode}</SmoothResize> : mdNode
       }
-      // `readOnlyCode`: the content is a record the reader must not be able to
-      // touch -- an approval's command awaiting authorization. EditableCodeBlock's
+      // `readOnlyCode` / `ReadOnlyCodeCtx`: the content is a record the reader
+      // must not be able to touch -- an approval's command awaiting
+      // authorization, or a message the user already sent. EditableCodeBlock's
       // Raw scratch editor edits a local copy that is never written back, so a
       // pencil there lets someone edit the block and then Approve the ORIGINAL
-      // command while looking at their edit. Plain CodeBlock keeps copy only.
+      // command while looking at their edit, or believe they edited their
+      // message. Plain CodeBlock keeps copy only.
       // `sourceStartLine` (the block's first content line in the raw source)
       // is the handle line-anchored code commenting keys on — see
       // codeComments.ts. Only meaningful where source positions are on

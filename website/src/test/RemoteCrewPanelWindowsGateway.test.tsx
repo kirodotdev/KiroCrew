@@ -5,7 +5,7 @@
  */
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { REMOTE_CREW_WINDOWS_GUIDE_URL } from '../pages/settings/RemoteCrewWindowsNotice'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
@@ -74,7 +74,7 @@ const AWS_EC2_ROW = {
 
 async function openSetup() {
   const u = userEvent.setup()
-  renderWithProviders(<RemoteCrewPanel />)
+  renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
   await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
   return screen.findByRole('heading', { name: /Cloud crews can’t launch from this Windows dashboard/i })
 }
@@ -139,7 +139,7 @@ describe('RemoteCrewPanel Set-up tab on a Windows gateway', () => {
       session_manager_plugin: true, note: '', detail: '',
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     expect(await screen.findByRole('button', { name: /^Launch$/i })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: /Windows dashboard/i })).not.toBeInTheDocument()

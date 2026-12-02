@@ -17,20 +17,35 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 
 import { SUPPORTED_LANGUAGES } from './languages'
+// Loaded once at module scope so the catalogs' first pass through Vite's transform,
+// which takes seconds and grows with load, is paid while the file is collected
+// rather than inside a test's timeout.
+import './catalogs'
 
 const PSEUDO = 'en-XA'
 const AUTHORED = SUPPORTED_LANGUAGES.filter(l => !l.devOnly).map(l => l.code)
+
+/**
+ * Every locale file, served as an empty catalog to the re-evaluated module.
+ *
+ * These tests read which codes `CATALOGS` holds, never what a catalog says, and
+ * re-evaluating the real JSON after each `vi.resetModules()` cost seconds per call
+ * under load. `import.meta.glob` without `eager` only lists the files.
+ */
+const LOCALE_FILES = Object.keys(import.meta.glob('./locales/*.json'))
 
 /** Re-evaluate the i18n module with `import.meta.env.DEV` pinned to `dev`. */
 async function catalogsWithDev(dev: boolean): Promise<Record<string, unknown>> {
   vi.stubEnv('DEV', dev)
   vi.resetModules()
+  for (const path of LOCALE_FILES) vi.doMock(path, () => ({ default: {} }))
   const mod = await import('./catalogs')
   return mod.CATALOGS as Record<string, unknown>
 }
 
 afterEach(() => {
   vi.unstubAllEnvs()
+  for (const path of LOCALE_FILES) vi.doUnmock(path)
   vi.resetModules()
 })
 

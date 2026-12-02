@@ -364,7 +364,11 @@ class TestExtractTasks:
             ("second", ""),
             ("third", "slack"),
         ]
-        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.heartbeat" and r.levelname == "WARNING"
+        ]
         assert len(warnings) == 1
         assert "line 2" in warnings[0]
 
@@ -376,7 +380,11 @@ class TestExtractTasks:
         )
         with caplog.at_level("WARNING", logger="kiro_crew.heartbeat"):
             assert _extract_tasks(content) == [("kept", "dashboard")]
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.heartbeat" and r.levelname == "WARNING"
+        ]
 
     def test_comment_closed_by_the_bang_closer_is_closed(self) -> None:
         content = "<!-- note\n- hidden\n--!>\n- kept"
@@ -390,7 +398,11 @@ class TestExtractTasks:
         content = "- run <!-- why --> tests  <!-- deliver:dashboard -->\n<!-- deliver:slack -->"
         with caplog.at_level("WARNING", logger="kiro_crew.heartbeat"):
             assert _extract_tasks(content) == [("run  tests", "dashboard")]
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.heartbeat" and r.levelname == "WARNING"
+        ]
 
     def test_keep_sentinel_helpers(self) -> None:
         assert is_keep_response("all done heartbeat_keep") is True

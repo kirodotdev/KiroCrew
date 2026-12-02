@@ -989,23 +989,6 @@ def _disable_dev_fleet_background_tasks(_floor_monkeypatch):
 
 
 @per_test_guard
-def _fresh_dev_fleet_service_reads(_floor_monkeypatch):
-    """Start each test with no cached start identity and no in-flight service read.
-
-    ``dev_fleet.live_service`` keeps the health route's start-id cache and the two
-    in-flight tasks (start id, service probe) as process globals. A value one test
-    cached would answer the next test's ``/api/health`` inside the TTL, and a task
-    left in flight belongs to that test's closed event loop. Patched only when the
-    module is already imported, so a test that never loads Dev Fleet pays nothing.
-    """
-    live_service = sys.modules.get("kiro_crew.apps.builtins.dev_fleet.live_service")
-    if live_service is not None:
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_START_ID_CACHE", None)
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_START_ID_INFLIGHT", None)
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_SERVICE_INFLIGHT", None)
-
-
-@per_test_guard
 def _no_restart_ready_timeout_override(_floor_monkeypatch):
     """Keep a developer's ``KIROCREW_RESTART_READY_TIMEOUT`` out of every test.
 
@@ -1248,7 +1231,8 @@ def _reset_live_execution_records():
             ("kiro_crew.execution_context", "_LIVE_EXECUTIONS"),
             ("kiro_crew.execution_context", "_VOUCHED_EXECUTIONS"),
             ("kiro_crew.subagent_persistence", "_LIVE_RUN_STATES"),
-            ("kiro_crew.dashboard.running_bot_turns", "_RUNNING"),
+            ("kiro_crew.running_bot_turns", "_RUNNING"),
+            ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
         ):
             module = sys.modules.get(name)
             if module is not None:
@@ -1352,18 +1336,18 @@ def _reset_ws_close_log_budget():
 
 @per_test_guard
 def _reset_waiting_sends():
-    """Start each test with no dashboard send recorded as waiting in fair admission.
+    """Start each test with no dashboard send or channel message waiting in fair admission.
 
     Each entry holds an admission bound to that test's own admission service, so an
-    entry one test left would let a later test's Stop on the same slot key cancel
-    work in the earlier test's service.
+    entry one test left would let a later test's Stop on the same key cancel work in
+    the earlier test's service.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.shared_crew.admission_entry")
-        # hasattr: prove.py runs the tests on a tree with this map reverted away.
-        if module is not None and hasattr(module, "_WAITING_SENDS"):
-            module._WAITING_SENDS.clear()
+        # getattr: prove.py runs the tests on a tree with these maps reverted away.
+        for name in ("_WAITING_SENDS", "_WAITING_CHANNEL_TURNS"):
+            getattr(module, name, {}).clear()
 
     clear()
     try:

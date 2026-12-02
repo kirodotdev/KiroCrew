@@ -8,7 +8,8 @@
         }
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
@@ -26,15 +27,18 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
+        "status": {},
         "systemPrompt": {
           "mode": {
             "override": {}
           }
-        }
+        },
+        "title": {}
       }
     },
-    "agent_version": "0.94.0",
+    "agent_version": "0.107.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -48,6 +52,26 @@
         "kind": "api_key",
         "label": "Anthropic API key"
       }
+    }
+  },
+  {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "detail": "ANTHROPIC_API_KEY",
+              "kind": "api_key"
+            }
+          },
+          "active": true,
+          "description": "ANTHROPIC_API_KEY",
+          "label": "Anthropic API key"
+        }
+      ],
+      "state": "authenticated"
     }
   },
   {
@@ -136,6 +160,24 @@
         "description": "Faster responses on supported models",
         "id": "fast",
         "name": "Fast mode",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "model_config",
+        "currentValue": "off",
+        "description": "Dynamic workflows on every task, at any effort level",
+        "id": "ultracode",
+        "name": "Ultracode",
         "options": [
           {
             "name": "On",
@@ -302,7 +344,7 @@
       15,
       1000000
     ],
-    "usage_cost": 0.00022
+    "usage_cost": 0.00042
   },
   {
     "action": "update",
@@ -320,7 +362,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_3",
+        "message_id": "msg_probe_1",
         "text": "STUB-OK"
       }
     ],
@@ -337,7 +379,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12,
+      15,
       1000000
     ],
     "usage_cost": null
@@ -348,17 +390,17 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12,
+      15,
       1000000
     ],
-    "usage_cost": 0.00030000000000000003
+    "usage_cost": 0.0005600000000000001
   },
   {
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
       20,
-      7,
+      10,
       0,
       0
     ],

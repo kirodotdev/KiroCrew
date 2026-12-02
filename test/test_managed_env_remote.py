@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from conftest import host_abs
 from kiro_crew.managed_env import install, machine, mint_and_attach, remote, ssh_config
 from kiro_crew.managed_env.settings import Cell
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -254,17 +255,17 @@ def test_the_ssh_block_is_idempotent_and_keeps_the_rest(tmp_path):
 
 
 def test_the_ssh_block_escapes_interpreter_percent_tokens():
-    block = ssh_config.render_block("/opt/crew%/bin/python")
+    block = ssh_config.render_block(host_abs("opt", "crew%", "bin", "python"))
     proxy = next(line for line in block.splitlines() if line.startswith("  ProxyCommand "))
-    assert "/opt/crew%%/bin/python" in proxy
+    assert host_abs("opt", "crew%%", "bin", "python") in proxy
     assert proxy.endswith(" %n")
 
 
 def test_a_percent_interpreter_block_is_current_and_idempotent(tmp_path):
     cfg = tmp_path / "config"
-    python = "/opt/crew%/bin/python"
+    python = host_abs("opt", "crew%", "bin", "python")
     assert ssh_config.ensure_block(cfg, python)
-    assert "/opt/crew%%/bin/python" in cfg.read_text(encoding="utf-8")
+    assert host_abs("opt", "crew%%", "bin", "python") in cfg.read_text(encoding="utf-8")
     assert ssh_config.block_current(cfg, python)
     assert not ssh_config.ensure_block(cfg, python)
 
@@ -332,7 +333,7 @@ def test_a_marker_with_text_beside_it_is_refused_and_the_file_left_alone(tmp_pat
 
 def test_moving_an_old_block_up_keeps_the_lines_after_it_global(tmp_path):
     cfg = tmp_path / "config"
-    old = ssh_config.render_block("/x/python")
+    old = ssh_config.render_block(host_abs("x", "python"))
     cfg.write_text("Host work\n  User me\n\n" + old + "ServerAliveInterval 47\n", encoding="utf-8")
     ssh_config.ensure_block(cfg, sys.executable)
     text = cfg.read_text(encoding="utf-8")
@@ -348,11 +349,11 @@ def test_moving_an_old_block_up_keeps_the_lines_after_it_global(tmp_path):
 
 def test_a_crlf_config_keeps_its_block_replaceable(tmp_path):
     cfg = tmp_path / "config"
-    old = ssh_config.render_block("/x/python").replace("\n", "\r\n")
+    old = ssh_config.render_block(host_abs("x", "python")).replace("\n", "\r\n")
     cfg.write_bytes(("Host work\r\n  User me\r\n\r\n" + old + "Host *\r\n  Port 22\r\n").encode())
     assert ssh_config.ensure_block(cfg, sys.executable)
     text = cfg.read_bytes().decode()
-    assert text.count(ssh_config.BEGIN) == 1 and "/x/python" not in text
+    assert text.count(ssh_config.BEGIN) == 1 and host_abs("x", "python") not in text
     assert text.endswith("Host *\r\n  Port 22\r\n") and "Host work\r\n  User me\r\n" in text
 
 
@@ -493,7 +494,8 @@ def test_the_ssh_block_goes_first_so_a_wildcard_default_cannot_override_it(tmp_p
     assert ssh_config.block_current(cfg, sys.executable)
     # an older block below the wildcard moves to the top too
     cfg.write_text(
-        "Host *\n  ProxyJump bastion\n\n" + ssh_config.render_block("/x/python"), encoding="utf-8"
+        "Host *\n  ProxyJump bastion\n\n" + ssh_config.render_block(host_abs("x", "python")),
+        encoding="utf-8",
     )
     ssh_config.ensure_block(cfg, sys.executable)
     assert cfg.read_text(encoding="utf-8").startswith(ssh_config.BEGIN)
@@ -503,9 +505,10 @@ def test_the_ssh_block_goes_first_so_a_wildcard_default_cannot_override_it(tmp_p
 def test_a_block_for_another_interpreter_is_not_current(tmp_path):
     """An update can prune the tree a block names; the block then reads as missing."""
     cfg = tmp_path / "config"
-    ssh_config.ensure_block(cfg, "/old/tree/bin/python")
-    assert ssh_config.block_current(cfg, "/old/tree/bin/python")
-    assert not ssh_config.block_current(cfg, "/new/tree/bin/python")
+    old, new = host_abs("old", "tree", "bin", "python"), host_abs("new", "tree", "bin", "python")
+    ssh_config.ensure_block(cfg, old)
+    assert ssh_config.block_current(cfg, old)
+    assert not ssh_config.block_current(cfg, new)
 
 
 def test_a_managed_venv_names_its_stable_link(tmp_path, monkeypatch):

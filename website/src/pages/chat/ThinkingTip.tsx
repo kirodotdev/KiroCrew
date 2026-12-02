@@ -8,6 +8,8 @@
  * dismissal store and the `tips.feedback` counter, which counts this row's
  * tips as `source=exploratory`.
  *
+ * The tip shows only once the turn has run `TIP_DELAY_MS`.
+ *
  * One tip per turn, picked at random among the eligible, non-dismissed tips
  * when the turn starts; it never changes mid-turn and goes when the turn ends.
  */
@@ -23,6 +25,9 @@ import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import { useTerminalPoppedOut } from '../../utils/terminalPopout'
 import { useSlotRunsHere } from '../../components/sessionEnvironmentHooks'
 import { ThinkingTipRow } from './ThinkingTipView'
+
+/** A turn shows its tip only after it has run this long. */
+export const TIP_DELAY_MS = 3000
 
 export interface ExploratoryTip {
   id: string
@@ -193,6 +198,14 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
     setTurn(`${slotKey}#${turnSeq.current}`)
   }, [active, slotKey, turnId])
 
+  // The turn that has run TIP_DELAY_MS; a turn that ends sooner never gets here.
+  const [delayedTurn, setDelayedTurn] = useState<string | null>(null)
+  useEffect(() => {
+    if (!turn) { setDelayedTurn(null); return }
+    const id = setTimeout(() => setDelayedTurn(turn), TIP_DELAY_MS)
+    return () => clearTimeout(id)
+  }, [turn])
+
   const dismissed = useRef(new Set<string>())
   const [pick, setPick] = useState<{ turn: string; tip: ExploratoryTip | null } | null>(null)
   useEffect(() => {
@@ -241,7 +254,7 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
 
   // The pick stays for the turn, but hides once the screen no longer has its
   // control (a desktop window narrowed to a phone, the terminal popped out).
-  const picked = turn && pick?.turn === turn ? pick.tip : null
+  const picked = turn && pick?.turn === turn && delayedTurn === turn ? pick.tip : null
   const tip = picked && exploratoryTipEligible(picked, env) ? picked : null
   const forTip = (e: { turn: string; id: string; message: string } | null) =>
     tip && e?.turn === turn && e.id === tip.id ? e.message : null

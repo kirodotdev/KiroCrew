@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { modelHealthKey, useModelsAuthRequired, useModelsUnconfirmed } from '../providers/modelListHealth'
 import { defaultWriteFailureOf, type DefaultWriteFailure } from './AgentDropdownList'
+import { agentRowLabel } from './AgentSelector'
 import { agentSwitchErrorNotice, agentSwitchFailureNotice, modelSwitchDeferredMessage } from '../utils/agentSwitchFeedback'
 import { selectProjectChipLocked, setAgentSwitchNotice } from '../store/chatSlice'
 import { clearSlotWriteFailure, reportSlotWriteFailure } from './slotWriteFailure'
@@ -92,7 +93,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     () => (templatesOnly ? agentChoices.filter(a => a.selection_kind !== 'member') : agentChoices),
     [templatesOnly, agentChoices],
   )
-  const agentDD = useFilteredDropdown(pickerChoices)
+  const agentDD = useFilteredDropdown(pickerChoices, agentRowLabel)
   const selectionCapabilitiesQ = useQuery({
     queryKey: ['slot-selection-capabilities', slotKey],
     queryFn: () => api.chatSlotSelectionCapabilities(slotKey),
@@ -221,6 +222,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     _pinShownModel,
     chipDefault.settingsDefault,
     chipDefault.agentPinned,
+    chipDefault.agentModel,
   )
 
   return {
@@ -247,7 +249,18 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
 }) {
   // In-pane report of a per-slot setting write (agent / model / project switch) that did
   // not persist — the shared toast is transient feedback, not the error surface.
-  const [switchError, setSwitchError] = useState('')
+  // Held per chat, as the upload notice is (useChatPaneUploads): a host that rebinds
+  // the pane to another slot must not show A's refusal under B, and a refusal that
+  // settles after the rebind belongs to the slot the pick was made in. Each action
+  // closes over the setter built for its own slot, so it writes there.
+  const [switchErrors, setSwitchErrors] = useState<Record<string, string>>({})
+  const switchError = switchErrors[slotKey] ?? ''
+  const setSwitchError = useCallback((message: string) => {
+    setSwitchErrors(prev => {
+      if (!message) { if (!(slotKey in prev)) return prev; const next = { ...prev }; delete next[slotKey]; return next }
+      return { ...prev, [slotKey]: message }
+    })
+  }, [slotKey])
   // Leaving a conductor that is the default agent: a template pick (a bare name
   // could resolve to a Bot), and the chat's Board tab goes once it lands.
   // Resolves `false` on a refused switch, which it reports itself (crewModeSwitch).
@@ -266,7 +279,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
       reportSlotWriteFailure(agentSwitchFailureNotice(e, name), dispatch, setSwitchError)
       return false
     }
-  }, [dispatch, queryClient, slotKey, templatesOnly])
+  }, [dispatch, queryClient, setSwitchError, slotKey, templatesOnly])
   // Counted per slot, as the main chat's are, so overlapping picks clear the
   // spinner only when the last one ends, and a host that rebinds the pane to
   // another slot does not carry it along.
@@ -292,7 +305,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
         return n > 1 ? { ...rest, [slot]: n - 1 } : rest
       })
     }
-  }, [dispatch, slotKey])
+  }, [dispatch, setSwitchError, slotKey])
   const projectSwitching = (projectSwitches[slotKey] ?? 0) > 0
   const switchModel = useCallback(async (name: string) => {
     clearSlotWriteFailure(dispatch, setSwitchError)
@@ -357,7 +370,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
       // eslint-disable-next-line no-console
       console.error('[ChatPane] switchModel failed', e)
     }
-  }, [codexPairModels, dispatch, paneSlot?.model, paneSlot?.reasoning_effort, queryClient, slotKey])
+  }, [codexPairModels, dispatch, paneSlot?.model, paneSlot?.reasoning_effort, queryClient, setSwitchError, slotKey])
 
   // Roving-focus keyboard nav for the pickers (mirrors ChatPage / StyledSelect):
   // ArrowUp/Down across options, Enter/Space select, Escape/Tab close + return

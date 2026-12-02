@@ -387,13 +387,21 @@ class TestRotationSeamCredentialSafety:
         cuts on the budget. The placement is corrected against the boundary the
         splitter actually chooses, which differs from the source offset by each
         shape's own escape and link inflation.
+
+        A key the redactor replaces whole is a ``[REDACTED: credential]`` placeholder
+        by the time the splitter cuts, and a hard cut keeps a bracketed run whole
+        (it may be a link). The boundary then falls just before the placeholder:
+        no key is left to straddle, and the source is returned as it stands.
         """
         key = head + tail
         at = self._CAP - len(head)
         for _ in range(6):
             src = filler * at + key + filler * (self._CAP // 2)
-            boundary = len(_split_markdown_bounded(src, self._CAP)[0])
+            chunks = _split_markdown_bounded(src, self._CAP)
+            boundary = len(chunks[0])
             if at < boundary < at + len(key):
+                return src
+            if boundary == at and chunks[1:2] and chunks[1].startswith("[REDACTED"):
                 return src
             at -= boundary - at - len(head)
             assert at > 0, "the boundary cannot be placed inside this shape"

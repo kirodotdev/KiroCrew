@@ -8,7 +8,8 @@
         }
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
@@ -26,15 +27,18 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
+        "status": {},
         "systemPrompt": {
           "mode": {
             "override": {}
           }
-        }
+        },
+        "title": {}
       }
     },
-    "agent_version": "0.94.0",
+    "agent_version": "0.107.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -47,6 +51,24 @@
         "kind": "external",
         "label": "AWS Bedrock"
       }
+    }
+  },
+  {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "kind": "external"
+            }
+          },
+          "active": true,
+          "label": "AWS Bedrock"
+        }
+      ],
+      "state": "authenticated"
     }
   },
   {
@@ -130,11 +152,21 @@
         "type": "select"
       },
       {
-        "currentValue": "",
-        "description": "Main-thread agent persona",
-        "id": "agent",
-        "name": "Agent",
-        "options": [],
+        "category": "model_config",
+        "currentValue": "off",
+        "description": "Dynamic workflows on every task, at any effort level",
+        "id": "ultracode",
+        "name": "Ultracode",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
         "type": "select"
       }
     ],
@@ -157,9 +189,15 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31167,
+      16300,
       1000000
     ],
     "usage_cost": null
@@ -170,7 +208,7 @@
       {
         "kind": "tool_call",
         "title": "Preparing file…",
-        "tool_call_id": "toolu_bdrk_018YnsuxpHJnGSf612bDooFx",
+        "tool_call_id": "toolu_bdrk_017nFrDPBCS8x2h1Mk4GVjxU",
         "tool_kind": "edit",
         "wire_title": "Preparing file…"
       }
@@ -187,7 +225,7 @@
           "file_path": "/work/corpus-probe.txt"
         },
         "title": "Write corpus-probe.txt",
-        "tool_call_id": "toolu_bdrk_018YnsuxpHJnGSf612bDooFx",
+        "tool_call_id": "toolu_bdrk_017nFrDPBCS8x2h1Mk4GVjxU",
         "tool_input": "{\n  \"file_path\": \"/work/corpus-probe.txt\"\n}",
         "wire_title": "Write corpus-probe.txt"
       }
@@ -205,7 +243,7 @@
           "content": "hello-from-corpus",
           "file_path": "/work/corpus-probe.txt"
         },
-        "tool_call_id": "toolu_bdrk_018YnsuxpHJnGSf612bDooFx",
+        "tool_call_id": "toolu_bdrk_017nFrDPBCS8x2h1Mk4GVjxU",
         "tool_input": "--- /work/corpus-probe.txt\n+++ /work/corpus-probe.txt\n@@ -0,0 +1 @@\n+hello-from-corpus"
       }
     ],
@@ -218,7 +256,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31251,
+      16400,
       1000000
     ],
     "usage_cost": null
@@ -250,7 +288,7 @@
         },
         "shell_classified": true,
         "title": "Write corpus-probe.txt",
-        "tool_call_id": "toolu_bdrk_018YnsuxpHJnGSf612bDooFx",
+        "tool_call_id": "toolu_bdrk_017nFrDPBCS8x2h1Mk4GVjxU",
         "tool_input": "--- /work/corpus-probe.txt\n+++ /work/corpus-probe.txt\n@@ -0,0 +1 @@\n+hello-from-corpus",
         "tool_kind": "edit"
       }
@@ -273,7 +311,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_018YnsuxpHJnGSf612bDooFx",
+        "tool_call_id": "toolu_bdrk_017nFrDPBCS8x2h1Mk4GVjxU",
         "tool_final": true,
         "tool_status": "completed"
       }
@@ -287,7 +325,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31376,
+      16475,
       1000000
     ],
     "usage_cost": null
@@ -297,7 +335,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_bdrk_zv4z6hpfh7v667w5yve7fia4clens5r5krwwdlh7hfawydybfmvq",
+        "message_id": "msg_bdrk_qn77fprxqp2rt2zihi2esvtrwapptdvhj4nnxhq5fi5tkemgixeq",
         "text": "Done."
       }
     ],
@@ -314,30 +352,19 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31379,
+      16475,
       1000000
     ],
-    "usage_cost": null
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "usage_update",
-    "usage": [
-      31379,
-      1000000
-    ],
-    "usage_cost": 0.0670947
+    "usage_cost": 0.03657060000000001
   },
   {
     "frame": "response",
     "id": 6,
     "prompt_tokens": [
       4,
-      94,
-      48934,
-      13598
+      121,
+      27044,
+      5706
     ],
     "stop_reason": "end_turn"
   }

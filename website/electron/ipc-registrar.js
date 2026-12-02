@@ -292,8 +292,8 @@ function createIpcRegistrar({
   let relayOpener = relayCrewOpenerOverride;
   const relayCrewOpener = () => {
     if (!relayOpener) {
-      const { BaseWindow, WebContentsView, session } = electron;
-      const windowDeps = { BaseWindow, WebContentsView, session, shell, log };
+      const { BaseWindow, BrowserWindow, WebContentsView, session } = electron;
+      const windowDeps = { BaseWindow, BrowserWindow, WebContentsView, session, shell, log };
       relayOpener = createRelayCrewOpener({
         requestToken: (endpointId, signInMarker) => requestRelayCrewToken({
           backendUrl, endpointId, signInMarker, getSecret: readInternalSecret, fetchFn,

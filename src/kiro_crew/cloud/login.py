@@ -48,6 +48,7 @@ from kiro_crew.cloud.login_target import (
     identity_matches_target,
     parse_whoami_output,
 )
+from kiro_crew.platform_compat import browser_open_with_user_lookup
 
 logger = logging.getLogger(__name__)
 
@@ -1251,7 +1252,7 @@ def _open_browser(url: str) -> bool:
     if not _browser_open_supported():
         return False
     try:
-        return bool(webbrowser.open(url, new=2))
+        return browser_open_with_user_lookup(webbrowser.open, url, new=2)
     except Exception:  # pragma: no cover - headless/no browser
         # Redact any token-like query value before the persisted log ring;
         # the full URL is already printed on the terminal for the user.

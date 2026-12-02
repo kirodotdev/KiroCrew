@@ -48,6 +48,83 @@ def _snapshot(root: Path, pattern: str = "unrelated.json") -> dict[str, str]:
     }
 
 
+def _last_runs_overlays() -> Path:
+    agents = config_dir() / "mcp-gateway" / "agents"
+    mates = mate_overlays.mate_overlay_dir(agents)
+    mates.mkdir(parents=True)
+    (agents / "a.json").write_text("{}", encoding="utf-8")
+    (mates / "m.json").write_text("{}", encoding="utf-8")
+    return agents
+
+
+def test_the_boot_moves_last_runs_overlays_aside_and_reclaims_them_after_the_bind():
+    """Last run's overlays name last run's stubs: one rename before the bind, a delete after."""
+    from kiro_crew.mcp_gateway import overlay_prune
+
+    agents = _last_runs_overlays()
+    stubs = agents.parent / "stubs"
+    stubs.mkdir()
+
+    overlay_prune.set_aside_overlays(agents)
+
+    assert not agents.exists()
+    assert len(list(agents.parent.glob("agents.aside-*"))) == 1
+    overlay_prune.reclaim_set_aside_overlays(agents)
+    assert sorted(p.name for p in agents.parent.iterdir()) == ["stubs"]
+
+
+def test_the_reclaim_removes_only_the_folders_the_set_aside_wrote():
+    """A sibling that only looks like one (``agents.aside-backup``) is not ours."""
+    from kiro_crew.mcp_gateway import overlay_prune
+
+    agents = _last_runs_overlays()
+    overlay_prune.set_aside_overlays(agents)
+    keep = agents.parent / "agents.aside-backup"
+    keep.mkdir()
+    (keep / "data.json").write_text("{}", encoding="utf-8")
+
+    overlay_prune.reclaim_set_aside_overlays(agents)
+
+    assert sorted(p.name for p in agents.parent.iterdir()) == ["agents.aside-backup"]
+    assert (keep / "data.json").exists()
+
+
+@requires_symlinks
+def test_the_reclaim_deletes_nothing_through_a_linked_parent(tmp_path):
+    """A linked ``mcp-gateway`` is refused, as the set-aside refuses it."""
+    from kiro_crew.mcp_gateway import overlay_prune
+
+    real = tmp_path / "elsewhere"
+    victim = real / "agents.aside-1"
+    victim.mkdir(parents=True)
+    (victim / "keep.json").write_text("{}", encoding="utf-8")
+    gateway = config_dir() / "mcp-gateway"
+    gateway.parent.mkdir(parents=True, exist_ok=True)
+    make_dir_link(gateway, real)
+
+    overlay_prune.reclaim_set_aside_overlays(gateway / "agents")
+
+    assert (victim / "keep.json").exists()
+
+
+@requires_symlinks
+def test_the_boot_set_aside_moves_nothing_through_a_linked_folder(tmp_path):
+    """A link below the data home is refused, as every prune here refuses it."""
+    from kiro_crew.mcp_gateway import overlay_prune
+
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (real / "a.json").write_text("{}", encoding="utf-8")
+    agents = config_dir() / "mcp-gateway" / "agents"
+    agents.parent.mkdir(parents=True)
+    make_dir_link(agents, real)
+
+    overlay_prune.set_aside_overlays(agents)
+
+    assert (real / "a.json").exists()
+    assert list(agents.parent.glob("agents.aside-*")) == []
+
+
 def _add_files(root: Path) -> None:
     """Files the pass did not write, in every folder it prunes."""
     for folder in PRUNED:
@@ -258,7 +335,7 @@ def test_a_folder_that_cannot_be_opened_is_logged_and_skipped(
     not_a_folder.write_text("keep\n", encoding="utf-8")
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         overlay_prune.prune_stale_json(not_a_folder, lambda name: False)
-    [record] = caplog.records
+    [record] = [r for r in caplog.records if r.name == LOGGER]
     assert record.levelno == logging.WARNING
     assert str(not_a_folder) in record.getMessage()
     assert not_a_folder.read_text(encoding="utf-8") == "keep\n"
@@ -271,7 +348,7 @@ def test_a_missing_folder_is_nothing_to_prune_and_logs_nothing(
 
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         overlay_prune.prune_stale_json(tmp_path / "absent", lambda name: False)
-    assert caplog.records == []
+    assert [r for r in caplog.records if r.name == LOGGER] == []
 
 
 @requires_descriptors
@@ -290,7 +367,7 @@ def test_a_folder_that_cannot_be_listed_is_logged_and_nothing_is_removed(
     with monkeypatch.context() as mp, caplog.at_level(logging.DEBUG, logger=LOGGER):
         mp.setattr(os, "listdir", refuse)
         overlay_prune.prune_stale_json(folder, lambda name: False)
-    [record] = caplog.records
+    [record] = [r for r in caplog.records if r.name == LOGGER]
     assert record.levelno == logging.WARNING
     assert str(folder) in record.getMessage()
     assert (folder / "stale.json").exists()
@@ -418,7 +495,7 @@ def test_a_folder_path_that_cannot_be_resolved_is_logged_and_skipped(
         mp.setattr(overlay_prune, "refuse_linked_parent", lambda path: None)
         mp.setattr(Path, "resolve", loop)
         overlay_prune.prune_stale_json(folder, lambda name: False)
-    [record] = caplog.records
+    [record] = [r for r in caplog.records if r.name == LOGGER]
     assert record.levelno == logging.WARNING
     assert str(folder) in record.getMessage()
     assert (folder / "stale.json").exists()

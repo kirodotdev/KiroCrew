@@ -842,17 +842,39 @@ class TestTheActionSlotsAreTheMEASUREDOnes:
             ffi._VTABLE[("IUIAutomationScrollPattern", "get_CurrentVerticallyScrollable")][0] == 10
         )
 
-    def test_do_default_action_is_slot_3_not_slot_4(self) -> None:
-        """Slot 4 on this interface is ``Select``.
+    def test_do_default_action_is_slot_4_not_select_at_slot_3(self) -> None:
+        """Slot 3 on this interface is ``Select``, which needs a ``SELFLAG`` argument.
 
-        ``get_CurrentRole`` (slot 10) returning ROLE_SYSTEM_PUSHBUTTON = 43 on a real
-        Button, and ``get_CurrentDefaultAction`` (slot 15) returning 'Press' on the
-        same element, are the two anchors that place it at 3.
+        Calling it with none returns ``E_INVALIDARG`` on a real push button and
+        presses nothing; slot 4 returns ``S_OK`` and raises ``BN_CLICKED``.
+        The two getters (role at 10, default action at 15) sit AFTER the action slots,
+        so they cannot place ``DoDefaultAction``. Every bound slot is checked against
+        the interface's declared member order instead: ``Select``, ``DoDefaultAction``,
+        ``SetValue``, then the getters from ``get_CurrentChildId``.
         """
         legacy = "IUIAutomationLegacyIAccessiblePattern"
-        assert ffi._VTABLE[(legacy, "DoDefaultAction")][0] == 3
-        assert ffi._VTABLE[(legacy, "get_CurrentRole")][0] == 10
-        assert ffi._VTABLE[(legacy, "get_CurrentDefaultAction")][0] == 15
+        order = [
+            "Select",
+            "DoDefaultAction",
+            "SetValue",
+            "get_CurrentChildId",
+            "get_CurrentName",
+            "get_CurrentValue",
+            "get_CurrentDescription",
+            "get_CurrentRole",
+            "get_CurrentState",
+            "get_CurrentHelp",
+            "get_CurrentKeyboardShortcut",
+            "GetCurrentSelection",
+            "get_CurrentDefaultAction",
+        ]
+        first_slot = 3  # after IUnknown's QueryInterface, AddRef, Release
+        bound = {m: v[0] for (i, m), v in ffi._VTABLE.items() if i == legacy}
+        assert bound == {m: first_slot + order.index(m) for m in bound}
+        assert bound["DoDefaultAction"] == 4
+        assert bound["get_CurrentRole"] == 10
+        assert bound["get_CurrentDefaultAction"] == 15
+        assert "Select" not in bound
 
     def test_every_getter_out_param_is_a_pointer(self) -> None:
         """A bare value where the callee expects an out-param makes it write through

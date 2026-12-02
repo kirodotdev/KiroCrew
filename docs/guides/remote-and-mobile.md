@@ -197,7 +197,7 @@ What matters, and where it lives:
 | Tasks | `~/.kiro/crew/tasks/` | Task runner state |
 | Webhook hooks | `~/.kiro/crew/hooks.json`, `hooks/` | Script-hook definitions (`hook_runtime/script_hooks.py` `ScriptHookStore`) and their scripts |
 | Cron jobs | `~/.kiro/crew/crons.json` | Scheduled recurring jobs (`cron.py`). Once copied, the jobs run on both hosts unless you pause them on one |
-| Dashboard metadata | `~/.kiro/crew/folders.json`, `tags.json`, `tag_boards.json`, `autonudge.json` | Sidebar folders, tag vocabulary, kanban columns and auto-nudge state |
+| Dashboard metadata | `~/.kiro/crew/folders.json`, `tags.json`, `tag_boards.json`, `autonudge.json`, `.vault/autonudge-row-digests.json` | Sidebar folders, tag vocabulary, kanban columns and auto-nudge state. The auto-nudge record goes with `autonudge.json` so the copied loops keep running; when this machine has none, the remote's is removed |
 
 > **Where lessons actually live.** Both stores exist and the vector store wins
 > when it holds anything. Current `learn` writes go through

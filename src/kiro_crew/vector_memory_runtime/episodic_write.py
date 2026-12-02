@@ -426,9 +426,10 @@ def has_episodic_text(self: VectorMemoryStore, text: str) -> bool:
 def restore_episodic(self: VectorMemoryStore, mem_id: str, source: str = "user_explicit") -> bool:
     """Un-tombstone one episode. False when it is absent or already active.
 
-    Restores rather than re-inserting, so the row keeps its id, its text, its
-    vector and its ``created_at`` — a re-insert would look like a new memory and
-    would re-enter the similarity dedup that may have been what removed it.
+    Restores rather than re-inserting, so the row keeps its id, its text and its
+    ``created_at`` — a re-insert would look like a new memory and would re-enter
+    the similarity dedup that may have been what removed it. A vector the daily
+    disk reclaim cleared is given back by the embedding repair loop.
     """
     with self._db_lock, self.db:
         row = self.db.execute(

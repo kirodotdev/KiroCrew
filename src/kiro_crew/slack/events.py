@@ -1281,8 +1281,11 @@ async def _route_message(
                 metadata={"user": sender_id, "channel": channel},
             )
             return
-        note_user_stop(
-            orch.sessions, orch.sessions.get_session_for_thread(session_key) or session_key
+        # The caller's waiting messages, not the thread's: the same token that
+        # scopes this Stop's queue drop below.
+        _owner = _entry_owner(sender_id, channel)
+        await note_user_stop(
+            orch.sessions, orch.sessions.get_session_for_thread(session_key) or session_key, _owner
         )
         has_session = orch.sessions.has_session(session_key)
         # READ, not popped: the task is removed only once the cancel is known
@@ -1438,7 +1441,6 @@ async def _route_message(
                         # Entries no Slack producer tagged (a dashboard-linked session's
                         # own queue) are nobody's to drop and go back too; the running
                         # turn is still stopped whoever it belongs to.
-                        _owner = _entry_owner(sender_id, channel)
                         _hold.dropping[_owner] = max(_hold.dropping.get(_owner, -1), _held_at)
                     if active_task and not active_task.done():
                         active_task.cancel()

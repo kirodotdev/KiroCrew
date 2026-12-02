@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 
+from image_destination_helpers import md_image_dest
 from redaction_structured_cases import github_classic
 from test_slack_renderer import _Provider, _RecSlack
 
@@ -389,7 +390,9 @@ class TestNarrationImages:
         renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
         renderer.authorize_upload_root(str(tmp_path))
         events = [
-            AcpEvent(kind=EVENT_TEXT_CHUNK, text=f"Here is the chart ![c]({chart}).\n"),
+            AcpEvent(
+                kind=EVENT_TEXT_CHUNK, text=f"Here is the chart ![c]({md_image_dest(chart)}).\n"
+            ),
             AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="m", title="memory save"),
             AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
             AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
@@ -397,7 +400,7 @@ class TestNarrationImages:
         asyncio.run(TurnDriver(_Provider(events), renderer, approval_mode="auto").run("x"))
         assert uploads == ["chart.png"], rec.calls
         shown = " ".join(str(kw) for _m, kw in rec.calls)
-        assert str(chart) not in shown
+        assert md_image_dest(chart, angle_wrapped=True) not in shown
 
     def test_narration_and_reply_images_share_one_message_budget(self, tmp_path):
         # Six images in the narration and six in the answer: one reply, so one
@@ -408,7 +411,7 @@ class TestNarrationImages:
         refs = []
         for n in range(12):
             (tmp_path / f"img{n}.png").write_bytes(png)
-            refs.append(f"![i{n}]({tmp_path / f'img{n}.png'})")
+            refs.append(f"![i{n}]({md_image_dest(tmp_path / f'img{n}.png')})")
         uploads: list[str] = []
 
         class _Uploads(_RecSlack):

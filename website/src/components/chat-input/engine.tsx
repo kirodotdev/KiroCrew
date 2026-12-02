@@ -1,6 +1,6 @@
-import { Component, lazy, useCallback, useMemo, useRef, useState } from 'react'
+import { Component, lazy, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { textareaDropTargetAtPoint } from '../../utils/textareaPointOffset'
-import type { ComposerControl } from '../composerControl'
+import type { ComposerControl, PlaceCaret } from '../composerControl'
 
 /* The two editor engines behind one `ComposerControl`: the production
    textarea, and the opt-in Lexical editor loaded as a lazy chunk whose load
@@ -33,17 +33,60 @@ export class ComposerLoadBoundary extends Component<
   }
 }
 
-export function useComposerEngine({ lexicalComposer }: { lexicalComposer: boolean }) {
+interface HeldCaret {
+  start: number
+  end: number
+  focus: boolean
+  onPlaced?: () => void
+}
+
+export function useComposerEngine({ lexicalComposer, scopeKey }: {
+  lexicalComposer: boolean
+  /** The session whose draft this composer holds: a caret waiting for the
+   *  editor is dropped when it changes. */
+  scopeKey?: string | null
+}) {
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const composerAnchorRef = useRef<HTMLElement | null>(null)
   const lexicalControlRef = useRef<ComposerControl | null>(null)
   const [lexicalLoadFailed, setLexicalLoadFailed] = useState(false)
   const [lexicalFailedNoticeDismissed, setLexicalFailedNoticeDismissed] = useState(false)
   const [lexicalControlRevision, setLexicalControlRevision] = useState(0)
+  // The rich editor is a lazy chunk, so a caret can be placed before it has
+  // mounted. The newest such placement waits here and lands on whichever
+  // editor mounts next: the rich editor, or the textarea when the chunk fails
+  // or the composer switches engine. It is dropped when its caller cancels it,
+  // and in the commit that changes the session or unmounts the composer, so a
+  // switch away and back never revives it.
+  const heldCaretRef = useRef<HeldCaret | null>(null)
+  const composerControlRef = useRef<() => ComposerControl | null>(() => null)
+  useLayoutEffect(() => () => { heldCaretRef.current = null }, [scopeKey])
+  const landHeldCaret = useCallback((placement: HeldCaret) => {
+    if (heldCaretRef.current !== placement) return
+    const control = composerControlRef.current()
+    if (!control) return
+    heldCaretRef.current = null
+    control.setSelection(placement.start, placement.end, placement.focus ? { focus: true } : undefined)
+    placement.onPlaced?.()
+  }, [])
+  const placeCaret = useCallback<PlaceCaret>((start, end = start, options) => {
+    const placement: HeldCaret = { start, end, focus: !!options?.focus, onPlaced: options?.onPlaced }
+    heldCaretRef.current = placement
+    const frame = requestAnimationFrame(() => landHeldCaret(placement))
+    return () => {
+      cancelAnimationFrame(frame)
+      if (heldCaretRef.current === placement) heldCaretRef.current = null
+    }
+  }, [landHeldCaret])
+  const landHeldCaretOnMountedEditor = useCallback(() => {
+    const held = heldCaretRef.current
+    if (held) requestAnimationFrame(() => landHeldCaret(held))
+  }, [landHeldCaret])
   const markLexicalReady = useCallback(() => {
     composerAnchorRef.current = lexicalControlRef.current?.getRootElement() ?? null
     setLexicalControlRevision(value => value + 1)
-  }, [])
+    landHeldCaretOnMountedEditor()
+  }, [landHeldCaretOnMountedEditor])
   const textareaControl = useMemo<ComposerControl>(() => ({
     focus: (options) => inputRef.current?.focus(options),
     getRootElement: () => inputRef.current,
@@ -72,14 +115,16 @@ export function useComposerEngine({ lexicalComposer }: { lexicalComposer: boolea
     () => lexicalComposer && !lexicalLoadFailed ? lexicalControlRef.current : textareaControl,
     [lexicalComposer, lexicalLoadFailed, textareaControl],
   )
+  composerControlRef.current = composerControl
   const setTextareaRef = useCallback((textarea: HTMLTextAreaElement | null) => {
     inputRef.current = textarea
     if (textarea || !lexicalComposer || lexicalLoadFailed) composerAnchorRef.current = textarea
-  }, [lexicalComposer, lexicalLoadFailed])
+    if (textarea) landHeldCaretOnMountedEditor()
+  }, [lexicalComposer, lexicalLoadFailed, landHeldCaretOnMountedEditor])
 
   return {
     inputRef, composerAnchorRef, lexicalControlRef, lexicalLoadFailed, setLexicalLoadFailed,
     lexicalFailedNoticeDismissed, setLexicalFailedNoticeDismissed, lexicalControlRevision, markLexicalReady,
-    composerControl, setTextareaRef,
+    composerControl, placeCaret, setTextareaRef,
   }
 }

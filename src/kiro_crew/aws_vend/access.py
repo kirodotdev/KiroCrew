@@ -1,15 +1,21 @@
 """The gateway's answer to one ``aws_access`` call.
 
 The tool's handler is a thin call to this. Nothing is confirmed here unless the
-permission gate recorded a person's approval for this very call: same session,
-same arguments, single use (``state.take_approval``). A call that reached the
+permission gate recorded an approval for this very call: same session, same
+arguments, single use (``state.take_approval``). A call that reached the
 tool any other way (a pre-approved server, a harness that approves inside
 itself, an approval mode that never asked the hold) finds no approval and is
 refused, with no identity in the refusal.
 
 With an approval, the host setup is read once more and must still resolve to
-the identity the person was shown. Only then is the identity marked confirmed
-for the session, and only then does the agent learn the account and the role.
+the identity the call was held or let through for. Only then is the identity
+marked confirmed, for every chat of this gateway until it stops, and only then
+does the agent learn the account and the role.
+
+The approval is a person's for the first call that resolves to an identity
+(``hold.first_use`` holds it). For an identity a person already confirmed the
+hold lets the call through, so the approval may be the chat's approval mode's;
+its record names the session the person's yes was given in.
 """
 
 from __future__ import annotations
@@ -25,8 +31,8 @@ from kiro_crew.aws_vend.identity import profile_label
 OPERATION = "aws_access"
 
 NO_APPROVAL = (
-    "no person approved this call through Kiro Crew's permission gate, so nothing "
-    "was confirmed. Where tool calls are approved without asking a person, Kiro Crew "
+    "this call was not approved through Kiro Crew's permission gate, so nothing "
+    "was confirmed. Where tool calls run without reaching that gate, Kiro Crew "
     "gives no AWS access."
 )
 NO_HANDOUT = (
@@ -63,7 +69,7 @@ def confirmed_text(approval: state.Approval, config_path: str) -> str:
     key = approval.key
     prefix = helper.command_prefix(config_path, approval.profile, region)
     return (
-        f"A person confirmed AWS access for this chat: account {key.account}, "
+        f"A person confirmed this AWS account and role: account {key.account}, "
         f"{key.label}, partition {key.partition} ({profile_label(approval.profile)}).\n"
         "Put this in front of each aws command or SDK script you run in this chat:\n"
         f"  {prefix}\n"
@@ -71,7 +77,8 @@ def confirmed_text(approval: state.Approval, config_path: str) -> str:
         "Credentials are handed out per command and are never shown. Do not run the "
         "hand-out helper yourself or print credentials. Run the commands from this "
         "chat's own shell: a process started detached from it gets no hand-out. "
-        "This lasts until the chat ends; a new chat asks again."
+        "The yes covers every chat until Kiro Crew restarts. The prefix is this "
+        f"chat's own: another chat calls {ACCESS_TOOL} for its own."
     )
 
 
@@ -111,10 +118,13 @@ async def answer(session_key: str, args: Any) -> dict[str, Any]:
         return _refuse(
             session_key,
             resources,
-            f"the host setup for {profile_label(approval.profile)} changed between the "
-            f"person's yes and now, so nothing was confirmed. Call {ACCESS_TOOL} again.",
+            f"the host setup for {profile_label(approval.profile)} changed after this "
+            f"call was approved, so nothing was confirmed. Call {ACCESS_TOOL} again.",
             "identity_changed",
         )
-    state.confirm(approval)
+    earlier = state.confirm(approval.key, session_key)
+    state.note_session(host, session_key)
+    if earlier:
+        resources += f" confirmed_in={earlier}"
     audit("ok", session_key, resources, operation=OPERATION)
     return {"ok": True, "text": await asyncio.to_thread(confirmed_text, approval, config_path)}

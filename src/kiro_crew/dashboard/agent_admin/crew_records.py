@@ -62,11 +62,10 @@ async def _eager_copy_mate_config(name: str) -> str:
     with the prompt inlined as literal text, then repoints ``kiro_agent`` to
     *name* so resolution finds the owned file and the picker never offers it.
 
-    Best-effort and never raises: a crewmate that was already published must not
-    be reported as a failed create over this copy. Returns a short outcome code
-    for the log. On any failure ``kiro_agent`` is left pointing at the source
-    template, which still resolves and runs (the pre-RFC shared-pointer model),
-    so the degradation is graceful.
+    Never raises; returns a short outcome code for the log. The create route
+    writes the own file and publishes the binding on it first, so there this
+    answers ``already_owned`` and no failure can leave the binding on the
+    template.
 
     Runs with :mod:`kiro_crew.dashboard.handlers.agents`'s injected namespace, so
     ``KiroCrewConfig``, ``persist_member_config``, ``_get_config_lock`` and
@@ -104,12 +103,14 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
     # The manifest's own name grammar, read where the answer is built: this module
     # takes its names from the agents facade, which carries no app vocabulary.
     from kiro_crew.apps.manifest import KEBAB_RE
+    from kiro_crew.config.loader import resolve_agent_tier_model
 
     app_kw = {"app_name": app_name} if KEBAB_RE.fullmatch(app_name) else {}
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     # Globs ~/.kiro/agents and may read the installed agent file — keep the
     # filesystem work off the event loop.
     model = await asyncio.to_thread(resolve_effective_model, cfg, agent_name or None, **app_kw)
+    agent_model = await asyncio.to_thread(resolve_agent_tier_model, cfg, agent_name or None)
     alias, kiro_agent, model_pin = await asyncio.to_thread(
         resolve_agent_identity, cfg, agent_name or None
     )
@@ -127,6 +128,9 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
         "kiro_agent": kiro_agent,
         # Whether the agent itself pins the model, vs inheriting it.
         "pinned": bool(model_pin),
+        # Whether `model` is the agent's own (its crew pin, its template setting or
+        # its template file's `model`), not an app setting or the Default Model.
+        "agent_model": bool(agent_model),
         # The effort a new session on this crew starts at, and whether the
         # crew pinned it or inherited a default. "" means no tier pins one
         # and the model's own default applies.
@@ -270,6 +274,7 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
         out["harness"] = backend_to_stored(runtime)
         if pin is not None:
             out["model"] = resolve_effective_model(cfg, crew, backend=runtime, **app_kw)
+            out["agent_model"] = bool(resolve_agent_tier_model(cfg, crew, backend=runtime))
         if session_backend is not None:
             out["harness_model"] = resolve_effective_model(
                 cfg, crew, backend=session_backend, **app_kw
@@ -816,8 +821,31 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
         # Only the store's own refusal tells the dialog to drop the pick; a host
         # or storage failure leaves it, since the store is still there to take.
         adopt_refused = False
+        name_clash = False
+        from kiro_crew.mate_config import (
+            MateConfigError,
+            capture_mate_config,
+            restore_mate_config,
+            user_agent_named,
+            write_mate_config,
+        )
+
+        # What the Bot's file, owner entry and snapshot entry were before the
+        # write; any failure after this puts all three back (restore_mate_config).
+        prior: dict[str, object] | None = None
         try:
             try:
+                # The Bot's own file is written BEFORE the binding is published,
+                # and the binding names it from the start. A user-level agent of
+                # the same name (one that appeared since the check above) or a
+                # write that fails refuses the create, so no Bot is ever
+                # published running its template or another agent.
+                if await _drained_to_thread(user_agent_named, name):
+                    name_clash = True
+                    raise MateConfigError(f"a user-level agent is already named {name!r}")
+                prior = await _drained_to_thread(capture_mate_config, name)
+                await _drained_to_thread(lambda: write_mate_config(name, unbound=True))
+                new_agent.kiro_agent = name
                 if adopt_store:
                     from kiro_crew.member_memory_adopt import adopt_member_memory
 
@@ -835,6 +863,9 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
                     )
                 )
             except BaseException:
+                if prior is not None:
+                    # A no-op when the binding landed after all (or another create's did).
+                    await _drained_to_thread(restore_mate_config, name, prior)
                 retire_unpublished_workspace(
                     cfg, name, new_workspace, previous_workspace=previous_workspace
                 )
@@ -859,6 +890,19 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
         except MemberAlreadyExists:
             return web.json_response(
                 {"error": f"Agent '{name}' already exists", "code": "agent_exists"}, status=409
+            )
+        except MateConfigError as exc:
+            if name_clash:
+                return web.json_response(
+                    {
+                        "error": f"A template is already named '{name}'; give this crew "
+                        "another name.",
+                        "code": "template_name_in_use",
+                    },
+                    status=409,
+                )
+            return web.json_response(
+                {"error": str(exc), "code": "bot_config_unwritable"}, status=409
             )
         except teams_mod.TeamsUnavailable as exc:
             return web.json_response(
@@ -888,10 +932,8 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
     # and repoint the binding to it, clobbering the mate id (the create-ordering
     # bug the live pod surfaced).
     #
-    # Best-effort: a crewmate that was published must not be reported as a failed
-    # create over the copy. A copy that does not land leaves ``kiro_agent``
-    # pointing at the source template (the pre-RFC shared-pointer model), and the
-    # grant below then skips (``mate_file_missing``) rather than minting a fork.
+    # The own file was written and the binding published on it above, so here
+    # this answers ``already_owned``; it stays as the one shared adopt step.
     mate_copy = await _eager_copy_mate_config(name)
     logger.info("new Bot %s: bot-owned config %s", name, mate_copy)
     # A template without the crewmate's own tools gets them on the member's OWNED

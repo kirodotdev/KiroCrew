@@ -8,7 +8,8 @@
         }
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
@@ -26,15 +27,18 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
+        "status": {},
         "systemPrompt": {
           "mode": {
             "override": {}
           }
-        }
+        },
+        "title": {}
       }
     },
-    "agent_version": "0.94.0",
+    "agent_version": "0.107.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -47,6 +51,24 @@
         "kind": "external",
         "label": "AWS Bedrock"
       }
+    }
+  },
+  {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "kind": "external"
+            }
+          },
+          "active": true,
+          "label": "AWS Bedrock"
+        }
+      ],
+      "state": "authenticated"
     }
   },
   {
@@ -130,11 +152,21 @@
         "type": "select"
       },
       {
-        "currentValue": "",
-        "description": "Main-thread agent persona",
-        "id": "agent",
-        "name": "Agent",
-        "options": [],
+        "category": "model_config",
+        "currentValue": "off",
+        "description": "Dynamic workflows on every task, at any effort level",
+        "id": "ultracode",
+        "name": "Ultracode",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
         "type": "select"
       }
     ],
@@ -234,11 +266,21 @@
         "type": "select"
       },
       {
-        "currentValue": "",
-        "description": "Main-thread agent persona",
-        "id": "agent",
-        "name": "Agent",
-        "options": [],
+        "category": "model_config",
+        "currentValue": "off",
+        "description": "Dynamic workflows on every task, at any effort level",
+        "id": "ultracode",
+        "name": "Ultracode",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
         "type": "select"
       }
     ],
@@ -326,11 +368,21 @@
         "type": "select"
       },
       {
-        "currentValue": "",
-        "description": "Main-thread agent persona",
-        "id": "agent",
-        "name": "Agent",
-        "options": [],
+        "category": "model_config",
+        "currentValue": "off",
+        "description": "Dynamic workflows on every task, at any effort level",
+        "id": "ultracode",
+        "name": "Ultracode",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
         "type": "select"
       }
     ],

@@ -31,6 +31,7 @@ from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
+from kiro_crew.context_assembly import tool_names as _tool_names
 from kiro_crew.context_assembly import turn as _turn
 from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 
@@ -527,12 +528,17 @@ def build_message(
                 (rb for rb in ctx._CRITICAL_RULES_VARIANTS if session_ctx.startswith(rb)),
                 None,
             )
+            # The genuine [TOOL NAMES] block sits in this tail too, and its
+            # markers are in the scrub set, so it is kept by its exact text.
+            _tool_names_block = _tool_names.tool_names_block(provider_type)
             if _rules_prefix is not None:
                 session_ctx = _rules_prefix + _markers._neutralize_context_payload(
-                    session_ctx[len(_rules_prefix) :]
+                    session_ctx[len(_rules_prefix) :], keep=_tool_names_block
                 )
             else:
-                session_ctx = _markers._neutralize_context_payload(session_ctx)
+                session_ctx = _markers._neutralize_context_payload(
+                    session_ctx, keep=_tool_names_block
+                )
             if slim_resume:
                 # Re-anchor the critical rules (UI output contracts): they sit
                 # deep in, and may be compacted out of, the restored transcript,

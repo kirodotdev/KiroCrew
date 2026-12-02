@@ -63,7 +63,8 @@ export default function CanvasThumb({ content, mini = false }: { content: string
   if (!box) {
     return (
       <div data-testid="canvas-thumb" data-empty="" className="flex items-center justify-center text-[11px] text-muted" style={{ height, ...ground }}>
-        {parsed.ok ? t('components.canvas.thumb_empty') : null}
+        {/* A canvas of free lines alone is not empty, though the thumbnail draws shapes only. */}
+        {parsed.ok && !parsed.canvas.connectors.length ? t('components.canvas.thumb_empty') : null}
       </div>
     )
   }

@@ -179,7 +179,7 @@ class UnavailableHostTokenSource:
 
     MESSAGE = (
         "Remote Control has no host token source: set tunnel.relay_lease_credential "
-        "(and tunnel.relay_lease_url for a lease service other than the built-in one) "
+        "(and tunnel.relay_lease_url only for a local test lease service) "
         "so the Crew can hold a lease"
     )
 

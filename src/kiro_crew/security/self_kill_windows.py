@@ -1,15 +1,17 @@
 """The Windows by-name kill programs the self-kill floor reads.
 
-``taskkill``, PowerShell's ``Stop-Process`` (and its ``spps`` alias) and ``wmic``
-end a process by name, but unlike ``pkill`` each one names its TARGET in one
+``taskkill``, ``tskill``, PowerShell's ``Stop-Process`` (and its ``spps`` and ``kill``
+aliases) and ``wmic`` end a process by name, but unlike ``pkill`` each one names its TARGET in one
 place. This reader looks only at that place, so the product's name in an
 exclusion filter, a later command or a printed message is not a kill:
 
 * ``taskkill``: the ``/im`` operand, or an ``imagename eq <name>`` filter. A ``ne``
   filter spares the name.
-* ``Stop-Process``/``spps``: the ``-Name`` operand or, when a pipe feeds it, an
-  operand of the ``Get-Process``/``gps`` stage that starts the pipeline. A
-  ``-WhatIf`` run ends nothing.
+* ``tskill``: its positional operand, a process id or name; a ``/`` option is not one.
+* ``Stop-Process``/``spps``/``kill``: the ``-Name`` operand or, when a pipe feeds it, an
+  operand of the ``Get-Process``/``gps``/``ps`` stage that starts the pipeline. A
+  ``-WhatIf`` run ends nothing. A POSIX ``kill`` passes PIDs and signal numbers, so
+  it names the product in neither place, and ``ps aux | grep`` ends in no kill.
 * ``wmic``: an ``=`` or ``like`` comparison in the ``where`` clause of a ``delete``
   or ``terminate``. A comparison after ``not`` spares the name.
 
@@ -22,8 +24,9 @@ whitespace only, so each word is first cut at a glued ``|`` or ``;``
 (``kirocrew|``, ``delete;``) by ``argv_rules``' own splitter.
 
 shortcut: an alias (``tk=taskkill``), a backslash path the tokenizer flattens, a
-``powershell -c`` payload and a ``Where-Object`` filter that selects the product
-are not read; reading them needs a PowerShell tokenizer.
+``powershell -c`` payload, a ``Where-Object`` filter that selects the product and a
+``(Get-Process <name>)`` subexpression operand are not read; reading them needs a
+PowerShell tokenizer.
 
 ``argv_floor_self`` calls :func:`_windows_self_kill` once per token frame. This
 module reads the shell reader, ``argv_rules``' command splitter and command-position
@@ -40,9 +43,9 @@ from .shell_normalizer import _debracket
 from .vocabulary import _SELF_NAME_RE, _WINDOWS_KILL_BY_NAME_PROGRAMS
 
 #: The pipeline source whose operands name the processes a piped ``Stop-Process`` ends.
-_GET_PROCESS = frozenset({"get-process", "gps"})
-#: ``-Name`` and the prefixes PowerShell accepts for it on both cmdlets.
-_NAME_FLAGS = frozenset({"-n", "-na", "-nam", "-name"})
+_GET_PROCESS = frozenset({"get-process", "gps", "ps"})
+#: ``-Name``, the prefixes PowerShell accepts for it, and its ``-ProcessName`` alias.
+_NAME_FLAGS = frozenset({"-n", "-na", "-nam", "-name", "-processname"})
 _WHATIF = frozenset({"-whatif", "-whatif:$true"})
 #: One ``where`` comparison: an optional ``not``, the field, the operator, the value.
 _WMIC_COMPARISON_RE = re.compile(
@@ -174,6 +177,8 @@ def _windows_self_kill(tokens: "list[str]") -> bool:
             hit = any(_names_product(t) for t in _taskkill_targets(args))
         elif program == "wmic":
             hit = _wmic_kills_product(args)
+        elif program == "tskill":
+            hit = any(_names_product(a) for a in args if not a.startswith(("/", "-")))
         elif _WHATIF.intersection(args):
             hit = False
         else:

@@ -121,8 +121,14 @@ Moved verbatim from the writing-tests `SKILL.md` core (Checklist).
 - [ ] A fixture venv is built with `symlinks=not IS_WINDOWS`, and every probe of the
       RUNNING interpreter's packaging (`find_spec("pip")`) is pinned — a uv venv has no
       `pip`, and a copied python-build-standalone binary does not start
-- [ ] A fake `subprocess.run` routes on whole argv tokens, never on a substring of the
-      joined argv — a `TMPDIR` path element can contain any word, including the test's id
+- [ ] A fake `subprocess.run` routes on whole argv tokens, and an assertion about an argv
+      checks whole tokens, file names, or `test/host_path_text.mentions` (the raw joined
+      check, ignoring only a word written wholly inside the test's temp or checkout path
+      within one argv element, never inside a system or interpreter directory), never a
+      raw substring of the
+      joined argv — a `TMPDIR` or checkout path element can contain any word, including
+      the test's id. A rewritten check keeps rejecting everything the old one rejected:
+      give it one negative case per shape, and a test that runs the old check beside it
 - [ ] A directory chmodded to a non-writable mode under `tmp_path` gets owner rwx back in a
       finalizer; a nested pytest the test spawns gets `--basetemp` under the outer
       `tmp_path` (the default is the SHARED per-user tree every other run prunes)

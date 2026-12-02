@@ -284,7 +284,7 @@ describe('ResearchLabPage', () => {
     expect(within(dialog).getByRole('button', { name: /Delete campaign/i })).toBeEnabled()
   })
 
-  it('disables both buttons and shows Deleting… while the DELETE is in flight', async () => {
+  it('holds Delete busy, disables Cancel and shows Deleting… while the DELETE is in flight', async () => {
     vi.mocked(api.researchCampaigns).mockResolvedValue([DONE])
     vi.mocked(api.researchCampaign).mockResolvedValue(DONE)
     // Never-resolving promise pins the mutation in its pending state.
@@ -297,7 +297,7 @@ describe('ResearchLabPage', () => {
     await user.click(screen.getByRole('button', { name: /Delete/i }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: /Delete campaign/i }))
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: /Deleting/i })).toBeDisabled())
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: /Deleting/i })).toHaveAttribute('aria-disabled', 'true'))
     expect(within(dialog).getByRole('button', { name: /Cancel/i })).toBeDisabled()
   })
 

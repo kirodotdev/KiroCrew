@@ -5,8 +5,8 @@
  * body reached the UI as raw wire JSON and no caller could branch on the status.
  * These assertions are per-client on purpose: the bug was four independent
  * copies of the same mistake, so one shared-helper test would not catch a single
- * client drifting back. The Files, Design Tweak and Design Critique clients are
- * pinned the same way in their own directories (`apps/<app>/api.typedErrors.test.ts`).
+ * client drifting back. The Files client is pinned the same way in its own
+ * directory (`apps/<app>/api.typedErrors.test.ts`).
  */
 import { ApiError } from '../api/apiError'
 import { getWatchlist } from '../apps/mochi/api'

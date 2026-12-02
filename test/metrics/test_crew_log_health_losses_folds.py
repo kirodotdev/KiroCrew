@@ -23,7 +23,6 @@ What each group here locks in:
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 from contextlib import contextmanager
 
@@ -32,6 +31,7 @@ from opentelemetry.metrics import CallbackOptions
 
 from kiro_crew.metrics import crew_log_health as health
 from kiro_crew.metrics.recorder import MetricsRecorder
+from kiro_crew.testing.module_table import load_private_copy
 
 
 class _Rec:
@@ -186,10 +186,7 @@ class TestFoldCatalogue:
                 "kiro_crew.crew_log.projection.FOLD_NAMES",
                 ("status", "heartbeat"),
             )
-            spec = importlib.util.spec_from_file_location("_crew_log_health_probe", health.__file__)
-            assert spec is not None and spec.loader is not None
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)  # must not raise
+            module = load_private_copy(health.__name__, "_crew_log_health_probe", monkey)
             assert module.FOLD_LABELS == frozenset({"status", "heartbeat"})
         finally:
             monkey.undo()

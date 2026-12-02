@@ -1,4 +1,4 @@
-import { useState, useEffect, useReducer, useRef, useId } from 'react'
+import { useState, useEffect, useLayoutEffect, useReducer, useRef, useId, type RefObject } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { FlaskConical, Play, Pause, Square, MessageCircle, ChevronDown, ChevronRight, Sparkles, ThumbsUp, ArrowRight, HelpCircle, XCircle, CheckCircle, AlertTriangle, Info, Lock, X, Trash2, GitFork, Flame, BookOpen, FileText, RefreshCw, ExternalLink, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
@@ -27,26 +27,62 @@ interface Campaign { id: string; name: string; question: string; sub_questions: 
 interface Finding { cycle: number; summary: string; sources_checked: string[]; sources_empty: string[]; new_findings_count: number; evidence_strength: string; key_insight: string; verification?: { passed: boolean; detail?: string } }
 interface Validation { can_start: boolean; errors: string[]; warnings: string[]; estimated_cycles: number; estimated_duration_min: number }
 
+/**
+ * Hands keyboard focus on when an action's success takes away the button that
+ * held it. A button that unmounts, or turns natively disabled, while focused
+ * drops focus to <body>. `arm()`, called as the press starts the action,
+ * notes the focused element: the pressed button. Arming at press time, not on
+ * success, matters twice: a re-read can take the busy button away before the
+ * request settles, and by the time it settles the reader may have moved focus
+ * somewhere this handoff does not own. The first commit that leaves the noted
+ * element removed or disabled, with focus on <body> or still on it, moves
+ * focus to `target`. Focus that moves off the element while it is still in
+ * place disarms the handoff instead.
+ */
+function useFocusHandoff<T extends HTMLElement>() {
+  const target = useRef<T>(null)
+  const from = useRef<Element | null>(null)
+  useLayoutEffect(() => {
+    const el = from.current
+    if (!el) return
+    const active = document.activeElement
+    if (el.isConnected && !(el as HTMLButtonElement).disabled) {
+      if (active !== el) from.current = null
+      return
+    }
+    from.current = null
+    if (!active || active === document.body || active === el) target.current?.focus()
+  })
+  const arm = () => {
+    const active = document.activeElement
+    from.current = active && active !== document.body ? active : null
+  }
+  return { target, arm }
+}
+
 // Auto-growing, manually-resizable textarea used for sub-question / guidance
 // entry. Grows with content (so multi-line input is fully visible) and supports
 // Enter-to-submit / Shift+Enter-for-newline when an onSubmit handler is given.
-function GrowTextarea({ value, onChange, onSubmit, placeholder, className = '', ariaLabel }: {
+function GrowTextarea({ value, onChange, onSubmit, placeholder, className = '', ariaLabel, textareaRef }: {
   value: string
   onChange: (v: string) => void
   onSubmit?: () => void
   placeholder?: string
   className?: string
   ariaLabel?: string
+  /** The box itself, for a caller that moves focus into it. */
+  textareaRef?: RefObject<HTMLTextAreaElement>
 }) {
   const ime = useImeGuard()
-  const ref = useRef<HTMLTextAreaElement>(null)
+  const ownRef = useRef<HTMLTextAreaElement>(null)
+  const ref = textareaRef ?? ownRef
   useEffect(() => {
     const el = ref.current
     if (el) {
       el.style.height = 'auto'
       el.style.height = `${el.scrollHeight}px`
     }
-  }, [value])
+  }, [value, ref])
   return (
     <textarea
       ref={ref}
@@ -195,6 +231,7 @@ function SetupWizard({ onDone, onCancel }: { onDone: () => void; onCancel: () =>
   const subCount = promotedResearch(tree).length + subQs.length
 
   const grillMe = async () => {
+    if (grilling) return
     setGrilling(true); setGrillUnavailable(false)
     try {
       const r = await api.researchGrillExpand({ question, tree: [], node_id: null, mode: 'generate' })
@@ -229,6 +266,7 @@ function SetupWizard({ onDone, onCancel }: { onDone: () => void; onCancel: () =>
   useEffect(() => { if (step === 2) { validate() } }, [step])  // eslint-disable-line react-hooks/exhaustive-deps
 
   const submit = async () => {
+    if (submitting) return
     setSubmitting(true)
     setError(null)
     try {
@@ -284,7 +322,12 @@ function SetupWizard({ onDone, onCancel }: { onDone: () => void; onCancel: () =>
         <div>
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium">{i18nT('apps.autoResearch.researchLabPage.sub_questions')}</span>
-            <button className="text-xs text-accent flex items-center gap-1 disabled:opacity-50" onClick={grillMe} disabled={question.length < 20 || grilling}><Sparkles size={12} /> {grilling ? i18nT('apps.autoResearch.researchLabPage.grilling') : i18nT('apps.autoResearch.researchLabPage.grill_me')}</button>
+            {/* Busy buttons on this page are `aria-disabled` while their own
+                action runs, never natively `disabled`: a disabled button drops
+                the focus of the keyboard user who pressed it to <body>, so the
+                action refuses a second press itself. A button unavailable for
+                another reason stays natively disabled, but only while idle. */}
+            <button className="text-xs text-accent flex items-center gap-1 disabled:opacity-50 aria-disabled:opacity-50" onClick={grillMe} disabled={!grilling && question.length < 20} aria-disabled={grilling || undefined} aria-busy={grilling || undefined}><Sparkles size={12} /> {grilling ? i18nT('apps.autoResearch.researchLabPage.grilling') : i18nT('apps.autoResearch.researchLabPage.grill_me')}</button>
           </div>
           {tree.some(n => n.status !== 'pruned') && <div className="text-xs text-muted mt-1">{i18nT('apps.autoResearch.researchLabPage.answer_clarifiers_to_refine_or_just_pick_sub_que')}</div>}
           <div className="mt-2"><GrillTree tree={tree} dispatch={dispatchTree} onExpand={onExpand} /></div>
@@ -341,7 +384,7 @@ function SetupWizard({ onDone, onCancel }: { onDone: () => void; onCancel: () =>
       <div className="flex justify-between mt-6">
         <button className="text-sm text-muted hover:text-text" onClick={step === 0 ? onCancel : () => setStep(step - 1)}>{step === 0 ? i18nT('apps.autoResearch.researchLabPage.cancel') : i18nT('apps.autoResearch.researchLabPage.back')}</button>
         {step < 2 ? <button className="text-sm px-3 py-1.5 rounded-md bg-accent text-accent-fg disabled:opacity-50" disabled={step === 0 && question.length < 20} onClick={() => setStep(step + 1)}>{i18nT('apps.autoResearch.researchLabPage.next')}</button>
-          : <button className="text-sm px-3 py-1.5 rounded-md bg-accent text-accent-fg disabled:opacity-50" disabled={!validation?.can_start || submitting} onClick={submit}>{submitting ? i18nT('apps.autoResearch.researchLabPage.starting') : i18nT('apps.autoResearch.researchLabPage.start_campaign')}</button>}
+          : <button className="text-sm px-3 py-1.5 rounded-md bg-accent text-accent-fg disabled:opacity-50 aria-disabled:opacity-50" disabled={!submitting && !validation?.can_start} aria-disabled={submitting || undefined} aria-busy={submitting || undefined} onClick={submit}>{submitting ? i18nT('apps.autoResearch.researchLabPage.starting') : i18nT('apps.autoResearch.researchLabPage.start_campaign')}</button>}
       </div>
     </div>
   )
@@ -396,6 +439,8 @@ function ForkFlow({ parentId, onCancel, onDone }: { parentId: string; onCancel: 
   const [error, setError] = useState<string | null>(null)
   const [manualSubs, setManualSubs] = useState<string[]>([])
   const [newSub, setNewSub] = useState('')
+  // Challenge findings gives way to the challenge tree; its hint takes focus.
+  const challengeHandoff = useFocusHandoff<HTMLDivElement>()
   const { data: parentCampaign } = useQuery<Campaign>({ queryKey: ['research-campaign', parentId], queryFn: () => api.researchCampaign(parentId) })
 
   const question = parentCampaign?.question || ''
@@ -423,6 +468,8 @@ function ForkFlow({ parentId, onCancel, onDone }: { parentId: string; onCancel: 
   }, [tree, parentId])
 
   const startChallenge = async () => {
+    if (grilling) return
+    challengeHandoff.arm()
     setGrilling(true)
     setError(null)
     try { sessionStorage.setItem(FORK_PENDING_KEY(parentId), '1') } catch { /* ignore */ }
@@ -454,6 +501,7 @@ function ForkFlow({ parentId, onCancel, onDone }: { parentId: string; onCancel: 
   }
 
   const doFork = async () => {
+    if (forking) return
     setForking(true)
     setError(null)
     try {
@@ -491,10 +539,11 @@ function ForkFlow({ parentId, onCancel, onDone }: { parentId: string; onCancel: 
         manual sub-questions are unsaved until the fork is created. */}
     <ErrorNotice message={error} />
     {tree.length === 0 ? (
-      <button className="text-sm px-3 py-1.5 rounded-md bg-accent text-accent-fg disabled:opacity-50" disabled={grilling || !question} onClick={startChallenge}>{grilling ? i18nT('apps.autoResearch.researchLabPage.challenging') : <><Flame size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.challenge_findings')}</>}</button>
+      <button className="text-sm px-3 py-1.5 rounded-md bg-accent text-accent-fg disabled:opacity-50 aria-disabled:opacity-50" disabled={!grilling && !question} aria-disabled={grilling || undefined} aria-busy={grilling || undefined} onClick={startChallenge}>{grilling ? i18nT('apps.autoResearch.researchLabPage.challenging') : <><Flame size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.challenge_findings')}</>}</button>
     ) : (
       <>
-        <div className="text-xs text-muted">{i18nT('apps.autoResearch.researchLabPage.answer_challenges_to_refine_or_just_pick_sub_que')}</div>
+        {/* `tabIndex={-1}`: a focus target once Challenge findings is gone, not a tab stop. */}
+        <div ref={challengeHandoff.target} tabIndex={-1} className="text-xs text-muted">{i18nT('apps.autoResearch.researchLabPage.answer_challenges_to_refine_or_just_pick_sub_que')}</div>
         <GrillTree tree={tree} dispatch={dispatchTree} onExpand={onExpand} />
         <div className="mt-3">
           {manualSubs.map((sq, i) => <div key={i} className="flex items-start gap-2 mt-1"><GrowTextarea ariaLabel={i18nT('apps.autoResearch.researchLabPage.sub_question', { n: i + 1 })} className="flex-1 text-sm p-1.5 rounded bg-bg border border-border" value={sq} onChange={v => { const n = [...manualSubs]; n[i] = v; setManualSubs(n) }} /><button className="text-xs text-danger mt-1.5" onClick={() => setManualSubs(manualSubs.filter((_, j) => j !== i))} aria-label={i18nT('apps.autoResearch.researchLabPage.remove_sub_question')}><X size={12} /></button></div>)}
@@ -502,7 +551,7 @@ function ForkFlow({ parentId, onCancel, onDone }: { parentId: string; onCancel: 
         </div>
         <div className="flex justify-between mt-4">
           <button className="text-sm text-muted" onClick={() => { clearPersisted(); onCancel() }}>{i18nT('apps.autoResearch.researchLabPage.cancel')}</button>
-          <button className="text-sm px-3 py-1.5 rounded-md bg-accent text-accent-fg disabled:opacity-50" disabled={subCount === 0 || forking} onClick={doFork}>{forking ? i18nT('apps.autoResearch.researchLabPage.forking') : `Fork with ${subCount} sub-questions →`}</button>
+          <button className="text-sm px-3 py-1.5 rounded-md bg-accent text-accent-fg disabled:opacity-50 aria-disabled:opacity-50" disabled={!forking && subCount === 0} aria-disabled={forking || undefined} aria-busy={forking || undefined} onClick={doFork}>{forking ? i18nT('apps.autoResearch.researchLabPage.forking') : i18nT('apps.autoResearch.researchLabPage.fork_with_sub_questions', { count: subCount })}</button>
         </div>
       </>
     )}
@@ -521,8 +570,12 @@ function ExportArtifactButton({ id }: { id: string }) {
   })
   const [loading, setLoading] = useState(false)
   const [localSlug, setLocalSlug] = useState<string | null>(null)
+  // An export replaces its button with the report link, which takes focus.
+  const handoff = useFocusHandoff<HTMLAnchorElement>()
   const slug = localSlug ?? rstatus?.slug ?? null
   const go = async () => {
+    if (loading) return
+    if (!slug) handoff.arm()
     setLoading(true)
     setError('')
     try {
@@ -534,13 +587,13 @@ function ExportArtifactButton({ id }: { id: string }) {
   }
   const action = slug ? (
     <span className="flex items-center gap-2">
-      <a href={`/artifacts/${slug}`} target="_blank" rel="noopener noreferrer" className="text-xs text-ok flex items-center gap-1"><FileText size={12} /> {i18nT('apps.autoResearch.researchLabPage.view_report')} <ExternalLink size={10} /></a>
-      <button className="text-xs px-2 py-1 rounded bg-bg-elevated disabled:opacity-50" disabled={loading} onClick={go} title={i18nT('apps.autoResearch.researchLabPage.regenerate_the_report_updates_the_same_artifact')}>
+      <a ref={handoff.target} href={`/artifacts/${slug}`} target="_blank" rel="noopener noreferrer" className="text-xs text-ok flex items-center gap-1"><FileText size={12} /> {i18nT('apps.autoResearch.researchLabPage.view_report')} <ExternalLink size={10} /></a>
+      <button className="text-xs px-2 py-1 rounded bg-bg-elevated aria-disabled:opacity-50" aria-disabled={loading || undefined} aria-busy={loading || undefined} onClick={go} title={i18nT('apps.autoResearch.researchLabPage.regenerate_the_report_updates_the_same_artifact')}>
         <RefreshCw size={12} className="inline" /> {loading ? i18nT('apps.autoResearch.researchLabPage.regenerating') : i18nT('apps.autoResearch.researchLabPage.regenerate')}
       </button>
     </span>
   ) : (
-    <button className="text-xs px-2 py-1 rounded bg-bg-elevated disabled:opacity-50" disabled={loading} onClick={go}><FileText size={12} className="inline" /> {loading ? i18nT('apps.autoResearch.researchLabPage.exporting') : i18nT('apps.autoResearch.researchLabPage.export_as_artifact')}</button>
+    <button className="text-xs px-2 py-1 rounded bg-bg-elevated aria-disabled:opacity-50" aria-disabled={loading || undefined} aria-busy={loading || undefined} onClick={go}><FileText size={12} className="inline" /> {loading ? i18nT('apps.autoResearch.researchLabPage.exporting') : i18nT('apps.autoResearch.researchLabPage.export_as_artifact')}</button>
   )
   return <span className="flex flex-col items-start gap-1">
     {action}
@@ -559,7 +612,11 @@ function AddToKnowledgeButton({ id }: { id: string }) {
     queryFn: () => api.researchKnowledgeStatus(id),
   })
   const [status, setStatus] = useState<'idle' | 'loading' | 'done' | 'exists'>('idle')
+  // The button gives way to a status line, which takes focus.
+  const handoff = useFocusHandoff<HTMLSpanElement>()
   const go = async () => {
+    if (status === 'loading') return
+    handoff.arm()
     setStatus('loading')
     setError('')
     try {
@@ -572,10 +629,11 @@ function AddToKnowledgeButton({ id }: { id: string }) {
       else { setStatus('idle'); setError(err?.message || i18nT('apps.autoResearch.researchLabPage.failed_to_add_to_knowledge_library')) }
     }
   }
-  if (status === 'done') return <span className="text-xs text-ok flex items-center gap-1"><CheckCircle size={12} /> {i18nT('apps.autoResearch.researchLabPage.added_to_knowledge')}</span>
-  if (status === 'exists' || kstatus?.in_library) return <span className="text-xs text-muted flex items-center gap-1"><BookOpen size={12} /> {i18nT('apps.autoResearch.researchLabPage.already_in_knowledge')}</span>
+  // `tabIndex={-1}` on both status lines: a focus target, not a tab stop.
+  if (status === 'done') return <span ref={handoff.target} tabIndex={-1} className="text-xs text-ok flex items-center gap-1"><CheckCircle size={12} /> {i18nT('apps.autoResearch.researchLabPage.added_to_knowledge')}</span>
+  if (status === 'exists' || kstatus?.in_library) return <span ref={handoff.target} tabIndex={-1} className="text-xs text-muted flex items-center gap-1"><BookOpen size={12} /> {i18nT('apps.autoResearch.researchLabPage.already_in_knowledge')}</span>
   return <span className="flex flex-col items-start gap-1">
-    <button className="text-xs px-2 py-1 rounded bg-bg-elevated disabled:opacity-50" disabled={status === 'loading'} onClick={go}><BookOpen size={12} className="inline" /> {status === 'loading' ? i18nT('apps.autoResearch.researchLabPage.adding') : i18nT('apps.autoResearch.researchLabPage.add_to_knowledge')}</button>
+    <button className="text-xs px-2 py-1 rounded bg-bg-elevated aria-disabled:opacity-50" aria-disabled={status === 'loading' || undefined} aria-busy={status === 'loading' || undefined} onClick={go}><BookOpen size={12} className="inline" /> {status === 'loading' ? i18nT('apps.autoResearch.researchLabPage.adding') : i18nT('apps.autoResearch.researchLabPage.add_to_knowledge')}</button>
     {/* No hand-off: this campaign can hold unsent Nudge or answer text. */}
     <ErrorNotice message={error} variant="inline" onDismiss={() => setError('')} />
   </span>
@@ -627,7 +685,11 @@ function SubQuestionAdder({ id, campaign }: { id: string; campaign: Campaign }) 
   const [text, setText] = useState('')
   const [open, setOpen] = useState(false)
   const qc = useQueryClient()
+  // Add disables once its box empties, so focus goes back to the box.
+  const handoff = useFocusHandoff<HTMLTextAreaElement>()
   const addMut = useMutation({ mutationFn: (t: string) => api.researchAddQuestion(id, t), onSuccess: () => { setText(''); qc.invalidateQueries({ queryKey: ['research-campaign', id] }) } })
+  // Add and Enter in the box send the same request, so both refuse it while one is out.
+  const add = () => { if (text.trim() && !addMut.isPending) { handoff.arm(); addMut.mutate(text.trim()) } }
   const subs: Array<{ text: string; origin?: string; status?: string }> = (() => { try { return JSON.parse(campaign.sub_questions || '[]') } catch { return [] } })()
   // Only useful while the campaign is active (you can add guidance). On a
   // completed/stopped campaign the read-only list is redundant with the report.
@@ -645,8 +707,9 @@ function SubQuestionAdder({ id, campaign }: { id: string; campaign: Campaign }) 
       </div>)}
       {ACTIVE_STATUSES.includes(campaign.status) && <div className="mt-2">
         <div className="flex items-center gap-2">
-          <GrowTextarea ariaLabel={i18nT('apps.autoResearch.researchLabPage.add_guidance_or_a_sub_question')} className="flex-1 text-xs p-1.5 rounded bg-bg border border-border" placeholder={i18nT('apps.autoResearch.researchLabPage.add_guidance_or_a_sub_question_enter_shift_enter')} value={text} onChange={setText} onSubmit={() => { if (text.trim()) addMut.mutate(text.trim()) }} />
-          <button className="text-xs px-2 py-1 rounded bg-accent text-accent-fg disabled:opacity-50" disabled={!text.trim() || addMut.isPending} onClick={() => addMut.mutate(text.trim())}>{addMut.isPending ? '…' : i18nT('apps.autoResearch.researchLabPage.add')}</button>
+          <GrowTextarea textareaRef={handoff.target} ariaLabel={i18nT('apps.autoResearch.researchLabPage.add_guidance_or_a_sub_question')} className="flex-1 text-xs p-1.5 rounded bg-bg border border-border" placeholder={i18nT('apps.autoResearch.researchLabPage.add_guidance_or_a_sub_question_enter_shift_enter')} value={text} onChange={setText} onSubmit={add} />
+          {/* While busy the button shows only "…", so it keeps its name for a screen reader. */}
+          <button className="text-xs px-2 py-1 rounded bg-accent text-accent-fg disabled:opacity-50 aria-disabled:opacity-50" disabled={!addMut.isPending && !text.trim()} aria-disabled={addMut.isPending || undefined} aria-busy={addMut.isPending || undefined} aria-label={addMut.isPending ? i18nT('apps.autoResearch.researchLabPage.add') : undefined} onClick={add}>{addMut.isPending ? '…' : i18nT('apps.autoResearch.researchLabPage.add')}</button>
         </div>
         <div className="text-[10px] text-muted mt-1">{i18nT('apps.autoResearch.researchLabPage.free_form_a_sub_question_or_an_instruction_the_a')}</div>
         {/* No hand-off: the guidance text above stays in the box on failure so it
@@ -699,7 +762,10 @@ function CampaignDetail({ id, onBack, onFork, onOpen, anotherActive }: { id: str
   // After any action, refused ones included, both reads are refreshed: otherwise
   // Back would still list a started campaign as ready, and a refused action leaves
   // the old status on screen. Returning the re-read keeps the action pending until
-  // both land, so Start stays disabled instead of offering a second start.
+  // both land, so Start stays busy instead of offering a second start.
+  // An action or a sent answer can take its own button away (Start once the
+  // campaign runs, the answer box once it resumes); the campaign's name takes focus.
+  const handoff = useFocusHandoff<HTMLHeadingElement>()
   const actionMut = useMutation({
     mutationFn: async (action: string) => {
       if (action === 'start') {
@@ -711,6 +777,8 @@ function CampaignDetail({ id, onBack, onFork, onOpen, anotherActive }: { id: str
     onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['research-campaign', id] }), qc.invalidateQueries({ queryKey: ['research-campaigns'] })]),
   })
   const nudgeMut = useMutation({ mutationFn: (text: string) => api.researchNudge(id, text), onSuccess: () => { setShowNudge(false); setNudgeText(''); setAnswerText(''); qc.invalidateQueries({ queryKey: ['research-campaign', id] }) } })
+  const runAction = (action: string) => { handoff.arm(); actionMut.mutate(action) }
+  const sendNudge = (text: string) => { if (!nudgeMut.isPending) { handoff.arm(); nudgeMut.mutate(text) } }
   const deleteMut = useMutation({ mutationFn: () => api.researchDelete(id), onSuccess: () => { setConfirmDelete(false); qc.invalidateQueries({ queryKey: ['research-campaigns'] }); onBack() } })
 
   if (!campaign) return <div className="text-sm text-muted">{i18nT('apps.autoResearch.researchLabPage.loading')}</div>
@@ -721,7 +789,8 @@ function CampaignDetail({ id, onBack, onFork, onOpen, anotherActive }: { id: str
   return <div>
     <div className="flex items-center gap-3 mb-4">
       <button className="text-sm text-accent" onClick={onBack}>{i18nT('apps.autoResearch.researchLabPage.back')}</button>
-      <h2 className="text-lg font-semibold">{campaign.name}</h2>
+      {/* `tabIndex={-1}`: a focus target for the handoff above, not a tab stop. */}
+      <h2 ref={handoff.target} tabIndex={-1} className="text-lg font-semibold">{campaign.name}</h2>
       <span className="text-xs px-2 py-0.5 rounded bg-bg-elevated">{campaign.status}</span>
       <button className="text-xs px-2 py-1 rounded bg-bg-elevated text-danger ml-auto" onClick={() => { deleteMut.reset(); setConfirmDelete(true) }}><Trash2 size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.delete')}</button>
     </div>
@@ -735,7 +804,7 @@ function CampaignDetail({ id, onBack, onFork, onOpen, anotherActive }: { id: str
         {/* Close only on success (see deleteMut.onSuccess): dismissing before the
             request resolves would make a failed DELETE silent — the campaign
             just looks un-deleted with no message and no retry cue. */}
-        <Btn danger disabled={deleteMut.isPending} onClick={() => deleteMut.mutate()}>{deleteMut.isPending ? i18nT('apps.autoResearch.researchLabPage.deleting') : i18nT('apps.autoResearch.researchLabPage.delete_campaign_button')}</Btn>
+        <Btn danger busy={deleteMut.isPending} onClick={() => deleteMut.mutate()}>{deleteMut.isPending ? i18nT('apps.autoResearch.researchLabPage.deleting') : i18nT('apps.autoResearch.researchLabPage.delete_campaign_button')}</Btn>
       </>}
     >
       <p className="text-sm text-muted m-0">{i18nT('apps.autoResearch.researchLabPage.delete_this_campaign_and_its_report_this_cannot')}</p>
@@ -753,15 +822,15 @@ function CampaignDetail({ id, onBack, onFork, onOpen, anotherActive }: { id: str
     <div className="flex items-center justify-between mb-4">
       <div className="text-sm text-muted flex flex-wrap gap-x-3"><span>{i18nT('apps.autoResearch.researchLabPage.cycle')} {campaign.total_cycles}/{campaign.max_cycles} · {i18nT('apps.autoResearch.researchLabPage.findings_tally', { count: findings.filter(f => f.new_findings_count > 0).length })}</span><ModelLine c={campaign} /></div>
       {isActive && <div className="flex gap-2">
-        {campaign.status === 'running' && <button className="text-xs px-2 py-1 rounded bg-bg-elevated" onClick={() => actionMut.mutate('pause')}><Pause size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.pause')}</button>}
-        {campaign.status !== 'running' && <button className="text-xs px-2 py-1 rounded bg-bg-elevated" onClick={() => actionMut.mutate('resume')}><Play size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.resume')}</button>}
-        <button className="text-xs px-2 py-1 rounded bg-bg-elevated" onClick={() => actionMut.mutate('stop')}><Square size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.stop')}</button>
+        {campaign.status === 'running' && <button className="text-xs px-2 py-1 rounded bg-bg-elevated" onClick={() => runAction('pause')}><Pause size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.pause')}</button>}
+        {campaign.status !== 'running' && <button className="text-xs px-2 py-1 rounded bg-bg-elevated" onClick={() => runAction('resume')}><Play size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.resume')}</button>}
+        <button className="text-xs px-2 py-1 rounded bg-bg-elevated" onClick={() => runAction('stop')}><Square size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.stop')}</button>
         <button className="text-xs px-2 py-1 rounded bg-bg-elevated" onClick={() => setShowNudge(true)}><MessageCircle size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.nudge')}</button>
       </div>}
       {/* A ready campaign was created but never started (created through the API,
           or a create/fork whose start failed); the backend accepts only start from
           ready. Blocked while another campaign is active, like New campaign. */}
-      {campaign.status === 'ready' && <Btn primary disabled={anotherActive || actionMut.isPending} aria-describedby={anotherActive ? startBlockedId : undefined} onClick={() => actionMut.mutate('start')}><Play size={13} className="lucide-inline" /> {actionMut.isPending ? i18nT('apps.autoResearch.researchLabPage.starting') : i18nT('apps.autoResearch.researchLabPage.start_campaign')}</Btn>}
+      {campaign.status === 'ready' && <Btn primary disabled={!actionMut.isPending && anotherActive} busy={actionMut.isPending} aria-describedby={anotherActive ? startBlockedId : undefined} onClick={() => runAction('start')}><Play size={13} className="lucide-inline" /> {actionMut.isPending ? i18nT('apps.autoResearch.researchLabPage.starting') : i18nT('apps.autoResearch.researchLabPage.start_campaign')}</Btn>}
     </div>
     {campaign.status === 'ready' && anotherActive && <div id={startBlockedId} className="text-[13px] text-muted mb-4 flex items-center gap-1"><Lock size={13} className="lucide-inline shrink-0" /> {i18nT('apps.autoResearch.researchLabPage.one_campaign_at_a_time_research_benefits_from_fo')}</div>}
     {/* Start / pause / resume / stop act on the persisted campaign — nothing on
@@ -773,8 +842,8 @@ function CampaignDetail({ id, onBack, onFork, onOpen, anotherActive }: { id: str
       <div className="text-xs mt-1">{i18nT('apps.autoResearch.researchLabPage.no_new_findings_in_the_last_5_cycles')}</div>
       <div className="flex gap-2 mt-2">
         <button className="text-xs px-2 py-1 rounded bg-accent text-accent-fg" onClick={() => setShowNudge(true)}>{i18nT('apps.autoResearch.researchLabPage.give_direction')}</button>
-        <button className="text-xs px-2 py-1 rounded bg-bg-elevated" onClick={() => actionMut.mutate('stop')}>{i18nT('apps.autoResearch.researchLabPage.stop')}</button>
-        <button className="text-xs px-2 py-1 rounded bg-bg-elevated" onClick={() => actionMut.mutate('resume')}>{i18nT('apps.autoResearch.researchLabPage.continue')}</button>
+        <button className="text-xs px-2 py-1 rounded bg-bg-elevated" onClick={() => runAction('stop')}>{i18nT('apps.autoResearch.researchLabPage.stop')}</button>
+        <button className="text-xs px-2 py-1 rounded bg-bg-elevated" onClick={() => runAction('resume')}>{i18nT('apps.autoResearch.researchLabPage.continue')}</button>
       </div>
     </div>}
     {campaign.status === 'needs_input' && <div className="p-3 rounded-md mb-4 border bg-bg-elevated" style={{ borderColor: 'color-mix(in srgb, var(--info) 45%, transparent)' }}>
@@ -782,7 +851,7 @@ function CampaignDetail({ id, onBack, onFork, onOpen, anotherActive }: { id: str
       <div className="text-sm mt-1">{campaign.pending_question || i18nT('apps.autoResearch.researchLabPage.the_agent_is_waiting_for_your_direction')}</div>
       <textarea aria-label={i18nT('apps.autoResearch.researchLabPage.your_answer')} className="w-full p-2 mt-2 rounded text-sm bg-bg border border-border resize-y" rows={2} value={answerText} onChange={e => setAnswerText(e.target.value)} placeholder={i18nT('apps.autoResearch.researchLabPage.your_answer_2')} />
       <div className="flex gap-2 mt-2 justify-end">
-        <button className="text-xs px-2 py-1 rounded bg-accent text-accent-fg disabled:opacity-50" onClick={() => nudgeMut.mutate(answerText)} disabled={!answerText || nudgeMut.isPending}>{nudgeMut.isPending ? i18nT('apps.autoResearch.researchLabPage.sending') : i18nT('apps.autoResearch.researchLabPage.answer_resume')}</button>
+        <button className="text-xs px-2 py-1 rounded bg-accent text-accent-fg disabled:opacity-50 aria-disabled:opacity-50" onClick={() => sendNudge(answerText)} disabled={!nudgeMut.isPending && !answerText} aria-disabled={nudgeMut.isPending || undefined} aria-busy={nudgeMut.isPending || undefined}>{nudgeMut.isPending ? i18nT('apps.autoResearch.researchLabPage.sending') : i18nT('apps.autoResearch.researchLabPage.answer_resume')}</button>
       </div>
       {/* No hand-off: the answer textarea above is unsaved. */}
       {nudgeMut.isError && <ErrorNotice message={errMsg(nudgeMut.error)} className="mt-2" />}
@@ -796,7 +865,7 @@ function CampaignDetail({ id, onBack, onFork, onOpen, anotherActive }: { id: str
         askAgent
         className="w-full"
       />
-      <button className="text-xs px-2 py-1 rounded bg-accent text-accent-fg" onClick={() => actionMut.mutate('resume')}><Play size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.resume')}</button>
+      <button className="text-xs px-2 py-1 rounded bg-accent text-accent-fg" onClick={() => runAction('resume')}><Play size={12} className="inline" /> {i18nT('apps.autoResearch.researchLabPage.resume')}</button>
     </div>}
     {(campaign.status === 'complete' || campaign.status === 'stopped') && !isActive && (
       <div className="p-3 rounded-md mb-4 border border-accent bg-accent/5">
@@ -817,7 +886,7 @@ function CampaignDetail({ id, onBack, onFork, onOpen, anotherActive }: { id: str
       <textarea aria-label={i18nT('apps.autoResearch.researchLabPage.nudge_direction_2')} className="w-full p-2 rounded text-sm bg-bg border border-border resize-y" rows={3} value={nudgeText} onChange={e => setNudgeText(e.target.value)} placeholder={i18nT('apps.autoResearch.researchLabPage.focus_on')} />
       <div className="flex gap-2 mt-2 justify-end">
         <button className="text-xs text-muted" onClick={() => setShowNudge(false)}>{i18nT('apps.autoResearch.researchLabPage.cancel')}</button>
-        <button className="text-xs px-2 py-1 rounded bg-accent text-accent-fg disabled:opacity-50" onClick={() => nudgeMut.mutate(nudgeText)} disabled={!nudgeText || nudgeMut.isPending}>{nudgeMut.isPending ? i18nT('apps.autoResearch.researchLabPage.sending') : i18nT('apps.autoResearch.researchLabPage.send')}</button>
+        <button className="text-xs px-2 py-1 rounded bg-accent text-accent-fg disabled:opacity-50 aria-disabled:opacity-50" onClick={() => sendNudge(nudgeText)} disabled={!nudgeMut.isPending && !nudgeText} aria-disabled={nudgeMut.isPending || undefined} aria-busy={nudgeMut.isPending || undefined}>{nudgeMut.isPending ? i18nT('apps.autoResearch.researchLabPage.sending') : i18nT('apps.autoResearch.researchLabPage.send')}</button>
       </div>
       {/* No hand-off: the nudge textarea above is unsaved. */}
       {nudgeMut.isError && <ErrorNotice message={errMsg(nudgeMut.error)} className="mt-2" />}
@@ -851,14 +920,23 @@ export default function ResearchLabPage() {
   })
 
   const active = campaigns.find((c: Campaign) => ACTIVE_STATUSES.includes(c.status))
+  // Every way back to the list (Start campaign, Fork, a deleted campaign,
+  // Back, Cancel) unmounts the button pressed; the list heading takes focus.
+  // This handoff arms as the view switches, which for Start campaign, Fork
+  // and Delete is once their request succeeds: the whole view goes at once,
+  // so wherever focus sat inside it, the heading takes it.
+  const handoff = useFocusHandoff<HTMLHeadingElement>()
+  const toList = () => { handoff.arm(); setView('list') }
+  const backToList = () => { qc.invalidateQueries({ queryKey: ['research-campaigns'] }); toList() }
 
-  if (view === 'wizard') return <div className="px-4 md:px-6 py-4"><h1 className="text-lg font-semibold mb-4">{i18nT('apps.autoResearch.researchLabPage.new_campaign')}</h1><SetupWizard onCancel={() => setView('list')} onDone={() => { qc.invalidateQueries({ queryKey: ['research-campaigns'] }); setView('list') }} /></div>
-  if (view === 'fork' && forkParentId) return <div className="px-4 md:px-6 py-4"><h1 className="text-lg font-semibold mb-4">{i18nT('apps.autoResearch.researchLabPage.continue_research')}</h1><ForkFlow parentId={forkParentId} onCancel={() => setView('list')} onDone={() => { qc.invalidateQueries({ queryKey: ['research-campaigns'] }); setView('list') }} /></div>
-  if (view === 'detail' && selectedId) return <div className="px-4 md:px-6 py-4"><CampaignDetail id={selectedId} onBack={() => setView('list')} onFork={(id) => { setForkParentId(id); setView('fork') }} onOpen={(pid) => setSelectedId(pid)} anotherActive={!!active && active.id !== selectedId} /></div>
+  if (view === 'wizard') return <div className="px-4 md:px-6 py-4"><h1 className="text-lg font-semibold mb-4">{i18nT('apps.autoResearch.researchLabPage.new_campaign')}</h1><SetupWizard onCancel={toList} onDone={backToList} /></div>
+  if (view === 'fork' && forkParentId) return <div className="px-4 md:px-6 py-4"><h1 className="text-lg font-semibold mb-4">{i18nT('apps.autoResearch.researchLabPage.continue_research')}</h1><ForkFlow parentId={forkParentId} onCancel={toList} onDone={backToList} /></div>
+  if (view === 'detail' && selectedId) return <div className="px-4 md:px-6 py-4"><CampaignDetail id={selectedId} onBack={toList} onFork={(id) => { setForkParentId(id); setView('fork') }} onOpen={(pid) => setSelectedId(pid)} anotherActive={!!active && active.id !== selectedId} /></div>
 
   return <div className="px-4 md:px-6 py-4">
     <div className="flex items-center justify-between mb-4">
-      <h1 className="text-lg font-semibold flex items-center gap-2"><FlaskConical size={20} /> {i18nT('apps.autoResearch.researchLabPage.research_lab')}</h1>
+      {/* `tabIndex={-1}`: a focus target for the handoff above, not a tab stop. */}
+      <h1 ref={handoff.target} tabIndex={-1} className="text-lg font-semibold flex items-center gap-2"><FlaskConical size={20} /> {i18nT('apps.autoResearch.researchLabPage.research_lab')}</h1>
       <button className="text-sm px-3 py-1.5 rounded-md bg-accent text-accent-fg disabled:opacity-50" disabled={!!active} onClick={() => setView('wizard')} title={active ? i18nT('apps.autoResearch.researchLabPage.one_campaign_at_a_time') : ''}>{i18nT('apps.autoResearch.researchLabPage.new_campaign_2')}</button>
     </div>
     <div className="text-xs text-muted mb-4 flex items-start gap-1"><Lock size={12} className="mt-0.5 shrink-0" /> <span><span className="font-medium">{i18nT('apps.autoResearch.researchLabPage.research_only')}</span> {i18nT('apps.autoResearch.researchLabPage.research_lab_investigates_and_reports_it_never_t')}</span></div>

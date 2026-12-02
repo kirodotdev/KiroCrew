@@ -44,6 +44,7 @@ if TYPE_CHECKING:
         crew_log_emit,
         injection_receipts,
         logger,
+        memory_usage,
         notify_code_channel_turn_start,
         read_context_tokens,
         sel,
@@ -212,6 +213,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     turn.slot_ctx_omitted = slot_ctx_omitted
     slot_ctx_receipts = {}
     turn.slot_ctx_receipts = slot_ctx_receipts
+    turn.slot_ctx_uses = {}
     # Chars this turn prepends between the request header and the user's
     # text; set in _turn_build_prompt's context_builder branch, 0 elsewhere.
     _user_prepend_offset = 0
@@ -972,6 +974,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
                 store=str(turn.memory_store or ""),
             )
         )
+    # The memories the composition used, for the same reason; keep drops them for
+    # an incognito or temporary session. An in-memory add; never raises.
+    memory_usage.keep(turn.slot_ctx_uses, getattr(slot, "memory_mode", ""))
+    turn.slot_ctx_uses = {}
     # Refusal retries, synthetic recovery and replay turns re-run a turn already
     # started.
     _rerun = _is_refusal_retry_turn or turn._synthetic_recovery_turn or bool(turn._replay)
@@ -998,9 +1004,14 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             # (a loop switched off, a failed activity probe, a cancelled child)
             # leaves no stamp this run is measured from. Every other turn
             # continues the open run, or starts one (the ``task`` setter).
-            started = slot._task_started_at
-            slot._run_started_at = started if started is not None else _run_clock.now()
-            slot._run_started_turns = slot._turns_started
+            started, started_wall = slot._task_started_at, slot._task_started_wall
+            if started is None or started_wall is None:
+                started, started_wall = _run_clock.now(), _run_clock.wall_now()
+            restamped = started_wall != slot._run_started_wall
+            slot.stamp_run_start(started, started_wall)
+            if restamped:
+                # The row went out before this restamp, with no stamp or an older one.
+                turn.state.push_slots_update()
         slot._turns_started += 1
     crew_log_emit.on_turn_started(
         _crew_log_sid,

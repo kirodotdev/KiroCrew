@@ -253,25 +253,27 @@ def is_mate_owned_agent(kiro_agent: str) -> bool:
 
 
 def _mate_file_on_disk(kiro_agent: str) -> bool:
-    """Whether ``<mates>/<kiro_agent>.json`` exists and ``<agents>/<kiro_agent>.json`` does not.
+    """Whether *kiro_agent*'s Bot file is a file and ``<agents>/<kiro_agent>.json`` is not.
 
     The on-loop answer for a name the snapshot does not know yet: two ``stat``
     calls, no directory scan. A user-level file of that name wins, the rule the
-    full scan applies, so a real user agent is never read as a crewmate. The mate
+    full scan applies, so a real user agent is never read as a crewmate. Both ask
+    for a regular file: on Windows ``Nul.json`` stats as the NUL device. The mate
     conductor and worker share the crewmate folder and are never a crewmate's file.
     A name that is not a plain file stem, or a stat that fails, answers False.
     """
     from kiro_crew.agent_files import is_mate_service_agent
     from kiro_crew.config import paths as paths_mod
+    from kiro_crew.mate_config import mate_config_path
 
     if is_mate_service_agent(kiro_agent) or Path(kiro_agent).name != kiro_agent:
         return False
     if kiro_agent in (".", ".."):
         return False
     try:
-        if (paths_mod.kiro_agents_dir() / f"{kiro_agent}.json").exists():
+        if (paths_mod.kiro_agents_dir() / f"{kiro_agent}.json").is_file():
             return False
-        return (paths_mod.mate_agents_dir() / f"{kiro_agent}.json").is_file()
+        return mate_config_path(kiro_agent).is_file()
     except (OSError, ValueError):
         return False
 

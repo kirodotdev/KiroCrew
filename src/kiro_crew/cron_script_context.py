@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -165,7 +166,8 @@ class ScriptContext:
     #
     # A dispatcher cron lists the folder it files sessions in, opens a session
     # there, seeds it with its first message and sets the session's approval
-    # mode so unattended work does not wait on a prompt. Each call goes to a
+    # mode so unattended work does not wait on a prompt, and closes the session
+    # once its work is done so its agent process does not idle. Each call goes to a
     # ``/api/chat`` route the internal secret already serves, with the same
     # credential ``notify()`` presents; see the class docstring for why no
     # dashboard token is involved. A cron bound to a crew member is admitted to
@@ -278,6 +280,30 @@ class ScriptContext:
         result = self._post("/api/chat/mode", {"slot": slot, "mode": mode})
         if not isinstance(result, dict) or "error" in result:
             raise RuntimeError(f"set_session_mode() failed: {self._reason(result)}")
+        return result
+
+    def close_session(self, slot: str) -> dict:
+        """Close *slot* the way the tab's ✕ does (``DELETE /api/chat/slots/{slot}``).
+
+        The session is archived to History, where it can be reopened, and its
+        agent session ends instead of idling until ``session.timeout_secs``,
+        which frees the agent process that session held. Nothing is deleted. A turn still running on it is stopped first, so
+        close a session once its work is done. The gateway refuses a slot this
+        job did not open with ``not_creator`` (``owner_only`` inside the script
+        sandbox) and a slot that is not open, one already closed included, with
+        ``slot_not_found`` (``owner_only`` inside the sandbox). Returns the
+        gateway's receipt, ``{"ok": True}``. Raises RuntimeError carrying the
+        gateway's code if it refuses or cannot be reached.
+        """
+        result = self._exchange(
+            urllib.request.Request(
+                f"http://127.0.0.1:{self._port}/api/chat/slots/{urllib.parse.quote(slot, safe='')}",
+                headers=self._headers(),
+                method="DELETE",
+            )
+        )
+        if not isinstance(result, dict) or "error" in result:
+            raise RuntimeError(f"close_session() failed: {self._reason(result)}")
         return result
 
     # ── The crewmate's crew log ──

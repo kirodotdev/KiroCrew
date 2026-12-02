@@ -452,10 +452,13 @@ function CancelLaunchBtn({ job, onCancel, cancelling, className }: {
       </Btn>
     )
   }
+  // An accepted removal stays acknowledged until the launch acts on it, which
+  // takes seconds while it stops the deploy or the sign-in.
+  const busy = cancelling || job.cancel_requested === true
   if (!armed) {
     return (
-      <Btn ref={armRef} className={className} danger onClick={() => arm(true)} disabled={cancelling} aria-label={copy.aria}>
-        {cancelling ? i18nT('pages.settings.remoteCrewPanel.cancelling') : copy.label}
+      <Btn ref={armRef} className={className} danger onClick={() => arm(true)} disabled={busy} aria-label={copy.aria}>
+        {busy ? i18nT('pages.settings.remoteCrewPanel.cancelling') : copy.label}
       </Btn>
     )
   }
@@ -473,14 +476,14 @@ function CancelLaunchBtn({ job, onCancel, cancelling, className }: {
         // Focus lands here while the Enter that armed it may still be held, and
         // a repeated Enter on a button clicks it. Removal needs its own press.
         onKeyDown={e => { if (e.repeat && e.key === 'Enter') e.preventDefault() }}
-        disabled={cancelling}
+        disabled={busy}
       >
-        {cancelling
+        {busy
           ? i18nT('pages.settings.remoteCrewPanel.cancelling')
           : i18nT('pages.settings.remoteCrewPanel.confirm_cancel_remove', { tag: job.tag })}
       </Btn>
       {/* An armed destructive button needs a way out, as on the crew row. */}
-      <Btn onClick={() => arm(false)} disabled={cancelling}>
+      <Btn onClick={() => arm(false)} disabled={busy}>
         {i18nT('pages.settings.remoteCrewPanel.keep_setting_up')}
       </Btn>
       <p className="text-[12px] text-warn basis-full m-0" data-testid="cancel-remove-warning">
@@ -516,6 +519,32 @@ function ProvisionElapsed({ job, className }: { job: LaunchJob; className: strin
   )
 }
 
+/** How a cancelled launch's removal stands, in the gateway's own words: "Removing
+ *  <tag>…" while the delete runs, "Removed <tag> after cancellation." once AWS
+ *  confirmed it, else the error that says it may still be billing. */
+function RemovalLine({ job }: { job: LaunchJob }) {
+  const removing = isRemoving(job)
+  if (!removing && job.error) {
+    return (
+      <>
+        {/* No hand-off: the Add Crew forms belong to this page, as for the
+            list's own load error. */}
+        <ErrorNotice variant="inline" message={job.error} className="mt-0.5" testId="setting-up-removal" />
+      </>
+    )
+  }
+  const detail = job.steps.find(st => st.key === 'provision')?.detail
+  if (!detail) return null
+  return (
+    <div role="status" className="mt-0.5 flex items-start gap-1.5 text-[12px] text-muted" data-testid="setting-up-removal">
+      {removing
+        ? <Loader2 size={12} className="mt-0.5 animate-spin shrink-0" aria-hidden />
+        : <CheckCircle size={12} className="mt-0.5 text-ok shrink-0" aria-hidden />}
+      <span>{detail}</span>
+    </div>
+  )
+}
+
 export function SettingUpRow({
   job, onCancel, cancelling, onRestartSignin, restartingSignin, onFetchSignin, fetchingSignin, signinNotice,
 }: {
@@ -538,6 +567,8 @@ export function SettingUpRow({
   // outside the disclosure: a reader who comes back to My Crews must see the
   // code without first guessing that a "Setting up" pill hides it.
   const waitingOnYou = job.status === 'awaiting_signin'
+  // Kept while its instance is deleted, then for a while after (`cancelledRowShown`).
+  const cancelled = job.status === 'cancelled'
   return (
     <div className="py-2.5 border-b border-border last:border-b-0" data-testid="setting-up-row">
       <div className="flex items-start gap-3 min-w-0 pl-[1.875rem]">
@@ -547,7 +578,9 @@ export function SettingUpRow({
         <div className="min-w-0">
           <div id={nameId} className="text-text-strong text-sm font-medium truncate">{name}</div>
           <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[12px] text-muted">
-            {/* The status is the disclosure: it opens the launch steps and Cancel. */}
+            {/* The status is the disclosure: it opens the launch steps and Cancel.
+                A cancelled launch has neither left to offer. */}
+            {cancelled ? <Badge variant="muted">{i18nT('pages.settings.remoteCrewPanel.launch_cancelled')}</Badge> : (
             <button
               type="button"
               aria-expanded={open}
@@ -562,6 +595,7 @@ export function SettingUpRow({
                 : i18nT('pages.settings.remoteCrewPanel.setting_up_progress', { current, total })}
               <ChevronDown size={12} aria-hidden className={`transition-transform ${open ? 'rotate-180' : ''}`} />
             </button>
+            )}
             {/* The built-in lane makes an EC2 crew reached over SSM; another lane's
                 transport is its own, so it names none here. */}
             {(job.provider_id ?? BUILTIN_PROVISIONER_ID) === BUILTIN_PROVISIONER_ID && (
@@ -572,7 +606,8 @@ export function SettingUpRow({
             )}
             <span>{job.region}{job.instance_id ? ` · ${job.instance_id}` : ''}</span>
           </div>
-          {job.steps.some(isRunningProvision) && <ProvisionElapsed job={job} className="text-[11px] text-muted mt-0.5" />}
+          {!cancelled && job.steps.some(isRunningProvision) && <ProvisionElapsed job={job} className="text-[11px] text-muted mt-0.5" />}
+          {cancelled && <RemovalLine job={job} />}
         </div>
       </div>
       {waitingOnYou && (
@@ -594,7 +629,7 @@ export function SettingUpRow({
           />
         </div>
       )}
-      {open && (
+      {open && !cancelled && (
         <div id={stepsId} className="mt-2 ml-[4.25rem] text-[12px]">
           <div className="text-[13px] text-text-strong font-medium mb-1.5">
             {i18nT('pages.settings.remoteCrewPanel.launching_crew', { name })}

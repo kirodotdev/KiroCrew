@@ -125,6 +125,11 @@ class KasRoute:
     #: the spawn enters through ``kiro-cli-chat`` on Crew's vault, so Crew's
     #: sign-in alone starts it. A spawn records it only on the launcher relay.
     crew_auth: bool = False
+    #: On the bundle route: ``agent.kas_api_key_sign_in`` is on and ``KIRO_API_KEY``
+    #: is set, but the engine was started on the sign-in stored in Kiro Crew, which
+    #: wins over the key (``auth.bridge.api_key_waits_on_sign_out``). A sign-in
+    #: message for that engine then names the sign-out that lets the key in.
+    key_waits: bool = False
 
     @property
     def automatic(self) -> bool:

@@ -100,7 +100,7 @@ import {
 import {
   isInProgress, CLOUD_PROFILE_KEY, CLOUD_REGION_KEY, CLOUD_SIZE_KEY, CLOUD_PROVISIONER_KEY,
   DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
-  type SigninNotice,
+  type SigninNotice, cancelledRowShown,
   LAUNCH_CARD_SHOWN_MS, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
 } from './remoteCrewPanelModel'
 import {
@@ -425,12 +425,22 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     enabled: !disabled,
     refetchInterval: q => {
       const jobs = (q.state.data as { jobs?: LaunchJob[] } | undefined)?.jobs ?? []
-      return jobs.some(isInProgress) ? 4000 : false
+      return jobs.some(j => isInProgress(j) || isRemoving(j)) ? 4000 : false
     },
   })
 
   const launches = useMemo(() => launchesQuery.data?.jobs ?? [], [launchesQuery.data])
   const inProgress = useMemo(() => launches.filter(isInProgress), [launches])
+  // Moves when the next cancelled launch's row is due to close (`cancelledRowShown`).
+  const [rowClock, setRowClock] = useState(() => Date.now())
+  useEffect(() => {
+    const due = launches
+      .filter(j => !isRemoving(j) && cancelledRowShown(j, rowClock))
+      .map(j => j.updated_at * 1000 + LAUNCH_CARD_SHOWN_MS)
+    if (due.length === 0) return
+    const t = setTimeout(() => setRowClock(Date.now()), Math.max(0, Math.min(...due) - Date.now()))
+    return () => clearTimeout(t)
+  }, [launches, rowClock])
 
   // An OLDER gateway POSIX-gates the read-only launch-history route too, so a
   // Windows host answers 400 posix_host_required for it. That is not a load
@@ -847,7 +857,13 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     mutationFn: (id: string) => api.cloudLaunchCancel(id),
     onMutate: () => setActionErr(null),
     onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
-    onSettled: reloadLaunches,
+    // Pending until the list and the launch's polled copy have re-read the job, so
+    // "Cancelling…" holds until `cancel_requested` arrives instead of "Yes, remove"
+    // coming back between.
+    onSettled: (_r, _e, id) => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['cloud', 'launches'] }),
+      queryClient.invalidateQueries({ queryKey: ['cloud', 'launch', id] }),
+    ]),
   })
   const stopMutation = useMutation({
     mutationFn: (v: { tag: string; coords: CloudCoords }) => api.cloudStop(v.tag, v.coords),
@@ -1437,8 +1453,10 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       </div>
   )
 
-  // A launch still creating its machine is a row of My Crews too.
-  const launchRows = inProgress.filter(job => !isRegistered(job))
+  // A launch still creating its machine is a row of My Crews too, and so is a
+  // cancelled one while its machine is deleted and for a while after.
+  const launchRows = launches.filter(job =>
+    !isRegistered(job) && (isInProgress(job) || cancelledRowShown(job, rowClock)))
 
   return (
     <div className="space-y-6">
@@ -1614,7 +1632,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
                   />
                 )
               })}
-              {inProgress.length === 0 && instances.length === 0 && (
+              {inProgress.length === 0 && launchRows.length === 0 && instances.length === 0 && (
                 <div className="text-[13px] text-muted py-1">{i18nT('pages.settings.remoteCrewPanel.no_crews')}</div>
               )}
             </div>

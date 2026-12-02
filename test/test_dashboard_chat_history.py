@@ -1251,7 +1251,7 @@ class TestResumeDedupe:
             await client.delete("/api/chat/slots/s1")
             # Closed BEFORE the second resume begins, whatever the clock's resolution;
             # a refused resume would leave this second cycle with nothing to test.
-            close_before_resume(log, "dashboard:s1")
+            await asyncio.to_thread(close_before_resume, log, "dashboard:s1")
 
             # Resume again and close without changes
             resp = await client.post("/api/chat/slots/s1/resume", json={"key": "dashboard:s1"})

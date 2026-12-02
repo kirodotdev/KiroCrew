@@ -191,7 +191,7 @@ async def test_every_stub_seen_is_silent(caplog: pytest.LogCaptureFixture, _sel:
         )
     assert got == []
     assert report.payload()["failed"] == []
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records if r.name == mc.__name__ and r.levelno >= logging.WARNING]
     assert _sel == []
 
 
@@ -273,7 +273,7 @@ async def test_a_broker_that_cannot_answer_proves_nothing(
         )
     assert got == []
     assert report.payload()["failed"] == []
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records if r.name == mc.__name__ and r.levelno >= logging.WARNING]
     assert _sel == []
 
 

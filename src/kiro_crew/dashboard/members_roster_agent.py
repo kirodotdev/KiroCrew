@@ -39,6 +39,8 @@ def members_missing_agent(cfg: Any) -> frozenset[str]:
     snapshot, a partial user-level scan, an unreadable workspace, a stat error
     or a failed rescan -- names nobody.
     """
+    from kiro_crew.mate_config import mate_config_path_in
+
     try:
         loader.refresh_materialized_agents()
         names, _removed, complete = loader._removal_evidence()
@@ -49,7 +51,7 @@ def members_missing_agent(cfg: Any) -> frozenset[str]:
             template = loader._dangling_template(row.kiro_agent, names)
             if template is not None and template not in loader.KIRO_CLI_BUILTIN_AGENTS:
                 try:
-                    (loader.mate_agents_dir() / f"{template}.json").stat()
+                    mate_config_path_in(loader.mate_agents_dir(), template).stat()
                 except FileNotFoundError:
                     unbound[name] = template
         if not unbound:

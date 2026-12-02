@@ -7,7 +7,7 @@ serves any of them. These cases install a real app into a private home so the ro
 comes from the same manifest, approved-grants set and record ``/api/apps`` reads. They
 pin the parse, the disclosure, an install approving what it declares, an update that
 adds one waiting for the owner, a set stored before the key existed approving nothing,
-and the built-in Mochi declaring what its shell code already uses.
+and the deleted built-in Mochi's frozen copy declaring what its shell code already uses.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 
 import pytest
+from wheel_copy_limit_sources import deleted_copies
 
 from kiro_crew.apps import desktop_capabilities as dc
 from kiro_crew.apps import protected_app_state
@@ -41,11 +42,6 @@ from kiro_crew.apps.point_grants import (
 
 APP = "desk-tool"
 ALL = ["screenCapture", "localFiles", "gatewayChoice"]
-_MOCHI_MANIFEST = (
-    Path(__file__).resolve().parents[1]
-    / "src/kiro_crew/apps/builtins/mochi"
-    / APP_MANIFEST_FILENAME
-)
 
 
 @pytest.fixture(autouse=True)
@@ -200,11 +196,12 @@ def test_a_record_from_before_approved_sets_approves_none_of_them(tmp_path):
 # ── the built-in that uses them today ───────────────────────────────────────
 
 
-def test_mochi_declares_what_its_shell_code_already_uses():
-    """Wheel copy first: an external Mochi declaring these is then no widening (E9)."""
-    raw = json.loads(_MOCHI_MANIFEST.read_text(encoding="utf-8"))
-    assert raw["permissions"]["desktopCapabilities"] == ALL
-    assert "desktop" not in raw, "Mochi's own windows are still the shell's; none is hosted"
+def test_mochi_frozen_copy_declares_what_its_shell_code_already_uses():
+    """The deleted wheel copy declared them first, and its pin row keeps that copy's
+    permissions and grants: the adopted Mochi declaring these is no widening (E9)."""
+    frozen = deleted_copies()["mochi"]
+    assert frozen["permissions"]["desktopCapabilities"] == ALL
+    assert frozen["grants"]["desktopCapabilities"] == ALL
 
 
 def test_a_builtin_declaration_is_approved_as_packaged():

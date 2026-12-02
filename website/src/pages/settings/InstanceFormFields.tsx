@@ -166,7 +166,9 @@ export function useInstanceFormState(
   // The transport-specific required field: ssh_host for SSH, ssm_target for
   // SSM and fargate (an ECS task target there; the backend checks its shape).
   const targetFilled = ssmFields ? !!values.ssmTarget.trim() : !!values.sshHost.trim()
-  const valid = !!values.name.trim() && targetFilled && portValid && ttlValid
+  // A fargate form hides the TTL field (the forward mints no token), so a TTL left
+  // invalid by another transport must not hold Save disabled behind it.
+  const valid = !!values.name.trim() && targetFilled && portValid && (isFargate || ttlValid)
   /**
    * The request payload. Fields belonging to the transport that is NOT selected
    * are omitted rather than blanked: the backend validates them only for their
@@ -229,15 +231,17 @@ export function useInstanceFormState(
               // name: the forward reaches its front port and nothing else.
               coordinates
             : { ssh_host: v.sshHost.trim() }),
-        // Both are gated by `valid`, so no fallback coercion here: a submit can
-        // only carry a port and TTL the form already accepted.
+        // The port is gated by `valid`, so no fallback coercion here. The TTL is
+        // too, except on fargate, where `valid` ignores it: a hidden TTL the
+        // backend would refuse is left out, so create takes its default and an
+        // edit leaves the stored value as is.
         remote_port: Number(v.remotePort.trim()),
-        ttl: v.ttl.trim(),
+        ...(fargate && !ttlValid ? {} : { ttl: v.ttl.trim() }),
         ...(fargate ? {} : { remote_bin: opt(v.remoteBin) }),
       }
       return full
     },
-    [values],
+    [values, ttlValid],
   )
 
   /**
@@ -659,6 +663,9 @@ export function InstanceFormFields({
         <label htmlFor={`${idPrefix}-ssh-host`} className="flex flex-col gap-1 text-[13px] text-muted">
           {i18nT('pages.settings.instancesPanel.ssh_host_alias')}
           <input id={`${idPrefix}-ssh-host`} aria-label={i18nT('pages.settings.instancesPanel.ssh_host_alias')} className={inputCls} value={values.sshHost} onChange={e => set('sshHost', e.target.value)} placeholder={i18nT('pages.settings.instancesPanel.host_1_alias')} />
+          <span className="text-[12px] text-muted leading-snug">
+            {i18nT('pages.settings.instancesPanel.ssh_host_alias_hint')}
+          </span>
         </label>
       )}
       <label htmlFor={`${idPrefix}-remote-port`} className="flex flex-col gap-1 text-[13px] text-muted">

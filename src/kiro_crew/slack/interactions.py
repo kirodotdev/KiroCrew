@@ -356,12 +356,12 @@ async def dispatch(payload: dict) -> None:
         await _handle_home_tab_action(payload, action, user_id)
         return
 
-    # ── OPTIONS choice buttons / "Choose several..." menu ──
+    # ── OPTIONS choice buttons / "Choose several..." button ──
     # A choice button RESOLVES an [OPTIONS:] choice: it edits the card to show
     # the answer AND re-dispatches it as a fresh turn. So a ``channels`` policy
     # that denies ``slack`` must stop it BEFORE that side effect — the
     # re-dispatched handle_message() is gated, but the message edit precedes it.
-    # Gate here. The menu only opens a modal, whose submission is gated again
+    # Gate here. Choose several only opens a modal, whose submission is gated again
     # before it answers. (``_done_`` is a spent-marker no-op that posts nothing,
     # so it stays exempt.)
     _is_options = action_id == OPTIONS_SEVERAL_ACTION or (
@@ -385,7 +385,7 @@ async def dispatch(payload: dict) -> None:
     if action_id in _RETIRED_OPTIONS_TOGGLE:
         return
 
-    # ── "Choose several..." in an OPTIONS card's ⋯ menu ──
+    # ── "Choose several..." on an OPTIONS card (a ⋯ menu item on an older card) ──
     if action_id == OPTIONS_SEVERAL_ACTION:
         await _open_options_several(payload, action, channel, msg_ts)
         return

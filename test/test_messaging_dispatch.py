@@ -143,6 +143,7 @@ def _turn(renderer: Any) -> ChannelTurn:
         user_text="hi",
         renderer=renderer,
         approval_mode="auto",
+        owner="",
     )
 
 

@@ -438,8 +438,8 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # verb is captured live, the same id answered before and 'not found' after.
     "ACP_BACKENDS_SESSION_EVICTION": None,
     "ACP_BACKENDS_CREW_OAUTH_BRIDGE": None,
-    # claude-agent-acp 0.94.0: a second session/new and a session/close on one
-    # process; the closed id answers 'Session not found', the new one still answers.
+    # claude-agent-acp 0.107.0: a second session/new and a session/close on one
+    # process; the closed id answers 'Resource not found', the new one still answers.
     "ACP_BACKENDS_CLIENT_NEW_CONVERSATION": None,
     # KAS 0.66.70: the settings channel's neverDefer flips the probe tool's
     # toolOrigin to "client".
@@ -462,11 +462,11 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # Strands CLI 0.2.3: a second process with a changed --mcp-config loads the
     # same session; the added server's tool is offered, a withdrawn one's is not.
     "ACP_BACKENDS_MCP_RELAUNCH_RELOAD": None,
-    # claude-agent-acp 0.94.0: a `/compact` prompt run as the SDK's own command
+    # claude-agent-acp 0.107.0: a `/compact` prompt run as the SDK's own command
     # inside session/prompt.
     "ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS": None,
     "ACP_BACKENDS_NATIVE_WORKFLOWS": None,
-    # claude-agent-acp 0.94.0: session/new with _meta.claudeCode.emitRawSDKMessages, then
+    # claude-agent-acp 0.107.0: session/new with _meta.claudeCode.emitRawSDKMessages, then
     # the _claude/sdkMessage task_* frames of a background shell and a Workflow run
     # (acp_frames/claude/raw-sdk-tasks-live.jsonl).
     "ACP_BACKENDS_RAW_SDK_TASKS": None,
@@ -521,6 +521,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION": "standard ACP: session/set_config_option",
     "ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION": "standard ACP: advertised config options",
     "ACP_BACKENDS_ADVERTISED_MODEL_SELECTION": "standard ACP: advertised model list",
+    "ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE": "Crew-side: when the saved model list drops ids",
     "ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL": "standard ACP: advertised configOptions model select",
     "ACP_BACKENDS_DEFAULT_PSEUDO_MODEL": "standard ACP: advertised model list and config options",
     "ACP_BACKENDS_ULTRACODE_CONFIG_OPTION": "standard ACP: advertised config options",

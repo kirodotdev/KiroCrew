@@ -1710,8 +1710,8 @@ def revocation_fence_clear(app_name: str) -> None:
 async def app_stop_fence(app_name: str) -> AsyncIterator[None]:
     """Hold the revocation fence for *app_name* for the span of the ``with`` body.
 
-    Every lifecycle operation that stops an app's code (disable, uninstall,
-    trust revoke, the blanket-trust sweep, session-approval re-consent) enters this
+    Every lifecycle operation that stops an app's code (disable, uninstall, trust
+    revoke, the blanket-trust sweep, session re-consent, hook reconcile) enters this
     BEFORE its teardown starts and leaves it AFTER the disabled / uninstalled /
     trust-revoked state is on disk. While it is held, :func:`record_mounted`
     voids the app for every Bot, so a Bot chat that cold-starts during any await

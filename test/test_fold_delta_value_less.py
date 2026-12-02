@@ -201,9 +201,16 @@ def _counting_dumps(monkeypatch) -> "list[str]":
 
     kinds: "list[str]" = []
     real = json.dumps
+    # ``hub.json`` is the stdlib module, so the patch reaches every thread:
+    # record only this test's calls, not a daemon thread's.
+    own_thread = threading.get_ident()
 
     def _dumps(obj: Any, *a: Any, **k: Any) -> str:
-        if isinstance(obj, dict) and isinstance(obj.get("type"), str):
+        if (
+            threading.get_ident() == own_thread
+            and isinstance(obj, dict)
+            and isinstance(obj.get("type"), str)
+        ):
             kinds.append(obj["type"])
         return real(obj, *a, **k)
 

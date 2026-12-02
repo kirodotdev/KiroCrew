@@ -40,6 +40,9 @@ def _floor(cmd: str) -> "str | None":
         # Options that change no program the body reaches.
         "python3 -u -B -s - <<'EOF'\nfrom pathlib import Path\n"
         f'Path("note.md").write_text("Pass `{_CLOUD}` to skip the sign-in.\\n")\nEOF',
+        # One plain ``cd <path> &&`` before the command.
+        "cd /w && python3 - <<'EOF'\nfrom pathlib import Path\n"
+        f'Path("note.md").write_text("Pass `{_CLOUD}` to skip the sign-in.\\n")\nEOF',
         f"cat > note.md <<'EOF'\nRun `{_CLOUD}` first.\n{_CLOUD}\nEOF",
         f"cat <<EOF > note.md\n{_CLOUD}\nEOF",
         f"tee -a note.md <<'EOF'\n{_CLOUD}\nEOF",
@@ -154,3 +157,18 @@ def test_python_body_is_data_rejects_executable(body):
     from kiro_crew.security import argv_floor_self as mod
 
     assert not mod._python_body_is_data(body.lower())
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cd /w && cat <<'eof'\r\nn = a * localhost\r\neof\r\n",
+        "cd /w && tee -a f <<'eof' \\\n  >/dev/null\nn = a * localhost\neof",
+    ],
+)
+def test_plain_cd_keeps_every_body_beside_a_cr_or_backslash_opener(cmd):
+    """A leading ``cd`` is not read past on a text holding a ``\\r`` or a ``<<`` line
+    that ends in a backslash: every body is kept."""
+    from kiro_crew.security import argv_floor_self as mod
+
+    assert mod._heredoc_data_view(cmd) == cmd

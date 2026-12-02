@@ -42,9 +42,6 @@ describe('Settings-link migrations', () => {
     expect(i18nT('apps.mochi.settingsPanel.mcp_empty', mcpServersVars())).toContain(
       `${rail} → ${i18nT('nav.mcp_servers')}`,
     )
-    expect(i18nT('apps.mdNotebook.knowledge.connectHelp', capabilitiesVars('knowledge'))).toContain(
-      `${rail} → ${i18nT('pages.capabilitiesPage.knowledge_label')}`,
-    )
     expect(i18nT('components.projectSkillsTrust.withdraw_hint', capabilitiesVars('skills'))).toContain(
       `${rail} → ${i18nT('pages.capabilitiesPage.skills_label')}`,
     )

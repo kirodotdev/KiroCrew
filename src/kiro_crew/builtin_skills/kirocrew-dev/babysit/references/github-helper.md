@@ -33,7 +33,8 @@ pushed only when it conflicts or goes red), `2` could not measure — which is n
 `pr_status.py --json` carries a reading in `advisory.green_age` measured on the
 PR's published head, so it keeps saying 30 after a clean re-check that stayed
 local. Take 30 or 0 from `green_age.py` run in the loop's own checkout, which
-measures the local head. Keep it out of the stall
+measures the local head while it is the PR's head or a clean rebase of it, and
+the PR's published head from any other checkout. Keep it out of the stall
 key: on a busy repository the base moves constantly, and a commit count in the
 key would reset the streak forever.
 

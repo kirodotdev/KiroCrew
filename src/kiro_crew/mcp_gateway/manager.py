@@ -878,7 +878,15 @@ class GatewayManager:
         # backend it forks would otherwise inherit AWS secrets, SSH agent
         # sockets, etc.  See ``_scrub_sensitive_env`` docstring for why the
         # sandbox's per-session env scrub is not enough on its own here.
-        base_env = _scrub_sensitive_env(dict(os.environ))
+        # ``agent.env`` goes over the inherited env first, as the agent launch lays
+        # it over a kiro-cli child's env, so a shared backend sees the operator's
+        # variables a per-chat server would. The scrub still drops credential names.
+        # shortcut: read at spawn only, so a changed agent.env reaches shared
+        # backends at the next daemon start; upgrade if it must apply live.
+        from kiro_crew.mcp_gateway.rewriter_env import _configured_agent_env
+
+        agent_env = await asyncio.to_thread(_configured_agent_env)
+        base_env = _scrub_sensitive_env({**os.environ, **agent_env})
         env = {**base_env, **self._spec.mcp_target_env}
         # The backend cwd is this spec's, never one inherited from this process.
         env.pop(BACKEND_WORK_DIR_ENV, None)
@@ -1027,7 +1035,7 @@ class GatewayManager:
         self._schedule_binding_replay()
 
     def _schedule_binding_replay(self) -> None:
-        """Replay this gateway's agent bindings to its daemon, in the background.
+        """Replay this gateway's session claims and agent bindings to its daemon, in the background.
 
         Fire-and-forget so it never blocks the watchdog; best-effort like the
         owner-port announce. A foreign daemon we did not spawn refuses the
@@ -1044,9 +1052,12 @@ class GatewayManager:
             # The startup path's own window: a daemon slower than the 5s fast
             # poll is still starting, and its live stubs need these bindings.
             if await self._wait_for_socket(self._spec.socket_path, _SOCKET_READY_SLOW_START_SECS):
+                # Claims first, as a turn's own re-push sends them: a stub that
+                # reconnects is refused until a claim names its token.
+                await _claim.replay_claims(str(self._spec.socket_path))
                 await _claim.replay_agent_bindings(str(self._spec.socket_path))
         except Exception:
-            logger.debug("mcp-gateway: agent-binding replay failed", exc_info=True)
+            logger.debug("mcp-gateway: claim and agent-binding replay failed", exc_info=True)
 
     @staticmethod
     def _host_available_mb() -> float:

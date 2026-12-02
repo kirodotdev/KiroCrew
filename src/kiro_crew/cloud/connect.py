@@ -31,6 +31,7 @@ from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.cloud import ssm
 from kiro_crew.instances.validation import split_ecs_target
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
+from kiro_crew.platform_compat import browser_open_with_user_lookup
 
 logger = logging.getLogger(__name__)
 
@@ -520,7 +521,7 @@ def _open_browser(url: str) -> bool:
     if not _browser_open_supported():
         return False
     try:
-        return bool(webbrowser.open(url, new=2))
+        return browser_open_with_user_lookup(webbrowser.open, url, new=2)
     except Exception:  # pragma: no cover - headless
         # Log without the live token — the full URL is shown on the terminal
         # by the caller; the persisted log ring must not carry the JWT.

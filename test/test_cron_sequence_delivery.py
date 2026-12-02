@@ -19,6 +19,7 @@ from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from cron_gateway_integration_helpers import _make_gw_for_llm, _make_llm_job
 
 from kiro_crew import execution_context
@@ -114,6 +115,7 @@ class _Gateway:
             patch(f"{gateway}.CronService") as cron_cls,
             patch(f"{gateway}.sel"),
             patch(f"{gateway}.vet_job_at_fire_time", return_value=None),
+            inline_cron_gate_pool(),
             patch(f"{gateway}.run_in_embed_pool", AsyncMock(return_value=("full prompt", None))),
             patch(f"{gateway}.stream_and_collect", AsyncMock(side_effect=self.replies)),
             patch(f"{gateway}.publish_turn_identity", AsyncMock()),

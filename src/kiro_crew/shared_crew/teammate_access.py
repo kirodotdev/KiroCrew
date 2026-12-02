@@ -17,8 +17,9 @@ settings and the rest of the owner's dashboard. Three things stay the machine
 owner's (:func:`is_owner_only_for_teammates`):
 
 * the integrated Terminal and the external-terminal launcher
-  (:data:`TERMINAL_PATH_PREFIXES`), and the managed-environment lane's routes
-  (:data:`MANAGED_ENV_PATH_PREFIXES`);
+  (:data:`TERMINAL_PATH_PREFIXES`), the managed-environment lane's routes
+  (:data:`MANAGED_ENV_PATH_PREFIXES`), and the live-target cutover
+  (:data:`GATEWAY_CUTOVER_PATHS`), which chooses the code the gateway runs next;
 * every route the relay refuses a remote caller by its path alone
   (``kiro_relay.limits.remote_route_limit``): remote instances, whose routes mint a
   peer's owner token; Crew's local tokens and secrets, the vault, an app secret, a
@@ -57,6 +58,7 @@ from typing import Any
 __all__ = [
     "CHANNEL_CONNECTION_WRITES",
     "CRON_SECRET_GRANTS",
+    "GATEWAY_CUTOVER_PATHS",
     "MANAGED_ENV_PATH_PREFIXES",
     "REMOTE_ACCESS_WRITES",
     "TEAMMATE_WS_FLAG",
@@ -75,6 +77,11 @@ TERMINAL_PATH_PREFIXES = ("/api/terminal", "/api/ws/terminal")
 #: The managed-environment lane's routes: a session is a root shell on the owner's
 #: environment, and stop or delete act on the owner's account.
 MANAGED_ENV_PATH_PREFIXES = ("/api/managed-environments",)
+
+#: The live-target cutover (``dashboard/handlers/gateway_cutover.py``): it repoints
+#: the gateway at another checkout and restarts it there, so it chooses the code the
+#: gateway runs for every person on it.
+GATEWAY_CUTOVER_PATHS = ("/api/gateway/live-target/cutover",)
 
 
 #: Writes that create, change, link or remove a channel connection. Each holds the
@@ -134,7 +141,10 @@ def is_owner_only_for_teammates(request: Any) -> bool:
     path = str(getattr(request, "path", "") or "")
     if is_terminal_request(request) or remote_route_limit(path) is not None:
         return True
-    if any(path == p or path.startswith(p + "/") for p in MANAGED_ENV_PATH_PREFIXES):
+    if any(
+        path == p or path.startswith(p + "/")
+        for p in (*MANAGED_ENV_PATH_PREFIXES, *GATEWAY_CUTOVER_PATHS)
+    ):
         return True
     if CRON_SECRET_GRANTS.match(path):
         return True

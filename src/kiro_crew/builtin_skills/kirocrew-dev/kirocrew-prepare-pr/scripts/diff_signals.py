@@ -93,18 +93,31 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
+# Each signal reads one field of every record in the change's name-status listing. A
+# "path" pattern is searched in each path a record names, both paths of a rename, so
+# ``^`` is where a path starts. A "status" pattern must match a record's whole status:
+# its letter and any similarity score.
 SIGNALS = [
     (
+        "path",
         r"(^|/)(package\.json|requirements.*\.txt|Cargo\.toml|go\.mod|pom\.xml|"
         r"build\.gradle|setup\.(py|cfg)|pyproject\.toml)",
         "dependency/manifest changed - call out added/removed deps",
     ),
-    (r"(^|/)(package-lock\.json|yarn\.lock|Cargo\.lock|poetry\.lock|go\.sum)", "lockfile changed"),
-    (r"(migrations?/|/migrate)", "database/migration change"),
-    (r"(^|/)\.github/workflows/", "CI workflow changed"),
-    (r"(?m)^D\t", "files DELETED - call out removals"),
-    (r"(?m)^R[0-9]*\t", "files RENAMED/moved"),
-    (r"(Dockerfile|\.tf$|\.ya?ml$|\.toml$|\.ini$|(^|/)config)", "config/infra file changed"),
+    (
+        "path",
+        r"(^|/)(package-lock\.json|yarn\.lock|Cargo\.lock|poetry\.lock|go\.sum)",
+        "lockfile changed",
+    ),
+    ("path", r"(migrations?/|(^|/)migrate)", "database/migration change"),
+    ("path", r"(^|/)\.github/workflows/", "CI workflow changed"),
+    ("status", r"D", "files DELETED - call out removals"),
+    ("status", r"R[0-9]*", "files RENAMED/moved"),
+    (
+        "path",
+        r"(Dockerfile|\.tf$|\.ya?ml$|\.toml$|\.ini$|(^|/)config)",
+        "config/infra file changed",
+    ),
 ]
 
 # Three short paragraphs at most, with room for a cross-cutting change; what it
@@ -261,6 +274,42 @@ def changed_paths(name_status):
             continue
         paths.extend(c for c in cols[1:] if c)
     return paths
+
+
+def name_status_records(listing):
+    """``(status, [path, ...])`` for each record of a ``git diff --name-status -z`` listing.
+
+    ``-z`` prints every name as it is, never C-quoted, so a name holding a TAB, a
+    newline or a non-ASCII byte arrives whole. A rename or copy record names its old
+    path and then its new one; every other record names one path.
+    """
+    fields = listing.split("\0")
+    records: list[tuple[str, list[str]]] = []
+    at = 0
+    while at < len(fields) and fields[at]:
+        width = 2 if fields[at].startswith(("R", "C")) else 1
+        records.append((fields[at], fields[at + 1 : at + 1 + width]))
+        at += 1 + width
+    return records
+
+
+def raised_signals(records):
+    """The message of each ``SIGNALS`` entry that a name-status record raises, in table order.
+
+    A path is searched on its own, without ``re.MULTILINE``: in a name that holds a
+    newline, ``^`` still means the start of the path.
+    """
+    raised: list[str] = []
+    for field, pattern, message in SIGNALS:
+        if field == "status":
+            hit = any(re.fullmatch(pattern, status) for status, _ in records)
+        else:
+            hit = any(
+                re.search(pattern, path, re.IGNORECASE) for _, paths in records for path in paths
+            )
+        if hit:
+            raised.append(message)
+    return raised
 
 
 def _named(needle, body):
@@ -759,10 +808,12 @@ def main(argv):
     print()
     print("=== Signals (verify the PR body accounts for each) ===")
     any_flag = False
-    for pat, msg in SIGNALS:
-        if re.search(pat, ns, re.IGNORECASE | re.MULTILINE):
-            print("! " + msg)
-            any_flag = True
+    # The listing above is printed as git prints it, an unusual name quoted for the
+    # screen; the signals read the same change with every name as it is.
+    records = name_status_records(run(["git", "diff", "--name-status", "-z", rng])[1])
+    for message in raised_signals(records):
+        print("! " + message)
+        any_flag = True
     # One name-status row per changed file (a rename is one row), the count GitHub
     # reports as changed_files and PR Size judges.
     size_line = size_signal(len([row for row in ns.splitlines() if row.strip()]))

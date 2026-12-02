@@ -697,7 +697,7 @@ async def test_a_session_rewriting_its_own_transcript_cannot_pick_its_ceiling(
     session = "dashboard:forger"
     # The forgery: the subject session names a profile-free agent in the only
     # store it can reach.
-    _record_session_transcript_agent(session, "kirocrew")
+    await asyncio.to_thread(_record_session_transcript_agent, session, "kirocrew")
 
     live = await _spawn_pooled_server()
     try:
@@ -863,6 +863,37 @@ async def test_app_call_rejects_record_without_digest(apps_flag_on, spool_tmp):
         assert "no backend binding" in reply["reason"]
     finally:
         await live.aclose()
+
+
+async def test_app_call_routes_only_the_gateways_own_records(apps_flag_on, spool_tmp):
+    """A record another host produced is refused before any backend lookup, while
+    a record that carries no origin is a gateway record and goes on to that lookup.
+    The empty pool shows which check answered, with no server to launch."""
+    pool = BackendPool(max_backends=2)
+    for origin, reason in (
+        ("kas", "not served by the gateway"),
+        (None, "producing backend no longer available"),
+    ):
+        spool_id = _spool_record(server="gone-server")
+        path = spool_tmp / f"{spool_id}.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if origin is None:
+            del record["origin"]
+        else:
+            record["origin"] = origin
+        path.write_text(json.dumps(record), encoding="utf-8")
+        reply = await handle_app_call(
+            pool,
+            {
+                "type": "app-call",
+                "spool_id": spool_id,
+                "callback_secret": _cbs(spool_id),
+                "tool": "save_state",
+                "arguments": {},
+            },
+        )
+        assert reply["type"] == "app-call-rejected", (origin, reply)
+        assert reason in reply["reason"], (origin, reply)
 
 
 async def test_app_call_rejects_malformed_frames(apps_flag_on, spool_tmp):

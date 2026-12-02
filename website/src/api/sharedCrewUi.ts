@@ -23,6 +23,9 @@ import {
   type SharedDecision,
 } from './sharedCrew'
 import type { InviteRecord } from './sharedCrewInvites'
+import type { CrewModeResponse } from './sharedCrewMode'
+import { queryClient } from './queryClient'
+import { i18nT } from '../i18n/t'
 
 /** One row of `GET /api/shared-crew/sessions`: a catalog row plus its attribution. */
 export interface SharedCrewSessionItem {
@@ -234,9 +237,27 @@ export function isUnknownPrincipal(p: PublicPrincipal | null | undefined): boole
   return !p || p.kind === 'unknown' || p.id === UNKNOWN_PRINCIPAL_ID
 }
 
-/** The label to show for a principal, or `''` when the caller must say Unknown. */
+/** The mode route's cache key (`useSharedCrewMode`, `sharedCrewKeys.mode`). */
+export const SHARED_CREW_MODE_KEY = ['shared-crew', 'mode'] as const
+
+/** Whether *p* is the Crew owner while this machine's name is all that names them:
+ *  the mode route says so (`owner_label_is_machine`) and lists the owner's
+ *  principal ids (`owner_ids`). Matched by id, never by name, since a teammate
+ *  chooses their own display name. Read from the cache the mode read fills,
+ *  never fetched, as `cachedViewerIds` reads it. */
+export function isOwnerNamedByMachine(p: PublicPrincipal | null | undefined): boolean {
+  if (isUnknownPrincipal(p) || !p || p.display.login) return false
+  const mode = queryClient.getQueryData<CrewModeResponse>(SHARED_CREW_MODE_KEY)
+  return !!mode?.owner_label_is_machine && !!mode.owner_ids?.includes(p.id)
+}
+
+/** The label to show for a principal, or `''` when the caller must say Unknown.
+ *  The owner known only by this machine's name (a host name such as an EC2
+ *  private DNS name, stamped on their messages and sessions) reads "Crew
+ *  owner", as People names them. */
 export function principalName(p: PublicPrincipal | null | undefined): string {
   if (isUnknownPrincipal(p) || !p) return ''
+  if (isOwnerNamedByMachine(p)) return i18nT('sharedCrew.crew_owner')
   return (p.display.name || p.display.login || '').trim()
 }
 

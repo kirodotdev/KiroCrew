@@ -12,24 +12,23 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_crew_log_previous_from_mapping``, ``_crew_log_previous_sid``,
 ``_crew_log_previous_undecided``, ``_detail_render_lock``, ``_eager_spawn_failures``,
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
-``_effort_overlay_clear``, ``_effort_pick_gen``, ``_engine_promoted_model``, ``_fork_lock``, ``_fork_title_spent``,
+``_engine_promoted_model``, ``_fork_lock``, ``_fork_title_spent``,
 ``_hidden_scratch_notice_shown``, ``_human_seen``, ``_last_stop_reason``, ``_lineage_minted``,
 ``_mcp_banner_shown``, ``_mcp_report``,
-``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``, ``_model_pick_gen``,
-``_model_pick_lock``, ``_model_runtime_pick_gen``, ``_model_withheld``,
+``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``,
+``_model_pick_lock``, ``_model_withheld``,
 ``_model_withheld_for``, ``_origin``, ``_pending_discard_conversation_key``,
-``_deferred_model_switch_key``, ``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
+``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
 ``_pending_memory_mode``, ``_pending_model_pick``,
-``_pending_reset_history_key``, ``_prefetch_ttl_task``, ``_project_hook_files_notice_shown``, ``_reasoning_effort``,
+``_pending_reset_history_key``, ``_prefetch_ttl_task``, ``_project_hook_files_notice_shown``,
 ``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
 ``_session_requested_model``,
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
 ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
 ``_title_low_signal``, ``_title_origin``, ``_title_refresh_mark``,
-``_title_retry_pending``, ``_title_task``, ``_titled``, ``_turn_pick_gen``, ``_unconfirmed_creator``,
+``_title_retry_pending``, ``_title_task``, ``_titled``, ``_unconfirmed_creator``,
 ``_welcome_preview``, ``_welcomed_agent``, ``app_agent_owner``, ``backend``,
 ``channel_origin``, ``created_at``, ``cron_run_read_only``, ``executor``, ``forked_from``, ``instance_id``,
-``jev_route``,
 ``remote_slot``, ``served_model``.
 Reads only: ``model``.
 
@@ -107,7 +106,8 @@ def init_session_fields(self: _ChatSlot) -> None:
     """Set this module's slot fields to their defaults (``_ChatSlot.__init__``)."""
     # A private binding until ``bind_transcript`` joins it to a live alias group.
     # Created first: the agent unit (``agent``, ``agent_kind``, ``crew_mode_agent``,
-    # ``workspace``, ``memory_store``) lives in it, with its defaults.
+    # ``workspace``, ``memory_store``) and the model unit (``model``, ``jev_route``,
+    # ``reasoning_effort`` and the pick counters) live in it, with their defaults.
     self._binding = TranscriptBinding()
     # The harness the session was created on (``session_create(backend=...)``),
     # in the stored spelling (``"kiro"``, ``"claude"``, ...); "" = no pick, so the
@@ -138,15 +138,6 @@ def init_session_fields(self: _ChatSlot) -> None:
     # (``dashboard/agent_welcome.py``). Not persisted: it is read again at the
     # next create or pick, and from the first row on the row carries it.
     self._welcome_preview = ("", "", "", "")
-    # Whether the owner asked Jev to pick this turn's model tier
-    # (`decisions.points.model_route`), set by the picker's "Auto (decision model)" entry
-    # and cleared by any concrete pick. A FLAG beside `model`, never a
-    # sentinel inside it: `model` is a provider model id -- it reaches
-    # `session/set_model`, the session allocation and the composer chip -- and
-    # a value no provider advertises would have to be filtered at each of
-    # those, which is one filter per reader and a real breakage the first time
-    # one is missed. The flag leaves `model` meaning exactly what it meant.
-    self.jev_route = False
     # Spawn-time withhold verdict for `model`, and the model id it was
     # computed for. Read through the `model_withheld` property, never these
     # two directly: the pairing is what makes the verdict self-invalidating
@@ -206,20 +197,6 @@ def init_session_fields(self: _ChatSlot) -> None:
     # The served model an engine promotion moved this slot's session onto, for
     # a slot with no pin of its own. "" = none. Written by `engine_fallback`.
     self._engine_promoted_model = ""
-    # Reasoning effort: "" = provider default, else one of
-    # low/medium/high/xhigh/max (``EFFORT_LEVELS`` in ``effort.py``). A live
-    # session applies it as ``session/set_config_option`` on the backends in
-    # ``ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION`` (claude, codex, deepseek, KAS as
-    # ``effortLevel``, pi) and as the ``/effort`` command on kiro-cli.
-    # Every write that changes the level bumps ``_effort_pick_gen`` (see the
-    # property), so a queued session_set_model effort can tell that a newer
-    # choice landed even when that choice returned to the level it saw.
-    self._effort_pick_gen = 0
-    self._reasoning_effort = ""
-    # A Default the effort route recorded with no live clear: the slot's next
-    # spawn removes its model's level from the workspace cli.json, then this
-    # drops (``chat_turn.effort_overlay_mark``). Persisted beside the effort.
-    self._effort_overlay_clear = False
     # Transcript fields can restore display state, never a new private
     # assignment. Only a protected binding or an explicit owner pick clears
     # that admission boundary; this marker is not persisted in the transcript.
@@ -402,14 +379,6 @@ def init_session_fields(self: _ChatSlot) -> None:
     # the caller's authorization and commits the model in one synchronous
     # step. Runtime only: a pick does not survive a gateway restart.
     self._pending_model_pick = None
-    # Set by api_chat_slot_model when the pick arrives while a turn is in
-    # flight: slot.model is already committed, and this names the session the
-    # live session was on, so the turn boundary knows which session still runs
-    # the old model. Consumed by session_control.apply_deferred_model_switch at
-    # the end of that turn (and at the next turn's start as the backstop), which
-    # moves the now-idle session live or arms the deferred reset. Runtime only:
-    # a restart cold-starts on the committed slot.model anyway.
-    self._deferred_model_switch_key = ""
     # Debounced speculative session-creation task (session.eager_spawn).
     # At most one per slot: scheduling a new one cancels the previous, so
     # rapid signals (create + project set) collapse into a single spawn.
@@ -429,25 +398,6 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._slack_channel = ""
     self._slack_thread_ts = ""
     self._pending_thread_parent = None
-    # Explicit model-pick generation. Bumped ONLY by the explicit set-model
-    # surfaces (single-slot pick, bulk switch, provider-switch clear) —
-    # never by the automatic provider backfill — so the fallback restore
-    # probe can tell a genuine user pick (drop sticky state, never
-    # override) from the backfill writing the served fallback into an
-    # unpinned slot (heal and restore). _fallback_pick_gen is the value
-    # snapshotted when the fallback activated.
-    self._model_pick_gen = 0
-    # The pick generation a RUNTIME write produced (the provider-switch clear),
-    # or None. That write bumps _model_pick_gen like a pick does, for the
-    # fallback probe's sake, but nobody chose it: a reader that treats a moved
-    # generation as a person's pick (the Issue Radar crew's triage model
-    # switch) skips a generation that equals this one.
-    self._model_runtime_pick_gen = None
-    # The pick generation the slot's last turn ran under, stamped by
-    # ``_settle_session_model``: a generation past it is a pick made since the
-    # session last ran a turn. Both start at 0, so after a restart the slot's
-    # stored model counts as an older value until a pick moves the generation.
-    self._turn_pick_gen = 0
     # A save thread records a stricter folded line mode for loop-side adoption.
     self._pending_memory_mode = None
     self._app = ""  # App identity tag (App Kit §5.2)

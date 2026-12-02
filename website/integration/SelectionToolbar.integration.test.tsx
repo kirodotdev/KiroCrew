@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import { useRef } from 'react'
 import SelectionToolbar, { useSelectionActions, type SelectionAction } from '../src/components/SelectionToolbar'
+import { pressMouse } from '../src/test/mousePress'
 
 // isTouchDevice gates the touch-only `selectionchange` trigger (mobile selection
 // via long-press + drag handles never fires `mouseup`). Default false so the
@@ -145,7 +146,7 @@ describe('SelectionToolbar', () => {
     act(() => { vi.advanceTimersByTime(60) })
 
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument()
   })
 
@@ -159,7 +160,7 @@ describe('SelectionToolbar', () => {
     act(() => { vi.advanceTimersByTime(60) })
 
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
-    fireEvent.mouseDown(container)
+    pressMouse(container)
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
   })
 
@@ -195,6 +196,7 @@ describe('SelectionToolbar', () => {
     const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
     const prevented = !btn.dispatchEvent(event)
     expect(prevented).toBe(true)
+    fireEvent.mouseUp(btn)
   })
 
   it('renders multiple actions', () => {

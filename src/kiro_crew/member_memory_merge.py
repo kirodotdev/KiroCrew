@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Iterator
 
 from kiro_crew import member_memory_backup
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.sqlite_uri import read_only_uri
 
 if TYPE_CHECKING:
     from kiro_crew.vector_memory import VectorMemoryStore
@@ -92,8 +93,7 @@ def merge_missing_rows(
         raise ValueError("Merging rows back needs a private V2 member store")
     report = MergeReport(applied=apply)
     fresh: dict[str, list[str]] = {}
-    uri = source_db.absolute().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as src:
+    with closing(sqlite3.connect(read_only_uri(source_db), uri=True)) as src:
         src.row_factory = sqlite3.Row
         same_space = _space(src)
         with store._db_lock:

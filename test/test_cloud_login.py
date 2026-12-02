@@ -316,6 +316,8 @@ class TestStartDeviceLogin:
         )
         opened = {}
         monkeypatch.setattr(login, "_browser_open_supported", lambda: True)
+        # A user's own lookup value keeps the faked opener in process on Windows too.
+        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         monkeypatch.setattr(login.webbrowser, "open", lambda u, **_k: opened.update(url=u))
         p = login.start_device_login("i-0abc", "dev", open_browser=True)
         assert p.code == "ABCD-9999"

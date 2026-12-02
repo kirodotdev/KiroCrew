@@ -299,8 +299,7 @@ def build_opener(
     """An opener that verifies TLS and pins redirects.
 
     The one way the callers of THIS module — the embedding-model transfer, the
-    feature-video manifest and clip transfers, the Papyrus (Tectonic) and PPTX
-    Maker (engine archive) app installs, the whisper model and ffmpeg decoder
+    feature-video manifest and clip transfers, the whisper model and ffmpeg decoder
     fetches (``stt.models.stream_pinned_payload``), the update engine's
     manifest and wheel fetch (``wheel_engine_transfer._read_bounded``) and the App
     Kit verified download (``apps.download_sdk``) — make an outbound request. A

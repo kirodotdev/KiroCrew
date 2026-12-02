@@ -144,6 +144,9 @@ export interface Skill {
    *  SKILL.md path.  Empty list means no agent loads it via kiro-cli's
    *  native ``skill://`` loader (it may still load via Kiro Crew text-injection). */
   loaded_by_agents?: string[]
+  /** Other keys the catalog resolves to this row (a qualified `kiro-user/` spelling, or
+   *  the key of a duplicate row folded into it). Absent when there are none. */
+  aliases?: string[]
 }
 
 /** Response shape for GET /api/skills/budget — the control-plane cost data. */
@@ -502,6 +505,10 @@ export interface McpServer {
    *  shared Kiro MCP config the IDE edits, or a provider global), so the row is
    *  inert here; a row disabled in both reads `shared`. `null` when enabled. */
   disabledIn?: 'shared' | 'kirocrew' | null
+  /** On a `kirocrew` row only: the list switched this server off while it ran and its
+   *  launch (command, arguments, env, URL) is unchanged since, so All on may turn it
+   *  back on. A registry install or custom add nobody switched on never has it. */
+  switchedOffWhileOn?: boolean
   /** The file to edit to re-enable a `shared` row, home collapsed to `~`, when
    *  the backend can name it; `null` when it cannot. */
   disabledInFile?: string | null

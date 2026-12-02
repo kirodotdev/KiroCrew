@@ -24,6 +24,7 @@ import { renderWithProviders } from './helpers'
 import { api, type SlackConfigData } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { SlackPanel } from '../pages/settings/SlackPanel'
+import { slackConfigServer } from './slackConfigServer'
 
 /* ── timers ───────────────────────────────────────────────────────────────── */
 
@@ -98,7 +99,10 @@ interface SeedOpts {
 
 /** Install the three Slack API seams and mount the panel. */
 function seed(cfgOver: Partial<SlackConfigData> = {}, opts: SeedOpts = {}) {
-  vi.spyOn(api, 'getSlackConfig').mockResolvedValue(config(cfgOver))
+  const want = opts.save ?? OK
+  // GET answers what the saves stored, as the gateway does: the page shows it.
+  const server = slackConfigServer(config(cfgOver), want as SaveResult)
+  vi.spyOn(api, 'getSlackConfig').mockImplementation(server.get)
 
   const manifest = vi.spyOn(api, 'getSlackManifest')
   if (opts.manifestFails) manifest.mockRejectedValue(new Error('manifest unavailable'))
@@ -106,13 +110,12 @@ function seed(cfgOver: Partial<SlackConfigData> = {}, opts: SeedOpts = {}) {
 
   const save = vi.spyOn(api, 'saveSlackConfig')
   let settle: (v: SaveResult) => void = () => {}
-  const want = opts.save ?? OK
   if (want && typeof want === 'object' && 'reject' in want) {
     save.mockRejectedValue(want.reject)
   } else if (want && typeof want === 'object' && 'pending' in want) {
     save.mockReturnValue(new Promise<SaveResult>(r => { settle = r }))
   } else {
-    save.mockResolvedValue(want as SaveResult)
+    save.mockImplementation(server.put)
   }
 
   const view = renderWithProviders(<SlackPanel />)
@@ -127,6 +130,16 @@ async function hydrated() {
 /** The save button, which only exists on a writable session. */
 function saveBtn() {
   return screen.getByRole('button', { name: 'Save Slack settings' })
+}
+
+/** Type a slash command, so the Save button has a field to store. */
+function editCommand(value = 'crew') {
+  fireEvent.change(screen.getByPlaceholderText('kirocrew'), { target: { value } })
+}
+
+/** The row of the switch named *name*. */
+function switchRow(name: string) {
+  return screen.getByRole('switch', { name }).closest('[data-setting-label]') as HTMLElement
 }
 
 /** Install a clipboard whose `writeText` is observable (happy-dom's is getter-only). */
@@ -437,10 +450,31 @@ describe('SlackPanel tracked channels editor', () => {
   it('sends no tracking edit when the list was not touched', async () => {
     const { save } = seed({ tracking_channels: ['C000KEEP'] })
     await hydrated()
+    editCommand()
     fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ command: 'crew' })
     expect(save.mock.calls[0][0]).not.toHaveProperty('tracking_channels_add')
     expect(save.mock.calls[0][0]).not.toHaveProperty('tracking_channels_remove')
+  })
+
+  it('shows a channel added elsewhere during a save of another field as saved, not as an edit', async () => {
+    const { queryClient, settle } = seed({ tracking_channels: ['C000KEEP'] }, { save: { pending: true } })
+    await hydrated()
+    editCommand()
+    fireEvent.click(saveBtn())
+    // While the save is on its way, a channel is added in Slack and the page reads it.
+    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ tracking_channels: ['C000KEEP', 'C000ELSE'] }))
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['slack-config'] }) })
+    expect(await within(trackRow()).findByText('C000ELSE')).toBeInTheDocument()
+    // The refetch after the save answers the stored command (and Connected, to wait on).
+    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ connected: true, command: 'crew', tracking_channels: ['C000KEEP', 'C000ELSE'] }))
+    await act(async () => { settle(OK) })
+    await screen.findByText('Connected')
+    expect(within(trackRow()).getByText('C000ELSE')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('kirocrew')).toHaveValue('crew')
+    expect(screen.queryByTestId('slack-unsaved')).toBeNull()
+    expect(saveBtn()).toBeDisabled()
   })
 
   it('refuses an ID that is not a channel (a DM or a person)', async () => {
@@ -458,28 +492,272 @@ describe('SlackPanel tracked channels editor', () => {
 /* ── save payload ─────────────────────────────────────────────────────────── */
 
 describe('SlackPanel save payload', () => {
-  it('trims the identity fields, forwards both toggles, and reports success', async () => {
+  it('shows a default changed elsewhere during a save of another default as saved, not as an edit', async () => {
+    vi.spyOn(api, 'chatFolders').mockResolvedValue([])
+    vi.spyOn(api, 'getSlackCodeChannelAgents').mockResolvedValue({ agents: ['builder', 'reviewer'] })
+    const initial = {
+      code_channels: true,
+      code_channel_agents: ['builder', 'reviewer'],
+      code_channel_defaults: { folder: null, agent: 'builder', model: null, reasoning_effort: null },
+    }
+    const { queryClient, save, settle } = seed(initial, { save: { pending: true } })
+    const card = await screen.findByTestId('slack-code-defaults', undefined, { timeout: 5_000 })
+    await act(async () => { fireEvent.click(within(card).getByLabelText('Approval mode')) })
+    const reads = await screen.findByRole('option', { name: 'Reads' })
+    await act(async () => { fireEvent.click(reads) })
+    fireEvent.click(saveBtn())
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ code_channel_defaults: { approval_mode: 'trust_reads' } })
+
+    // A read during the save brings in an agent picked elsewhere.
+    const elsewhere = { ...initial, code_channel_defaults: { ...initial.code_channel_defaults, agent: 'reviewer' } }
+    vi.mocked(api.getSlackConfig).mockResolvedValue(config(elsewhere))
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['slack-config'] }) })
+    await waitFor(() => expect(within(card).getByLabelText('Default agent')).toHaveTextContent('reviewer'))
+    // Connected identifies the read after the save, with both stored defaults.
+    vi.mocked(api.getSlackConfig).mockResolvedValue(config({
+      ...elsewhere, connected: true,
+      code_channel_defaults: { ...elsewhere.code_channel_defaults, approval_mode: 'trust_reads' },
+    }))
+    await act(async () => { settle(OK) })
+    await screen.findByText('Connected')
+    expect(within(card).getByLabelText('Default agent')).toHaveTextContent('reviewer')
+    expect(within(card).getByLabelText('Approval mode')).toHaveTextContent('Reads')
+    expect(screen.queryAllByTestId('slack-unsaved')).toHaveLength(0)
+    expect(saveBtn()).toBeDisabled()
+  })
+
+  it('leaves the helper switch as the gateway has it when a Code channels flip does not send it', async () => {
+    const { save } = seed({
+      code_channel_dispatch: false, code_channel_dispatch_on_enable: true,
+      code_channel_dispatch_overlay: true, code_channel_dispatch_overlay_state: 'pinned',
+    })
+    await hydrated()
+    fireEvent.click(screen.getByRole('switch', { name: 'Code channels' }))
+    const sub = await screen.findByTestId('slack-code-dispatch')
+    expect(within(sub).getByRole('switch', { name: 'Let code channels start helper agents' })).not.toBeChecked()
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ code_channels: true })
+  })
+
+  it('trims the typed fields, sends only them, and reports success', async () => {
     const { save } = seed()
     await hydrated()
 
     fireEvent.change(screen.getByPlaceholderText('U0123ABC456'), { target: { value: '  U000NEW  ' } })
     fireEvent.change(screen.getByPlaceholderText('kirocrew'), { target: { value: ' crew ' } })
-    fireEvent.click(screen.getByRole('switch', { name: 'Phase reactions' }))
-    fireEvent.click(screen.getByRole('switch', { name: 'Show thinking' }))
     fireEvent.click(saveBtn())
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toEqual({
-      owner_id: 'U000NEW',
-      command: 'crew',
-      allowed_enterprise_ids: ['E000ONE'],
-      reactions_enabled: true,
-      show_thinking: true,
-      session_folder: '',
-      auto_link_sessions: false,
-      show_in_session_list: false,
-    })
+    // A field nobody touched is never written: not the org list, not a switch.
+    expect(save.mock.calls[0][0]).toEqual({ owner_id: 'U000NEW', command: 'crew' })
     expect(await screen.findByText('Saved.', undefined, { timeout: 5_000 })).toBeInTheDocument()
+  })
+
+  it('saves a switch the moment it is flipped, with only its own key, and says so', async () => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Phase reactions' }))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ reactions_enabled: true })
+    // "Saved." sits at the switch that saved, and the save bar says nothing.
+    const badge = await within(switchRow('Phase reactions')).findByTestId('slack-switch-saved', undefined, { timeout: 5_000 })
+    expect(badge).toHaveTextContent('Saved.')
+    expect(badge).toHaveAttribute('role', 'status')
+    expect(screen.getAllByTestId('slack-switch-saved')).toHaveLength(1)
+    expect(within(screen.getByTestId('slack-save-bar')).queryByText(/Saved/)).toBeNull()
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Show thinking' }))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    expect(save.mock.calls[1][0]).toEqual({ show_thinking: true })
+    // The badge moves to the switch flipped last.
+    expect(await within(switchRow('Show thinking')).findByTestId('slack-switch-saved', undefined, { timeout: 5_000 })).toBeInTheDocument()
+    expect(within(switchRow('Phase reactions')).queryByTestId('slack-switch-saved')).toBeNull()
+    // The switches stored themselves: nothing on the page waits for Save.
+    expect(screen.queryByTestId('slack-unsaved')).toBeNull()
+    expect(saveBtn()).toBeDisabled()
+  })
+
+  it('never shows "Saved." beside "Not saved yet": a flip with a field typed says Saved at the switch', async () => {
+    const { save } = seed()
+    await hydrated()
+    editCommand()
+    fireEvent.click(screen.getByRole('switch', { name: 'Show thinking' }))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ show_thinking: true })
+    expect(await within(switchRow('Show thinking')).findByTestId('slack-switch-saved', undefined, { timeout: 5_000 })).toHaveTextContent('Saved.')
+    const bar = screen.getByTestId('slack-save-bar')
+    expect(within(bar).getByTestId('slack-unsaved')).toHaveTextContent('Not saved yet')
+    expect(within(bar).queryByText(/Saved\./)).toBeNull()
+    // The bar says which changes wait for Save, furthest from the button.
+    expect(bar.lastElementChild).toBe(within(bar).getByTestId('slack-save-how'))
+    expect(within(bar).getByTestId('slack-save-how')).toHaveTextContent('Switches are saved when you flip them. This button saves everything else.')
+    expect(saveBtn()).toBeEnabled()
+  })
+
+  it('keeps Save disabled on an untouched form and enables it once a field is edited', async () => {
+    seed()
+    await hydrated()
+    expect(saveBtn()).toBeDisabled()
+    editCommand()
+    expect(saveBtn()).toBeEnabled()
+    editCommand('kirocrew')
+    expect(saveBtn()).toBeDisabled()
+  })
+
+  it('hides the save bar pill while a field typed after a Save waits for the next one', async () => {
+    const { save } = seed()
+    await hydrated()
+    editCommand()
+    fireEvent.click(saveBtn())
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    const bar = screen.getByTestId('slack-save-bar')
+    expect(await within(bar).findByText('Saved.', undefined, { timeout: 5_000 })).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText('U0123ABC456'), { target: { value: 'U000NEXT' } })
+    expect(within(bar).getByTestId('slack-unsaved')).toBeInTheDocument()
+    expect(within(bar).queryByText('Saved.')).toBeNull()
+  })
+
+  it('marks a typed field "Not saved yet" at the field and beside Save until it is saved', async () => {
+    const { save } = seed()
+    await hydrated()
+    expect(screen.queryByTestId('slack-unsaved')).toBeNull()
+
+    fireEvent.change(screen.getByPlaceholderText('kirocrew'), { target: { value: 'crew' } })
+    // One mark under the field, one beside the Save button.
+    const marks = screen.getAllByTestId('slack-unsaved')
+    expect(marks).toHaveLength(2)
+    expect(marks[0]).toHaveTextContent('Not saved yet')
+    expect(screen.getByPlaceholderText('kirocrew').closest('[data-setting-label]')).toContainElement(marks[0])
+    expect(screen.getByTestId('slack-save-bar')).toContainElement(marks[1])
+    expect(screen.getByTestId('slack-save-bar').className).toContain('sticky')
+    // Nothing was written yet.
+    expect(save).not.toHaveBeenCalled()
+
+    fireEvent.click(saveBtn())
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByTestId('slack-unsaved')).toBeNull())
+    expect(screen.getByPlaceholderText('kirocrew')).toHaveValue('crew')
+  })
+
+  it('takes a switch back when its save fails, so it never reads as applied', async () => {
+    const { save } = seed({}, { save: { reject: new Error(JSON.stringify({ error: 'config.json is corrupt' })) } })
+    await hydrated()
+
+    const toggle = screen.getByRole('switch', { name: 'Show thinking' })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText('config.json is corrupt')).toBeInTheDocument()
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'))
+    // The failure is kept in view with the Save bar.
+    expect(screen.getByTestId('slack-save-bar').className).toContain('sticky')
+  })
+
+  it('keeps a typed field, still marked, when its save fails', async () => {
+    seed({}, { save: { reject: new Error(JSON.stringify({ error: 'command must be alphanumeric/-/_ and at most 32 chars' })) } })
+    await hydrated()
+
+    fireEvent.change(screen.getByPlaceholderText('kirocrew'), { target: { value: 'bad command' } })
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('command must be alphanumeric/-/_ and at most 32 chars')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('kirocrew')).toHaveValue('bad command')
+    expect(screen.getAllByTestId('slack-unsaved')).toHaveLength(2)
+  })
+
+  it('shows what the gateway uses after a save, not what was sent, when config.local.json decides the key', async () => {
+    // config.local.json pins Show thinking on: the save writes config.json, and
+    // the gateway keeps answering the pinned value.
+    const { save } = seed({ show_thinking: true })
+    await hydrated()
+    // Every read answers the same content as the first: nothing in force changed.
+    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ show_thinking: true }))
+    const reads = vi.mocked(api.getSlackConfig).mock.calls.length
+
+    const toggle = screen.getByRole('switch', { name: 'Show thinking' })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ show_thinking: false })
+    await waitFor(() => expect(vi.mocked(api.getSlackConfig).mock.calls.length).toBeGreaterThan(reads))
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  it('ends on the last flip when an earlier flip of the same switch fails', async () => {
+    const { save } = seed()
+    await hydrated()
+    save.mockRejectedValueOnce(new Error('network down'))
+
+    const toggle = screen.getByRole('switch', { name: 'Show thinking' })
+    fireEvent.click(toggle) // on: this save fails
+    fireEvent.click(toggle) // off
+    fireEvent.click(toggle) // on
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(3))
+    // One at a time, in click order.
+    expect(save.mock.calls.map(c => c[0])).toEqual([{ show_thinking: true }, { show_thinking: false }, { show_thinking: true }])
+    await waitFor(async () => expect((await api.getSlackConfig()).show_thinking).toBe(true))
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.queryByTestId('slack-unsaved')).toBeNull()
+  })
+
+  it('takes back only the switch whose save failed when two were flipped', async () => {
+    const { save } = seed()
+    await hydrated()
+    save.mockRejectedValueOnce(new Error('network down'))
+
+    const thinking = screen.getByRole('switch', { name: 'Show thinking' })
+    const reactions = screen.getByRole('switch', { name: 'Phase reactions' })
+    fireEvent.click(thinking) // this save fails
+    fireEvent.click(reactions)
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(thinking).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(reactions).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  it('keeps the form, with a notice, when a later read of the config fails', async () => {
+    const { queryClient } = seed()
+    await hydrated()
+    fireEvent.change(screen.getByPlaceholderText('kirocrew'), { target: { value: 'mine' } })
+    fireEvent.change(screen.getByPlaceholderText('E0123ABC456'), { target: { value: 'E000TYPED' } })
+    vi.mocked(api.getSlackConfig).mockRejectedValue(new Error('down'))
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['slack-config'] }) })
+
+    expect(await screen.findByText(/Cannot load Slack config/)).toBeInTheDocument()
+    // The typed field, and the text typed into a list's add box, are still there.
+    expect(screen.getByPlaceholderText('kirocrew')).toHaveValue('mine')
+    expect(screen.getByPlaceholderText('E0123ABC456')).toHaveValue('E000TYPED')
+    expect(screen.getAllByTestId('slack-unsaved')).toHaveLength(2)
+  })
+
+  it('turning the folder switch back on stores the saved name, not one typed and not saved', async () => {
+    const { save } = seed({ session_folder: 'Inbox' })
+    await hydrated()
+    fireEvent.change(screen.getByPlaceholderText('Slack'), { target: { value: 'Typed' } })
+
+    const toggle = screen.getByRole('switch', { name: 'File sessions in a different folder' })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByPlaceholderText('Slack')).not.toBeInTheDocument())
+    fireEvent.click(toggle)
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    expect(save.mock.calls[1][0]).toEqual({ session_folder: 'Inbox' })
+    // The typed name is still an edit that waits for Save, and says so.
+    await waitFor(() => expect(screen.getByPlaceholderText('Slack')).toHaveValue('Typed'))
+    expect(screen.getAllByTestId('slack-unsaved')).toHaveLength(2)
+  })
+
+  it('shows a change made elsewhere when the config is read again, and keeps a field being edited', async () => {
+    // A second browser tab (or the CLI) turned Phase reactions on and renamed the command.
+    const { queryClient } = seed()
+    await hydrated()
+    fireEvent.change(screen.getByPlaceholderText('kirocrew'), { target: { value: 'mine' } })
+    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ reactions_enabled: true, command: 'theirs', owner_id: 'U000THEIRS' }))
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['slack-config'] }) })
+
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Phase reactions' })).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.getByPlaceholderText('U0123ABC456')).toHaveValue('U000THEIRS')
+    // The field being edited keeps the edit, still marked.
+    expect(screen.getByPlaceholderText('kirocrew')).toHaveValue('mine')
+    expect(screen.getAllByTestId('slack-unsaved')).toHaveLength(2)
   })
 
   it('keeps an owner ID edited while the save was in flight', async () => {
@@ -487,14 +765,14 @@ describe('SlackPanel save payload', () => {
     await hydrated()
     // The refetch after the save answers a changed config (now connected)
     // that still holds the owner ID loaded before the save.
-    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ connected: true }))
-    fireEvent.click(screen.getByRole('switch', { name: 'Show thinking' }))
+    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ connected: true, command: 'crew' }))
+    fireEvent.change(screen.getByPlaceholderText('kirocrew'), { target: { value: 'crew' } })
     fireEvent.click(saveBtn())
     fireEvent.change(screen.getByPlaceholderText('U0123ABC456'), { target: { value: 'U0DURINGSAVE' } })
     await act(async () => { settle(OK) })
     await waitFor(() => expect(vi.mocked(api.getSlackConfig).mock.calls.length).toBeGreaterThan(1))
-    // A reseed would run in the effect of the render that shows Connected, and
-    // findBy flushes effects before it resolves.
+    // The form takes the refetch in the effect of the render that shows
+    // Connected, and findBy flushes effects before it resolves.
     await screen.findByText('Connected')
     expect(screen.getByPlaceholderText('U0123ABC456')).toHaveValue('U0DURINGSAVE')
   })
@@ -502,16 +780,15 @@ describe('SlackPanel save payload', () => {
   it('does not resend an owner ID the last save stored', async () => {
     const { save } = seed()
     await hydrated()
-    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ owner_id: 'U000NEW' }))
     fireEvent.change(screen.getByPlaceholderText('U0123ABC456'), { target: { value: 'U000NEW' } })
     fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
     expect(save.mock.calls[0][0]).toMatchObject({ owner_id: 'U000NEW' })
     await screen.findByText('Saved.', undefined, { timeout: 5_000 })
-    fireEvent.click(screen.getByRole('switch', { name: 'Show thinking' }))
+    fireEvent.change(screen.getByPlaceholderText('kirocrew'), { target: { value: 'crew' } })
     fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
-    expect(save.mock.calls[1][0]).not.toHaveProperty('owner_id')
+    expect(save.mock.calls[1][0]).toEqual({ command: 'crew' })
   })
 
   it('keeps a bot token typed during the first token save in its editor', async () => {
@@ -559,16 +836,15 @@ describe('SlackPanel save payload', () => {
     expect(screen.getByLabelText('Slack app token')).toHaveValue('xapp-during')
   })
 
-  it('shows the channel name in an unnamed folder once the save lands', async () => {
-    const { settle } = seed({}, { save: { pending: true } })
+  it('shows the channel name in an unnamed folder once the switch is saved on', async () => {
+    const { save } = seed()
     await hydrated()
-    vi.mocked(api.getSlackConfig).mockResolvedValue(config({ connected: true }))
     fireEvent.click(screen.getByRole('switch', { name: 'File sessions in a different folder' }))
-    fireEvent.click(saveBtn())
-    await act(async () => { settle(OK) })
-    // A reseed from this refetch (no folder stored) would hide the field.
-    await screen.findByText('Connected')
-    expect(screen.getByPlaceholderText('Slack')).toHaveValue('Slack')
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ session_folder: 'Slack' })
+    // The gateway stored the channel's own name for the blank one: the field shows it.
+    await waitFor(() => expect(screen.getByPlaceholderText('Slack')).toHaveValue('Slack'))
+    expect(screen.queryByTestId('slack-unsaved')).toBeNull()
   })
 
   it('leaves the owner out of a save that did not edit it, so a claim confirmed meanwhile stays', async () => {
@@ -591,10 +867,9 @@ describe('SlackPanel save payload', () => {
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByText('Lists conversations that start in Slack with your other sessions.')).toBeInTheDocument()
     fireEvent.click(toggle)
-    fireEvent.click(saveBtn())
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ show_in_session_list: true })
+    expect(save.mock.calls[0][0]).toEqual({ show_in_session_list: true })
   })
 
   it('shows a stored on as on and saves it turned off', async () => {
@@ -604,10 +879,9 @@ describe('SlackPanel save payload', () => {
     const toggle = screen.getByRole('switch', { name: 'Show Slack conversations in the session list' })
     expect(toggle).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(toggle)
-    fireEvent.click(saveBtn())
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ show_in_session_list: false })
+    expect(save.mock.calls[0][0]).toEqual({ show_in_session_list: false })
   })
 
   it.each([false, undefined])('shows a stored %s as off', async (stored) => {
@@ -627,23 +901,20 @@ describe('SlackPanel save payload', () => {
     expect(screen.getByText('Posts every new dashboard chat to your Slack DM with the bot.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('switch', { name: 'Connect new sessions to Slack automatically' }))
     expect(screen.queryByText('Auto-connect target')).not.toBeInTheDocument()
-    fireEvent.click(saveBtn())
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ auto_link_sessions: true })
-    expect(save.mock.calls[0][0]).not.toHaveProperty('auto_link_channel')
+    expect(save.mock.calls[0][0]).toEqual({ auto_link_sessions: true })
   })
 
-  it('falls back to the channel name when the folder is on but unnamed', async () => {
-    const { save } = seed()
+  it('falls back to the channel name when a saved folder name is cleared', async () => {
+    const { save } = seed({ session_folder: 'Inbox' })
     await hydrated()
 
-    fireEvent.click(screen.getByRole('switch', { name: 'File sessions in a different folder' }))
-    expect(screen.getByPlaceholderText('Slack')).toHaveValue('')
+    fireEvent.change(screen.getByPlaceholderText('Slack'), { target: { value: '  ' } })
     fireEvent.click(saveBtn())
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ session_folder: 'Slack' })
+    expect(save.mock.calls[0][0]).toEqual({ session_folder: 'Slack' })
   })
 
   it('derives the folder toggle from a stored name and saves an edited one', async () => {
@@ -661,16 +932,22 @@ describe('SlackPanel save payload', () => {
     expect(save.mock.calls[0][0]).toMatchObject({ session_folder: 'Team Inbox' })
   })
 
-  it('keeps the folder name out of the payload once the toggle is switched off', async () => {
+  it('stores no folder once the toggle is switched off, and the name again when it goes back on', async () => {
     const { save } = seed({ session_folder: 'Inbox' })
     await hydrated()
 
-    fireEvent.click(screen.getByRole('switch', { name: 'File sessions in a different folder' }))
-    expect(screen.queryByPlaceholderText('Slack')).not.toBeInTheDocument()
-    fireEvent.click(saveBtn())
-
+    const toggle = screen.getByRole('switch', { name: 'File sessions in a different folder' })
+    fireEvent.click(toggle)
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).toMatchObject({ session_folder: '' })
+    expect(save.mock.calls[0][0]).toEqual({ session_folder: '' })
+    await waitFor(() => expect(screen.queryByPlaceholderText('Slack')).not.toBeInTheDocument())
+    // The flip's "Saved." is at its switch.
+    await within(switchRow('File sessions in a different folder')).findByTestId('slack-switch-saved', undefined, { timeout: 5_000 })
+
+    // The page kept the name the gateway no longer has.
+    fireEvent.click(toggle)
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    expect(save.mock.calls[1][0]).toEqual({ session_folder: 'Inbox' })
   })
 
   it('sends pasted credentials and confirms they were verified with Slack', async () => {
@@ -726,10 +1003,13 @@ describe('SlackPanel save payload', () => {
   })
 
   it('reports a restart-only save when nothing was verified', async () => {
-    seed({}, { save: { ok: true, restart_required: true, verify_warning: '' } })
+    const { save } = seed({}, { save: { ok: true, restart_required: true, verify_warning: '' } })
     await hydrated()
 
+    editCommand()
     fireEvent.click(saveBtn())
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ command: 'crew' })
     expect(
       await screen.findByText('Saved. Restart the gateway to apply.', undefined, { timeout: 5_000 }),
     ).toBeInTheDocument()
@@ -755,8 +1035,10 @@ describe('SlackPanel save payload', () => {
   it('retires an earlier token save Reconnect offer once an owner change needs a restart', async () => {
     const { save } = seed({}, { save: { ok: true, restart_required: false, reconnect_required: true, verify_warning: '' } })
     await hydrated()
+    editCommand()
     fireEvent.click(saveBtn())
     expect(await screen.findByTestId('slack-reconnect-save-row', undefined, { timeout: 5_000 })).toBeInTheDocument()
+    expect(save.mock.calls[0][0]).toEqual({ command: 'crew' })
 
     save.mockResolvedValue({ ok: true, restart_required: true, reconnect_required: false, verify_warning: '' })
     fireEvent.change(screen.getByPlaceholderText('U0123ABC456'), { target: { value: 'U000OTHER' } })
@@ -826,12 +1108,15 @@ describe('SlackPanel save payload', () => {
   })
 
   it('disables the button and reads Saving… while the write is in flight', async () => {
-    const { settle } = seed({}, { save: { pending: true } })
+    const { settle, save } = seed({}, { save: { pending: true } })
     await hydrated()
 
+    editCommand()
     fireEvent.click(saveBtn())
     const pendingBtn = await screen.findByRole('button', { name: 'Saving…' }, { timeout: 5_000 })
     expect(pendingBtn).toBeDisabled()
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toEqual({ command: 'crew' })
 
     await act(async () => { settle(OK) })
     expect(await screen.findByText('Saved.', undefined, { timeout: 5_000 })).toBeInTheDocument()
@@ -845,6 +1130,7 @@ describe('SlackPanel save failure', () => {
     seed({}, { save: { reject: new Error(JSON.stringify({ error: 'bot credential rejected by Slack' })) } })
     await hydrated()
 
+    editCommand()
     fireEvent.click(saveBtn())
     expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
       'bot credential rejected by Slack',
@@ -856,6 +1142,7 @@ describe('SlackPanel save failure', () => {
     seed({}, { save: { reject: new Error(body) } })
     await hydrated()
 
+    editCommand()
     fireEvent.click(saveBtn())
     expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(body)
   })
@@ -864,6 +1151,7 @@ describe('SlackPanel save failure', () => {
     seed({}, { save: { reject: new Error('502 Bad Gateway') } })
     await hydrated()
 
+    editCommand()
     fireEvent.click(saveBtn())
     expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent('502 Bad Gateway')
   })
@@ -872,6 +1160,7 @@ describe('SlackPanel save failure', () => {
     seed({}, { save: { reject: 'connection reset' } })
     await hydrated()
 
+    editCommand()
     fireEvent.click(saveBtn())
     expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
       'Save failed. Is the gateway running?',
@@ -882,6 +1171,7 @@ describe('SlackPanel save failure', () => {
     seed({}, { save: { reject: new Error('502 Bad Gateway') } })
     await hydrated()
 
+    editCommand()
     fireEvent.click(saveBtn())
     const alert = await screen.findByRole('alert', undefined, { timeout: 5_000 })
     expect(alert).toHaveTextContent('502 Bad Gateway')
@@ -965,6 +1255,7 @@ describe('SlackPanel Reconnect', () => {
     seed({}, { save: { ok: true, restart_required: false, reconnect_required: true, verify_warning: '' } })
     vi.spyOn(api, 'reconnectSlack').mockResolvedValue({ connected: true, connect_error: 'workspace_switch_needs_restart' })
     await hydrated()
+    editCommand()
     fireEvent.click(saveBtn())
     expect(await screen.findByTestId('slack-reconnect-save-row', undefined, { timeout: 5_000 })).toBeInTheDocument()
 
@@ -984,6 +1275,7 @@ describe('SlackPanel Reconnect', () => {
     fireEvent.click(headerReconnect())
     expect(await screen.findByText('Connected to Slack.', undefined, { timeout: 5_000 })).toBeInTheDocument()
 
+    editCommand()
     fireEvent.click(saveBtn())
     expect(await screen.findByTestId('slack-reconnect-save-row', undefined, { timeout: 5_000 })).toBeInTheDocument()
     expect(screen.queryByText('Connected to Slack.')).not.toBeInTheDocument()
@@ -1029,6 +1321,7 @@ describe('SlackPanel Reconnect', () => {
 
     // A later config-only save does not hide the reminder.
     save.mockResolvedValue({ ok: true, restart_required: false, reconnect_required: false, verify_warning: '' })
+    editCommand()
     fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
     expect(screen.getByTestId('slack-reconnect-save-row')).toBeInTheDocument()
@@ -1065,6 +1358,7 @@ describe('SlackPanel Reconnect', () => {
     seed({}, { save: { ok: true, restart_required: true, reconnect_required: true, verify_warning: '' } })
     await hydrated()
 
+    editCommand()
     fireEvent.click(saveBtn())
     expect(await screen.findByText('Saved. Click Reconnect to apply.', undefined, { timeout: 5_000 })).toBeInTheDocument()
     expect(screen.getByText('The slash command applies after a gateway restart.')).toBeInTheDocument()
@@ -1147,9 +1441,14 @@ describe('SlackPanel setup wizard', () => {
     await waitFor(() => expect(shown).toHaveAttribute('data-step', 'bot_token'))
     expect(save).toHaveBeenCalledTimes(1)
     expect(save.mock.calls[0][0]).toEqual({ command: 'kirocrew-jdoe' })
+    // The form shows the command the wizard stored, as saved, and a later save
+    // of the form does not write the older one back.
+    await waitFor(() => expect(screen.getByPlaceholderText('kirocrew')).toHaveValue('kirocrew-jdoe'))
+    expect(screen.queryByTestId('slack-unsaved')).toBeNull()
+    fireEvent.change(screen.getByPlaceholderText('U0123ABC456'), { target: { value: 'U000NEW' } })
     fireEvent.click(saveBtn())
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
-    expect(save.mock.calls[1][0]).toMatchObject({ command: 'kirocrew-jdoe' })
+    expect(save.mock.calls[1][0]).toEqual({ owner_id: 'U000NEW' })
   })
 
   it('stays open after Slack connects, so the test step is reachable', async () => {

@@ -23,7 +23,8 @@
     ]
   },
   "permissions": {
-    "api": ["/api/apps/auto-research"]
+    "api": ["/api/apps/auto-research", "=/api/knowledge/ingest", "=/api/artifacts"],
+    "agentTurns": true
   },
   "ui": {
     "pages": [

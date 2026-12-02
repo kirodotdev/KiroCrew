@@ -21,6 +21,10 @@ from sage_lib import results
 from sage_lib import review_driver as D
 from sage_lib import store
 
+from kiro_crew.apps.builtins.code_review_sage.tests.backend_routes_helpers import (
+    _load_routes_module,
+)
+
 
 def _worker_response(task: str, record: dict) -> str:
     """The bounded JSON envelope a reviewer returns, echoing its issued capability.
@@ -196,10 +200,9 @@ class TestSilentRunIsStillRecordedReviewed(unittest.TestCase):
         An earlier version of this test re-implemented the comparison locally,
         which passed with the bug still present — it was testing the mirror.
         """
-        from backend import routes
         return (bool(rec.get("deep_reviewed")) and bool(rec.get("post_ok"))
                 and (rec.get("posted_comments") or 0)
-                >= routes._posting_expected(rec))
+                >= _load_routes_module()._posting_expected(rec))
 
     def test_a_silent_review_counts_as_reviewed(self):
         self.assertTrue(self._indexed({

@@ -170,6 +170,11 @@ def never_fires_warning(schedule: CronSchedule) -> str:
     return ""
 
 
+def never_fires_fix_hint(job_id: str) -> str:
+    """How to give the job *job_id*, whose cron matches no date, a schedule that runs."""
+    return f"change it with: kirocrew cron update {job_id} --cron <expression>"
+
+
 def raised_interval_warning(requested: object, schedule: CronSchedule) -> str:
     """A one-line caveat when *schedule* runs less often than the interval asked for, else ``""``.
 
@@ -797,7 +802,15 @@ def _next_cron_boundary_ts(job: CronJob, now: float) -> float | None:
         if key in _BAD_CRON_WARNED or len(_BAD_CRON_WARNED) < _BAD_CRON_WARNED_MAX:
             if _BAD_CRON_WARNED.get(key) != val:
                 _BAD_CRON_WARNED[key] = val
-                logger.warning("Bad cron %r for job %s: %r", sched.cron_expr, job.id, exc)
+                if isinstance(exc, CroniterBadDateError):
+                    logger.warning(
+                        "Bad cron %r for job %s: it matches no calendar date, so the job never runs; %s",
+                        sched.cron_expr,
+                        job.id,
+                        never_fires_fix_hint(job.id),
+                    )
+                else:
+                    logger.warning("Bad cron %r for job %s: %r", sched.cron_expr, job.id, exc)
         else:
             if not _BAD_CRON_REFUSED[0]:
                 logger.warning("Bad cron warn-once memo is full; further jobs are not logged")

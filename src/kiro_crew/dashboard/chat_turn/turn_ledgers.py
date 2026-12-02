@@ -13,6 +13,7 @@ from kiro_crew.dashboard.chat_delivery import (
     attachment_meta,
 )
 from kiro_crew.dashboard.chat_utils import RecoveryPayload
+from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.slot_queue_repository import PROMPT_HOOKS_RAN_META, stamp_source_channels
 from kiro_crew.wakatime.heartbeats import CADENCE_MIN_INTERVAL_SECS
@@ -191,6 +192,9 @@ def _queue_recovery(
     if turn._expansions_off:
         # The same holds for a tap's mentions: the retry keeps them as text.
         _recovery_meta[EXPANSIONS_OFF_META_KEY] = True
+    if turn._text_injected:
+        # And for text the person did not write: the retry is injected context too.
+        _recovery_meta[TEXT_INJECTED_META_KEY] = True
     if turn._turn_start_background:
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody
         # waits on its retry either, so the retry starts BACKGROUND too.

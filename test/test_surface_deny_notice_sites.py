@@ -217,7 +217,7 @@ class TestEveryRejectOnTheseSurfacesIsSteered:
 
     def test_every_webhook_deny_code_has_a_true_host_notice(self):
         # Every SEL error code the webhook's deny branch can record maps to a
-        # notice; ``hook_deny`` reads the gate's own reason instead.
+        # notice; ``hook_deny`` and ``spec_hook`` read the hook's own reason instead.
         src = (_SRC / "dashboard/handlers/hooks.py").read_text(encoding="utf-8")
         body = src.split("async def _run_hook_inner(", 1)[1]
         literals = re.findall(r"deny_error = (\"[a-z_]+\")", body) + re.findall(
@@ -225,7 +225,7 @@ class TestEveryRejectOnTheseSurfacesIsSteered:
         )
         codes = {ast.literal_eval(m) for m in literals}
         assert len(codes) >= 5, f"the scan found only {codes} -- guard is stale"
-        assert codes - {"hook_deny"} == set(_WEBHOOK_DENY_NOTICE), codes
+        assert codes - {"hook_deny", "spec_hook"} == set(_WEBHOOK_DENY_NOTICE), codes
 
 
 class TestWebhookDenyNotice:

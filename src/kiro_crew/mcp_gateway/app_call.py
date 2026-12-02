@@ -44,7 +44,7 @@ import uuid
 from typing import Any, Mapping, Optional
 
 from kiro_crew.json_line import parse_json_object_line
-from kiro_crew.mcp_apps_render import load_spool
+from kiro_crew.mcp_apps_render import SPOOL_ORIGIN_GATEWAY, load_spool
 from kiro_crew.mcp_caller import CallerContext, new_tenant_nonce
 from kiro_crew.mcp_gateway.apps import AUDIENCE_APP, visibility_allows
 from kiro_crew.sel import SecurityEventLog
@@ -395,6 +395,17 @@ async def handle_app_call(pool: Any, frame: dict[str, Any]) -> dict[str, Any]:
             session_key=session_key,
         )
 
+    # Only a render this gateway produced is called back through it. Another
+    # host's record names a server this gateway does not serve for that
+    # session, so routing it here could reach the wrong connection.
+    if record.get("origin", SPOOL_ORIGIN_GATEWAY) != SPOOL_ORIGIN_GATEWAY:
+        return _rejected(
+            "app is not served by the gateway",
+            spool_id=spool_id,
+            server=server if isinstance(server, str) else "",
+            tool=tool_name,
+            session_key=session_key,
+        )
     if not isinstance(server, str) or not server:
         return _rejected("spool record has no server", spool_id=spool_id, tool=tool_name)
     if not isinstance(pool_digest, str) or not pool_digest:

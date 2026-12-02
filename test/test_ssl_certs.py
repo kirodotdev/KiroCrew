@@ -11,7 +11,7 @@ import pytest
 from conftest import forget_env_at_teardown
 from kiro_crew import _ssl_compat
 from kiro_crew._ssl_compat import _CA_CANDIDATES, _ensure_ssl_certs
-from kiro_crew.testing.module_table import patched_sys_modules
+from kiro_crew.testing.module_table import load_private_copy, patched_sys_modules
 
 # The provenance markers, one per exported variable. The names are a contract
 # (a successor reads them from an environment a predecessor wrote), so they
@@ -250,9 +250,8 @@ class TestEnsureSslCerts:
         assert "/etc/pki/tls/certs/ca-bundle.crt" in _CA_CANDIDATES
         assert "/etc/ssl/certs/ca-certificates.crt" in _CA_CANDIDATES
 
-    def test_cli_invokes_ensure_ssl_certs(self):
-        """Reloading cli.py must trigger _ensure_ssl_certs()."""
-        import importlib
+    def test_cli_invokes_ensure_ssl_certs(self, monkeypatch):
+        """Importing cli.py must trigger _ensure_ssl_certs()."""
         from unittest.mock import MagicMock
         from unittest.mock import patch as _patch
 
@@ -262,9 +261,7 @@ class TestEnsureSslCerts:
             _patch("kiro_crew._ssl_compat._ensure_ssl_certs", mock_fn),
             _patch("kiro_crew._llama_lib_path.drop_inherited_lib_path", mock_drop),
         ):
-            import kiro_crew.cli
-
-            importlib.reload(kiro_crew.cli)
+            load_private_copy("kiro_crew.cli", "_ssl_certs_probe_cli", monkeypatch)
         mock_fn.assert_called()
 
     def test_macos_injects_system_trust(self, monkeypatch, tmp_path):
@@ -394,15 +391,13 @@ class TestEnsureSslCerts:
         assert _ssl_compat._TRUSTSTORE_INJECTED is False
         assert "falling back" in caplog.text
 
-    def test_gatewayd_invokes_ensure_ssl_certs(self):
+    def test_gatewayd_invokes_ensure_ssl_certs(self, monkeypatch):
         """The separate gateway process must install process-local trust."""
-        import importlib
-
         mock_fn = MagicMock()
         with patch("kiro_crew._ssl_compat._ensure_ssl_certs", mock_fn):
-            import kiro_crew.mcp_gateway.gatewayd
-
-            importlib.reload(kiro_crew.mcp_gateway.gatewayd)
+            load_private_copy(
+                "kiro_crew.mcp_gateway.gatewayd", "_ssl_certs_probe_gatewayd", monkeypatch
+            )
         mock_fn.assert_called()
 
     def test_context_trust_uses_openssl_ca_count(self, monkeypatch):

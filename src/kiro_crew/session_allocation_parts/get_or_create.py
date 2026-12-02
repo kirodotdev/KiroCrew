@@ -1738,6 +1738,7 @@ async def _get_or_create_impl(
                 if replay_needed and provider_label != constants.provider_label_default:
                     owner._session_map.clear_sid(key)
                 self._install_work_dir_claim_probe(key, provider)
+                session.registering_task = asyncio.current_task()
                 self._sessions[key] = session
                 if _reservation is not None:
                     self.forget_starting_agent(key, _reservation)
@@ -1847,6 +1848,7 @@ async def _get_or_create_impl(
                 # wait, so doing it under _lock does not invert lock order.
                 await session.semaphore.acquire()
                 session.turn_owner = asyncio.current_task()
+                session.registering_task = None
                 self._deps.inc_session_created()
                 result = (provider, True, resumed)
     except BaseException:

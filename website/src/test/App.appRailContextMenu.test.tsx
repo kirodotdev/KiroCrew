@@ -36,6 +36,7 @@ import App from '../App'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
 import { api } from '../api/client'
 import { APP_NAV_HIDDEN_KEY } from '../lib/appNavHidden'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 /** The page on screen at /chat. It registers the leave guard the tests flip. */
 const leaveGuard = vi.hoisted(() => ({ allow: true }))
@@ -246,6 +247,7 @@ describe('sidebar Apps rows: right-click menu', () => {
       expect(within(details).queryByTestId('app-rail-menu-update-badge')).toBeNull()
     })
     expect(menuLabelsOn('Reg Demo')).toEqual(['Details', 'Unpin'])
+    await waitForMenuFocusRestore()
   })
 
   it('shows a failed registry read in the open menu, with an Ask the agent item the notice describes', async () => {
@@ -262,6 +264,7 @@ describe('sidebar Apps rows: right-click menu', () => {
       .toHaveAccessibleDescription('Failed to load registry')
     expect(itemLabels(menu)).toEqual(['Details', 'Unpin', 'Ask the agent'])
     expect(within(menu).queryByTestId('app-rail-menu-update-badge')).toBeNull()
+    await waitForMenuFocusRestore()
   })
 
   it('Details opens the detail page without starting an update, and stays put when the page on screen refuses to be left', async () => {

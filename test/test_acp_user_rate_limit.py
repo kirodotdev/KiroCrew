@@ -128,3 +128,88 @@ def test_other_throttles_keep_the_provider_wording(frame, backend, lead):
     out = _format_acp_error(frame, backend=backend)
     assert out.startswith(lead)
     assert "switch to a different model in the picker" in out
+
+
+class _Sessions:
+    """The one read ``user_rate_limit_pauses_background`` makes of a session manager."""
+
+    def __init__(self, backend):
+        self._backend = backend
+
+    def _configured_bg_backend_raw(self):
+        return self._backend
+
+
+_PAUSE_SECS = 60.0  # the minute USER_RATE_LIMIT_TEXT tells the user to wait
+
+
+def _clocked(monkeypatch, start=1000.0):
+    from kiro_crew.acp import user_rate_limit_errors as urle
+
+    now = [start]
+    monkeypatch.setattr(urle, "monotonic", lambda: now[0], raising=False)
+    return now
+
+
+def _pauses(backend) -> bool:
+    import importlib
+    import importlib.util
+
+    name = "kiro_crew.agent_sdk.user_rate_limit_pause"
+    assert importlib.util.find_spec(name) is not None, "no reader for the per-user pause"
+    reader = importlib.import_module(name).user_rate_limit_pauses_background
+    return bool(reader(_Sessions(backend)))
+
+
+@pytest.mark.parametrize("backend", ["kas", ""], ids=["kas", "kiro-cli"])
+def test_a_per_user_frame_pauses_background_one_liners_for_a_minute(monkeypatch, backend):
+    now = _clocked(monkeypatch)
+    with pytest.raises(AcpError):
+        _raise_acp_error(_REASON_AND_WORDING, backend=backend)
+    assert _pauses(backend)
+    now[0] += 30.0
+    with pytest.raises(AcpError):
+        _raise_acp_error(_REASON_ONLY, backend=backend)  # a later frame restarts the minute
+    now[0] += _PAUSE_SECS - 0.5
+    assert _pauses(backend)
+    now[0] += 0.5
+    assert not _pauses(backend)
+
+
+def test_no_pause_before_any_frame(monkeypatch):
+    _clocked(monkeypatch)
+    assert not _pauses("kas")
+
+
+@pytest.mark.parametrize(
+    "frame", [_PROVIDER_THROTTLE, _KAS_PLAIN_THROTTLE], ids=["provider", "kas-plain"]
+)
+def test_a_plain_throttle_does_not_pause_background_one_liners(monkeypatch, frame):
+    _clocked(monkeypatch)
+    with pytest.raises(AcpError) as raised:
+        _raise_acp_error(frame, backend="kas")
+    assert raised.value.throttle and not raised.value.user_rate_limit
+    assert not _pauses("kas")
+
+
+def test_the_pause_holds_only_for_a_kiro_background_runtime(monkeypatch):
+    _clocked(monkeypatch)
+    with pytest.raises(AcpError):
+        _raise_acp_error(_REASON_AND_WORDING, backend="kas")
+    assert _pauses("kas")
+    assert not _pauses("claude")
+    assert not _pauses(None)  # unreadable
+
+
+def test_a_per_user_frame_on_another_harness_starts_no_pause(monkeypatch):
+    _clocked(monkeypatch)
+    with pytest.raises(AcpError):
+        _raise_acp_error(_REASON_AND_WORDING, backend="claude")
+    assert not _pauses("kas")
+
+
+def test_the_pause_is_the_minute_the_user_is_told_to_wait():
+    from kiro_crew.acp import user_rate_limit_errors as urle
+
+    assert getattr(urle, "USER_RATE_LIMIT_PAUSE_SECS", None) == _PAUSE_SECS
+    assert "Wait a minute" in urle.USER_RATE_LIMIT_TEXT

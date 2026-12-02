@@ -39,35 +39,6 @@ def _temps(directory: Path) -> list[str]:
     return sorted(p.name for p in directory.iterdir() if ".tmp" in p.name)
 
 
-def test_mochi_queue_write_survives_a_contended_rename(tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.mochi import queue_file as qf
-
-    path = tmp_path / "queue.json"
-    with replace_sharing_violation(match="queue.json", times=2) as sim:
-        qf.write_queue_atomic(path, {"tasks": []})  # type: ignore[typeddict-item]
-
-    assert sim["n"] == 3
-    assert json.loads(path.read_text("utf-8")) == {"tasks": []}
-    assert _temps(tmp_path) == []
-
-
-def test_mochi_queue_write_removes_its_temp_when_the_hold_outlasts_the_retry(
-    tmp_path: Path,
-) -> None:
-    from kiro_crew.apps.builtins.mochi import queue_file as qf
-
-    path = tmp_path / "queue.json"
-    path.write_text('{"tasks": ["old"]}', encoding="utf-8")
-    with (
-        replace_sharing_violation(match="queue.json", times=aw._REPLACE_MAX_ATTEMPTS),
-        pytest.raises(PermissionError),
-    ):
-        qf.write_queue_atomic(path, {"tasks": []})  # type: ignore[typeddict-item]
-
-    assert json.loads(path.read_text("utf-8")) == {"tasks": ["old"]}
-    assert _temps(tmp_path) == []
-
-
 def test_weixin_state_write_survives_a_contended_rename(tmp_path: Path) -> None:
     from kiro_crew.weixin import client
 
@@ -93,19 +64,6 @@ def test_weixin_state_write_removes_its_temp_when_the_hold_outlasts_the_retry(
         client._atomic_json_write(path, {"token": "new"})
 
     assert not path.exists()
-    assert _temps(tmp_path) == []
-
-
-def test_mochi_activity_log_write_survives_a_contended_rename(tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.mochi import activity_log as al
-
-    path = tmp_path / "activity.json"
-    store = {"date": "2026-11-02", "entries": []}
-    with replace_sharing_violation(match="activity.json", times=2) as sim:
-        assert al._write_store(path, store) is True  # type: ignore[arg-type]
-
-    assert sim["n"] == 3
-    assert json.loads(path.read_text("utf-8")) == store
     assert _temps(tmp_path) == []
 
 
@@ -287,10 +245,7 @@ _CONVERTED: list[tuple[str, str]] = [
     ("eval/tasks.py", "_write_record"),
     ("memory_provider/migration.py", "_atomic_write"),
     ("apps/builtins/auto_improvement/backend/store.py", "write_json_atomic"),
-    ("apps/builtins/mochi/queue_file.py", "write_queue_atomic"),
-    ("apps/builtins/mochi/activity_log.py", "_write_store"),
     ("apps/builtins/crew_companion/store.py", "_save_locked"),
-    ("apps/builtins/design_tweak/backend/request_state.py", "atomic_write_json"),
     ("apps/builtins/code_review_sage/sage_lib/store.py", "atomic_write_locked"),
     ("weixin/client.py", "_atomic_json_write"),
     ("embeddings_download.py", "_install_file"),

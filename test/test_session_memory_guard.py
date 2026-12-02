@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -703,3 +704,33 @@ class TestPass:
 
         asyncio.run(scenario())
         assert started == [1]
+
+
+def _refuse_pidfd_open(pid: int) -> int:
+    raise OSError(38, "pidfd_open refused")  # ENOSYS, as a pre-5.3 kernel answers
+
+
+# One plain `sleep` child serves both cases; where `sleep` is a script the helper falls
+# back to an interpreter, and the group keeps those starts on one worker.
+@pytest.mark.xdist_group(name="memory_guard_real_children")
+def test_the_stop_gate_says_yes_only_where_the_pinned_terminator_ends_a_process(
+    tmp_path: Path,
+) -> None:
+    """``can_stop_trees`` picks the notice, and ``terminate_pids_pinned``, which ``stop``
+    hands the tree to, keeps it: on every host a real process handed to the terminator
+    ends exactly when the gate says trees can be stopped, with ``pidfd_open`` refused
+    first (the child must survive) and then as the host has it."""
+    proc = subprocess.Popen(spawn_test_helpers.plain_sleeper_argv(60), cwd=tmp_path)
+    try:
+        start = platform_compat.get_process_start_id(proc.pid)
+        assert start
+        with pytest.MonkeyPatch.context() as refused:
+            refused.setattr(_process_group_supervisor, "_pidfd_open", _refuse_pidfd_open)
+            ended = platform_compat.terminate_pids_pinned([(proc.pid, start)], grace_secs=0.0)
+            assert session_memory_guard.can_stop_trees() is (ended == 1)
+        ended = platform_compat.terminate_pids_pinned([(proc.pid, start)], grace_secs=0.0)
+        assert session_memory_guard.can_stop_trees() is (ended == 1)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)

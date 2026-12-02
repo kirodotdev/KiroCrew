@@ -184,6 +184,12 @@ class TestSubagentPostToolUseHook:
         assert output == redacted[:2000]
         assert response["truncated"] is True
         assert response["output_length"] == len(redacted)
+        # The spec's own hooks get the same redacted text, uncut.
+        assert post_calls[0].kwargs["extra_hooks_tool_response"] == {
+            "output": redacted,
+            "truncated": False,
+            "output_length": len(redacted),
+        }
 
     @pytest.mark.asyncio
     async def test_post_tool_use_no_hook_store_is_noop(self) -> None:

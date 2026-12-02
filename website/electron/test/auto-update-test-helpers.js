@@ -56,6 +56,9 @@ function makeDeps(opts = {}) {
     getFlavor: () => "stable",
     stopGateway: async () => {},
     osPlatform,
+    // Pinned to the universal feed so a darwin test does not follow the arch
+    // of the machine running it. A test of the default resolution deletes it.
+    macDistArch: "",
     resourcesPath,
     // Stubbed so the writable-vs-read-only axis is decided by the test, not by
     // whatever the host filesystem happens to allow.

@@ -97,6 +97,14 @@ async def api_key_sign_in_applies_off_loop(environ: Mapping[str, str]) -> bool:
     return await asyncio.to_thread(api_key_sign_in_applies, environ)
 
 
+async def api_key_waits_on_sign_out_off_loop(environ: Mapping[str, str]) -> bool:
+    """:func:`kiro_crew.auth.bridge.api_key_waits_on_sign_out` on a worker thread."""
+    # Deferred: see the module docstring (boot-path and cryptography gates).
+    from kiro_crew.auth.bridge import api_key_waits_on_sign_out
+
+    return await asyncio.to_thread(api_key_waits_on_sign_out, environ)
+
+
 async def answer_get_access_token() -> dict:
     """Build the ``_kiro/auth/getAccessToken`` response from Crew's vault.
 

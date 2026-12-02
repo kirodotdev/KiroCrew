@@ -112,9 +112,13 @@ export function useArtifactDetailPageComments({
     return { anchor, line: coords?.line, column: coords?.column, prefix: derived.prefix, suffix: derived.suffix, startOffset: derived.startOffset, endOffset: derived.endOffset }
   }, [isMarkdown, sourceContent, previewRef])
 
-  const invalidateComments = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: ['artifact-comments', slug] })
-  }, [queryClient, slug])
+  const invalidateCommentsOf = useCallback((forSlug: string) => {
+    queryClient.invalidateQueries({ queryKey: ['artifact-comments', forSlug] })
+  }, [queryClient])
+  const invalidateComments = useCallback(() => invalidateCommentsOf(slug), [invalidateCommentsOf, slug])
+  // The artifact on screen now, for a write that settles after the route moved on.
+  const slugRef = useRef(slug)
+  useEffect(() => { slugRef.current = slug }, [slug])
   // Last failed comment write (post/reply/resolve/review/reopen/delete/edit).
   // Rendered via ErrorNotice near the top of the page; cleared by the next
   // successful write or by dismissal.
@@ -130,11 +134,16 @@ export function useArtifactDetailPageComments({
   // show in the other until staleness (~30s). Announce every local mutation
   // and refetch on announcements from other windows — comments mirror
   // immediately in both directions.
-  const invalidateAndAnnounce = useCallback(() => {
-    setCommentActionError(null)
-    invalidateComments()
-    announceCommentsChanged(slug)
-  }, [invalidateComments, slug])
+  // A pending write is handed the LATEST options on every render, so a settle callback
+  // that read `slug` would act on the artifact on screen when the write settles. Each write
+  // records the artifact it started on (`onMutate`) and settles on that one.
+  const startedOn = () => slug
+  const invalidateAndAnnounce = useCallback((forSlug: string) => {
+    if (slugRef.current === forSlug) setCommentActionError(null)
+    invalidateCommentsOf(forSlug)
+    announceCommentsChanged(forSlug)
+  }, [invalidateCommentsOf])
+  const settledOk = (_data: unknown, _vars: unknown, forSlug: string) => invalidateAndAnnounce(forSlug)
   useEffect(() => {
     if (!slug) return
     return onCommentsChanged(slug, invalidateComments)
@@ -145,42 +154,48 @@ export function useArtifactDetailPageComments({
   // invalidation is centralized. Errors invalidate locally only (safety-net
   // refetch) — a failed mutation didn't change server state, so there's
   // nothing for other windows to sync.
-  const onMutErr = useCallback((e: unknown) => {
-    setCommentActionError((errMessage(e) || i18nT('components.errorBoundary.something_went_wrong')))
-    invalidateComments()
-  }, [invalidateComments])
+  const onMutErr = useCallback((e: unknown, forSlug: string) => {
+    if (slugRef.current === forSlug) setCommentActionError((errMessage(e) || i18nT('components.errorBoundary.something_went_wrong')))
+    invalidateCommentsOf(forSlug)
+  }, [invalidateCommentsOf])
+  const settledErr = (e: unknown, _vars: unknown, forSlug: string | undefined) => onMutErr(e, forSlug ?? slug)
   const postCommentMut = useMutation({
     mutationFn: (vars: { text: string; scope?: string; anchor?: object }) => api.postArtifactComment(slug, vars),
-    onSuccess: invalidateAndAnnounce, onError: onMutErr,
+    onMutate: startedOn, onSuccess: settledOk, onError: settledErr,
   })
   // The composer's own post: its refusal is reported INSIDE the box (text kept,
   // retry offered), so it does not also raise the page's failure banner — one
   // failure, one notice, and the raw server reason stays out of the page.
   const postAnchoredMut = useMutation({
     mutationFn: (vars: { text: string; scope?: string; anchor?: object }) => api.postArtifactComment(slug, vars),
-    onSuccess: invalidateAndAnnounce, onError: invalidateComments,
+    onMutate: startedOn, onSuccess: settledOk, onError: (_e, _vars, forSlug) => invalidateCommentsOf(forSlug ?? slug),
   })
   const replyCommentMut = useMutation({
     mutationFn: (vars: { parentId: string; text: string }) => api.replyArtifactComment(slug, vars.parentId, { text: vars.text }),
-    onSuccess: (_d: unknown, vars: { parentId: string; text: string }) => {
+    onMutate: startedOn,
+    onSuccess: (_d: unknown, vars: { parentId: string; text: string }, forSlug: string) => {
       // The reply itself succeeded — announce it immediately so other windows
       // mirror it, regardless of what the follow-up reopen does.
-      invalidateAndAnnounce()
+      invalidateAndAnnounce(forSlug)
       // Replying to a resolved thread auto-reopens it. A second
       // announce picks up the status change; a reopen failure only refetches
-      // locally (the reply was already announced above).
-      const parent = durableComments.find(c => c.id === vars.parentId)
+      // locally (the reply was already announced above). Once the page moved on, the
+      // thread is read from the cache of the artifact the reply was made on.
+      const thread = slugRef.current === forSlug
+        ? durableComments
+        : queryClient.getQueryData<{ comments: ArtifactComment[] }>(['artifact-comments', forSlug])?.comments ?? []
+      const parent = thread.find(c => c.id === vars.parentId)
       if (parent && parent.status === 'resolved') {
-        api.reopenComment(slug, vars.parentId).then(invalidateAndAnnounce).catch(onMutErr)
+        api.reopenComment(forSlug, vars.parentId).then(() => invalidateAndAnnounce(forSlug)).catch(e => onMutErr(e, forSlug))
       }
     },
-    onError: onMutErr,
+    onError: settledErr,
   })
-  const resolveCommentMut = useMutation({ mutationFn: (id: string) => api.resolveComment(slug, id), onSuccess: invalidateAndAnnounce, onError: onMutErr })
-  const markReviewCommentMut = useMutation({ mutationFn: (id: string) => api.markCommentReview(slug, id), onSuccess: invalidateAndAnnounce, onError: onMutErr })
-  const reopenCommentMut = useMutation({ mutationFn: (id: string) => api.reopenComment(slug, id), onSuccess: invalidateAndAnnounce, onError: onMutErr })
-  const removeCommentMut = useMutation({ mutationFn: (id: string) => api.deleteArtifactComment(slug, id), onSuccess: invalidateAndAnnounce, onError: onMutErr })
-  const editCommentMut = useMutation({ mutationFn: (vars: { id: string; text: string }) => api.editArtifactComment(slug, vars.id, { text: vars.text }), onSuccess: invalidateAndAnnounce, onError: onMutErr })
+  const resolveCommentMut = useMutation({ mutationFn: (id: string) => api.resolveComment(slug, id), onMutate: startedOn, onSuccess: settledOk, onError: settledErr })
+  const markReviewCommentMut = useMutation({ mutationFn: (id: string) => api.markCommentReview(slug, id), onMutate: startedOn, onSuccess: settledOk, onError: settledErr })
+  const reopenCommentMut = useMutation({ mutationFn: (id: string) => api.reopenComment(slug, id), onMutate: startedOn, onSuccess: settledOk, onError: settledErr })
+  const removeCommentMut = useMutation({ mutationFn: (id: string) => api.deleteArtifactComment(slug, id), onMutate: startedOn, onSuccess: settledOk, onError: settledErr })
+  const editCommentMut = useMutation({ mutationFn: (vars: { id: string; text: string }) => api.editArtifactComment(slug, vars.id, { text: vars.text }), onMutate: startedOn, onSuccess: settledOk, onError: settledErr })
 
   // Doc-level add (from the sidebar) — works for ALL kinds, including
   // HTML/widget where in-iframe text selection isn't reachable.
@@ -242,10 +257,15 @@ export function useArtifactDetailPageComposer({
   const quoteOf = useCallback((a: PendingAnchor) => a.anchor, [])
   const quoteOnly = useCallback((anchor: string): PendingAnchor => ({ anchor }), [])
   // A composer post refused after its box was closed: the page's comment
-  // failure banner says so (the draft waits in the store).
+  // failure banner says so (the draft waits in the store). The notice names a passage of
+  // the artifact the post was made on, and the post's own submit holds this callback, so
+  // its `slug` is that artifact: once the route moved on, the notice is not shown.
+  const slugRef = useRef(slug)
+  useEffect(() => { slugRef.current = slug }, [slug])
   const onRefusedAfterClose = useCallback((quote: string) => {
+    if (slugRef.current !== slug) return
     setCommentActionError(i18nT('components.selectionToolbar.comment_post_failed_closed', { quote }))
-  }, [setCommentActionError])
+  }, [setCommentActionError, slug])
   // The shared composer wiring (pending/staged anchors, external selection,
   // highlight, draft mirror + guard). The draft store is per artifact, per
   // passage — the same record the side panel uses for this artifact, so a draft

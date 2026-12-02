@@ -280,7 +280,7 @@ _SAFE_SSH_URL_RE = re.compile(
 # the `.match` calls in the blob handler a value like "main\n" passes -- and this feeds
 # git argv. Same defect class as the catalog-side coordinate patterns; this is the blob
 # handler's ref instance. (The class is wider than this file: other `$`-anchored
-# request-path patterns exist elsewhere, e.g. papyrus's GIT_URL_RE.) The `path` grammar
+# request-path patterns exist elsewhere.) The `path` grammar
 # is `_SAFE_PATH_RE`, imported from the registry facade: the owner-tier prewarm applies
 # the same object to a declared path before caching it, so the two cannot drift.
 _SAFE_REF_RE = re.compile(r"^[A-Za-z0-9._/-]+\Z")

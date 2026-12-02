@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import InfoTip, { HOVER_LEAVE_GRACE_MS, HOVER_OPEN_DELAY_MS } from '../components/InfoTip'
+import { pressMouse } from './mousePress'
 
 const TIP_W = 300 // matches tipW in InfoTip's pos()
 
@@ -268,7 +269,7 @@ describe('InfoTip', () => {
     fireEvent.pointerLeave(tip, { pointerType: 'mouse' })
     settle()
     expect(screen.getByRole('tooltip')).toBe(tip)
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 
@@ -289,7 +290,7 @@ describe('InfoTip', () => {
     fireEvent.pointerLeave(tip, { pointerType: 'mouse' })
     settle()
     expect(screen.getByRole('tooltip')).toBeInTheDocument() // pinned: leaving does not close
-    fireEvent.mouseDown(document.body) // unpin
+    pressMouse(document.body) // unpin
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 
@@ -368,7 +369,7 @@ describe('InfoTip', () => {
     render(<InfoTip text="Tip content" />)
     fireEvent.click(trigger())
     expect(screen.getByRole('tooltip')).toBeInTheDocument()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 

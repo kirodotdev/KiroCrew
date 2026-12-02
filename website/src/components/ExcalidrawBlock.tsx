@@ -79,7 +79,7 @@ export const ExcalidrawBlock = memo(function ExcalidrawBlock({
     // rather than a fallback — and says nothing about what happened. The header
     // names the situation; the source stays available but stops dominating.
     return (
-      <div className={className}>
+      <div data-fills-bubble="" className={className}>
         <div className="w-full rounded-md border border-border bg-bg-elevated p-3">
           {/* The renderer threw (a caught exception). The block holds no draft —
               the raw source below is read-only — so the hand-off is on. */}
@@ -96,7 +96,7 @@ export const ExcalidrawBlock = memo(function ExcalidrawBlock({
     )
   }
 
-  return <div ref={ref} className={className} />
+  return <div ref={ref} data-fills-bubble="" className={className} />
 })
 
 export default ExcalidrawBlock

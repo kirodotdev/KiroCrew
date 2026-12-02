@@ -35,12 +35,12 @@ def by_default() -> bool:
 def start_problem() -> str | None:
     """Why config keeps the relay from starting, or ``None``. Loads the relay client."""
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.relay_client.lease import lease_url_problem
+    from kiro_crew.relay_client.lease import lease_service_url_problem
     from kiro_crew.relay_client.provider import RelaySettings
 
     settings = RelaySettings.from_config(KiroCrewConfig.load())
     # The URL first, as the start does: with one set, the Region is not used.
-    url_problem = lease_url_problem(settings.lease_url) if settings.lease_url else None
+    url_problem = lease_service_url_problem(settings.lease_url) if settings.lease_url else None
     if url_problem:
         return f"tunnel.relay_lease_url: {url_problem}"
     problem = settings.lease_region_problem()

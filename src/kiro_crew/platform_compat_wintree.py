@@ -196,6 +196,7 @@ class _PendingWindowsTreeCleanup:
         "raw_root_pin",
         "retire_app_tracking",
         "job",
+        "earlier_failed_pass",
     )
 
     def __init__(
@@ -216,6 +217,9 @@ class _PendingWindowsTreeCleanup:
         # The root's Job object, kept by ``apply_job_limits``. Every descendant
         # is in it, so ending it reaches members the parent-PID walk cannot.
         self.job: int | None = None
+        # Set by every drain pass that starts, so a pass that finds it set knows
+        # an earlier pass on this tree ended without retiring it.
+        self.earlier_failed_pass = False
 
 
 _PENDING_WINDOWS_TREE_CLEANUPS: dict[tuple[int, int], _PendingWindowsTreeCleanup] = {}
@@ -508,6 +512,8 @@ def _advance_owned_windows_tree(
     try:
         if state.retired:
             return True, False
+        earlier_failed_pass = state.earlier_failed_pass
+        state.earlier_failed_pass = True
         try:
             result = _drain_windows_process_tree(state)
         except _WindowsTreeOverflow:
@@ -545,6 +551,18 @@ def _advance_owned_windows_tree(
             if job is not None:
                 close_process_handle(job)
             completed_here = True
+            # Counts only, never a path or command line. WARNING after a pass that
+            # ended without retiring the tree, so its close shows by default.
+            logger.log(
+                logging.WARNING if earlier_failed_pass else logging.DEBUG,
+                "windows tree retired: root=%d members_scanned=%d members_signalled=%d "
+                "job_ended=%s earlier_failed_pass=%s",
+                state.root_pid,
+                len(state.handles),
+                len(state.signalled),
+                job is not None,
+                earlier_failed_pass,
+            )
             handles_to_close = tuple(state.handles.values())
             # The state remains locked and charged until all pins close.
             for handle in handles_to_close:

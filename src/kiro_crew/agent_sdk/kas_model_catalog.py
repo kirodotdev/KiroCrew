@@ -50,6 +50,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew import model_registry
+from kiro_crew.agent_sdk import engine_sign_in
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
 logger = logging.getLogger(__name__)
@@ -164,16 +165,13 @@ def catalog_rows_from_session(resp: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-#: :func:`vault_identity`'s default: the machine mode a NEW spawn would get.
-_CONFIGURED: Any = object()
-
-
-def vault_identity(machine: object = _CONFIGURED) -> str:
-    """The vault identity fingerprint now; ``""`` when empty or unreadable.
+def vault_identity(machine: object = engine_sign_in.CONFIGURED) -> str:
+    """The account key of the engine's sign-in now; ``""`` when there is none or it cannot be read.
 
     Blocking (reads the vault); call off the loop. Never raises. The one read
-    both the KAS harness's stamp (``acp/harness/kas.py``, ``SessionExtras.vault_identity``)
-    and the picker's match go through. On a workload-identity host it is the
+    both the KAS harness's stamp (:func:`spawn_identity`) and the picker's match go
+    through: :func:`engine_sign_in.engine_sign_in`'s ``identity``. A stored sign-in
+    gives the vault identity fingerprint; on a workload-identity host it is the
     workload's own key, and the vault is not read.
 
     In KAS machine mode (``agent_sdk/kas_machine.py``) the rows are keyed by the token
@@ -181,23 +179,22 @@ def vault_identity(machine: object = _CONFIGURED) -> str:
     harness's stamp passes *machine*, the settings its process was started with
     (``None`` for Crew's own sign-in), so a retained engine keeps recording under the
     file it still reads after the configuration changes; the picker leaves it out
-    and matches the configured file.
+    and matches the configured file, or the ``KIRO_API_KEY`` a new chat signs in with.
     """
-    from kiro_crew import workload_identity
-    from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+    return engine_sign_in.engine_sign_in(machine, warn=False).identity
 
-    if machine is _CONFIGURED:
-        machine = configured_machine_auth()
-    key = getattr(machine, "catalog_identity", "")
-    if isinstance(key, str) and key:
-        return key
-    if workload_identity.active():
-        return workload_identity.catalog_identity()
-    # Deferred: kiro_crew.auth pulls the ``cryptography`` wheel, which must not
-    # load on the session drivers' import path (see kiro_crew.acp.kas_host_auth).
-    from kiro_crew.auth.bridge import vault_identity_fingerprint
 
-    return vault_identity_fingerprint()
+def spawn_identity(harness: object) -> str:
+    """The account key a request on *harness*'s process goes out under.
+
+    The key the launch handed that process when it signs in with ``KIRO_API_KEY``
+    (``KasHarness.spawn_api_key_identity``), else :func:`vault_identity` under the
+    machine settings of the same launch. Blocking; never raises.
+    """
+    keyed = getattr(harness, "spawn_api_key_identity", "")
+    if isinstance(keyed, str) and keyed:
+        return keyed
+    return vault_identity(getattr(harness, "spawn_machine_auth", None))
 
 
 def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> bool:

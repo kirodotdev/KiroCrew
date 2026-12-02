@@ -1,7 +1,7 @@
 """The if/elif chain that decides how a dashboard turn ends (``_turn_ending_chain``): the leaked
 tool-call notice, the L1 infrastructure retry, the promise-only and false-blocker recoveries,
-the spent-budget, progress-claim and deferred follow-up notices, and the compaction-dropped
-leak card."""
+the spent-budget, progress-claim and deferred follow-up notices, the compaction-dropped
+leak card, and the step-limit card."""
 
 from __future__ import annotations
 
@@ -24,12 +24,14 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.hooks import HOOK_EVENT_STOP
+from kiro_crew.messaging.empty_turn_copy import STEP_LIMIT_TURN_NOTICE
 from kiro_crew.recovery.ladder import L1_TOOL_CALL, InfraError, default_ladder
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         STOP_REASON_CANCELLED,
         STOP_REASON_END_TURN,
+        STOP_REASON_MAX_TURN_REQUESTS,
         SYNTHETIC_RECOVERY_KIND,
         ReplayFamily,
         background_wake_absent,
@@ -657,6 +659,18 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
             "Any raw `<invoke>` text above is that leak, not a reply.",
             "msg msg-info",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_TOOL_CALL_LEAKED_AT_COMPACTION),
+        )
+    # The backend cut the turn at its per-turn request cap. Every arm above
+    # gates on end_turn, and the empty-response ladder skips this reason, so
+    # without this card the turn ends with no word. An error row, as the turn
+    # ceiling's card is, so the chat offers its Continue; nothing is re-queued,
+    # since a continue would spend another full cap of model requests.
+    if _stop_reason == STOP_REASON_MAX_TURN_REQUESTS:
+        slot.append(
+            "error",
+            STEP_LIMIT_TURN_NOTICE,
+            "msg msg-err",
+            meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_TURN_STEP_LIMIT),
         )
     # Whether this turn lands. The consumption record in _turn_persist_and_settle
     # reads this, and the success record in _turn_context_usage counts the turn;

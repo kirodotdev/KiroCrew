@@ -343,10 +343,11 @@ async def test_a_frame_or_a_held_tab_is_blocked_but_not_signed() -> None:
 
 @pytest.mark.asyncio
 async def test_every_request_to_a_sign_in_host_is_failed_and_others_continue() -> None:
-    relay = Relay()
-    guard = _guard(relay, Provider())
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
     await guard.on_event(TAB, SID, _request(f"https://{IDP}/me.json", "XHR"))
     await guard.on_event(TAB, SID, _request("https://app.example.com/a.css", "Stylesheet"))
+    assert provider.asked == []
     assert relay.methods("Fetch.failRequest") == [
         {"requestId": "R2", "errorReason": "BlockedByClient"}
     ]
@@ -554,18 +555,16 @@ async def test_two_tabs_bouncing_together_share_one_sign_and_both_reopen() -> No
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_to_another_listed_host_gets_no_cookies() -> None:
-    # The agent opened example.com; it 302s to app.example.com (listed, never signed),
-    # which bounces to sign-in. Another site gets nothing.
+async def test_a_page_fetch_to_sign_in_is_still_only_blocked() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
-    guard.begin(TAB, "https://example.com/")
-    hop = _redirect("https://app.example.com/x")
-    hop["params"]["request"]["url"] = "https://example.com/"
-    await guard.on_event(TAB, SID, hop)
-    await guard.on_event(TAB, SID, _redirect())
+    guard.begin(TAB, PAGE)
+    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    await guard.on_event(TAB, SID, _request(f"https://{IDP}/me.json", "Fetch"))
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    assert relay.methods("Fetch.failRequest") == [
+        {"requestId": "R2", "errorReason": "BlockedByClient"}
+    ]
 
 
 @pytest.mark.asyncio

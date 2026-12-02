@@ -27,8 +27,8 @@
  *     translation and would only add catalog noise.
  *   - Non-allowlisted props (`className`, `href`, `value`, `type`, …) — these
  *     are identifiers/markup, and translating one silently breaks behaviour.
- *   - `src/pages/scenes/**` (decorative), `**\/*.test.tsx` (assertions must keep
- *     matching literal English), and the i18n module itself.
+ *   - `**\/*.test.tsx` (assertions must keep matching literal English), and
+ *     the i18n module itself.
  *
  * ## Why a standalone `t` and not `useTranslation()`
  * Inserting a hook into ~250 components cannot be done mechanically: strings
@@ -143,7 +143,6 @@ const TRANSLATABLE_PROPS = new Set([
 /** Paths excluded wholesale — see the skip rules in the header comment. */
 const EXCLUDED = [
   'src/i18n/',
-  'src/pages/scenes/',
   'src/test/',
   'src/app-sdk/shared-modules',
   'src/model_registry.json',

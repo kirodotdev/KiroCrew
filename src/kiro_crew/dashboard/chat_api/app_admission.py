@@ -317,8 +317,14 @@ async def _app_send_refused(
         return True
     if existing is not None and not getattr(existing, "_app", ""):
         return False
+    own = existing is not None and getattr(existing, "_app", "") == request_app
     return await app_names_bot(
-        request_app, agent, getattr(existing, "agent_kind", ""), "chat_send", key
+        request_app,
+        agent,
+        getattr(existing, "agent_kind", ""),
+        "chat_send",
+        key,
+        stamped_agent=getattr(existing, "agent", "") if own else "",
     )
 
 
@@ -362,7 +368,7 @@ def _app_cancel_denied(
         # is held to that session at the point of use, as an app is below.
         from kiro_crew.dashboard.sandboxed_internal_caller import rebound_refusal
 
-        return rebound_refusal(request, target_key)
+        return rebound_refusal(request, target_key, slot)
     if target_key == own_session_key(slot):
         return None
     audit_app_slot_denial(

@@ -27,6 +27,7 @@
 import { mkdirSync } from 'node:fs'
 
 import { json } from './lib/boot-api.mjs'
+import { screenshotRetryingCaptureFailure } from './lib/screenshot-retry.mjs'
 import { openTranscriptHarness } from './lib/transcript-harness.mjs'
 
 const OUT = process.argv[2] || '../temp-screenshots/mcp-app-message-rows'
@@ -116,7 +117,7 @@ for (const theme of ['light', 'dark']) {
     check(!body.includes(BANNER_OPEN), `${name} ${theme}: the machine envelope is stripped`)
     check(!body.includes(BANNER_CLOSE), `${name} ${theme}: the end banner is stripped too`)
     const file = `${OUT}/${name}-${theme}.png`
-    await h.page.screenshot({ path: file, fullPage: false })
+    await screenshotRetryingCaptureFailure(h.page, { path: file, fullPage: false })
     console.log(`wrote ${file}`)
   }
 }

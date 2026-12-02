@@ -168,9 +168,10 @@ class CronJob:
     last_run_ts: float | None = None
     last_status: str | None = None  # "ok" | "error"
     last_error: str | None = None
-    # Which model failure ``last_error`` is, read from the error's own transport
-    # tags, never from its text: "throttle", "capacity" (the model was unavailable
-    # on the backend), or "" for any other failure and for a run that succeeded.
+    # Which kind of failure ``last_error`` is, never read from its text: from the
+    # error's own transport tags, "throttle" or "capacity" (the model was
+    # unavailable on the backend); "never_started" when the job callback returned
+    # with ``run_never_started`` set; "" for any other failure and for a success.
     last_error_kind: str = ""
     created_ts: float = 0.0
     delete_after_run: bool = False
@@ -311,8 +312,19 @@ class CronJob:
     # and make the next manifest change skip the job.
     app_manifest_digest: str = ""
     silent: bool = False  # suppress auto-delivery; agent sends via send_message
+    # The caption a result post in Slack or a chat channel starts with, used as
+    # written in place of the default ``Cron: <name>`` line: ``None`` keeps that
+    # default, ``""`` posts no caption. Failure messages, reminders and the
+    # dashboard notification keep their own titles.
+    header: str | None = None
     session_key: str = ""  # session that created this job (for scoped removal)
     person_owner_key: str = ""  # session_key MCP cron_add saw as a live person's tab
+    # The app whose job made this one, kept when the maker is released (its job
+    # removed, or its run's history deleted) and ``session_key`` is cleared. Written
+    # only at that release, and only when the maker chain is an app's; cleared by the
+    # owner's ``cron adopt``. Read by the app caller limit, the fire-time no-agent
+    # rule and session control. No create or update path takes it. "" = none.
+    released_app_origin: str = ""
     # The Bot that made this job through ``cron_add`` and the Profile approval mode
     # it held then (``cron_service.owner_grant``). Read at each fire together with
     # the Bot's live Profile, so the job never runs above either. "" = no grant.

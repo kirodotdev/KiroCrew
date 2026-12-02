@@ -367,6 +367,64 @@ def test_the_cli_calls_the_gateway_and_refuses_while_replaced(monkeypatch, capsy
     assert "Switch back to Crew memory" in capsys.readouterr().err
 
 
+def _gateway_raises(monkeypatch, exc: BaseException) -> None:
+    from kiro_crew import cli_commands_gateway_api, loopback_http
+
+    monkeypatch.setattr(cli_commands_gateway_api, "_client_port", lambda port: 4321)
+    monkeypatch.setattr(cli_commands_gateway_api, "_internal_secret", lambda port: "s")
+
+    def fail(req, timeout):
+        raise exc
+
+    monkeypatch.setattr(loopback_http, "loopback_urlopen", fail)
+
+
+_CHECK_BEFORE_RETRY = (
+    "The change may already be applied: check `kirocrew learn list` before you retry."
+)
+
+
+@pytest.mark.parametrize(
+    "action,then",
+    [
+        ("add", _CHECK_BEFORE_RETRY),
+        ("list", "Try again in a moment."),
+        ("remove", _CHECK_BEFORE_RETRY),
+    ],
+    ids=["add", "list", "remove"],
+)
+@pytest.mark.parametrize(
+    "exc",
+    [TimeoutError("timed out"), urllib.error.URLError(TimeoutError("timed out"))],
+    ids=["read-timeout", "connect-timeout"],
+)
+def test_a_lesson_call_that_times_out_reports_a_busy_gateway(
+    monkeypatch, capsys, exc, action, then
+) -> None:
+    from kiro_crew import cli_memory_provider
+
+    _gateway_raises(monkeypatch, exc)
+    with pytest.raises(SystemExit) as stop:
+        cli_memory_provider.learn(action, {"rule": "Use tabs."}, "Use tabs.", None)
+    err = capsys.readouterr().err
+    assert "gateway on port 4321, which is up but did not answer within 30 s (busy)" in err, err
+    assert then in err, err
+    assert "not running" not in err and "Start it with" not in err, err
+    assert stop.value.code == 2
+
+
+def test_a_refused_lesson_call_reports_a_stopped_gateway(monkeypatch, capsys) -> None:
+    from kiro_crew import cli_memory_provider
+
+    _gateway_raises(monkeypatch, urllib.error.URLError(ConnectionRefusedError(61, "refused")))
+    with pytest.raises(SystemExit) as stop:
+        cli_memory_provider.learn("add", {"rule": "Use tabs."}, "", None)
+    err = capsys.readouterr().err
+    assert "gateway, which is not running" in err, err
+    assert "Start it with `kirocrew gateway`." in err and "busy" not in err, err
+    assert stop.value.code == 2
+
+
 def test_learn_remove_sends_its_repo_scope_to_the_gateway(monkeypatch, capsys) -> None:
     from kiro_crew import cli_memory_provider
 

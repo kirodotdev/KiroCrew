@@ -1,13 +1,14 @@
 """How the MCP Apps helpers gate a tool result, fetch its ``ui://`` resource and parse it.
 
-These tests pin ``_parse_ui_contents`` on inline text with its CSP and permissions, on a base64 blob
+These tests pin ``_parse_ui_contents`` (and the module-level ``parse_ui_contents`` it calls) on inline text with its CSP and permissions, on a base64 blob
 and on the entries it rejects (invalid base64, a non-object, a wrong MIME type, neither text nor
 blob), with a non-object ``_meta.ui`` yielding no CSP or permissions;
 ``_maybe_intercept_ui_result``, which intercepts nothing with the feature flag off, on another
 method, on a non-object result or on a tool with no UI association, and records the ``ui://``
 declarations a ``tools/list`` result carries while a non-object one leaves the recorded map alone;
 and ``_read_ui_resource``, whose ``resources/read`` raises on an error reply (clearing its pending
-entry), a malformed result or empty contents, and returns the contents on success. A topic of the
+entry), a malformed result or empty contents, returns the contents on success, and reads the
+failure a backend-gone broadcast set while its write was still draining. A topic of the
 ``test_mcp_gateway_backend_coverage`` family: ``test_mcp_gateway_backend_coverage.py`` keeps the
 client-extension injection, the other siblings are
 ``test_mcp_gateway_backend_coverage_route_backend_line.py``,
@@ -23,12 +24,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 from typing import Any
 
 import pytest
 from mcp_gateway_backend_coverage_helpers import _no_real_metrics_file  # noqa: F401 -- autouse
 from mcp_gateway_backend_coverage_helpers import _frames, _line, _make_backend
+from unread_future_helpers import unread_failures
 
+from kiro_crew.mcp_gateway import apps
+from kiro_crew.mcp_gateway.apps import parse_ui_contents
 from kiro_crew.mcp_gateway.backend import (
     MCP_APPS_ENV_FLAG,
     MCP_APPS_MIME_TYPE,
@@ -41,6 +46,17 @@ from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 class TestParseUiContents:
+    def test_the_parser_needs_no_backend(self) -> None:
+        # A producer outside gatewayd applies the same rules through the module.
+        html, csp, perms = parse_ui_contents(
+            [{"mimeType": MCP_APPS_MIME_TYPE, "text": "<p>x</p>", "_meta": {"ui": {"csp": "c"}}}]
+        )
+        assert (html, csp, perms) == ("<p>x</p>", "c", None)
+        with pytest.raises(RuntimeError, match="unexpected mimeType"):
+            parse_ui_contents([{"mimeType": "text/html", "text": "<p>x</p>"}])
+        # The profile the parser accepts is the one the gateway advertises.
+        assert apps.MCP_APPS_MIME_TYPE == MCP_APPS_MIME_TYPE
+
     def test_inline_text_with_csp_and_permissions(self) -> None:
         backend = _make_backend()
         html, csp, perms = backend._parse_ui_contents(
@@ -219,6 +235,41 @@ class TestReadUiResource:
         )
         assert await backend._read_ui_resource("ui://x/y.html") == [entry]
         await await_until(task, what="reply task after the read")
+
+    @pytest.mark.asyncio
+    async def test_a_backend_that_exits_while_the_read_drains_leaves_no_unread_failure(
+        self,
+    ) -> None:
+        """The backend stopped reading, so the ``resources/read`` write parks in ``drain()``.
+
+        It then exits: the backend-gone broadcast fails the parked read's future, and the
+        broken pipe reaches the drain next. The read raises the pipe error, and the
+        failure the broadcast set must have been read, or asyncio reports it as never
+        retrieved once the future is collected.
+        """
+        backend = _make_backend()
+        parked, broken = asyncio.Event(), asyncio.Event()
+
+        async def _drain_until_the_pipe_breaks() -> None:
+            parked.set()
+            await broken.wait()
+            raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+        backend.stdin.drain = _drain_until_the_pipe_breaks
+        with unread_failures() as unread:
+            read = asyncio.ensure_future(backend._read_ui_resource("ui://x/y.html"))
+            await await_until(parked, what="the read's write to park in drain")
+            (pending,) = backend._pending_requests.values()
+            assert pending.apps_future is not None
+            unread.watch(pending.apps_future)
+            del pending
+            await backend._broadcast_backend_gone("exited")
+            assert not read.done(), "the read left its drain before the pipe broke"
+            broken.set()
+            with pytest.raises(BrokenPipeError):
+                await await_until(read, what="the read the backend hung up on")
+            del read
+            assert unread.collect() == []
 
 
 async def _deferred_route(backend: Backend, payload: dict[str, Any]) -> None:

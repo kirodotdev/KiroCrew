@@ -7,7 +7,7 @@ outcome words. Only the card adds:
   the card shows each one by its username, and the person's click on one fills its username
   and password through the same bound, re-verified write a typed answer takes
   (``quick_ask.fill`` / ``quick_ask.sign_in``).
-* The person types (none matched, or "Other account" beside a match), and may tick "Save to Secrets store" (off
+* The person types (none matched, or "Other account" beside a match), and may untick "Save to Secrets store" (on
   by default). After a fill that landed, the typed username and password are
   stored as a NEW login item named after the host, with ``urls`` = the bound
   origin, under a free name (an existing item is never overwritten).

@@ -39,7 +39,7 @@
  *      wait_state AND a `slots` frame is pushed over the bound websocket.
  *   3. The tool returns a NORMAL result (never ToolCancelled — that would
  *      suppress the response), which arrives as a `tool_result` frame carrying
- *      "Wait ended early by the user after Ns of 300s. Resuming: …".
+ *      "Wait ended early by the user after N.Ns of the requested 300s. Resuming: …".
  *
  * Both halves of step 2/3 are pushed because both are load-bearing in the real
  * app and each alone would leave a half-truth on screen: the slots frame is what
@@ -490,8 +490,8 @@ async function main() {
     scene.send({ type: 'slots', data: [slot(null)] })
     // The tool's own return value — a normal result, formatted exactly as
     // mcp_core.py formats it, including the seconds actually slept.
-    const waited = Math.max(0, WAIT_SECONDS - Math.max(0, Math.round(deadlineState.deadline_ts - Date.now() / 1000)))
-    const resultText = `Wait ended early by the user after ${waited}s of ${WAIT_SECONDS}s. Resuming: ${RESUME_REASON}`
+    const waited = Math.max(0, WAIT_SECONDS - Math.max(0, deadlineState.deadline_ts - Date.now() / 1000)).toFixed(1)
+    const resultText = `Wait ended early by the user after ${waited}s of the requested ${WAIT_SECONDS}s. Resuming: ${RESUME_REASON}`
     scene.send({ type: 'tool_result', data: { slot: SLOT, output: resultText, tool_call_id: TOOL_CALL_ID } })
 
     await page.waitForSelector('[data-testid="wait-countdown"]', { state: 'detached', timeout: 5000 })

@@ -22,11 +22,12 @@ import asyncio
 import errno
 import json
 import os
-import shutil
 import threading
 from pathlib import Path
 
 import pytest
+from pin_table_helpers import pin_nothing
+from wheel_copy_limit_sources import deleted_copies
 
 from kiro_crew import security
 from kiro_crew.apps import credential_masks
@@ -193,6 +194,7 @@ class TestADeclarationThatCannotBeReadFailsClosed:
         body = {"name": "late-notes", "credentialMasks": ["state/"]}
         manifest.write_text(json.dumps(body), encoding="utf-8")
         monkeypatch.setattr(credential_masks, "_builtins_root", lambda: manifest.parent.parent)
+        pin_nothing(monkeypatch, tmp_path / "pins")
         held = _hold(monkeypatch, manifest)
         data = home / "apps" / "late-notes" / "data"
 
@@ -425,19 +427,23 @@ class TestWhatAMaskCostsACheck:
         assert bare[0] == (1, 2), "the read gate resolves the path once, for every list"
 
     def test_a_built_ins_own_record_costs_nothing(self, home):
-        """A built-in's record repeats its shipped declaration, which is static rows already."""
-        declaring = [
-            (name, path)
-            for name, path in credential_masks._builtin_manifests()
-            if credential_masks._read_entries(path, name)
-        ]
-        if not declaring:
-            pytest.skip("no shipped built-in declares credentialMasks")
+        """A built-in's record repeats its shipped declaration, which is static rows already.
+
+        The built-in that declares ``credentialMasks`` is Notes (``md-notebook``), which
+        ships no wheel copy: its pin row's ``deletedCopy`` carries the declaration, and the
+        built-in leg reads it into the static rows. The declarer is read from that frozen
+        copy and named here, so a row that stops carrying it fails this test, never skips it.
+        """
+        frozen = {
+            app: copy[credential_masks.MANIFEST_KEY]
+            for app, copy in deleted_copies().items()
+            if copy.get(credential_masks.MANIFEST_KEY)
+        }
+        name = "md-notebook"
+        assert name in frozen, f"{name}'s row froze no credentialMasks: {sorted(frozen)}"
         workspace = home.parent.parent / "work" / "file.py"
         bare = self._costs(workspace)
-        name, manifest = declaring[0]
-        (home / "apps" / name / "data").mkdir(parents=True)
-        shutil.copy(manifest, home / "apps" / name / "app.json")
+        _install(home, name, frozen[name])
         credential_masks.remember_declaration(name)
 
         assert credential_masks.tool_gate_crew_leaves().declared, "the record declares masks"

@@ -150,6 +150,9 @@ describe('VoiceDisabledModal reason variants', () => {
     // which would pass vacuously if the code were unknown and the message were ''.
     expect(modalUnavailableMessage('stt_no_wheel_for_platform')).toMatch(/no prebuilt speech recogniser/i)
     expect(screen.getAllByText(/no prebuilt speech recogniser/i).length).toBeGreaterThan(0)
+    // It names what works on a desktop app first: the desktop app cannot
+    // install a package into itself.
+    expect(modalUnavailableMessage('stt_no_wheel_for_platform')).toContain('"Transcribe (AWS)"')
   })
 
   it('still routes to Settings in the unavailable state, with a code and command', () => {

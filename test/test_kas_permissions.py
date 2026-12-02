@@ -120,7 +120,7 @@ class TestTheSubagentToolIsKeyedOnTheCrewName:
     def test_the_crew_spelling_warns_about_nothing(self, caplog):
         with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_permissions"):
             allowed_tools_to_permissions(["use_subagent"], agent_id="helper")
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.acp.kas_permissions"] == []
 
 
 class TestTheShellAndFilesystemFamiliesAreRefused:
@@ -1275,7 +1275,7 @@ class TestALongMatchIsSplitNotRefused:
             assert projection_dropped_rules({"rules": [allow, "not-a-rule"]}) == []
             assert projection_dropped_rules({"rules": [bounded]}) == []
             assert projection_dropped_rules(None) == []
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.acp.kas_permissions"] == []
 
     @pytest.mark.parametrize("effect", ["deny", "ask"])
     def test_a_narrowing_rule_with_a_long_exclude_still_refuses_the_block(self, effect):

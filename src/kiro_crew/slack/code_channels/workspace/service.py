@@ -42,7 +42,7 @@ from kiro_crew.slack.code_channels.models import (  # noqa: F401 - publishing.ca
     CodeChannelApiError,
     CodeChannelError,
 )
-from kiro_crew.slack.code_channels.workspace import folders, git_ops, publishing
+from kiro_crew.slack.code_channels.workspace import checkout_reads, folders, git_ops, publishing
 from kiro_crew.slack.code_channels.workspace.board_cache import BoardCache
 from kiro_crew.slack.code_channels.workspace.code_tab import CodeTab
 from kiro_crew.slack.code_channels.workspace.context_bar import PR_CI_UNREAD, BarState
@@ -755,7 +755,9 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
 
     # ── bind ────────────────────────────────────────────────────────────────
 
-    async def ensure(self, binding: Any, *, strict: bool = False) -> WorkspaceRecord | None:
+    async def ensure(
+        self, binding: Any, *, strict: bool = False, bar: bool = True
+    ) -> WorkspaceRecord | None:
         """Make (or reuse) the channel's workspace and publish its context bar.
 
         The bind itself (worktree creation, which can take a while on a large
@@ -766,6 +768,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         None when the gate is shut or there is no channel. A setup failure is
         logged and also answers None, unless ``strict``: then it is raised, so
         a caller can tell "no workspace wanted" from "the workspace failed".
+        ``bar=False`` skips the bar (:meth:`plan_session`'s stand-in passes no write fence).
         """
         team, channel = str(binding.team_id or ""), str(binding.channel_id or "")
         if not channel or not _gate_open():
@@ -832,7 +835,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         # known channel costs no git or Slack call. The bar is cosmetic: its
         # failure is logged and never fails the workspace it describes.
         try:
-            if (fresh or not record.bar_hash) and not await asyncio.to_thread(_archived, binding):
+            due = bar and (fresh or not record.bar_hash)
+            if due and not await asyncio.to_thread(_archived, binding):
                 async with self._lock(key):
                     current = await asyncio.to_thread(self._store.get, team, channel)
                     if current is not None:
@@ -1044,7 +1048,11 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 # adopt it as it stands (its HEAD may be off the channel branch).
                 made = await asyncio.to_thread(git_ops.adopt_confirmed_worktree, root, top, branch)
             else:
-                made = await asyncio.to_thread(git_ops.create_or_adopt_worktree, root, branch)
+                # The route's own lock: a create can now delete a recorded leftover
+                # at the derived path, so it must not run beside a dashboard create
+                # for the same repository.
+                async with git_ops.repo_lock(root):
+                    made = await asyncio.to_thread(git_ops.create_or_adopt_worktree, root, branch)
         except git_ops.SandboxUnavailable as exc:
             record.worktree_skipped = "sandbox_unavailable"
             _audit(
@@ -1124,7 +1132,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             project_dir=project_dir,
             title=title,
         )
-        record = await self.ensure(pending)
+        record = await self.ensure(pending, bar=False)
         if record is None or not record.worktree:
             return None
         session_dir = await asyncio.to_thread(self._session_dir, record)
@@ -1600,7 +1608,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 return
             token = surface.admit()
             try:
-                await self._refresh(binding, recheck_pr=recheck_pr)
+                with checkout_reads.reading():  # one pass's git answers, asked once
+                    await self._refresh(binding, recheck_pr=recheck_pr)
             finally:
                 surface.release(token)
 
@@ -1920,7 +1929,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 chunks.append(section)
                 remaining -= len(section)
             names_cut = names_cut or len(names) > _MAX_UNTRACKED
-            branch = git_ops.current_branch(cwd) or record.branch
+            branch = checkout_reads.branch_in_thread(cwd) or record.branch
             workers: list[DiffGroup] = []
             if board is not None:
                 workers = worker_groups(

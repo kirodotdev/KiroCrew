@@ -352,16 +352,22 @@ describe('crewmateBubbleClass', () => {
     }
   })
 
-  // #30200: the bubble's width is the content column, which the transcript row
-  // clamps to --mc-content-width (Settings → Chat → Content Width), the same
-  // bound the user's bubble has. A fixed measure (`max-w-[72ch]`) stops every
-  // reply short of the column whatever the setting says; `w-fit` would collapse
-  // a widget-only reply or a change card, which take no intrinsic width.
-  it('reaches the content column: no fixed measure, no shrink-to-fit', () => {
+  // The bubble fits its text like the user's bubble (`w-fit max-w-full`), and
+  // the content column the transcript row clamps to --mc-content-width
+  // (Settings → Chat → Content Width) is its only cap: a fixed measure
+  // (`max-w-[72ch]`) would stop every reply short of the column whatever the
+  // setting says. A widget frame, a mermaid diagram or a `[GRILL:]` card has no
+  // width of its own to fit to (`data-fills-bubble`), so a bubble that holds
+  // one spans the column instead of collapsing around it. The pixel widths are measured in a real browser
+  // by scripts/capture-crewmate-bubble-width.mjs.
+  it('fits its text up to the content column, and spans the column around a widget or diagram', () => {
     for (const pos of ['single', 'start', 'cont', 'end'] as const) {
-      expect(crewmateBubbleClass(pos)).toMatch(/(^|\s)max-w-full(\s|$)/)
-      expect(crewmateBubbleClass(pos)).not.toMatch(/(^|\s)max-w-(?!full(\s|$))/)
-      expect(crewmateBubbleClass(pos)).not.toMatch(/(^|\s)w-fit(\s|$)/)
+      const cls = crewmateBubbleClass(pos)
+      expect(cls).toMatch(/(^|\s)w-fit(\s|$)/)
+      expect(cls).toMatch(/(^|\s)max-w-full(\s|$)/)
+      expect(cls).not.toMatch(/(^|\s)max-w-(?!full(\s|$))/)
+      expect(cls).toMatch(/(^|\s)has-\[\[data-fills-bubble\]\]:w-full(\s|$)/)
+      expect(cls).not.toMatch(/(^|\s)w-(?!fit(\s|$))[^\s]*/)
     }
   })
 })

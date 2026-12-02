@@ -294,7 +294,12 @@ def local_owner_bootstrap_allowed(request: Any) -> bool:
 def _verified_host_process(pid: int) -> bool:
     """Require an ordinary host process for the local owner-token bootstrap."""
     if sys.platform == "linux":
-        return platform_compat.process_namespaces_match(pid, os.getpid()) is True
+        match = platform_compat.process_namespaces_match(pid, os.getpid())
+        if match is None:
+            match = platform_compat.process_mount_namespaces_match_without_user_namespaces(
+                pid, os.getpid()
+            )
+        return match is True
     if sys.platform == "darwin":
         return platform_compat.process_is_sandboxed(pid) is False
     return sys.platform == "win32"

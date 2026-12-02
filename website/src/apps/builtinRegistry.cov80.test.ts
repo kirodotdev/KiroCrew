@@ -12,19 +12,12 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { lazy } from 'react'
 
-// No editor stub is needed for the code surfaces any more. The editor pages
-// (/papyrus, /md-notebook) reach Pierre only through `src/pierre`, whose public
-// wrappers hold the `@pierre/diffs` runtime behind `React.lazy` — importing a
-// page module therefore pulls no highlighter and no shadow-DOM renderer, only a
-// thenable that this test never resolves. (Monaco, which the earlier revision
-// had to stub here because it was pulled eagerly, is no longer a dependency.)
-
-// `/papyrus` reaches ChatPage through CoAuthorPanel, which drags the ENTIRE chat
-// tree (chat rows, markdown, KaTeX, the tool panels) into this file's transform
-// budget — on its own that one route cost ~4.8s locally, i.e. the only test here
-// anywhere near a CI runner's per-test ceiling. ChatPage is not a lazy builtin:
-// App.tsx imports it eagerly and its own suites assert its default export, so
-// re-proving it here buys nothing. Stubbed so each route test stays ~sub-second.
+// A page that reaches ChatPage drags the ENTIRE chat tree (chat rows, markdown,
+// KaTeX, the tool panels) into this file's transform budget, which on its own
+// costs seconds, near a CI runner's per-test ceiling. ChatPage is not a lazy
+// builtin: App.tsx imports it eagerly and its own suites assert its default
+// export, so re-proving it here buys nothing. Stubbed so each route test stays
+// ~sub-second.
 vi.mock('../pages/ChatPage', () => ({ default: () => null }))
 
 import {
@@ -104,12 +97,13 @@ describe('registerBuiltinComponents', () => {
   })
 
   it('lets the core win a duplicate route, loudly in dev/test', () => {
-    const core = BUILTIN_COMPONENT_REGISTRY['/worlds']
+    const route = CORE_ROUTES[0]
+    const core = BUILTIN_COMPONENT_REGISTRY[route]
     const shadow = lazy(async () => ({ default: Dummy }))
     expect(() =>
-      registerBuiltinComponents({ '/worlds': { component: shadow, appId: 'agent-worlds' } }),
+      registerBuiltinComponents({ [route]: { component: shadow, appId: core.appId } }),
     ).toThrow(/already registered/)
-    expect(getBuiltinApp('/worlds')).toBe(core)
+    expect(getBuiltinApp(route)).toBe(core)
   })
 
   it.each([

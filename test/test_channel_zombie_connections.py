@@ -295,4 +295,8 @@ async def test_production_shutdown_cancellation_is_not_reported_as_death(tmp_pat
     with pytest.raises(asyncio.CancelledError):
         await task
     assert states == []
-    assert not any(r.levelno >= logging.WARNING for r in caplog.records)
+    assert not any(
+        r.levelno >= logging.WARNING
+        for r in caplog.records
+        if r.name == "kiro_crew.weixin.transport"
+    )

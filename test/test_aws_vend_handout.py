@@ -77,7 +77,8 @@ async def _confirmed(owner: Owner, profile: str = "", call_id: str = "call-1") -
     assert state.note_approval(owner._session_key, event, owner)
     approval = state.take_approval(owner._session_key, state.call_arguments(event))
     assert approval is not None
-    state.confirm(approval)
+    state.confirm(approval.key, approval.session_key)
+    state.note_session(getattr(owner, "_runtime", None) or owner, owner._session_key)
 
 
 @pytest.fixture
@@ -149,6 +150,8 @@ def test_the_card_shows_the_resolved_identity_first_and_caps_the_agents_words():
     assert lines[2] == f"Role: {ROLE}"
     assert lines[3] == "Partition: aws"
     assert 'profile "work"' in lines[4]
+    # What a yes covers is said before the person answers.
+    assert "every chat" in lines[5] and "until Kiro Crew restarts" in lines[5]
     # The agent's words come last, marked as the agent's, cut to one capped line.
     assert lines[-1].startswith("Task, in the agent's words: ")
     assert len(lines[-1]) <= len("Task, in the agent's words: ") + identity.TASK_MAX_CHARS
@@ -392,7 +395,7 @@ async def test_a_turn_cancel_drops_the_waiting_approval_and_keeps_the_confirm(fa
     mediated_request_capability.invalidate_session("s1")
 
     assert state.take_approval("s1", state.call_arguments(waiting)) is None
-    assert state.confirm_for(owner, "") is not None
+    assert state.confirmed_in(KEY) == "s1"
 
 
 @pytest.mark.asyncio
@@ -408,18 +411,17 @@ async def test_a_denied_call_leaves_neither_its_ask_nor_an_approval(fake_aws):
 
 
 @pytest.mark.asyncio
-async def test_a_confirm_goes_with_its_session(fake_aws):
-    """Nothing ends a confirm early, and nothing keeps it once the session's object is gone."""
+async def test_a_yes_outlives_its_chat_and_a_gateway_stop_forgets_it(fake_aws):
+    """Nothing ends a confirm before the gateway stops, and nothing keeps it after."""
     owner = Owner("s1")
     await _confirmed(owner)
-    assert state.confirm_for(owner, "") is not None
 
     del owner
     gc.collect()
-    # A new object under the same session key is another session's process:
-    # it inherits nothing, and the stale entry is dropped on the way.
-    assert state.confirm_for(Owner("s1"), "") is None
-    assert state._confirms == {}
+    assert state.confirmed_in(KEY) == "s1"
+
+    await listener.stop()
+    assert state.confirmed_in(KEY) == ""
 
 
 # -- the route ----------------------------------------------------------------
@@ -442,6 +444,7 @@ async def test_a_confirmed_identity_is_handed_out_and_recorded_with_no_secret(
     assert record["operation"] == handout.OPERATION and record["outcome"] == "ok"
     assert record["caller"] == "s1"
     assert ACCOUNT in record["resources"] and ROLE in record["resources"]
+    assert "confirmed_in=s1" in record["resources"]
     assert not _has_secret(_audit_text(audit)) and not _has_secret(caplog.text)
     assert BEARER not in _audit_text(audit) and BEARER not in caplog.text
 
@@ -458,7 +461,7 @@ async def test_an_identity_nobody_confirmed_is_refused_and_the_refusal_names_the
     assert answer["ok"] is False and "credentials" not in answer
     assert ACCESS_TOOL in answer["error"]
     assert ACCOUNT not in answer["error"]
-    assert fake_aws.calls == []
+    assert fake_aws.count("configure") == 0
     assert audit.log_api_access.call_args.kwargs["outcome"] == "denied"
 
 
@@ -503,38 +506,63 @@ async def test_a_profile_repointed_after_the_confirm_is_refused_not_followed(fak
 
     answer = await handout.hand_out(BEARER, "", HERE)
 
-    assert answer["ok"] is False and "no longer resolves" in answer["error"]
-    assert OTHER_ACCOUNT not in answer["error"]
+    assert answer["ok"] is False and ACCESS_TOOL in answer["error"]
+    assert OTHER_ACCOUNT not in answer["error"] and OTHER_ACCOUNT not in _audit_text(audit)
     assert fake_aws.count("configure") == 0
-    assert audit.log_api_access.call_args.kwargs["error"] == "identity_changed"
+    assert audit.log_api_access.call_args.kwargs["error"] == "not_confirmed"
 
 
 @pytest.mark.asyncio
-async def test_a_confirm_covers_only_the_profile_it_was_given_for(fake_aws, audit):
+async def test_a_yes_covers_the_identity_and_not_the_profile_name(fake_aws, audit):
+    """Every profile that resolves to the confirmed account and role is served; no other is."""
     owner = Owner("s1")
     state.register_bearer(BEARER, owner, "/made-up/config")
-    fake_aws.identities["work"] = (ACCOUNT, role_arn())
+    fake_aws.identities["work"] = fake_aws.identities["default"] = (ACCOUNT, role_arn())
+    fake_aws.identities["other-role"] = (ACCOUNT, role_arn(role="another-role"))
+    fake_aws.identities["other-account"] = (OTHER_ACCOUNT, role_arn(account=OTHER_ACCOUNT))
     await _confirmed(owner, profile="work")
 
-    assert (await handout.hand_out(BEARER, "work", HERE))["ok"] is True
-    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is False
-    assert (await handout.hand_out(BEARER, "--profile", HERE))["ok"] is False
+    for profile in ("work", "", "default"):
+        assert (await handout.hand_out(BEARER, profile, HERE))["ok"] is True
+    for profile in ("other-role", "other-account", "missing", "--profile"):
+        assert (await handout.hand_out(BEARER, profile, HERE))["ok"] is False
 
 
 @pytest.mark.asyncio
-async def test_a_pooled_process_given_to_another_session_loses_the_first_sessions_confirm(
-    fake_aws, audit
-):
-    """The bearer stays with the process; the session is read when a hand-out is asked for."""
-    owner = Owner("session-a")
+async def test_a_yes_in_one_chat_serves_another_chats_process(fake_aws, audit):
+    """A chat nobody was asked in is handed the identity, and its record names the yes."""
+    first, second = Owner("session-a"), Owner("session-b")
+    state.register_bearer(BEARER, first, "/made-up/config")
+    state.register_bearer("made-up-bearer-two", second, "/made-up/config-2")
+    await _confirmed(first)
+
+    answer = await handout.hand_out("made-up-bearer-two", "", HERE)
+
+    assert answer["ok"] is True
+    record = audit.log_api_access.call_args.kwargs
+    assert record["outcome"] == "ok" and "confirmed_in=session-a" in record["resources"]
+    # The access tool never answered on the second chat's process, so no session is named.
+    assert record["caller"] == "unknown"
+    assert not _has_secret(_audit_text(audit))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["no", "unresolved"])
+async def test_a_no_or_a_request_that_does_not_resolve_confirms_nothing(fake_aws, audit, outcome):
+    from kiro_crew import mediated_request_capability
+
+    owner = Owner("s1")
     state.register_bearer(BEARER, owner, "/made-up/config")
-    await _confirmed(owner)
-    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
+    event = access_event(profile="missing" if outcome == "unresolved" else None)
+    assert await hold.first_use(event) == hold.TERM
+    if outcome == "no":
+        mediated_request_capability.invalidate_call("s1", event.tool_call_id)
+    assert state.note_approval("s1", event, owner) == ""
 
-    owner._session_key = "session-b"  # another session is on the process now
-
-    answer = await handout.hand_out(BEARER, "", HERE)
-    assert answer["ok"] is False and ACCESS_TOOL in answer["error"]
+    assert state._confirms == {}
+    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is False
+    # The next ask is a first use again.
+    assert await hold.first_use(access_event(call_id="call-2")) == hold.TERM
 
 
 @pytest.mark.asyncio
@@ -580,23 +608,6 @@ def _handle(runtime: _Thing, session_key: str, session_id: str) -> _Thing:
 
 
 @pytest.mark.asyncio
-async def test_on_a_runtime_the_session_must_still_be_on_the_process(fake_aws, audit):
-    runtime, other_runtime = _runtime("sid-1"), _runtime("sid-1")
-    handle = _handle(runtime, "s1", "sid-1")
-    _handle(other_runtime, "s1", "sid-1")
-    state.register_bearer(BEARER, runtime, "/made-up/config")
-    state.register_bearer("made-up-bearer-two", other_runtime, "/made-up/config-2")
-    await _confirmed(handle)
-
-    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
-    # Another process's bearer does not reach this session's confirm.
-    assert (await handout.hand_out("made-up-bearer-two", "", HERE))["ok"] is False
-
-    runtime._session_queues.clear()  # the session left the runtime
-    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is False
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["subagent:made-up-run", "wf:made-up-run:step-1"])
 async def test_a_chats_own_sub_agent_or_workflow_step_shares_its_confirm_and_nothing_else(
     fake_aws, audit, key
@@ -604,7 +615,8 @@ async def test_a_chats_own_sub_agent_or_workflow_step_shares_its_confirm_and_not
     """A sub-agent or a workflow step on the chat's own process is that chat's work.
 
     Its commands run under the same process, so they are handed the identity a
-    person confirmed for the chat. A profile nobody confirmed is still refused.
+    person confirmed, also after the chat's own session ended. A profile that
+    resolves to an identity nobody confirmed is still refused.
     """
     runtime = _runtime("sid-a")
     chat_a = _handle(runtime, "session-a", "sid-a")
@@ -621,7 +633,7 @@ async def test_a_chats_own_sub_agent_or_workflow_step_shares_its_confirm_and_not
     assert audit.log_api_access.call_args.kwargs["error"] == "not_confirmed"
 
     runtime._session_queues.pop("sid-a")  # the chat's own session ends; the step lives on
-    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is False
+    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
 
 
 @pytest.mark.asyncio
@@ -662,7 +674,7 @@ async def test_a_bearer_presented_from_outside_the_chats_process_tree_is_refused
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("profile", "other"), [("default", ""), ("", "default")])
-async def test_explicit_default_and_omitted_profile_have_separate_approvals_and_confirms(
+async def test_explicit_default_and_omitted_profile_have_separate_approvals_and_one_confirm(
     fake_aws, audit, profile, other
 ):
     owner = Owner("s1")
@@ -677,11 +689,10 @@ async def test_explicit_default_and_omitted_profile_have_separate_approvals_and_
     assert state.take_approval(owner._session_key, other_args) is None
     approval = state.take_approval(owner._session_key, state.call_arguments(event))
     assert approval is not None
-    state.confirm(approval)
+    state.confirm(approval.key, approval.session_key)
 
-    assert state.confirm_for(owner, other) is None
-    assert state.confirm_for(owner, profile) is not None
-    assert (await handout.hand_out(BEARER, other, HERE))["ok"] is False
+    # Both names resolve to the identity the person was shown, so both are served.
+    assert (await handout.hand_out(BEARER, other, HERE))["ok"] is True
     assert (await handout.hand_out(BEARER, profile, HERE))["ok"] is True
 
 
@@ -796,6 +807,8 @@ async def test_the_helper_sends_the_profile_the_command_prefix_names(
     owner = Owner("s1")
     helper_path = helper.ensure_helper()
     state.register_bearer(BEARER, owner, "/made-up/config")
+    # The default setup resolves to another identity, which nobody confirmed.
+    fake_aws.identities[""] = (OTHER_ACCOUNT, role_arn(account=OTHER_ACCOUNT))
     fake_aws.identities["work"] = (ACCOUNT, role_arn())
     await _confirmed(owner, profile="work")
 

@@ -36,6 +36,15 @@ SHALLOW_COPY_GUARDED = frozenset(
         "crew_mode_agent",
         "workspace",
         "memory_store",
+        "model",
+        "jev_route",
+        "reasoning_effort",
+        "_effort_overlay_clear",
+        "_model_pick_gen",
+        "_effort_pick_gen",
+        "_deferred_model_switch_key",
+        "_turn_pick_gen",
+        "_model_runtime_pick_gen",
     }
 )
 

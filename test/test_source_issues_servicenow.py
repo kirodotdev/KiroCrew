@@ -644,6 +644,8 @@ _SCRIPT_SPELLINGS = sorted(
         for look_alike in _JAVA_FOLDS.get(char, ())
     }
     | {"JAVASCRIPT:", "javascript：", "ｊａｖａｓｃｒｉｐｔ:"}
+    # HTML entity spellings, as the instance's own list filters write them.
+    | {"javascript&colon;", "javascript&#58;", "javascript&#x3a;", "&#106;avascript:"}
 )
 
 
@@ -665,6 +667,15 @@ async def test_non_ascii_text_that_is_no_script_is_searched(stored, table) -> No
     status, _payload = await _search(text="Straße İstanbul ıġ", raw="short_descriptionLIKEcafé")
     assert status == 200
     assert "short_descriptionLIKEcafé" in table.params()["sysparm_query"]
+
+
+@pytest.mark.asyncio
+async def test_an_ampersand_that_is_no_script_is_searched(stored, table) -> None:
+    status, _payload = await _search(
+        text="AT&T outage", assignee="R&D Team", raw="short_descriptionLIKEAT&T"
+    )
+    assert status == 200
+    assert "short_descriptionLIKEAT&T" in table.params()["sysparm_query"]
 
 
 @pytest.mark.asyncio

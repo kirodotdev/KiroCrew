@@ -18,10 +18,13 @@ it fixes the parts an app must not choose:
   prompt approves it without asking, as a channel turn's does, but only when the
   session runs one of the app's own agents (``<app>--<agent>.json``). That is
   judged once, when the SDK starts the session; a reused session keeps the
-  verdict, and one the SDK did not start in this process is not own.
+  verdict, and one the SDK did not start in this process is not own. On a
+  backend where Crew fires the agent spec's own ``hooks``, its PreToolUse hooks
+  are asked before all of that (:class:`kiro_crew.channel_spec_hooks.SessionSpecGate`).
 * **Admission.** Every turn is admitted as Crew automation
   (``OperationKind.BACKGROUND``); a refusal raises ``TurnRefused`` and the work
-  never runs.
+  never runs. A one-shot made ``on_behalf_of`` a request is charged to the person
+  who made that request instead, read from the request by the gateway's own rule.
 * **One agent identity.** Every turn resolves its agent to one name (no agent
   means today's default template), asks ``capabilities.spawn`` under
   ``app=<this app>`` the two questions every other spawn entrypoint asks (is
@@ -33,6 +36,16 @@ it fixes the parts an app must not choose:
   started as, which is asked about again when it differs, and a session whose
   record names no agent is refused. The hook gate is handed that recorded agent,
   so the ceiling, the process and the gate's profile never name different agents.
+* **Own agents only.** :meth:`AgentTurnSDK.run` runs only one of the app's own
+  agents: the file a session of that name loads must be ``<app>--<agent>.json``
+  in the user agents folder (:func:`_is_own_agent`), asked before any session is
+  acquired and again of a reused session's recorded agent. A person's Bot, the
+  host's default or another app's agent is refused with :class:`AgentTurnRefused`
+  and one SEL denial row, and so is a name whose file cannot be resolved. Every
+  session the SDK opens states ``crew_agent=""``, the template namespace, so a
+  name a Bot's ``config.agents`` row shares never runs as that Bot.
+  :meth:`AgentTurnSDK.run_oneshot` runs the SDK's own tool-less agent, never one
+  the app names.
 * **Session keys.** A key must be ``<app>-<id>``, where *id* is 1 to 400 of
   ``A-Z a-z 0-9 . _ -``. Any other key is refused with :class:`ValueError` before
   the session manager is touched, so an app cannot address a person's chat slot
@@ -120,7 +133,9 @@ def _is_own_agent(app: str, agent: str) -> bool:
     the name with no pin or the pin is broken. The agent is the app's own only
     when that file sits directly in the user agents folder and is named
     ``<app>--<agent>.json``, the name the app bridge writes. No file, any other
-    file, and any error are not own.
+    file, and any error are not own. Asked before a turn's session is acquired (a
+    turn on anything else is refused) and again when the SDK starts the session
+    (the verdict that lets the turn follow the gateway's ``auto`` mode).
     """
     from kiro_crew.agent import session_agent_spec_path
     from kiro_crew.apps.bridges import _namespace, _safe_link_name
@@ -137,6 +152,18 @@ def _is_own_agent(app: str, agent: str) -> bool:
     except Exception:
         logger.warning("%s: agent spec unresolved; app turn is not own-agent", app, exc_info=True)
         return False
+
+
+def _not_own_denial(app: str, agent: str) -> str | None:
+    """Why an app turn may not run *agent*, or None when it is one of *app*'s own.
+
+    Blocking (:func:`_is_own_agent` reads the agents folder); run it in a thread.
+    A person's Bot, the host's default, another app's agent, a name no file
+    declares and a resolver error are all refused alike.
+    """
+    if _is_own_agent(app, agent):
+        return None
+    return f"agent {agent!r} is not one of this app's own agents ({app}--<agent>.json)"
 
 
 async def _refuse_unsettled(_event: Any) -> bool:
@@ -173,6 +200,28 @@ def _spawn_denial(key: str, agent: str, app: str) -> tuple[str, str | None]:
     if not policy_agent:
         return "", "the default agent could not be resolved for the spawn policy"
     return policy_agent, _vet_spawn_governance(key, policy_agent, app=app)
+
+
+def _charge_for(request: Any) -> tuple[str, dict[str, Any]]:
+    """The admission budget and session-open keywords of a one-shot made for *request*.
+
+    ``("", {})`` for ``None``: the turn is Crew automation and opens at the default
+    background priority. Otherwise the budget of the person who made *request* and
+    the start priority the dashboard gives it, both read from the request by the
+    gateway's own rules, so an app cannot charge another person or claim a priority
+    the request does not carry. Anything but an aiohttp request is ``TypeError``.
+    """
+    if request is None:
+        return "", {}
+    # Call-time imports: this module stays aiohttp-free to import.
+    from aiohttp import web
+
+    if not isinstance(request, web.Request):
+        raise TypeError("on_behalf_of must be the aiohttp request the app's route is answering")
+    from kiro_crew.dashboard.request_priority import owner_start_priority
+    from kiro_crew.shared_crew.admission_gate import actor_budget
+
+    return actor_budget(request), {"start_priority": owner_start_priority(request)}
 
 
 def _state_attr(http_app: Any, name: str) -> Any:
@@ -233,37 +282,44 @@ class AgentTurnSDK:
             return key
         raise ValueError(f"session key {key!r} is not a {self._app!r} key ({prefix}<id>)")
 
-    def _refuse(self, agent: str, denial: str) -> AgentTurnRefused:
+    def _refuse(self, agent: str, denial: str, *, by: str = "spawn policy") -> AgentTurnRefused:
         from kiro_crew.apps.spawn_sdk import _audit_spawn_denied
 
         _audit_spawn_denied(self._app, agent, denial, tool_name="agent_turn")
-        return AgentTurnRefused(
-            f"agent turn for app {self._app!r} refused by spawn policy: {denial}"
-        )
+        return AgentTurnRefused(f"agent turn for app {self._app!r} refused by {by}: {denial}")
 
-    async def _require_spawn_permit(self, key: str, agent: str) -> str:
-        """The agent asked about for *agent* (``""``: the default), once the ceiling permits it.
+    async def _require_spawn_permit(self, key: str, agent: str, *, own_only: bool = True) -> str:
+        """The agent asked about for *agent* (``""``: the default), once it may run.
 
-        Raises :class:`AgentTurnRefused` when it does not.
+        The ceiling must permit it, and with *own_only* (every turn but the SDK's
+        one-shot, whose agent the app does not name) it must be one of the app's own
+        agents (:func:`_not_own_denial`). Raises :class:`AgentTurnRefused` otherwise.
         """
         policy_agent, denial = await asyncio.to_thread(_spawn_denial, key, agent, self._app)
         if denial:
             raise self._refuse(agent, denial)
+        if own_only:
+            denial = await asyncio.to_thread(_not_own_denial, self._app, policy_agent)
+            if denial:
+                raise self._refuse(agent, denial, by="agent ownership")
         return policy_agent
 
-    async def _require_recorded_agent(self, sessions: Any, key: str, asked: str) -> str:
+    async def _require_recorded_agent(
+        self, sessions: Any, key: str, asked: str, *, own_only: bool = True
+    ) -> str:
         """The agent the held session *key* runs, by the manager's record, once permitted.
 
         *asked* is the agent already permitted and passed to ``get_or_create``. A
-        session the call reused may run another; it is asked about in turn. A
-        session whose record names no agent is refused: what it runs cannot be asked.
+        session the call reused may run another; it is asked about in turn, under
+        the same *own_only* rule. A session whose record names no agent is
+        refused: what it runs cannot be asked.
         """
         get_agent = getattr(sessions, "get_agent", None)
         running = get_agent(key) if callable(get_agent) else ""
         if not isinstance(running, str) or not running:
             raise self._refuse("", "the agent this session runs is not recorded")
         if running != asked:
-            await self._require_spawn_permit(key, running)
+            await self._require_spawn_permit(key, running, own_only=own_only)
         return running
 
     def _manager(self) -> Any:
@@ -290,8 +346,9 @@ class AgentTurnSDK:
 
         The session is created on first use and kept: each call adds to the same
         conversation, and the turn lease is released, never the session. *agent*
-        is the agent a new session starts as (``""`` for today's default, resolved
-        to its name before the session opens). Tools are approved only by the
+        is the agent a new session starts as, and must be one of this app's own
+        agents (``""`` is today's default, resolved to its name before the session
+        opens and refused unless that is one of them). Tools are approved only by the
         hook gate, under this app's identity and the agent the session manager
         records for the session: a reused session's own agent, never *agent*. A
         directive only a person's turn may issue (``set_project``, ...) is refused,
@@ -302,27 +359,29 @@ class AgentTurnSDK:
         When the budget runs out, or the caller is cancelled, the provider is
         asked to cancel (waiting *cancel_ack_secs* for its acknowledgement) and
         the session is reset when it does not acknowledge. Raises on failure,
-        :class:`AgentTurnRefused` for the spawn ceiling, ``asyncio.TimeoutError``
-        for the budget and ``TurnRefused`` for admission.
+        :class:`AgentTurnRefused` for the spawn ceiling or an agent that is not
+        this app's own, ``asyncio.TimeoutError`` for the budget and ``TurnRefused``
+        for admission.
         """
         key = self.check_key(key)
         sessions = self._manager()
         asked = await self._require_spawn_permit(key, agent)
         # ``owning_app`` is the app the gate below judges this session's calls
         # under, so the session's own governance reads (its KAS projection among
-        # them) judge under the same app.
+        # them) judge under the same app. ``crew_agent=""`` states the template
+        # namespace: without it the crew-namespace fallback makes a name that is
+        # also a ``config.agents`` key that Bot's session (resolve_crew_identity).
         provider, is_new, _resumed = await sessions.get_or_create(
-            key, agent=asked, owning_app=self._app
+            key, agent=asked, crew_agent="", owning_app=self._app
         )
         try:
             running = await self._require_recorded_agent(sessions, key, asked)
             # Only a turn on one of the app's own agents may follow the gateway's
-            # ``auto`` mode: the host default agent or another app's agent asked
-            # by an app is the escalation ``ctx.spawn`` refuses, so it is asked.
-            # The file is judged when the session starts, the moment it loads that
-            # file; a reused session keeps that verdict, because a later re-pin
-            # does not change what it runs. Inside this guard, so a cancel during
-            # the read releases the lease.
+            # ``auto`` mode. The name was asked before the session opened; the file
+            # is judged again when the session starts, the moment it loads that
+            # file, so a re-pin in between is not own. A reused session keeps that
+            # verdict, because a later re-pin does not change what it runs. Inside
+            # this guard, so a cancel during the read releases the lease.
             if is_new:
                 own_agent = await asyncio.to_thread(_is_own_agent, self._app, running)
                 _own_agent_by_session[key] = (self._app, running, own_agent)
@@ -336,6 +395,7 @@ class AgentTurnSDK:
         approver = _approver_for(app, own_agent=own_agent) or _refuse_unsettled
 
         async def _run_turn() -> str:
+            from kiro_crew.channel_spec_hooks import SessionSpecGate
             from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
             from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
             from kiro_crew.session_directive import strip_quoted_markers
@@ -353,6 +413,8 @@ class AgentTurnSDK:
                 app=app,
                 on_tool_approval=approver,
                 on_event=person_only_directive_refuser(key, refusals),
+                # The session agent's own spec PreToolUse hooks, asked first.
+                spec_hooks=SessionSpecGate(provider, key),
             )
             # A directive tool result the reply quotes is protocol, not reply text.
             return "\n\n".join([*refusals, strip_quoted_markers(reply)])
@@ -421,7 +483,9 @@ class AgentTurnSDK:
             # The next turn starts a new session, which is judged again then.
             _own_agent_by_session.pop(key, None)
 
-    async def run_oneshot(self, prompt: str, *, label: str = "oneshot") -> str:
+    async def run_oneshot(
+        self, prompt: str, *, label: str = "oneshot", on_behalf_of: Any = None
+    ) -> str:
         """One tool-less model call in a throwaway session; the raw reply.
 
         The session ``<app>-<label>-<random hex>`` runs the ``kirocrew-lite``
@@ -431,19 +495,35 @@ class AgentTurnSDK:
         the call. *label* is 1 to 32 of ``a-z 0-9 _ -``, starting with a letter
         or digit; anything else is :class:`ValueError`. The spawn ceiling is asked
         about ``kirocrew-lite``, and the session's recorded agent checked, as for
-        :meth:`run`.
+        :meth:`run`. That agent is the SDK's, not one the app names, so it is not
+        held to the own-agent rule; the session opens in the template namespace
+        (``crew_agent=""``) as :meth:`run`'s does.
+
+        *on_behalf_of* (seam level 26) is the aiohttp request the app's route is
+        answering, for a call a person's click waits on. The turn is then charged
+        to the person who made that request (``admission_gate.actor_budget``), and
+        its session start takes the priority the dashboard gives that request
+        (``request_priority.owner_start_priority``: the owner's own request starts
+        ahead of background work, an app token or an internal caller does not).
+        Both answers are read from the request, never chosen by the app, and the
+        spawn ceiling, the tool rejection and admission are the same as without it.
+        Anything but an aiohttp request is :class:`TypeError`, before any session
+        is touched. ``None`` (the default) charges Crew automation, as before.
         """
         if not isinstance(label, str) or not _ONESHOT_LABEL_RE.fullmatch(label):
             raise ValueError(f"one-shot label {label!r} is not 1-32 of a-z 0-9 _ -")
+        budget_key, open_kwargs = _charge_for(on_behalf_of)
         key = self.check_key(f"{self._app}-{label}-{uuid.uuid4().hex}")
         sessions = self._manager()
-        await self._require_spawn_permit(key, _ONESHOT_AGENT)
+        await self._require_spawn_permit(key, _ONESHOT_AGENT, own_only=False)
 
         async def _call() -> str:
             from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 
-            provider, _is_new, _resumed = await sessions.get_or_create(key, agent=_ONESHOT_AGENT)
-            await self._require_recorded_agent(sessions, key, _ONESHOT_AGENT)
+            provider, _is_new, _resumed = await sessions.get_or_create(
+                key, agent=_ONESHOT_AGENT, crew_agent="", **open_kwargs
+            )
+            await self._require_recorded_agent(sessions, key, _ONESHOT_AGENT, own_only=False)
             return await stream_and_collect(
                 provider, prompt, approval_policy=ToolApprovalPolicy.REJECT_ALL
             )
@@ -456,6 +536,7 @@ class AgentTurnSDK:
                 _call(),
                 session_key=key,
                 text=prompt,
+                budget_key=budget_key,
                 automation=True,
                 operation=OperationKind.BACKGROUND,
             )

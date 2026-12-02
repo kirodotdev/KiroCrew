@@ -627,6 +627,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       const arg = action.meta.arg
       if (typeof arg === 'string' || arg?.activate !== false) {
         state.foregroundCreateId = action.meta.requestId
+        if (typeof arg !== 'object' || arg?.automatic !== true) state.pickedOpens = (state.pickedOpens ?? 0) + 1
         state.lastCreatedActivation = null
       }
     })

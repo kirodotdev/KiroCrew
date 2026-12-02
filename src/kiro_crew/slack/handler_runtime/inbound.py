@@ -579,9 +579,12 @@ def _set_default_agent(name: str) -> None:
         update_config_locked(path, mutate=_apply)
     except ConfigReadError as e:
         # Fail closed: writing back a {} baseline would drop every other setting.
-        raise ValueError(f"Failed to read config: {e}") from e
+        # The error names a host path; it goes to the log, and the chat gets a fixed line.
+        logger.warning("Default agent not saved: config unreadable", exc_info=True)
+        raise ValueError("Failed to read config. The gateway log has the details.") from e
     except OSError as e:
-        raise ValueError(f"Failed to write config: {e}") from e
+        logger.warning("Default agent not saved", exc_info=True)
+        raise ValueError("Failed to write config. The gateway log has the details.") from e
     if skipped_not_object:
         raise ValueError("Config entry 'agent' is not an object; fix config.json first")
     _cached_default_agent = name
@@ -647,9 +650,11 @@ def _persist_channel_config(
         update_config_locked(path, mutate=_apply)
     except ConfigReadError as e:
         # Fail closed: writing back a {} baseline would drop every other setting.
-        raise ValueError(f"Failed to read config: {e}") from e
+        logger.warning("Channel config not saved: config unreadable", exc_info=True)
+        raise ValueError("Failed to read config. The gateway log has the details.") from e
     except OSError as e:
-        raise ValueError(f"Failed to write config: {e}") from e
+        logger.warning("Channel config not saved", exc_info=True)
+        raise ValueError("Failed to write config. The gateway log has the details.") from e
     if not_object:
         raise ValueError(f"Config entry '{not_object}' is not an object; fix config.json first")
 
@@ -1254,6 +1259,17 @@ async def _route_linked_thread(
     # behind a running turn, and Resume all (or its own Continue) runs it.
     _starts = not _linked_slot.running and not crew_pause.holds_slot(_linked_slot)
     _seated: dict[str, Any] | None = None
+    # A shared user's text marks the slot's session, whether it opens the turn or
+    # waits for one; the owner's clears it only when their own typed words (not a
+    # button's or card's answer) open the turn with nothing else queued or running
+    # on the session (slack.turn_requester).
+    from kiro_crew.slack.turn_requester import note_slack_text_for_slot
+
+    note_slack_text_for_slot(
+        _linked_slot,
+        user_id,
+        opens_turn=_starts and interpret_commands and not turn_context,
+    )
     if turn_context:
         from kiro_crew.context import _neutralize_structural_markers
 

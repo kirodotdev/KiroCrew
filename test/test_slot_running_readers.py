@@ -89,7 +89,14 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 )
         for symbol, definition in definitions:
             aliases = {"slot", "removed"}
-            if symbol.startswith("_ChatSlot."):
+            params = definition.args.args
+            # A class method, or an owner's function the class binds (``self: _ChatSlot``).
+            if symbol.startswith("_ChatSlot.") or (
+                params
+                and params[0].arg == "self"
+                and isinstance(params[0].annotation, ast.Name)
+                and params[0].annotation.id == "_ChatSlot"
+            ):
                 aliases.add("self")
             site = (path.relative_to(dashboard).as_posix(), symbol)
             for assignment in ast.walk(definition):
@@ -296,7 +303,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # The idle window release leaves a slot a send has reserved alone:
                 # the turn it admits reads the window it would shorten.
                 ("slot_window_release.py", "release_idle_windows"),
-                ("state_parts/chat_slot.py", "_ChatSlot.enqueue_or_run_prompt"),
+                ("state_parts/slot_turns.py", "enqueue_or_run_prompt"),
                 # A return brief must not start or publish after a send has
                 # reserved the slot, even before its model turn begins.
                 ("warm_task_brief.py", "_run_warm_task_brief"),
@@ -399,5 +406,5 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         ("openai_compat.py", "api_completions"),
         # One request's turn, started as the dashboard send starts one.
         ("crew_api_responses.py", "_run"),
-        ("state_parts/chat_slot.py", "_ChatSlot.enqueue_or_run_prompt"),
+        ("state_parts/slot_turns.py", "enqueue_or_run_prompt"),
     }

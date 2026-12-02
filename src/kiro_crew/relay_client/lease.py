@@ -221,7 +221,9 @@ def lease_url_problem(url: str) -> Optional[str]:
 
     The credential rides in the call's ``Authorization`` header, so the call is
     ``https://`` unless it names this machine's loopback, which only a local
-    port-forward to a test lease service does.
+    port-forward to a test lease service does. This is the shape check alone: the
+    relay client's own lease calls also hold the host to the built-in table
+    (:func:`lease_service_url_problem`).
     """
     try:
         parts = urlsplit(url)
@@ -240,6 +242,93 @@ def lease_url_problem(url: str) -> Optional[str]:
     if parts.scheme == "http" and is_loopback_host(host):
         return None
     return "the lease service URL must be https:// (http:// only for a loopback port-forward)"
+
+
+#: The environment variable that adds lease service hosts to the built-in ones: exact
+#: host names, comma-separated. Only the process environment names them, read once
+#: when this module loads; no setting does, so neither the dashboard nor
+#: ``kirocrew config set`` can widen the list.
+LEASE_HOSTS_ENV = "KIROCREW_RELAY_LEASE_HOSTS"
+#: Why the relay client refuses a lease service URL whose host is not a Kiro one.
+NOT_A_KIRO_LEASE_HOST = (
+    "the lease service URL must name a built-in Kiro lease service host ("
+    "leave tunnel.relay_lease_url empty and set tunnel.relay_lease_region to pick one), "
+    f"a host {LEASE_HOSTS_ENV} names, or this machine's loopback"
+)
+#: A plain DNS host name, lower-case: labels of letters, digits and inner hyphens,
+#: at least two, the last starting with a letter (so no IP address). No wildcard,
+#: scheme, port, path or trailing dot.
+_HOST_NAME_RE = re.compile(
+    r"\A(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z",
+    re.ASCII,
+)
+
+
+def extra_lease_hosts(value: Optional[str]) -> frozenset[str]:
+    """The host names *value* (the :data:`LEASE_HOSTS_ENV` text) adds to the built-in ones.
+
+    Comma-separated and trimmed, compared lower-case; an empty entry is skipped. An
+    entry that is not an exact host name (a wildcard, a scheme, a port, a path, an IP
+    address) adds nothing, with a warning that counts them without repeating them.
+    """
+    hosts: set[str] = set()
+    dropped = 0
+    for entry in (value or "").split(","):
+        name = entry.strip().lower()
+        if not name:
+            continue
+        if _HOST_NAME_RE.match(name):
+            hosts.add(name)
+        else:
+            dropped += 1
+    if dropped:
+        logger.warning(
+            "%s: %d entries ignored: each must be an exact host name, with no wildcard, "
+            "scheme, port or path",
+            LEASE_HOSTS_ENV,
+            dropped,
+        )
+    if hosts:
+        logger.info("%s adds lease service hosts: %s", LEASE_HOSTS_ENV, ", ".join(sorted(hosts)))
+    return frozenset(hosts)
+
+
+_EXTRA_LEASE_HOSTS = extra_lease_hosts(os.environ.get(LEASE_HOSTS_ENV))
+
+
+def lease_service_url_problem(url: str) -> Optional[str]:
+    """Why the relay client must not send its lease credential to *url*, or ``None``.
+
+    :func:`lease_url_problem`'s rules, then the host: exactly one of the built-in
+    Kiro control plane hosts (the table :func:`built_in_lease_url` and
+    ``tunnel.relay_lease_region`` pick from) or a host :data:`LEASE_HOSTS_ENV`
+    names, on the default https port, or this machine's loopback for a local test
+    lease service. The match is exact, so a look-alike name, or another address
+    under the same domain such as a Crew's own relay address, is refused before any
+    call carries the credential.
+    """
+    problem = lease_url_problem(url)
+    if problem is not None:
+        return problem
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if is_loopback_host(host):
+        return None
+    if parts.port in (None, 443) and (
+        host in _built_in_lease_hosts() or host in _EXTRA_LEASE_HOSTS
+    ):
+        return None
+    return NOT_A_KIRO_LEASE_HOST
+
+
+def _built_in_lease_hosts() -> frozenset[str]:
+    """Every host in the built-in control plane table, lower-case."""
+    # Loaded here: the auth package is not imported until a call needs it.
+    from kiro_crew.auth.login.control_plane import CONTROL_PLANE_REGIONS, known_control_plane_url
+
+    hosts = (urlsplit(known_control_plane_url(region)).hostname for region in CONTROL_PLANE_REGIONS)
+    return frozenset(host for host in hosts if host)
 
 
 def built_in_lease_url(profile_arn: Optional[str]) -> str:
@@ -821,6 +910,11 @@ class LeaseHostTokenSource:
     def stopped_reason(self) -> str:
         return self._stopped
 
+    @property
+    def endpoint_id(self) -> str:
+        """The endpoint ID the lease service last gave this Crew, or "" before an answer."""
+        return self._endpoint_id or ""
+
     # ── HostTokenSource ──
 
     async def current(self) -> HostCredential:
@@ -960,9 +1054,13 @@ class LeaseHostTokenSource:
             self._back_off(
                 f"the credential tunnel.relay_lease_credential names could not be read: {exc}"
             )
-        if not self._lease_url():
+        url = self._lease_url()
+        if not url:
             # Before the instance ID: a refused start holds no lease to release.
             self._stop(NO_LEASE_URL)
+        if (problem := lease_service_url_problem(url)) is not None:
+            # Before the credential goes in any header (``_post`` checks again).
+            self._stop(problem)
         self._cannot_host_said = ""
         home = self._home if self._home is not None else _data_home()
         if self._instance_id is None:
@@ -1265,6 +1363,10 @@ class LeaseHostTokenSource:
         url = self._lease_url()
         if not url:
             raise _Stop(NO_LEASE_URL)
+        problem = lease_service_url_problem(url)
+        if problem is not None:
+            # The credential rides this call's header: never to a host outside the table.
+            raise _Stop(problem)
         try:
             async with self._client_session().post(
                 url,

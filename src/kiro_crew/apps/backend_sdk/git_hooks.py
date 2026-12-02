@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 
 from kiro_crew import git_config_hooks, sandbox
+from kiro_crew.apps.backend_sdk import _platform
 from kiro_crew.apps.backend_sdk.spawn import SpawnPlan, _checked_mode
 
 __all__ = ["GitHookScanError", "git_hook_disable_args", "git_hook_disable_args_async"]
@@ -58,8 +59,10 @@ def git_hook_disable_args(
     the git call on either. It blocks on the listing: call it from a worker thread, or
     use :func:`git_hook_disable_args_async` on an event loop.
     """
+    checked = _checked_mode(mode)
+    _platform.ensure_context()
     return git_config_hooks.config_hook_disable_args_sandboxed(
-        cwd, spawn_argv=_prepare, mode=_checked_mode(mode), env=env
+        cwd, spawn_argv=_prepare, mode=checked, env=env
     )
 
 
@@ -76,6 +79,8 @@ async def git_hook_disable_args_async(
     sandbox launcher is created and removed inside one worker call, so a cancelled
     caller cannot leave one behind. Raises as the sync form does.
     """
+    checked = _checked_mode(mode)
+    await _platform.ensure_context_off_loop()
     return await git_config_hooks.config_hook_disable_args_sandboxed_async(
-        cwd, spawn_argv=_prepare, mode=_checked_mode(mode), env=env
+        cwd, spawn_argv=_prepare, mode=checked, env=env
     )

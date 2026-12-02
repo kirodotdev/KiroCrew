@@ -616,7 +616,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                 </Suspense>
               ) : pushed === 'copy' ? (
                 <Suspense fallback={<div className="px-4 py-4 text-[13px] text-muted" data-testid="crew-export-loading">{t('pages.membersPage.copy_loading')}</div>}>
-                  <CrewExportView mode="copy" slug={p.member.slug} member={p.member.name} name={p.member.display_name?.trim() || p.member.name} />
+                  <CrewExportView mode="copy" slug={p.member.slug} member={p.member.name} name={name} />
                 </Suspense>
               ) : (
                 p.newScheduleBody

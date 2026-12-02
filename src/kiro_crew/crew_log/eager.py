@@ -291,13 +291,13 @@ def note_commit(unit_id: str, entry_type: str, seq: int, board: str = "") -> Non
     every type that has no board field and wrong for a worker's report, so the emitter
     passes it wherever the entry carries it.
 
-    The ONE call the append path makes, and it is one ``put_nowait``, a membership test
-    against a frozen set, and one ``data_home()`` call for the wake's home. That call is
-    a memo hit after the append that just resolved the home; on a miss it resolves the
-    home as the append did, and if it raises the wake carries no home and the worker
-    resolves it as before. It never blocks and never raises: a
-    caller that has just committed an entry has already done the thing that mattered,
-    and a failure to tell a cache about it must not reach that caller.
+    The ONE call the append path makes, and it is one ``put_nowait`` and one
+    ``data_home()`` call for the wake's home. That call is a memo hit after the append
+    that just resolved the home; on a miss it resolves the home as the append did, and
+    if it raises the wake carries no home and the worker folds it under the home its
+    own thread resolves. It never blocks and never raises: a caller that has just
+    committed an entry has already done the thing that mattered, and a failure to tell
+    a cache about it must not reach that caller.
 
     EVERY TYPE WAKES. Two session folds consume the whole vocabulary -- ``status`` counts
     every entry and keeps the newest time, ``class`` records each seq so a gap reads as

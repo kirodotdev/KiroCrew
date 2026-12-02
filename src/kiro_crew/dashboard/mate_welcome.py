@@ -422,6 +422,9 @@ def dispatch_hidden_turn(
                 slot,
                 prompt,
                 _synthetic_payload=True,
+                # The gateway's prompt, not a message the person sent: it goes out as context,
+                # so a picture it names stays a path.
+                _text_injected=True,
                 _turn_actor=actor,
                 _mirror_reply_only=mirror_reply_only,
             ),

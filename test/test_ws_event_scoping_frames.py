@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import ws_event_scoping_helpers
+from wheel_copy_limit_sources import deleted_copies, shipped_pin_names
 from ws_event_scoping_helpers import _allowed, _make_slot, _make_state
 
 from kiro_crew.dashboard.state import SlotOrigin
@@ -633,7 +634,7 @@ class TestApprovalResolvedCarriesSlot:
 # ---------------------------------------------------------------------------
 # ``/api/status`` after removal from the implicit-allow list: an app that
 # DECLARES it still reaches it, so the tightening does not lock out the
-# shipped consumers (``design_critique`` declares it in app.json).
+# apps that use it (Design Critique declares it in app.json).
 # ---------------------------------------------------------------------------
 
 
@@ -672,11 +673,22 @@ class TestApiStatusRequiresDeclaration:
             api = perms.get("api") or []
             if isinstance(api, list) and "/api/status" in api:
                 declared.append(manifest.parent.name)
+        # A pinned app whose wheel copy is gone declared it in the permissions its pin
+        # row froze; the adopted tree it runs from still calls the endpoint.
+        frozen = sorted(
+            app
+            for app, copy in deleted_copies().items()
+            if "/api/status" in ((copy.get("permissions") or {}).get("api") or [])
+        )
 
         # Declaring it must remain a live, exercised path -- otherwise this
         # whole class could pass against a build where nothing can reach the
         # endpoint at all.
-        assert declared, "no builtin declares /api/status; guard is vacuous"
+        assert declared or frozen, "no builtin declares /api/status; guard is vacuous"
+        assert set(frozen) <= shipped_pin_names(), frozen
+        # Design Critique's page polls it, and its frozen copy is the deleted manifest
+        # itself, so this declarer cannot drift away as a shipped manifest can.
+        assert "design-critique" in frozen or "design_critique" in declared, (declared, frozen)
 
         undeclared_callers: list[str] = []
         for app_dir in sorted(builtins.glob("*/app.json")):

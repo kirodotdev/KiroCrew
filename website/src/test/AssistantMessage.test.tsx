@@ -422,7 +422,7 @@ describe('AssistantMessage', () => {
 
   it('renders no fork affordance at all when the handler is absent (embedded co-author pane)', () => {
     // ChatPage passes onFork as undefined when `embedded` —
-    // an embedded pane (scribe/papyrus co-author, artifact chat) forking would
+    // an embedded pane (an app's chat panel, artifact chat) forking would
     // mint a top-level session in the Sessions tab and silently switch the
     // GLOBAL active slot. With no handler, neither the row button nor the
     // unavailable-state overflow menu may render.

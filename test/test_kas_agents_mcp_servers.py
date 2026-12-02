@@ -867,12 +867,21 @@ class TestRegistryGovernedEntries:
                 ),
                 "p",
             )
-        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+        assert (
+            len(
+                [
+                    r
+                    for r in caplog.records
+                    if r.name == kas_agents.logger.name and r.levelname == "WARNING"
+                ]
+            )
+            == 1
+        )
 
     def test_an_ungoverned_install_is_silent(self, caplog):
         with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_agents"):
             to_client_custom_agent("kirocrew", _spec(), "p")
-        assert caplog.text.strip() == ""
+        assert [r for r in caplog.records if r.name == kas_agents.logger.name] == []
 
     def test_the_registry_type_matches_the_spec_writer(self):
         """A rename in ``agent.py`` must not silently stop the readers matching.

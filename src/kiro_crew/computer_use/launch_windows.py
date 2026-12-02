@@ -860,6 +860,9 @@ def spawn_detached(executable: str) -> None:
     subprocess.Popen(  # noqa: S603 - argv is exactly [executable], verified by resolve_target
         [executable],
         cwd=os.path.dirname(executable) or None,
+        # The variables os.environ holds, so the app gets the user's own program
+        # lookup rather than the setting Kiro Crew keeps for its own starts.
+        env=dict(os.environ),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

@@ -75,7 +75,7 @@ describe('APP_MANIFEST_KEY', () => {
   })
 
   it('is actually translated in zh-CN, not copied', () => {
-    // Proper nouns legitimately match (Papyrus stays Papyrus), so this asserts the
+    // Proper nouns legitimately match (Mochi stays Mochi), so this asserts the
     // POPULATION moved rather than every string: a table wired to untranslated keys
     // would show ~0 differences.
     const all: string[] = []

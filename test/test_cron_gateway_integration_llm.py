@@ -11,6 +11,7 @@ import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from cron_gateway_integration_helpers import (
     _make_command_job,
     _make_gw,
@@ -457,6 +458,7 @@ class TestThrottleFallbackCronWiring:
             patch("kiro_crew.slack.gateway.run_in_embed_pool", _embed_mock),
             patch("kiro_crew.slack.gateway.stream_and_collect", _stream_mock),
             patch("kiro_crew.slack.gateway.sel"),
+            inline_cron_gate_pool(),
             patch("kiro_crew.slack.gateway.build_cron_session_context") as mock_ctx,
         ):
             mock_ctx.return_value = (f"cron:{job.id}", job.message)

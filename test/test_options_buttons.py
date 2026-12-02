@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from conftest import assert_rejected_without_backtracking
 from kiro_crew.slack.format import (
     OPTIONS_ACTION_PREFIX,
@@ -82,21 +84,31 @@ def _buttons(blocks):
         for blk in blocks
         if blk["type"] == "actions"
         for el in blk["elements"]
-        if el["type"] == "button"
+        if el["action_id"].startswith(OPTIONS_ACTION_PREFIX)
     ]
 
 
 class TestBuildOptionsBlocks:
-    def test_returns_plain_buttons_and_a_choose_several_menu(self):
-        blocks = build_options_blocks(["A", "B"])
+    def test_returns_plain_buttons_and_a_choose_several_button(self):
+        blocks = build_options_blocks(["A", "B", "C"])
         elements = blocks[0]["elements"]
-        assert [el["type"] for el in elements] == ["button", "button", "overflow"]
-        assert [el["action_id"] for el in elements[:2]] == [
+        assert [el["type"] for el in elements] == ["button"] * 4
+        assert [el["action_id"] for el in elements] == [
             f"{OPTIONS_ACTION_PREFIX}0",
             f"{OPTIONS_ACTION_PREFIX}1",
+            f"{OPTIONS_ACTION_PREFIX}2",
+            OPTIONS_SEVERAL_ACTION,
         ]
-        assert all("style" not in el for el in elements[:2])
-        assert elements[2]["action_id"] == OPTIONS_SEVERAL_ACTION
+        assert all("style" not in el for el in elements)
+        assert elements[3]["text"]["text"] == "Choose several…"
+
+    @pytest.mark.parametrize("n, row_sizes", [(5, [5, 1]), (10, [5, 5, 1])])
+    def test_choose_several_gets_its_own_row_after_a_full_one(self, n, row_sizes):
+        blocks = build_options_blocks([f"C{i}" for i in range(n)])
+        rows = [b["elements"] for b in blocks if b["type"] == "actions"]
+        assert [len(r) for r in rows] == row_sizes
+        assert [el["action_id"] for el in rows[-1]] == [OPTIONS_SEVERAL_ACTION]
+        assert len(_buttons(blocks)) == n
 
     def test_buttons_match_choices(self):
         buttons = _buttons(build_options_blocks(["Alpha", "Beta", "Gamma"]))

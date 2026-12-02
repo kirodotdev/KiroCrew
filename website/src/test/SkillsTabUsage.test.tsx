@@ -24,6 +24,7 @@ vi.mock('../components/SkillDirectoryBrowser', () => ({
 }))
 
 import SkillsTab from '../pages/overview/SkillsTab'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 const NOW_S = Math.floor(Date.now() / 1000)
 
@@ -131,6 +132,7 @@ describe('Skills list sort', () => {
     })
     fireEvent.click(await screen.findByRole('option', { name: 'Most used' }))
     expect(rowOrder()).toEqual(['Charlie', 'Delta', 'Alpha', 'Bravo'])
+    await waitForMenuFocusRestore()
   })
 
   it('offers the four orders', async () => {
@@ -150,6 +152,7 @@ describe('Skills list sort', () => {
     await openSort()
     fireEvent.click(await screen.findByRole('option', { name: 'Newest first' }))
     expect(rowOrder()).toEqual(['Delta', 'Echo', 'Bravo', 'Alpha', 'Charlie'])
+    await waitForMenuFocusRestore()
   })
 
   it('orders Pending review newest first too, and back again on Default order', async () => {
@@ -165,6 +168,7 @@ describe('Skills list sort', () => {
     await openSort()
     fireEvent.click(await screen.findByRole('option', { name: 'Default order' }))
     expect(pendingOrder()).toEqual(['older', 'undated', 'newer'])
+    await waitForMenuFocusRestore()
   })
 })
 

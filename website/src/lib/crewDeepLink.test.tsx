@@ -350,6 +350,7 @@ describe('usePaneOpenSlot (pane)', () => {
     send(window.parent, { type: PANE_OPEN_SLOT_TYPE, v: 1, key: 'k1' })
     expect(navigate).toHaveBeenCalledWith('/chat')
     expect(store.getState().chat.slotSwitchTarget).toBe('k1')
+    expect(store.getState().chat.pickedOpens).toBe(1)
   })
 
   it('opens a posted bot on its own page, only from its own parent, switching no session', () => {

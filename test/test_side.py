@@ -334,6 +334,7 @@ async def test_side_turn_shows_a_backend_failure_only_when_it_is_worded(
     state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
     state.sessions.release = MagicMock()
     monkeypatch.setattr("kiro_crew.llm_helpers.transient_retry_delay", lambda *_a: 0.0)
+    monkeypatch.setattr("kiro_crew.llm_helpers.throttle_retry_delay", lambda *_a: 0.0)
 
     broadcasts: list[dict] = []
     monkeypatch.setattr(

@@ -1727,6 +1727,9 @@ async def api_ws_stt(request: web.Request) -> web.StreamResponse:
                 region=cfg.stt.transcribe_region,
                 credential_resolver=resolver,
             )
+            from kiro_crew.transcribe import _use_configured_proxy
+
+            await _use_configured_proxy(client, cfg.stt.transcribe_region)
         except Exception:
             # Invalid profile, bad region, or constructor error. Without
             # this guard the already-prepare()d WS never closes and no

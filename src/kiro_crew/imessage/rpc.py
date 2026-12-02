@@ -201,18 +201,22 @@ class JsonRpcPeer:
         self._pending[req_id] = future
         line = (json.dumps(payload, separators=(",", ":")) + "\n").encode()
         try:
-            async with self._write_lock:
-                proc.stdin.write(line)
-                await proc.stdin.drain()
-        except (OSError, RuntimeError) as exc:
-            self._pending.pop(req_id, None)
-            raise RpcTransportError(f"write to bridge failed: {exc}") from exc
-        try:
+            try:
+                async with self._write_lock:
+                    proc.stdin.write(line)
+                    await proc.stdin.drain()
+            except (OSError, RuntimeError) as exc:
+                raise RpcTransportError(f"write to bridge failed: {exc}") from exc
             return await asyncio.wait_for(future, timeout=timeout)
         except asyncio.TimeoutError as exc:
             raise RpcTransportError(f"{method} timed out after {timeout:.0f}s") from exc
         finally:
+            # Every exit drops the call, a cancellation during the write included.
             self._pending.pop(req_id, None)
+            if future.done() and not future.cancelled():
+                # The reader or close() can fail the call while its write is still in
+                # flight; read that failure, or asyncio logs it as never retrieved.
+                future.exception()
 
     # -- internals ----------------------------------------------------------
 

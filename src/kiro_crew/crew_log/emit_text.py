@@ -245,7 +245,9 @@ BODY_MODE_REF = "ref"
 BODY_MODE = BODY_MODE_TEXT
 
 
-def _entry_line_fits(entry_type: str, data: dict[str, Any], *, src: str) -> bool:
+def _entry_line_fits(
+    entry_type: str, data: dict[str, Any], *, src: str, ignorable: bool = False
+) -> bool:
     """Whether *data* fits its complete serialized crew log entry.
 
     Measured through the STORE's own serializer rather than a local ``json.dumps``
@@ -254,16 +256,18 @@ def _entry_line_fits(entry_type: str, data: dict[str, Any], *, src: str) -> bool
     of the encoding is a second answer waiting to disagree with the first. Only the
     two counters are guessed, at their widest, because the writer assigns them under
     its lock after this decision is made -- a fit that depends on a small seq would
-    stop fitting on a long-lived log.
+    stop fitting on a long-lived log. *ignorable* adds the marker the line will carry.
     """
     counter_ceiling = (2**63) - 1
-    envelope = {
+    envelope: dict[str, Any] = {
         "type": entry_type,
         "seq": counter_ceiling,
         "time": counter_ceiling,
         "src": src,
-        "data": data,
     }
+    if ignorable:
+        envelope["ignorable"] = True
+    envelope["data"] = data
     try:
         # The schema module by its own import, and deliberately NOT at module
         # scope: the package front exports names, not submodules, so reaching it

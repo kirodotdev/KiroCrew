@@ -59,8 +59,8 @@ export default function ChatPageFrame({
 
          Withheld when `embedded`, because that is exactly when this page binds
          NOTHING (both instances are gated on `!embedded`) — and an embedded chat
-         renders INSIDE the shell (the artifact companion, the Papyrus co-author
-         panel, an app SDK panel), at full width on mobile. A claim that outlives
+         renders INSIDE the shell (the artifact companion, an app SDK panel), at
+         full width on mobile. A claim that outlives
          its ownership there suppressed the nav swipe while serving nothing: a
          dead gesture across the whole screen, on the chat-shaped surface where
          the gesture was most likely to be tried. The claim has to track what is

@@ -213,6 +213,54 @@ installs the context. `bootstrap_context`:
    names no destination still resolves `DEFAULT_PROVIDER`, which stays unregistered,
    and gets a 503; a companion edition registers its own destination instead).
 
+Steps 1 to 3 are `_composed_and_checked`, which installs nothing. A process that runs
+no boot but reaches the sandbox and redaction chokepoints, a spawned app backend
+calling the backend SDK's spawn, git hook, scrub or audit names
+([app-kit-platform](app-kit-platform.md) §40, seam level 21), resolves its context
+through `resolve_context_unbooted()`: an installed context, or the standalone default
+`current_context()` builds, is returned as it is; where `current_context()` refuses
+(a profile other than standalone with nothing installed), the steps-1-to-3 context is
+composed under `_BOOT_LOCK`, so the companion is exactly one boot accepts, and only its
+`UNBOOTED_POLICY_SLOTS` (`sandbox`, `credentials`, `security`, `denied_rules`,
+`agent_executable`, `governance`) are installed over the public default context: no
+edition identity, token-vending, browser-cookie, model, speech, tunnel or remote-launch
+provider reaches that process.
+Steps 4 and 5 and the STT re-read do not run, so such a process registers no ACP
+backend, narrows nothing and registers no publish provider, and `_BOOTED` stays unset:
+a later `boot_platform` still boots in full. A refused composition raises
+`PlatformCompositionError` and installs nothing. The context it installed is
+remembered with a `stat` stamp of the policy's source files (the home policy, the
+`KIROCREW_SECURITY_POLICY` file, the central cache document, the admission trust root;
+the cache metadata only while the last recompose failed), taken before each compose:
+a later call that sees the stamp move recomposes under `_BOOT_LOCK` the same way and
+installs the result only when its `governance` differs, so the process's next SDK call
+binds a changed ceiling. A refused recompose keeps the installed context, logs one
+warning with the exception class only, and is retried when a source file moves again
+(while it fails, the cache metadata counts too, so a central source's unchanged poll
+retries it, at most once per refresh interval). Since it runs boot's gates, an
+unrecoverable profile file makes it refuse, while a gateway adopting a central push binds
+the new ceiling (`apply_ceiling` skips that refusal). A context anything else installed is
+never recomposed.
+
+The MCP gateway daemon, which runs no boot and no policy refresh, installs no context
+at all. Before each shared-backend wrap (`backend._sandboxed_backend_argv`) it calls
+`compose_policy_context_unbooted()`, which composes the same policy-only context and
+returns it without installing it, and the wrap runs inside `scoped_context(policy)` on
+the worker thread that builds it: `current_context()` answers that context there and
+nowhere else, so every other reader in the daemon (the telemetry ceiling included)
+keeps its own answer and the fail-closed refusal. Inside the scope
+`governance_generation()` answers the scope's own value (scopes count down from -1, so
+none equals the process's), and `governance_profiles` reads a profile store of the
+scope's own (`_store()`, seeded from the process store's snapshot and publishing no
+profile generation): nothing cached under the scope's ceiling, the process-wide profile
+snapshot included, is served outside it, and a profiles directory that cannot be
+enumerated keeps the same last-known-good profiles inside the scope as outside. Nothing
+process-wide moves: no generation, no install or invalidation hook. Composed afresh for every wrap, so a
+ceiling tightened since (keystone edit, central-policy cache) binds the next shared
+backend; a refused composition refuses the share. Where the process's own context
+already answers (booted, installed or the standalone default) it returns `None` and the
+wrap runs unscoped, on the process's own state, profile store included.
+
 ## Profile resolution
 
 `resolve_profile(cfg, *, entry_points)` precedence (first match wins):
@@ -1203,7 +1251,17 @@ Wired sites:
   the headless API server builds none, so the relay client does not start there.
   The client binds the host connection in that ingress once `ready` arrives, with
   the Crew kind and owner the host token names, and unbinds it when the connection
-  ends. The loopback session keeps no cookies and follows no redirects. The host
+  ends. When the relay sends `reconnect` (`max-age` or `drain`), the client opens
+  the next connection before the old one closes (`client.py::RelayClient._move`).
+  A move whose replacement is ready while the old connection still serves leaves
+  no gap, so it keeps `connected_at` and the status uptime goes on; a move whose
+  old connection ended first, and a redial after an end, start it again. Each
+  move writes one INFO line,
+  `relay connection moved (<reason>); <n> moves since the relay client started`,
+  that passes the `kiro_crew` gate at its WARNING default through
+  `log_gate.info_past_default_gate`, the helper `dashboard/ws_close_log.py` uses. A drain the relay ends with 1012 while relayed
+  HTTP requests are still open logs how many it cut, at WARNING
+  (`test_relay_client_move_visible.py`). The loopback session keeps no cookies and follows no redirects. The host
   token comes through `relay_client/token_source.py::HostTokenSource`. When
   `tunnel.relay_lease_url` names a lease service, the source is the lease client,
   `relay_client/lease.py::LeaseHostTokenSource`: it calls `RenewCrewLease` on the
@@ -1216,7 +1274,13 @@ Wired sites:
   us-east-1 when that is empty, for a crew key and a JWT-SVID lease alike. A value the person did not give (absent, null, empty or
   blank) leases from us-east-1; any value they gave must be a known Region, or the
   relay refuses and sends nothing. A Region outside
-  the table refuses to start the relay, never another Region. With `kiro-sign-in`, or with the
+  the table refuses to start the relay, never another Region. A set
+  `tunnel.relay_lease_url` must name exactly one of that table's hosts, or one of
+  the exact host names in the `KIROCREW_RELAY_LEASE_HOSTS` environment variable
+  (comma-separated, read once when the lease module loads; no setting can add one),
+  on the default https port, or loopback for a local test lease service
+  (`lease.py::lease_service_url_problem`); any other host refuses the start, and
+  every call checks its URL again before the credential goes in a header. With `kiro-sign-in`, or with the
   credential and `tunnel.relay_lease_token_type` both empty while neither
   `KIROCREW_WORKLOAD_IDENTITY` (`kiro_crew/workload_identity.py`) nor the
   `agent_identity` seam names a workload identity (`provider.py::RelaySettings.validate`), a

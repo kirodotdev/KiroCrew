@@ -289,7 +289,10 @@ def test_the_unwind_with_no_branch_touches_no_ref(projects, monkeypatch):
 
     monkeypatch.setattr(wt, "_run_git", spy)
     wt._cleanup_partial(repo, _dest(repo, RUN_A), "", claimed=False, created=False)
-    assert calls == [["worktree", "remove", _dest(repo, RUN_A)]]
+    # The deregistration reads the listing back (and a lock reason when the
+    # remove is refused); those read nothing a ref could notice.
+    writes = [c for c in calls if c[:2] != ["worktree", "list"]]
+    assert writes == [["worktree", "remove", _dest(repo, RUN_A)]]
     assert _git(repo, "for-each-ref") == refs
 
 

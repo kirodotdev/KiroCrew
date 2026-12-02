@@ -69,8 +69,8 @@ def _scheduled_workflows() -> dict[str, Path]:
 def _files_an_issue_on_failure(document: dict) -> bool:
     """True when some step still runs after a failure and calls ``gh issue create``.
 
-    The self-reporting workflows spell their condition differently
-    (``always() && (failure() || cancelled())``, and an ``always()`` guarded on
+    A self-reporting step can spell its condition several ways
+    (``always() && (failure() || cancelled())``, or an ``always()`` guarded on
     a non-PASS verdict), so the check is for a failure-reachable ``if:`` plus
     the create call, not one exact spelling.
     """
@@ -118,16 +118,17 @@ def test_every_scheduled_workflow_is_watched_or_self_reporting() -> None:
 
 def test_the_self_reporting_workflows_are_the_ones_left_out() -> None:
     """The exclusions are a measured fact about the tree, pinned so a workflow
-    that drops its own issue step is picked up here, not by its next red run.
+    that gains or drops its own issue step is picked up here, not by its next
+    red run.
 
-    "GUI User Test" also files its own report issue, but its ``schedule:`` is
-    commented out, so it is not a scheduled workflow. Add it back here when
-    that schedule is restored."""
+    No scheduled workflow files its own failure issue today. "GUI User Test"
+    files its own report issue, but its ``schedule:`` is commented out, so it
+    is not a scheduled workflow. Add it here when that schedule is restored."""
     scheduled = _scheduled_workflows()
     self_reporting = {
         name for name, path in scheduled.items() if _files_an_issue_on_failure(_load(path))
     }
-    assert self_reporting == {"Fix Loop Analysis"}
+    assert self_reporting == set()
 
 
 def test_the_watched_list_has_no_duplicates() -> None:

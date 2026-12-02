@@ -20,7 +20,6 @@ style as ``test_backend_routes.py`` — rather than through a live aiohttp clien
 because the handlers only touch ``request.match_info`` / ``request.query`` /
 ``request.json()`` / ``request.method``.
 """
-import importlib.util
 import json
 import os
 import sys
@@ -31,22 +30,16 @@ from pathlib import Path
 import pytest
 from aiohttp import web
 
+from kiro_crew.apps.builtins.code_review_sage.tests.backend_routes_helpers import (
+    _load_routes_module,
+)
 from kiro_crew.apps.builtins.code_review_sage.tests.fixtures import OwnerRequest
 
 _APP_ROOT = Path(__file__).resolve().parent.parent
-_ROUTES = _APP_ROOT / "backend" / "routes.py"
 if str(_APP_ROOT) not in sys.path:
     sys.path.insert(0, str(_APP_ROOT))
 
 from sage_lib import store  # noqa: E402  (app root added to sys.path above)
-
-
-def _load_routes_module():
-    spec = importlib.util.spec_from_file_location("sage_backend_routes_under_test", str(_ROUTES))
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 class _Req(OwnerRequest):

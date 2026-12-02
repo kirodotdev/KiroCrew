@@ -90,11 +90,11 @@ def _local_turn_opening_row(
     """A durable copy of the row that opened the turn being admitted.
 
     *opener* is the row the dispatcher started this turn from (the queue drain's
-    own row, handed to the turn as ``_current_message``). When it is still in the
-    window it is the opener, whatever came after it: a message queued behind the
-    turn writes its row on arrival, and a steer lands mid-turn, so neither may
-    stand in for the row the turn was started from. Without one (a direct send,
-    whose row is the window tail), the walk below finds it.
+    or a dashboard send's own row, handed to the turn as ``_current_message``).
+    When it is still in the window it is the opener, whatever came after it: a
+    message queued behind the turn writes its row on arrival, and a steer lands
+    mid-turn, so neither may stand in for the row the turn was started from.
+    Without one, the walk below finds it.
 
     Walks back from the window tail to the newest row that opens a turn: a
     ``user`` row, a ``nudge`` row (a monitor loop's cycle, which always

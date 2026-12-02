@@ -36,7 +36,12 @@ from kiro_crew.agent_files import is_mate_service_agent
 from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.mate_config import MateConfigError, source_agents_dir, write_mate_spec
+from kiro_crew.mate_config import (
+    MateConfigError,
+    mate_config_path,
+    source_agents_dir,
+    write_mate_spec,
+)
 from kiro_crew.mate_ledger_lock import ledger_lock
 from kiro_crew.mate_worker import server_selectors
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS, mcp_entry_is_muted
@@ -222,7 +227,7 @@ def _repair_one(base: dict[str, Any], name: str, source: str) -> bool | None:
     """
     from kiro_crew.agent import agents_spec_lock
 
-    path = paths_mod.mate_agents_dir() / f"{name}.json"
+    path = mate_config_path(name)
     try:
         with agents_spec_lock(paths_mod.mate_agents_dir()):
             try:

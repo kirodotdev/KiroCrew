@@ -20,6 +20,7 @@ from kiro_crew.dashboard.effort_overlay_mark import (
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
+from kiro_crew.session_idle_clock import releasing_without_a_turn
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -488,9 +489,10 @@ def schedule_eager_spawn(
     ``allow_resume`` opts this spawn into resume prefetch (the slot-focused
     intent signal): a resumable key performs the speculative ``session/load``
     instead of skipping, with the ``resumed=True`` observation armed for the
-    first real turn and a TTL teardown if no turn ever claims it. The other
-    intent signals keep the refusal — slot create has no mapping, and the
-    agent/project switch handlers reset the session themselves.
+    first real turn and a TTL teardown if no turn ever claims it. The agent
+    switch passes it too, since its reset keeps the resume sid of a chat with
+    history. The other intent signals keep the refusal — slot create has no
+    mapping, and the project switch handler resets the session itself.
 
     ``start_priority`` is FOREGROUND only from a handler serving the dashboard
     owner's own slot action (create, agent or project switch, the tab menu's
@@ -1130,7 +1132,10 @@ async def _spawn_admitted_prefetch(
     # winner registered with its own current bindings, so the stale-
     # bindings hazard these guards exist for does not apply to it.
     if not is_new:
-        sessions.release(session_key)
+        # No turn ran here, so the idle-timeout mark stays as the winner's last
+        # turn set it (``session.automated_idle_timeout_secs``).
+        with releasing_without_a_turn():
+            sessions.release(session_key)
         logger.info("Eager spawn: another creator won %s, leaving session alone", session_key)
         return
     # The slot can be deleted while the handshake ran; the delete

@@ -137,8 +137,6 @@ _PERMANENT_EXCEPTIONS = {
     ("nightly.yml", "version"),
     ("connections-l0.yml", "probe"),
     ("memory-benchmark.yml", "accept"),
-    ("fix-loop-analysis.yml", "metrics"),
-    ("fix-loop-analysis.yml", "analyze"),
     ("deferred-findings-audit.yml", "audit"),
     ("add-contributor.yml", "add"),
     ("ship-report.yml", "report"),
@@ -247,12 +245,6 @@ _HOSTED_EXCEPTION_RUNNERS: dict[tuple[str, str], object] = {
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),
     ("deferred-findings-audit.yml", "audit"): (
-        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
-    ),
-    ("fix-loop-analysis.yml", "metrics"): (
-        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
-    ),
-    ("fix-loop-analysis.yml", "analyze"): (
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),
     ("ship-report.yml", "report"): (

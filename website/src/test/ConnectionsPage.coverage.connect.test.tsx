@@ -77,6 +77,9 @@ import {
 import ConnectionsPage from '../pages/connections/ConnectionsPage'
 import { ApiError } from '../api/client'
 import { renderWithProviders } from './helpers'
+// At module scope: the first load of every catalog takes seconds, and more under
+// host load, which is too long to spend inside one test's timeout.
+import { i18next } from '../i18n/all'
 
 beforeEach(() => {
   mcpServers.mockReset().mockResolvedValue([])
@@ -1170,7 +1173,6 @@ describe('the authorization status feed', () => {
   })
 
   it('joins the shared-grant sentences the way the language does, with no space after 。 in Japanese', async () => {
-    const { i18next } = await import('../i18n/all')
     const { i18nT } = await import('../i18n/t')
     await i18next.changeLanguage('ja')
     try {

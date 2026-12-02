@@ -232,6 +232,7 @@ import { useCommandPalette, DOUBLE_SHIFT_WINDOW_MS } from '../hooks/useCommandPa
 import { SHORTCUTS_ENABLED_KEY } from '../hooks/useKeyboardShortcuts'
 import { QUICK_SEARCH_SHORTCUT_KEY } from '../lib/quickSearchShortcut'
 import type { Result } from './commandPalette/types'
+import { pressMouse } from '../test/mousePress'
 
 afterEach(() => {
   cleanup()
@@ -794,7 +795,7 @@ describe('CommandPalette — keyboard & activation', () => {
     render(<CommandPalette open onClose={onClose} />, { wrapper })
     const row = await screen.findByText('Recent Session')
 
-    fireEvent.mouseDown(row)
+    pressMouse(row)
 
     expect(H.onActivateRecent).toHaveBeenCalledTimes(1)
     expect(onClose).toHaveBeenCalledTimes(1)
@@ -1306,7 +1307,7 @@ describe('CommandPalette — focus restore on close', () => {
     const onClose = vi.fn()
     render(<CommandPalette open onClose={onClose} />, { wrapper })
     await screen.findByText('Recent Session')
-    expect(fireEvent.mouseDown(screen.getByRole('dialog'))).toBe(false)
+    expect(pressMouse(screen.getByRole('dialog'))).toBe(false)
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 

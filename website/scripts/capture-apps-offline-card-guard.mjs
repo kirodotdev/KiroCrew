@@ -63,11 +63,7 @@ await stubDashboardApi(page, {
     return false
   },
 })
-await page.addInitScript(() => {
-  localStorage.setItem('mc-onboarded', '1')
-  localStorage.setItem('mc-theme-mode', 'dark')
-  sessionStorage.setItem('appstore-tab', 'library')
-})
+await page.addInitScript(() => sessionStorage.setItem('appstore-tab', 'library'))
 
 await page.goto(`${base}/apps`, { waitUntil: 'domcontentloaded' })
 await page.waitForTimeout(2600)

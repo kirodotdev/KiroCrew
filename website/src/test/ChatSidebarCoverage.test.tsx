@@ -106,6 +106,7 @@ import ChatSidebar from '../pages/ChatSidebar'
 import { requestFolderReveal, requestSlotReveal } from '../store/chatSlice'
 import { sseSlots, updateSlot } from '../store/dashboardSlice'
 import { stubAppConfirm } from './appConfirmStub'
+import { pressMouse } from './mousePress'
 
 interface TestSlot {
   key: string
@@ -1111,7 +1112,7 @@ describe('ChatSidebar — Older Sessions pane', () => {
   it('resumes a session by pointer and by keyboard', async () => {
     renderSidebar({ history: HISTORY })
     openHistory()
-    fireEvent.mouseDown(screen.getByTitle('Fresh history'))
+    pressMouse(screen.getByTitle('Fresh history'))
     await waitFor(() => expect(mocks.resumeChatSlot).toHaveBeenCalledWith('h1', 'Fresh history'))
     mocks.resumeChatSlot.mockClear()
     fireEvent.keyDown(screen.getByTitle('Week history'), { key: 'Enter' })
@@ -1159,7 +1160,7 @@ describe('ChatSidebar — Older Sessions pane', () => {
     renderSidebar({ history: HISTORY, historyHasMore: true })
     openHistory()
     mocks.sessions.mockClear()
-    fireEvent.mouseDown(screen.getByText('Load more…'))
+    pressMouse(screen.getByText('Load more…'))
     await waitFor(() => expect(mocks.sessions).toHaveBeenCalled())
   })
 

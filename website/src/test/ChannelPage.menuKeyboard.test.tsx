@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import ChannelPage from '../pages/ChannelPage'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
+import { pressMouse } from './mousePress'
 
 vi.mock('../api/client')
 
@@ -165,7 +166,7 @@ describe('ChannelPage — listen-mode menu keyboard contract', () => {
     const trigger = await openListenMenu()
     const composer = document.querySelector('textarea') as HTMLTextAreaElement
     expect(composer).toBeTruthy()
-    fireEvent.mouseDown(composer)
+    pressMouse(composer)
     expect(menuEl()).toBeNull()
     expect(trigger).not.toHaveFocus()
   })

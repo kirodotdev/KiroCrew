@@ -631,7 +631,7 @@ def test_an_app_guest_writes_only_its_own_type_namespace():
     assert exc.value.field == "src"
 
 
-def test_a_session_log_refuses_the_app_type_namespace_outright():
+def test_a_session_log_refuses_the_app_type_namespace_from_a_non_guest():
     session = _session()
     with _raises(lg.CODE_NAMESPACE_VIOLATION) as exc:
         session.append("app:radar/scan", {}, src="gateway")

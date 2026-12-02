@@ -100,7 +100,7 @@ jobs:
       # This lane uses a role trusted for schedule/dispatch: a lane-scoped
       # GUI_TEST_BEDROCK_ROLE_ARN when an admin has added one, else the
       # documented bedrock:InvokeModel-only fallback the other scheduled
-      # Bedrock workflows share (ship-report, fix-loop-analysis, issue-triage).
+      # Bedrock workflows share (ship-report, issue-triage).
       ROLE_ARN: ${{ secrets.GUI_TEST_BEDROCK_ROLE_ARN != '' && secrets.GUI_TEST_BEDROCK_ROLE_ARN || secrets.SHIP_REPORT_BEDROCK_ROLE_ARN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

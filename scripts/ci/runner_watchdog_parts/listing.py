@@ -727,7 +727,8 @@ def unjudged_queued_runs(
 def unjudged_line(unjudged: list[dict[str, Any]], policy: Policy) -> str:
     """The one log line a tick prints about ``unjudged_queued_runs``, also when there are none.
 
-    Printed on every tick so the count can be read across ticks; it carries no outcome.
+    Printed on every tick so the count can be read across ticks. The line carries no
+    outcome; ``unjudged_past_cap_note`` is what a tick says when one of them does.
     """
     named = ", ".join(str(int(run["id"])) for run in unjudged[:UNJUDGED_IDS_NAMED])
     more = len(unjudged) - UNJUDGED_IDS_NAMED
@@ -737,6 +738,20 @@ def unjudged_line(unjudged: list[dict[str, Any]], policy: Policy) -> str:
         "(their jobs were not read, so each may be an orphan or a slow start)"
         + (f": {named}" if named else "")
         + (f" and {more} more" if more > 0 else "")
+    )
+
+
+def unjudged_past_cap_note(unjudged: list[dict[str, Any]], policy: Policy) -> str:
+    """What a tick says, as its error, about unjudged runs whose attempt started past the cap."""
+    named = ", ".join(str(int(run["id"])) for run in unjudged[:UNJUDGED_IDS_NAMED])
+    more = len(unjudged) - UNJUDGED_IDS_NAMED
+    return (
+        f"{len(unjudged)} listed run(s) in status queued whose attempt started "
+        f"{_fmt_delta(policy.exempt_saturation_cap)} or more ago got no verdict this tick, "
+        f"because the job-read bound went to other runs: {named}"
+        + (f" and {more} more" if more > 0 else "")
+        + ". Each may be lost, waiting on its concurrency group or only slow; look at it with "
+        "`gh run view <id>`"
     )
 
 

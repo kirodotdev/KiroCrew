@@ -18,8 +18,6 @@ Instance fields read: ``pool_key``, ``stdin``.
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import logging
 import os
 import time
@@ -460,6 +458,10 @@ async def _read_ui_resource(self: Backend, resource_uri: str) -> list[Any]:
         # Resolved path already popped it in _route_backend_line; this
         # covers the timeout/write-failure path so no stale entry lingers.
         self._pending_requests.pop(fid, None)
+        if fut.done() and not fut.cancelled():
+            # The backend-gone broadcast can fail the read while its frame is still
+            # being written; read that failure, or asyncio logs it as never retrieved.
+            fut.exception()
     if "error" in response:
         raise RuntimeError(f"resources/read error: {response['error']}")
     result = response.get("result")
@@ -472,28 +474,9 @@ async def _read_ui_resource(self: Backend, resource_uri: str) -> list[Any]:
 
 
 def _parse_ui_contents(self: Backend, contents: list[Any]) -> tuple[str, Any, Any]:
-    """Extract ``(html, csp, permissions)`` from a resources/read
-    ``contents`` list. Requires ``contents[0].mimeType`` to equal
-    :data:`MCP_APPS_MIME_TYPE`; reads inline ``text`` or base64 ``blob``;
-    pulls ``csp``/``permissions`` from ``contents[0]._meta.ui``."""
-    first = contents[0]
-    if not isinstance(first, dict):
-        raise RuntimeError("resources/read contents[0] is not an object")
-    mime = first.get("mimeType")
-    if mime != MCP_APPS_MIME_TYPE:
-        raise RuntimeError(f"unexpected mimeType {mime!r} (want {MCP_APPS_MIME_TYPE!r})")
-    text = first.get("text")
-    if isinstance(text, str):
-        html = text
-    elif isinstance(first.get("blob"), str):
-        try:
-            html = base64.b64decode(first["blob"], validate=True).decode("utf-8")
-        except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
-            raise RuntimeError(f"invalid base64 blob: {exc}") from exc
-    else:
-        raise RuntimeError("resources/read contents[0] has neither text nor blob")
-    meta = first.get("_meta")
-    ui = meta.get("ui") if isinstance(meta, dict) else None
-    if not isinstance(ui, dict):
-        ui = {}
-    return html, ui.get("csp"), ui.get("permissions")
+    """Extract ``(html, csp, permissions)`` from a resources/read ``contents``
+    list, by :func:`~kiro_crew.mcp_gateway.apps.parse_ui_contents`."""
+    # lazy: a module-level import would add a name to the facade's star import.
+    from kiro_crew.mcp_gateway.apps import parse_ui_contents
+
+    return parse_ui_contents(contents)

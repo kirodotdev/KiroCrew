@@ -113,17 +113,19 @@ describe('de register (style/de.md §4)', () => {
 
   /**
    * Blocks already moved to du whole, so they are held to it catalog-wide: the
-   * first screens a new user meets (setup, onboarding, import, AWS consent), the
-   * top bar and the dashboard pages. A block joins once its last Sie value is gone.
+   * top bar, the dashboard pages and their components, and the shared API, App SDK,
+   * hook, settings and shared-Crew messages. A block joins once its last Sie value is gone.
    */
   const DU_BLOCKS = [
+    'api.',
     'app.',
+    'appSdk.',
     'apps.commandBar.',
-    'components.agentImportFlow.',
-    'components.awsConsentGate.',
-    'components.kiroPrerequisiteGate.',
-    'components.onboardingFlow.',
+    'components.',
+    'hooks.',
     'pages.',
+    'settings.',
+    'sharedCrew.',
   ]
   // The Dev Fleet page belongs to a built-in app; its strings leave core with the app.
   const BUILT_IN_APP_PAGE = 'pages.devFleetPage.'
@@ -164,6 +166,16 @@ describe('de terminology (style/de.md §7)', () => {
     const bad = Object.keys(de)
       .filter(key => /\bturns?\b/i.test(en[key] ?? '')
         && /(?<!\p{L})(?:Zug|Zugs|Zuges|Züge|Zügen)(?!\p{L})/u.test(de[key]))
+    expect(bad, report(bad)).toEqual([])
+  })
+
+  it("renders 'turn' as Durchlauf, never Runde, outside the apps' own strings", () => {
+    // Judged only where the English says "turn", so a conductor's discussion
+    // "round" keeps its Runde. Keys under `apps.` are left out: nearly all are a
+    // built-in app's own strings, which leave core with the app.
+    const bad = Object.keys(de)
+      .filter(key => !key.startsWith('apps.') && /\bturns?\b/i.test(en[key] ?? '')
+        && /(?<!\p{L})Runden?(?!\p{L})/u.test(de[key]))
     expect(bad, report(bad)).toEqual([])
   })
 

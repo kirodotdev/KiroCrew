@@ -152,6 +152,7 @@ def _turn(route: InboundRoute | None) -> ChannelTurn:
         user_text="what is the deploy status?",
         renderer=_Renderer(),
         approval_mode="auto",
+        owner="",
         inbound_route=route,
     )
 
@@ -1532,6 +1533,7 @@ def test_the_spooled_text_is_the_user_message_not_the_model_prompt(
         user_text="<private rules the operator configured>\n\nwhen is the deploy?",
         renderer=_Renderer(),
         approval_mode="auto",
+        owner="",
         inbound_route=InboundRoute(conversation_id="p1", text="when is the deploy?"),
     )
 
@@ -1562,6 +1564,7 @@ def test_the_turn_prompt_is_never_a_fallback_for_a_route_with_no_text(
         user_text="<private rules>\n\n",
         renderer=_Renderer(),
         approval_mode="auto",
+        owner="",
         inbound_route=InboundRoute(conversation_id="p1"),
     )
 
@@ -1581,6 +1584,7 @@ def test_a_media_only_rules_mode_message_spools_no_rules(monkeypatch, spool_home
         user_text="<private rules>\n\n",
         renderer=_Renderer(),
         approval_mode="auto",
+        owner="",
         inbound_route=InboundRoute(conversation_id="p1", text="", attachments_dropped=1),
     )
 

@@ -106,6 +106,7 @@ import { __resetPanelTabs, panelStripOf } from '../hooks/usePanelTabs'
 // sentence, which is what the unregistered-surface case below asserts.)
 import '../surfaces/builtins'
 import { turnOffCrewModeAsLts } from './crewModeOff'
+import { pressMouse } from './mousePress'
 
 type Slot = {
   messages: Msg[]; mode?: string; agent?: string; agentKind?: string; origin?: string; memoryMode?: string; slotKeys?: string[]
@@ -230,7 +231,7 @@ describe('Conductor mode on ChatPage', () => {
     expect(screen.getByRole('button', { name: 'Upload file' })).toBeInTheDocument()
     // The menu's closer is a bubble-phase document mousedown listener, so a
     // bolt that stopped mousedown at itself would leave the menu open.
-    fireEvent.mouseDown(screen.getByTestId('crew-mode-composer-chip'))
+    pressMouse(screen.getByTestId('crew-mode-composer-chip'))
     expect(plus).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('button', { name: 'Upload file' })).toBeNull()
   })

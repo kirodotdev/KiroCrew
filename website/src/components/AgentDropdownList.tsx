@@ -4,7 +4,7 @@ import { SourceBadge } from './SourceBadge'
 import ErrorNotice from './ErrorNotice'
 import { PanelSectionHeader } from './ui'
 import CrewAvatar from './CrewAvatar'
-import { crewDisplayName } from './AgentSelector'
+import { agentRowLabel } from './AgentSelector'
 import { MarkdownOnlyBadge } from './MarkdownOnlyBadge'
 import type { MarkdownBlock } from '../lib/markdownAgents'
 import { Star, Check, Users } from 'lucide-react'
@@ -63,9 +63,7 @@ function AgentButton({ a, active, isDefault, memoryTag, showSource, activeRef, o
     if (idx === -1) return text
     return <>{text.slice(0, idx)}<mark className="bg-warn/30 text-text rounded-sm">{text.slice(idx, idx + filter.length)}</mark>{text.slice(idx + filter.length)}</>
   }
-  // A crewmate reads under its label, like every other surface that names it;
-  // a template has no label.
-  const label = a.selection_kind === 'template' ? a.name : crewDisplayName(a)
+  const label = agentRowLabel(a)
 
   return (
     <button

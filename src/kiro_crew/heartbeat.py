@@ -18,7 +18,7 @@ from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Coroutine, NamedTuple
 
-from kiro_crew import memory_backup, platform_compat, shutdown_event
+from kiro_crew import memory_backup, memory_disk, platform_compat, shutdown_event
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.executors import maintenance_executor
@@ -533,12 +533,23 @@ class HeartbeatService:
             if self._memory_backup_stop.is_set():
                 return None
             cfg = KiroCrewConfig.load().memory
-            if not cfg.backup_enabled:
-                return None
-            return memory_backup.back_up_all_stores(
-                int(cfg.backup_keep),
-                should_stop=self._memory_backup_stop.is_set,
-            )
+            result = None
+            if cfg.backup_enabled:
+                result = memory_backup.back_up_all_stores(
+                    int(cfg.backup_keep),
+                    should_stop=self._memory_backup_stop.is_set,
+                )
+            # After the copy, so the newest backup is the one left uncompressed.
+            reclaimed = memory_disk.reclaim_all_stores(should_stop=self._memory_backup_stop.is_set)
+            if reclaimed["failed"]:
+                logger.warning("Memory disk reclaim: %d store(s) failed", reclaimed["failed"])
+            elif reclaimed["vectors_cleared"] or reclaimed["backup_bytes_saved"]:
+                logger.info(
+                    "Memory disk reclaim: %d deleted row vector(s) cleared, %d backup byte(s) saved",
+                    reclaimed["vectors_cleared"],
+                    reclaimed["backup_bytes_saved"],
+                )
+            return result
 
         try:
             loop = asyncio.get_running_loop()

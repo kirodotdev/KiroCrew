@@ -1182,6 +1182,11 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     a NEW run on the same underlying session (resumed via session/load), so
     the follow-up executes with the conversation's accumulated context.
     """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "spawn.continue")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     if not state.subagents:
         return web.json_response(

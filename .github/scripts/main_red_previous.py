@@ -39,6 +39,27 @@ rules:
                              would have left; print what was counted. Exit 1,
                              writing nothing, when no run adds to the record
 
+A job that names no test and breaks on its own (one of `RED_JOBS`, as `ci.yml`
+names it; a matrix leg `<name> (...)` is the job) is filed when it is red in two
+verdict runs in a row:
+
+    red-jobs JOBS [--also PREVJOBS] --out FAILURES --rows-out ROWS
+                             write {job: reason} of the `RED_JOBS` red in JOBS
+                             (`<id> TAB <name>` rows), and in PREVJOBS when given,
+                             in JOBS' order, and their rows; print their names.
+                             Exit 1, writing nothing, when there is none
+    seed RUNS.json --run-id ID --failures FAILURES --out-body OUT
+                             write to OUT the record of run ID red on FAILURES
+    job-issue ISSUES.json --number N
+                             print the job issue N is titled by; exit 1 when it
+                             is not titled by one of `RED_JOBS`
+    holds-test BODY          exit 0 when the record in BODY holds a test id
+    jobs-passed GREEN --job NAME --prev-body BODY
+                             exit 0 when NAME and every job the record in BODY
+                             holds are among the job names in GREEN
+
+A record holds test ids or jobs, never both.
+
 A replayed run counts as it would have live: with a record open, when it names
 a failing test; with none, when a test is red in two of its jobs, or its jobs
 share a test file with the verdict run before it. The record a replay writes
@@ -63,6 +84,8 @@ VERDICTS = ("success", "failure", "timed_out")
 MAX_FILES_SHOWN = 3
 MAX_UNFINISHED = 5
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
+RED_JOBS = ("Backend Lint & Type Check", "Bundle Size Gate", "Frontend Lint & Type Check")
+JOB_REASON = "the job failed; it names no failing test"
 
 
 def _sibling() -> Any:
@@ -194,6 +217,112 @@ def replay(
     return state, counted
 
 
+def red_job(name: str) -> str | None:
+    """The `RED_JOBS` name of a job, a matrix leg `<name> (...)` included, else ``None``."""
+    for job in RED_JOBS:
+        if name == job or (name.startswith(job + " (") and name.endswith(")")):
+            return job
+    return None
+
+
+def red_jobs(rows: list[str], also: list[str] | None = None) -> tuple[list[str], list[str]]:
+    """The `RED_JOBS` red in ``rows`` (and in ``also`` when given), in order, and their rows."""
+    before = None if also is None else {red_job(row.partition("\t")[2]) for row in also}
+    names: list[str] = []
+    kept: list[str] = []
+    for row in rows:
+        job = red_job(row.partition("\t")[2])
+        if job is None or (before is not None and job not in before):
+            continue
+        kept.append(row)
+        if job not in names:
+            names.append(job)
+    return names, kept
+
+
+def holds_test(state: dict[str, Any] | None) -> bool:
+    return state is not None and any(key not in RED_JOBS for key in state["failures"])
+
+
+def job_title(issues: Any, number: int) -> str | None:
+    """The `RED_JOBS` name issue ``number`` is titled by, else ``None``."""
+    for issue in issues if isinstance(issues, list) else []:
+        if not isinstance(issue, dict) or issue.get("number") != number:
+            continue
+        title = str(issue.get("title", ""))
+        for prefix in watch.TITLE_PREFIXES:
+            if title.startswith(prefix) and title[len(prefix) :] in RED_JOBS:
+                return title[len(prefix) :]
+    return None
+
+
+def jobs_passed(green: list[str], job: str, state: dict[str, Any] | None) -> bool:
+    """True when ``job`` and every job the record holds are among the ``green`` job names."""
+    held = [key for key in (state or {}).get("failures", {}) if key in RED_JOBS]
+    return {job, *held} <= {red_job(name) for name in green}
+
+
+def seed(listing: Any, run_id: int, failures: dict[str, str], repo: str) -> str | None:
+    """The record body of run ``run_id`` of ``listing`` red on ``failures``, or ``None``."""
+    rows = listing.get("workflow_runs") if isinstance(listing, dict) else None
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("id") != run_id:
+            continue
+        sha = str(row.get("head_sha") or "")
+        if not _FULL_SHA.fullmatch(sha):
+            return None
+        state = watch.next_state(None, failures, sha, run_id, run_url(repo, row))
+        body = f"<!-- {watch.STATE_MARKER} {watch.dump_state(state)} -->\n"
+        return body if watch.parse_state(body) is not None else None
+    return None
+
+
+def _lines(path: str) -> list[str]:
+    return watch._read_text(path).splitlines()
+
+
+def cmd_red_jobs(args: argparse.Namespace) -> int:
+    also = None if args.also is None else _lines(args.also)
+    names, rows = red_jobs(_lines(args.jobs), also)
+    if not names:
+        return 1
+    failures = {name: JOB_REASON for name in names}
+    Path(args.out).write_text(json.dumps(failures), encoding="utf-8")
+    Path(args.rows_out).write_text("".join(row + "\n" for row in rows), encoding="utf-8")
+    print(", ".join(names))
+    return 0
+
+
+def cmd_seed(args: argparse.Namespace) -> int:
+    try:
+        listing = json.loads(Path(args.runs).read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return 1
+    failures = json.loads(watch._read_text(args.failures) or "{}")
+    body = seed(listing, args.run_id, failures, args.repo)
+    if body is None:
+        return 1
+    Path(args.out_body).write_text(body, encoding="utf-8")
+    return 0
+
+
+def cmd_job_issue(args: argparse.Namespace) -> int:
+    job = job_title(json.loads(watch._read_text(args.issues) or "[]"), args.number)
+    if job is None:
+        return 1
+    print(job)
+    return 0
+
+
+def cmd_holds_test(args: argparse.Namespace) -> int:
+    return 0 if holds_test(watch.parse_state(watch._read_text(args.body))) else 1
+
+
+def cmd_jobs_passed(args: argparse.Namespace) -> int:
+    state = watch.parse_state(watch._read_text(args.prev_body))
+    return 0 if jobs_passed(_lines(args.green), args.job, state) else 1
+
+
 def cmd_previous_verdict(args: argparse.Namespace) -> int:
     try:
         listing = json.loads(Path(args.runs).read_text(encoding="utf-8", errors="replace"))
@@ -280,6 +409,31 @@ def build_parser() -> argparse.ArgumentParser:
         past.add_argument("--closed", action="append")
         past.add_argument("--repo", required=True)
         past.set_defaults(run=run)
+    jobs = sub.add_parser("red-jobs")
+    jobs.add_argument("jobs")
+    jobs.add_argument("--also")
+    jobs.add_argument("--out", required=True)
+    jobs.add_argument("--rows-out", required=True)
+    jobs.set_defaults(run=cmd_red_jobs)
+    seeded = sub.add_parser("seed")
+    seeded.add_argument("runs")
+    seeded.add_argument("--run-id", type=int, required=True)
+    seeded.add_argument("--failures", required=True)
+    seeded.add_argument("--repo", required=True)
+    seeded.add_argument("--out-body", required=True)
+    seeded.set_defaults(run=cmd_seed)
+    titled = sub.add_parser("job-issue")
+    titled.add_argument("issues")
+    titled.add_argument("--number", type=int, required=True)
+    titled.set_defaults(run=cmd_job_issue)
+    held = sub.add_parser("holds-test")
+    held.add_argument("body")
+    held.set_defaults(run=cmd_holds_test)
+    passed = sub.add_parser("jobs-passed")
+    passed.add_argument("green")
+    passed.add_argument("--job", required=True)
+    passed.add_argument("--prev-body", required=True)
+    passed.set_defaults(run=cmd_jobs_passed)
     same = sub.add_parser("same-files")
     same.add_argument("logdir")
     same.add_argument("prevdir")

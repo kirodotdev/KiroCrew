@@ -26,6 +26,7 @@ from test_webex_renderer import FakeClient as WebexFake
 from kiro_crew.constants import split_trailing_protocol_suffix, strip_control_comments
 from kiro_crew.discord.renderer import DiscordRenderer
 from kiro_crew.discord.transport import DISCORD_CAPABILITIES
+from kiro_crew.slack.format import OPTIONS_ACTION_PREFIX
 from kiro_crew.slack.handler import (
     _filter_options_brackets,
     _resolve_comment_hold,
@@ -297,7 +298,11 @@ class TestSlackRenderer:
                 if block.get("type") == "actions"
             ]
             assert actions, "the options control must still be posted"
-            buttons = [e for e in actions[0]["elements"] if e["type"] == "button"]
+            buttons = [
+                e
+                for e in actions[0]["elements"]
+                if e["action_id"].startswith(OPTIONS_ACTION_PREFIX)
+            ]
             assert [e["text"]["text"] for e in buttons] == ["Yes", "No"]
 
         asyncio.run(scenario())

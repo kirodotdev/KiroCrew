@@ -5,7 +5,6 @@ import { hasBuiltinComponent, getBuiltinApp, BUILTIN_COMPONENT_REGISTRY } from '
 describe('builtinRegistry', () => {
   describe('hasBuiltinComponent', () => {
     it('returns true for registered routes', () => {
-      expect(hasBuiltinComponent('/worlds')).toBe(true)
       expect(hasBuiltinComponent('/dev-fleet')).toBe(true)
     })
 
@@ -34,7 +33,7 @@ describe('builtinRegistry', () => {
 
   describe('BUILTIN_COMPONENT_REGISTRY', () => {
     it('contains all expected builtin app routes', () => {
-      const expectedRoutes = ['/worlds', '/dev-fleet']
+      const expectedRoutes = ['/dev-fleet']
       for (const route of expectedRoutes) {
         expect(BUILTIN_COMPONENT_REGISTRY).toHaveProperty(route)
       }

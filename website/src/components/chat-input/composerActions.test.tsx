@@ -5,6 +5,7 @@ import type { ComposerActionHostOptions as InvocationFrameOptions } from '../../
 import type { ComposerActionItem } from '../../composerActions/composerActionRegistry'
 import type { PasteBlock } from '../../utils/pasteTokens'
 import { ComposerActionMenuItems, useComposerActions } from './composerActions'
+import { useComposerEngine } from './engine'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../ui/dropdown-menu'
 
 // The frame host is tested in composerActions/composerActionHost.test.ts; here it is a
@@ -33,6 +34,7 @@ function Host({ items = [item], scope = 's1', initial = '', locked = false }: { 
   const actions = useComposerActions({
     items, value, onChange: setValue, pasteBlocks: blocks,
     composerControl: () => ({ focus() {}, getRootElement: () => null, getSelection: () => null, setSelection() {} }),
+    placeCaret: () => () => {},
     scopeKey: scope, locked, anchor: () => null,
   })
   api = { start: actions.start, value, setValue, setBlocks }
@@ -203,5 +205,36 @@ describe('ComposerActionMenuItems', () => {
       </DropdownMenu>,
     )
     expect(screen.queryByRole('menuitem')).toBeNull()
+  })
+})
+
+describe('useComposerActions: the caret after an inserted text', () => {
+  let engine: ReturnType<typeof useComposerEngine> | null = null
+  function EngineHost() {
+    const [value, setValue] = useState('')
+    engine = useComposerEngine({ lexicalComposer: true, scopeKey: 's1' })
+    const actions = useComposerActions({
+      items: [item], value, onChange: setValue, pasteBlocks: [],
+      composerControl: engine.composerControl, placeCaret: engine.placeCaret, scopeKey: 's1', anchor: () => null,
+    })
+    api = { start: actions.start, value, setValue, setBlocks: () => {} }
+    return <>{actions.popover}</>
+  }
+  const nextFrame = () => act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+
+  it('lands after the text an app inserted before the rich editor mounted', async () => {
+    render(<EngineHost />)
+    act(() => api!.start(item))
+    act(() => { frames[0].opts.onText('Standup notes') })
+    await nextFrame()
+    await nextFrame()
+    const setSelection = vi.fn()
+    act(() => {
+      engine!.lexicalControlRef.current = { focus() {}, getRootElement: () => document.createElement('div'), getSelection: () => null, setSelection }
+      engine!.markLexicalReady()
+    })
+    await nextFrame()
+    await nextFrame()
+    expect(setSelection).toHaveBeenCalledWith(13, 13, { focus: true })
   })
 })

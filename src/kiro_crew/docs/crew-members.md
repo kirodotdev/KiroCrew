@@ -300,6 +300,16 @@ A Bot's **Goals** tab (Profile card) holds what it works toward:
   number. It reads **Not reported** when no session reported a charge,
   **At least** when part of the count was dropped, and **Still counting**
   while the count is being read.
+- **Usage.** What the Bot used over **Today**, **7 days** (the default) or
+  **30 days**: its own chat, with its heartbeat and check-ins, plus the
+  sessions doing its tasks. It shows credits (or the dollar cost, on an agent
+  that bills in dollars), model calls and input and output tokens. Credits
+  read 0.00 for a period with no charge, as on the Daily History; any other
+  figure no agent reported reads **Not reported**, never 0. **At least** means
+  some task sessions may be missing, and **Still counting** shows while the
+  count is read the first time or another period is being read. Scheduled job
+  runs, channel threads and sub-agent turns are not counted yet, and the count
+  starts again when the Bot's chat moves to a new memory store.
 - **Milestones.** Key results that show how far it is from its goals, one
   shared set, each showing the numbers of the goals it serves. The Bot
   works them out, links each to its goals, and proposes them on one card

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useRef } from 'react'
 
@@ -10,6 +10,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import FilePickerMenu, { resultKind, selectionFor, makeRelative } from '../components/FilePickerMenu'
+import { pressMouse } from './mousePress'
 
 const ROOT = '/repo'
 const NOW = Math.floor(Date.now() / 1000)
@@ -131,7 +132,7 @@ describe('FilePickerMenu directory rows', () => {
       expect(row).toBeTruthy()
       return row!
     })
-    fireEvent.mouseDown(dirRow)
+    pressMouse(dirRow)
     expect(onSelect).toHaveBeenCalledWith({
       path: '/repo/src/widgets',
       relativePath: 'src/widgets/',
@@ -147,7 +148,7 @@ describe('FilePickerMenu directory rows', () => {
       expect(row).toBeTruthy()
       return row!
     })
-    fireEvent.mouseDown(fileRow)
+    pressMouse(fileRow)
     expect(onSelect).toHaveBeenCalledWith({
       path: '/repo/src/widgets.ts',
       relativePath: 'src/widgets.ts',
@@ -168,7 +169,7 @@ describe('FilePickerMenu directory rows', () => {
       return r
     })
     expect(row.getAttribute('data-kind')).toBe('file')
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     expect(onSelect).toHaveBeenCalledWith({
       path: '/repo/legacy.ts',
       relativePath: 'legacy.ts',

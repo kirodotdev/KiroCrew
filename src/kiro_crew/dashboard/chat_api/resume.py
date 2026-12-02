@@ -1536,13 +1536,18 @@ async def _resume_slot_from_history_noted(
         # slot runs on the default model, and its next save writes ``model: ""``
         # over the user's pick. Resume only: import deliberately does not carry a
         # model (see session_transfer). The marker was read for the pre-await
-        # snapshot, so it only vouches for an unchanged effort value.
-        _restore_model_fields(
-            slot,
-            meta,
-            cfg=restore_cfg,
-            effort_marker=effort_marker and meta.get("reasoning_effort") == _prefetched_effort,
-        )
+        # snapshot, so it only vouches for an unchanged effort value. A tab that
+        # joined a live tab holding a chosen model unit when it was built keeps that
+        # unit; one linked below decides at its join.
+        from kiro_crew.dashboard.transcript_binding import live_model_outranks_disk
+
+        if not live_model_outranks_disk(state, slot):
+            _restore_model_fields(
+                slot,
+                meta,
+                cfg=restore_cfg,
+                effort_marker=effort_marker and meta.get("reasoning_effort") == _prefetched_effort,
+            )
         if containment is not None and not getattr(slot, "_app", "") and post_read_meta.get("app"):
             # The hook reads the slot's own fields; ``_app`` comes from the request
             # (none here), so the line's app scope is restored onto the built slot

@@ -32,6 +32,7 @@ from kiro_crew.acp.types import (
     TODO_TEXT_MAX,
     AcpEvent,
 )
+from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP
 from kiro_crew.metrics.tool_calls import record_tool_call_finished
 from kiro_crew.security.credential_sources import tool_output_fingerprints
 
@@ -442,6 +443,12 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
         tool_output=final_output,
         tool_output_digest=tool_output_digest,
         tool_output_bytes=tool_output_bytes,
+        hook_tool_output=(
+            _redacted[:SPEC_HOOK_OUTPUT_CHAR_CAP]
+            if len(_redacted) > session_directive.MAX_TOOL_RESULT_CHARS
+            else ""
+        ),
+        hook_tool_output_cut=len(_redacted) > SPEC_HOOK_OUTPUT_CHAR_CAP,
         # Only a result the redactor changed can hold a credential worth a
         # fingerprint, so an ordinary result pays nothing extra.
         tool_output_credentials=tool_output_fingerprints(joined) if _redacted != joined else (),

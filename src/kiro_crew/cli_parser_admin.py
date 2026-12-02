@@ -674,6 +674,7 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_token.add_argument("--ttl", default="2h", help="Token TTL (default: 2h)")
     pod_url = pod_sub.add_parser("url", help="Print a pod's base URL")
     pod_url.add_argument("name", help="Worktree name")
+    pod_url.add_argument("--json", action="store_true", help="Emit {name, port, base_url} as JSON")
     pod_scenarios = pod_sub.add_parser(
         "scenarios",
         help="List the seed scenarios `pod up --seed <scenario>` accepts",
@@ -739,6 +740,9 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_logs.add_argument("name", help="Worktree name")
     pod_logs.add_argument(
         "-n", "--lines", type=positive_int, default=50, help="Lines to tail (default: 50)"
+    )
+    pod_logs.add_argument(
+        "--json", action="store_true", help="Emit {name, lines, log} as one JSON object"
     )
     pod_exec = pod_sub.add_parser(
         "exec",

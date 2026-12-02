@@ -9,6 +9,7 @@ from __future__ import annotations
 import bisect
 import re
 
+from .. import platform_compat
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import shell_commands as _commands
 from . import shell_normalizer as _shell
@@ -82,8 +83,8 @@ def _can_fire(command: str) -> bool:
     return bool(_CAN_FIRE_RE.search(command))
 
 
-#: The scratch root whose direct entries an ``rm`` may remove without the root row asking.
-_SCRATCH_ROOT = "/tmp"
+#: The scratch roots whose direct entries an ``rm`` may remove without the rm rows asking.
+_SCRATCH_ROOTS = frozenset({"/tmp", "/var/tmp", "~/.cache"})
 #: Characters that make a word more than its literal text (expansion, glob, brace, tilde).
 _NOT_LITERAL = frozenset("$`*?[]{}~\\'\"()")
 #: What may sit right before or after a plain command: nothing, a blank or a separator.
@@ -97,20 +98,21 @@ _RM_WORDS = frozenset({"rm", "rm.exe", "rm.cmd", "rm.bat"})  # Windows spellings
 
 
 def _is_scratch_entry(word: str) -> bool:
-    """*word* is ``/tmp/<name>``: ONE component directly under the scratch root. With no
-    folder on the way, no symlink an earlier command plants can redirect the delete,
-    and no trailing ``/`` follows a link at ``<name>`` itself."""
+    """*word* is ``<root>/<name>``: ONE component directly under a scratch root. With no
+    folder below the root, no symlink an earlier command plants there can redirect the
+    delete, and no trailing ``/`` follows a link at ``<name>`` itself."""
     root, _, name = word.rpartition("/")
-    return root == _SCRATCH_ROOT and name not in ("", ".", "..")
+    return root in _SCRATCH_ROOTS and name not in ("", ".", "..")
 
 
 def scratch_rm_view(command: str) -> "str | None":
     """*command* with the words of each plain ``rm`` whose every operand is a scratch
-    entry blanked, or ``None`` when there is none. Only the ``local-destructive-rm-rf-root``
-    row reads this view: its pattern matches any ``rm -rf /…``, and ``rm -rf /tmp/build``
-    is not the root. The ``rm`` must be the program word itself, unquoted, with literal
-    words only, no ``--``, and nothing glued on either edge; its redirections stay in
-    the text, and anything else stays for the row to judge."""
+    entry blanked, or ``None`` when there is none. Only the two ``local-destructive-rm-rf-*``
+    rows read this view: their patterns match any ``rm -rf /…`` or ``rm -rf ~…``, and
+    ``rm -rf /tmp/build`` is not the root. The ``rm`` must be the program word itself,
+    unquoted, with literal words only (a leading ``~/`` aside), no ``--``, and nothing
+    glued on either edge; its redirections stay in the text, and anything else stays
+    for the rows to judge."""
     if "rm" not in command:
         return None
     try:
@@ -136,7 +138,8 @@ def scratch_rm_view(command: str) -> "str | None":
             continue
         words = [w.raw for w in argv[1:]]
         operands = [w for w in words if not w.startswith("-")]
-        if not operands or "--" in words or any(set(w) & _NOT_LITERAL for w in words):
+        literal = not any(set(w.removeprefix("~/")) & _NOT_LITERAL for w in words)
+        if not operands or "--" in words or not literal:
             continue
         if all(_is_scratch_entry(w) for w in operands):
             spans.extend((w.start, w.end) for w in argv)
@@ -160,6 +163,9 @@ def _target_kind(word: str) -> "str | None":
     base = word[:-2] if word.endswith("/*") else word
     base = base.rstrip("/") if base.strip("/") else ""
     if word.startswith("/") and base == "":
+        return "root"
+    drive = len(base) == 2 and base[0] == "/" and base[1].isascii() and base[1].isalpha()
+    if drive and platform_compat.IS_WINDOWS:  # Git Bash spells the C: drive root ``/c``
         return "root"
     return "home" if base in _HOME_WORDS else None
 
@@ -468,7 +474,7 @@ def _carrier_home(command: str) -> str:
                 spans.append((at, at + 7))
             elif command.startswith("$HOME", at) and not (after.isalnum() or after == "_"):
                 spans.append((at, at + 5))
-    for start, end in sorted(spans, reverse=True):
+    for start, end in sorted(set(spans), reverse=True):
         command = command[:start] + _EXPANDED_HOME + command[end:]
     return command
 

@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         GatewayOrchestrator,
         SubagentDelivery,
         SubagentInfo,
+        emit_credits,
         format_subagent_usage,
         logger,
         redact_credentials,
@@ -256,6 +257,9 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         task=task_text,
         requested_model=info.requested_model or info.model or "",
         resolved_model=info.resolved_model or "",
+        # Unrounded; the builder omits a key whose value is unknown.
+        credits=info.credits,
+        elapsed=info.elapsed,
     )
 
     if _flush_only:
@@ -348,6 +352,9 @@ def _subagent_wave_digest(
                     # "chunks" = digest chunks emitted so far.
                     "flushed": 0,
                     "chunks": 0,
+                    # Credits of the members the current chunk delivers; a
+                    # mid-wave flush resets it.
+                    "chunk_credits": 0.0,
                 },
             )
     if _batch_id and not _flush_only:
@@ -363,6 +370,11 @@ def _subagent_wave_digest(
         if self.subagent_mgr is not None:
             self.subagent_mgr.consume_report_hold(_batch_id, info.id)
         bp["done"] += 1
+        # The current chunk delivers this member, so its credits join that
+        # chunk's sum; an unreported figure adds nothing.
+        _member_credits = emit_credits(info.credits)
+        if _member_credits is not None:
+            bp["chunk_credits"] = bp.get("chunk_credits", 0.0) + _member_credits
         _oc = info.outcome
         if _oc == "stopped":
             bp["stopped"] += 1
@@ -674,6 +686,8 @@ def _subagent_wave_digest(
                     failed=bp["err"],
                     stopped=bp["stopped"],
                     total=bp["total"],
+                    # This chunk's members only, not the whole wave.
+                    credits=bp.get("chunk_credits", 0.0),
                 )
             else:
                 # Non-final chunk: spawn-discipline guidance — the
@@ -722,6 +736,7 @@ def _subagent_wave_digest(
                     delivered=bp["done"],
                     total=bp["total"],
                     running=_remaining,
+                    credits=bp.get("chunk_credits", 0.0),
                 )
                 # Reset per-chunk buffers for the next chunk. (On the
                 # final chunk bp was already popped from
@@ -729,4 +744,5 @@ def _subagent_wave_digest(
                 bp["fail_lines"] = []
                 bp["ok_lines"] = []
                 bp["held_ok_deliveries"] = []
+                bp["chunk_credits"] = 0.0
     return _WaveDigest(announce, sub_meta, tuple(carried))

@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from user_rate_limit_helpers import _start_rate_limit_minute
 
 from kiro_crew.tips import (
     CatalogEntry,
@@ -1491,3 +1492,47 @@ class TestBundledCatalog:
             assert "mtime" in entry, f"Entry {entry.get('doc', '?')} missing mtime field"
             assert isinstance(entry["mtime"], (int, float))
             assert entry["mtime"] > 0, f"Entry {entry.get('doc', '?')} has zero mtime"
+
+
+class TestUserRateLimitPause:
+    """For the minute after Kiro's per-user rate limit no tips refresh starts, and
+    the cached tips and their age stay as they are; the first poll after it regenerates."""
+
+    @pytest.mark.parametrize(
+        "cached", [[], [{"id": "kept", "doc": "cron.md"}]], ids=["first", "stale"]
+    )
+    def test_no_refresh_starts_during_the_pause(self, monkeypatch, cached) -> None:
+        from types import SimpleNamespace
+
+        from kiro_crew import tips as tips_mod
+
+        now = _start_rate_limit_minute(monkeypatch)
+        calls: list[str] = []
+
+        async def _generate(_state):
+            calls.append("generate")
+            return [{"id": "fresh", "doc": "cron.md"}]
+
+        monkeypatch.setattr(tips_mod, "generate_tips", _generate)
+        monkeypatch.setattr(tips_mod, "_save_state", lambda _st: None)
+        cache = tips_mod.TipsCache()
+        cache.state.tips = list(cached)
+        cache.state.last_generated = 0.0 if not cached else 1.0
+        sessions = SimpleNamespace(_configured_bg_backend_raw=lambda: "kas")
+        state = SimpleNamespace(sessions=sessions, _background_tasks=set())
+
+        async def _poll():
+            await tips_mod.maybe_refresh(state, cache)
+            if cache._task is not None:
+                await cache._task
+
+        asyncio.run(_poll())
+        assert calls == []
+        assert cache._task is None
+        assert cache.state.tips == cached
+        assert cache.state.last_generated == (0.0 if not cached else 1.0)
+
+        now[0] += 60.0  # the minute is over
+        asyncio.run(_poll())
+        assert calls == ["generate"]
+        assert cache.state.tips == [{"id": "fresh", "doc": "cron.md"}]

@@ -1135,9 +1135,12 @@ class TestPrPolicyFold:
             assert cond == expected, f"{step['name']!r}: if={cond!r}"
             assert step.get("continue-on-error") is True, step["name"]
 
-    def test_the_verdict_reads_every_policy_outcome_and_is_the_only_failing_step(self):
+    def test_the_verdict_reads_every_policy_outcome_and_only_the_readiness_report_follows(self):
+        # After the verdict comes one step: the Screenshot Evidence report PR
+        # Readiness reads (test_pr_readiness_screenshot_evidence.py pins it).
         steps = _policy_steps()
-        verdict = steps[-1]
+        verdict = steps[-2]
+        assert steps[-1]["name"] == "Report Screenshot Evidence to PR Readiness"
         assert verdict["name"] == "Fail the job for every red policy"
         assert "continue-on-error" not in verdict
         outcomes = verdict["env"]["OUTCOMES"]

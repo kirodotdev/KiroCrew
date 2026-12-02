@@ -816,11 +816,18 @@ def test_reading_proc_finds_a_child_working_in_the_tree(tmp_path):
     tree = _home(tmp_path)
     # Popen returns only once the child has exec'd, and the chdir happens before
     # exec, so one read already sees the working directory: no wait is needed.
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=tree)
+    # The child lives until its stdin closes, not for a set time: a walk of a busy
+    # host's /proc can reach it later than any such time, and once the child has
+    # exited, /proc shows no working directory for it.
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"], cwd=tree, stdin=subprocess.PIPE
+    )
     try:
         view = tr.read_processes()
+        assert child.poll() is None, "the child must outlive the walk that looks for it"
         assert tr._use_of(str(tree), view, frozenset()).startswith(f"in-use: pid {child.pid}")
     finally:
+        child.stdin.close()
         child.kill()
         child.wait(timeout=30)
 

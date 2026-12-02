@@ -170,11 +170,11 @@ class _State:
 
 
 class _ConnectedMgr:
-    """Manager stub where the named instances report a live tunnel.
+    """Manager stub where the named instances report a live tunnel with a token.
 
-    Only the three members ``_status_for`` touches are implemented, which is
-    what the warm-set-cap tests need: the cap is derived from how many instances
-    come back ``connected``.
+    Only the members ``_status_for`` touches are implemented, which is what the
+    warm-set-cap tests need: the cap is derived from how many instances come back
+    ``connected``, and a connected crew reads so only with a token stored.
     """
 
     def __init__(self, connected):
@@ -186,6 +186,9 @@ class _ConnectedMgr:
         return types.SimpleNamespace(
             to_dict=lambda: {"instance_id": instance_id, "state": "connected"}
         )
+
+    def get_token(self, instance_id):
+        return "TOK" if instance_id in self._connected else ""
 
     def token_ttl_remaining(self, instance_id):
         return None

@@ -1217,9 +1217,9 @@ def resolved_command_casing(path: str | None) -> str:
     while the file is ``demo-mcp.exe``; a launcher that dispatches on its
     ``argv[0]`` basename case-sensitively (a multiplexer shim) then refuses to
     run. The three MCP command resolvers (agent-config, dashboard probe,
-    gatewayd's rewriter) and ``kirocrew restart``'s respawn lookup in
-    ``cli_server`` route through here so they agree on what they emit. Outside
-    it: ``agent._resolve_kirocrew_bin``, the ``kiro_cli`` resolver (own
+    gatewayd's rewriter), ``kirocrew restart``'s respawn lookup in
+    ``cli_server`` and the PATH step of ``agent._resolve_kirocrew_bin`` route
+    through here so they agree on what they emit. Outside it: the ``kiro_cli`` resolver (own
     ``realpath``), and the ACP ladders, which use
     ``acp.launch._normalize_exe_casing``.
 

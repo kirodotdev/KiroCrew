@@ -837,6 +837,7 @@ install-layout decision, and any such gate must default **off** — the
 (`github_runner.py:validate_provider_executable`) records that requiring a
 root-owned copy made every stock package-manager install fail.
 
+<!-- docs-lint: wrong-on-purpose installSsrfGuard -->
 **Cross-origin subresource DNS rebinding in the Design Critique capture browser
 is bounded, not fully closed (design track:
 [#17748](https://github.com/kirodotdev/KiroCrew/issues/17748)).** The URL-render
@@ -845,7 +846,9 @@ defends SSRF / DNS rebinding with two shipped layers: the backend vets the typed
 base host and launches with a `--host-resolver-rules=MAP <host> <vetted-ip>` pin
 (`capture-site.mjs`, from `_resolve_vetted` in the backend), and
 `installSsrfGuard` (`ssrf-guard.mjs`) re-resolves every request host and aborts
-internal / private / loopback / CGNAT / metadata addresses. These close the base
+internal / private / loopback / CGNAT / metadata addresses. Both scripts ship in the
+[Design Critique app's repository](https://github.com/KiroCrewCaptain/kirocrew-app-design-critique).
+These close the base
 host and all same-host subresources. The residual is a **cross-origin
 subresource** loaded from a host other than the pinned base: the guard resolves
 the host as public and hands the request on with `route.continue()`, after which

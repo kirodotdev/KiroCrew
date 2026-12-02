@@ -124,18 +124,19 @@ describe('quick ask: logins from the vault', () => {
     }
   })
 
-  it('Other account opens the fields and an unticked Save to Secrets store, and can save a second account', async () => {
+  it('Other account opens the fields and a ticked Save to Secrets store, and unticking it sends no save', async () => {
     show(creds({ items: [lg('GitHub', 'alice')] }))
     expect(screen.queryByTestId('quick-ask-primary')).toBeNull()
     fireEvent.click(screen.getByTestId('quick-ask-other-account'))
     const box = screen.getByTestId('quick-ask-save-to-vault') as HTMLInputElement
-    expect(box.checked).toBe(false)
+    expect(box.checked).toBe(true)
     fireEvent.click(box)
+    expect(box.checked).toBe(false)
     fireEvent.input(screen.getByTestId('quick-ask-username'), { target: { value: 'bob' } })
     fireEvent.input(screen.getByTestId('quick-ask-password'), { target: { value: 'pw-2' } })
     fireEvent.click(screen.getByTestId('quick-ask-primary'))
     await waitFor(() => expect(writes.answer).toHaveBeenCalledTimes(1))
-    expect(writes.answer).toHaveBeenCalledWith({ session_key: S, ask_id: 'v1', action: 'fill', values: { username: 'bob', password: 'pw-2' }, save: true })
+    expect(writes.answer).toHaveBeenCalledWith({ session_key: S, ask_id: 'v1', action: 'fill', values: { username: 'bob', password: 'pw-2' } })
   })
 
   it('counts logins past the gateway cap once all are shown', () => {
@@ -145,12 +146,11 @@ describe('quick ask: logins from the vault', () => {
     expect(screen.getByTestId('quick-ask-vault-more')).toHaveTextContent(t('vault_more', { count: 2 }))
   })
 
-  it('with no match, Save to Secrets store is off until ticked, then rides on the typed answer', async () => {
+  it('with no match, Save to Secrets store starts ticked and rides on the typed answer', async () => {
     show(creds({ items: [] }))
     expect(screen.queryByTestId('quick-ask-vault-login')).toBeNull()
     const box = screen.getByTestId('quick-ask-save-to-vault') as HTMLInputElement
-    expect(box.checked).toBe(false)
-    fireEvent.click(box)
+    expect(box.checked).toBe(true)
     fireEvent.input(screen.getByTestId('quick-ask-username'), { target: { value: 'octocat' } })
     fireEvent.input(screen.getByTestId('quick-ask-password'), { target: { value: 'pw-1' } })
     fireEvent.click(screen.getByTestId('quick-ask-primary'))
@@ -161,7 +161,6 @@ describe('quick ask: logins from the vault', () => {
   it('a save that did not land is said on the card once the ask is gone, until dismissed', async () => {
     writes.answer.mockResolvedValueOnce({ ok: true, outcome: 'filled', saved: false })
     show(creds({ items: [] }))
-    fireEvent.click(screen.getByTestId('quick-ask-save-to-vault'))
     fireEvent.input(screen.getByTestId('quick-ask-password'), { target: { value: 'pw-1' } })
     fireEvent.click(screen.getByTestId('quick-ask-primary'))
     await waitFor(() => expect(writes.answer).toHaveBeenCalledTimes(1))
@@ -179,7 +178,6 @@ describe('quick ask: logins from the vault', () => {
     let finish: (v: { ok: true; outcome: string; saved: false }) => void = () => {}
     writes.answer.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     show(creds({ items: [] }))
-    fireEvent.click(screen.getByTestId('quick-ask-save-to-vault'))
     fireEvent.input(screen.getByTestId('quick-ask-password'), { target: { value: 'pw-1' } })
     fireEvent.click(screen.getByTestId('quick-ask-primary'))
     await waitFor(() => expect(writes.answer).toHaveBeenCalledTimes(1))

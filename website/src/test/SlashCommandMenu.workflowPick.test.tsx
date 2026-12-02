@@ -201,6 +201,7 @@ function Composer({ hiddenCommands }: { hiddenCommands?: readonly string[] } = {
     value,
     onChange: setValue,
     composerControl: () => null,
+    placeCaret: () => () => {},
     queryClient,
     slotId: null,
   })

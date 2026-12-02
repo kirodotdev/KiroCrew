@@ -347,6 +347,7 @@ describe('AgentImportFlow', () => {
     // chapters (and route through the mandatory Privacy chapter) rather than
     // continue into Customize as a plain "Skip import" would.
     await waitFor(() => expect(onSkipAll).toHaveBeenCalledTimes(1))
+    expect(onSkipAll).toHaveBeenCalledWith('skip')
     expect(onComplete).not.toHaveBeenCalled()
   })
 
@@ -443,6 +444,38 @@ describe('AgentImportFlow', () => {
     expect(onComplete).not.toHaveBeenCalled()
     resolveState?.({ ok: true })
     await waitFor(() => expect(onComplete).toHaveBeenCalledOnce())
+    expect(onComplete).toHaveBeenCalledWith('done')
+  })
+
+  it('ends as done when an import ran, even if a later scan finds nothing and the chapter closes by itself', async () => {
+    mockSuccessfulRequests()
+    const onComplete = vi.fn()
+    renderWithProviders(<AgentImportFlow initialOpen onComplete={onComplete} />)
+
+    await startImport()
+    await screen.findByText('Import complete')
+    vi.mocked(api.onboardingImportScan).mockResolvedValue({ sources: [], skipped: [], merge_only: true })
+    await userEvent.click(screen.getByRole('button', { name: 'Import another' }))
+
+    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce())
+    expect(onComplete).toHaveBeenCalledWith('done')
+  })
+
+  it('starts a new opening with no import run', async () => {
+    mockSuccessfulRequests()
+    const onComplete = vi.fn()
+    const { rerender } = renderWithProviders(<AgentImportFlow initialOpen onComplete={onComplete} />)
+    await startImport()
+    await screen.findByText('Import complete')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(onComplete).toHaveBeenLastCalledWith('done'))
+
+    rerender(<AgentImportFlow initialOpen={false} onComplete={onComplete} />)
+    rerender(<AgentImportFlow initialOpen onComplete={onComplete} />)
+    await screen.findByRole('heading', { name: 'Choose sources' })
+    await userEvent.click(screen.getByRole('button', { name: 'Skip import' }))
+
+    await waitFor(() => expect(onComplete).toHaveBeenLastCalledWith('skip'))
   })
 
   it('keeps state errors visible and does not complete until retry succeeds', async () => {
@@ -512,6 +545,8 @@ describe('AgentImportFlow', () => {
       expect(onComplete).toHaveBeenCalledOnce()
       expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument()
     }, namedCeiling('AUTO_COMPLETE_CLOSED', 5000))
+    // The host is told the chapter passed by itself.
+    expect(onComplete).toHaveBeenCalledWith('empty')
   })
   // The scan runs because the user asked for it (Settings, Import from another
   // agent), not because first run reached the chapter. First run ends the chapter
@@ -549,6 +584,7 @@ describe('AgentImportFlow', () => {
       await userEvent.click(screen.getByRole('button', { name: 'Skip import' }))
 
       await waitFor(() => expect(onComplete).toHaveBeenCalledOnce())
+      expect(onComplete).toHaveBeenCalledWith('skip')
       expect(api.onboardingImportState).toHaveBeenCalledOnce()
       expect(api.onboardingImportState).toHaveBeenCalledWith({ completed: true })
     })

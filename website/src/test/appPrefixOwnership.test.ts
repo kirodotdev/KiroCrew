@@ -35,7 +35,7 @@ interface SourceFile {
  *
  * `'/aws-control': { component: lazy(() => import('./aws-control/AwsControlPage')),
  * appId: 'aws-control' }` yields `apps/aws-control`; a page filed outside `apps/`
- * (`import('../pages/WorldsPage')`) yields `pages`. Deriving ownership from the
+ * (`import('../pages/SomePage')`) yields `pages`. Deriving ownership from the
  * registry rather than a hand-written list is the point — a new app is covered
  * the moment it is registered, with nothing to remember to update.
  */
@@ -145,11 +145,8 @@ describe('app key-prefix ownership', () => {
     // If the registry's shape changes and this parse silently yields nothing, the
     // scan below would pass by having no appIds to check — the classic vacuous
     // ratchet. Holding the parse to every shipped wheel copy by name, and pinning one
-    // known-awkward case, closes that.
+    // known case, closes that.
     expect(wheelCopyDrift(owners.keys())).toEqual({ added: [], dropped: [] })
-    // The route and the app name differ here, which is why ownership is read from
-    // the registry rather than from the URL.
-    expect(owners.get('agent-worlds')).toBe('pages')
     expect(owners.get('aws-control')).toBe('apps/aws-control')
   })
 

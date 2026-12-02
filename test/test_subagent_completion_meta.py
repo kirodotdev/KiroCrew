@@ -29,6 +29,8 @@ from kiro_crew.subagent_completion_meta import (
     OUTCOME_INTERRUPTED,
     OUTCOME_OK,
     OUTCOME_STOPPED,
+    emit_credits,
+    emit_elapsed,
     single_completion_meta,
     wave_chunk_meta,
     wave_final_meta,
@@ -131,6 +133,45 @@ class TestMetaHelperShapes:
         assert m["final"] is False
         assert (m["delivered"], m["total"], m["running"]) == (10, 30, 20)
         assert "ok" not in m and "failed" not in m
+
+
+class TestCreditsAndElapsedKeys:
+    """``credits``/``elapsed`` are the usage line's figures, unrounded. A key is
+    present only when its value is known; absent means "not reported", not zero."""
+
+    def test_single_carries_credits_and_elapsed_when_both_are_known(self) -> None:
+        m = single_completion_meta(agent_id="a1", outcome=OUTCOME_OK, credits=3.25, elapsed=12.4)
+        assert (m["credits"], m["elapsed"]) == (3.25, 12.4)
+
+    def test_single_omits_credits_when_zero_and_keeps_elapsed(self) -> None:
+        m = single_completion_meta(agent_id="a1", outcome=OUTCOME_OK, credits=0.0, elapsed=12.4)
+        assert "credits" not in m and m["elapsed"] == 12.4
+
+    def test_single_omits_both_keys_when_usage_is_unreported(self) -> None:
+        # The restart-notice shape: a builder call that passes no usage.
+        m = single_completion_meta(agent_id="a1", outcome=OUTCOME_OK)
+        assert "credits" not in m and "elapsed" not in m
+
+    def test_single_keeps_a_zero_elapsed(self) -> None:
+        m = single_completion_meta(agent_id="a1", outcome=OUTCOME_OK, credits=3.25, elapsed=0.0)
+        assert (m["credits"], m["elapsed"]) == (3.25, 0.0)
+
+    @pytest.mark.parametrize(
+        "bad", [float("nan"), float("inf"), -1.0, True, pytest.param(10**400, id="huge")]
+    )
+    def test_a_figure_that_is_not_a_known_number_is_omitted(self, bad: object) -> None:
+        assert emit_credits(bad) is None and emit_elapsed(bad) is None
+
+    def test_each_wave_chunk_carries_its_credits_and_no_elapsed(self) -> None:
+        final = wave_final_meta(chunk=2, chunks=2, ok=3, failed=0, stopped=0, total=6, credits=4.5)
+        chunk = wave_chunk_meta(chunk=1, chunks=3, delivered=10, total=30, running=20, credits=7.0)
+        assert (final["credits"], chunk["credits"]) == (4.5, 7.0)
+        assert "elapsed" not in final and "elapsed" not in chunk
+
+    def test_a_wave_chunk_omits_credits_when_no_member_reported(self) -> None:
+        final = wave_final_meta(chunk=1, chunks=1, ok=1, failed=0, stopped=0, total=1, credits=0.0)
+        chunk = wave_chunk_meta(chunk=1, chunks=2, delivered=1, total=2, running=1, credits=0.0)
+        assert "credits" not in final and "credits" not in chunk
 
 
 class TestDrainStampsMetaOntoRow:

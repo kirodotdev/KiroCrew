@@ -13,6 +13,7 @@ import io
 from pathlib import Path
 
 from chat_test_helpers import _make_state
+from image_destination_helpers import md_image_dest
 from PIL import Image
 from session_control_helpers import (  # noqa: F401 -- the autouse fixtures register by import
     _enabled_fixture,
@@ -48,13 +49,16 @@ def test_a_pasted_upload_keeps_its_path_and_forwarding_it_inlines_on_the_worker(
     tmp_path, monkeypatch
 ):
     shot = _png(data_home() / "uploads" / "abc_screenshot.png")
+    destination = md_image_dest(shot)
     # The composer's line for a pasted picture, as the conductor's turn receives it.
-    conductor_blocks = build_prompt_blocks(f"![image]({shot})\n\nfix what this shows")
+    conductor_blocks = build_prompt_blocks(f"![image]({destination})\n\nfix what this shows")
     conductor_text = conductor_blocks[0]["text"]
     assert len(_images(conductor_blocks)) == 1
-    # Matched as one literal, so a data home whose path holds spaces still matches.
+    # Matched as one literal up to the destination's close, so a data home whose path
+    # holds spaces still matches: the composer wraps that path in <...>.
     forwarded = str(shot.resolve())
-    assert f"[image: abc_screenshot.png] {forwarded})" in conductor_text, conductor_text
+    close = ">)" if destination.startswith("<") else ")"
+    assert f"[image: abc_screenshot.png] {forwarded}{close}" in conductor_text, conductor_text
 
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")

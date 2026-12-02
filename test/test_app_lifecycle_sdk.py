@@ -75,12 +75,16 @@ def test_no_method_can_name_another_app() -> None:
         for name, member in inspect.getmembers(AppLifecycleSDK)
         if not name.startswith("_") and callable(member)
     }
-    assert set(public) == {"is_enabled", "admit"}
+    assert set(public) == {"is_enabled", "host_exec_granted", "admit"}
     params = {
         name: set(inspect.signature(member).parameters) - {"self"}
         for name, member in public.items()
     }
-    assert params == {"is_enabled": set(), "admit": {"check", "timeout"}}
+    assert params == {
+        "is_enabled": set(),
+        "host_exec_granted": set(),
+        "admit": {"check", "timeout"},
+    }
     assert isinstance(inspect.getattr_static(AppLifecycleSDK, "app_name"), property)
 
 

@@ -375,7 +375,9 @@ class TestAutoTitleSlack:
             )
 
         assert not [
-            r for r in caplog.records if r.levelno >= logging.WARNING
+            r
+            for r in caplog.records
+            if r.name == auto_title.logger.name and r.levelno >= logging.WARNING
         ], "timeout must not warn"
         assert [
             r

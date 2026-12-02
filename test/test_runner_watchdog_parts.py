@@ -105,7 +105,7 @@ BASE_NAMES = frozenset("""
     workflow_is_heal_safe_at_revision workflow_text_has_publish_or_deploy_step
     workflow_text_is_heal_safe
     _attempt_started _human_only_shape exempt_held_line saturation_holding_exempt_orphan
-    report_exempt_orphans unjudged_line unjudged_queued_runs
+    report_exempt_orphans unjudged_line unjudged_past_cap_note unjudged_queued_runs
     """.split())
 
 

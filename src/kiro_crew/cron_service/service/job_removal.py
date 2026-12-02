@@ -310,8 +310,8 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
         # truth back. The next successful save then persisted the cleared
         # owners -- a silent release nothing asked for, from a removal that
         # never happened.
-        for child, previous_owner in restore:
-            child.session_key = previous_owner
+        for child, previous_owner, previous_origin in restore:
+            child.session_key, child.released_app_origin = previous_owner, previous_origin
         # REQUEUE, or the intent is lost outright. The claim above already
         # emptied the queue, so the comment's promise that the delete "stays
         # pending until the store is readable again" only holds if it is put
@@ -374,7 +374,24 @@ def _bump_grant_epochs_for(self: CronService, removed_ids: set[str]) -> None:
             cron_script.bump_grant_epoch(j.id)
 
 
-def _remove_job_rows(self: CronService, removed_ids: set[str]) -> list[tuple[CronJob, str]]:
+def _stamp_released_app_origin(job: CronJob, maker_jobs: list[CronJob]) -> None:
+    """Record in ``released_app_origin`` the app whose job made *job*, before release.
+
+    Call it while ``job.session_key`` still names the maker. A job with its own
+    ``app:`` stamp keeps that, and a maker chain that ends at a person records
+    nothing. ``created_by`` is never written here, so app cleanup, pause and the
+    app's own listing still select only the jobs the app created.
+    """
+    from kiro_crew.apps.cron_sdk import app_owner_name
+    from kiro_crew.dashboard.token_auth_callers import _cron_job_owner
+
+    if not app_owner_name(job.created_by):
+        app = _cron_job_owner(maker_jobs, job.id)
+        if app:
+            job.released_app_origin = app
+
+
+def _remove_job_rows(self: CronService, removed_ids: set[str]) -> list[tuple[CronJob, str, str]]:
     """Filter ``removed_ids`` out of ``self._jobs`` and cascade the release.
 
     The ONLY sanctioned spelling of a structural remove. Every site that
@@ -387,17 +404,18 @@ def _remove_job_rows(self: CronService, removed_ids: set[str]) -> list[tuple[Cro
 
     Same contract as :meth:`_release_children_of_removed`: IN-LOCK ONLY,
     after ``_sync_for_write()``; the caller must ``_save()`` afterwards and
-    on save failure restore the returned ``(job, previous_owner)`` pairs
+    on save failure restore the returned ``(job, previous_owner, previous_origin)`` triples
     (and reset the fingerprint where its path requires it). Grant-epoch
     bumps read the live rows, so callers bump BEFORE calling this.
     """
-    self._jobs = [j for j in self._jobs if j.id not in removed_ids]
-    return self._release_children_of_removed(removed_ids)
+    maker_jobs = self._jobs
+    self._jobs = [j for j in maker_jobs if j.id not in removed_ids]
+    return self._release_children_of_removed(removed_ids, maker_jobs=maker_jobs)
 
 
 def _release_children_of_removed(
-    self: CronService, removed_ids: set[str]
-) -> list[tuple[CronJob, str]]:
+    self: CronService, removed_ids: set[str], *, maker_jobs: list[CronJob]
+) -> list[tuple[CronJob, str, str]]:
     """Clear ownership on jobs whose cron principal is among ``removed_ids``.
 
     IN-LOCK ONLY: callers must already hold :meth:`_file_lock`, must have
@@ -424,27 +442,30 @@ def _release_children_of_removed(
     Matches through :func:`cron_owner_matches`, the one matcher every release
     path shares, so a child stamped under a longer spelling
     (``cron:<parent>:<run id>``, ``cron:<parent>:<agent>``) is caught too.
-    Returns ``(job, previous_owner)`` pairs so the caller can roll the cache
-    back if its ``_save()`` fails.
+    A released child whose maker chain is an app's keeps that app in
+    ``released_app_origin``; ``maker_jobs`` includes the removed rows so their
+    maker chains can still be resolved. Returns ``(job, previous_owner,
+    previous_origin)`` triples so a failed ``_save()`` can restore both fields.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     if not removed_ids:
         return []
     targets = {f"cron:{job_id}" for job_id in removed_ids if job_id}
-    restore: list[tuple[CronJob, str]] = []
+    restore: list[tuple[CronJob, str, str]] = []
     for job in self._jobs:
         if not job.session_key:
             continue
         if not any(seams.cron_owner_matches(job.session_key, target) for target in targets):
             continue
-        restore.append((job, job.session_key))
+        restore.append((job, job.session_key, job.released_app_origin))
+        _stamp_released_app_origin(job, maker_jobs)
         job.session_key = ""
     if restore:
         logger.info(
             "Released %d cron job(s) whose owning cron was removed: %s",
             len(restore),
-            ", ".join(sorted(job.id for job, _ in restore)),
+            ", ".join(sorted(job.id for job, _, _ in restore)),
         )
     return restore
 
@@ -479,8 +500,8 @@ def _remove_jobs_locked(self: CronService, job_ids: list[str]) -> tuple[list[Cro
             try:
                 self._save()
             except BaseException:
-                for child, previous_owner in restore:
-                    child.session_key = previous_owner
+                for child, previous_owner, previous_origin in restore:
+                    child.session_key, child.released_app_origin = previous_owner, previous_origin
                 # The removed rows are still filtered out of self._jobs and only
                 # a reload can put them back, so drop the fingerprint to force
                 # one. Without it the cache is missing rows that are still on
@@ -627,8 +648,8 @@ def _remove_jobs_by_owner_locked(
             try:
                 self._save()
             except BaseException:
-                for child, previous_owner in restore:
-                    child.session_key = previous_owner
+                for child, previous_owner, previous_origin in restore:
+                    child.session_key, child.released_app_origin = previous_owner, previous_origin
                 # The removed rows are still filtered out of self._jobs and only
                 # a reload can put them back, so drop the fingerprint to force
                 # one. Without it the cache is missing rows that are still on

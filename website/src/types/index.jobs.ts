@@ -40,6 +40,9 @@ export interface CronJob {
    *  says why the next run moved. Compare against the clock: a past value means
    *  the backoff has elapsed. */
   failure_backoff_until?: number | null
+  /** True when the cron expression matches no calendar date (`0 0 31 2 *`), so
+   *  the job never runs. Absent on an older gateway. */
+  never_runs?: boolean
   /** The zone the cron expression's hour/minute fields are read in: an IANA name,
    * or 'local' (the zone of the computer Kiro Crew runs on, wherever it is). Absent
    * / null when the job names none and takes the default zone. */
@@ -93,6 +96,10 @@ export interface CronJob {
   /** True when each run of this stateless agent job opens its own chat tab on
    *  its own session. Absent on an older gateway. */
   new_chat_per_run?: boolean
+  /** What the job's own tab shows when a run reopens it after the person closed
+   *  it: its history (`resume`) or none of it (`fresh`). Absent on an older
+   *  gateway. */
+  on_tab_close?: 'resume' | 'fresh'
   /** Consecutive failed runs that auto-pause this job (0..10000). 0 never
    *  pauses; a job at 0 or above 5 backs off from its 5th failure instead.
    *  Absent on an older gateway. */

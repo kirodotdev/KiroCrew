@@ -26,7 +26,7 @@ import contextlib
 import contextvars
 import inspect
 import logging
-from typing import Any, Callable, Coroutine, Iterable, Iterator, Mapping, TypeVar
+from typing import Any, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping, TypeVar
 
 from kiro_crew.metrics.feature_usage import record_channel_message
 from kiro_crew.metrics.usage_attrs import TRIGGER_MONITOR, TRIGGER_USER, set_current_trigger
@@ -97,6 +97,20 @@ def cancel_unadmitted(key: str) -> bool:
         return False
     task.cancel()
     return True
+
+
+async def cancel_waiting_channel_turns(session_key: str, owner: str) -> int:
+    """End *owner*'s channel messages waiting for admission on *session_key*, as a Stop.
+
+    The session manager records a Stop only for a key with a live session, and
+    a chat's first message has none while it waits, so the Stop reaches the
+    waiting work itself: it ends at once, ``cancelled_by_user``, never runs and
+    gets no capacity note. *owner* is the caller's queue token
+    (``messaging.queue_drain.owner_token``): on a shared key (a unified DM, a
+    group) only the caller's own waiting messages end, as only their queued
+    entries are cleared. ``""`` ends nothing. How many it ended.
+    """
+    return await admission_entry.cancel_waiting_channel_turns(session_key, owner)
 
 
 @contextlib.contextmanager
@@ -441,6 +455,8 @@ async def run_admitted(
     automation: bool = False,
     operation: OperationKind = OperationKind.CHAT_TURN,
     refused: Callable[[ReasonCode | str | None], Any] | None = None,
+    stop_key: str = "",
+    owner: str = "",
 ) -> T | None:
     """Run *work* (model work that starts a runtime of its own) as one admitted turn.
 
@@ -451,6 +467,10 @@ async def run_admitted(
     the bounded Unknown bucket. Inside admitted work, or with fair admission
     off, *work* runs unchanged. A refused or unstarted turn never runs: *work*
     is closed, *refused* (sync or async) is told why, and this returns None.
+    A *stop_key* with a non-empty *owner* (a person's channel message) makes
+    the wait stoppable: that owner's Stop on that key while the turn waits
+    (:func:`cancel_waiting_channel_turns`) ends it unstarted,
+    ``cancelled_by_user``.
     """
     budget = budget_key or _INITIATOR.get()
     if not budget:
@@ -493,11 +513,25 @@ async def run_admitted(
             _gate.TASK_STORE_UNAVAILABLE_CODE if admission.store_unavailable else admission.reason
         )
         return None
+    release: Callable[[], None] = lambda: None
+    revalidate: Callable[[], Awaitable[ReasonCode | None]] | None = None
+    if stop_key and owner:
+        release = admission_entry.hold_waiting_channel_turn(stop_key, owner, admission)
+
+        async def _starting() -> ReasonCode | None:
+            # The wait is over and the turn starts: no Stop may cancel it as waiting.
+            release()
+            return None
+
+        revalidate = _starting
+
     try:
-        return await admission.run(work)
+        return await admission.run(work, revalidate=revalidate)
     except _gate.AdmissionEnded as ended:
         await _tell(ended.work.reason)
         return None
+    finally:
+        release()
 
 
 class TurnRefused(RuntimeError):
@@ -544,12 +578,21 @@ async def run_channel_turn(
     automation: bool,
     run: Callable[[], Coroutine[Any, Any, T]],
     refused: Callable[[ReasonCode | str | None], Coroutine[Any, Any, T]],
+    owner: str,
+    stop_key: str = "",
 ) -> T:
     """Run one channel transport turn through admission.
 
     A channel sender has no Shared Crew principal, so a person's message is
     charged to the bounded Unknown bucket and a monitor wake to automation.
-    *refused* answers a turn that was refused or ended before it ran.
+    *refused* answers a turn that was refused or ended before it ran. A
+    person's message that waits ends unstarted, ``cancelled_by_user``, when
+    its sender's Stop names *stop_key* (*session_key* when empty) during the
+    wait (:func:`cancel_waiting_channel_turns`). *owner* is the token the
+    channel's Stop path builds for that sender
+    (``messaging.queue_drain.owner_token``); REQUIRED, and a caller that
+    cannot name its sender passes ``""``, which no Stop reaches. A monitor
+    wake is never stopped this way.
     """
 
     async def _inside() -> T:
@@ -573,6 +616,8 @@ async def run_channel_turn(
         budget_key=_gate.AUTOMATION_PRINCIPAL.id if automation else Principal.unknown().id,
         operation=OperationKind.CHANNEL_TURN,
         refused=reasons.append,
+        stop_key="" if automation else stop_key or session_key,
+        owner="" if automation else owner,
     )
     if reasons:
         record_channel_message(session_key, admitted=False, automation=automation)
@@ -588,11 +633,18 @@ async def run_slack_message(
     *args* are the handler's own keyword arguments; the handler re-enters with
     them inside the admitted run. A refused message gets a reply in its thread.
     """
+    # Imported here: this module loads no channel module at import time.
+    from kiro_crew.slack.events_queue import _entry_owner
+
     slack = args["slack"]
     channel = args["channel"]
     reply_ts = args.get("thread_ts") or args["msg_ts"]
+    linked = getattr(args.get("sessions"), "get_session_for_thread", None)
 
     async def _refused(reason: ReasonCode | str | None) -> None:
+        if reason is ReasonCode.CANCELLED_BY_USER:
+            # Stopped by a person while it waited: not a capacity refusal.
+            return
         try:
             await slack.post_message(channel, capacity_note(reason), reply_ts)
         except Exception:  # noqa: BLE001 -- the note is best effort
@@ -604,6 +656,10 @@ async def run_slack_message(
         automation=False,
         run=lambda: handle_message(**args),
         refused=_refused,
+        # The token ``!stop`` and the queue name this sender by.
+        owner=_entry_owner(args["user_id"], channel),
+        # ``!stop`` names the session the thread is linked to, else the thread.
+        stop_key=(linked(reply_ts) if callable(linked) else None) or f"slack:{reply_ts}",
     )
 
 
@@ -612,6 +668,7 @@ __all__ = [
     "admission_on",
     "admit_turn",
     "admitted_work",
+    "cancel_waiting_channel_turns",
     "capacity_note",
     "in_channel_turn",
     "independent_turn",

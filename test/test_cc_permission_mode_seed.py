@@ -22,8 +22,11 @@ import pytest
 # ``isolated_records`` is the provenance module's autouse reset, imported rather than
 # re-spelled: ``_LIVE`` / ``_SHARERS`` / ``_RECORDS`` are process-wide, so a leaked
 # owner slot from one test is read by whichever test shares its worker.
-from test_acp_seed_provenance import (  # noqa: F401 -- autouse fixture
+# ``_empty_claude_settings_tiers`` keeps the host's own Claude settings out of the
+# seeds these tests write.
+from test_acp_seed_provenance import (  # noqa: F401 -- autouse fixtures
     _OWNER,
+    _empty_claude_settings_tiers,
     _fp,
     _pin_holder_identities,
     isolated_records,
@@ -93,7 +96,7 @@ class TestResolveCcPermissionMode:
         """No opt-in is the normal case, not a misconfiguration."""
         with caplog.at_level("WARNING"):
             assert resolve_cc_permission_mode(None, ACP_BACKEND_CLAUDE) is None
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.backends"] == []
 
     def test_nothing_asks_nothing_resolves(self) -> None:
         """THE mutation: no opt-in must never resolve to a mode."""

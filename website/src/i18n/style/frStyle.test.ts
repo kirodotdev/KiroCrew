@@ -176,6 +176,17 @@ describe('fr register (style/fr.md §4)', () => {
     expect(bad, `${report(bad)}\n\nThere is no ceiling to raise for these — the value is yours.`)
       .toEqual([])
   })
+
+  // Blocks converted to tu whole, so they are held to it catalog-wide.
+  it.each(['updateModal'])('addresses the reader as tu throughout components.%s', (block) => {
+    const entries = Object.entries(fr).filter(([key]) => key.startsWith(`components.${block}.`))
+    // A block that matches no key would pass without checking anything.
+    expect(entries.length, `components.${block} has no keys in fr.json`).toBeGreaterThan(0)
+    const bad = entries
+      .filter(([, value]) => FORMAL_PRONOUN.test(value) || FORMAL_VERB.test(value))
+      .map(([key, value]) => `${key}: ${JSON.stringify(value.slice(0, 60))}`)
+    expect(bad, report(bad)).toEqual([])
+  })
 })
 
 describe('fr accents (style/fr.md §7)', () => {

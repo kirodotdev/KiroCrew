@@ -21,7 +21,8 @@ A sender that posts a whole reply as new messages, with no stream or placeholder
 (a dashboard reply mirrored or backfilled into its thread, an auto-nudge or
 sub-agent reply, a cron's follow-up response), posts it with
 :func:`post_reply_text`: mrkdwn text, or ``markdown`` blocks when the reply
-holds a table, since mrkdwn has none.
+holds a table, since mrkdwn has none. The native turn's ``chat.update`` edits
+(``handler_runtime/stream.py``) put such a reply in with :func:`edit_into_markdown`.
 """
 
 from __future__ import annotations
@@ -68,6 +69,25 @@ async def seal_placeholder(
             raise
         logger.warning("Slack refused the reply edit; posting the reply instead", exc_info=True)
         await post_markdown(slack, channel, text, thread_ts)
+
+
+async def edit_into_markdown(
+    slack: SlackClientOps, channel: str, ts: str, parts: list[str], thread_ts: str | None
+) -> bool:
+    """Edit message *ts* into ``markdown`` block *parts[0]*, then post the rest below it.
+
+    Raises when the edit fails. True when every later part landed too; one that
+    fails is skipped, as a reply's overflow is.
+    """
+    await slack.update_message(channel, ts, parts[0], markdown_blocks(parts[0]))
+    landed = True
+    for part in parts[1:]:
+        try:
+            await post_markdown(slack, channel, part, thread_ts)
+        except Exception:
+            logger.debug("Failed to post a table reply's continuation", exc_info=True)
+            landed = False
+    return landed
 
 
 async def post_reply_text(

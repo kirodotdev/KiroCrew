@@ -184,7 +184,10 @@ build output once its work is pushed.
 """,
     "patrol_watch": """When a `session_create` or `bind` reply's `patrol=` is
 `armed` or `existing (active-work-ledger)`, the gateway already runs your
-patrol: arm nothing. Otherwise arm a loop on your own session with
+patrol: arm nothing. When it is `refused (user-stopped)`, your loop was stopped
+and is kept: arm nothing and do not `wait` on the round; if the user wants
+watching again, ask them to resume or clear it in the goal popover. Otherwise
+arm a loop on your own session with
 `monitor_start`, carrying the cycle
 instructions AND the exit condition, then end the turn. **Always pass
 `watch="work-ledger"`**: a quiet cycle then costs no turn, and a worker

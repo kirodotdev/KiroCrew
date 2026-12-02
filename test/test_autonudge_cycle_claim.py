@@ -515,6 +515,8 @@ class TestARestoredClaimIsSettledOnReactivation:
         if undelivered:
             data["loops"][0]["inflight_undelivered"] = True
         store.write_text(json.dumps(data), encoding="utf-8")
+        # No digest record, so the next load adopts the claim as the gateway's own.
+        svc._store.row_digests_path.unlink()
         return loop.id
 
     @staticmethod

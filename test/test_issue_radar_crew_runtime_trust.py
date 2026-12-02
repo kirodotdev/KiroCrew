@@ -726,7 +726,7 @@ class TestGrantRenewal(unittest.TestCase):
 
 
 class TestNoBackendTrustGrant(unittest.TestCase):
-    """The load-bearing invariant, mirroring ``spec_builder``'s own source check.
+    """The load-bearing invariant, mirroring the Spec Builder app's own source check.
 
     ``slot._trust`` is a HUMAN's grant: it never expires and is not audited. A backend
     stamping it creates unbounded auto-approval; a source check covers every path.

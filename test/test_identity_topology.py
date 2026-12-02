@@ -1464,7 +1464,11 @@ def test_session_reads_require_and_reuse_strict_identity(
     )
     audit = MagicMock()
     monkeypatch.setattr(mcp_core, "sel", lambda: audit)
-    gateway = MagicMock(return_value={"summaries": {}})
+    gateway = MagicMock(
+        side_effect=lambda path, *_a, **_k: (
+            {"ok": True} if path == "/api/sessions/history-access" else {"summaries": {}}
+        )
+    )
     monkeypatch.setattr(mcp_core, "_post", gateway)
 
     history = ConversationLog(base_dir=tmp_path / "sessions")
@@ -1493,8 +1497,13 @@ def test_session_reads_require_and_reuse_strict_identity(
     assert ("READABLE PROTOCOL" if tool_name == "kiro_cli_logs" else "CHILD-HISTORY") in result
     assert "PARENT-HISTORY" not in result
     assert audit.log_tool_invocation.call_args.kwargs["session_key"] == caller_key
+    if tool_name != "kiro_cli_logs":
+        # The history tools ask the gateway first, as the caller the gate returned.
+        first = gateway.call_args_list[0]
+        assert first.args[0] == "/api/sessions/history-access"
+        assert first.kwargs == {"session_key": caller_key}
     if tool_name == "list_sessions":
-        gateway.assert_called_once()
+        assert gateway.call_count == 2
         assert gateway.call_args.args[0] == "/api/sessions/summarize"
         assert set(gateway.call_args.args[1]["keys"]) == {"dashboard_target", "dashboard_child"}
         assert gateway.call_args.kwargs == {"timeout": 120, "session_key": caller_key}

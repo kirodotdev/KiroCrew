@@ -4,7 +4,8 @@
  *  of this. Collapsing a group hides its rows and never changes the selection.
  *  Inside a group the crew's own folders (its spaces) nest its rows, unfiled
  *  rows last: a read-only mirror of the crew's tree, edited on the crew. */
-import { Loader, MessageCircleQuestionMark, Server, ShieldCheck } from 'lucide-react'
+import { Loader, Server } from 'lucide-react'
+import { attentionGlyph } from '../../lib/attentionIcon'
 import { createContext, useCallback, useMemo, useState, type ReactNode } from 'react'
 import { FolderBody } from '../../components/FolderBody'
 import FolderGlyph from '../../components/FolderGlyph'
@@ -199,10 +200,14 @@ interface CrewAttentionWiring {
   }
 }
 
-const ATTENTION_GLYPH = {
-  approval: <ShieldCheck size={10} className="shrink-0 text-warn" aria-hidden="true" />,
-  question: <MessageCircleQuestionMark size={10} className="shrink-0 text-info" aria-hidden="true" />,
-  // Static: the button names a state, it does not animate one.
+export const ATTENTION_GLYPH = {
+  // approval and question are drawn from the one shared attention mapping, so
+  // this header button can never drift from the session rows and tabs that draw
+  // the same two states.
+  approval: attentionGlyph('approval', 10),
+  question: attentionGlyph('question', 10),
+  // Static: the button names a state, it does not animate one. Working is not an
+  // owed-action state, so it stays outside the shared attention mapping.
   working: <Loader size={10} className="shrink-0 text-accent" aria-hidden="true" />,
 } satisfies Record<CrewAttentionKind, ReactNode>
 

@@ -20,6 +20,10 @@ Both scripts take `--arch x64` (the default) or `--arch arm64` on `build` and `v
 
 The stock linux-arm64 engine has the same two blockers as linux-x64: the nodejs.org Node needs glibc 2.28, and `libonnxruntime.so.1` needs 2.27 (for `expf`, `powf` and `logf`). Its `onnxruntime_binding.node` (glibc 2.17, `GLIBCXX_3.4.21`) and the static `rg` already load on AL2.
 
+## Building in CI
+
+The **KAS AL2 Build** workflow (`.github/workflows/kas-al2-build.yml`, manual dispatch only) runs both scripts for both architectures on GitHub-hosted runners (`ubuntu-24.04` and `ubuntu-24.04-arm`), then both `verify` checks. The onnxruntime check uses the run's own AL2 Node and the stock engine and Node of the release `KAS_PIN_VERSION` pins, each checked against its pinned sha256. Each leg uploads its `--out` directory as a run artifact, with `timing.txt` (build and verify wall time, and whether the toolchain cache was restored). It is build only: no credentials, no upload, no pin change.
+
 ## Node
 
 `build-node.sh` builds the Node the pin names (the `-node<N>` part of `KAS_PIN_VERSION` in `src/kiro_crew/acp/kas_pin.py`) inside a pinned `amazonlinux:2` container. It uses AL2's `gcc10` package (GCC 10.5 with binutils 2.35, which assembles simdutf's AVX-512 `vpcompressb`; AL2's default binutils 2.29 does not) and `./configure --partly-static`, so `libstdc++` and `libgcc` are linked in statically. No version suffix is added: `node --version` prints exactly `v<N>`, which the installer requires.

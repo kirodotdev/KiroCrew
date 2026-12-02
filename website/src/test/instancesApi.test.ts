@@ -193,3 +193,55 @@ describe('api instances methods', () => {
     expect(recentErrors()[0]).toMatchObject({ source: 'api', status: 403 })
   })
 })
+
+describe('the sidebar folder poll on an offline peer', () => {
+  const FOLDERS_URL = '/api/instances/remote/proxy/api/chat/folders'
+  const proxyRefusal = (status: number, body: Record<string, unknown>) => ({
+    ok: false,
+    status,
+    url: FOLDERS_URL,
+    headers: { get: () => null },
+    text: async () => JSON.stringify(body),
+  }) as unknown as Response
+  const peerOffline = () => proxyRefusal(503, { error: 'instance is not connected', code: 'proxy_peer_not_connected' })
+
+  it('crewPeerFolders GETs the crew\'s folder tree through the proxy', async () => {
+    fetchMock.mockResolvedValue(okJson([{ id: 'f-1', name: 'Work' }]))
+    await expect(api.crewPeerFolders('remote')).resolves.toEqual([{ id: 'f-1', name: 'Work' }])
+    expect(fetchMock).toHaveBeenCalledWith(FOLDERS_URL, expect.objectContaining({ headers: { 'X-Session-Key': 'dashboard:ui' } }))
+  })
+
+  it('throws but does NOT journal the 503 proxy_peer_not_connected the poll sees while the hub still calls the crew connected', async () => {
+    fetchMock.mockResolvedValue(peerOffline())
+    const err = await api.crewPeerFolders('remote').then(() => null, (e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    // The thrown error is what the crew's own sidebar group shows beside its unfiled rows.
+    expect(err).toMatchObject({ status: 503, message: 'instance is not connected' })
+    expect(recentErrors()).toHaveLength(0)
+  })
+
+  it('still journals the same 503 from crewPeerGet, a read a person started', async () => {
+    fetchMock.mockResolvedValue(peerOffline())
+    await expect(api.crewPeerGet('remote', 'api/chat/folders')).rejects.toBeInstanceOf(ApiError)
+    expect(recentErrors()).toHaveLength(1)
+    expect(recentErrors()[0]).toMatchObject({ source: 'api', status: 503, code: 'proxy_peer_not_connected' })
+  })
+
+  it.each([
+    ['proxy_no_credential', 503],
+    ['proxy_peer_unreachable', 502],
+    ['proxy_unauthorized', 502],
+  ])('still journals a %s refusal of the folder poll, which a person needs to see', async (code, status) => {
+    fetchMock.mockResolvedValue(proxyRefusal(status, { error: 'refused', code }))
+    await expect(api.crewPeerFolders('remote')).rejects.toBeInstanceOf(ApiError)
+    expect(recentErrors()).toHaveLength(1)
+    expect(recentErrors()[0]).toMatchObject({ source: 'api', status, code })
+  })
+
+  it('still journals a 503 carrying no code, so an unlabelled outage is never swallowed', async () => {
+    fetchMock.mockResolvedValue(proxyRefusal(503, { error: 'instance is not connected' }))
+    await expect(api.crewPeerFolders('remote')).rejects.toBeInstanceOf(ApiError)
+    expect(recentErrors()).toHaveLength(1)
+    expect(recentErrors()[0]).toMatchObject({ source: 'api', status: 503 })
+  })
+})

@@ -342,7 +342,7 @@ describe('ChatSidebar — list-view folder header', () => {
     const host = await screen.findByTestId('folder-modal')
     expect(host.getAttribute('data-mode')).toBe('create')
     expect(host.getAttribute('data-parent')).toBe('f1')
-    modal.draft = { name: 'Gamma', color: '#abcdef', projectDir: '', defaultAgent: 'builder', touched: ['name'] }
+    modal.draft = { name: 'Gamma', color: '#abcdef', projectDir: '', defaultAgent: 'builder', chatExpiryHours: '', touched: ['name'] }
     fireEvent.click(screen.getByTestId('folder-modal-submit'))
     await waitFor(() => expect(mocks.createChatFolder).toHaveBeenCalledWith(
       'Gamma', 'f1', { project_dir: undefined, default_agent: 'builder', color: '#abcdef' },

@@ -286,8 +286,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   }, [dispatch, setSearchParams])
   const openFromTopBarRef = useRef(openFromTopBar)
   openFromTopBarRef.current = openFromTopBar
-  const relayRef = useRef({ crews: relayCrews, tabs: relayTabs })
-  relayRef.current = { crews: relayCrews, tabs: relayTabs }
+  const relayRef = useRef({ crews: relayCrews, tabs: relayTabs, refreshOnOpen: relayViewer.refreshOnOpen })
+  relayRef.current = { crews: relayCrews, tabs: relayTabs, refreshOnOpen: relayViewer.refreshOnOpen }
   const warmSet = useCrewWarmSet()
 
   // Current warm map in a ref so the refresh callback (used by the long-lived
@@ -753,6 +753,11 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // panes) via the module store, keeping the set one shared value.
         const id = (data as { id?: unknown }).id
         if (typeof id === 'string' && id) toggleCrewPin(id)
+      } else if (data.type === 'mc-relay-crews-watched') {
+        // The pane's switcher opened, and it lists this window's Remote Crews rows:
+        // the person is looking at them, so re-read the list as the top bar's own
+        // open does. Only from the pane in front: the only one sent the rows.
+        if (relayPaneBridge() && id === activeIdRef.current) relayRef.current.refreshOnOpen()
       } else if (data.type === 'mc-open-remote-crews') {
         // The pane's Add remote crew / Settings: this window owns the Remote Crews window.
         openRemoteCrewsWindow((data as { add?: unknown }).add === true)

@@ -654,7 +654,7 @@ custom-rules:
       Exception: do not flag emoji usage in
       FolderConfigModal.tsx (folder icon picker — emoji grid + custom-emoji
       input), FolderGlyph.tsx (renders the folder's icon as data; extracted from
-      ChatSidebar.tsx), scene components (src/pages/scenes/), hooks/useTheme.tsx,
+      ChatSidebar.tsx), hooks/useTheme.tsx,
       or themeEditor.tsx (theme display names). These are intentional decorative/data uses.
 
       Deterministic half: `scripts/check_emoji_icons.py` (Fast Gate) fails an

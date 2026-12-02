@@ -214,7 +214,7 @@ def ledger(monkeypatch, tmp_path):
     )
     reads: list[tuple[str, str]] = []
 
-    def _get(path: str, *, session_key: str) -> dict[str, Any]:
+    def _get(path: str, *, session_key: str, **_kw: Any) -> dict[str, Any]:
         reads.append((path, session_key))
         return board
 
@@ -453,6 +453,101 @@ def test_a_caller_with_no_ledger_is_refused_before_anything_is_evaluated(monkeyp
     out = _call("accept_eval", {})
     assert out.startswith("Error: accept_eval runs only for a session that holds a work ledger")
     assert "[no_ledger]" in out
+
+
+@pytest.mark.parametrize("args", [{}, {"items": []}], ids=["from_ledger", "document"])
+@pytest.mark.parametrize(
+    "resp,said",
+    [
+        ({"error": "timed out"}, "Error: could not read your work ledger: timed out"),
+        (
+            {"error": "retry", "code": "ledger_unreadable"},
+            "Error: could not read your work ledger: retry [ledger_unreadable]",
+        ),
+        (
+            {"error": "rebuild", "code": "cache_dirty"},
+            "Error: could not read your work ledger: rebuild [cache_dirty]",
+        ),
+    ],
+    ids=["transport_timeout", "ledger_unreadable", "cache_dirty"],
+)
+def test_a_failed_ledger_read_is_not_told_it_holds_no_ledger(args, resp, said, monkeypatch):
+    """A read that did not complete (``_send`` wraps a read timeout as an uncoded
+    ``{"error": "timed out"}``; the route answers ``ledger_unreadable`` or
+    ``cache_dirty`` for a ledger that exists) is not the gate refusing the caller. A
+    conductor that holds a ledger must hear that the read failed, never that it has
+    no ledger."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    monkeypatch.setattr(mcp_work, "_get", lambda _path, **_kw: resp)
+    assert _call("accept_eval", args) == said
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "no_ledger",
+        "unknown_session",
+        "missing_session_key",
+        "restricted_session",
+        "channel_session",
+        "internal_auth_required",
+    ],
+)
+def test_every_ledger_gate_refusal_keeps_the_precondition_sentence(code, monkeypatch):
+    """Each refusal the ledger read route gives a caller that owns no ledger, or cannot
+    reach one, still says why ``accept_eval`` cannot run here."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    monkeypatch.setattr(mcp_work, "_get", lambda _path, **_kw: {"error": "refused", "code": code})
+    assert _call("accept_eval", {}) == (
+        f"Error: accept_eval runs only for a session that holds a work ledger: refused [{code}]"
+    )
+
+
+class _SlowRoute:
+    """A gateway socket that answers only a read whose timeout covers the route.
+
+    Raises what a real read timeout raises (``TimeoutError("timed out")``), so the
+    tool's text comes from the real ``_get`` / ``_send`` plumbing."""
+
+    def __init__(self, route_seconds: float) -> None:
+        self.route_seconds = route_seconds
+        self.timeouts: list[float] = []
+
+    def __call__(self, req: Any, timeout: float, *, unix_socket_path: str | None = None) -> Any:
+        self.timeouts.append(float(timeout))
+        if float(timeout) < self.route_seconds:
+            raise TimeoutError("timed out")
+        body = json.dumps({"conductor": {}, "items": []}).encode()
+
+        class _Response:
+            def __enter__(self) -> "_Response":
+                return self
+
+            def __exit__(self, *_exc: object) -> bool:
+                return False
+
+            def read(self) -> bytes:
+                return body
+
+        return _Response()
+
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [("accept_eval", {"items": []}), ("work_ledger_read", {})],
+    ids=["accept_eval", "work_ledger_read"],
+)
+def test_a_ledger_read_slower_than_the_telemetry_budget_still_answers(tool, args, monkeypatch):
+    """``GET /api/work-ledger`` waits on the board lock and reads item tails, so it
+    can outlast the 10s ``_get`` gives a telemetry read. Only the socket is fake."""
+    socket = _SlowRoute(route_seconds=12.0)
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    monkeypatch.setattr(mcp_core, "_internal_secret", lambda: "secret")
+    monkeypatch.setattr(mcp_core, "_resolve_api_target", lambda: ("http://127.0.0.1:9", ""))
+    monkeypatch.setattr(mcp_core, "_api_urlopen", socket)
+    out = _call(tool, args)
+    assert not out.startswith("Error:"), f"{out} (dialled with timeout={socket.timeouts})"
+    assert socket.timeouts and min(socket.timeouts) >= socket.route_seconds
 
 
 def test_accept_eval_still_takes_no_field_that_names_a_command():

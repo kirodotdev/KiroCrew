@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, render, screen, fireEvent, within } from '@testing-library/react'
 import { CrewModeChip } from './CrewModeChip'
 import { CONDUCTOR_MODE_EFFECT_EVENT } from '../lib/conductorModeEffect'
@@ -101,7 +103,7 @@ describe('CrewModeChip', () => {
     expect(chip).not.toBeDisabled()
     expect(chip).toHaveAttribute('aria-disabled', 'true')
     // Busy reads as unavailable, never as pressed: dimmed like a disabled chip
-    // (the accent border and fill leave through crew-mode.css).
+    // (the accent edge and fill leave through crew-mode.css).
     expect(chip).toHaveClass('aria-disabled:opacity-60')
     expect(chip).toHaveClass('aria-disabled:cursor-not-allowed')
     expect(chip).toHaveAttribute('title', 'Available after the reply.')
@@ -125,6 +127,17 @@ describe('CrewModeChip', () => {
     expect(bolt()).not.toHaveClass('conductor-mode-accent')
     rerender(<CrewModeChip onTurnOn={vi.fn()} onTurnOff={vi.fn()} pressed />)
     expect(bolt()).toHaveClass('conductor-mode-accent')
+  })
+
+  it('draws no border of its own, so the glass edge is its only line', () => {
+    render(<CrewModeChip onTurnOn={vi.fn()} />)
+    expect(screen.getByTestId('crew-mode-chip')).toHaveClass('border', 'border-transparent')
+    // A border colour in crew-mode.css would beat the utility class and draw a
+    // second line beside the glass edge.
+    const css = readFileSync(join(__dirname, '..', 'styles', 'crew-mode.css'), 'utf8')
+    const chipRules = css.match(/[^{}]*\.crew-chip[^{}]*\{[^}]*\}/g) ?? []
+    expect(chipRules.length).toBeGreaterThan(0)
+    for (const rule of chipRules) expect(rule).not.toMatch(/border(-color)?\s*:/)
   })
 
   it('keeps the accessible name conductor mode', () => {

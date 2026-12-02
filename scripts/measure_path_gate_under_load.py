@@ -24,6 +24,10 @@ all off the event loop (the shape of the memory-read pool and the tool gate).
 instead.  It prints one JSON object: the outcome counts and the arm counts,
 the pool size, and the resident set of one resolver child in KiB.
 
+The outcome keys, by what each call returns: ``ok`` (no refusal), ``cooldown``
+(a refusal under an open cooldown: its reason says "timed out under") and
+``refused`` (any other refusal).
+
 The arms, by the DEBUG line each one logs:
 
 ``allowance``    the calling thread's cumulative wait allowance was spent
@@ -31,8 +35,9 @@ The arms, by the DEBUG line each one logs:
 ``load_arm``     a child took the request and was not in the filesystem when
                  the budget ran out; not charged, up to three per prefix per 10 s
 ``clamped``      the budget or grace was cut short by the allowance
-``charged``      the "stalled mount?" warning: a prefix cooldown opened
-``cooldown``     a refusal under an open cooldown ("timed out under")
+``charged``      the cooldown warning: a prefix cooldown opened, for a miss
+                 blocked in the filesystem or one under load after the
+                 prefix's uncharged probes were used up
 
 HOW TO RUN
 ----------
@@ -63,9 +68,9 @@ from collections import Counter
 _ARMS = {
     "allowance": "cumulative wait allowance exhausted",
     "lease": "resolver pool was saturated",
-    "load_arm": "timed out under load",
+    "load_arm": "timed out under load; prefix not charged",
     "clamped": "clamped by the calling thread",
-    "charged": "stalled mount?",
+    "charged": "refusing paths under the stalled prefix",
 }
 
 

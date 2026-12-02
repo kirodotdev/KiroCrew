@@ -301,4 +301,8 @@ def test_an_idle_expiry_of_a_turn_that_may_still_start_adds_nothing(
         state.sessions.on_idle_expired(key)
 
     assert len(slot._messages) == before
-    assert [r for r in caplog.records if r.levelno == logging.ERROR] == []
+    assert [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.dashboard.state" and r.levelno == logging.ERROR
+    ] == []

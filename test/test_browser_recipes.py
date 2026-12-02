@@ -789,6 +789,8 @@ async def test_the_watch_ends_once_the_recipe_is_withdrawn(watched: SimpleNamesp
     await async_wait_until(lambda: watched.page.clicks, describe=lambda: "a skip")
     watched.recipes = ()
     await async_wait_until(task.done, describe=lambda: "the watch still runs")
+    assert task.exception() is None
+    assert KEY not in watch._WATCHES
 
 
 @pytest.mark.asyncio

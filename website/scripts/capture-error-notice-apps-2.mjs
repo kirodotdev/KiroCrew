@@ -1,8 +1,7 @@
 /**
  * Screenshots for the apps-2 batch of the error-state sweep
- * (capture/error-notice-apps-2.html): issue-radar / md-notebook failure
- * surfaces before (hand-written) and after (shared ErrorNotice), side
- * by side.
+ * (capture/error-notice-apps-2.html): issue-radar failure surfaces before
+ * (hand-written) and after (shared ErrorNotice), side by side.
  *
  * Self-checking: the AFTER column must expose the agent hand-off on every
  * surface that holds no draft (3 "Ask the agent" buttons), exactly one notice

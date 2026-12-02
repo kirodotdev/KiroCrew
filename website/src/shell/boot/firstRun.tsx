@@ -6,6 +6,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
+import { reportOnboardingStep } from '../../lib/onboardingTelemetry'
 import { safeGetItem } from '../../utils/safeStorage'
 
 /** The completion flags and writers `useTheme` owns, read afresh every render. */
@@ -118,7 +119,7 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
   return {
     showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
     continueTourAfterImport, openTour, endFirstRun,
-    ownerCheckFailed, retryOwnerCheck,
+    ownerCheckFailed, retryOwnerCheck, importOnboarded,
   }
 }
 
@@ -132,8 +133,17 @@ export function FirstRunChapters({ firstRun, onboarded, markOnboarded, markImpor
   const {
     showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
     continueTourAfterImport, openTour, endFirstRun,
-    ownerCheckFailed, retryOwnerCheck,
+    ownerCheckFailed, retryOwnerCheck, importOnboarded,
   } = firstRun
+  // A chapter's exit is counted only while its own completion flag is still
+  // unset: that is first run's one pass through it. A replay (Settings,
+  // `/onboarding`) runs with the flag set and reports nothing.
+  const reportImport = (action: 'done' | 'skip') => {
+    if (!importOnboarded) reportOnboardingStep({ step: 'import', action })
+  }
+  const reportTour = (action: 'done' | 'skip') => {
+    if (!onboarded) reportOnboardingStep({ step: 'tour', action })
+  }
   // Dismissed for this page load: the notice sits over the composer's corner,
   // and an outage that outlasts Try again must not keep send out of reach.
   const [ownerNoticeDismissed, setOwnerNoticeDismissed] = useState(false)
@@ -175,7 +185,9 @@ export function FirstRunChapters({ firstRun, onboarded, markOnboarded, markImpor
       <AgentImportFlow
         initialOpen={showAgentImport}
         keepOpenWhenEmpty={keepEmptyImport}
-        onComplete={() => {
+        onComplete={(exit) => {
+          // `empty` is the chapter passing by itself, not a step the person took.
+          if (exit === 'done' || exit === 'skip') reportImport(exit)
           markImportOnboarded()
           setShowAgentImport(false)
           const wantsTour = !onboarded || continueTourAfterImport.current
@@ -183,9 +195,13 @@ export function FirstRunChapters({ firstRun, onboarded, markOnboarded, markImpor
           if (wantsTour) openTour()
         }}
         onDismiss={() => setShowAgentImport(false)}
-        onSkipAll={() => {
+        onSkipAll={(exit) => {
           // Skip the rest of first run: the user lands in the product (new
           // chat) straight away.
+          if (exit === 'done' || exit === 'skip') {
+            reportImport(exit)
+            reportTour('skip')
+          }
           markImportOnboarded()
           setShowAgentImport(false)
           continueTourAfterImport.current = false
@@ -200,8 +216,8 @@ export function FirstRunChapters({ firstRun, onboarded, markOnboarded, markImpor
           visibility is seeded by `initialOpen`. */}
       <OnboardingFlow
         initialOpen={showOnboarding}
-        onComplete={endFirstRun}
-        onSkipAll={endFirstRun}
+        onComplete={() => { reportTour('done'); endFirstRun() }}
+        onSkipAll={() => { reportTour('skip'); endFirstRun() }}
       />
     </OnboardingShellHost>
     </>

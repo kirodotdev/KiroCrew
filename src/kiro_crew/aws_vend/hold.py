@@ -1,10 +1,16 @@
-"""A call of the AWS access tool reaches a person, and only a person.
+"""The first call of the AWS access tool for an identity reaches a person, and only a person.
 
 Every caller that could answer a permission request on its own asks
 ``person_ask`` first, and ``person_ask`` asks :func:`first_use`. For a call of
-the access tool it answers :data:`TERM`, always: no approval mode, grant or
-trusted pattern answers such a call, a surface with nobody to ask refuses it,
-and its waiting card is left open by a later Trust or YOLO sweep.
+the access tool it answers :data:`TERM` until a person has confirmed the account
+and role the call resolves to: no approval mode, grant or trusted pattern
+answers such a call, a surface with nobody to ask refuses it, and its waiting
+card is left open by a later Trust or YOLO sweep.
+
+Once a person has confirmed that identity in any chat of this gateway, a call
+that resolves to it is not held: it is an ordinary tool call, answered as the
+asking chat's approval mode answers any other. A call that resolves to another
+identity, or to none, is held.
 
 The tool is told by the transport's trusted identity alone. A call whose title
 or payload merely names the tool is not held here; it also cannot be approved
@@ -30,10 +36,9 @@ logger = logging.getLogger(__name__)
 #: What ``person_ask.needs_person`` answers for a call of the access tool.
 TERM = "aws_first_use"
 #: The held limit as a refusal or a prompt words it. Names no identity.
-HELD_PHRASE = "a person confirms each AWS account and role before an agent in a chat uses it"
+HELD_PHRASE = "a person confirms each AWS account and role before an agent uses it"
 CARD_NOTICE = (
-    "Auto-approve not applied: a person confirms the first use of an AWS account "
-    "and role in a chat."
+    "Auto-approve not applied: a person confirms the first use of an AWS account and role."
 )
 
 
@@ -60,16 +65,19 @@ async def _ask_for(event: Any) -> state.Ask:
 
 
 async def first_use(event: Any) -> str:
-    """:data:`TERM` when *event* is a call of the access tool, else ``""``.
+    """:data:`TERM` when *event* is a first call of the access tool for its identity, else ``""``.
 
-    For such a call the identity is resolved (once per call) and the event's
-    display input becomes the text a person confirms. Fails closed: a call that
-    is the tool's is held whatever goes wrong while its card is prepared.
+    For a call of the tool the identity is resolved (once per call). When a
+    person already confirmed that identity the call is not held. Otherwise the
+    event's display input becomes the text a person confirms. Fails closed: a
+    call that is the tool's is held whatever goes wrong while it is read.
     """
     if not state.is_access_call(event):
         return ""
     try:
         ask = await _ask_for(event)
+        if state.confirmed_in(ask.key):
+            return ""
         event.tool_input = identity.card_text(ask.key, ask.profile, ask.task, ask.detail)
     except Exception as exc:  # noqa: BLE001 -- held either way
         logger.warning("aws hand-out: first-use card not prepared (%s)", type(exc).__name__)

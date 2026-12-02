@@ -36,6 +36,7 @@ from kiro_crew.instances.ssh_tunnel_manager_child_text import (
     _LOOPBACK,
     _SSH_AUTH_SIGNALS,
     _SSH_BIND_SIGNALS,
+    _SSH_MACHINE_STOPPED_SIGNALS,
     _SSH_TRANSPORT_DROP_SIGNALS,
     _SSM_BIND_SIGNALS,
     _SSM_CREDENTIAL_SIGNALS,
@@ -819,6 +820,14 @@ class _SshTunnel:
                 self._refused_plugin_dir,
             )
             return f"{cause}: {detail}"
+        # A ProxyCommand that says its machine is stopped. Checked before the
+        # transport drops for the same reason: ssh's "Connection closed by ..."
+        # follows it, and on a first connect that would add the ssh_host hint
+        # to a host whose name is right. Gated on 255 like the proxy case above.
+        hit = _first_hit(low, _SSH_MACHINE_STOPPED_SIGNALS) if returncode == 255 else None
+        if hit is not None:
+            detail = _sanitize_banner(tail, anchor=hit)
+            return f"the remote machine is stopped (start it, then Connect): {detail}"
         # WSSH / transport session drops — not an auth problem. Worded neutrally
         # because this method is also used for the initial-connect failure path,
         # where no self-heal is armed yet (so it must not promise reconnection).

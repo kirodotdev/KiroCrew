@@ -1,7 +1,7 @@
 """GATE: Kiro Crew core does not depend on the Spec Builder (``spec-builder``) app's code.
 
-Spec Builder is to leave this repository whole. That is only possible while nothing
-outside ``src/kiro_crew/apps/builtins/`` imports it or names it. What the app keeps
+Spec Builder ships no wheel copy: it runs from its own repository at the commit its
+adoption pin names, so nothing in core may import it or name it. What the app keeps
 on the dashboard state it creates there itself: the outbox's process-local claim
 sets are not declared by ``DashboardState``. The scans are the shared ones in
 ``test/core_app_independence.py``.
@@ -17,12 +17,9 @@ Two properties are pinned:
 2. **The strings that still name the app are a pinned, shrinking list.** A path
    built from ``"spec_builder"``, or a lookup keyed on the app id
    ``"spec-builder"``, reaches the app as surely as an import does. Docstrings
-   are prose and are not read. The rows left are core's audit and lint of the
-   app's files, which an app may not write for itself. Each is deleted in the PR
-   that removes the app. A new one fails here, and so does a listed one that is
-   gone.
-
-The dashboard half is ``website/src/apps/spec-builder/specBuilderBoundary.test.ts``.
+   are prose and are not read. The row left is core's docs lint of the decision
+   record core keeps read-only to agents, which an app may not write for itself.
+   A new one fails here, and so does a listed one that is gone.
 
 If this goes red because core reached for the app, add a generic, app-keyed seam
 the app fills instead. Do not add an exemption.
@@ -46,23 +43,9 @@ APP_NAMES = ("spec_builder", "spec-builder")
 #: literal): the strings core keeps on purpose, each deleted with the file it names.
 KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = frozenset(
     {
-        # The security-posture rows that classify the app's backend modules as
-        # the app's own HTTP surface rather than core egress.
-        *(
-            ("security_posture.py", f"apps/builtins/spec_builder/backend/{module}")
-            for module in (
-                "handlers.py",
-                "parsers.py",
-                "repository.py",
-                "repository_discovery.py",
-                "repository_git.py",
-                "repository_sentinel.py",
-                "runtime.py",
-            )
-        ),
         # The docs lint's runtime-data row for the decision record that
         # `security.md` cites in the app's declared read-only `trust/` directory. It
-        # goes with that paragraph when the app leaves.
+        # goes with that paragraph.
         ("scripts/docs_lint.py", "apps/spec-builder/data/trust/spec-builder-decisions.json"),
     }
 )

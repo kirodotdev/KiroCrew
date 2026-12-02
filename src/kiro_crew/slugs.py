@@ -22,8 +22,8 @@ import unicodedata
 __all__ = ["SLUG_CHARS", "refused_slug_char", "slug_hash_fallback"]
 
 #: Every character a refuse-don't-derive slug validator admits anywhere in a name:
-#: the papyrus project name and the code-review-sage namespace name. Their regexes
-#: carry the same class; tests pin each one to this set.
+#: the code-review-sage namespace name. Its regex carries the same class; a test
+#: pins it to this set.
 SLUG_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789._-")
 
 

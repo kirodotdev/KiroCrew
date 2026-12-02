@@ -21,7 +21,11 @@ from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_RETRY_KIND,
     payload_for_replay,
 )
-from kiro_crew.dashboard.chat_utils_injected_rows import AUTH_REQUIRED_KIND, KIRO_CLI_SIGN_IN_KIND
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    AUTH_REQUIRED_KIND,
+    KIRO_CLI_SIGN_IN_KIND,
+    TEXT_INJECTED_META_KEY,
+)
 from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
 from kiro_crew.dashboard.host_sandbox_refusal import row_meta as host_sandbox_row_meta
 from kiro_crew.dashboard.host_sandbox_refusal import row_text as host_sandbox_row_text
@@ -738,6 +742,9 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
     if _prompt_hooks_ran(turn):
         # A re-send whose earlier attempt ran the prompt hooks is still a replay to them.
         meta[PROMPT_HOOKS_RAN_META] = True
+    if turn._text_injected:
+        # The turn's text went out as context, not the person's words: so does its re-send.
+        meta[TEXT_INJECTED_META_KEY] = True
     return text, meta
 
 

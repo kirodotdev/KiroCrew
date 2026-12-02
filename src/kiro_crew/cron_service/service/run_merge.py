@@ -290,7 +290,7 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
             and (job.id not in by_id or by_id[job.id].schedule == job.schedule)
         )
         removed_one_shot = False
-        restore: list[tuple[CronJob, str]] = []
+        restore: list[tuple[CronJob, str, str]] = []
         consumed_row = False
         if delete_owed:
             # Presence check keeps the audit honest: a Done-script one-shot
@@ -340,8 +340,8 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
             # persist a release nothing asked for, from a consume that never
             # reached disk.
             if consumed_row:
-                for child, previous_owner in restore:
-                    child.session_key = previous_owner
+                for child, previous_owner, previous_origin in restore:
+                    child.session_key, child.released_app_origin = previous_owner, previous_origin
                 # The consumed row is still filtered out of self._jobs and
                 # only a reload can put it back, so drop the fingerprint to
                 # force one -- otherwise the next _save skips the reload and

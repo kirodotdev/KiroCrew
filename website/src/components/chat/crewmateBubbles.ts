@@ -319,16 +319,27 @@ const CORNERS: Record<CrewmateRunPosition, string> = {
  *  theme already keeps readable on `--bg-hover`. In forced-colors mode the fill
  *  is taken away, so a border is drawn there and only there. The markdown's
  *  outermost first/last block margins are zeroed so the bubble's own padding is
- *  the whole inset. The width is `max-w-full`, not a `ch` cap: the bubble is a
- *  block and spans the content column the transcript row clamps to
- *  --mc-content-width, so Settings → Chat → Content Width governs it as it
- *  governs the user's bubble (#30200). Not `w-fit` like the user's bubble: a
- *  reply can be only a widget frame or a change card, which take no intrinsic
- *  width, and inside `w-fit` they collapse to a sliver. Inside a flex column
- *  with `items-start` (the typing bubble, the reply thread) the bubble still
- *  shrinks to its content. */
+ *  the whole inset. The width follows the user's bubble: `w-fit max-w-full`, so
+ *  a short reply hugs its text and a long one, a wide table or a long code
+ *  block grows to the content column the transcript row clamps to
+ *  --mc-content-width and wraps or scrolls there, and Settings → Chat →
+ *  Content Width caps it as it caps the user's bubble. Some blocks size
+ *  themselves to the box around them and have no width of their own to fit
+ *  to: a `<mcwidget>` frame and its streaming placeholder, a mermaid diagram
+ *  (drawn `width="100%"`) and its streaming placeholder, and the `[GRILL:]`
+ *  card, whose fields grow with what is typed. Inside `w-fit` they collapse
+ *  or widen as they fill, so each carries `data-fills-bubble` and a bubble
+ *  that holds one spans the column (`has-[[data-fills-bubble]]:w-full`). The
+ *  markdown widget carries it too: every widget streams in as the placeholder,
+ *  so without it a markdown widget's bubble would shrink when the widget
+ *  completes. So do an excalidraw diagram, its failure box and its streaming
+ *  placeholder: the block is empty until its lazy renderer draws the scene,
+ *  so without it the bubble would collapse to a sliver, then jump to the
+ *  diagram. A change card is its own row, never inside a bubble, and spans
+ *  the column on its own. No `ch` cap: it would stop every reply short of the
+ *  column whatever the setting says. */
 const BUBBLE_BASE =
-  'crewmate-bubble forced-colors:border px-3.5 py-1.5 max-w-full [&>.group>:first-child]:mt-0 [&>.group>:last-child]:mb-0'
+  'crewmate-bubble forced-colors:border px-3.5 py-1.5 w-fit max-w-full has-[[data-fills-bubble]]:w-full [&>.group>:first-child]:mt-0 [&>.group>:last-child]:mb-0'
 
 /** Classes for the crewmate's message bubble at `pos`. */
 export function crewmateBubbleClass(pos: CrewmateRunPosition): string {

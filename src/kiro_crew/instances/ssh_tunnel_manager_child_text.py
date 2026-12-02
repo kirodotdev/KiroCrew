@@ -55,6 +55,11 @@ _SSH_TRANSPORT_DROP_SIGNALS = (
     "bad packet length",
     "connection corrupted",
 )
+# A ProxyCommand that found its machine stopped says so on stderr and exits;
+# ssh then adds its own "Connection closed by ...", which alone reads as a
+# network drop. Matched on the proxy's own words, and only this one shape: for
+# any other status "start it" would be a guess, so it is classified as before.
+_SSH_MACHINE_STOPPED_SIGNALS = ("is not running (status: stopped)",)
 _SSH_CANNOT_LISTEN = "cannot listen to port"
 _SSH_BIND_SIGNALS = ("address already in use", _SSH_CANNOT_LISTEN)
 # Appended to a transport drop ONLY when the child died before the forward ever

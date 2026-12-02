@@ -1551,6 +1551,8 @@ class TestBgSessionDashboardBranch:
             opened.set()
 
         orch._auto_open_dashboard = _open
+        # A user's own lookup value keeps the faked opener in process on Windows too.
+        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         monkeypatch.delenv("SSH_CONNECTION", raising=False)
         monkeypatch.delenv("SSH_CLIENT", raising=False)
         stdout = io.StringIO()

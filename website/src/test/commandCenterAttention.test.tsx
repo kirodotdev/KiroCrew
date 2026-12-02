@@ -9,6 +9,9 @@ import { __resetPaneDraftsForTests } from '../utils/chatPaneDrafts'
 import { __resetForTests, loadDrafts } from '../utils/chatDrafts'
 import { registerMainComposer } from '../utils/composerRestore'
 import { i18nT } from '../i18n/t'
+// At module scope: the first load of every catalog takes seconds, and more under
+// host load, which is too long to spend inside one test's timeout.
+import { i18next } from '../i18n/all'
 
 /** Jev's consent for `Auto` mode, set per test rather than fetched. */
 const jev = vi.hoisted(() => ({ consented: false }))
@@ -426,7 +429,6 @@ describe('task dashboard input routing', () => {
   })
 
   it('keeps an in-progress options pick through a language switch', async () => {
-    const { i18next } = await import('../i18n/all')
     const [item] = buildCommandCenter({ root: 'child', slots: [{ key: 'child', messages: 2, running: false, has_options: true, options: ['Fix all 3', 'Keep it'] }],
       subagents: {}, workflows: [], questions: [], approvals: [] }).attention
     const view = renderWithProviders(<AttentionCard item={item} title="Worker" />)

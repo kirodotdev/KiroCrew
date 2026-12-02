@@ -71,6 +71,15 @@ class TestRender:
         assert first == "<<<BEGIN_MCP_SERVER_STATES_0a1b2c3d>>>"
         assert second == "<<<BEGIN_MCP_SERVER_STATES_4e5f6a7b>>>"
 
+    def test_a_deferred_wait_tool_is_loaded_before_it_is_called(self):
+        """kiro-cli's Tool Search can defer Kiro Crew's own servers, so ``mcp_server_wait``
+        may be missing from the tool list. The rule names the load, or the model reads
+        "before any other tool" as a ban on it and reports that it has no wait tool."""
+        rule = render({"connecting": ("github",)}).splitlines()[4]
+
+        assert "tool_search" in rule
+        assert rule.index("tool_search") > rule.index("mcp_server_wait")
+
     def test_the_wait_is_offered_only_for_a_server_that_is_still_starting(self):
         settled = render({"failed": ("broken",), "needs_sign_in": ("locked",)})
 

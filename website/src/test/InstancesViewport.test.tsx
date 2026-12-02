@@ -766,6 +766,41 @@ describe('InstancesViewport', () => {
     await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'mc-host-model', relayCrews: [] }))
   })
 
+  it('re-reads its Remote Crews when the SSH pane in front opens its switcher, as its own switcher does (row 72)', async () => {
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(), openPane: vi.fn(), closePane: vi.fn(), setPaneInactive: vi.fn(), onPaneEvent: () => () => {} }
+    onTestFinished(() => { delete (window as { relayCrewAPI?: unknown }).relayCrewAPI })
+    vi.mocked(api.relayViewerCrews).mockResolvedValue({
+      crews: [{ endpointId: 'ep-1', name: 'Team Lab', crewType: 'TEAM', presence: 'CONNECTED', relayConnectionStatus: 'CONNECTED', crewUrl: '' }],
+    })
+    mockConnectedCd1()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    // Only the clock is pinned: the read's age decides whether the open re-reads.
+    const pinned = new Date('2026-06-01T12:00:00Z')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(pinned)
+    onTestFinished(() => { vi.useRealTimers() })
+    const { queryClient } = renderWithProviders(<InstancesViewport />, { store })
+    await waitFor(() => expect(api.relayViewerCrews).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(queryClient.getQueryState(['relay-viewer', 'crews'])?.dataUpdatedAt).toBe(pinned.getTime()))
+    const watched = () => act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-relay-crews-watched', v: 1 }, origin: 'http://127.0.0.1:7778' }))
+    })
+    // The list was read under 5 s ago, so this open reads nothing new.
+    watched()
+    expect(api.relayViewerCrews).toHaveBeenCalledTimes(1)
+    // An older read is read again; the top bar's own open does the same.
+    vi.setSystemTime(new Date(pinned.getTime() + 6_000))
+    // Not from a pane that is not in front: only the front one was sent the rows.
+    act(() => { store.dispatch(setActiveId(null)) })
+    watched()
+    expect(api.relayViewerCrews).toHaveBeenCalledTimes(1)
+    act(() => { store.dispatch(setActiveId('cd-1')) })
+    watched()
+    await waitFor(() => expect(api.relayViewerCrews).toHaveBeenCalledTimes(2))
+  })
+
   it('takes chrome visibility from the ACTIVE pane only', async () => {
     // A pane's peeked header is the only thing on screen when that pane fills the
     // window, so the host has to act on its report — the traffic lights are AppKit

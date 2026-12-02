@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -757,6 +758,55 @@ def test_a_rebound_worktree_channels_bar_links_the_new_session_at_once(
         await h.svc.on_turn_start(rebound)
         assert ACTION_STOP in _keys(h.client.bars()[-1])
         assert dashboard(h.client.bars()[-1]) == "https://dash.example/chat/chat-next"
+
+    asyncio.run(go())
+
+
+def test_plan_session_reads_no_git_for_a_bar_its_stand_in_binding_cannot_send(
+    tmp_path: Path, repo: Path, slack: FakeSlack, monkeypatch: Any
+) -> None:
+    """plan_session runs before the channel's session exists, and the write fence
+    refuses its stand-in binding, so it builds no bar and reads no git for one, for
+    a new channel and a rebind to another project; the first real binding's ensure
+    sends the bar."""
+    h = _Harness(tmp_path, None)
+
+    async def create_folder(state: Any, parent_id: str, name: str, project_dir: str) -> str:
+        return "F1"
+
+    h.svc._create_folder = create_folder
+    other = tmp_path / "other"
+    shutil.copytree(repo, other, symlinks=True)  # before any worktree is cut
+    reads: list[str] = []
+    real_remote_url = git_ops.remote_url
+
+    def remote_url(cwd: str, remote: str = "origin") -> str:
+        reads.append(cwd)
+        return real_remote_url(cwd, remote)
+
+    monkeypatch.setattr(git_ops, "remote_url", remote_url)
+
+    async def go() -> None:
+        for project, title, session in (
+            (repo, "Fix the widget", "chat-cond"),
+            (other, "Fix the gadget", "chat-next"),  # the rebind (routing's replace)
+        ):
+            sent = len(h.client.bars())
+            planned = await h.svc.plan_session(
+                None,
+                channel_id="C1",
+                team_id="T1",
+                title=title,
+                channel_name="fix",
+                project_dir=str(project),
+                parent_folder_id="",
+            )
+            assert planned is not None
+            assert reads == [] and len(h.client.bars()) == sent
+            binding = _FakeBinding(project_dir=planned[1], session_key=session, title=title)
+            await h.svc.ensure(binding)  # the core's prepare() at the first turn
+            assert len(reads) == 1 and len(h.client.bars()) == sent + 1
+            reads.clear()
 
     asyncio.run(go())
 

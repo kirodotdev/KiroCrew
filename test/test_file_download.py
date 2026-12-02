@@ -467,13 +467,19 @@ async def test_a_small_read_past_its_ceiling_defers_the_close(tmp_path, mock_sel
     pooled_closes: list[object] = []
 
     async def spy_probe(fn, *args, **kwargs):
-        if getattr(fn, "__name__", "") == "close":
+        name = getattr(fn, "__name__", "")
+        if name == "close":
             pooled_closes.append(fn)
+        if name == "read":
+            # Only the read gets the short ceiling: the open before it keeps the
+            # real one, so a slow open is never cut off and its file never
+            # reaches the event loop's finalizer.
+            with patch(f"{_FILES}._PATH_PROBE_EXEC_CEILING_SECS", 0.2):
+                return await real_probe(fn, *args, **kwargs)
         return await real_probe(fn, *args, **kwargs)
 
     try:
         with (
-            patch(f"{_FILES}._PATH_PROBE_EXEC_CEILING_SECS", 0.2),
             patch(f"{_FILES}._run_path_probe", spy_probe),
             patch("os.fdopen", hung_fdopen),
         ):

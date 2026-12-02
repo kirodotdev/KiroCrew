@@ -496,6 +496,13 @@ def denied_grant_applies(call: ToolCall, names: tuple[str, ...]) -> bool:
     if shell and grant.denied_commands:
         if allowed_commands.denied_match(grant.denied_commands, call.command) is not False:
             return False
+    if shell and grant.asked_commands:
+        # A scoped shell ask: only a command KAS matched to no rule on this request,
+        # and none of the asked globs may match, is answered; the rest keep the prompt.
+        if call.command != grant.kas_unmatched or (
+            allowed_commands.denied_match(grant.asked_commands, call.command) is not False
+        ):
+            return False
     if _is_write(call, names) and grant.denied_write_paths:
         if _write_denied(call, grant) is not False:
             return False

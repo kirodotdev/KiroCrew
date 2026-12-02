@@ -69,6 +69,36 @@ describe('a canvas text box fits its height to its text', () => {
     expect(ring()).toBeNull()
   })
 
+  it('measures italic text as italic, so a box refits when its text turns italic', () => {
+    // Italic stands in a wider set here: one line upright, two lines slanted.
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      const h = lineLayout.call(this)
+      return h && this.style.fontStyle === 'italic' ? h + ROW : h
+    })
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [text('t', 0, 0, 'Hello')] }} />)
+    expect(shown('t').style.height).toBe(`${LINE}px`)
+    press(10, 10)
+    release(10, 10)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'i', code: 'KeyI', ctrlKey: true }) })
+    expect(last.shapes[0].italic).toBe(true)
+    expect(shown('t').style.height).toBe(`${LINE + ROW}px`)
+  })
+
+  it('a chord while typing beside a refitted text box is one undo step', () => {
+    // The text box is stored taller than its text, so the canvas shows it refitted.
+    const rect: Shape = { id: 'r', kind: 'rect', x: 400, y: 0, w: 240, h: 120, text: 'Draft', color: 'blue' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [text('t', 0, 0, 'Hello', 400), rect] }} />)
+    press(420, 20)
+    release(420, 20)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    const editor = screen.getByTestId('canvas-shape-editor') as HTMLTextAreaElement
+    act(() => { fireEvent.keyDown(editor, { key: 'b', code: 'KeyB', ctrlKey: true }) })
+    act(() => { editor.blur() })
+    expect(last.shapes[1].bold).toBe(true)
+    undo()
+    expect(last.shapes[1].bold).toBeUndefined()
+  })
+
   it('grows as text wraps or lines are added, shrinks as text goes, and the edit is one undo step', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [text('t', 0, 0, 'Hi', 40)] }} />)
     press(10, 10)

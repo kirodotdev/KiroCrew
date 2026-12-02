@@ -1183,6 +1183,7 @@ function Switcher({
   extraGroups,
   extraNew = false,
   onAction,
+  onMenuOpen,
 }: {
   entries: SwitcherEntry[]
   activeId: string | null
@@ -1193,6 +1194,8 @@ function Switcher({
   extraGroups?: SwitcherExtraGroups
   /** Top-level bar only: an extra group holds something not seen yet. */
   extraNew?: boolean
+  /** Called each time the menu opens. */
+  onMenuOpen?: () => void
   /** When provided (embedded pane), the pin set is driven by the parent's relayed
    *  model instead of this realm's localStorage — a remote pane lives in a
    *  separate cross-origin iframe whose store the parent cannot reach, so without
@@ -1295,7 +1298,10 @@ function Switcher({
         extraNew={extraNew}
         onAction={onAction}
         open={menuOpen}
-        onOpenChange={setMenuOpen}
+        onOpenChange={open => {
+          setMenuOpen(open)
+          if (open) onMenuOpen?.()
+        }}
       />
     </div>
   )
@@ -1385,6 +1391,8 @@ function EmbeddedInstanceTabBar({ variant }: { variant: 'strip' | 'inline' }) {
         embedded
         extraGroups={embeddedTeamCrewsGroups(host.relayCrews, host.relayCrewsFailed)}
         onAction={host.crewActions ? (add => postToHost({ type: 'mc-open-remote-crews', v: 1, add })) : null}
+        // The Remote Crews rows are the host's: it re-reads them, as its own switcher's open does.
+        onMenuOpen={() => postToHost({ type: 'mc-relay-crews-watched', v: 1 })}
       />
     </div>
   )
@@ -1397,6 +1405,7 @@ export default function InstanceTabBar({
   extraNew = false,
   extraNotice,
   listedRelayCrews,
+  onMenuOpen,
 }: {
   variant?: 'strip' | 'inline'
   style?: CSSProperties
@@ -1409,6 +1418,8 @@ export default function InstanceTabBar({
   extraNotice?: ReactNode
   /** Relay Crews those groups show a row for: an open one gets no second row here; any other keeps its row. */
   listedRelayCrews?: ReadonlySet<string>
+  /** Called each time the menu opens: the person is looking at the list. */
+  onMenuOpen?: () => void
 } = {}) {
   const activeId = useAppSelector(s => s.instances.activeId)
   const warm = useAppSelector(s => s.instances.warm)
@@ -1572,7 +1583,7 @@ export default function InstanceTabBar({
       aria-label={i18nT('components.instanceTabBar.instances')}
     >
       <div className={`tb-crew-grow flex items-center gap-1 min-w-0 ${variant === 'strip' ? 'flex-1' : ''}`}>
-        <Switcher entries={entries} activeId={relayActive ? `${RELAY_PREFIX}${relayActive}` : activeId} onSelect={onPick} extraGroups={extraGroups} extraNew={extraNew} />
+        <Switcher entries={entries} activeId={relayActive ? `${RELAY_PREFIX}${relayActive}` : activeId} onSelect={onPick} extraGroups={extraGroups} extraNew={extraNew} onMenuOpen={onMenuOpen} />
         {/* Only a 403 (feature gated) used to be interpreted; every other
             listInstances failure was dropped and the bar simply showed no
             crews. askAgent on: the bar holds no draft. */}

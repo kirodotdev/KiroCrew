@@ -9,7 +9,7 @@ import { currentTheme } from '../../appFrame/sandboxFrame'
 import { ComposerActionHost, type EndReason } from '../../composerActions/composerActionHost'
 import type { ComposerActionItem } from '../../composerActions/composerActionRegistry'
 import { composerWouldResolve, draftIsEmpty } from '../../composerActions/literalInsert'
-import type { ComposerControl } from '../composerControl'
+import type { ComposerControl, PlaceCaret } from '../composerControl'
 import type { PasteBlock } from '../../utils/pasteTokens'
 
 /* App composer actions (`contributes.composerActions`): rows in the "+" menu that
@@ -46,6 +46,7 @@ export interface ComposerActionsOptions {
   onChange: (v: string) => void
   pasteBlocks: readonly PasteBlock[]
   composerControl: () => ComposerControl | null
+  placeCaret: PlaceCaret
   /** Changes when the composer starts holding another session's draft: an open
    *  invocation is cancelled then, never answered into the other draft. */
   scopeKey?: string | null
@@ -56,15 +57,15 @@ export interface ComposerActionsOptions {
   anchor: () => { left: number; top: number } | null
 }
 
-export function useComposerActions({ items, value, onChange, pasteBlocks, composerControl, scopeKey, locked = false, anchor }: ComposerActionsOptions) {
+export function useComposerActions({ items, value, onChange, pasteBlocks, composerControl, placeCaret, scopeKey, locked = false, anchor }: ComposerActionsOptions) {
   const [open, setOpen] = useState<Open | null>(null)
   const [phase, setPhase] = useState<Phase>({ kind: 'running' })
   const [frameHeight, setFrameHeight] = useState(DEFAULT_FRAME_HEIGHT)
   const frameRef = useRef<ComposerActionHost | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   // Read at offer time, after the app worked: the live draft, not the render's.
-  const live = useRef({ value, pasteBlocks, onChange, composerControl, locked })
-  live.current = { value, pasteBlocks, onChange, composerControl, locked }
+  const live = useRef({ value, pasteBlocks, onChange, composerControl, placeCaret, locked })
+  live.current = { value, pasteBlocks, onChange, composerControl, placeCaret, locked }
   const openRef = useRef(open)
   openRef.current = open
 
@@ -104,7 +105,7 @@ export function useComposerActions({ items, value, onChange, pasteBlocks, compos
         // The text alone would resolve: a command, mention, skill or path.
         if (composerWouldResolve(text)) { setPhase({ kind: 'running', refused: 'not_literal' }); return 'not_literal' }
         now.onChange(text)
-        requestAnimationFrame(() => now.composerControl()?.setSelection(text.length, text.length, { focus: true }))
+        now.placeCaret(text.length, text.length, { focus: true })
         frameRef.current = null
         setOpen(null)
         return undefined

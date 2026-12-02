@@ -97,9 +97,10 @@ def test_a_written_fact_gets_its_vector_at_the_next_visit(env, monkeypatch):
     assert gateway._memory_repair_cursor == "member-alice"
 
 
-def test_fresh_rows_load_a_cold_model_and_the_backlog_alone_does_not(env, monkeypatch):
+def test_fresh_rows_load_a_cold_model_and_a_busy_host_backlog_does_not(env, monkeypatch):
     alice = env.tiers["member-alice"]
     alice.set_semantic_if_absent("project.abacklog", "old", 1.0, "user_explicit")
+    monkeypatch.setattr("kiro_crew.memory_dream.person_turn_running", lambda gateway: True)
     loaded = threading.Event()
     waits = []
 

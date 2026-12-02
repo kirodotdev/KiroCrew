@@ -39,6 +39,15 @@ from kiro_crew.monitoring.models import MonitorActionCompletion, MonitorActionDi
 
 CONDUCTOR = "chat-p-conductor"
 WORKER = "chat-p-worker"
+
+#: The kept-stop note spelled out rather than read off ``conductor_patrol``: a
+#: parametrize list is built at collection, so a name the module lacks would fail
+#: there, before any assertion could say the reply carried the wrong note.
+KEPT_STOP_NOTE = (
+    "No patrol runs on your session: its loop was stopped and is kept. Arm none and "
+    "do not wait on this round. If the user wants watching again, ask them to resume "
+    "or clear it in the goal popover."
+)
 WORKER_2 = "chat-p-worker-2"
 
 
@@ -266,7 +275,7 @@ async def test_a_stopped_retained_loop_is_left_alone(svc, audits):
 
     assert body["patrol"] == conductor_patrol.REFUSED
     assert body["patrol_reason"] == conductor_patrol.REASON_USER_STOPPED
-    assert body["patrol_note"] == conductor_patrol.ARM_YOURSELF_NOTE
+    assert body["patrol_note"] == KEPT_STOP_NOTE
     assert svc.added == []
     assert svc.loops[CONDUCTOR] is stopped
 
@@ -287,7 +296,7 @@ async def test_a_person_stopped_default_patrol_is_left_alone(svc, audits):
 
     assert body["patrol"] == conductor_patrol.REFUSED
     assert body["patrol_reason"] == conductor_patrol.REASON_USER_STOPPED
-    assert body["patrol_note"] == conductor_patrol.ARM_YOURSELF_NOTE
+    assert body["patrol_note"] == KEPT_STOP_NOTE
     assert svc.loops[CONDUCTOR] is stopped
 
 
@@ -881,3 +890,20 @@ async def test_each_shipped_patrol_survives_reload_and_passes_the_fixed_payload_
         assert not conductor_patrol.is_fixed_patrol_payload(stored)
     finally:
         reloaded.stop()
+
+
+@pytest.mark.parametrize(
+    ("reason", "active", "note"),
+    [
+        (conductor_patrol.REASON_USER_STOPPED, False, KEPT_STOP_NOTE),
+        (conductor_patrol.REASON_USER_STOPPED, True, None),
+        (conductor_patrol.REASON_OUTSIDE_ARM, False, conductor_patrol.ARM_YOURSELF_NOTE),
+        (conductor_patrol.REASON_ACTIVE_OTHER, False, conductor_patrol.ARM_YOURSELF_NOTE),
+        (conductor_patrol.REASON_ARM_FAILED, False, conductor_patrol.ARM_YOURSELF_NOTE),
+        (conductor_patrol.REASON_DISABLED, False, conductor_patrol.ARM_YOURSELF_NOTE),
+    ],
+)
+def test_only_a_kept_stop_swaps_the_arm_yourself_note(monkeypatch, reason, active, note):
+    """An active watch still wins; every other unpatrolled reason is told to arm."""
+    monkeypatch.setattr(conductor_patrol, "has_active_patrol", lambda _state, _key: active)
+    assert conductor_patrol.patrol_note(None, CONDUCTOR, reason) == note

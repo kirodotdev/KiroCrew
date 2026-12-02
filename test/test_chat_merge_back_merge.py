@@ -150,7 +150,7 @@ class TestMerge:
         async with _client(chats.state) as client:
             _, draft = await _draft(client)
             audit.clear()
-            _restrict_parent_chain(chats)
+            await asyncio.to_thread(_restrict_parent_chain, chats)
             status, body = await _merge(client, "Redis works.", draft)
 
         assert (status, body["code"]) == (409, "merge_back_restricted")
@@ -842,7 +842,7 @@ class TestMerge:
             merge_status, merged = await _merge(client, "resume summary", draft)
             close_status, closed = await _close_route(client)
             # Closed BEFORE the resume begins, whatever the clock's resolution.
-            close_before_resume(state.conversation_log, key)
+            await asyncio.to_thread(close_before_resume, state.conversation_log, key)
             resume_status, resumed = await _resume_route(client, key)
 
         assert (merge_status, merged["deferred"]) == (200, False)
@@ -898,7 +898,7 @@ class TestMerge:
                 what="the parent close and card-write completion",
             )
             # Closed BEFORE the resume begins, whatever the clock's resolution.
-            close_before_resume(state.conversation_log, key)
+            await asyncio.to_thread(close_before_resume, state.conversation_log, key)
             resume_status, resumed = await _resume_route(client, key)
 
         assert (close_status, closed) == (200, {"ok": True})
@@ -1008,7 +1008,7 @@ class TestMerge:
         async with _client(state) as client:
             close_status, closed = await _close_route(client)
             # Closed BEFORE the resume begins, whatever the clock's resolution.
-            close_before_resume(state.conversation_log, key)
+            await asyncio.to_thread(close_before_resume, state.conversation_log, key)
             resume_status, resumed = await _resume_route(client, key)
 
         assert (close_status, closed) == (200, {"ok": True})
@@ -1257,7 +1257,7 @@ class TestMerge:
             close_status, closed = await _close_route(client)
             assert (close_status, closed) == (200, {"ok": True})
         # Closed BEFORE the resume begins, whatever the clock's resolution.
-        close_before_resume(state.conversation_log, key)
+        await asyncio.to_thread(close_before_resume, state.conversation_log, key)
         durable_result_writes: list[asyncio.Future] = []
         schedule_durable_result_write = workflow_inject.append_if_absent_off_loop
 

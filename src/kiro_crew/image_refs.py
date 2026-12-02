@@ -33,8 +33,8 @@ exactly such a path: its ``__init__`` pulls ``driver`` -> ``acp.types`` ->
 half-built, raising ``ImportError`` on ``_PATH_RE``. So the two scanners that
 live under ``kiro_crew.messaging`` are imported where they are USED, and
 ``test_image_refs_replay_strip`` pins a cold ``import kiro_crew.image_refs`` in a
-subprocess so the rule cannot regress unnoticed. ``kiro_crew.widget_parse``
-reaches no ACP module and stays at module scope.
+subprocess so the rule cannot regress unnoticed. ``kiro_crew.widget_parse`` and
+``kiro_crew.span_rewrite`` reach no ACP module and stay at module scope.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ import re
 import tempfile
 import unicodedata
 
+from kiro_crew.span_rewrite import rewrite_spans
 from kiro_crew.terminal_safe import _is_invisible
 from kiro_crew.widget_parse import mask_inline_code
 
@@ -588,7 +589,10 @@ def strip_image_refs(text: str) -> str:
     attachment store uses -- which is what the dashboard persists -- and then
     bare paths, which is what a Slack or Telegram inbound message appends.
     Doing markdown first means the second pass never sees a destination that
-    was already inside a link.
+    was already inside a link. That scan also reports a reference written
+    inside another's title, and :func:`~kiro_crew.span_rewrite.rewrite_spans`
+    joins the overlapping spans, so the outer markup, title included, becomes
+    one marker.
 
     The bare-path pass is ``_PATH_RE`` -- the same pattern the builder reads, so
     the two cannot drift into a path this function leaves behind for that one to
@@ -661,10 +665,7 @@ def strip_image_refs(text: str) -> str:
     except Exception:  # pragma: no cover - defensive: a scan must never break a turn
         logger.debug("image refs: reference scan failed", exc_info=True)
         refs = []
-    # Right-to-left, so an earlier reference's span stays valid after a later
-    # one has been replaced -- the same order the attachment store rewrites in.
-    for ref in reversed(refs):
-        out = out[: ref.start] + STRIPPED_IMAGE_MARKER + out[ref.end :]
-    for start, end in reversed(_bare_path_spans(out)):
-        out = out[:start] + STRIPPED_IMAGE_MARKER + out[end:]
-    return out
+    out = rewrite_spans(out, [(ref.start, ref.end, STRIPPED_IMAGE_MARKER) for ref in refs])
+    return rewrite_spans(
+        out, [(start, end, STRIPPED_IMAGE_MARKER) for start, end in _bare_path_spans(out)]
+    )

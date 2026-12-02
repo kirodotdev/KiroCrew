@@ -163,6 +163,7 @@ _CRON_STRING_FIELD_CAPS: tuple[tuple[str, int], ...] = (
     ("chat_folder_id", MAX_SHORT_STRING),
     # CLI-only today (no CRON_ADD_SCHEMA entry), so the general ID cap applies.
     ("project_path", MAX_SHORT_STRING),
+    ("header", MAX_SHORT_STRING),
     ("session_key", MAX_SHORT_STRING),
     ("model", MAX_SHORT_STRING),
     ("command", 5000),
@@ -356,6 +357,7 @@ def build_job(
     member_id: str = "",
     model: str = "",
     silent: bool = False,
+    header: str | None = None,
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
@@ -434,6 +436,7 @@ def build_job(
             "folder_id": folder_id,
             "chat_folder_id": chat_folder_id,
             "project_path": project_path,
+            "header": header,
             "session_key": session_key,
             "model": model,
             "command": command,
@@ -506,6 +509,7 @@ def build_job(
         member_id=member_id,
         model=str(model or "").strip(),
         silent=silent,
+        header=header,
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
@@ -788,6 +792,9 @@ def apply_job_update(
         job.approval_mode = kwargs["approval_mode"] or ""
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
+    if "header" in kwargs:
+        # Not coerced: ``""`` (no caption) and ``None`` (the default) differ.
+        job.header = kwargs["header"]
     if "skip_dates" in kwargs:
         job.skip_dates = kwargs["skip_dates"] or []
     if "timezone" in kwargs:

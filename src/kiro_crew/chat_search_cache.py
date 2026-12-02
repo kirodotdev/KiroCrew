@@ -93,6 +93,7 @@ from kiro_crew.owner_only_files import (
     mkdirs_owner_only,
     prepare_owner_only_sqlite,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.sqlite_wal import enable_wal
 
 logger = logging.getLogger(__name__)
@@ -115,7 +116,9 @@ OPEN_MAX = 8
 #: Bump when the stored shape changes; a file of another version is rebuilt.
 #: 3: a row's body is folded with NFKC before the case fold (``fold_text``), and a
 #: query is folded the same way, so rows written under 2 are rebuilt.
-FORMAT_VERSION = 3
+#: 4: a user hit's stored sender stamps are redacted (``static_hit``), so hits
+#: stored under 3 with raw stamps are rebuilt.
+FORMAT_VERSION = 4
 #: The steer states a row can still leave for ``superseded`` (``chat_delivery``).
 _OPEN_STEER_STATES = frozenset({"written", "requeued"})
 #: Watched rows at most this far apart are read in one page.
@@ -315,7 +318,7 @@ def _read_state(conn: Any) -> _State | None:
 def _read_state_read_only(path: Path) -> _State | None:
     """:func:`_read_state` of the file at *path* through a read-only connection."""
     conn = sqlite3.connect(
-        f"{path.absolute().as_uri()}?mode=ro",
+        read_only_uri(path),
         uri=True,
         timeout=_CONNECT_TIMEOUT_SECS,
         isolation_level=None,

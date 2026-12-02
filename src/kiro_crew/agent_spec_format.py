@@ -33,6 +33,8 @@ body text and configuration never leaks into the prompt.
 from __future__ import annotations
 
 import codecs
+import hashlib
+import json
 import math
 import os
 import re
@@ -41,7 +43,7 @@ from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
-from kiro_crew.user_json import loads_user_json
+from kiro_crew.user_json import loads_user_json, loads_user_jsonc
 from kiro_crew.yaml_safe import NoAliasSafeLoader
 
 #: Suffixes an agents directory entry may carry, lower-case. ``.json`` is the
@@ -517,3 +519,65 @@ def volatile_env_keys() -> frozenset[str]:
     """The MCP env keys whose values identity digests and fingerprints ignore (see above)."""
     extra = os.environ.get(_VOLATILE_ENV_VAR, "")
     return _VOLATILE_ENV_KEYS_DEFAULT | {k.strip() for k in extra.split(",") if k.strip()}
+
+
+#: What a volatile env value hashes as. A fixed marker rather than omission, so the
+#: key's presence is still part of the fingerprint while its per-launch value is not.
+_VOLATILE_VALUE_SENTINEL = "<volatile>"
+
+
+def without_volatile_mcp_env(document: dict[str, Any]) -> dict[str, Any]:
+    """*document* with per-launch MCP env nonce VALUES replaced, so they cannot move a hash.
+
+    A launcher may re-stamp a nonce into an ``mcpServers`` entry's ``env`` on every
+    session launch (``AIM_CREDS_AGENT_INJECTION`` is written into every agent spec the
+    launcher manages). A nonce is not a grant: the ACP skill views already leave those
+    keys out of their identity digests through :func:`volatile_env_keys`, and a hash
+    taken through this follows the same list.
+
+    Only the VALUE is normalized; the key stays in the hash, so a document that drops
+    the key altogether still hashes differently. Every other env value still counts: a
+    rotated credential is a different grant.
+    """
+    servers = document.get("mcpServers")
+    if not isinstance(servers, dict):
+        return document
+    volatile = volatile_env_keys()
+    stripped: dict[str, Any] = {}
+    for name, entry in servers.items():
+        env = entry.get("env") if isinstance(entry, dict) else None
+        if not isinstance(env, dict) or not any(str(key) in volatile for key in env):
+            stripped[name] = entry
+            continue
+        stripped[name] = {
+            **entry,
+            "env": {
+                key: (_VOLATILE_VALUE_SENTINEL if str(key) in volatile else value)
+                for key, value in env.items()
+            },
+        }
+    return {**document, "mcpServers": stripped}
+
+
+def mcp_file_digest(raw: bytes) -> bytes:
+    """SHA-256 of one MCP config file, with the value of a per-launch env nonce left out.
+
+    What tells whether a file the agent specs are built from was edited: the default
+    agent's session start and the MCP declaration watch compare it with an earlier
+    answer and rebuild the specs when it differs. Hashing the nonce made every launch
+    read as an edit, so the specs were rebuilt after each one. Only that value is left
+    out (:func:`without_volatile_mcp_env`): the key itself, every other ``env`` value
+    and the rest of the file still count. A file that holds no such key, or that does
+    not parse, is hashed as its bytes.
+    """
+    try:
+        data = loads_user_jsonc(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return hashlib.sha256(raw).digest()
+    if not isinstance(data, dict):
+        return hashlib.sha256(raw).digest()
+    stable = without_volatile_mcp_env(data)
+    if stable == data:
+        return hashlib.sha256(raw).digest()
+    # Key order is kept, so a reordered file still reads as changed.
+    return hashlib.sha256(json.dumps(stable, separators=(",", ":")).encode("ascii")).digest()

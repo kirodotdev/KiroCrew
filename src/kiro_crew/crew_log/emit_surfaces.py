@@ -3,8 +3,8 @@
 A session's own ledger updates (``ledger/recorded``, ``radar/recorded``), an outside object's
 state as a producer observed it, a work-board mutation, a published crew webview, an accepted or
 refused dashboard value and a dashboard's instance history, and the change cards and guides the
-agent offered in the conversation -- with the ``*_entry_fits`` checks a caller runs before it
-asks for one of them.
+agent offered in the conversation, and an app's own guest entries in the session of its own chat
+slot -- with the ``*_entry_fits`` checks a caller runs before it asks for one of them.
 """
 
 from __future__ import annotations
@@ -168,6 +168,82 @@ def radar_entry_fits(data: dict[str, Any]) -> bool:
     entry type and src as the append, so the two cannot disagree about what fits.
     """
     return _entry_line_fits("radar/recorded", data, src=_SRC_GATEWAY)
+
+
+def on_app_recorded(
+    session_id: str, app_name: str, action: str, data: dict[str, Any], *, timeout: float = 5.0
+) -> tuple[Any, bool]:
+    """Append ONE ``app:<app_name>/<action>`` entry, signed ``app:<app_name>``, and wait.
+
+    The write half of the chat-slot crew-log seam (``apps/chat_slot_crew_log.py``),
+    which is the one caller and has already proved *session_id* is the own session of
+    a live chat slot *app_name* owns. The type and the ``src`` both come from the one
+    name (``schema.app_guest_type_and_src``), so the entry is always written by the
+    guest whose namespace it carries. Written ``ignorable``: no built-in fold interprets
+    an app's entry, and the marker is what lets an older build, whose readers do not yet
+    know the guest namespace, keep folding the session past it.
+
+    Answers ``(entry, refused)`` from THIS submission's own completion, never from a
+    search of the log: *entry* is the ``Entry`` the writer appended for it (its seq and
+    time), and *refused* is ``True`` when the writer gave it up (``on_drop``: a refusal,
+    a spent retry budget, or the buffer ceiling). ``(None, False)`` is unproven: the
+    session had no log, or the append did not start within *timeout*, in which case it is
+    ABANDONED under the gate, as :func:`on_panel_published` abandons one, so it cannot
+    land later. Queued through the same writer as every other entry, so it is ordered
+    against the turn it was recorded inside.
+    """
+    from kiro_crew.crew_log.schema import app_guest_type_and_src
+
+    entry_type, src = app_guest_type_and_src(app_name, action)
+    if not session_id or not enabled():
+        return None, False
+    landed = threading.Event()
+    gate = threading.Lock()
+    outcome: dict[str, Any] = {"entry": None, "abandoned": False, "refused": False}
+
+    def _job() -> None:
+        with gate:
+            if outcome["abandoned"]:
+                return
+            log = _handle(session_id)
+            if log is None:
+                return
+            entry = log.append(entry_type, data, src=src, ignorable=True)
+            _note_eager(entry, entry_type, session_id, data)
+            outcome["entry"] = entry
+
+    def _refused() -> None:
+        outcome["refused"] = True
+
+    _submit(
+        _job,
+        f"appending {entry_type}",
+        session_id,
+        after=landed.set,
+        on_permanent_drop=_refused,
+    )
+    if not landed.wait(timeout):
+        with gate:
+            if outcome["entry"] is None and not outcome["refused"]:
+                outcome["abandoned"] = True
+    return outcome["entry"], bool(outcome["refused"])
+
+
+def app_entry_fits(app_name: str, action: str, data: dict[str, Any]) -> bool:
+    """Whether *data* would fit one ``app:<app_name>/<action>`` entry.
+
+    The same serializer, type and ``src`` as :func:`on_app_recorded`'s append, so the
+    two cannot disagree about what fits. ``False`` for a name or action the append
+    would refuse, since such an entry can never land.
+    """
+    from kiro_crew.crew_log.errors import CrewLogError
+    from kiro_crew.crew_log.schema import app_guest_type_and_src
+
+    try:
+        entry_type, src = app_guest_type_and_src(app_name, action)
+    except CrewLogError:
+        return False
+    return _entry_line_fits(entry_type, data, src=src, ignorable=True)
 
 
 def work_entry_fits(data: dict[str, Any]) -> bool:

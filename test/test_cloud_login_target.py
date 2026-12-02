@@ -1072,7 +1072,7 @@ class TestHandlerBoundary:
 
         monkeypatch.setattr(sessions_mod, "_wrap_argv_whoami", lambda b: (["kiro-cli"], None))
         monkeypatch.setattr(sessions_mod, "cgroup_scope_argv", lambda argv: argv)
-        monkeypatch.setattr(sessions_mod, "scrub_agent_subprocess_env", lambda: {})
+        monkeypatch.setattr(sessions_mod, "_kiro_cli_child_env", lambda env: {})
         current: dict[str, object] = {}
 
         async def fake_spawn(argv, **kw):

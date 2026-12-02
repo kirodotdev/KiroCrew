@@ -1384,14 +1384,34 @@ def test_the_browser_is_never_handed_a_value_of_the_record(monkeypatch, tmp_path
     fake = FakeBrowser(tmp_path)
     secrets = ["ZXQ-LEDGER-7781", "it_5e1d9c0b", "https://intranet.example.test/secret-path"]
     read = dashboard_frame.read_payload(
-        {"title": secrets[0], "who": secrets[1], "link": secrets[2], "n": 90817}, seq=3
+        {"title": secrets[0], "who": secrets[1], "link": secrets[2], "n": 9081726354}, seq=3
     )
 
     _run(monkeypatch, fake, "<p>x</p>", read)
 
-    everything = (tmp_path / "received.jsonl").read_text()
-    for secret in [*secrets, "90817"]:
-        assert secret not in everything, secret
+    fake.assert_never_received(*secrets, 9081726354)
+
+
+def test_the_received_check_looks_past_the_browsers_own_pid_and_temp_names(tmp_path):
+    """The log holds the browser's pid and temp folders. A value is found inside any key,
+    string or number, decoded, and a value short enough to sit in a pid is refused."""
+    fake = FakeBrowser(tmp_path)
+    run_dir = "/tmp/kc-pytest-u-4048219-a4821bcd/kirocrew-verify-9148273x"
+    rows = [
+        {"kind": "start", "pid": 4048219, "env": {"HOME": run_dir}, "cwd": run_dir},
+        {"kind": "fulfill", "document": '<script>{"n": 9081726354}</script>'},
+        # Written as \u00e9 on disk: only a decoded read finds it.
+        {"kind": "command", "params": {"expression": "caf\u00e9-7781-x"}},
+    ]
+    (tmp_path / "received.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    fake.assert_never_received(4821730965, "ZXQ-LEDGER-7781")
+    with pytest.raises(AssertionError):
+        fake.assert_never_received(9081726354)
+    with pytest.raises(AssertionError):
+        fake.assert_never_received("caf\u00e9-7781-x")
+    with pytest.raises(ValueError, match="pid or a temp folder"):
+        fake.assert_never_received(4821)
 
 
 @LINUX_ONLY

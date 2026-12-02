@@ -300,6 +300,36 @@ async def test_optional_daemon_flags_appear_only_when_configured(
 
 
 @pytest.mark.asyncio
+async def test_the_daemon_env_carries_agent_env_without_credential_names(monkeypatch, tmp_path):
+    """Shared backends inherit the daemon's env, so ``agent.env`` must be in it,
+    as it is in a per-chat server's env; a credential name is still scrubbed."""
+    from kiro_crew.mcp_gateway import rewriter_env
+
+    envs = []
+
+    async def launch(*_argv, **kwargs):
+        envs.append(kwargs["env"])
+        return SimpleNamespace(returncode=None)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(
+        rewriter_env,
+        "_configured_agent_env",
+        lambda: {"PROJECT_MODE": "from-agent-env", "AWS_PROFILE": "work", "GNUPGHOME": "/x"},
+    )
+    monkeypatch.setenv("PROJECT_MODE", "inherited")
+    m = _manager(tmp_path)
+    monkeypatch.setattr(m, "_gatewayd_log_path", lambda: tmp_path / "logs" / "mcp-gatewayd.stdout")
+    monkeypatch.setattr(m, "_host_available_mb", lambda: 2048.0)
+    monkeypatch.setattr(m, "_credential_watch_paths", lambda: [])
+    await m._spawn_once()
+
+    assert envs[0]["PROJECT_MODE"] == "from-agent-env"
+    assert envs[0]["AWS_PROFILE"] == "work"
+    assert "GNUPGHOME" not in envs[0]
+
+
+@pytest.mark.asyncio
 async def test_a_log_that_cannot_be_locked_down_is_warned_about_and_the_spawn_goes_on(
     monkeypatch, tmp_path, caplog
 ):

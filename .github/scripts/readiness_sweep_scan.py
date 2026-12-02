@@ -142,6 +142,7 @@ MONITORED_WORKFLOWS = frozenset(
         "Code Review",
         "PR Hygiene",
         "Issue Gate",
+        "PR Policy",
         "Opus 5.5 Review",
         "GPT 6.1 Review",
         "Design Review",

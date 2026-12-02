@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from redaction_structured_cases import github_classic
 
 from kiro_crew.config.loader import KiroCrewConfig
@@ -192,6 +193,7 @@ async def _cron_callback(orch: Any, *, svc: MagicMock) -> AsyncIterator[Any]:
         for patcher in (
             patch.object(gw.CronService, "create", AsyncMock(side_effect=_create)),
             patch.object(gw, "vet_job_at_fire_time", lambda job: ""),
+            inline_cron_gate_pool(),
             patch.object(gw, "sel", lambda: MagicMock()),
             patch.object(
                 gw, "build_cron_session_context", lambda job: (f"cron:{job.id}", job.message)

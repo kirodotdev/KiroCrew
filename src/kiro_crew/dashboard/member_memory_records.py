@@ -201,13 +201,25 @@ def _lesson_fields(entry: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def _last_used(tier: Any, episode_ids: list[str]) -> dict[str, str]:
-    """When recall last returned each experience (facts keep no such time). Blocking.
+def _last_used(tier: Any, entries: list[dict]) -> dict[str, tuple[str, int | None]]:
+    """When recall last returned each row, and how often (``None``: not counted). Blocking.
 
-    A V2 store never records it (``episodic_search.touch_last_accessed`` returns
-    early), so it yields nothing there and the rows carry no ``last_used``.
+    V1 records it for experiences only (``last_accessed_at``) and keeps no count. V2
+    records every kind in ``memory_usage``; a row recall never returned has no entry.
     """
-    if not episode_ids or tier.algorithm_version == "v2":
+    if tier.algorithm_version == "v2":
+        from kiro_crew import memory_usage
+        from kiro_crew.memory_record_metadata import record_identity_or_none
+
+        idents = {
+            str(e["id"]): ident
+            for e in entries
+            if (ident := record_identity_or_none(e["kind"], e["id"])) is not None
+        }
+        found = memory_usage.read(tier, idents.values())
+        return {rid: found[ident] for rid, ident in idents.items() if ident in found}
+    episode_ids = [str(e["id"]) for e in entries if e.get("kind") == "episode"]
+    if not episode_ids:
         return {}
     marks = ",".join("?" for _ in episode_ids)
     with tier._db_lock:
@@ -215,7 +227,7 @@ def _last_used(tier: Any, episode_ids: list[str]) -> dict[str, str]:
             f"SELECT id, last_accessed_at FROM episodic_memories WHERE id IN ({marks})",
             episode_ids,
         ).fetchall()
-    return {str(r["id"]): str(r["last_accessed_at"] or "") for r in rows}
+    return {str(r["id"]): (str(r["last_accessed_at"] or ""), None) for r in rows}
 
 
 async def list_own(
@@ -231,8 +243,8 @@ async def list_own(
     """One page of *member*'s own facts, experiences or lessons, for ``memory_list``.
 
     Each row: ``kind``, ``id`` (a lesson's is its ``lesson.*`` key), ``text`` (as the
-    memory page shows it), ``created_at``, ``updated_at``, ``last_used`` (experiences, only on a store that records it:
-    not V2), ``confidence`` (facts and lessons) or
+    memory page shows it), ``created_at``, ``updated_at``, ``last_used`` (when recall last returned the
+    row: every kind on V2, which also gives ``uses``; experiences only on V1), ``confidence`` (facts and lessons) or
     ``importance`` (experiences), and a lesson's ``negative``, ``repo_scope`` and
     ``applies`` when it has them. Raises ``CardCatalogError`` or
     ``memory_edit.MemoryEditError``.
@@ -255,9 +267,7 @@ async def list_own(
         descending=True,
     )
     entries = [e for e in page.get("entries") or [] if e.get("kind") in memory_kind.MEMORY_KINDS]
-    used = await asyncio.to_thread(
-        _last_used, tier, [str(e["id"]) for e in entries if e.get("kind") == "episode"]
-    )
+    used = await asyncio.to_thread(_last_used, tier, entries)
     rows = []
     for e in entries:
         row: dict[str, Any] = {
@@ -269,10 +279,14 @@ async def list_own(
         }
         if e["kind"] == "episode":
             row["importance"] = e.get("importance")
-            if tier.algorithm_version != "v2":
-                row["last_used"] = used.get(str(e["id"]), "")
         else:
             row["confidence"] = e.get("importance")
+        if tier.algorithm_version == "v2":
+            # No entry is unknown (recall may have used it before counting began).
+            if str(e["id"]) in used:
+                row["last_used"], row["uses"] = used[str(e["id"])]
+        elif e["kind"] == "episode":
+            row["last_used"] = used.get(str(e["id"]), ("", None))[0]
         if e["kind"] == memory_kind.LESSON:
             row.update(_lesson_fields(e))
         rows.append(row)

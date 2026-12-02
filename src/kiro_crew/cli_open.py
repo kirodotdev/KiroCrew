@@ -22,6 +22,7 @@ import re
 import sys
 from urllib.parse import quote, unquote
 
+from kiro_crew.platform_compat import startfile_with_user_lookup
 from kiro_crew.platform_compat_trust import desktop_launcher_available, open_with_default_app
 
 SCHEME = "kirocrew"
@@ -75,7 +76,7 @@ def open_url(url: str, platform: str = sys.platform) -> tuple[bool, str]:
     """
     if platform.startswith("win"):
         try:
-            os.startfile(url)  # type: ignore[attr-defined]  # Windows only
+            startfile_with_user_lookup(os.startfile, url)  # type: ignore[attr-defined]
             return True, "os.startfile"
         except OSError as exc:  # no handler registered, or a refused launch
             return False, str(exc)

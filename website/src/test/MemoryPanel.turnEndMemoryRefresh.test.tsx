@@ -146,7 +146,7 @@ describe('the Memory view at the end of a turn', () => {
     view.unmount()
   })
 
-  it('holds while the tab is hidden and re-reads once when it is shown again', async () => {
+  it('holds while the tab is hidden and re-reads when it is shown again', async () => {
     const { ws, view } = await mount()
     await frameAndRead(ws)
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
@@ -158,10 +158,11 @@ describe('the Memory view at the end of a turn', () => {
     expect(calls('memoryStores')).toBe(hiddenAt)
     visibility.mockReturnValue('visible')
     act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    // At most one gap after the last read.
+    // At most one gap after the last read: one read the held frames owe, and one
+    // for the page's own re-read of its whole view on a reveal (`useReturnCount`).
     await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
     await settle()
-    expect(calls('memoryStores')).toBe(hiddenAt + 1)
+    expect(calls('memoryStores')).toBe(hiddenAt + 2)
     visibility.mockRestore()
     view.unmount()
   })

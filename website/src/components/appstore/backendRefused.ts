@@ -8,8 +8,10 @@
  * surface that reports the result shows this as a warning instead of a success.
  */
 
+import type { MemberRosterRow } from '../../api/client'
 import { joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { crewDisplayName } from '../AgentSelector'
 
 /** The refusal reason the response carries, or '' when there is none. */
 export function backendRefusedReason(result: unknown): string {
@@ -63,6 +65,18 @@ export function botChatStopIncompleteSlugs(body: unknown): string[] | null {
   const named = botChatStopFailedSlugs(body)
   if (named.length) return named
   return Array.isArray(parsed.bots) ? parsed.bots.filter((s): s is string => typeof s === 'string') : []
+}
+
+/**
+ * The name a Bot-chat stop notice gives the Bot *slug*: the roster's name for it
+ * (`crewDisplayName`, so the first Bot reads as its localized name, not its
+ * key), else the slug. A stop that raised names no Bot: the gateway sends the
+ * `unknown` placeholder, which reads as a word.
+ */
+export function botChatStopBotName(slug: string, roster: readonly MemberRosterRow[] | undefined): string {
+  if (slug === 'unknown') return i18nT('pages.appsPage.bot_chat_stop_unknown_bot')
+  const row = roster?.find(r => r.slug === slug)
+  return (row && crewDisplayName(row)) || slug
 }
 
 /**

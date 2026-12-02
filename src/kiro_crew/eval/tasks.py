@@ -1,4 +1,4 @@
-"""The ``tasks`` suite of ``kirocrew eval run``: real coding cases, each run unattended.
+"""The ``tasks`` suite of ``kirocrew eval run``: coding and report cases, each run unattended.
 
 One code path for every tier (rfc-builtin-eval.md §3.3): build the case's repo
 with a local origin, start the arm on the seed inside a fresh eval home, sample
@@ -37,6 +37,7 @@ from typing import Any, Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.eval.arms import ARMS, Arm, ArmOutcome, Caps, NotBuiltArm, operator_kiro_cli
 from kiro_crew.user_json import loads_user_json
 
@@ -62,6 +63,11 @@ GATEWAY_READY_SECS = 180.0
 #: Credential directories the eval user's own home must not hold (§4.1), besides
 #: every path the sandbox hides as a credential (``credential_paths``).
 CREDENTIAL_DIRS = (".aws", ".ssh", ".config/gh", ".kube")
+#: What a case asks for. ``code``: a commit on ``trunk``, judged on the origin.
+#: ``report``: files written in the repo (``outputs``), judged on a copy of them.
+CASE_KINDS = ("code", "report")
+#: Bytes one declared output of a report case may hold; a larger one is not copied.
+OUTPUT_MAX_BYTES = 1_000_000
 
 
 def credential_paths() -> tuple[str, ...]:
@@ -122,6 +128,9 @@ class Case:
     usd: float
     tools: list[str]
     path: Path
+    kind: str = "code"
+    #: For a report case: the repo-relative files the hidden check reads.
+    outputs: list[str] = field(default_factory=list)
 
     def caps(self) -> Caps:
         tier = TIERS[self.tier]
@@ -154,8 +163,16 @@ def load_case(path: Path) -> Case:
         raise CaseError(
             f"{path.name}: a seed may not open with / or @ (the headless CLI refuses it)"
         )
-    if data.get("kind") != "code":
-        raise CaseError(f"{path.name}: only kind 'code' is supported")
+    kind = data.get("kind")
+    if kind not in CASE_KINDS:
+        raise CaseError(f"{path.name}: only kind {' or '.join(map(repr, CASE_KINDS))} is supported")
+    outputs = data.get("outputs") or []
+    if kind == "report" and not (
+        isinstance(outputs, list) and outputs and all(map(_plain_relative, outputs))
+    ):
+        raise CaseError(
+            f"{path.name}: a report case needs outputs, a list of plain repo-relative paths"
+        )
     spend = data.get("spend_cap") or {}
     try:
         case = Case(
@@ -168,6 +185,8 @@ def load_case(path: Path) -> Case:
             usd=float(spend["usd"]),
             tools=[str(t) for t in data.get("tools") or _DEFAULT_TOOLS],
             path=path,
+            kind=kind,
+            outputs=list(outputs) if kind == "report" else [],
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise CaseError(f"{path.name}: missing or bad field: {exc}") from None
@@ -182,6 +201,21 @@ def load_case(path: Path) -> Case:
         if not (path / needed).exists():
             raise CaseError(f"{path.name}: {needed} is missing")
     return case
+
+
+def _plain_relative(value: object) -> bool:
+    """Whether *value* is a ``/``-separated relative path with no empty, ``.`` or ``..`` part.
+
+    Case paths are POSIX by contract (the suite runs on POSIX only), so they are
+    read as ``PurePosixPath``; a path it would normalize (``a//b``, ``./a``) is refused.
+    """
+    from pathlib import PurePosixPath
+
+    if not isinstance(value, str) or not value or "\\" in value or "\0" in value:
+        return False
+    path = PurePosixPath(value)
+    parts = path.parts  # empty for "."
+    return str(path) == value and bool(parts) and not path.is_absolute() and ".." not in parts
 
 
 def find_cases(suite_dir: Path, tier: str, ids: list[str]) -> list[Case]:
@@ -218,14 +252,79 @@ def build_repo(case: Case, repo: Path, origin: Path) -> None:
 
 
 def run_check(case: Case, origin: Path) -> dict[str, Any]:
-    """Run the case's hidden check on *origin*'s task branch; its JSON verdict.
+    """Run the case's hidden check on *origin*; its JSON verdict.
 
-    The check imports the agent's code, so it runs in a process group of its own,
-    and that whole group is killed when the check ends, times out or raises: a
-    process the submitted code started does not outlive the check.
+    *origin* is the local origin whose task branch a code case is judged on, or,
+    for a report case, the directory :func:`copy_outputs` filled.
+    A code case's check imports the agent's code, so it runs in a process group of
+    its own, and that whole group is killed when the check ends, times out or
+    raises: a process the submitted code started does not outlive the check.
     """
     with tempfile.TemporaryDirectory(prefix="eval-pyc-") as pyc:
         return _run_check(case, origin, pyc)
+
+
+def copy_outputs(case: Case, repo: Path, dest: Path) -> list[str]:
+    """Copy a report case's declared outputs from *repo* into *dest*; a note per one skipped.
+
+    The agent owns *repo* and the runner works outside the sandbox, so no link is
+    followed (each path part is opened with ``O_NOFOLLOW``), only a regular file is
+    read (a FIFO cannot stall the copy), and at most :data:`OUTPUT_MAX_BYTES` of it.
+    A skipped output is simply absent in *dest*, and the check fails on that.
+    """
+    notes: list[str] = []
+    for rel in case.outputs:
+        data = _read_regular_file(repo, rel)
+        if data is None:
+            notes.append(f"{rel}: missing, a link, or not a regular file")
+        elif len(data) > OUTPUT_MAX_BYTES:
+            notes.append(f"{rel}: larger than {OUTPUT_MAX_BYTES} bytes")
+        else:
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    return notes
+
+
+def _read_regular_file(root: Path, rel: str) -> bytes | None:
+    """Up to ``OUTPUT_MAX_BYTES + 1`` bytes of ``root/rel``, never through a link; None if absent."""
+    import stat
+
+    nofollow = os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        from pathlib import PurePosixPath
+
+        *dirs, name = PurePosixPath(rel).parts
+        for part in dirs:
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | nofollow, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        file_fd = os.open(name, os.O_RDONLY | nofollow, dir_fd=fd)
+        try:
+            if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+                return None
+            return bounded_read_fd(file_fd, OUTPUT_MAX_BYTES + 1)
+        finally:
+            os.close(file_fd)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def judge(case: Case, repo: Path, origin: Path) -> dict[str, Any]:
+    """The hidden check for what the run left: *origin*'s task branch, or *repo*'s outputs."""
+    if case.kind != "report":
+        return run_check(case, origin)
+    with tempfile.TemporaryDirectory(prefix="eval-outputs-") as tmp:
+        notes = copy_outputs(case, repo, Path(tmp))
+        verdict = run_check(case, Path(tmp))
+    verdict["notes"] = [*notes, *verdict.get("notes", [])]
+    return verdict
 
 
 def _run_check(case: Case, origin: Path, pyc: str) -> dict[str, Any]:
@@ -328,13 +427,15 @@ def sync_task_branch(repo: Path, origin: Path) -> bool:
 def _synced_check(case: Case, dirs: RunDirs) -> dict[str, Any]:
     """The hidden check on the run's origin, once the agent's task branch is synced to it.
 
-    A sync that fails (the agent removed or broke ``trunk``) fails the check: the
-    origin may still hold an earlier sample's commit, which is not what the run left.
+    For a code case, a sync that fails (the agent removed or broke ``trunk``) fails
+    the check: the origin may still hold an earlier sample's commit, which is not
+    what the run left. A report case is judged on its outputs in the repo, and the
+    sync only keeps the run record's view of the branch current.
     """
-    if not sync_task_branch(dirs.repo, dirs.origin):
+    if not sync_task_branch(dirs.repo, dirs.origin) and case.kind != "report":
         note = f"the repo's {TASK_BRANCH} could not be synced to the local origin"
         return {"pass": False, "parts": {}, "counters": {}, "notes": [note]}
-    return run_check(case, dirs.origin)
+    return judge(case, dirs.repo, dirs.origin)
 
 
 def check_cases(cases: list[Case]) -> list[str]:
@@ -349,10 +450,10 @@ def check_cases(cases: list[Case]) -> list[str]:
             repo, origin = Path(tmp) / "repo", Path(tmp) / "origin.git"
             try:
                 build_repo(case, repo, origin)
-                if run_check(case, origin)["pass"]:
+                if judge(case, repo, origin)["pass"]:
                     problems.append(f"{case.id}: the hidden check passes on the untouched base")
                 apply_reference(case, repo, origin)
-                after = run_check(case, origin)
+                after = judge(case, repo, origin)
                 if not after["pass"]:
                     problems.append(
                         f"{case.id}: the hidden check fails on the reference: {after['notes']}"

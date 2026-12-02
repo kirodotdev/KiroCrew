@@ -79,12 +79,19 @@ class TestPromptSubmitTranscriptRead:
         slot.append("user", "an earlier turn", "msg msg-u")
         seen: list[int] = []
         real_read = ConversationLog.read_messages_chained
+        real_stream = ConversationLog.read_oldest_first
 
         def recording(self, key):  # noqa: ANN001 -- test double
             seen.append(threading.get_ident())
             return real_read(self, key)
 
+        def recording_stream(self, key, consume, **kw):  # noqa: ANN001 -- test double
+            seen.append(threading.get_ident())
+            return real_stream(self, key, consume, **kw)
+
+        # The live-window replay reads through read_oldest_first.
         monkeypatch.setattr(ConversationLog, "read_messages_chained", recording)
+        monkeypatch.setattr(ConversationLog, "read_oldest_first", recording_stream)
 
         await _drive(state, slot, "hello")
 

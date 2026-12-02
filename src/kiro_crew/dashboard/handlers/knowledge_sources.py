@@ -866,10 +866,10 @@ async def add_source(request: web.Request) -> web.Response:
                     uri,
                     spelling,
                 )
-                # The row's id under "id" too, the key every caller reads: the
-                # md-notebook app confirms the id it gets back, as it does for a
-                # 409, and the Knowledge tab's add form names the row it holds
-                # under that id.
+                # The row's id under "id" too, the key every caller reads: an
+                # app that registers a folder (Notes does) confirms the id it gets
+                # back, as it does for a 409, and the Knowledge tab's add form
+                # names the row it holds under that id.
                 return web.json_response(
                     {
                         "id": same["id"],
@@ -886,10 +886,11 @@ async def add_source(request: web.Request) -> web.Response:
     # source "Bedrock KB <kb id>" instead. Cutting it here keeps the stored name
     # the one every result names. Every other type stores the name as sent:
     # its readers (the Markdown panel's file basename, the Knowledge tab's
-    # typed name or folder path, md-notebook's vault name) can send longer
-    # names, and a cut or a refusal would change what they get back. The
-    # bedrock_kb name is redacted whole before the cut: a credential clipped
-    # at the cap leaves a fragment no redactor recognizes later.
+    # typed name or folder path, an app's own label such as a Notes vault's
+    # name) can send longer names, and a cut or a refusal would change what
+    # they get back. The bedrock_kb name is redacted whole before the cut: a
+    # credential clipped at the cap leaves a fragment no redactor recognizes
+    # later.
     stored_name = name or uri
     if source_type == "bedrock_kb":
         from kiro_crew.platform import redact_via_context

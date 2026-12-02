@@ -145,6 +145,10 @@ if [ "$1" = "api" ]; then
         cat "$FIXTURES/fork_checks_latest.json"; exit 0
       fi
       cat "$FIXTURES/fork_checks.json"; exit 0 ;;
+    *"/actions/runs/"*"/jobs"*)
+      # One run attempt's jobs, read for a red PR Policy run.
+      [ -f "$FIXTURES/fail_jobs" ] && { echo 'gh: Server Error (HTTP 500)' >&2; exit 1; }
+      cat "$FIXTURES/jobs.json"; exit 0 ;;
     *"/actions/runs/"[0-9]*)
       # One run by id, read when a head_sha listing came back empty and the
       # head's check-runs name the run: run_<id>.json is that run object.

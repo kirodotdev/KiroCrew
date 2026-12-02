@@ -770,6 +770,9 @@ async def test_run_cmd_pins_git_protocols(monkeypatch):
         raise RuntimeError("stop here")  # short-circuit before spawning
 
     monkeypatch.setattr(runtime_mod, "sandboxed_spawn_argv", fake_sandbox)
+    # A fresh trusted-bin cache: `_run_cmd` resolves the bare `git` through it, and an
+    # entry another test in this worker left behind would decide the lookup instead.
+    monkeypatch.setattr(runtime_mod, "_TRUSTED_BIN_CACHE", {})
     rc, _, err = await mod._run_cmd(["git", "-C", "/x", "fetch"])
     assert rc == -1 and "sandbox unavailable" in err
     _assert_git_neutralizers(captured["env"])

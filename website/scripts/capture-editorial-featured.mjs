@@ -72,7 +72,7 @@ const A = (name, displayName, description, tags, extra = {}) => ({
  * The lead app ships its OWN hero image. Frame 2 is what proves the curator's
  * art wins over it -- a fixture without it could not tell the two apart.
  *
- * `auto-research` is installed and `agent-worlds` is a disabled builtin, so the
+ * `auto-research` is installed and `crew-companion` is a disabled builtin, so the
  * mixed-state frame has something real to show rather than three identical rows.
  */
 const registryApps = [
@@ -84,7 +84,7 @@ const registryApps = [
   }),
   A('pptx-maker', 'Deck Maker', 'Turns an outline into a presentation.', ['productivity']),
   A('code-review-sage', 'Code Review Sage', 'Deep-reviews pull requests and says which changes deserve attention.', ['code-review', 'git']),
-  A('agent-worlds', 'Agent Worlds', 'Running agents as characters in an animated scene.', ['agents', 'visualization'], {
+  A('crew-companion', 'Crew Companion', 'Paces your day with break nudges and plain-language reminders.', ['wellbeing', 'reminders'], {
     origin: 'builtin', installed: true, enabled: false,
   }),
 ]
@@ -112,7 +112,7 @@ const COLLECTION = [{
  */
 const MIXED = [{
   type: 'collection',
-  appRefs: ['pptx-maker', 'auto-research', 'agent-worlds'],
+  appRefs: ['pptx-maker', 'auto-research', 'crew-companion'],
   title: 'Each row acts on its own app',
   blurb: 'One not installed, one installed, one a disabled builtin.',
   artwork: { url: art('#1e40af', '#312e81', 'CURATOR artwork — mixed state') },
@@ -124,7 +124,7 @@ const FEED = [
   COLLECTION[0],
   {
     type: 'collection',
-    appRefs: ['auto-research', 'agent-worlds', 'ops-mission-control', 'pptx-maker', 'code-review-sage'],
+    appRefs: ['auto-research', 'crew-companion', 'ops-mission-control', 'pptx-maker', 'code-review-sage'],
     title: 'At the schema ceiling',
     blurb: 'Six is the cap, because every member is rendered and there is no detail page for an overflow.',
     artwork: { url: art('#155e75', '#164e63', 'CURATOR artwork — ceiling') },

@@ -30,7 +30,7 @@ from kiro_crew.agent_files import (
 from kiro_crew.agent_files import HEARTBEAT_AGENT_FILENAME as _HEARTBEAT_FILENAME
 from kiro_crew.agent_files import WORKER_AGENT_FILENAME as _WORKER_AGENT_FILENAME
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, skill_resources
-from kiro_crew.agent_spec_format import parse_markdown_spec, volatile_env_keys
+from kiro_crew.agent_spec_format import parse_markdown_spec, without_volatile_mcp_env
 from kiro_crew.context_assembly.output_contract import ASK_CORE, WORKER_ASK_TAIL
 from kiro_crew.platform import safe_context_call
 
@@ -1023,58 +1023,23 @@ def _surface_fingerprint(spec: dict[str, Any] | None, agent: str) -> str | None:
     """:func:`_spec_fingerprint` over the surface *agent*'s derived spec copies."""
     if spec is None:
         return None
-    mirrored = _without_volatile_mcp_env(_mirrored_surface(spec, agent))
+    # Per-launch MCP env nonce VALUES are left out (``without_volatile_mcp_env``).
+    # Hashing them made every concurrent session launch read as a trust change, so
+    # ``require_unchanged_derived_spec`` ended any worker whose load straddled one.
+    # A default that drops the key altogether is a changed spec -- otherwise the
+    # mirror would keep an env entry absent from the default -- and the key stays in
+    # the hash, so it still fingerprints differently.
+    #
+    # Two checks read this fingerprint: the post-load bracket
+    # (``require_unchanged_derived_spec``) and the mirror-freshness check
+    # (``_derived_spec_matches_default``), which compares it against the fingerprint
+    # ``set_mirrored_from`` recorded at derive time. So a change to a volatile value
+    # alone also skips the mirror re-derive. That is safe: the launcher writes every
+    # agent spec it manages, the worker's own included, each with its own per-launch
+    # value, so the mirror never needs the default's copy.
+    mirrored = without_volatile_mcp_env(_mirrored_surface(spec, agent))
     payload = json.dumps(mirrored, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def _without_volatile_mcp_env(mirrored: dict[str, Any]) -> dict[str, Any]:
-    """*mirrored* with per-launch MCP env nonce VALUES replaced, so they cannot move the hash.
-
-    A launcher may re-stamp a nonce into an ``mcpServers`` entry's ``env`` on every
-    session launch (``AIM_CREDS_AGENT_INJECTION`` is written into every agent spec the
-    launcher manages). A nonce is not a grant: the ACP skill views already leave those keys out
-    of their identity digests through :func:`kiro_crew.agent_spec_format.volatile_env_keys`,
-    and this hash follows the same list. Hashing them made every concurrent session
-    launch read as a trust change, so ``require_unchanged_derived_spec`` ended any
-    worker whose load straddled one.
-
-    Only the VALUE is normalized; the key stays in the hash. A default that drops the
-    key altogether is a changed spec -- otherwise the mirror would keep an env entry
-    absent from the default -- so it must still fingerprint differently. Every other
-    env value still counts: a rotated credential is a different grant.
-
-    Two checks read this fingerprint: the post-load bracket
-    (``require_unchanged_derived_spec``) and the mirror-freshness check
-    (``_derived_spec_matches_default``), which compares it against the fingerprint
-    ``set_mirrored_from`` recorded at derive time. So a change to a volatile value alone
-    also skips the mirror re-derive. That is safe: the launcher writes every agent spec it
-    manages, the worker's own included, each with its own per-launch value, so the mirror
-    never needs the default's copy.
-    """
-    servers = mirrored.get("mcpServers")
-    if not isinstance(servers, dict):
-        return mirrored
-    volatile = volatile_env_keys()
-    stripped: dict[str, Any] = {}
-    for name, entry in servers.items():
-        env = entry.get("env") if isinstance(entry, dict) else None
-        if not isinstance(env, dict) or not any(str(key) in volatile for key in env):
-            stripped[name] = entry
-            continue
-        stripped[name] = {
-            **entry,
-            "env": {
-                key: (_VOLATILE_VALUE_SENTINEL if str(key) in volatile else value)
-                for key, value in env.items()
-            },
-        }
-    return {**mirrored, "mcpServers": stripped}
-
-
-#: What a volatile env value hashes as. A fixed marker rather than omission, so the
-#: key's presence is still part of the fingerprint while its per-launch value is not.
-_VOLATILE_VALUE_SENTINEL = "<volatile>"
 
 
 def default_spec_identity() -> str | None:
@@ -1491,9 +1456,9 @@ def _heartbeat_copy_mismatch(
         return f"it carries keys the derivation does not write: {', '.join(extra)}"
     expected = heartbeat_mcp_servers(default_spec)
     servers = copy_spec.get("mcpServers")
-    if not isinstance(servers, dict) or _without_volatile_mcp_env(
+    if not isinstance(servers, dict) or without_volatile_mcp_env(
         {"mcpServers": servers}
-    ) != _without_volatile_mcp_env({"mcpServers": expected}):
+    ) != without_volatile_mcp_env({"mcpServers": expected}):
         return "its mcpServers differ from the default spec's mirrored entries"
     if copy_spec.get("tools") != [f"@{name}" for name in expected]:
         return "its tools differ from the servers it mounts"

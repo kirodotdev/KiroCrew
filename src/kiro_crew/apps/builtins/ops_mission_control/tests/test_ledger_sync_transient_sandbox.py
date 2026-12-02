@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from kiro_crew.sandbox import SandboxUnavailableError
+from kiro_crew.testing.module_table import patched_sys_modules
 
 
 class TestGitTransientSandboxRefusal(unittest.IsolatedAsyncioTestCase):
@@ -27,22 +28,15 @@ class TestGitTransientSandboxRefusal(unittest.IsolatedAsyncioTestCase):
         self._prev_home = os.environ.get("KIROCREW_HOME")
         os.environ["KIROCREW_HOME"] = str(self.tmp)
         self.addCleanup(self._restore_home)
-        self._modules = dict(__import__("sys").modules)
-        self.addCleanup(self._restore_modules)
+        # Drops what the test imported for the first time, and the package attribute
+        # that import bound, so the next test imports one copy, not a second.
+        self.enterContext(patched_sys_modules())
 
     def _restore_home(self) -> None:
         if self._prev_home is None:
             os.environ.pop("KIROCREW_HOME", None)
         else:
             os.environ["KIROCREW_HOME"] = self._prev_home
-
-    def _restore_modules(self) -> None:
-        import sys
-
-        for name in list(sys.modules):
-            if name not in self._modules:
-                del sys.modules[name]
-        sys.modules.update(self._modules)
 
     async def test_transient_refusal_propagates_instead_of_becoming_an_rc(self):
         """A cold-cache TRANSIENT refusal must reach the caller as an exception.

@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock
 
 import codex_session_mcp_helpers
 import pytest
+from acp_runtime_helpers import _answering_send_for_answer
 from codex_session_mcp_helpers import _write_spec
 
 from kiro_crew import mcp_dropped_servers
@@ -292,6 +293,8 @@ def _shared_runtime(tmp_path, monkeypatch, backend: str) -> AcpRuntime:
 
     monkeypatch.setattr(rt, "_send_and_await", _send_and_await)
     monkeypatch.setattr(rt, "send_request", _send_request)
+    # ``session/set_config_option`` (codex's permission tier) reads its answer here.
+    monkeypatch.setattr(rt, "send_request_for_answer", _answering_send_for_answer())
     monkeypatch.setattr(rt, "send_notification", _send_notification)
     monkeypatch.setattr(AcpSessionHandle, "_wait_for_response", _wait_for_response)
     return rt

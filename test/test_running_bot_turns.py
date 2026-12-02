@@ -19,11 +19,12 @@ import test_app_session_bot_identity as kit
 from chat_agent_selection_helpers import _finished, _turn_state
 from chat_test_helpers import drain_background_tasks
 
+from kiro_crew import running_bot_turns
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard import chat_runner, running_bot_turns
+from kiro_crew.dashboard import chat_runner
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 
-LOGGER = "kiro_crew.dashboard.running_bot_turns"
+LOGGER = "kiro_crew.running_bot_turns"
 
 
 def _as_member(member_id: Any, kind: str = "member") -> SimpleNamespace:
@@ -312,3 +313,151 @@ async def test_a_fault_in_the_table_does_not_reach_the_turn(tmp_path, monkeypatc
     assert [m["content"] for m in slot.messages if m["role"] == "assistant"] == [
         "The task is complete."
     ]
+
+
+# ── a channel turn ───────────────────────────────────────────────────────────
+
+CHANNEL_KEY = "weixin:agentA:direct:userA"
+
+
+def _record(member_id: Any, kind: str = "member") -> ExecutionContext:
+    """A session's execution record: a Bot's own when *kind* is ``member``."""
+    store = (
+        MemoryStoreRef(f"member-{member_id}", member_id) if member_id else MemoryStoreRef("default")
+    )
+    return ExecutionContext(member_id, store, kind, "kirocrew")
+
+
+def _bots(**member_ids: str) -> SimpleNamespace:
+    agents = {name: SimpleNamespace(member_id=member_id) for name, member_id in member_ids.items()}
+    return SimpleNamespace(agents=agents)
+
+
+def _channel_world(monkeypatch, cfg: Any, record: Any) -> list[str]:
+    """The last applied config is *cfg* and every session's record is *record*."""
+    from kiro_crew import execution_context
+    from kiro_crew.config import live
+
+    read: list[str] = []
+
+    def _read(session_key: str) -> Any:
+        read.append(session_key)
+        return record
+
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    monkeypatch.setattr(execution_context, "read_session_execution", _read)
+    return read
+
+
+def _held_as(kind: str, key: str) -> SimpleNamespace:
+    """The session manager, holding the session under the selection ``(kind, key)``."""
+    return SimpleNamespace(get_agent_selection=lambda _session_key: (kind, key))
+
+
+_ROSTER = {"writer": "writer-1", "reader": "reader-1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("record", "held", "agent", "crew_agent", "roster", "noted"),
+    [
+        (_record("writer-1"), ("member", "writer"), "kirocrew", "writer", _ROSTER, {"writer-1"}),
+        (_record("writer-1"), ("member", "writer"), "writer", None, _ROSTER, {"writer-1"}),
+        (None, ("member", "writer"), "kirocrew", "writer", _ROSTER, set()),
+        (_record(None, "template"), ("member", "writer"), "kirocrew", "writer", _ROSTER, set()),
+        (
+            _record("writer-1", "template"),
+            ("member", "writer"),
+            "kirocrew",
+            "writer",
+            _ROSTER,
+            set(),
+        ),
+        (_record("reader-1"), ("member", "writer"), "kirocrew", "writer", _ROSTER, set()),
+        (_record("writer-1"), ("member", "writer"), "kirocrew", "reader", _ROSTER, set()),
+        (_record("writer-1"), ("member", "writer"), "reader", None, _ROSTER, set()),
+        (_record("writer-1"), ("template", "kirocrew"), "kirocrew", "writer", _ROSTER, set()),
+        (_record("writer-1"), ("member", "ghost"), "kirocrew", "ghost", _ROSTER, set()),
+        (
+            _record("alpha"),
+            ("member", "alpha"),
+            "alpha",
+            None,
+            {"Alpha": "alpha", "alpha": "alpha-7c1e"},
+            set(),
+        ),
+        (
+            _record("writer-1"),
+            ("member", "writer"),
+            "kirocrew",
+            "writer",
+            {"writer": "writer-9f2c"},
+            set(),
+        ),
+    ],
+    ids=[
+        "the record, the session and the turn agree",
+        "the turn names the Bot as its agent",
+        "no record",
+        "a template record",
+        "a worker's record that carries the Bot's member id",
+        "a record of another member id",
+        "the turn asked for another Bot",
+        "the turn asked for another Bot by agent",
+        "a session held under a template",
+        "a session held under a key no Bot has",
+        "a key that is another Bot's member id",
+        "the Bot made again under the key",
+    ],
+)
+async def test_a_channel_turn_is_noted_only_when_record_session_and_turn_agree(
+    monkeypatch, record, held, agent, crew_agent, roster, noted
+) -> None:
+    _channel_world(monkeypatch, _bots(**roster), record)
+    turn = _turn()
+    await running_bot_turns.begin_channel(turn, _held_as(*held), CHANNEL_KEY, agent, crew_agent)
+    assert running_bot_turns.running_member_ids() == noted
+    running_bot_turns.end(turn)
+    assert not running_bot_turns._RUNNING
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["selection", "config", "record"])
+async def test_a_fault_reading_a_channel_turn_is_logged_and_notes_nothing(
+    monkeypatch, caplog, broken
+) -> None:
+    from kiro_crew import execution_context
+    from kiro_crew.config import live
+
+    _channel_world(monkeypatch, _bots(**_ROSTER), _record("writer-1"))
+    sessions = _held_as("member", "writer")
+    if broken == "selection":
+        sessions = SimpleNamespace(get_agent_selection=_raises)
+    else:
+        target = (
+            (live, "snapshot")
+            if broken == "config"
+            else (execution_context, "read_session_execution")
+        )
+        monkeypatch.setattr(*target, _raises)
+    turn = _turn()
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        await running_bot_turns.begin_channel(turn, sessions, CHANNEL_KEY, "kirocrew", "writer")
+    assert not running_bot_turns._RUNNING
+    said = [record.getMessage() for record in caplog.records if record.name == LOGGER]
+    assert said == ["could not note a running Bot turn"]
+
+
+@pytest.mark.asyncio
+async def test_a_channel_turn_claimed_again_keeps_no_note_of_its_earlier_claim(monkeypatch) -> None:
+    """A re-claimed attempt lands on a template allocation: the first claim's note goes."""
+    _channel_world(monkeypatch, _bots(**_ROSTER), _record("writer-1"))
+    turn = _turn()
+    await running_bot_turns.begin_channel(
+        turn, _held_as("member", "writer"), CHANNEL_KEY, "kirocrew", "writer"
+    )
+    assert running_bot_turns.running_member_ids() == {"writer-1"}
+    await running_bot_turns.begin_channel(
+        turn, _held_as("template", "kirocrew"), CHANNEL_KEY, "kirocrew", "writer"
+    )
+    assert not running_bot_turns._RUNNING

@@ -22,6 +22,7 @@ from relay_client_helpers import (
     StaticHostTokenSource,
     ready_frame,
 )
+from test_relay_client_lease import FakeLeaseService, StepClock, answer, make_source
 
 from kiro_crew import edition
 from kiro_crew.config.loader import KiroCrewConfig
@@ -52,6 +53,9 @@ def _cfg(**tunnel: object) -> KiroCrewConfig:
     cfg.tunnel = dataclasses.replace(cfg.tunnel, **tunnel)
     return cfg
 
+
+#: A lease service URL the client may call: a built-in Kiro host.
+KIRO_LEASE_URL = "https://management.us-east-1.kiro.dev"
 
 #: Reserved example names for a relay with no lease service, which must name both.
 _NAMED = {
@@ -95,6 +99,31 @@ class TestSelection:
             assert provider.kiro_relay is True and provider.loaded().kiro_relay is True
         assert getattr(DefaultTunnelProvider(), "kiro_relay", False) is False
 
+    @pytest.mark.asyncio
+    async def test_the_slot_names_the_endpoint_this_crew_hosts_under(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        async with FakeLeaseService() as lease:
+            lease.queue(200, answer(0))
+            source = make_source(lease, tmp_path, StepClock())
+            monkeypatch.setattr(
+                "kiro_crew.relay_client.provider.lease_token_source", lambda settings: source
+            )
+            lazy = build_default_context(_cfg(relay_enabled=True)).tunnel
+            # No tunnel started: there is no endpoint, and asking loads no relay client.
+            assert lazy.own_endpoint_id() == ""
+            assert lazy.status_snapshot() is None  # loads the provider, as a start does
+            # Before the first lease answer, then the endpoint that answer named.
+            assert lazy.own_endpoint_id() == ""
+            try:
+                await source.current()
+                assert lazy.own_endpoint_id() == answer(0)["endpointId"]
+            finally:
+                await source.aclose()
+        # A host token source with no lease names none.
+        unleased = StaticHostTokenSource(HostCredential(token=TOKEN))
+        assert RelayTunnelProvider(_named(), token_source=unleased).own_endpoint_id() == ""
+
     def test_a_stand_in_config_never_selects_it(self) -> None:
         assert type(bootstrap._public_tunnel_provider(MagicMock())) is DefaultTunnelProvider
 
@@ -136,7 +165,7 @@ class TestSettings:
 
     def test_with_a_lease_service_the_names_may_stay_empty(self) -> None:
         RelaySettings.from_config(
-            _cfg(relay_lease_url="https://lease.example", relay_lease_credential="/abs/cred")
+            _cfg(relay_lease_url=KIRO_LEASE_URL, relay_lease_credential="/abs/cred")
         ).validate()
 
     @pytest.mark.parametrize(
@@ -200,7 +229,7 @@ class TestSettings:
         # one loads, keeps it on save, and the key has no effect. It logs no warning,
         # except that the old Region key is close enough to the lease Region key to
         # name it once.
-        lease = {"relay_lease_url": "https://lease.example", "relay_lease_credential": "/abs/cred"}
+        lease = {"relay_lease_url": KIRO_LEASE_URL, "relay_lease_credential": "/abs/cred"}
         config_file = tmp_path / "config.json"
         config_file.write_text(
             json.dumps({"tunnel": {"relay_enabled": True, **lease, **old}}), encoding="utf-8"
@@ -498,7 +527,7 @@ class TestThroughTheTunnelWrapper:
         [
             ({"relay_lease_token_type": "API_KEY"}, "tunnel.relay_lease_credential is not set"),
             (
-                {"relay_lease_url": "https://lease.example", "relay_lease_token_type": "API_KEY"},
+                {"relay_lease_url": KIRO_LEASE_URL, "relay_lease_token_type": "API_KEY"},
                 "tunnel.relay_lease_credential",
             ),
         ],

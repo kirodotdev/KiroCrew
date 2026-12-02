@@ -39,6 +39,27 @@ describe('MarkdownRenderer mermaid config', () => {
     await waitFor(() => expect(mermaid.render).toHaveBeenCalled(), MERMAID_DRAWN)
   })
 
+  // A crewmate's bubble fits its text, and spans the content column only
+  // around an element carrying `data-fills-bubble` (crewmateBubbles.ts): the
+  // diagram is drawn `width="100%"`, so inside the fit it would collapse, and
+  // its streaming placeholder carries the mark too, so the bubble does not
+  // widen in one jump when the fence closes.
+  it('marks the diagram block as one its bubble spans the column for', async () => {
+    const { container } = render(<MarkdownRenderer content={'```mermaid\ngraph TD;A-->B\n```'} />)
+    await waitFor(() => expect(mermaid.render).toHaveBeenCalled(), MERMAID_DRAWN)
+    const marked = container.querySelectorAll('[data-fills-bubble]')
+    expect(marked).toHaveLength(1)
+    expect(marked[0].querySelector('figure')).not.toBeNull()
+  })
+
+  it('marks the streaming diagram placeholder the same way', () => {
+    const { container } = render(<MarkdownRenderer content={'```mermaid\ngraph TD;A-->B'} streaming />)
+    const marked = container.querySelectorAll('[data-fills-bubble]')
+    expect(marked).toHaveLength(1)
+    expect(marked[0].querySelector('figure')).toBeNull()
+    expect(mermaid.render).not.toHaveBeenCalled()
+  })
+
   it('does NOT touch mermaid for content without a diagram', async () => {
     // The point of the dynamic import: mermaid must not be pulled in — nor
     // initialized — just because a chat message rendered.

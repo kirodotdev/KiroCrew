@@ -600,6 +600,9 @@ def test_generated_plain_messages_stay_out_of_model_replay():
                 {"role": "assistant", "content": "real answer"},
             ]
 
+        def read_newest_first(self, key, consume, *, chained=False):
+            return consume(reversed(self.read_messages_chained(key)))
+
     rows = context._replay_rows(_Log(), "dashboard:test")
     assert [row["content"] for row in rows] == ["real request", "real answer"]
 

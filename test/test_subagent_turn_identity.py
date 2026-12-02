@@ -120,7 +120,9 @@ async def test_stream_publishes_each_dedicated_attempt_not_shared(tmp_path, monk
             from kiro_crew.history import ConversationLog
 
             bind_private_session_store("dashboard:parent", store)
-            ConversationLog().update_metadata("dashboard:parent", {"memory_store": store})
+            await asyncio.to_thread(
+                ConversationLog().update_metadata, "dashboard:parent", {"memory_store": store}
+            )
             await asyncio.to_thread(publish_session_pid, first.pid, "dashboard:parent")
             await asyncio.to_thread(publish_session_pid, replacement.pid, "dashboard:parent")
             manager._should_use_session_sharing = lambda _info: True

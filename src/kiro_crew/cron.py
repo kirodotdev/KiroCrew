@@ -1029,8 +1029,11 @@ class CronService:
                 try:
                     self._save()
                 except BaseException:
-                    for child, previous_owner in restore:
-                        child.session_key = previous_owner
+                    for child, previous_owner, previous_origin in restore:
+                        child.session_key, child.released_app_origin = (
+                            previous_owner,
+                            previous_origin,
+                        )
                     # Only a reload can put the removed rows back, so drop the
                     # fingerprint to force one; otherwise the next _save() would
                     # persist the removal this caller was told had failed.
@@ -1068,8 +1071,8 @@ class CronService:
             try:
                 self._save()
             except BaseException:
-                for child, previous_owner in restore:
-                    child.session_key = previous_owner
+                for child, previous_owner, previous_origin in restore:
+                    child.session_key, child.released_app_origin = previous_owner, previous_origin
                 self._reset_fingerprint()
                 raise
             logger.info("Removed cron job %s", job_id)
