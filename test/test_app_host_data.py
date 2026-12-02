@@ -291,7 +291,7 @@ def test_the_registry_read_hands_over_exactly_the_disclosed_fields(
         "profiles": [{"name": "work", "region": "eu-west-1", "account": "123456789012"}],
         "default": "work",
     }
-    assert set(reg.REGISTRY_ENTRY_FIELDS) == {"name", "region", "account"}
+    assert all(set(e) == set(reg.REGISTRY_ENTRY_FIELDS) for e in snapshot["profiles"])
     assert "private note" not in json.dumps(snapshot)
 
 
