@@ -91,6 +91,7 @@ import { PANE_ACTIVE_SLOT_TYPE, PANE_SLOT_HINT_PARAM, readPaneSlot, rememberPane
 import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
+import { instancesPollInterval } from '../utils/instancesDisabled'
 import { canProbePanePort, panePortUrl, probePanePort, sshForwardCommand, type PanePortProbe } from '../utils/panePortProbe'
 import type { ErrorReport } from '../utils/errorReport'
 import { isElectron, isLinuxFramelessElectron, isWinElectron } from '../lib/electron'
@@ -256,11 +257,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const embedded = isEmbeddedPane()
 
   // Poll so token_ttl_remaining (and connection dots) stay current; this also
-  // drives the proactive token-refresh effect below.
+  // drives the proactive token-refresh effect below. Not while the feature is
+  // off: that answer holds until the key is invalidated.
   const instancesQuery = useQuery({
     queryKey: ['instances'],
     queryFn: () => api.listInstances(),
-    refetchInterval: 60_000,
+    refetchInterval: instancesPollInterval,
     enabled: !embedded,
   })
   const warmCap = instancesQuery.data?.warm_set_cap || WARM_SET_CAP_AUTO_CEILING

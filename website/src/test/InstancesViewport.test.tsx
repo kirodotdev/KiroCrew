@@ -95,6 +95,22 @@ describe('InstancesViewport', () => {
     expect(container.querySelector('iframe')).toBeNull()
   })
 
+  it('stops polling the list while remote crews are off', async () => {
+    // Each ask of a disabled feature writes a denied row to the security event log.
+    // Once: a second ask, whatever it answers, is the failure; the suite's default
+    // list implementation stays in place for the tests after this one.
+    vi.mocked(api.listInstances).mockRejectedValueOnce(
+      Object.assign(new Error('instances feature is disabled'), { status: 403, body: JSON.stringify({ code: 'instances_disabled' }) }),
+    )
+    onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers()
+    renderWithProviders(<InstancesViewport />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(api.listInstances).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2 * 60_000) })
+    expect(api.listInstances).toHaveBeenCalledTimes(1)
+  })
+
   it('auto-warms connected instances on load but stays on the Local tab', async () => {
     // Default mock has cd-1 connected. On load we pre-mount its iframe (hidden,
     // since we land on Local) so it's instantly usable without a click.
