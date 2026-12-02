@@ -1784,7 +1784,11 @@ cannot reach it: an allow rule pre-approves only a tool that exists. It is start
 with `tools` empty, so none of Claude Code's built-ins (Bash, Write, WebFetch, ...)
 is mounted, `strictMcpConfig`, so the user's, the project's and installed plugins'
 MCP servers stay out, and bypass off. Its wire array must be empty as well
-(`refuse_claude_zero_tool_mounts`; a non-empty one is not sent). The adapter that
+(`refuse_claude_zero_tool_mounts`; a non-empty one is not sent). A Bot's own chat on
+such a spec is no exception: `_member_mount_withheld` withholds session control, the
+crew panel and the goal tools from it, so it starts as a plain chat with no tools,
+cannot set goals by chat, and reads `member_dispatch_mounted` False, so the context
+builder teaches no session tool. The adapter that
 answered the handshake must be at or above the session-options floor
 (`CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`, an unreadable version counting as below
 it), or the session is stopped before its first prompt; it is not mode-pinned,
