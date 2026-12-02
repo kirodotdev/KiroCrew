@@ -10859,9 +10859,9 @@ each watchdog cycle, the same re-mint at the ceiling and the same revocation pat
 no backend module imports `kiro_crew.safety_override`, and that the built-in registered
 as at startup passes the seam's own gate with nothing stubbed. Its SEL source is
 `app:issue-radar` and the scope key `app:issue-radar:grant:crew-<id>:autoapprove`.
-Research Lab's wheel copy declares it too, for its repository's campaign worker (§ 33,
-"Permission parity of the wheel copies"); the copy itself keeps setting the slot's
-trust flag until it is deleted.
+Research Lab's pin row freezes the same declaration from its deleted copy, so its
+repository holds its campaign worker's grant through the seam (§ 33, "Permission parity
+of the wheel copies").
 
 **Is the grant still held** (level 37). `holds(slot, name)` answers whether this app's
 grant *name* is still live on its own *slot*: the slot's `_app` is the app, its
