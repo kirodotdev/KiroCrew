@@ -23,7 +23,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from kiro_crew.gateway_lock import LIVE_HOLDER_EXIT_CODE
 from kiro_crew.service.common import SERVICE_NAME, systemctl_user_env, systemd_quote
@@ -529,8 +529,10 @@ def user_unit_cleanup(state: _UnitState) -> str:
     unit = f"{SERVICE_NAME}.service"
     lines = [f"systemctl --user stop {unit}", f"systemctl --user disable {unit}"]
     user = _current_user()
-    home = Path(_home_for_user(user) if user else str(Path.home()))
-    if state.fragment and Path(state.fragment).is_relative_to(home):
+    # PurePosixPath, not Path: these are systemd paths pasted into a Linux shell,
+    # and the suite runs on Windows too, where Path would join with backslashes.
+    home = PurePosixPath(_home_for_user(user) if user else str(Path.home()))
+    if state.fragment and PurePosixPath(state.fragment).is_relative_to(home):
         backup = shlex.quote(str(home / f"{unit}.user-unit.bak"))
         lines.append(f"mv -i {shlex.quote(state.fragment)} {backup}")
     else:

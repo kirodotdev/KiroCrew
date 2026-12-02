@@ -676,6 +676,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import subprocess  # noqa: F401
     import sys  # noqa: F401
     import tempfile  # noqa: F401
+    from pathlib import PurePosixPath  # noqa: F401
 
     from kiro_crew.gateway_lock import (  # noqa: F401
         LIVE_HOLDER_EXIT_CODE,
