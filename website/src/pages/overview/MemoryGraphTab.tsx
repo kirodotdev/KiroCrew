@@ -1311,7 +1311,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
             setSelectPending(false)
             setPicked(r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)
           })
-            .catch(error => { if (gen !== selectGen.current) return; setSelectPending(false); takeSelection(gen, null); setLiveError({ error, retry: () => select(again) }) })
+            .catch(error => {
+              if (gen !== selectGen.current) return
+              setSelectPending(false); setPicked(null)
+              // The search already says meaning is not ready; a Retry here would only refuse again.
+              if (askMode === 'meaning' && (error as { status?: number } | null)?.status === 409) { setMeaningUnavailable(error); return }
+              setLiveError({ error, retry: () => select(again) })
+            })
         }
         select(false)
       },
