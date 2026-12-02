@@ -227,6 +227,8 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
     import hashlib
     import json
 
+    from kiro_crew.agent_spec_format import without_volatile_mcp_entry_env
+
     def sha(value: Any) -> str:
         text = json.dumps(value, sort_keys=True, default=str)
         return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
@@ -237,7 +239,13 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
     # (``auto_share.edited_launch_names``): the same server added to one more
     # agent is a new stub for that agent's chats, not a new launch for the
     # daemon. A hex digest holds no colon; a server name may.
-    launch = [name, *(entry.get(k) for k in ("command", "args", "env", "disabled"))]
+    # The launch leaves out the VALUE of a per-launch env nonce
+    # (``agent_spec_format.volatile_env_keys``), as the MCP source-file digest
+    # does: a launcher re-stamps it into every agent spec on each launch, and a
+    # nonce is not a grant. The key, every other env value, the command, the
+    # args and ``disabled`` still count.
+    stable = without_volatile_mcp_entry_env(entry)
+    launch = [name, *(stable.get(k) for k in ("command", "args", "env", "disabled"))]
     return f"{name}:{sha(launch)}:{sha(source)}"
 
 

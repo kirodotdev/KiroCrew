@@ -526,6 +526,33 @@ def volatile_env_keys() -> frozenset[str]:
 _VOLATILE_VALUE_SENTINEL = "<volatile>"
 
 
+def without_volatile_mcp_entry_env(entry: Any, volatile: frozenset[str] | None = None) -> Any:
+    """One ``mcpServers`` entry with its per-launch env nonce VALUES replaced.
+
+    The per-entry half of :func:`without_volatile_mcp_env`, for a hash of one
+    declared server (the MCP declaration watch's launch digest,
+    ``mcp_gateway.folder_use._launch_digest``). The same list and the same marker,
+    so the two cannot disagree about what a changed value is. An entry that is not
+    a dict, has no ``env`` dict or holds no listed key is returned as it is.
+    *volatile* is :func:`volatile_env_keys` when omitted; a caller hashing many
+    entries passes one read.
+    """
+    env = entry.get("env") if isinstance(entry, dict) else None
+    if not isinstance(env, dict):
+        return entry
+    if volatile is None:
+        volatile = volatile_env_keys()
+    if not any(str(key) in volatile for key in env):
+        return entry
+    return {
+        **entry,
+        "env": {
+            key: (_VOLATILE_VALUE_SENTINEL if str(key) in volatile else value)
+            for key, value in env.items()
+        },
+    }
+
+
 def without_volatile_mcp_env(document: dict[str, Any]) -> dict[str, Any]:
     """*document* with per-launch MCP env nonce VALUES replaced, so they cannot move a hash.
 
@@ -543,19 +570,9 @@ def without_volatile_mcp_env(document: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(servers, dict):
         return document
     volatile = volatile_env_keys()
-    stripped: dict[str, Any] = {}
-    for name, entry in servers.items():
-        env = entry.get("env") if isinstance(entry, dict) else None
-        if not isinstance(env, dict) or not any(str(key) in volatile for key in env):
-            stripped[name] = entry
-            continue
-        stripped[name] = {
-            **entry,
-            "env": {
-                key: (_VOLATILE_VALUE_SENTINEL if str(key) in volatile else value)
-                for key, value in env.items()
-            },
-        }
+    stripped = {
+        name: without_volatile_mcp_entry_env(entry, volatile) for name, entry in servers.items()
+    }
     return {**document, "mcpServers": stripped}
 
 

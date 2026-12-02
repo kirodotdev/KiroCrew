@@ -223,7 +223,8 @@ Branch `feat/mcp-auto-share-approve`, tested heads `643f8ecaa11c` and
   and reads them only when one moved. A changed launch set (added, removed, or a
   command, argument or env edit) re-runs auto-share and restarts the broker. The
   same launch declared by one more agent, or one fewer, rewrites the overlays in
-  place and restarts nothing. A
+  place and restarts nothing. A new value of a per-launch env nonce
+  (`agent_spec_format.volatile_env_keys()`) is no change at all. A
   failed pass retries on the next poll. A poll while sharing is off does nothing.
 - **Folder answer only when needed.** A launch whose arguments and env name no
   folder needs no folder answer. A launch that names the chat's folder stays per
