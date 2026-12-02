@@ -5207,6 +5207,7 @@
         "export_interval_seconds": 60,
         "retention_days": 30,
         "max_total_mb": 100,
+        "personal_app_ids": true,
         "otlp_endpoint": "",
         "otlp_endpoints": [],
         "traces_enabled": false,
@@ -5289,6 +5290,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 100
+    },
+    {
+      "path": "telemetry.personal_app_ids",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Personal App Ids",
+      "help": "Label each personal app (one with no store id) in app metrics with a random id made on this machine, personal.<16 hex>, instead of private. Only a destination your build lists for it receives the id, at most 50 a day; every other destination still gets private. The id never holds the app's name, path or URL. Off: every personal app is private.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "telemetry.otlp_endpoint",
