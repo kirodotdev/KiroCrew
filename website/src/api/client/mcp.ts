@@ -160,6 +160,11 @@ export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientT
 
     mcpCustomUpdate: (name: string, spec: import('../../types').McpCustomSpec) =>
       put(`/api/mcp/custom/${encodeURIComponent(name)}`, { spec }).then(j) as Promise<{ ok: boolean; name: string; agent_spec_rewritten?: boolean }>,
+    /** The owner confirms remote server `server` at `url` may sign in from the MCP
+     *  Servers table. The gateway refuses (409 `url_changed`) once the server's
+     *  url is no longer the one the owner was shown. */
+    mcpOwnerSignIn: (server: string, url: string) =>
+      post('/api/mcp/owner-sign-in', { server, url }).then(j) as Promise<{ ok: boolean; server: string }>,
     /** `slot` names the chat whose live session's backend the server asks; the
      *  backend is never sent from here. */
     mcpActive: (agent?: string, slot?: string) => {

@@ -65,7 +65,14 @@ _THIS_FILE = Path(__file__).resolve()
 
 #: The ``mcp_*.py`` handler modules that are route modules of their own, not owners.
 _NOT_OWNERS = frozenset(
-    {"mcp_apps", "mcp_body_fields", "mcp_custom", "mcp_discover", "mcp_project_file"}
+    {
+        "mcp_apps",
+        "mcp_body_fields",
+        "mcp_custom",
+        "mcp_discover",
+        "mcp_owner_sign_in",
+        "mcp_project_file",
+    }
 )
 
 #: Every module-level name ``handlers/mcp.py`` bound before the split, except the names

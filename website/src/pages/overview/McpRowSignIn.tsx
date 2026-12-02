@@ -4,6 +4,8 @@ import { Link } from 'react-router-dom'
 
 import { acpBackendName } from '../../api/acpBackend'
 import { api, type ConnectionMintState } from '../../api/client'
+import { apiErrorCode } from '../../api/apiError'
+import { askAppConfirm } from '../../lib/appConfirm'
 import { queryClient } from '../../api/queryClient'
 import { i18nT } from '../../i18n/t'
 import type { McpHarnessSignInUnused, McpKasChatSignIn, McpServer } from '../../types'
@@ -107,6 +109,10 @@ type McpRowSignInProps = {
   /** The row's `harnessSignInUnused`: chats run on a harness that does not use
    *  the sign-in this row holds or offers, so the row says so. */
   harnessNote?: McpHarnessSignInUnused
+  /** A server target the owner record does not name yet (a Power, a hand-added
+   *  `mcp.json` entry): Sign in first shows the owner this url and asks them to
+   *  confirm they added the server, records it (`mcpOwnerSignIn`), then mints. */
+  confirmUrl?: string
 }
 
 /**
@@ -171,10 +177,19 @@ export function CrewSignInSettingLink() {
   )
 }
 
+/** The row's error for a refused owner confirmation, keyed on the gateway's code. */
+function confirmFailedMessage(e: unknown): string {
+  const code = apiErrorCode(e)
+  if (code === 'url_changed') return i18nT('pages.overview.mcpTab.sign_in_confirm_url_changed')
+  if (code === 'unknown_server' || code === 'own_headers') return i18nT('pages.overview.mcpTab.sign_in_confirm_refused')
+  return i18nT('pages.overview.mcpTab.sign_in_mint_failed')
+}
+
 function McpRowSignInControl({
   target,
   serverName,
   again = false,
+  confirmUrl,
 }: Omit<McpRowSignInProps, 'kasChatNote' | 'harnessNote'>) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [oauthUrl, setOauthUrl] = useState('')
@@ -184,6 +199,8 @@ function McpRowSignInControl({
   // Guards a stale poll loop from a superseded attempt writing state after the
   // component started a new mint or unmounted.
   const attemptRef = useRef(0)
+  // The url the owner already confirmed on this row; a changed url asks again.
+  const confirmedRef = useRef<string | null>(null)
   // The hand-off navigates to /chat, which would drop the table's staged edits.
   const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
   const handoffHint = useMcpHandoffHint()
@@ -206,8 +223,44 @@ function McpRowSignInControl({
       : i18nT('pages.connectionsPage.mint_failure_url_rejected'))
   }
 
+  /** Ask the owner to confirm the server at `confirmUrl`, then record it. True
+   *  once recorded (or when nothing needs confirming); false on Cancel or a
+   *  refusal, which the error phase reports. Asked once per mounted row: a
+   *  retry after a failed mint does not ask again. */
+  const confirmOwner = async (attempt: number): Promise<boolean> => {
+    if (!confirmUrl || confirmedRef.current === confirmUrl || !('server' in target)) return true
+    const ok = await askAppConfirm({
+      title: i18nT('pages.overview.mcpTab.sign_in_confirm_title', { name: serverName }),
+      body: (
+        <span className="flex flex-col gap-2">
+          <code className="block break-all text-[12px]">{confirmUrl}</code>
+          <span>{i18nT('pages.overview.mcpTab.sign_in_confirm_body')}</span>
+        </span>
+      ),
+      confirmLabel: i18nT('pages.overview.mcpTab.sign_in_confirm_action'),
+      danger: false,
+      primary: true,
+    })
+    if (attemptRef.current !== attempt) return false
+    if (!ok) {
+      setPhase('idle')
+      return false
+    }
+    try {
+      await api.mcpOwnerSignIn(target.server, confirmUrl)
+    } catch (e) {
+      if (attemptRef.current !== attempt) return false
+      setPhase('error')
+      setError(confirmFailedMessage(e))
+      return false
+    }
+    confirmedRef.current = confirmUrl
+    return attemptRef.current === attempt
+  }
+
   const startSignIn = async () => {
     const attempt = (attemptRef.current += 1)
+    if (!(await confirmOwner(attempt))) return
     setPhase('minting')
     setError('')
     setRejectedEndpoint('')
