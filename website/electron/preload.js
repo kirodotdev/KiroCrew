@@ -476,8 +476,9 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("wakatimeConnectAPI", {
 // External terminal bridge for the Files tab's "Open in external terminal" row
 // and its Settings picker. `detect` resolves { apps: [{id, label}], capable },
 // the allowlisted terminal apps installed on this machine; for a window whose
-// gateway is not this machine's it resolves { apps: [], capable: false }, so the
-// row and the picker stay hidden there. `open` hands the main process the
+// gateway is not this machine's, and on Windows (no allowlisted app), it
+// resolves { apps: [], capable: false }, so the row and the picker stay hidden
+// there. `open` hands the main process the
 // opaque grant the gateway answered POST /api/terminal/external with, and
 // resolves { ok, app?, error? }; the main process redeems the grant at the
 // gateway and starts nothing without it, so no app name, path or argument
