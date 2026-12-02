@@ -117,15 +117,15 @@ def catalog_project_skills(self, project_dir: str | Path) -> list[dict]:
     grants it. Project rows therefore cannot use the legacy Kiro workspace
     scanner, which resolves and reads link targets before the loader can
     reject them. This path enumerates through the loader's confined walker
-    and reads each row through the descriptor-pinned no-link reader.
+    and reads each row through the descriptor-pinned no-link reader. Only the
+    project root is walked once the loader holds the global catalog, whose
+    names decide which project rows an operator-installed skill shadows.
     """
     key = skill_trust.canonical_key(project_dir)
     if key is None:
         return []
     skills: list[dict] = []
-    for name, skill_file, confined_root in self._iter_uncached(key):
-        if confined_root != key:
-            continue
+    for name, skill_file, confined_root in self._project_catalog_rows(key):
         raw = self._read_enumerated_skill_bytes(
             skill_file, confined_root, max_bytes=PROJECT_SKILL_BODY_CAP
         )
