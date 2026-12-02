@@ -23241,7 +23241,7 @@
     "replaced_on": "Ersetzt am {{date}}",
     "field_value": "{{label}}: {{value}}",
     "global_memory": "Globaler Speicher",
-    "global_users": "Wird in deinen üblichen Chats verwendet",
+    "global_users": "Wird in deinen normalen Chats verwendet",
     "bot_users": "Wird nur von {{name}} verwendet",
     "this_bot_users": "Wird nur von diesem Bot verwendet",
     "embedded_count": "{{embedded}} von {{total}} eingebettet",

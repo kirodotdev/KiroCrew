@@ -22667,7 +22667,7 @@
     "replaced_on": "替换于 {{date}}",
     "field_value": "{{label}}：{{value}}",
     "global_memory": "全局记忆",
-    "global_users": "用于你的日常聊天",
+    "global_users": "用于你的普通聊天",
     "bot_users": "仅由 {{name}} 使用",
     "this_bot_users": "仅由这个 Bot 使用",
     "embedded_count": "已嵌入 {{embedded}} / {{total}}",

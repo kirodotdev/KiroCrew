@@ -12286,7 +12286,7 @@
     "replaced_on": "Replaced {{date}}",
     "field_value": "{{label}}: {{value}}",
     "global_memory": "Global memory",
-    "global_users": "Used in your regular chats",
+    "global_users": "Used in your normal chats",
     "bot_users": "Used only by {{name}}",
     "this_bot_users": "Used only by this bot",
     "embedded_count": "{{embedded}} of {{total}} embedded",

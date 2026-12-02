@@ -2554,7 +2554,7 @@ the name the product shows for that bot everywhere (`crewDisplayName`: its
 display name, else "Bot" for the first bot, else its config key), with the key
 after the name in muted text only when another listed store shows the same name.
 A store with no owner keeps its declared name. The switcher and each store
-picker row carry a second line saying who uses the store ("Used in your regular
+picker row carry a second line saying who uses the store ("Used in your normal
 chats" for Global memory, "Used only by <bot>" for a bot's store) and none for a
 store with no owner, whose users the listing cannot count. On a phone the line
 leaves the switcher for its own row under the header, where it wraps. There the

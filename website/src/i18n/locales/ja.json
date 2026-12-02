@@ -22667,7 +22667,7 @@
     "replaced_on": "{{date}} に置き換え",
     "field_value": "{{label}}：{{value}}",
     "global_memory": "グローバル記憶",
-    "global_users": "普段のチャットで使われます",
+    "global_users": "通常のチャットで使われます",
     "bot_users": "{{name}} だけが使います",
     "this_bot_users": "この Bot だけが使います",
     "embedded_count": "{{total}} 件中 {{embedded}} 件を埋め込み済み",
