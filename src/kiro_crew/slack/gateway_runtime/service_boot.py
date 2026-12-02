@@ -273,6 +273,9 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     except Exception:
         logger.debug("Agent spec verification failed", exc_info=True)
 
+    # No OS proxy or bypass lookup here (no-new-work-on-gateway-boot-path): the
+    # client resolves the proxy on its first Web API call, with the OS phase in
+    # a worker thread.
     self.slack = RealSlackClient(self._bot_token) if self._slack_enabled else None
     # Slack agent sessions (status, title, native Stop): the driver is attached
     # at boot and reads slack.agent_sessions (and the install's capability) live.

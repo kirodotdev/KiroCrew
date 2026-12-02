@@ -563,6 +563,11 @@ class TestFetchJsonRead:
         )
         # Pinned so a bypass list on the host running the test cannot decide it.
         monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", lambda _host: False)
+        # The off-loop resolver reads the OS settings through these seams.
+        monkeypatch.setattr(
+            http_proxy, "_system_proxies", lambda: {"https": "http://proxy.example:3128"}
+        )
+        monkeypatch.setattr(http_proxy, "_os_bypass", lambda: None)
 
         await official_mod._fetch_json("https://registry.example/v0.1/servers")
 
@@ -581,7 +586,7 @@ class TestFetchJsonRead:
     async def test_no_proxy_host_is_fetched_directly(self, monkeypatch, no_proxy, expected):
         """NO_PROXY keeps its meaning: a listed registry host goes direct.
 
-        Driven through the real environment, so ``getproxies`` and the bypass
+        Driven through the real environment, so ``getproxies_environment`` and the bypass
         check read the same variables; a host NO_PROXY does not list still
         goes through the proxy.
         """
@@ -612,7 +617,7 @@ class TestFetchJsonRead:
         """With no proxy configured, nothing changes — a direct request."""
         raw = json.dumps({"servers": []}).encode("utf-8")
         response = _serve(monkeypatch, raw)
-        monkeypatch.setattr(http_proxy.urllib.request, "getproxies", lambda: {})
+        monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {})
 
         await official_mod._fetch_json("https://registry.example/v0.1/servers")
 

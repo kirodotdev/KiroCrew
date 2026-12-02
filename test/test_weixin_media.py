@@ -47,6 +47,10 @@ from kiro_crew.weixin.media import (
 )
 from kiro_crew.weixin.transport import WEIXIN_CAPABILITIES, WeixinTransport
 
+# Patch the OS reader, not getproxies(): getproxies() returns the environment
+# mapping whenever one is set, and the resolver reads the OS map through
+# kiro_crew.http_proxy._system_proxies.
+
 KEY = bytes(range(16))
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _PROXY = "http://proxy.invalid:3128"
@@ -221,9 +225,7 @@ class TestCdnDownload:
     def test_absent_key_means_the_object_is_stored_plain(self) -> None:
         """Some images arrive unencrypted; forcing a decrypt would fail them."""
         session = _FakeSession(PNG_MAGIC + b"plain")
-        got = asyncio.run(
-            download_media(session, encrypt_query_param="param", aes_key_b64="")
-        )
+        got = asyncio.run(download_media(session, encrypt_query_param="param", aes_key_b64=""))
         assert got == PNG_MAGIC + b"plain"
 
     def test_oversized_object_is_refused_while_streaming(self) -> None:
@@ -247,16 +249,14 @@ class TestCdnDownload:
     def test_http_error_surfaces_with_the_status(self) -> None:
         session = _FakeSession(b"gone", status=404)
         with pytest.raises(WeixinMediaError, match="404"):
-            asyncio.run(
-                download_media(session, encrypt_query_param="param", aes_key_b64="")
-            )
+            asyncio.run(download_media(session, encrypt_query_param="param", aes_key_b64=""))
 
     @pytest.mark.parametrize(("bypassed", "expected"), [(False, _PROXY), (True, None)])
     def test_download_goes_through_the_configured_proxy(
         self, monkeypatch: pytest.MonkeyPatch, bypassed: bool, expected: str | None
     ) -> None:
         """On a proxy-only host the CDN is unreachable directly; a bypassed host stays direct."""
-        monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": _PROXY})
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", lambda: {"https": _PROXY})
         monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: bypassed)
         session = _FakeSession(PNG_MAGIC)
         asyncio.run(download_media(session, encrypt_query_param="param", aes_key_b64=""))
@@ -444,9 +444,7 @@ class TestAttachmentIngestion:
         monkeypatch.setattr(pathlib.Path, "write_bytes", _spy)
 
         async def _run() -> tuple[int, Any]:
-            return threading.get_ident(), await process_weixin_attachments(
-                items, session=session
-            )
+            return threading.get_ident(), await process_weixin_attachments(items, session=session)
 
         loop_thread, result = asyncio.run(_run())
         try:
@@ -479,7 +477,10 @@ class TestAttachmentIngestion:
                 "file_item": {
                     "file_name": "data.csv",
                     "len": "16",
-                    "media": {"encrypt_query_param": "p1", "aes_key": base64.b64encode(KEY).decode()},
+                    "media": {
+                        "encrypt_query_param": "p1",
+                        "aes_key": base64.b64encode(KEY).decode(),
+                    },
                 },
             }
         ]

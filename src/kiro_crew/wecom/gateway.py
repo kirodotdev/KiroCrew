@@ -22,13 +22,13 @@ WeCom-shaped wrapper pinning the original contract.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.config import live
+from kiro_crew.http_proxy import env_or_system_proxy_off_loop
 from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
-from kiro_crew.wecom.client import WeComClient, _resolve_proxy
+from kiro_crew.wecom.client import WeComClient
 from kiro_crew.wecom.transport import WeComTransport, allowed_userids_from_config
 from kiro_crew.wecom.transport_dispatch import WeComDispatcher
 
@@ -154,7 +154,7 @@ async def maybe_start_wecom(orch: "GatewayOrchestrator") -> "WeComClient | None"
     try:
         assert orch.sessions is not None and orch.ctx_builder is not None
         # Reading the OS proxy settings blocks, so it runs off the loop.
-        proxy = await asyncio.to_thread(_resolve_proxy) or ""
+        proxy = await env_or_system_proxy_off_loop() or ""
         dispatcher = WeComDispatcher(
             sessions=orch.sessions,
             ctx_builder=orch.ctx_builder,

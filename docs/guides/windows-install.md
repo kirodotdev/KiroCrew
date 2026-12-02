@@ -1192,6 +1192,23 @@ is `desktop-update.log` in the data home.
   response instead of crashing. The web terminal itself works here on a
   ConPTY shell; only its tab title, completions and the live cwd handed to chat are POSIX-only (see
   the per-feature table).
+- **Slack or Telegram cannot connect on a proxy-only network**: Windows keeps
+  the system proxy (Settings > Network > Proxy) in the registry, not in the
+  environment. When no `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` is set, the gateway's Slack and Telegram
+  clients read that manual proxy through Python's standard registry lookup
+  (`urllib.request.getproxies_registry`), so every leg of a channel takes the same
+  HTTPS or HTTP proxy (Socket Mode also honours `WSS_PROXY` and `SOCKS_PROXY`
+  from the environment, which the Web API does not read). With only a SOCKS proxy set, the Web API connects
+  directly and Socket Mode needs the optional `python-socks` package. The bypass list ("Don't use the proxy server for addresses beginning
+  with") is honoured by the standard matcher, `<local>` included. A setup
+  script (PAC) is not read; with PAC only, set `HTTPS_PROXY` and `NO_PROXY` as
+  user environment variables. Any `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` already
+  in the environment wins; `NO_PROXY`, or a variable such as `FTP_PROXY`
+  that names no Slack or Telegram proxy, alone adds no proxy (`NO_PROXY` adds to the bypass list) and leaves
+  the system proxy in use. This does not change the proxy `kiro-cli` and other child processes
+  use: they read the environment. The gateway's Slack client reads the
+  proxy on its first call and keeps it, so restart the gateway after changing
+  the system proxy.
 
 ## Related
 

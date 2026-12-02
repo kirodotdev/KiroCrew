@@ -97,16 +97,14 @@ async def _validate_webex_token(token: str) -> str | None:
     """
     import aiohttp
 
-    from kiro_crew.http_proxy import proxy_for_url
+    from kiro_crew.http_proxy import env_or_system_proxy_off_loop, proxy_for_url
 
     # The client's own proxy rule, so the check reaches Webex the way the
-    # running channel does. Imported here: the client module is heavy and only
-    # this call needs it.
-    from kiro_crew.webex.client import _resolve_proxy
+    # running channel does.
 
     url = "https://webexapis.com/v1/people/me"
     # Reading the OS proxy settings blocks, so it runs off the loop.
-    proxy = proxy_for_url(await asyncio.to_thread(_resolve_proxy), url)
+    proxy = proxy_for_url(await env_or_system_proxy_off_loop(), url)
     async with aiohttp.ClientSession() as session:
         async with session.get(
             url,

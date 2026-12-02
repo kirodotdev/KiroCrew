@@ -19,7 +19,6 @@ the caller's loop and never borrows the live ``DiscordClient`` session.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 import re
@@ -28,7 +27,7 @@ from dataclasses import dataclass, replace
 
 import aiohttp
 
-from kiro_crew.http_proxy import proxy_for_url
+from kiro_crew.http_proxy import env_or_system_proxy_off_loop, proxy_for_url
 
 logger = logging.getLogger(__name__)
 
@@ -130,12 +129,9 @@ async def probe_intent_grants(token: str, *, timeout: float = PROBE_TIMEOUT_SECS
         return IntentGrants(error="no bot token")
     try:
         # The bot's own proxy rule, so a host that reaches Discord only through
-        # HTTPS_PROXY gets the same answer here as the running bot. Imported here:
-        # the client module is heavy and only this call needs it.
-        from kiro_crew.discord.client import _resolve_proxy
-
-        # Reading the OS proxy settings blocks, so it runs off the loop.
-        proxy = proxy_for_url(await asyncio.to_thread(_resolve_proxy), APPLICATION_URL)
+        # HTTPS_PROXY gets the same answer here as the running bot. Reading the
+        # OS proxy settings blocks, so only that part runs off the loop.
+        proxy = proxy_for_url(await env_or_system_proxy_off_loop(), APPLICATION_URL)
         client_timeout = aiohttp.ClientTimeout(total=timeout)
         async with aiohttp.ClientSession(timeout=client_timeout) as session:
             async with session.get(
