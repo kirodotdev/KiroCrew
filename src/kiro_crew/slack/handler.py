@@ -465,6 +465,9 @@ from kiro_crew.slack.handler_runtime.voice import (  # noqa: F401
     load_voice_reply_config,
 )
 from kiro_crew.slack.linked_thread_images import (  # noqa: F401 - read by the owners
+    pictures_for_row as linked_thread_row_pictures,
+)
+from kiro_crew.slack.linked_thread_images import (  # noqa: F401 - read by the owners
     store_for_slot as store_linked_thread_images,
 )
 from kiro_crew.slack.no_stream_reply import edit_into_markdown  # noqa: F401 - read by the owners
