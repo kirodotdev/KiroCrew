@@ -570,6 +570,7 @@ def wrap_argv(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     forward_ssh_auth_sock_out: list[bool] | None = None,
+    delegated_out: list[bool] | None = None,
     extra_hidden_dirs: tuple[str, ...] = (),
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
@@ -596,6 +597,9 @@ def wrap_argv(
             this wrap applies is appended to it: *forward_ssh_auth_sock*
             re-judged on the tier after the governance floor clamp, so it can
             only turn True into False.
+        delegated_out: When given, ``True`` is appended to it when this wrap hands
+            the spawn to the harness's own sandbox, so the caller can check that
+            sandbox is really there (``require_delegated_spawn_confined``).
         extra_hidden_dirs: Additional absolute directory trees to deny.
         extra_visible_dirs: Trusted paths that must remain visible when an
             otherwise-hidden parent contains them (the whole parent's mask is lifted).
@@ -746,6 +750,8 @@ def wrap_argv(
             unset_args = _sandbox_env_unset_args(
                 "standard", strip_python_env, forward_ssh_auth_sock
             )
+            if delegated_out is not None:
+                delegated_out.append(True)
             if unset_args:
                 return [_pinned_env_bin(), *unset_args, *argv], None
             return list(argv), None
@@ -987,6 +993,8 @@ def wrap_argv(
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
             )
             if delegated is not None:
+                if delegated_out is not None:
+                    delegated_out.append(True)
                 return delegated
             if sys.platform == "darwin":
                 # Preserve macOS's audit-failure fallback: once delegation is

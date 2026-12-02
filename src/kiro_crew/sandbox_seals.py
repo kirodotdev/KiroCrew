@@ -132,20 +132,39 @@ def _resolved_kiro_mcp_registry_targets() -> list[str]:
     (``sandbox_delegation``) does not refuse a workspace that merely contains this file.
     Never raises.
     """
+    return _kiro_settings_leaf_targets("mcp.json")
+
+
+def _resolved_kiro_internal_settings_targets() -> list[str]:
+    """kiro-cli's internal-sandbox switch (``settings/amazon-internal.json``), sealed read-only.
+
+    Its ``sandbox`` key decides whether a macOS kiro-cli spawn leaves Crew's Seatbelt
+    profile for kiro-cli's own sandbox (``sandbox_delegation``), so it is sealed
+    read-only. Same spellings and parent guards as the MCP registry
+    beside it, but never created when absent: kiro-cli reads this file, and a file Crew
+    planted would change what it reads. Seatbelt denies writing the absent name anyway;
+    the namespace launcher seals it once it exists (Linux never delegates on it).
+    Never raises.
+    """
+    return _kiro_settings_leaf_targets("amazon-internal.json")
+
+
+def _kiro_settings_leaf_targets(leaf: str) -> list[str]:
+    """Every spelling of ``settings/<leaf>`` under ``$HOME/.kiro`` and kiro-cli's home."""
     from kiro_crew.config.paths import kiro_home
 
     spellings: list[str] = []
     try:
-        spellings.append(os.path.normpath(str(Path.home() / ".kiro" / "settings" / "mcp.json")))
+        spellings.append(os.path.normpath(str(Path.home() / ".kiro" / "settings" / leaf)))
     except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
         pass
     try:
         home = kiro_home()
-        spellings.append(os.path.normpath(str(home / "settings" / "mcp.json")))
+        spellings.append(os.path.normpath(str(home / "settings" / leaf)))
         override = os.environ.get("KIRO_HOME")
         if override and Path(override).expanduser().resolve() == home:
             spellings.append(
-                os.path.normpath(os.path.join(os.path.expanduser(override), "settings", "mcp.json"))
+                os.path.normpath(os.path.join(os.path.expanduser(override), "settings", leaf))
             )
     except Exception:
         pass

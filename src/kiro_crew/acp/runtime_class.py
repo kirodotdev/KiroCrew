@@ -806,6 +806,9 @@ class AcpRuntime:
         # also the safe default for the classifier, since a spawn that never
         # reached the wrap cannot have been refused by it.
         self._sandbox_wrapped_by_crew = False
+        # Whether that wrap handed the child to its harness's own sandbox, which the
+        # handshake then checks is really there (``launch.require_delegated_sandbox``).
+        self._sandbox_delegated_to_harness = False
         # Whether the harness said its tools run under its sole engine child
         # (``SpawnPlan.engine_is_child``), recorded per spawn by the launch.
         self._engine_is_child = False

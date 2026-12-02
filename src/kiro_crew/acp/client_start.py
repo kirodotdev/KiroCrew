@@ -65,7 +65,7 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack, SpawnContext, SpawnPlan
-from kiro_crew.acp.launch import LaunchRequest, launch
+from kiro_crew.acp.launch import LaunchRequest, launch, require_delegated_sandbox
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
 from kiro_crew.acp.scope_not_admitted import AcpScopeNotAdmitted
@@ -137,6 +137,7 @@ from kiro_crew.sandbox import (
     name_scope_unit,
     scope_unit_name,
 )
+from kiro_crew.sandbox_delegation import DelegatedSandboxUnconfirmed
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.slack.team_ids import apply_slack_team_env
 from kiro_crew.startup_deadline import cancel_outcome
@@ -900,6 +901,13 @@ async def _initialize_session(self: AcpClient) -> None:
         if self._is_copilot or self._is_strands:
             await self._discard_copilot_mcp_config()
     logger.info("ACP initialized (protocol=%s)", init_resp.get("protocolVersion"))
+    # A child handed to its harness's own sandbox has started that sandbox by now. As
+    # ``AcpError``, so ``ensure_ready``'s failed-start handler ends it before any session.
+    try:
+        # Off-loop: a kernel query, and a config read when it refuses.
+        await asyncio.to_thread(require_delegated_sandbox, self)
+    except DelegatedSandboxUnconfirmed as exc:
+        raise AcpError(str(exc), transient=False) from exc
 
     # Whether this harness can restore a session at all, read the way the shared
     # runtime reads it (``backends_sessions.can_restore_session``).

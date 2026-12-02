@@ -341,6 +341,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "~/.config/gh",
             "~/.kiro/crew-auth-staging",
             # ``~/.kiro/settings`` holds kiro-cli's other settings, which it writes.
+            "~/.kiro/settings/amazon-internal.json",
             "~/.kiro/settings/mcp.json",
             # The gateway checkout's git control files, as ``_plain_gateway_checkout``
             # pins them: they sit in the git directory beside the index, objects and
@@ -500,6 +501,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "~/.gnupg": "standard",
         "~/.gpg": "standard",
         "~/.kiro/crew-auth-staging": "standard",
+        "~/.kiro/settings/amazon-internal.json": "standard",
         "~/.kiro/settings/mcp.json": "standard",
         "~/.kube": "cc",
         "~/.midway": "cc",

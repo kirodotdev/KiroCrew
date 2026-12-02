@@ -693,6 +693,9 @@ class AcpClient:
         # the classifier: a spawn that never reached the wrap cannot have been
         # refused by it.
         self._sandbox_wrapped_by_crew: bool = False
+        # Whether that wrap handed the child to its harness's own sandbox, which the
+        # handshake then checks is really there (``launch.require_delegated_sandbox``).
+        self._sandbox_delegated_to_harness: bool = False
         # The mask set this spawn asked for, so a trusted corroboration run can
         # exercise the same mounts rather than a weaker profile.
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
