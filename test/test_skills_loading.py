@@ -91,6 +91,47 @@ class TestNoteToolRead:
         assert self._read(loader, command=cmd) == ["beta"]
         assert loader._usage.score("beta")[0] == 1.0
 
+    def test_a_quoted_or_escaped_path_holding_a_space_is_credited(self, tmp_path):
+        # The shell reads a quoted or escaped path as one word, so the read does too.
+        root = tmp_path / "s pace"
+        root.mkdir()
+        loader, skills_dir = self._loader(root)
+        # A POSIX shell spelling on every host: a native backslash is an escape here.
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        escaped = p.replace(" ", "\\ ")
+        for cmd in (
+            f"cat '{p}'",
+            f'cat "{p}"',
+            f"cat {escaped}",
+            f"cat '{p}' 2>/dev/null | head -5",
+            f"echo \"$(cat '{p}')\"",
+        ):
+            assert loader.resolve_tool_read_keys(command=cmd) == ["beta"], cmd
+
+    def test_a_separator_inside_quotes_does_not_split_the_segment(self, tmp_path):
+        # A quoted `;` is part of the word: the `rm` is not a segment of its own,
+        # and the `cat` reads a file whose name holds it, not the skill.
+        loader, skills_dir = self._loader(tmp_path)
+        p = skills_dir / "alpha" / "SKILL.md"
+        assert loader.resolve_tool_read_keys(command=f"rm '/x; cat {p}'") == []
+        assert loader.resolve_tool_read_keys(command=f"cat '/x; ' && cat '{p}'") == ["alpha"]
+        # A backtick substitution restores the double quote it opened inside.
+        assert loader.resolve_tool_read_keys(command=f"echo \"`id`\"; cat '{p}'") == ["alpha"]
+
+    @pytest.mark.parametrize(
+        "command, path",
+        [
+            # Unbalanced quotes: the raw-segment match still finds a bare path.
+            ("cat /srv/skills/alpha/SKILL.md 'oops", "/srv/skills/alpha/SKILL.md"),
+            # A POSIX shell word drops unquoted backslashes; the raw match keeps them.
+            (r"cat C:\Users\me\skills\beta\SKILL.md", r"C:\Users\me\skills\beta\SKILL.md"),
+        ],
+    )
+    def test_the_raw_segment_match_stays_a_candidate(self, command, path):
+        from kiro_crew.skill_runtime.read_credit import _tool_read_path_candidates
+
+        assert path in _tool_read_path_candidates("", None, command)
+
     def test_resolution_alone_records_nothing(self, tmp_path):
         # The ACP layer resolves at call time and credits only once the tool
         # reports completion, so resolving must have no side effect.

@@ -10,6 +10,8 @@ symlink is credited to the canonical served key.
 from __future__ import annotations
 
 import logging
+import re
+import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -55,8 +57,75 @@ def _tool_read_path_candidates(
                         out.append(path)
     if isinstance(command, str) and command:
         for segment in _shell_segments_reading_content(command):
+            # The raw-segment match stays beside the shell words: POSIX words
+            # drop an unquoted backslash, which a Windows path is made of.
             out.extend(sk._SHELL_SKILL_PATH_RE.findall(segment))
+            words = _shell_words(segment) or []
+            out.extend(m.group() for w in words if (m := _SKILL_WORD_RE.match(w)))
     return out
+
+
+#: The skill path inside one shell word, which the shell has already unquoted,
+#: so a space or a quote in it is part of the path.
+_SKILL_WORD_RE = re.compile(r".+SKILL\.md", re.DOTALL)
+
+
+def _shell_words(segment: str) -> list[str] | None:
+    """*segment*'s words as the shell reads them, or None for unbalanced quotes.
+
+    Quotes and backslash escapes are removed, so ``'/a b/SKILL.md'`` and
+    ``/a\\ b/SKILL.md`` are one word; redirections are words of their own.
+    """
+    lexer = shlex.shlex(segment, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def _split_shell_segments(command: str) -> list[str]:
+    """*command* split at each ``_SHELL_SEGMENT_RE`` separator outside quotes.
+
+    A quoted ``;`` or ``|`` is part of a word, not a separator. A command
+    substitution opens a fresh context, even inside double quotes: ``$(`` or a
+    backtick sets the enclosing quote aside, and its closing ``)`` or backtick
+    ends the segment and restores it.
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    segments: list[str] = []
+    start = i = 0
+    quote = ""
+    # Each open substitution: its closer and the quote its opener set aside.
+    enclosing: list[tuple[str, str]] = []
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and quote != "'":
+            i += 2
+            continue
+        closer = enclosing[-1][0] if enclosing else ""
+        if ch == closer and (not quote or ch == "`"):
+            segments.append(command[start:i])
+            start = i = i + 1
+            quote = enclosing.pop()[1]
+            continue
+        sep = None if quote == "'" else sk._SHELL_SEGMENT_RE.match(command, i)
+        if sep and (not quote or sep.group() in ("$(", "`")):
+            segments.append(command[start:i])
+            start = i = sep.end()
+            if sep.group() in ("$(", "`"):
+                enclosing.append((")" if sep.group() == "$(" else "`", quote))
+            quote = ""
+            continue
+        if quote and ch == quote:
+            quote = ""
+        elif not quote and ch in "'\"":
+            quote = ch
+        i += 1
+    segments.append(command[start:])
+    return segments
 
 
 def _shell_segments_reading_content(command: str) -> list[str]:
@@ -68,8 +137,9 @@ def _shell_segments_reading_content(command: str) -> list[str]:
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
     reading: list[str] = []
-    for segment in sk._SHELL_SEGMENT_RE.split(command):
-        for token in segment.split():
+    for segment in _split_shell_segments(command):
+        words = _shell_words(segment)
+        for token in segment.split() if words is None else words:
             if "=" in token and not token.startswith("-"):
                 continue  # leading VAR=value assignment
             verb = token.rsplit("/", 1)[-1]
