@@ -6192,7 +6192,11 @@ still refresh while the dashboard body is blocked. On a new gateway it:
    `KIRO_CLI_SSO_LOGIN_COMMAND`, `kiro-cli login --use-device-flow --license pro`,
    for organization SSO) and offers **Check again**. When the resolved binary
    is the desktop app's bundled copy (`KIROCREW_BUNDLED_KIRO_DIR`), or a
-   `KIROCREW_KIRO_BIN` override that sits on no `PATH` directory, the served
+   `KIROCREW_KIRO_BIN` override that sits on no `PATH` directory (on Windows
+   matched through its `realpath`, which spells an 8.3 short name or a linked
+   directory long, and against `PATH` directories in any letter case; a `PATH`
+   entry spelled with an 8.3 short name is not expanded, so an override in it
+   gets the absolute-path form), the served
    commands carry the binary's absolute path instead of the bare name
    (`login_commands_for`): shlex-quoted on POSIX, and on Windows wrapped as
    `powershell.exe -NoProfile -Command "Set-Item Env:KIRO_NO_AUTO_UPDATE 1; & '<path>' …"`
