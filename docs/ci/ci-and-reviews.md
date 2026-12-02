@@ -3464,11 +3464,13 @@ it is absent from both of `pr-readiness.yml`'s lists, so a red run holds no merg
 
 | Job | When | What |
 |---|---|---|
-| `verify` | a pull request that changes the pin table, `adoption_pin.py`, `point_grants.py`, `backend_sdk/__init__.py`, `app_sdk_level.py`, a `builtin_adoption_*.py` module or the workflow; daily at 09:41 UTC; `workflow_dispatch` | full-history checkout (the tool re-derives each `deletedCopy` from the commit that deleted the wheel copy), the backend installed on 3.12, then `verify`, whose output is the job summary. Read-only token and no secret, so a fork's pull request runs it the same way; the clones and downloads are anonymous and reach only the pinned public repositories on `github.com` and `codeload.github.com` |
+| `verify` | a pull request that changes the pin table, `adoption_pin.py`, `point_grants.py`, `backend_sdk/__init__.py`, `app_sdk_level.py`, `apps/version.py`, a `builtin_adoption_*.py` module or the workflow; daily at 09:41 UTC; `workflow_dispatch` | full-history checkout (the tool re-derives each `deletedCopy` from the commit that deleted the wheel copy), the backend installed on 3.12, then `verify`, whose output is the job summary. Read-only token and no secret, so a fork's pull request runs it the same way; the clones and downloads are anonymous and reach only the pinned public repositories on `github.com` and `codeload.github.com` |
 | `track` | every run that is not a pull request, red or green | keeps ONE issue, labelled `adoption-pin-verify` and titled `adoption_pin.py verify is failing on main`, found by label and exact title through the issues API. A red `verify` opens it with the lines the tool printed for the failing rows and the run link, or comments the same on the open one; a green one closes it with a comment. It is the only job with `issues: write`, and it writes only on `refs/heads/main`: on any other ref it logs the action and the body it would post. It calls `gh` through `.github/actions/gh-rate-limit` |
 
 A row whose measured fields differ is reported and the run goes on to the next
-one. A row the tool refuses outright (a refused tree, a `minAppSdkLevel` below the
+one, and so is a row with a `deletedCopy` whose pinned `minKiroCrewVersion` is newer
+than the checkout's own version: a release cut from that tree would refuse the pin
+`host_too_old` with no copy to fall back on. A row the tool refuses outright (a refused tree, a `minAppSdkLevel` below the
 tree's seams, a tree wider than the frozen copy, a failed clone or download) ends
 the run there, so a red run then names that row and leaves the rows after it in
 name order unchecked until it is fixed.

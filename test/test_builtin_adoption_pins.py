@@ -1586,14 +1586,14 @@ def test_the_pin_tool_holds_a_later_keyword_and_audit_method_at_their_level(monk
         assert tool._sdk_level_refusal(NAME, level, uses) is None
 
 
-def _serve_tree(monkeypatch, tmp_path, tool, files=None):
+def _serve_tree(monkeypatch, tmp_path, tool, files=None, manifest=None):
     """Stub the pin tool's network with a local tree; ``(tree, archive)``."""
     import hashlib
     import shutil
 
     from builtin_adoption_helpers import make_archive, repository_manifest, write_tree
 
-    tree = write_tree(tmp_path / "tree", repository_manifest(), files)
+    tree = write_tree(tmp_path / "tree", manifest or repository_manifest(), files)
     archive = make_archive(tree, COMMIT)
 
     def fake_download(_url, dest):
@@ -1629,11 +1629,14 @@ def _copy_dir(base, manifest, files=None):
     return write_tree(base / PACKAGE, manifest, files)
 
 
-def _gone_copy_table(monkeypatch, tmp_path, tool, *, frozen_from=None, deleted=None, **row):
+def _gone_copy_table(
+    monkeypatch, tmp_path, tool, *, frozen_from=None, deleted=None, pinned=None, **row
+):
     """A table of one fixture row whose wheel copy is gone, served from a local tree.
 
-    The row freezes *frozen_from* (the repository copy by default) and the commit that
-    deleted the copy held *deleted* (the same copy by default). ``(table, row)``.
+    The row freezes *frozen_from* (the repository copy by default), the commit that
+    deleted the copy held *deleted* (the same copy by default) and the pinned tree's
+    ``app.json`` is *pinned* (the repository copy by default). ``(table, row)``.
     """
     import hashlib
 
@@ -1642,7 +1645,7 @@ def _gone_copy_table(monkeypatch, tmp_path, tool, *, frozen_from=None, deleted=N
     from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
     from kiro_crew.apps.builtin_adoption_fetch import adoption_tree_digest
 
-    tree, archive = _serve_tree(monkeypatch, tmp_path, tool)
+    tree, archive = _serve_tree(monkeypatch, tmp_path, tool, manifest=pinned)
     copy = repository_manifest()
     deleted_root = _copy_dir(tmp_path / "deleted", deleted or copy)
     monkeypatch.setattr(tool, "_shipped", lambda _name: None)
@@ -1716,6 +1719,61 @@ def test_the_pin_tool_refuses_a_frozen_copy_beside_a_shipped_copy(monkeypatch, t
     monkeypatch.setattr(tool, "_shipped", lambda _name: (tree, repository_manifest()))
     assert tool._verify() == 1
     assert "deletedCopy" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("tree_version", "min_version", "refused"),
+    [
+        ("0.15.0", "0.16.0", True),
+        ("0.16.0", "0.16.0", False),
+        ("0.16.0", "0.15.2", False),
+        # A prerelease or build suffix counts as its release, as E3 counts it.
+        ("0.15.0-rc.2", "0.16.0", True),
+        ("0.15.0-rc.2", "0.15.0", False),
+        ("0.16.0rc3", "0.16.0", False),
+        ("0.16.0", "0.16.0-rc.1", False),
+    ],
+)
+def test_the_pin_tool_refuses_a_gone_copy_pin_this_release_cannot_adopt(
+    monkeypatch, tmp_path, capsys, tree_version, min_version, refused
+):
+    """E3 refuses it ``host_too_old`` and no copy is left to fall back on: the app is lost."""
+    from builtin_adoption_helpers import repository_manifest
+
+    from kiro_crew.apps.version import check_min_version
+
+    tool = _pin_tool(monkeypatch)
+    monkeypatch.setattr(kiro_crew, "__version__", tree_version)
+    pinned = repository_manifest(minKiroCrewVersion=min_version)
+    _gone_copy_table(monkeypatch, tmp_path, tool, pinned=pinned)
+
+    assert (check_min_version(min_version) is not None) is refused
+    assert tool._verify() == int(refused)
+    message = (
+        f"{NAME}: minKiroCrewVersion {min_version} is newer than this tree's version "
+        f"{tree_version}; this release would refuse to adopt it (host_too_old)"
+    )
+    err = capsys.readouterr().err
+    assert (message in err) is refused
+    assert ("host_too_old" in err) is refused
+
+
+def test_the_pin_tool_leaves_a_shipped_copy_to_serve_a_pin_too_new_for_it(
+    monkeypatch, tmp_path, capsys
+):
+    """A row without a ``deletedCopy`` keeps its wheel copy, so E3 refusing the pin loses nothing."""
+    from builtin_adoption_helpers import repository_manifest, shipped_manifest
+
+    tool = _pin_tool(monkeypatch)
+    monkeypatch.setattr(kiro_crew, "__version__", "0.15.0")
+    pinned = repository_manifest(minKiroCrewVersion="0.16.0")
+    _gone_copy_table(monkeypatch, tmp_path, tool, pinned=pinned)
+    table = json.loads(tool._PINS_PATH.read_text(encoding="utf-8"))
+    del table["pins"][0]["deletedCopy"]
+    tool._PINS_PATH.write_text(json.dumps(table), encoding="utf-8")
+    monkeypatch.setattr(tool, "_shipped", lambda _name: (tmp_path / "tree", shipped_manifest()))
+
+    assert tool._verify() == 0, capsys.readouterr().err
 
 
 @pytest.mark.parametrize("copy", ["shipped", "deleted"])
