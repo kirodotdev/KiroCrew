@@ -215,10 +215,13 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         "/v1/responses",
         "/v1/responses/{response_id}",
         "/v1/responses/{response_id}/input_items",
+        "/v1/responses/{response_id}/cancel",
         "/v1/conversations",
         "/v1/conversations/{conversation_id}",
         "/v1/conversations/{conversation_id}/items",
         "/v1/crew/events",
+        "/v1/crew/approvals",
+        "/v1/crew/approvals/{approval_id}",
     }
 
 
@@ -274,19 +277,19 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
         # The row admits it, and no route serves an app: refused, and the row says why.
         (
             "GET",
-            "/v1/crew/approvals/{approval_id}",
-            "conversations:read",
+            "/v1/crew/artifacts/{artifact_id}",
+            "artifacts:read",
             "owner_only",
             "owner_only:no-app-route",
             crew_api_auth.APP_CREDENTIAL_REFUSED,
         ),
         (
             "GET",
-            "/v1/crew/approvals/{approval_id}",
+            "/v1/crew/artifacts/{artifact_id}",
             "responses:write",
             "insufficient_scope",
             "insufficient_scope",
-            "needs conversations:read",
+            "needs artifacts:read",
         ),
         # A route that serves the owner alone today is refused by tier, whatever
         # the row would admit.

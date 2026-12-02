@@ -260,6 +260,25 @@ export const messageReducers = {
     drop(state.messages, true)
     drop(state.slotMessages[safeKey(slot)])
   },
+  /** A handed-back send that turned out delivered is no longer "never confirmed": take its id group
+   *  off the reload notice's `recoveredNoticeFor`, and drop the notice once no send it names is left. */
+  retireRecoveredNotice(state: ChatState, action: PayloadAction<{ slot: string; sendId: string }>) {
+    const { slot, sendId } = action.payload
+    if (isUnsafeKey(slot)) return
+    const retire = (msgs: ChatMessage[] | undefined, active = false) => {
+      if (!msgs) return
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const groups = msgs[i].role === 'notice' ? msgs[i].meta?.recoveredNoticeFor : undefined
+        if (!Array.isArray(groups) || !groups.some(g => Array.isArray(g) && g.includes(sendId))) continue
+        const left = groups.filter(g => !(Array.isArray(g) && g.includes(sendId)))
+        if (left.length) { msgs[i].meta = { ...msgs[i].meta, recoveredNoticeFor: left }; continue }
+        msgs.splice(i, 1)
+        if (active && state._switchLiveFrom !== undefined && i < state._switchLiveFrom) state._switchLiveFrom -= 1
+      }
+    }
+    retire(state.messages, true)
+    retire(state.slotMessages[safeKey(slot)])
+  },
   /** Resolve an optimistic steer bubble against the steer POST's own receipt.
    *
    *  `meta.steer` draws the "Steered into the running turn" badge, so it is an

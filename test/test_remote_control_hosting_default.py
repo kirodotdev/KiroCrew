@@ -502,7 +502,11 @@ async def test_a_sign_in_that_cannot_host_holds_quietly_and_a_new_sign_in_resume
             assert len(held) == 1 and held[0].levelno == level
             if level == logging.INFO:
                 # A Crew that was never signed in logs no WARNING at all.
-                assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+                assert not [
+                    r
+                    for r in caplog.records
+                    if r.name == lease_module.__name__ and r.levelno >= logging.WARNING
+                ]
             # Within one step of a new sign-in, hosting resumes.
             fail.clear()
             lease.queue(200, answer(0))

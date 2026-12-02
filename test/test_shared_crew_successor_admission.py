@@ -131,7 +131,12 @@ async def test_channel_successor_drops_admission_and_reentry_marks(service, monk
         pytest.fail(str(reason))
 
     await turn_gate.run_channel_turn(
-        session_key="parent", text="first", automation=False, run=parent, refused=refused
+        session_key="parent",
+        text="first",
+        automation=False,
+        run=parent,
+        refused=refused,
+        owner="",
     )
     await await_until(asyncio.gather(*tasks))
     assert seen == [("", False)]

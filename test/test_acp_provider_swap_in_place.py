@@ -72,6 +72,30 @@ async def test_a_pooled_codex_reuse_refuses_through_the_provider() -> None:
     old.destroy.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_kas_under_the_registry_loopback_site_does_not_swap(monkeypatch) -> None:
+    """The site refuses a process that hosts two sessions, and a swap opens the
+    fresh one beside the old. So a KAS chat there takes the discard and cold
+    start, a pooled reuse is refused before anything is opened, and kiro swaps on."""
+    from kiro_crew import kas_registry_loopback
+
+    monkeypatch.setattr("kiro_crew.session_environment.remote_workspace_for", lambda _k: None)
+    kas_registry_loopback.set_listening(True)
+    assert _provider(backend=ACP_BACKEND_KAS).swaps_conversation_in_place is False
+    assert _provider(backend=ACP_BACKEND_KIRO).swaps_conversation_in_place is True
+
+    runtime = MagicMock()
+    runtime.acp_backend = ACP_BACKEND_KAS
+    runtime.is_alive.return_value = True
+    runtime.create_session = AsyncMock()
+    old = MagicMock()
+    old.destroy = AsyncMock()
+    with pytest.raises(NotImplementedError):
+        await AcpSessionProvider(old, runtime).new_conversation()
+    runtime.create_session.assert_not_awaited()
+    old.destroy.assert_not_awaited()
+
+
 def test_a_remote_workspace_does_not_swap(monkeypatch) -> None:
     monkeypatch.setattr(
         "kiro_crew.session_environment.remote_workspace_for", lambda _k: ("env", "/work")

@@ -19,6 +19,7 @@ import ntpath
 import os
 import pathlib
 import stat
+import sys
 from ctypes import wintypes
 from pathlib import Path
 from typing import TypeVar
@@ -143,6 +144,42 @@ def strip_extended_length_prefix(path: _StrOrPath) -> _StrOrPath:
     if text.startswith("\\\\?\\"):
         return type(path)(text[4:])
     return path
+
+
+#: Whether non-strict ``Path.resolve()`` returns a symlink loop unresolved instead of
+#: raising ``RuntimeError`` (CPython 3.13 and later).
+_RESOLVE_RETURNS_LOOPS = sys.version_info >= (3, 13)
+#: ``ERROR_CANT_RESOLVE_FILENAME``: Windows' answer to a reparse-point loop.
+_WINERROR_CANT_RESOLVE_FILENAME = 1921
+
+
+def is_symlink_loop_error(exc: OSError) -> bool:
+    """Whether *exc* is the OS refusing a symlink loop (``ELOOP``, or Windows error 1921)."""
+    return (
+        exc.errno == errno.ELOOP or getattr(exc, "winerror", 0) == _WINERROR_CANT_RESOLVE_FILENAME
+    )
+
+
+def resolve_refusing_loops(path: Path) -> Path:
+    """Non-strict ``path.resolve()`` that raises ``RuntimeError`` on a symlink loop.
+
+    Python 3.12's own non-strict ``resolve()`` stat-checks its result and turns an
+    ``ELOOP`` (or Windows error 1921) into ``RuntimeError("Symlink loop from ...")``;
+    3.13 dropped that check and returns the loop unresolved, so a containment check
+    that refused a loop on 3.12 passes it. This puts the 3.12 check back on 3.13+ and
+    is plain ``resolve()`` below. Any other ``OSError`` from the stat is ignored, as
+    3.12 ignored it: a path that does not exist yet still resolves, which
+    ``resolve(strict=True)`` would refuse.
+    """
+    resolved = path.resolve()
+    if not _RESOLVE_RETURNS_LOOPS:
+        return resolved
+    try:
+        resolved.stat()
+    except OSError as exc:
+        if is_symlink_loop_error(exc):
+            raise RuntimeError("Symlink loop from %r" % exc.filename) from None
+    return resolved
 
 
 def names_a_verbatim_only_file(path: str | os.PathLike) -> bool:

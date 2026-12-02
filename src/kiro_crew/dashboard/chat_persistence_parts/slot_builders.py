@@ -916,7 +916,7 @@ async def _rehydrate_slot_from_history_noted(
         # history rehydration -- `channel_slots.surface_channel_session` reaches a
         # slot by its own route, so "the only way" would overstate it -- and it has
         # eight such callers (members, messaging, files, two in the Slack
-        # gateway, Issue Radar, Spec Builder). Hooking them one at a time is how
+        # gateway, Issue Radar, the app SDK's `restore`). Hooking them one at a time is how
         # the bulk drivers were first wired and two of four were missed; a caller
         # added later would silently restore a row whose flag the crash lost.
         #

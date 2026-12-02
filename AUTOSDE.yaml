@@ -325,8 +325,8 @@ custom-rules:
       - `test/conftest.py` adds ~40 MORE autouse fixtures, and it applies ONLY to
         `test/`. Tests under `src/kiro_crew/apps/builtins/**/tests/` see the
         rootdir conftest plus that app's own
-        `tests/conftest.py` where one exists (`auto_improvement`,
-        `code_review_sage`, `spec_builder` have one; the other apps do not), and
+        `tests/conftest.py` where one exists (`auto_improvement` and
+        `code_review_sage` have one; the other apps do not), and
         `aws_control/crew/runtime/container_tests/` sees the rootdir conftest
         plus its own.
         So a test there gets the host floor -- which now includes the data home,
@@ -1292,8 +1292,9 @@ custom-rules:
       `test/test_process_cache_floor_ratchet.py` enforces the common shape, but
       only in a CI run whose checkout already contains it (a PR whose last green
       run is older than the ratchet merges without meeting it), and only for an
-      empty container whose name contains `cache`, `stores` or `memo`. This
-      rule is the review-time check for every shape, read from the base commit.
+      empty container whose name contains `cache`, `stores` or `memo`, or a
+      module-level `None` a function rebinds through `global`. This rule is the
+      review-time check for every shape, read from the base commit.
 
       FLAG a name the diff ADDS at MODULE scope in `src/kiro_crew/` (outside
       `tests/` and `*_tests/` trees) only when ALL three hold:

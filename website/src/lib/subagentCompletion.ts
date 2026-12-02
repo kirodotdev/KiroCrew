@@ -229,6 +229,12 @@ export interface ParsedSingleCompletion {
    *  the backend `resolvedModel` meta key; the card shows this and flags a
    *  downgrade when it differs from `requestedModel`. */
   resolvedModel: string
+  /** Cumulative credits as accounted, unrounded. Absent means "not reported",
+   *  not zero. Mirrors the backend `credits` meta key. */
+  credits?: number
+  /** Elapsed seconds, unrounded. Absent means "not reported". Mirrors the
+   *  backend `elapsed` meta key. */
+  elapsed?: number
   /** Everything after the header block — the agent's own output. */
   body: string
 }
@@ -248,6 +254,9 @@ export interface ParsedBatchCompletion {
   /** Results delivered so far (equals `total` on the final chunk). */
   delivered: number
   running: number
+  /** Sum of credits for the members this chunk delivers, not the whole wave.
+   *  Absent when no member reported a figure. A digest has no `elapsed`. */
+  credits?: number
   /** The per-agent digest lines, failures first. */
   body: string
 }
@@ -301,6 +310,12 @@ function splitAgentHeadBody(content: string): { head: string; body: string } {
 const OUTCOMES: ReadonlySet<string> = new Set<SubagentOutcome>(['ok', 'failed', 'stopped', 'interrupted'])
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const isStr = (v: unknown): v is string => typeof v === 'string'
+/** The backend presence rule (`emit_credits` / `emit_elapsed`): `credits` is a
+ *  finite number above zero, `elapsed` a finite number of zero or more. */
+const emittedCredits = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined
+const emittedElapsed = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
 
 /**
  * Reconstruct a parsed completion from the structured `meta.subagentCompletion`
@@ -332,6 +347,8 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
     // path so a status word the chip already renders is not repeated in-body.
     const note = isStr(d.note) ? d.note.trim() : ''
     const keptNote = note && !REDUNDANT_STATUS_RE.test(note) ? note : ''
+    const credits = emittedCredits(d.credits)
+    const elapsed = emittedElapsed(d.elapsed)
     return {
       kind: 'single',
       agentId: d.agentId,
@@ -340,6 +357,8 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
       task: isStr(d.task) ? d.task.trim() : '',
       requestedModel: isStr(d.requestedModel) ? d.requestedModel : '',
       resolvedModel: isStr(d.resolvedModel) ? d.resolvedModel : '',
+      ...(credits !== undefined ? { credits } : {}),
+      ...(elapsed !== undefined ? { elapsed } : {}),
       body: keptNote ? [keptNote, body].filter(Boolean).join('\n\n') : body,
     }
   }
@@ -348,6 +367,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
     if (!isInt(d.chunk) || !isInt(d.chunks) || !isInt(d.total)) return null
     if (typeof d.final !== 'boolean') return null
     const { body } = splitHeadBody(content)
+    const chunkCredits = emittedCredits(d.credits)
     if (d.final) {
       if (!isInt(d.ok) || !isInt(d.failed) || !isInt(d.stopped)) return null
       return {
@@ -361,6 +381,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
         total: d.total,
         delivered: d.total,
         running: 0,
+        ...(chunkCredits !== undefined ? { credits: chunkCredits } : {}),
         body,
       }
     }
@@ -376,6 +397,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
       total: d.total,
       delivered: d.delivered,
       running: d.running,
+      ...(chunkCredits !== undefined ? { credits: chunkCredits } : {}),
       body,
     }
   }

@@ -1,6 +1,6 @@
 /**
  * Isolated capture entry for the apps-2 batch of the error-state sweep
- * (issue-radar detail / settings surfaces, md-notebook).
+ * (issue-radar detail / settings surfaces).
  *
  * WHY ISOLATED: these failure states only appear once a repo is connected and a
  * request against the provider fails; booting the full SPA for that needs the

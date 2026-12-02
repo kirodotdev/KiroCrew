@@ -1211,6 +1211,13 @@ def _build_session_config(session_data: dict) -> SessionConfig:
             lo=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN,
             hi=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX,
         ),
+        # An unknown tier loads as the declared default.
+        claude_prompt_cache_ttl=(
+            ttl
+            if (ttl := str(section.get("claude_prompt_cache_ttl")).strip().lower())
+            in _sections.CLAUDE_PROMPT_CACHE_TTL_CHOICES
+            else section.default("claude_prompt_cache_ttl")
+        ),
         worker_context_cap=bool(section.get("worker_context_cap")),
         # Clamped on the read, like the sibling floats: 0 is the sentinel for
         # "use the built-in budget" and any positive value is the wait, so a

@@ -357,8 +357,10 @@ async def _stop_services_and_sessions(
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
     # spawned with start_new_session (and no PR_SET_PDEATHSIG), so on a
     # clean Kiro Crew exit it and its pooled MCP subprocesses would
-    # otherwise leak orphaned until the next start's flock adoption.
-    await self._stop_mcp_broker()
+    # otherwise leak orphaned until the next start's flock adoption. The
+    # post-bind auto-share task goes first: a broker start it is inside would
+    # otherwise land after this stop.
+    await self._stop_mcp_broker_for_exit()
 
     # Kill all ACP processes and close connections
     cleanup_tasks: list = []

@@ -695,6 +695,7 @@ class ChannelTurns:
         monitor: MonitorWake | None = None,
         skill_trigger_text: str | None = None,
         quick_prompts: bool = True,
+        text_injected: bool = False,
     ) -> TurnOutcome:
         """Run one turn from fully resolved inputs; :meth:`answer` resolves them.
 
@@ -704,7 +705,9 @@ class ChannelTurns:
         *quiet* silences the tool-less and memory refusals without touching the
         record, which is all ``ChannelTurn.unprompted`` ever meant.
         *skill_trigger_text* and *quick_prompts* are handed to ``build_message``
-        unchanged.
+        unchanged. *text_injected* marks a turn whose text the person did not
+        write: its whole prompt goes out as injected context
+        (:mod:`kiro_crew.prompt_segments`), so a picture the text names stays a path.
         """
         channel = self.channel
         sessions = self._sessions
@@ -720,6 +723,7 @@ class ChannelTurns:
         # session is acquired.
         if Drift.NO_GOVERNANCE_BACKSTOP not in drift and not await inbound_permitted(channel):
             return self._outcome(Verdict.DENIED, monitor)
+        from kiro_crew import running_bot_turns
         from kiro_crew.start_priority import StartPriority  # noqa: F811
         from kiro_crew.stats import Stats  # in-function: keeps them off the facade
 
@@ -859,6 +863,7 @@ class ChannelTurns:
         prompt = text
         accumulated = ""
         verdict = Verdict.FAILED
+        bot_turn = object()
         try:
             # ── Hook auto-reply: answer and stop, without acquiring a session ──
             # A ``HOOK_REPLY`` from the context builder's user-defined hooks
@@ -1089,6 +1094,9 @@ class ChannelTurns:
                         )
                         verdict = Verdict.ABANDONED
                         return self._outcome(verdict, monitor, acquired=True)
+                await running_bot_turns.begin_channel(
+                    bot_turn, sessions, session_key, session_agent, extra.get("crew_agent")
+                )
                 if retry_guard is not None:
                     retry_guard.provider = provider
                 if prepare is not None:
@@ -1214,6 +1222,10 @@ class ChannelTurns:
                     # A wake has nobody waiting on it, and a refused one stops its monitor.
                     _admission_timeout=None if monitor else TURN_BUILD_ADMISSION_TIMEOUT_SECS,
                 )
+                if text_injected:
+                    from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
+
+                    full_message = SegmentedPrompt([(SOURCE_INJECTED, full_message)])
                 # A monitor wake runs with nobody watching: a governance check
                 # that cannot be evaluated refuses the call.
                 tool_gate = build_tool_gate(
@@ -1630,6 +1642,7 @@ class ChannelTurns:
                             exc_info=True,
                         )
         finally:
+            running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
             # An approval window the driver never awaited -- the prompt went out and
             # the turn then ended before the decider -- has no wait of its own to
             # close it, so it would outlive this turn with its nonce still armed.
@@ -1715,6 +1728,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
             turn.conversation_id,
             route=turn.inbound_route,
             start_priority=turn.start_priority,
+            owner=turn.owner,
             audit_caller=turn.audit_caller,
             origin=turn.origin_conversation,
             display_name=turn.user_display_name,

@@ -478,6 +478,55 @@ describe('structured meta path (the #1792 fix)', () => {
     if (p.kind !== 'batch') return
     expect(p.ok).toBe(8) // from the regex, proving the bad meta was not used
   })
+
+  // `credits` / `elapsed` follow the backend presence rule: `credits` is a finite
+  // number above zero, `elapsed` a finite number of zero or more.
+  it('reads credits and elapsed from a single completion', () => {
+    const p = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { ...SINGLE_META.subagentCompletion, credits: 3.25, elapsed: 12.4 },
+    })
+    expect(p).toMatchObject({ kind: 'single', credits: 3.25, elapsed: 12.4 })
+  })
+
+  it('omits zero credits and keeps a zero elapsed', () => {
+    const p = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { ...SINGLE_META.subagentCompletion, credits: 0, elapsed: 0 },
+    })
+    expect(p).toMatchObject({ kind: 'single', elapsed: 0 })
+    expect(p).not.toHaveProperty('credits')
+  })
+
+  it('omits a non-finite, negative or wrong-typed credits and elapsed', () => {
+    for (const bad of [NaN, Infinity, -Infinity, -1, '3.25', true]) {
+      const p = parseSubagentCompletion(SINGLE, {
+        subagentCompletion: { ...SINGLE_META.subagentCompletion, credits: bad, elapsed: bad },
+      })
+      expect(p).toMatchObject({ kind: 'single' })
+      expect(p).not.toHaveProperty('credits')
+      expect(p).not.toHaveProperty('elapsed')
+    }
+  })
+
+  it('reads the chunk credits sum from a final and a mid-wave digest', () => {
+    const midContent = [
+      '[Subagent batch completion event]',
+      'Batch results 1/2 — 2 of 3 delivered, 1 still running.',
+      '',
+      'body',
+    ].join('\n')
+    const midMeta = { kind: 'batch', final: false, chunk: 1, chunks: 2, total: 3, delivered: 2, running: 1 }
+    const final = (credits: number) =>
+      parseSubagentCompletion(WAVE, { subagentCompletion: { ...WAVE_META.subagentCompletion, credits } })
+    const mid = (credits: number) =>
+      parseSubagentCompletion(midContent, { subagentCompletion: { ...midMeta, credits } })
+
+    expect(final(4)).toMatchObject({ kind: 'batch', running: 0, credits: 4 })
+    expect(mid(3)).toMatchObject({ kind: 'batch', running: 1, credits: 3 })
+    for (const zero of [final(0), mid(0)]) {
+      expect(zero).toMatchObject({ kind: 'batch' })
+      expect(zero).not.toHaveProperty('credits')
+    }
+  })
 })
 
 describe('card containment', () => {

@@ -508,7 +508,8 @@ line.
 The table's probe carries no token, so a server whose saved sign-in stopped working answers
 it with its challenge and reads the same as a working one: Signed in, no tools listed. A row
 the owner added from the page (`ownerSignIn`) offers Sign in again there, which replaces
-tokens the engine could not refresh (the report table above). A row with a held grant that
+tokens the engine could not refresh (the report table above); one whose sign-in Crew holds
+(`authCrewHeld`) does not. A row with a held grant that
 the page cannot sign in to (added any other way, so the gateway refuses its mint) says in
 words instead of showing nothing: it is signed in, this page cannot list its tools, a tool
 call in chat is the real check, and if a tool fails a chat message naming the server signs

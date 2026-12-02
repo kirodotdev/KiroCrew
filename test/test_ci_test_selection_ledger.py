@@ -87,8 +87,34 @@ def test_a_failing_file_the_verdict_would_skip_is_a_diff_caused_miss(
     assert fitted["tiers"]["B"]["rate"] == 0.0 and set(fitted["tiers"]["B"]) == {"rate", "upper95"}
     text = summary(tmp_path)
     assert "Misses caused by the diff: 1." in text and "Misses not caused by it: 0." in text
+    # The selected test_gate.py failed in the same run: selection would have left it red.
+    assert "In 1 run: 1 stayed red (a selected file failed too), 0 would have gone green." in text
+    # Only the line of misses caused by the diff counts runs.
+    assert text.count("stayed red") == 1
     assert "| #7 | aaaaaaaaaaaa | 1 | test/test_a.py | G |" in text
     assert "| G | 4 | 1 | 0 |" in text and "Days of data: 0.0." in text
+
+
+def test_a_rerun_held_red_only_by_a_selected_failure_is_left_to_read_by_hand(
+    gh: FakeGh, tmp_path: Path
+) -> None:
+    # Attempt 1: the selected test_gate.py and the skipped test_a.py fail in shard 2.
+    # Attempt 2: only test_a.py fails, so under selection the last attempt goes green.
+    gh.add(1, 7, [[job(11, 1), job(12, 2, "failure")], [job(13, 1), job(14, 2, "failure")]])
+    gh.logs[12] = ["test/test_gate.py", "test/test_a.py"]
+    gh.logs[14] = ["test/test_a.py"]
+
+    assert run_main(tmp_path) == 0
+
+    # A run's rows hold every attempt's failures under its newest attempt, so they
+    # cannot say which attempt test_gate.py failed in.
+    failures = {row["file"]: row for row in rows(tmp_path, "failure")}
+    assert {row["attempt"] for row in failures.values()} == {2}
+    assert failures["test/test_a.py"]["miss"] and not failures["test/test_gate.py"]["miss"]
+    assert (
+        "In 1 run: 0 stayed red (a selected file failed too), 0 would have gone green,"
+        " 1 rerun to read by hand (run 1)." in summary(tmp_path)
+    )
 
 
 def test_a_run_and_its_misses_carry_the_statuses_the_verdict_covered(

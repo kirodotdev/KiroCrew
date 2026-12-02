@@ -56,7 +56,7 @@ try {
     const page = await context.newPage()
     logPageProblems(page)
     await stubDashboardApi(page, {
-      localStorageEntries: { 'mc-lang': 'en' },
+      localStorageEntries: { 'mc-lang': 'en', ...seed },
       extra: async (path, route) => {
         if (path === '/api/agents') {
           if (!rosterHealthy) {
@@ -77,11 +77,6 @@ try {
         return crewsExtra(path, route)
       },
     })
-    if (seed) {
-      await page.addInitScript((entries) => {
-        for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v)
-      }, seed)
-    }
     return page
   }
 

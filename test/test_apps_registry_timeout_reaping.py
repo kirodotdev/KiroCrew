@@ -140,8 +140,9 @@ async def test_communicate_with_timeout_kills_whole_process_tree(monkeypatch):
     # never a bare wait() that a full pipe could hang ...
     assert proc.communicate_calls == 2
     assert proc.wait_calls == 0
-    # ... and the helper's pid-scoped kill backs up the group signal.
-    assert proc.kill_calls == 1
+    # ... and no pid-scoped kill follows a group kill that worked (it would
+    # race asyncio's child watcher for the reap).
+    assert proc.kill_calls == 0
 
 
 @pytest.mark.asyncio

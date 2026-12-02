@@ -16,7 +16,8 @@ authorization issues to an app, and judges it by the matched route's row in
 :data:`APP_SERVED_ROUTES` names and refuses it on every other.
 
 :data:`OWNER_ONLY_PUBLIC_ROUTES` names the Public routes (``/v1/models``,
-``/v1/responses`` and the two that read a response back, the two conversation routes,
+``/v1/responses``, the two that read a response back and the one that cancels it,
+the two conversation routes, the two read-only approval routes,
 ``/v1/crew/capabilities``, ``/v1/crew/info``) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
@@ -77,12 +78,17 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     # moves a damaged file aside.
     "/v1/responses/{response_id}": "crew_api.responses.resolve",
     "/v1/responses/{response_id}/input_items": "crew_api.responses.input_items.resolve",
+    "/v1/responses/{response_id}/cancel": "crew_api.responses.cancel",
     "/v1/conversations": "crew_api.conversations.create",
     # Not a ``.read``, for the same reason as a response's.
     "/v1/conversations/{conversation_id}": "crew_api.conversations.resolve",
     "/v1/conversations/{conversation_id}/items": "crew_api.conversations.items.resolve",
     # Not a ``.read``, for the same reason as a conversation's.
     "/v1/crew/events": "crew_api.events.resolve",
+    # Not a ``.read``: a turn's record is read to find its conversation, which
+    # removes one whose retention is over and moves a damaged file aside.
+    "/v1/crew/approvals": "crew_api.public_approvals.list.resolve",
+    "/v1/crew/approvals/{approval_id}": "crew_api.public_approvals.resolve",
     "/v1/crew/capabilities": "crew_api.capabilities.read",
     # Not a ``.read``: the first call on a data home makes and keeps the instance id.
     "/v1/crew/info": "crew_api.info.resolve",

@@ -153,6 +153,24 @@ class TestWhoami:
         assert out.out == ""
         assert "Not signed in" in out.err
 
+    def test_signed_out_with_the_key_as_the_sign_in_names_the_key(
+        self, home_store, capsys, monkeypatch
+    ):
+        """The key is no stored sign-in: the answer and exit code stay, the text form
+        adds what the engine runs on, and the JSON form (parsed by callers) adds nothing."""
+        from kiro_crew.agent_sdk import engine_sign_in
+
+        keyed = engine_sign_in.EngineSignIn(engine_sign_in.API_KEY, "key-id")
+        monkeypatch.setattr(engine_sign_in, "engine_sign_in", lambda *a, **k: keyed)
+        assert cli_kas.kas_cmd(_parse("whoami")) == 1
+        out = capsys.readouterr()
+        assert out.out == ""
+        assert "Not signed in to Kiro Crew." in out.err
+        assert "Kiro Agent signs in with KIRO_API_KEY" in out.err
+        assert cli_kas.kas_cmd(_parse("whoami", "--format", "json")) == 1
+        out = capsys.readouterr()
+        assert out.out == "" and "KIRO_API_KEY" not in out.err
+
     def test_json_parses_through_the_cloud_whoami_parser(self, home_store, capsys):
         home_store.save(_token())
         assert cli_kas.kas_cmd(_parse("whoami", "--format", "json")) == 0
@@ -193,9 +211,10 @@ class TestLogout:
     ):
         """RED on main: with the key as the built-in engine's sign-in after the
         sign-out, the verb said only "nothing to sign out" or "Signed out"."""
-        from kiro_crew.agent_sdk import kas_bundle
+        from kiro_crew.agent_sdk import engine_sign_in
 
-        monkeypatch.setattr(kas_bundle, "api_key_state", lambda **k: (True, False))
+        keyed = engine_sign_in.EngineSignIn(engine_sign_in.API_KEY, "key-id")
+        monkeypatch.setattr(engine_sign_in, "engine_sign_in", lambda *a, **k: keyed)
         if stored:
             home_store.save(_token())
         assert cli_kas.kas_cmd(_parse("logout")) == 0

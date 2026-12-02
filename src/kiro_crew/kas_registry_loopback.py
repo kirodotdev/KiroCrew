@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterable, Mapping, MutableMapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -66,11 +66,6 @@ POINTER_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 117)
 LOOPBACK_PORT = 5470
 LOOPBACK_HOST = "127.0.0.1"
 PATH_PREFIX = "/mcp/"
-
-#: The loopback names added to a KAS engine's ``NO_PROXY`` so the engine dials
-#: the site directly and the TCP peer is the engine itself, not a proxy.
-LOOPBACK_NO_PROXY: tuple[str, ...] = ("127.0.0.1", "localhost")
-NO_PROXY_KEYS: tuple[str, ...] = ("NO_PROXY", "no_proxy")
 
 #: The request header a web entry carries its session token in. Not a secret on
 #: its own (the token also rides a stdio element's ``env``), so the site checks
@@ -408,18 +403,6 @@ def host_is_registry_governed() -> bool:
     decisions that ask run on the event loop.
     """
     return _LISTENING.is_set()
-
-
-def with_loopback_no_proxy(env: MutableMapping[str, str]) -> None:
-    """Add the loopback names to both ``NO_PROXY`` spellings of *env*, in place."""
-    merged = ",".join(env.get(k, "") for k in NO_PROXY_KEYS)
-    entries = [e.strip() for e in merged.split(",") if e.strip()]
-    for name in LOOPBACK_NO_PROXY:
-        if name not in entries:
-            entries.append(name)
-    value = ",".join(dict.fromkeys(entries))
-    for key in NO_PROXY_KEYS:
-        env[key] = value
 
 
 # ── the organization's sandbox rule ──

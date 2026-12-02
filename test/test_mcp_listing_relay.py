@@ -52,6 +52,7 @@ from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_tools import spawn as spawn_tools
 from kiro_crew.port_resolution import resolve_client_port_src
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.module_table import load_private_copy
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, wait_until
 
 COMMANDS = sorted(mcp_entry.EARLY_ANSWERS)
@@ -717,13 +718,9 @@ def test_importing_the_route_module_reads_no_stamp(monkeypatch: pytest.MonkeyPat
     )
     assert route_module.session_listing_body.__module__ == mcp_listing_gateway.__name__
     monkeypatch.setattr(relay, "code_stamp", lambda: pytest.fail("a stamp was read at import"))
-    spec = importlib.util.spec_from_file_location(
-        "relay_test_private_builder", mcp_listing_gateway.__file__
+    private = load_private_copy(
+        mcp_listing_gateway.__name__, "relay_test_private_builder", monkeypatch
     )
-    assert spec is not None and spec.loader is not None
-    private = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, private)
-    spec.loader.exec_module(private)
     assert private._CODE_AT_START == "" and not private._STAMP_TASKS
 
 

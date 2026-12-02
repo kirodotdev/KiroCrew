@@ -82,8 +82,15 @@ describe('memory record editing in both lineages', () => {
       expect(screen.queryByText(records[0].key!)).toBeNull()
       expect(screen.queryByTitle(records[0].key!)).toBeNull()
     } else {
-      expect(screen.getByText(records[0].key!)).toBeVisible()
-      expect(screen.getByTitle(records[0].key!)).toBeVisible()
+      // The key is cut to one line; its whole text shows in the tip on
+      // keyboard focus, never in a native title.
+      const key = screen.getByText(records[0].key!)
+      expect(key).toBeVisible()
+      expect(key).toHaveAttribute('title', '')
+      expect(key).toHaveAttribute('tabindex', '0')
+      fireEvent.focus(key)
+      expect(screen.getByRole('tooltip')).toHaveTextContent(records[0].key!)
+      fireEvent.blur(key)
     }
     fireEvent.click(checkbox(0))
     expect(checkbox(0)).toBeChecked()

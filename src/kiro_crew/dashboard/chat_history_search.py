@@ -33,7 +33,7 @@ from aiohttp import web
 from kiro_crew import history_search
 from kiro_crew.dashboard.chat_pins import slot_pins
 from kiro_crew.dashboard.chat_utils import slot_history_key
-from kiro_crew.dashboard.chat_utils_display import _prepare_messages
+from kiro_crew.dashboard.chat_utils_display import _prepare_messages, _redact_meta_for_role
 from kiro_crew.dashboard.display_floor import _hidden_row_count, clip_to_floor, read_display_floor
 from kiro_crew.dashboard.handlers.files import _ALLOWED_VIDEO_EXT
 from kiro_crew.dashboard.handlers.sessions import message_hits, message_query
@@ -55,6 +55,7 @@ from kiro_crew.messaging.outbound_files import (
 )
 from kiro_crew.search_shown_text import shown_text
 from kiro_crew.security import redact
+from kiro_crew.span_rewrite import rewrite_spans
 from kiro_crew.validation import sanitize_string
 from kiro_crew.widget_parse import is_markdown_widget_body, parse_widgets
 
@@ -282,9 +283,7 @@ def readable_text(content: str) -> str:
     except Exception:
         logger.debug("history search: image scan failed", exc_info=True)
         return text
-    for ref in reversed(refs):
-        text = text[: ref.start] + text[ref.end :]
-    return text
+    return rewrite_spans(text, [(ref.start, ref.end, "") for ref in refs])
 
 
 def row_links(text: str) -> list[str]:
@@ -535,7 +534,7 @@ def static_hit(msg: dict, index: int, row: _Row) -> dict:
         else {}
     )
     if sender:
-        hit["meta"] = sender
+        hit["meta"] = _redact_meta_for_role("user", sender)
     other_files = [f for f in row.files if not _IMAGE_EXT_RE.search(f)]
     if other_files:
         hit["file_count"] = len(other_files)

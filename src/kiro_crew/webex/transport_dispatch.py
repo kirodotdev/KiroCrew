@@ -170,7 +170,7 @@ from kiro_crew.webex.transport_dispatch_origin import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
 
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.context import ContextBuilder
@@ -520,16 +520,14 @@ class WebexDispatcher:
         # path; ``on_busy`` captures what the shared owner cannot see. Keyed on the
         # ROUTE (``_route_of``), so a group space never lands in a private session.
         override_mode, body = parse_mid_turn_override(text) if interpret_commands else (None, text)
-        # ``resolve_pre_turn`` returns ``str | None`` (None = folded into a running
-        # turn), so narrow before reusing ``session_key``.
-        resolved_key = await resolve_pre_turn(
-            conv=self._conv,
-            sessions=self.sessions,
-            key=route,
-            session_key_for=self._session_key,
-            idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
-            daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
-            on_busy=lambda sk: self._handle_busy(
+        from kiro_crew.messaging.turn_ceiling import refuse_generated_turn
+
+        async def _on_busy(sk: str) -> None:
+            if refuse_generated_turn():
+                # A plain nudge that finds the session held skips its cycle, as on
+                # Discord: it never steers or queues itself into that turn.
+                return
+            await self._handle_busy(
                 inbound,
                 sk,
                 body,
@@ -544,7 +542,18 @@ class WebexDispatcher:
                     skill_trigger_text=skill_trigger_text,
                     option_press=option_press,
                 ),
-            ),
+            )
+
+        # ``resolve_pre_turn`` returns ``str | None`` (None = folded into a running
+        # turn), so narrow before reusing ``session_key``.
+        resolved_key = await resolve_pre_turn(
+            conv=self._conv,
+            sessions=self.sessions,
+            key=route,
+            session_key_for=self._session_key,
+            idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
+            daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
+            on_busy=_on_busy,
         )
         if resolved_key is None:
             return  # folded into the running turn
@@ -574,9 +583,11 @@ class WebexDispatcher:
         # files is never steered (steer forwards TEXT ONLY and would drop every
         # file), which the busy path above already guarantees by queueing it.
         temp_paths: list[str] = []
+        images: list[str] = []
         if inbound.file_urls:
             ingested = await process_webex_attachments(self.client, inbound)
             temp_paths = list(ingested.temp_paths)
+            images = list(ingested.image_paths)
             body = append_attachment_context(body, ingested)
 
         renderer = WebexRenderer(
@@ -617,6 +628,8 @@ class WebexDispatcher:
                 ChannelTurn(
                     start_priority=person_priority(inbound.person_origin),
                     channel_type="webex",
+                    # The token ``/stop`` and the queue name this sender by.
+                    owner=_entry_owner(inbound),
                     session_key=session_key,
                     inbound_route=inbound_route,
                     # Session-directive consumer: monitor_start / autonudge_stop /
@@ -659,7 +672,7 @@ class WebexDispatcher:
                         scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
                     ),
                     persist=lambda user_text, reply, is_new: self._persist_turn(
-                        session_key, user_text, reply, is_new, agent
+                        session_key, user_text, reply, is_new, agent, images
                     ),
                     notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
                     model=_pick_before or None,
@@ -1157,7 +1170,7 @@ class WebexDispatcher:
         # Recorded before the busy check, so a Stop landing while the session is
         # between an abandoned attempt and its replay still counts (see
         # ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         cancelled_turn = False
         if force:
             try:
@@ -1348,11 +1361,18 @@ class WebexDispatcher:
         reply_text: str,
         is_new: bool,
         agent: str | None = None,
+        images: Sequence[str] = (),
     ) -> None:
-        """Record the turn to conversation_log (dashboard visibility + restart)."""
+        """Record the turn to conversation_log (dashboard visibility + restart).
+
+        *images* are the pictures downloaded for the message: the log keeps a copy
+        with the session, because the turn deletes their temp files when it ends.
+        """
         if self.conv_log is None:
             return
-        self.conv_log.append(session_key, "user", user_text, agent=agent, mid=mint_row_mid())
+        self.conv_log.append(
+            session_key, "user", user_text, agent=agent, mid=mint_row_mid(), ingested_images=images
+        )
         if reply_text:
             self.conv_log.append(
                 session_key, "assistant", reply_text, agent=agent, mid=mint_row_mid()

@@ -1,5 +1,7 @@
 # Crews
 
+<!-- docs-lint: wrong-on-purpose crew_chat, CrewCapabilitiesPane -->
+
 A **crew** is a named entry in the config's `agents` map. It binds a kiro-cli
 agent template plus a workspace, a memory store, a model and a reasoning effort,
 and it carries free-text `triggers` that decide whether the orchestrator may
@@ -253,7 +255,12 @@ An app's session never runs as a Bot. The owner approves the paths an app may
 call (`permissions.api`), never a Bot, so owning a session gives an app no claim
 on what is a Bot's own: its memory store, and its chat with the Permissions
 that chat takes. `apps.cron_sdk` and `apps.spawn_sdk` hold the same rule for a
-job and a background run, and the HTTP entries hold it for every caller with an
+job and a background run, and `apps.agent_turn_sdk` for an app's agent turn:
+`ctx.turns.run` refuses, before any session opens and with one `agent_turn` denial
+row, every agent that is not one of the app's own (`<app>--<agent>.json`), a Bot's
+key included, and every session `ctx.turns` opens claims `crew_agent=""`, so a name an app's
+agent shares with a Bot's row stays the app's template
+([app-kit-platform](app-kit-platform.md), "Agent turns"). The HTTP entries hold it for every caller with an
 app claim (an app token, or an agent running in an app's session, scheduled run
 or background run): `POST /api/crons` and the `cron_add` tool behind
 `POST /api/crons/tools` refuse a create whose `agent` or `member_id` selects a
@@ -291,7 +298,29 @@ on a name a Bot shares still runs the template, unless that name is the Bot's
 own file. The four routes that take an
 agent name from an app answer the request itself with the 404 an app gets for
 anything it may not reach (`slot_ownership.app_names_bot`; request contract in
-[learn-cron-dashboard](learn-cron-dashboard.md) → Chat). A person's own
+[learn-cron-dashboard](learn-cron-dashboard.md) → Chat). Each judges an app's
+agent by one rule, `slot_ownership.app_agent_refusal`, which `POST /api/chat/slots`,
+the agent switch, `app_names_bot` and `ctx.chat_slots.open(agent=)` share: bindings
+that run as a Bot's own are `BOT_IDENTITY_DENIED`, and a config that cannot say
+whether they do is `AGENT_CHECK_UNAVAILABLE`. That second answer covers no config
+loaded, and a load that could not read the rows that name the Bots
+(`bot_rows_unreadable`: `config.json` or `config.local.json` present but unparseable
+and loaded as defaults, `_base_unreadable` / `_overlay_unreadable`, or this read
+discarding the `agents` section). Defaults hold no Bot rows, so judging on them would
+read any Bot's name as an agent nothing knows; where the loader serves the endorsed
+copy of an unparseable file (the sealed hosts), the read succeeds and the agent is
+judged on that copy. A load or resolution that raises refuses an app's agent the same
+way on each of them. That second answer is asked only of an agent the app NAMED (the
+rule's `named` flag): the default template a create or an agent switch stamps when the
+request names none comes from the defaults themselves, a re-POST of a slot the app
+already holds changes no agent, and a send naming the agent already on the app's own
+slot names nothing new (`app_names_bot`'s `stamped_agent`), so each of those is judged
+on the Bot half alone and an app's agentless chats keep opening while the file is
+broken. Each refusal writes one app-isolation denial row. A caller
+with no app is not judged by this rule, so the owner's choice is unchanged. Turn
+admission keeps judging the turn's own bindings: on such a config they carry no Bot
+row and no Bot store, so the turn does not run as the Bot, and a Bot's own file is
+still caught by `is_mate_owned_agent`, which reads no config. A person's own
 session, and a Bot's thread an app reaches through `sessionApproval` with the
 `memberThreads` scope, are not the app's sessions and are not judged here.
 
@@ -452,8 +481,8 @@ namespace answers `400 default_agent_not_alias` and is never rerouted to the
 template write. `GET` returns both: `default_agent`, the Bot alias (the
 Kiro Crew config tab's select), and `default_template`, the default custom agent
 (`default_template(config)`), which the shared `['default-agent']` query reads
-so the Schedule page's agent column and the Worlds agent rail label an
-agent-less job or slot with the template it runs, never the alias. The
+so the Schedule page's agent column labels an agent-less job with the
+template it runs, never the alias. The
 chat picker's **Default for new sessions** row reads and writes the template
 default: the execution catalog's `default_agent` IS `default_template(config)`,
 the badge marks the template row of that name, the ✓ row names that agent
@@ -494,6 +523,14 @@ are therefore bound like one file; which file a session runs is the session
 start's question (identical twins start, differing ones need an
 `agent.spec_pins` entry). A recorded private copy with twins is still
 `foreign_private_copy`.
+
+A binding writer that moves a crew OFF a template with a saved Capabilities
+intent is refused `409 capabilities_editor_required` (`require_unmanaged_template`,
+rechecked inside the locked rebind), never `409 stale_binding`: the refusal is
+by design and repeats on reload, while `stale_binding` means only that the
+crew's binding changed under the request. Both crew-update paths answer it with
+an `error` that names the template and says to change it in the Capabilities
+panel; publish and reset return the bare code.
 
 `GET /api/agents/templates` returns every global discovery row, every
 externally controlled string rendered through `_roster_mask` — the control
@@ -3126,8 +3163,47 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   units or spenders reads **At least**; a slot fold that is not warm reads
   **Still counting** and asks one background prime; an unreadable fold hides
   the card. The Bot's own chat turns are not in the number;
+- **Usage**, a card right after **Credits used**: what the Bot used over a
+  period, **Today** (since local midnight, the day the usage shards are cut
+  by), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
+  a choice held in the section's own state and never stored. Read by
+  `GET /api/members/{slug}/usage?member=<name>&days=<1|7|30>`
+  (`handlers.member_usage`), behind the goals GET's own gate
+  (`member_goals._owner_member`, audited as `members.goals.usage`): the owner or
+  an admitted Shared Crew teammate; an app token is refused 404 and any other
+  `days` 400 `invalid_days`. It sums the per-turn usage rows
+  (`<data home>/usage/tokens`) whose `slot` is the Bot's CURRENT thread slot
+  (its typed turns and its heartbeat and check-in wakes, which run there) or a
+  worker session named by the `worker_session_key` of an item on that slot's
+  `workstreams` fold STATE (`projection.read_slot_state`, never the render,
+  whose `spender` aliases exist so no reader sees a session key); both sides are
+  compared without the `dashboard_` / `dashboard:` layer prefix
+  (`members._slot_part`), since a token row carries the bare slot key and a bind
+  may carry the prefixed one. Only rows inside the period AND at or after the
+  thread binding's `created_ts` count, and only while the binding names this
+  Bot and this slot (otherwise the answer has no figures and the card is
+  hidden), so a memory-store change (a new slot key, a rewritten binding)
+  starts the count again. Each figure is decided on the period sums as a Daily
+  History cell is (`usage_series._report_cell`): credits when they are
+  positive or no dollar cost was reported, the dollar cost when positive, model
+  calls (`turns`) and input and output tokens when positive; a figure not
+  shown reads **Not reported**, never 0, and units are never converted or
+  estimated. A fold that dropped units, boards or tasks (`omitted`,
+  `units_omitted`, a board's `tasks_omitted`) reads **At least**, since a
+  worker may be missing; a fold that is not warm reads **Still counting** for
+  the whole card and asks one background prime. A failed read keeps the
+  period control and shows an `ErrorNotice` with the ask-an-agent hand-off in
+  place of the figures, so another period can be tried; an answer with no
+  figures (an unreadable fold, a binding that does not match) hides the card,
+  as does the first read until it answers. While another period is read the
+  card reads **Still counting**, never the last period's figures. The credits
+  row is labelled **Chat and task credits**, since unlike **Credits used** it
+  counts the Bot's own chat too. Worker session keys never leave the server.
+  Not counted yet: scheduled job runs (`cron:<job id>` slots), the Bot's
+  channel threads and sub-agent turns; a muted line under the figures says so.
+  The card reads again on each open of the tab and each period change;
 - the tab has **two pages**. The first only shows state, in four sections
-  (five with **Credits used**),
+  (six with **Credits used** and **Usage**),
   each card opening with its header as the FIRST row, a hairline under it
   (`SectionHeader`: the icon on a tinted tile at the Profile tab's `Tile`
   size, 36px, then the title in sentence case; a count or an action rides at
@@ -3370,8 +3446,9 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   them first with `memory_list` (`POST /api/member/self/memory/list`,
   `handlers/member_memory_self.py`: one kind per page, each row's id, its text as
   the Memory page shows it, dates, confidence or importance, and `last_used`, when
-  recall last used an experience, only on a store that records it: a V2 store
-  never writes `last_accessed_at`, so its rows carry no `last_used`). The card carries up to 20 changes, each `delete` or `edit`
+  recall last returned the row, only where the store recorded it: a V1 experience's
+  `last_accessed_at`, or on V2 any kind with a `memory_usage` entry, which also gives
+  `uses`). The card carries up to 20 changes, each `delete` or `edit`
   of one memory by id with a one-line reason, and is raised only from a turn the
   user sent. The gateway fills `member` and `store` from the Bot's own thread: the
   store its configuration binds (`member_memory_records.own_store`), never the
@@ -3480,6 +3557,11 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   Markdown is capped at `REPORT_MAX_CHARS` and a page at the Bot Dashboard
   page's own ceiling (`REPORT_HTML_MAX_BYTES` = `dashboard_frame.MAX_PAGE_BYTES`,
   in bytes, `report_too_large`), and either is scrubbed like every goal string.
+  The tool schema advertises the page cap as
+  `min(REPORT_HTML_MAX_BYTES, mcp_shared_listing.ADVERTISED_MAX_LENGTH_CAP)`
+  (1,000,000): the OpenAI Responses API refuses a tool list whose `maxLength`
+  exceeds that. A caller that honours the hint stops at 1,000,000 characters;
+  the server's own byte check stays the cap for a page sent past the hint.
   A page takes the plain goal-string scrub on save and the ordinary artifact
   redaction on read, exactly as any other artifact: it draws its charts as inline
   SVG and embeds no raster image (no `<img>`, no `data:image`), so the scrub costs
@@ -3643,7 +3725,9 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   a channel opened. A hidden turn's text is not folded or held: text the model
   writes before a tool call is an ordinary reply row, shown in the chat like on
   any other turn, so the prompt carries the silent end (session.md, "Who may
-  end quietly"). The hidden turns are exactly
+  end quietly"). A hidden turn's prompt goes out as injected context
+  (`_text_injected`), so a picture it names reaches the model as its path, never
+  as an attached image. The hidden turns are exactly
   `dispatch_hidden_turn`'s callers: the first welcome
   (`mate_welcome._dispatch_greeting`), goal setup's kickoff and
   `[Milestones confirmed]` turns (`goal_setup`), and the four check-ins
@@ -4495,11 +4579,16 @@ author line — no avatar, no name, no time row — and no avatar gutter: the ch
 is a 1:1 thread with one speaker besides the user, and the DM header's identity
 chip already names that speaker, so a per-run author line would be redundant; for assistive tech each message row is a `group`
 labelled with the Bot's name, which draws nothing. Every message is its
-own FILLED gray bubble (`.crewmate-bubble`, no border, `max-w-full`) in the full
-text column, left-aligned; in the transcript the bubble spans that column, which
-the transcript row clamps to `--mc-content-width`, so Settings → Chat → Content
-Width sets its maximum width as it sets the user's bubble's (#30200), and a
-Bot's change card or guide offer takes the same width (the reply-thread panel
+own FILLED gray bubble (`.crewmate-bubble`, no border, `w-fit max-w-full`) in
+the full text column, left-aligned; like the user's bubble it fits its content,
+so a short reply hugs its text and a long paragraph, a wide table or a long code
+block grows to that column and stops there. The transcript row clamps the column
+to `--mc-content-width`, so Settings → Chat → Content Width sets the bubble's
+maximum width as it sets the user's bubble's (#30200). A bubble holding a block
+marked `data-fills-bubble` (a widget frame or its placeholder, a mermaid or
+excalidraw diagram or its streaming placeholder, a `[GRILL:]` card) spans the
+column, and a Bot's change card or guide offer takes the same width (the
+reply-thread panel
 has no Content Width clamp, so its Bot column holds a 72ch reading measure at
 the bubble's 13px, and a long thread reply stops there); the user's bubble
 opposite is filled with the theme
@@ -4677,9 +4766,24 @@ agent-SDK boundary gate holds none of them), which adds it to that
 set in the same call (`loader.publish_mate_agents`): the create route and the
 `agent create` command share the copy-and-repoint `mate_config.adopt_own_file`,
 and the startup migration (which also gives the first Bot its file) writes
-through it too. Instances with separate data homes can share one Kiro home, so
-the writer records which data home wrote each file (`~/.kiro/mates/owners.json`)
-and never replaces one another instance wrote. The owner check and both writes
+through it too. The file is `~/.kiro/mates/agents/<id>.json`
+(`mate_config.mate_config_path`), except for an id that, less any leading `_`,
+starts with a Windows device name (`constants.WINDOWS_DEVICE_STEMS` before the
+first dot, any case: `CON`, `NUL`, `COM1`...). Windows opens the device for
+such a name in every folder, so a Bot called `Nul` could not be created there
+(`409 bot_config_unwritable`); its file takes one more leading `_` (`Nul` is
+`_Nul.json`, `_nul` is `__nul.json`). The rule is the same on every platform,
+so a Bot folder copied between machines keeps working, and no two ids share a
+file; a file an earlier build wrote under the bare device name (possible off
+Windows only) keeps that name while it exists. A reader that resolves a Bot by
+its id finds the file through `mate_config_path` or by the `name` the file
+declares (the KAS projection, the worker merge). A reader that lists the folder
+maps each file name back to its id (`mate_config.mate_id_of_file`: the overlay
+pass, the platform-server repair) and skips an escaped name while a bare file
+holds its id (`test/test_mate_file_device_names.py`). Instances with separate
+data homes can share one Kiro home, so the writer records which data home wrote
+each file (`~/.kiro/mates/owners.json`) and never replaces one another instance
+wrote. The owner check and both writes
 run under one cross-process lock (`mates/owners.lock`), so two instances
 writing one name at once cannot both pass the check
 (`test/test_mate_owned_config.py`). A file with no entry at all was written
@@ -4691,10 +4795,12 @@ names, or one checked while the config cannot be read, stays unowned
 already on the conductor. A name the set does not know at all (a file another
 process wrote) is rescanned before the answer off the loop. On the loop a rescan
 is scheduled and the answer is two file stats, never a directory scan
-(`mate_worker._mate_file_on_disk`): mate-owned when `~/.kiro/mates/agents/<name>.json`
-exists and `~/.kiro/agents/<name>.json` does not, so a Bot created a moment
-ago chats on the conductor, never on its own file, and a user-level agent of that
-name stays itself. A `member` record whose `template_id` names the Bot's
+(`mate_worker._mate_file_on_disk`): mate-owned when the Bot's file
+(`mate_config.mate_config_path(<name>)`) is a regular file and
+`~/.kiro/agents/<name>.json` is not (on Windows the user-level `Nul.json` stats as the NUL
+device, which is no file), so a Bot created a moment ago chats on the
+conductor, never on its own file, and a user-level agent of that name stays
+itself. A `member` record whose `template_id` names the Bot's
 own file is read as the conductor (`mate_worker.member_chat_template`) by the
 chat, the hand-off (`_dispatching_crewmate`) and `is_conductor_execution` alike
 (`test/test_mate_conductor_every_create_path.py`). With the config at hand, the
@@ -4914,7 +5020,10 @@ parts:
   Bots' own files and NOT into `~/.kiro/agents/`, so kiro-cli's own agent
   list does not show them (`agent_files.MATE_SERVICE_AGENT_FILENAMES`). Every
   reader follows them there: the KAS projection reads these two names in that
-  folder before the user level (`acp/harness/kas.resolve_projected_spec`), an
+  folder before the user level (`acp/harness/kas.resolve_projected_spec`), the
+  kiro-cli skill view does too, so the Kiro CLI harness, which lists only
+  `~/.kiro/agents/`, can select them by their view
+  (`acp/skill_projection_parts/preparation.prepare_native_skill_projection`), an
   array-backed host's session MCP read does too (`session_mcp._user_agent_spec`),
   and so do the capability catalog's and the migration's worker base and the
   copy of a Bot created on the conductor (`mate_config.source_agents_dir`).
@@ -5993,7 +6102,7 @@ that no longer runs, and it alone owes no bell note (`mate_held_rules.held_sente
 `auto` cron's approval does not depend on that mode. The owner, or a Shared Crew
 teammate, ends all of a Bot's held limits from the "Asks you first" section of its
 Profile tab (`mate_held_rules.release_held`, under the ledger lock and only while they still
-equal the list the page showed; one SEL row). The page shows each text with its
+equal the list the page showed; one SEL row). The page shows each text and each `paths` glob with its
 credentials redacted (`mate_held_rules._as_shown`, a registered `redaction_paths` sink),
 and the release compares the same redacted view. The release
 then removes the bare asks the hold wrote into a KAS Bot's own file, keeping any the
@@ -6169,7 +6278,35 @@ conductor, a Bot's or not, can also ask before it dispatches with
 conducting worker, else the named agent's spec in the caller's project -- the
 server names, or for a `query` a yes or no with the matching servers or tools
 and the switched-on gateway servers the worker lacks
-(`mate_capability_catalog.lookup`, names only, 30 per list then a count). No
+(`mate_capability_catalog.lookup`, names only, 30 per list then a count). A
+`query` is answered for skills too, because a conductor's own skill scope is its
+mapping and it cannot see a skill only its worker reaches: the matching skill
+keys in the worker's scope (`skills`) and the installed
+ones outside it (`gateway_only_skills`), with who adds one -- the Bot's own
+Abilities for a Bot's worker (`skill_added_by: bot`), else the agent whose
+mapping the worker runs on (`skill_agent`; the stock worker mirrors the default
+agent's). The worker's scope is read as `session_create(skills=...)` reads a
+child's (`agent_discovery.child_skill_globs`, then the loader's keys under it;
+`worker_capabilities._worker_skill_keys`), on the harness the worker starts on
+(a Bot's worker on its Bot's backend, `mate_worker.crewmate_worker_backend`,
+unless the caller names one). So the answer follows the worker's real scope: a
+Bot with no skill added reaches the whole catalog; an
+unmapped custom agent on Kiro CLI beside a `~/.kiro/skills` or trusted workspace
+tree reaches only those trees; a Bot with skills added reaches only those. A
+Bot's worker never runs on Kiro CLI (`mate_worker.worker_kit_backend_refusal`).
+On KAS the skills KAS loads by itself count too
+(`agent_sdk.harness_skills.self_loaded_skill_names`, read from the scope KAS's
+own deny rule is built from): the default trees for a worker no rule narrows,
+and for a mapped worker the skills its own `permissions` allow by name. KAS
+names a skill by its front matter and the catalog by its key, so a catalog skill
+KAS loads under that name is reached, never offered for mapping. `worker_has`
+stays the server and tool answer: a skill match is reported beside it and never
+turns a missing server into a yes. Keys only, 30 per list
+then a count, listed whole or counted (`skills_unlisted`), never a description,
+a path or a body, and no skill is loaded into the caller
+(`mate_capability_catalog.lookup_skills`). A scope that cannot be resolved, or a
+catalog still building, answers `skills_unread` instead of a "no"
+(`test/test_worker_capabilities_skills.py`). No
 prompt names it; its description is deferred like every tool's. The gateway
 adds nothing to a reply that says something is unavailable; the hand-off note
 above already shows the catalog. Once the catalog

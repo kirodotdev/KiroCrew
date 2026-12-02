@@ -32,6 +32,7 @@ from test_gateway_subagent_wiring import (
     recording_clock,
 )
 
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.slack import gateway as gw_mod
 
 
@@ -280,7 +281,10 @@ async def test_a_tab_still_busy_after_the_wait_queues_and_counts_one_turn(
     await done.done(info)
 
     assert [(kind, sorted(meta)) for _t, kind, meta in slot.queued] == [
-        (gw_mod.SUBAGENT_COMPLETION_KIND, [gw_mod.SUBAGENT_COMPLETION_META_KEY])
+        (
+            gw_mod.SUBAGENT_COMPLETION_KIND,
+            sorted([gw_mod.SUBAGENT_COMPLETION_META_KEY, TEXT_INJECTED_META_KEY]),
+        )
     ]
     assert slot._synthesis_completion_turns == 1
     assert [content for content, _ids in slot.owed] == [slot.queued[0][0]]
@@ -337,7 +341,7 @@ async def test_an_idle_tab_queues_the_completion_and_drains_it_at_once(done: _Do
 
     ((text, kind, meta),) = slot.queued
     assert kind == gw_mod.SUBAGENT_COMPLETION_KIND
-    assert sorted(meta) == [gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert sorted(meta) == sorted([gw_mod.SUBAGENT_COMPLETION_META_KEY, TEXT_INJECTED_META_KEY])
     assert text.startswith(gw_mod.SUBAGENT_COMPLETION_PREFIX)
     # The drain settles the delivery once the announce is consumed.
     assert [content for content, _ids in slot.owed] == [text]

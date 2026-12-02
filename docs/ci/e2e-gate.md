@@ -852,16 +852,38 @@ latency, and account usage, so it is never part of the default offline gate.
   `<KIROCREW_HOME>/kiro`; authentication uses the existing independent OS/account
   store without changing HOME, USERPROFILE, or account-store locations. Failed
   authentication never falls back to real-home session storage.
+- The smoke does not find a `kiro-cli` installed under your home, `~/.local/bin`
+  (where the vendor installer puts it) included: for any search of the real home,
+  `_hide_the_operators_kiro_cli` in `test/conftest_floor_home.py` drops the
+  directories inside it, `PATH` entries too, unless they sit under the temp
+  directory the run starts with (`$TMPDIR`, else `/tmp`). To run the smoke against
+  that install, link it from a fresh temp directory, put that directory first on
+  `PATH`, and keep the run in one process (`-n0`, as below):
+
+  ```bash
+  link_dir="$(mktemp -d)"
+  ln -s ~/.local/bin/kiro-cli "$link_dir/kiro-cli"
+  PATH="$link_dir:$PATH" KIROCREW_E2E_REAL_KIRO_REQUIRE=1 python -m pytest -v \
+    -p no:cacheprovider -o addopts= -n0 --timeout=600 test/e2e/test_real_kiro_smoke.py
+  ```
 - Every token-bearing dashboard request uses `build_loopback_opener`, which
   disables environment proxies and rejects redirects.
 - The gateway uses `--approval interactive`. The live test accepts hook
   auto-approval of the confined nonce read; the exact allow-once polling verifier
   and rejection of a different path remain independently covered offline.
-- A private project agent is derived with the existing grant-stripping helper,
-  from a minimal test spec rather than a host spec. It mounts only the test's
-  `@real-smoke/read` MCP tool: no native filesystem, shell, network, global MCP,
-  lifecycle hooks, resources, or native automatic grants. No host agent file is
-  created or changed.
+- A private agent is derived with the existing grant-stripping helper, from a
+  minimal test spec rather than a host spec. The preflight writes it into the
+  harness-private `<KIROCREW_HOME>/kiro/agents` before boot, because Kiro Crew
+  drops a folder agent's `mcpServers` and the tool would never start. The tool's
+  server gets that same `KIROCREW_HOME`, so its audit log never lands in the real
+  data home. It mounts only the test's `@real-smoke/read` MCP tool: no native
+  filesystem, shell, network, global MCP, lifecycle hooks, resources, or native
+  automatic grants. No host agent file is created or changed.
+- kiro-cli can load a tool before it calls it, and that loading step is a tool
+  event too. The smoke counts only tool calls whose input names a file (`path` or
+  `operations`); the loading step names a tool `id`, so it is not counted. It
+  counts each call id once: an auto-approved call gets a second tool row with the
+  same call id.
 - A test-only policy confines `filesystem.read` to the exact nonce path and MCP
   access to that one tool. The gateway must report the read ceiling installed.
   The small stdio tool reuses `run_mcp_stdio_loop` and the production
@@ -886,6 +908,13 @@ nonempty guard. This prepared case omits gateway `--seed`; ordinary callers
 without a preflight retain startup seeding. No replacement or preflight-data
 wipe is used.
 
+The smoke's preflight also writes its own project into that `config.json`
+(`dashboard.default_project`, with `session.eager_spawn` off), so the gateway's
+start takes it as the approved config. On a host that seals `config.json`, the
+test process's own write after boot would stay pending review (its data home is
+another one, so nothing endorses it), and the smoke's chat would start in the
+harness workspace instead.
+
 The native CLI documents `KIRO_HOME` as relocating agents, settings, and sessions
 ([native configuration scopes](https://kiro.dev/docs/configuration/#scopes)). This
 is the native writer control, not the Python-only session-reader overrides. A
@@ -896,7 +925,8 @@ settings, credential files, or real-home transcript directories are inspected,
 copied, linked, or modified by this preflight.
 
 After each successful turn the smoke requires nonempty, regular native transcript
-files under the owned `KIRO_HOME/sessions/cli` directory. This observes actual
+files under the owned `KIRO_HOME/sessions` tree: kiro-cli's `cli/<uuid>.jsonl`, or
+the KAS route's per-session `<id>/sess_<uuid>/messages.jsonl`. This observes actual
 native files without reading their contents or depending on a deferred session
 map. The harness owns the entire directory from before native process startup:
 a transcript written before session creation responds or initialization fails is

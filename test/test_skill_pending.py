@@ -172,6 +172,38 @@ def test_prune_ignores_llm_created_at(loader):
     assert [p["slug"] for p in loader.list_pending_skills()] == ["freshly-written"]
 
 
+def test_prune_skips_a_candidate_it_cannot_remove(loader, monkeypatch, caplog):
+    """An expired candidate whose removal raises stays queued with a warning naming it,
+    and the expired candidates sorted after it are still pruned."""
+    from kiro_crew.skill_runtime import auto_skills
+
+    old = 1_000_000_000.0
+    for slug in ("aaa-first", "zzz-second"):
+        _stage(loader, slug)
+        os.utime(loader._pending_root() / slug, (old, old))
+    assert [p["slug"] for p in loader.list_pending_skills()] == ["aaa-first", "zzz-second"]
+    real_rmtree = auto_skills.shutil.rmtree
+
+    def _rmtree(path, *args, **kwargs):
+        # A tree the process may not delete: owned by another user, or a locked Windows file.
+        if Path(path).name == "aaa-first":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(auto_skills.shutil, "rmtree", _rmtree)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.skills"):
+        try:
+            pruned = loader.prune_pending(30, now=old + 31 * 86400)
+        except OSError as exc:  # kept, so the list check below shows what was left
+            pruned = exc
+    assert [p["slug"] for p in loader.list_pending_skills()] == ["aaa-first"]
+    assert pruned == 1
+    assert [r.getMessage() for r in caplog.records if "Could not prune" in r.getMessage()] == [
+        "Could not prune expired pending skill aaa-first: PermissionError"
+    ]
+    assert str(loader._pending_root()) not in caplog.text
+
+
 def test_noncanonical_pending_dir_name_is_hidden(loader):
     """A crystallize direct-write could name the pending dir with
     credential-shaped text; a non-canonical slug must not surface in the list."""

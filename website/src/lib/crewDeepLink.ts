@@ -288,7 +288,7 @@ export function usePaneOpenSlot(nav: Nav) {
       if (d?.v !== 1) return
       const deps = {
         navigate: navRef.current.navigate,
-        switchSlot: (key: string) => { dispatch(switchSlot({ key, announceOnMissing: true })) },
+        switchSlot: (key: string) => { dispatch(switchSlot({ key, announceOnMissing: true, pick: true })) },
         mayLeave: navRef.current.mayLeave,
       }
       if (d.type === PANE_OPEN_MEMBER_TYPE && isPaneMemberName(d.name)) {

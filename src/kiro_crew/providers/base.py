@@ -401,6 +401,18 @@ class LLMProvider(ABC):
         """
         return None
 
+    @property
+    def undelivered_host_refusals(self) -> tuple[tuple[str, str, str], ...]:
+        """This turn's ``(title, reason, cause)`` host refusals that never reached the model.
+
+        The transport refuses some calls itself, before any consumer sees them
+        (``AcpSessionHandle._reject_with_host_notice``). On a backend with no
+        refusal steer the model reads only a user denial, so the consumer that owns
+        the turn reads these at its end and delivers the reasons. Empty by default:
+        a provider that refuses nothing itself has nothing to hand over.
+        """
+        return ()
+
     def context_window_tokens(self) -> int:
         """Return the real served context window in tokens (0 if unknown).
 
@@ -1179,6 +1191,15 @@ class LLMProvider(ABC):
         Read when its link is drawn: an attempt can end before then, while the
         link waits in the session's queue, and the hook above had no row to
         retire. A provider that starts no sign-in answers False.
+        """
+        return False
+
+    def starts_mcp_sign_in_when_named(self) -> bool:
+        """Whether a user message naming a server that waits for a sign-in starts it.
+
+        True on a KAS session, where that message is the one trigger
+        (``AcpSessionHandle.want_mcp_sign_in_named``). A provider with no such
+        trigger answers False.
         """
         return False
 

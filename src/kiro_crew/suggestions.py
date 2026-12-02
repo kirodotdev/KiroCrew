@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.background_failure_log import log_background_failure
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard.chat_title import _ui_language
@@ -294,7 +295,14 @@ async def generate_suggestions(state: DashboardState, *, ui_language: str) -> li
 
 
 async def refresh_suggestions(state: DashboardState, cache: SuggestionsCache) -> None:
-    """Background task: regenerate suggestions."""
+    """Background task: regenerate suggestions.
+
+    Not while Kiro's per-user rate limit is in force: the cache is left as it is
+    (a failed call would hold an empty set for the whole interval), so the welcome
+    screen keeps the cached set or its own cards, and the next request asks again.
+    """
+    if user_rate_limit_pauses_background(state.sessions):
+        return
     async with cache._lock:
         try:
             language = await asyncio.to_thread(_ui_language)

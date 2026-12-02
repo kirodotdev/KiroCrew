@@ -1,4 +1,4 @@
-"""The Discord settings API: ``GET``/``PUT /api/discord/config``.
+"""The Discord settings API: ``GET``/``PUT /api/discord/config``, ``GET /api/discord/intents``.
 
 The bot token lives in config_dir/.env as DISCORD_BOT_TOKEN (0600), with
 config.json's discord.bot_token as a legacy fallback. Non-secret config
@@ -142,6 +142,37 @@ async def api_discord_config_get(request: web.Request) -> web.Response:
             "session_folder": dc.session_folder,
             "install_url": install_url,
             "install_url_dm_only": install_url_dm_only,
+        }
+    )
+
+
+async def api_discord_intents_get(request: web.Request) -> web.Response:
+    """GET /api/discord/intents — whether the app's Message Content intent is on.
+
+    A route of its own rather than a field of ``GET /api/discord/config``: it
+    waits on Discord (up to the probe's timeout), and the config read must stay
+    fast for the panel and for ``kirocrew doctor``'s 2-second liveness read.
+    The stored token authenticates one read-only call; it is never returned.
+    ``error`` is the probe's short reason (a status code or an exception type).
+    """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "discord.intents.read")
+    if owner_denied is not None:
+        return owner_denied
+    from kiro_crew.config.loader import CRED_DISCORD_BOT_TOKEN, KiroCrewConfig  # noqa: F811
+    from kiro_crew.discord import intent_probe
+
+    cfg = KiroCrewConfig.load()
+    # Off-loop and without propagation, as the config read above.
+    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    token = creds.get(CRED_DISCORD_BOT_TOKEN, "") or cfg.discord.bot_token
+    grants = await intent_probe.cached_intent_grants(token)
+    return web.json_response(
+        {
+            "message_content": grants.message_content,
+            "application_id": grants.application_id,
+            "error": grants.error[:80],
         }
     )
 

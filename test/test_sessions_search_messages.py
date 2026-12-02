@@ -59,6 +59,19 @@ async def test_each_matching_message_is_listed_with_its_index_and_role(tmp_path)
     assert "retry budget" in row["hits"][1]["snippet"]
 
 
+async def test_a_hit_the_snippet_cap_cuts_still_ends_in_an_ellipsis(tmp_path):
+    phrase = "deploy the staging cluster then run the smoke tests against it"
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("alpha", "user", "release notes. " * 6 + phrase + " before Friday." * 12)
+
+    _, body = await _get(log, "q=" + phrase.replace(" ", "+"))
+
+    snippet = body["results"][0]["hits"][0]["snippet"]
+    assert phrase in snippet
+    assert len(snippet) <= 240
+    assert snippet.endswith("…"), snippet[-30:]
+
+
 async def test_the_role_filter_keeps_only_that_speaker(tmp_path):
     log = ConversationLog(base_dir=tmp_path)
     log.append("alpha", "user", "what about kiwi")

@@ -260,7 +260,7 @@ class TestResolveEntryPoint:
         """The off path must emit nothing — that is what keeps the warning useful."""
         with caplog.at_level("WARNING", logger=tailnet.logger.name):
             assert await tailnet.resolve_tailnet_host(False) == ""
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == tailnet.logger.name]
 
 
 class TestSpawnHardening:

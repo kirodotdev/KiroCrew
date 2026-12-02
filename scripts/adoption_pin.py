@@ -57,7 +57,7 @@ from typing import Any
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "src"))
 
-from kiro_crew.apps import audit_sdk, backend_sdk  # noqa: E402
+from kiro_crew.apps import agent_mcp_policy_entry, audit_sdk, backend_sdk  # noqa: E402
 from kiro_crew.apps import builtin_adoption_fetch as fetch  # noqa: E402
 from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL  # noqa: E402
 from kiro_crew.apps.builtin_adoption_baseline import (  # noqa: E402
@@ -74,14 +74,17 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     _PINS_PATH,
     _REPOSITORY_RE,
     DELETED_COPY_KEY,
+    LEGACY_SLOT_KEY_PREFIXES_KEY,
     AdoptionPin,
     parse_adoption_pins,
 )
+from kiro_crew.apps.core_route_grants import entry_grants_route  # noqa: E402
+from kiro_crew.dashboard.handlers import gateway_cutover  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
-#: (app-kit-platform.md §32a, §32b, §36, §40). An app reads them as ``ctx.<seam>`` or
-#: feature-detects them with ``getattr(<context>, "<seam>", None)``.
+#: (app-kit-platform.md §32a, §32b, §36, §40, §48, §49, §50). An app reads them as
+#: ``ctx.<seam>`` or feature-detects them with ``getattr(<context>, "<seam>", None)``.
 _CONTEXT_SEAMS = {
     "turns": 2,
     "untrusted": 2,
@@ -92,6 +95,30 @@ _CONTEXT_SEAMS = {
     "chat_slots": 7,
     "webhook_source": 7,
     "verified_download": 20,
+    "appearance_packs": 21,
+    "skills_dir": 22,
+    "is_restricted_session": 22,
+    "refresh_agents": 22,
+    "mcp_inventory": 25,
+    "data_home": 26,
+    "model_list": 26,
+    "agent_roster": 26,
+    "entry_point_admission": 26,
+    "start_sandboxed_child": 29,
+    "is_local_internal_caller": 31,
+    "github_cli": 32,
+    "aws_cli": 33,
+}
+
+#: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
+#: entry must start in to name them and the level that serves them (app-kit-platform.md
+#: §52). An entry in that namespace that admits one is a use of its level; a broad entry
+#: (``/api``, ``*``) names no such route and is not.
+_HOST_ROUTE_NAMESPACE = "/api/gateway"
+_HOST_ROUTE_LEVELS = {
+    gateway_cutover.POINTER_PATH: 34,
+    gateway_cutover.CUTOVER_PATH: 34,
+    gateway_cutover.LEASE_PATH: 34,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -131,6 +158,16 @@ _AUDIT_METHOD_LEVELS = dict(audit_sdk.METHOD_LEVELS)
 _AUDIT_METHOD = (
     re.compile(r"\b(%s)\b" % "|".join(re.escape(name) for name in sorted(_AUDIT_METHOD_LEVELS)))
     if _AUDIT_METHOD_LEVELS
+    else None
+)
+
+#: The ``agent_mcp_policy.json`` entry keys published after the file itself
+#: (``agent_mcp_policy_entry.POLICY_KEY_LEVELS``). The app's code writes the file at run
+#: time, so a key counts wherever a scanned file holds it as a word.
+_POLICY_KEY_LEVELS = dict(agent_mcp_policy_entry.POLICY_KEY_LEVELS)
+_POLICY_KEY = (
+    re.compile(r"\b(%s)\b" % "|".join(re.escape(name) for name in sorted(_POLICY_KEY_LEVELS)))
+    if _POLICY_KEY_LEVELS
     else None
 )
 
@@ -186,12 +223,17 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     ``credentialMasks``, a shortcut's ``platformAccelerators`` and
     ``contributes.memoryProviders`` at level 8, and at level 10
     ``permissions.chatLaunch`` and any ``credentialMasks`` again, where the agent tool
-    gate fences an installed app's masks as it fences the built-ins'), the context
+    gate fences an installed app's masks as it fences the built-ins', a page's
+    ``opensPathParam`` at level 21, ``permissions.mcpInventory`` at level 25,
+    ``permissions.sandboxedChildren`` at level 29, ``permissions.githubCli`` at level
+    32, ``permissions.awsCli`` at level 33 and a ``permissions.api`` entry that admits
+    a host route a later level serves, at that level), the context
     seams any non-test ``.py`` file reaches, the backend SDK package (level 7) any of
     them names, and, once one of them names the package, each backend SDK name or
     keyword published above level 7 that any of them mentions, at that name's level,
     and each audit writer method published after ``record`` that any of them
-    mentions, at its level. A miss lets a pin adopt on a host without the seam, so the
+    mentions, at its level, and each ``agent_mcp_policy.json`` entry key published
+    after the file that any of them mentions, at its level. A miss lets a pin adopt on a host without the seam, so the
     scan errs wide: a false hit only asks for a higher ``--min-sdk-level``.
     """
     raw = json.loads((tree / "app.json").read_text(encoding="utf-8"))
@@ -213,12 +255,27 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         isinstance(entry, str) and entry.strip().startswith(EXACT_API_ENTRY_MARK) for entry in api
     ):
         uses["app.json permissions.api exact entry"] = 7
+    if isinstance(api, list) and any(
+        isinstance(entry, str)
+        and not entry.strip().startswith(EXACT_API_ENTRY_MARK)
+        and "*" in entry.strip().split("/")[:-1]
+        for entry in api
+    ):
+        uses["app.json permissions.api one-segment wildcard"] = 23
+    for route, route_level in _HOST_ROUTE_LEVELS.items():
+        if isinstance(api, list) and any(
+            isinstance(entry, str) and entry_grants_route(entry, route, _HOST_ROUTE_NAMESPACE)
+            for entry in api
+        ):
+            uses[f"app.json permissions.api {route}"] = route_level
     if permissions.get("chatSlots") is True:
         uses["app.json permissions.chatSlots"] = 7
     if permissions.get("desktopCapabilities"):
         uses["app.json permissions.desktopCapabilities"] = 7
     if permissions.get("webhookSource") is True:
         uses["app.json permissions.webhookSource"] = 7
+    if permissions.get("mcpInventory") is True:
+        uses["app.json permissions.mcpInventory"] = 25
     if isinstance(masks, list) and any(isinstance(m, str) and m.endswith("/") for m in masks):
         uses["app.json credentialMasks directory"] = 8
     desktop = raw.get("desktop")
@@ -237,6 +294,18 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json credentialMasks tool gate"] = 10
     if "chatLaunch" in permissions:
         uses["app.json permissions.chatLaunch"] = 10
+    ui = raw.get("ui")
+    pages = ui.get("pages") if isinstance(ui, dict) else None
+    if isinstance(pages, list) and any(
+        isinstance(p, dict) and "opensPathParam" in p for p in pages
+    ):
+        uses["app.json ui.pages opensPathParam"] = 21
+    if permissions.get("sandboxedChildren") is True:
+        uses["app.json permissions.sandboxedChildren"] = 29
+    if isinstance(permissions.get("githubCli"), list) and permissions["githubCli"]:
+        uses["app.json permissions.githubCli"] = 32
+    if isinstance(permissions.get("awsCli"), list) and permissions.get("awsCli"):
+        uses["app.json permissions.awsCli"] = 33
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)
@@ -256,6 +325,10 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
             if _AUDIT_METHOD is not None:
                 for match in _AUDIT_METHOD.finditer(source):
                     uses[f"ctx.audit.{match.group(1)}"] = _AUDIT_METHOD_LEVELS[match.group(1)]
+            if _POLICY_KEY is not None:
+                for match in _POLICY_KEY.finditer(source):
+                    key = match.group(1)
+                    uses[f"agent_mcp_policy.json {key}"] = _POLICY_KEY_LEVELS[key]
     if _BACKEND_SDK_MODULE in uses:
         for name in sorted(later_sdk_names):
             uses[f"{_BACKEND_SDK_MODULE}.{name}"] = _BACKEND_SDK_LATER_NAMES[name]
@@ -475,7 +548,24 @@ def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
     }
     if deleted_copy is not None:
         row[DELETED_COPY_KEY] = deleted_copy
+    prefixes = pin.legacy_slot_key_prefixes or _current_legacy_slot_key_prefixes(pin.name)
+    if prefixes:
+        row[LEGACY_SLOT_KEY_PREFIXES_KEY] = list(prefixes)
     return row
+
+
+def _current_legacy_slot_key_prefixes(name: str) -> tuple[str, ...]:
+    """The legacy slot-key prefixes *name*'s current row carries, or ``()``.
+
+    Written by hand, never measured, so a recompute at a new commit carries them from
+    the row it replaces. A name with no row, or no readable table, has none.
+    """
+    try:
+        document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    pin = parse_adoption_pins(document).get(name)
+    return pin.legacy_slot_key_prefixes if pin is not None else ()
 
 
 def _draft_pin(

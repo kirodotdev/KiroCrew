@@ -359,6 +359,36 @@ def test_agent_spec_mcp_command_that_no_longer_exists(world, tmp_path):
     assert "Reinstall" in f["fix"]["steps"][0]
 
 
+def test_a_stale_side_chat_spec_is_kiro_crews_not_another_tools(world, tmp_path):
+    from kiro_crew.dashboard.side_readonly_spec import OWNER_MARKER
+
+    gone = str(tmp_path / "previous-install" / "bin" / "kirocrew")
+    spec = {
+        "name": "kirocrew--readonly",
+        "description": f"{OWNER_MARKER} of 'kirocrew'; generated on every side turn, do not edit.",
+        "mcpServers": {"kirocrew-core": {"command": gone}},
+    }
+    (world["agents"] / "kirocrew--readonly.json").write_text(json.dumps(spec))
+    f = _run(world)["agent_spec_dead_paths"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["dead"] == [
+        {
+            "spec": "kirocrew--readonly.json",
+            "managed": False,
+            "derived": True,
+            "server": "kirocrew-core",
+            "where": "command",
+            "path": gone,
+        }
+    ]
+    assert f["fix"]["steps"] == [
+        "Run `kirocrew doctor`; it removes a stale read-only side chat spec, "
+        "and the next side chat turn writes it again."
+    ]
+    # A probe only reports: the file is still there for doctor or the sweep.
+    assert (world["agents"] / "kirocrew--readonly.json").exists()
+
+
 def test_a_server_the_default_agent_left_out_for_a_missing_program_is_named(world):
     from kiro_crew import mcp_dropped_servers
 

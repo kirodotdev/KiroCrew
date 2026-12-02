@@ -2,14 +2,17 @@
  * Settings -> Remote Crew -> Add Crew -> Set up a new Crew: the two cards of the
  * built-in EC2 launcher, the AWS prerequisites checklist (with the account inputs
  * it probes) and the launch form. Presentational only: `RemoteCrewPanel.tsx`
- * owns every value and callback, so the form keeps its state while the Add Crew
- * modal closes and reopens.
+ * owns every form value and callback (the launch form reads only the connection
+ * flag itself), so the form keeps its state while the Add Crew modal closes and
+ * reopens.
  */
 import type { UseQueryResult } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
 import { AlertTriangle, Check, CheckCircle, ChevronDown, Copy, ExternalLink, RefreshCw, Rocket } from 'lucide-react'
 import { ApiError, type CloudIdentity, type CloudPreflight } from '../../api/client'
 import { Card, Btn } from '../../components/ui'
+import { useConnected } from '../../hooks/useConnected'
+import { offlineProps } from '../../utils/offline'
 import ErrorNotice from '../../components/ErrorNotice'
 import { parseErrorCode, parseErrorField, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
@@ -313,6 +316,9 @@ export function LaunchFormCard({
   // which is the same account this launches into.
   // A tier and a custom type are one choice: picking either clears the other.
   const pickTier = (k: SizeTier['key']) => { setCustomType(''); setSizeKey(k) }
+  // Launching writes to the gateway, so both launch buttons are refused while
+  // the dashboard is offline. The form's own choices stay live.
+  const online = useConnected()
   return (
     <Card>
       <div className="text-text font-medium mb-3">{i18nT('pages.settings.remoteCrewPanel.new_cloud_crew')}</div>
@@ -525,14 +531,18 @@ export function LaunchFormCard({
       </div>
 
       <div className="mt-4 flex items-center gap-3 flex-wrap">
-        <Btn primary onClick={launchBuiltin} disabled={!launchReady || alreadyLaunched}>
+        <Btn primary onClick={launchBuiltin} disabled={!launchReady || alreadyLaunched || !online}
+          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.remoteCrewPanel.launch'))}>
           <Rocket className="lucide-inline" /> {launching ? i18nT('pages.settings.remoteCrewPanel.launching') : i18nT('pages.settings.remoteCrewPanel.launch')}
         </Btn>
         {/* After a launch, Launch stays off for the same settings; this is
             the explicit way to start a second crew with them. It sends the
             launch itself, as its label says. */}
         {alreadyLaunched && !launching && !setupRunning && (
-          <Btn onClick={launchBuiltin} disabled={!launchReady}>{i18nT('pages.settings.remoteCrewPanel.launch_another')}</Btn>
+          <Btn onClick={launchBuiltin} disabled={!launchReady || !online}
+            {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.remoteCrewPanel.launch_another'))}>
+            {i18nT('pages.settings.remoteCrewPanel.launch_another')}
+          </Btn>
         )}
         {launchFailed && !launching ? (
           /* No hand-off: the subnet and sign-in choice this retry will send

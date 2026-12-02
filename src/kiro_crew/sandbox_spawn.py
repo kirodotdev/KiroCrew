@@ -255,9 +255,12 @@ def unconfined_live_agent_pid(pids: "Iterable[int]") -> int | None:
     while the hazard is a process already running. This asks about the processes.
 
     Reuses the platform predicates ``member_memory_auth`` uses for the same
-    question rather than inventing a second answer: on Linux a confined child
-    holds different user/mount namespaces than the gateway, so MATCHING
-    namespaces mean unconfined; on macOS Seatbelt membership is read directly.
+    question rather than inventing a second answer, though the owner check adds
+    a mount-only fallback on kernels without user namespaces that this predicate
+    deliberately does not use (an unreadable namespace stays unconfined here).
+    On Linux a confined child holds different user/mount namespaces than the
+    gateway, so MATCHING namespaces mean unconfined; on macOS Seatbelt
+    membership is read directly.
     Both return ``None`` when the answer cannot be read, and an unreadable
     process counts as UNCONFINED -- "cannot verify" is not "is confined".
 

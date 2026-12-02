@@ -657,6 +657,30 @@ class TestSubscribeCountsAsAPageThatRefills:
         assert self._flag_after("window.kirocrew.subscribe('boards', 'not a function');") is False
 
 
+@pytest.mark.parametrize(
+    ("page", "refills"),
+    [
+        ('<style>pre { white-space: pre }</style><pre data-dashboard-field="boards"></pre>', True),
+        ('<pre data-dashboard-field="boards"></pre><script>void 0;</script>', False),
+        ('<img src="x" onerror="void 0"><pre data-dashboard-field="boards"></pre>', False),
+    ],
+)
+def test_a_page_with_no_script_of_its_own_takes_refills(page: str, refills: bool) -> None:
+    """Every value a page with no script shows is a bound cell the refill fills, so its
+    beacon says it takes refills and a field write keeps the open document (and the
+    reader's scroll position). A page with script of its own still answers the probe.
+
+    Runs the host scripts the COMPOSED document puts before the page, so the test is
+    about what :func:`dashboard_frame.compose` chose for this page.
+    """
+    doc = dashboard_frame.compose(page, _read())
+    head = doc[: doc.index(f"</script>\n{page}\n")]
+    probe = head[head.rindex("<script>") + len("<script>") :]
+    flag = f"window[{dashboard_frame._REFILL_FLAG!r}]"
+    calls = _run(dashboard_frame._BOOTSTRAP_JS + "\n" + probe, _read(), f"__calls.push({flag});")
+    assert calls[-1] is refills
+
+
 def test_a_patch_naming_a_field_missing_dims_the_cell_it_carried_forward() -> None:
     """A patch merges the fields it did not move, so the old value is still in
     ``fields``. With no band, ``missing`` is the only thing that can dim it."""

@@ -75,6 +75,7 @@ EXPECTED = frozenset(
         "/api/slack/code-channel-agents",
         "/api/slack/channels",
         "/api/discord/config",
+        "/api/discord/intents",
         "/api/telegram/config",
         "/api/webex/config",
         "/api/imessage/config",

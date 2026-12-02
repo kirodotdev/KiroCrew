@@ -358,6 +358,18 @@ def plain_http_headers_refused(url: str) -> bool:
     )
 
 
+def declares_session_label(entry: Any) -> bool:
+    """Whether an MCP server *entry* opts into the per-session label (only a literal ``true``).
+
+    The gateway's declaration census (``mcp_gateway.folder_use``) reads the opt-in
+    the way every harness does (``acp.session_label``), so an opted-in server is
+    never pooled: a shared backend could carry no session's label.
+    """
+    from kiro_crew.acp.session_label import declares_session_label as _declares
+
+    return _declares(entry)
+
+
 def stamp_session_label(entry: dict[str, Any], label: str) -> dict[str, Any]:
     """*entry* (an MCP server entry the caller owns) carrying *label* as its session label.
 

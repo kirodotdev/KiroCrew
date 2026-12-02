@@ -271,9 +271,10 @@ def crew_blocks(sources: Any, blocks: Any, omitted: int) -> tuple[list[list[Any]
                 continue
             name = _as_str(source.get("kind"))
             chars = max(0, _as_int(source.get("chars")))
-            if name and _keyable(name) and name in index:
+            keyed = bool(name) and _keyable(name)
+            if keyed and name in index:
                 out[index[name]][1] = min(out[index[name]][1] + chars, MAX_COUNT)
-            elif name and _keyable(name) and len(out) < BLOCKS_PER_TURN:
+            elif keyed and len(out) < BLOCKS_PER_TURN:
                 index[name] = len(out)
                 out.append([name, min(chars, MAX_COUNT)])
             else:

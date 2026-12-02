@@ -597,6 +597,9 @@ def _log_query_token_refused(request: web.Request, user_id: str, reason: str) ->
     never logged.
     """
     _log_auth(request, user_id, "query_token_rejected", reason)
+    # The path is decoded from the URL, so a ``%0D%0A`` (or ``%E2%80%A8``) in a
+    # crafted link would otherwise start a forged-looking line in gateway.log;
+    # ``%r`` escapes every line breaker ``str.splitlines`` honours.
     logger.info(
-        "dashboard link refused (%s); trying the session cookie on %s", reason, request.path
+        "dashboard link refused (%s); trying the session cookie on %r", reason, request.path
     )

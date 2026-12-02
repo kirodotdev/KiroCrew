@@ -10,6 +10,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from cron_gateway_integration_helpers import (
     _make_command_job,
     _make_gw,
@@ -111,6 +112,7 @@ class TestScriptExecution:
                 return_value={"status": "done", "message": "CR merged"},
             ),
             patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=None),
+            inline_cron_gate_pool(),
             patch("kiro_crew.slack.gateway.sel"),
         ):
 
@@ -469,6 +471,7 @@ class TestFireTimeGatesScriptAndMessage:
             patch("kiro_crew.mcp_cron._vet_cron_capability_governance", return_value=cap),
             patch("kiro_crew.mcp_cron.resolve_script_path", return_value=("/tmp/x.py", "run")),
             patch("kiro_crew.mcp_cron._vet_script_file", return_value=script_vet) as mock_vet_file,
+            inline_cron_gate_pool(),
             patch("kiro_crew.slack.gateway.sel") as mock_sel,
         ):
 
@@ -557,6 +560,7 @@ class TestFireTimeGatesScriptAndMessage:
         with (
             patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
             patch("kiro_crew.mcp_cron._vet_cron_capability_governance", return_value=cap),
+            inline_cron_gate_pool(),
             patch("kiro_crew.slack.gateway.sel") as mock_sel,
         ):
 

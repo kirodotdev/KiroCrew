@@ -985,5 +985,12 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
             merged.append(s)
     payload: dict[str, Any] = {"sites": merged, "configured": True}
     if errors:
-        payload["profile_errors"] = errors[:10]
+        # The listing names at most ten failing profiles; past that it says
+        # how many more it left out, so a dropped profile is never silent.
+        named = errors[:10]
+        more = len(errors) - len(named)
+        if more > 0:
+            noun = "profile is" if more == 1 else "profiles are"
+            named.append(f"{more} more failing {noun} not listed")
+        payload["profile_errors"] = named
     return 200, payload

@@ -682,7 +682,7 @@ _MUST_IGNORE = {
     "deeper attribute of the facade": (f"patch('{_HANDLERS}.web.get', create=True)", None),
     "relative import elsewhere": (
         "from .. import handlers\npatch.object(handlers, '_emit_sse', create=True)",
-        "kiro_crew.apps.builtins.spec_builder.tests",
+        "kiro_crew.apps.builtins.other_app.tests",
     ),
 }
 

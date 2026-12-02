@@ -89,7 +89,6 @@ describe('Windows gateway paths show their file name (#14581)', () => {
     'pages/chat/FolderPanel.tsx',
     'hooks/usePanelTabs.ts',
     'components/ChatInput.tsx',
-    'apps/spec-builder/components/ProjectPicker.tsx',
     'apps/fileMenuContributions.tsx',
     'app-sdk/messageRenderers.tsx',
   ])('%s derives file names through pathBasename only', (rel) => {

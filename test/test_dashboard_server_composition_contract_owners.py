@@ -841,7 +841,10 @@ async def test_the_workflow_service_hooks_redact_announce_and_authorize(
         "gateway_prompt_kind": "workflow_followup",
         "extra_meta": {"workflow_run_id": "run-1"},
     }
-    assert slot.enqueue_or_run_prompt.call_args.args[1].keywords == {"_synthetic_payload": True}
+    assert slot.enqueue_or_run_prompt.call_args.args[1].keywords == {
+        "_synthetic_payload": True,
+        "_text_injected": True,
+    }
     state.push_slots_update.assert_called_once_with()
     assert state._background_tasks == set()
 

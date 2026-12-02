@@ -13,10 +13,11 @@ from pathlib import Path
 
 from kiro_crew.on_loop_db import STORE_STRICT_ENV, OnLoopDBGuard
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.sqlite_wal import enable_wal
 
 from .._sqlite_compat import fts5_cjk_match_groups, fts5_segment_for_index, sqlite3  # noqa: F401
-from ..sqlite_quarantine import (
+from ..sqlite_quarantine import (  # noqa: F401 - SidecarNotMovable is re-exported
     SidecarNotMovable,
     is_damaged_database_error,
     quarantine_sqlite_file,
@@ -342,8 +343,11 @@ class KnowledgeStore:
         created. The old file is kept, never deleted, and one warning names it,
         in the log and on :attr:`warnings` for the dashboard. When its
         ``-wal`` or ``-journal`` will not move, nothing moves and the error is
-        raised: a new library would overwrite those pages. Any other error --
-        a locked, busy, read-only or full database -- is raised unchanged.
+        raised: a new library would overwrite those pages. When the file itself
+        will not move (another program keeps it open on Windows), it stays in
+        place with its ``-wal`` and ``-journal``, one warning names it, and the
+        error is raised. Any other error -- a locked, busy, read-only or full
+        database -- is raised unchanged.
         """
         try:
             return cls(db_path)
@@ -353,7 +357,7 @@ class KnowledgeStore:
             reason = str(exc)
         try:
             moved = quarantine_sqlite_file(Path(db_path), data_sidecars_must_move=True)
-        except SidecarNotMovable as exc:
+        except OSError as exc:
             logger.warning(
                 "knowledge: %s is damaged (%s) and was kept in place, not replaced: %s",
                 db_path,
@@ -406,7 +410,7 @@ class KnowledgeStore:
             # cannot be read as the start of the query string. journal_mode is
             # left alone: a read-only connection may not change it, and a WAL
             # file is readable as-is.
-            uri = Path(self._db_path).resolve().as_uri() + "?mode=ro"
+            uri = read_only_uri(Path(self._db_path).resolve())
             conn = sqlite3.connect(uri, uri=True, **connect_kwargs)
             if test_mode:
                 conn._owner_ident = threading.get_ident()

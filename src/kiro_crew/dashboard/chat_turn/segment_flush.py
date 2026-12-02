@@ -57,6 +57,7 @@ if TYPE_CHECKING:
         REDACTED_CREDENTIAL_TAG,
         STOP_REASON_CANCELLED,
         STOP_REASON_END_TURN,
+        STOP_REASON_MAX_TURN_REQUESTS,
         STOP_REASON_REFUSAL,
         SYNTHETIC_RECOVERY_KIND,
         DashboardState,
@@ -1352,6 +1353,9 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         turn._recovering_compaction = _recovering_compaction
     elif (
         _stop_reason != STOP_REASON_CANCELLED
+        # A turn cut at the request cap gets its own card in
+        # _turn_ending_chain; an automatic continue would spend another cap.
+        and _stop_reason != STOP_REASON_MAX_TURN_REQUESTS
         and not turn._produced_visible_output
         and not turn._terminal_directive_applied
         and not _refusal_reasons

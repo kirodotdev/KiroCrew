@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from platform_compat_coverage_helpers import _Fn
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat as pc
 from kiro_crew import platform_compat_links as pcl
 
@@ -159,3 +160,28 @@ class TestUnlinkWithin:
         _kernel32(monkeypatch, SetFileInformationByHandle=_Fn(lambda *_args: 0))
         with pytest.raises(OSError):
             pcl._win_unlink_within(1, "a")
+
+
+@requires_symlinks
+@pytest.mark.skipif(
+    pc.IS_WINDOWS,
+    reason="3.12's own resolve() returns this loop unrefused on CI's windows-2025 runner image",
+)
+def test_a_symlink_loop_refuses_on_every_interpreter_and_a_missing_leaf_still_resolves(
+    tmp_path: Path,
+) -> None:
+    """3.13+ returns a loop from non-strict ``resolve()``; the helper refuses it as 3.12 did."""
+    (tmp_path / "a").symlink_to("b")
+    (tmp_path / "b").symlink_to("a")
+    with pytest.raises(RuntimeError, match="Symlink loop from"):
+        pc.resolve_refusing_loops(tmp_path / "a" / "child")
+    missing = tmp_path / "not-yet" / "app.json"
+    assert pc.resolve_refusing_loops(missing) == missing.resolve()
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    assert pc.resolve_refusing_loops(tmp_path / "link") == (tmp_path / "real").resolve()
+    windows_loop = OSError(errno.EINVAL, "loop")
+    windows_loop.winerror = 1921  # type: ignore[attr-defined]
+    assert pc.is_symlink_loop_error(OSError(errno.ELOOP, "loop"))
+    assert pc.is_symlink_loop_error(windows_loop)
+    assert not pc.is_symlink_loop_error(OSError(errno.ENOENT, "missing"))

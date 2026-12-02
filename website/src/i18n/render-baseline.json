@@ -106,11 +106,6 @@
       "layout": 0,
       "latent": 0
     },
-    "design-critique": {
-      "text": 138,
-      "layout": 0,
-      "latent": 0
-    },
     "issue-radar": {
       "text": 2,
       "layout": 0,
@@ -146,23 +141,8 @@
       "layout": 0,
       "latent": 0
     },
-    "papyrus": {
-      "text": 0,
-      "layout": 0,
-      "latent": 0
-    },
     "crew-companion": {
       "text": 0,
-      "layout": 0,
-      "latent": 0
-    },
-    "md-notebook": {
-      "text": 0,
-      "layout": 0,
-      "latent": 0
-    },
-    "worlds": {
-      "text": 222,
       "layout": 0,
       "latent": 0
     },

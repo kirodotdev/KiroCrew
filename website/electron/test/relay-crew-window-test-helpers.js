@@ -123,11 +123,29 @@ function fakeDeps() {
     focus() { this.calls.push("focus"); this.focused += 1; }
     close() { this.destroyed = true; this.emit("closed"); }
   }
+  // A pop-out window main builds from a page's window open (`createWindow`).
+  const popoutWindows = [];
+  class BrowserWindow extends EventEmitter {
+    constructor(options) {
+      super();
+      this.options = options;
+      this.webContents = options.webContents;
+      this.visible = options.show === true;
+      this.minimized = false;
+      this.destroyed = false;
+      popoutWindows.push(this);
+    }
+    isVisible() { return this.visible; }
+    isMinimized() { return this.minimized; }
+    isDestroyed() { return this.destroyed; }
+    destroy() { this.destroyed = true; this.emit("closed"); }
+  }
   return {
-    ses, logs, opened, views, windows,
+    ses, logs, opened, views, windows, popoutWindows,
     deps: {
       WebContentsView,
       BaseWindow,
+      BrowserWindow,
       session: { fromPartition: (name) => { ses.partitions.push(name); return ses; } },
       shell: { openExternal: (url) => { opened.push(url); return Promise.resolve(); } },
       log: (m) => logs.push(m),

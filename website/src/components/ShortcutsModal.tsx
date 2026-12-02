@@ -56,6 +56,18 @@ export function useShortcutPrefs() {
   const [macCtrl, setMacCtrl] = useState(() => safeGetItem(MAC_CTRL_DIGITS_KEY) !== '0')
   const [saveError, setSaveError] = useState<string | null>(null)
 
+  // The other surface using this hook (the Alt+K modal opens over Settings →
+  // Shortcuts) saves through the same keys and fires the same event: re-read
+  // the stored values so both switches show what is stored.
+  useEffect(() => {
+    const onChange = () => {
+      setEnabled(safeGetItem(SHORTCUTS_ENABLED_KEY) !== '0')
+      setMacCtrl(safeGetItem(MAC_CTRL_DIGITS_KEY) !== '0')
+    }
+    window.addEventListener(SHORTCUTS_ENABLED_EVENT, onChange)
+    return () => window.removeEventListener(SHORTCUTS_ENABLED_EVENT, onChange)
+  }, [])
+
   const save = (key: string, v: boolean, apply: (v: boolean) => void) => {
     if (!savePrefExplicitly(key, v ? '1' : '0')) {
       setSaveError(i18nT('components.shortcutsModal.save_refused'))

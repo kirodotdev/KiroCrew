@@ -253,8 +253,9 @@ async def set_model_target(
         # the generation inside that window would store a value the rollback
         # then invalidates, and the next turn would silently drop the pick.
         # Nothing awaits between here and the store below, so this check
-        # holds until the pick is recorded.
-        if slot._model_pick_lock.locked():
+        # holds until the pick is recorded. The generation is shared by every tab
+        # on the conversation, so a picker running through any of them counts.
+        if _picker_in_flight(state, slot):
             raise _target_busy_error()
         # The effort dropdown holds the per-session switch lock across its
         # commit, its live push and any rollback. A level captured inside that
@@ -447,18 +448,26 @@ def model_switch_deferred(state: "DashboardState", slot: "_ChatSlot") -> str:
     deferred reset: a queued ``session_set_model`` pick and an Issue Radar crew's
     triage switch. Two reasons, both about a switch the next turn would not see:
 
-    * a model-picker switch is mid-transaction -- its pick generation is
-      provisional and may still roll back, so the next turn start decides against
-      the settled generation;
+    * a model-picker switch is mid-transaction through any tab on the
+      conversation -- its pick generation is provisional and may still roll back,
+      so the next turn start decides against the settled generation;
     * another slot drives the same session and has a turn in flight (or is
       cold-starting it) -- a commit now would reset nothing that turn can see, since
       get_or_create attaches to that session on its old model.
     """
-    if slot._model_pick_lock.locked():
+    if _picker_in_flight(state, slot):
         return "picker in flight"
     if _another_alias_is_mid_turn(state, slot):
         return "alias mid-turn"
     return ""
+
+
+def _picker_in_flight(state: "DashboardState", slot: "_ChatSlot") -> bool:
+    """Whether a model-picker transaction holds the pick lock of any tab sharing *slot*'s pick."""
+    # Imported here: an owner's module-level name is served by the session_control facade.
+    from kiro_crew.dashboard.transcript_binding import binding_tabs
+
+    return any(tab._model_pick_lock.locked() for tab in binding_tabs(state, slot))
 
 
 def arm_model_switch_reset(state: "DashboardState", slot: "_ChatSlot") -> None:
@@ -467,12 +476,17 @@ def arm_model_switch_reset(state: "DashboardState", slot: "_ChatSlot") -> None:
     Armed only when a session can still be on the old model: one already
     registered, or an eager spawn in flight that may register one before
     get_or_create. With neither, get_or_create cold-starts on the new model, and
-    an armed reset would tear that session down at turn end for nothing.
+    an armed reset would tear that session down at turn end for nothing. Armed for
+    every tab holding *slot*'s binding, as a project change is: they share the
+    model and the session, so a peer left unarmed would reuse it on the old model.
     """
+    from kiro_crew.dashboard.transcript_binding import binding_tabs
+
     key = effective_session_key(slot)
     eager = slot._eager_spawn_task
     if state.sessions.get_provider(key) is not None or (eager is not None and not eager.done()):
-        slot._pending_reset_history_key = slot._pending_reset_history_key or key
+        for tab in binding_tabs(state, slot):
+            tab._pending_reset_history_key = tab._pending_reset_history_key or key
 
 
 async def apply_deferred_model_switch(
@@ -505,9 +519,10 @@ async def apply_deferred_model_switch(
     available — no ACP provider, an unrepresentable target, a failed call, or a
     model the account cannot run, where the cold start's withheld-pin handling
     is the surface that tells the user. A session still busy — another alias
-    mid-turn, or a picker transaction holding ``_model_pick_lock`` — keeps the
-    pick deferred for a later boundary; the committed ``slot.model`` is what
-    any cold start reads meanwhile, so a restart loses nothing.
+    mid-turn, a picker transaction holding any tab's ``_model_pick_lock``, or a
+    channel turn holding the session's turn lease — keeps the pick deferred for
+    a later boundary; the committed ``slot.model`` is what any cold start reads
+    meanwhile, so a restart loses nothing.
 
     ``session_lock_held`` is passed by ``turn_admission``, which has ALREADY
     taken ``slot_switch_session_lock(session_key)`` for its cold start: that
@@ -538,13 +553,15 @@ async def apply_deferred_model_switch(
     # circular import: chat_handlers imports this module at module level.
     from kiro_crew.dashboard.chat_handlers import (
         AcpModelUnavailable,
+        AcpProvider,
         _broadcast_context_reset,
         _sync_served_model,
+        _take_turn_lease,
         _try_live_model_switch,
         subagents_attached_async,
     )
 
-    if slot._model_pick_lock.locked() or _another_alias_is_mid_turn(state, slot):
+    if _picker_in_flight(state, slot) or _another_alias_is_mid_turn(state, slot):
         logger.info("Slot %s deferred model switch waits: session still busy", slot.key)
         return False
     # The marker is NOT cleared here. Everything below can be cancelled at the
@@ -589,6 +606,21 @@ async def apply_deferred_model_switch(
         key = slot._deferred_model_switch_key
         model = slot.model or "auto"
         provider = state.sessions.get_provider(session_key)
+        # The live switch holds the session's turn lease until its reply is in
+        # (_take_turn_lease). Neither dashboard boundary holds it (the tail runs
+        # after its turn released it, the admission before its turn takes it), so
+        # a channel turn may hold it now: the pick then waits, and that turn's
+        # release lands it. A channel-turn landing holds the lease itself.
+        lease_key: str | None = None
+        if isinstance(provider, AcpProvider) and not landing_holds_lease(
+            state.sessions._fold_key(session_key)
+        ):
+            lease_key = await _take_turn_lease(state, session_key)
+            if lease_key is None:
+                logger.info(
+                    "Slot %s deferred model switch waits: a turn holds the session", slot.key
+                )
+                return False
         try:
             # The pick as committed, not ``model``: on KAS ``""`` (Inherited) is no
             # Auto pick and lands by the reset, as the idle pick does.
@@ -610,6 +642,9 @@ async def apply_deferred_model_switch(
                 model,
                 exc_info=True,
             )
+        finally:
+            if lease_key is not None:
+                state.sessions.release(lease_key, wake_queue=True)
     if went_live:
         # The tab can rebind to a different session WHILE the set_model RPC
         # above awaits: a cron tab links to its live runtime through
@@ -797,14 +832,12 @@ def apply_pending_model_pick(state: "DashboardState", slot: "_ChatSlot") -> bool
         return False
     changed = False
     if model is not None:
-        # A fallback serving the session means the wire model differs from the
-        # pin, so an equal pin still needs the session reset, as the picker
-        # treats it.
-        changed = (
-            (slot.model or "") != model
-            or bool(slot._active_fallback_model)
-            or bool(slot._refusal_fallback_primary)
-        )
+        # A fallback serving the session, recorded on any tab sharing the pick,
+        # means the wire model differs from the pin, so an equal pin still needs
+        # the session reset, as the picker treats it.
+        from kiro_crew.dashboard.transcript_binding import fallback_serves_binding
+
+        changed = (slot.model or "") != model or fallback_serves_binding(state, slot)
         slot.model = model
         # A concrete pick answers the routing question, as it does from the picker.
         slot.jev_route = False

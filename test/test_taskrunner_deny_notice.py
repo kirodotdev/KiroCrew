@@ -382,6 +382,8 @@ class _Site:
 
 #: ``task_planner`` denies inline: audit, steer, reject at each site.
 _PLANNER_SITES = (
+    # The agent spec's own PreToolUse hooks, asked first.
+    _Site('"spec_hook_deny"', "host"),
     _Site('error="hook_deny"', "host"),
     _Site('error="no_hook_store"', "host"),
     # An organisation's web ``ask`` (``web_ask_rule``): decomposition has nobody to ask.

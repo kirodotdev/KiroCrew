@@ -648,6 +648,9 @@ def generate_token(
 CONNECTOR_AUDIENCE = "kirocrew-connected-computer"
 #: :func:`validate_token`'s refusal reason for a connector credential.
 CONNECTOR_CREDENTIAL_REASON = "connector credential"
+#: :func:`validate_token`'s refusal reason for a token whose signature does not
+#: verify with this gateway's key.
+INVALID_SIGNATURE_REASON = "invalid signature"
 
 
 def validate_token(token: str, *, use_session_exp: bool = False) -> tuple[bool, str, str]:
@@ -666,7 +669,7 @@ def validate_token(token: str, *, use_session_exp: bool = False) -> tuple[bool, 
         return False, "", "invalid encoding"
     expected = _sign(payload_bytes)
     if not _ct_eq(sig, expected):
-        return False, "", "invalid signature"
+        return False, "", INVALID_SIGNATURE_REASON
     try:
         data = json.loads(payload_bytes)
     except Exception:
@@ -808,7 +811,7 @@ def validate_token_with_app(
     if app_name and not _app_token_live(app_name, _app_issued_at(data)):
         # Refused exactly like a forged token: the caller learns nothing about
         # the app's state, and its SDK re-exchanges the secret as it does today.
-        return False, "", "invalid signature", ""
+        return False, "", INVALID_SIGNATURE_REASON, ""
     return valid, user_id, reason, app_name
 
 

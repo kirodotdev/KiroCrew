@@ -7,6 +7,7 @@
  * data-source-agnostic is what lets the page's state layer move without
  * touching how a filter decides.
  */
+import { crewDisplayName } from '../../components/AgentSelector'
 import { isAssistantMember } from '../../lib/assistantMember'
 import { compareText } from '../../i18n/format'
 
@@ -105,11 +106,12 @@ interface RosterRowLike {
   kiro_agent?: unknown
 }
 
-/** What the roster row RENDERS as its title: the display label when set, the
- *  name otherwise. Sort and search go through the same accessor so the list
- *  the user reads is the list these functions order and narrow. */
+/** What the roster row RENDERS as its title: `crewDisplayName`, so the first
+ *  Bot with no display name reads as its localized name, not its key. Sort and
+ *  search go through the same accessor so the list the user reads is the list
+ *  these functions order and narrow. */
 export function rowLabel(m: RosterRowLike): string {
-  return m.display_name?.trim() || m.name
+  return crewDisplayName(m)
 }
 
 /** The search box's match: a case-insensitive substring of the name, of the
