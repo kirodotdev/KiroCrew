@@ -4037,7 +4037,7 @@ Two more shapes, both MEASURED in a 5x full-suite run on Windows:
   not mean everything the handler *scheduled* has run. `_sse_from_thread` hands the
   terminal `complete`/`failed` event to the loop with `call_soon_threadsafe` from a
   worker thread, so `assert sse.types() == ["complete"]` on the very next line saw `[]`
-  in 1 of 5 runs (`test_auto_research_handlers_coverage`). Wait on the signal the test
+  in 1 of 5 runs. Wait on the signal the test
   asserts on (`await _await_until(lambda: "complete" in sse.types())`), not on the call
   that eventually causes it.
 - **Two clocks: fixtures on one, production on the other.** `NOW = time.time()` at
@@ -5071,16 +5071,12 @@ Side effects that `asyncio.gather` or `as_completed` workers append land in comp
 order; `gather`'s own return list is in argument order and is fine. Compare such output
 as a `set` or `Counter`, or sort it by a total key first.
 
-Three worked examples:
+Two worked examples:
 
 - `test/test_issue_radar_crew_fabric.py::FoldTest::test_items_are_newest_progress_first`
   separates two crew-log millisecond stamps with `_tick()`, a 4 ms sleep.
   `crew_store.fold_fabric` sorts on `last_progress_at` alone, so on a tie the order falls
   back to insertion: the test and the product share the same gap.
-- `test/test_auto_research.py::TestCRUD::test_list_newest_first` sleeps 10 ms between
-  two campaigns and asserts `camps[0]["created_at"] >= camps[1]["created_at"]`. On a tie
-  it passes with the campaigns in either order, and `list_campaigns` orders by
-  `created_at DESC` with no second key.
 - `test/test_session_control_revive.py::test_a_revive_in_the_close_clock_reading_keeps_the_marker`
   has the structure to copy: it freezes the clock so the tie happens on every OS, pins
   the documented tie-break (a resume inside the close's clock reading keeps the `closed`
