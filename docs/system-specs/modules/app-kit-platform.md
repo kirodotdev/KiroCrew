@@ -14453,7 +14453,8 @@ cannot stage through descriptors (Windows) it refuses, as `kirocrew snapshot` do
 `--allow-unpinned-staging`, and so does the export. `export.sessions` is `sessions(cli=False, conversations=False)`, the
 gateway's chat transcripts under `crew/` and, with `cli`, kiro-cli's session files under
 `cli/`: a descriptor-pinned, no-follow walk (a link, a hard link, a FIFO, a file past 64 MiB
-and a tree past 32 levels left out and counted), each file UTF-8 text and redacted
+when inspected or when read, a folder that cannot be opened or listed, and a tree past 32
+levels left out and counted in `leftOut`), each file UTF-8 text and redacted
 (`apps.app_redaction.redacted_for_app`, the pass every app seam uses: the active credential
 policy under `always_scan`, a loaded companion's patterns included, failing closed) before
 it is archived, a member name the redactor would change left out;

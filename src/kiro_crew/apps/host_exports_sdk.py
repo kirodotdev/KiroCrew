@@ -14,8 +14,9 @@ data folder, each a declared permission shown at install (``permissions.hostData
   is redacted every time.
 * ``export.sessions``: :meth:`HostExportsSDK.sessions`, the gateway's chat transcripts
   (``crew/``), and with ``cli=True`` kiro-cli's own session files (``cli/``). Each file is
-  read through a descriptor-pinned, no-follow walk (a link, a hard link, a FIFO or a file
-  past :data:`MAX_FILE_BYTES` is left out), must be UTF-8 text, and is redacted before it
+  read through a descriptor-pinned, no-follow walk (a link, a hard link, a FIFO, a file
+  past :data:`MAX_FILE_BYTES` when inspected or when read, and a folder that cannot be
+  opened or listed are left out and counted), must be UTF-8 text, and is redacted before it
   is archived; a member name the redactor would change is left out.
 
 Every text bound for the app (a file, a member name, a table cell, a refusal's message)
@@ -113,6 +114,10 @@ def _add_file(tar: tarfile.TarFile, fd: int, arcname: str, counts: _Counts) -> N
         return
     with os.fdopen(fd, "rb", closefd=False) as handle:
         raw = handle.read(MAX_FILE_BYTES + 1)
+    if len(raw) > MAX_FILE_BYTES:
+        # It grew past the bound after it was inspected: a cut-off copy is no copy.
+        counts.left_out += 1
+        return
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -137,6 +142,7 @@ def _add_pinned(
     try:
         names = sorted(os.listdir(dir_fd))
     except OSError:
+        counts.left_out += 1
         return
     for name in names:
         try:
@@ -161,7 +167,8 @@ def _add_tree(tar: tarfile.TarFile, root: Path, prefix: str, counts: _Counts) ->
 
     The path to *root* may pass through the operator's own links (a symlinked home is
     ordinary), as the built-in's sessions backup allowed; *root* itself and everything
-    under it are opened no-follow.
+    under it are opened no-follow. A tree or folder that exists but cannot be opened or
+    listed is left out and counted, so the answer's ``leftOut`` says something is missing.
     """
     from kiro_crew import pinned_fs  # noqa: PLC0415
     from kiro_crew.platform_compat import is_link_or_junction  # noqa: PLC0415
@@ -171,6 +178,7 @@ def _add_tree(tar: tarfile.TarFile, root: Path, prefix: str, counts: _Counts) ->
     try:
         root_fd = os.open(str(root), pinned_fs.dir_flags())
     except OSError:
+        counts.left_out += 1
         return
     try:
         _add_pinned(tar, root_fd, prefix, 0, counts)

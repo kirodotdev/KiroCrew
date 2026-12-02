@@ -2727,7 +2727,7 @@ call it through `asyncio.to_thread`.
 | Member | Description |
 |---|---|
 | `snapshot()` | A redacted data-home snapshot (`kirocrew snapshot`, then the snapshot format's own egress redaction, always). Answers `{"name", "path", "size", "sha256", "redactions"}`. Needs `export.snapshot` |
-| `sessions(cli=False, conversations=False)` | A redacted sessions archive: `crew/` (the Gateway's chat transcripts), `cli/` with *cli* (kiro-cli's session files) and `conversations/` with *conversations* (kiro-cli's conversation tables, which needs `export.conversations`). Every file is redacted; a link, a hard link, a file that is not UTF-8 text or past 64 MiB is left out and counted. Answers `{"name", "path", "size", "sha256", "files", "leftOut", "conversationRows", "conversationsSkipped"}`. Needs `export.sessions` |
+| `sessions(cli=False, conversations=False)` | A redacted sessions archive: `crew/` (the Gateway's chat transcripts), `cli/` with *cli* (kiro-cli's session files) and `conversations/` with *conversations* (kiro-cli's conversation tables, which needs `export.conversations`). Every file is redacted; a link, a hard link, a file that is not UTF-8 text or past 64 MiB (when looked at or when read), and a folder that cannot be opened or listed are left out and counted in `leftOut`. Answers `{"name", "path", "size", "sha256", "files", "leftOut", "conversationRows", "conversationsSkipped"}`. Needs `export.sessions` |
 
 A refusal raises `HostDataRefused` having written nothing: `not_declared`, `not_approved`,
 `not_enabled`, `snapshot_failed` (the snapshot build failed; on Windows it always does, since

@@ -353,6 +353,72 @@ def test_a_member_name_the_redactor_would_change_is_left_out(granted, homes) -> 
 
 
 @_POSIX_ONLY
+def test_a_sessions_folder_that_cannot_be_opened_is_counted_left_out(
+    granted, homes, monkeypatch
+) -> None:
+    """The app learns something is missing: an unreadable crew tree is never a silent gap."""
+    (homes["data"] / "sessions" / "a.jsonl").write_text("{}\n")
+    (homes["cli"] / "x.json").write_text("{}")
+    crew = str(homes["data"] / "sessions")
+    real_open = os.open
+
+    def _denied(path, *args, **kwargs):
+        if path == crew:
+            raise PermissionError(13, "Permission denied", path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", _denied)
+    result = _sdk(homes).sessions(cli=True)
+    assert sorted(_members(result["path"])) == ["cli/x.json"]
+    assert result["leftOut"] == 1
+
+
+@_POSIX_ONLY
+def test_a_folder_that_cannot_be_listed_is_counted_left_out(granted, homes, monkeypatch) -> None:
+    (homes["data"] / "sessions" / "a.jsonl").write_text("{}\n")
+    (homes["cli"] / "x.json").write_text("{}")
+    real_listdir = os.listdir
+    refused: list[int] = []
+
+    def _unlistable(target=None):
+        if isinstance(target, int) and not refused:
+            refused.append(target)
+            raise PermissionError(13, "Permission denied")
+        return real_listdir(target)
+
+    monkeypatch.setattr(os, "listdir", _unlistable)
+    result = _sdk(homes).sessions(cli=True)
+    assert sorted(_members(result["path"])) == ["cli/x.json"]
+    assert result["leftOut"] == 1 and refused
+
+
+@_POSIX_ONLY
+def test_a_file_that_grows_past_the_bound_while_read_is_left_out(
+    granted, homes, monkeypatch
+) -> None:
+    """Inspected under the bound, read past it: the cut-off prefix is never archived."""
+    import stat as _stat
+
+    monkeypatch.setattr(ex, "MAX_FILE_BYTES", 8)
+    (homes["data"] / "sessions" / "growing.jsonl").write_text('{"t": "' + "x" * 32 + '"}\n')
+    (homes["data"] / "sessions" / "small.jsonl").write_text("{}\n")
+    real_fstat = os.fstat
+
+    def _inspected_small(fd):
+        st = real_fstat(fd)
+        if _stat.S_ISREG(st.st_mode) and st.st_size > 8:
+            fields = list(st[:10])
+            fields[6] = 4
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(os, "fstat", _inspected_small)
+    result = _sdk(homes).sessions()
+    assert sorted(_members(result["path"])) == ["crew/small.jsonl"]
+    assert result["leftOut"] == 1
+
+
+@_POSIX_ONLY
 def test_a_symlinked_home_still_exports_its_sessions(granted, homes, tmp_path, monkeypatch) -> None:
     """The operator's own link on the way to the data home is followed, as the built-in did."""
     (homes["data"] / "sessions" / "a.jsonl").write_text("{}\n")
