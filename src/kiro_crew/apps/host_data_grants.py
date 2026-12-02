@@ -12,6 +12,10 @@ the built-in version and go through the gateway"):
   (``ctx.aws_profiles``).
 * ``artifacts.read``: list and read the person's artifact library, read-only
   (``ctx.artifact_library``, ``apps/artifact_library_sdk.py``).
+* ``export.snapshot``, ``export.sessions`` and ``export.conversations``: a redacted copy
+  of the data-home snapshot, of the chat sessions, and of kiro-cli's conversation store,
+  each made by the gateway into the app's own data folder (``ctx.host_exports``,
+  ``apps/host_exports_sdk.py``).
 
 The family is staged and explicit-only, like ``kiroOperations``: an install approves what
 the trust prompt listed, and an update that adds an entry holds it until the owner
@@ -37,9 +41,20 @@ GRANT_KEY = "hostData"
 AWS_PROFILES_READ = "awsProfiles.read"
 AWS_PROFILES_EDIT = "awsProfiles.edit"
 ARTIFACTS_READ = "artifacts.read"
+EXPORT_SNAPSHOT = "export.snapshot"
+EXPORT_SESSIONS = "export.sessions"
+EXPORT_CONVERSATIONS = "export.conversations"
+
+#: The entries ``ctx.host_exports`` serves.
+EXPORT_ENTRIES: tuple[str, ...] = (EXPORT_SNAPSHOT, EXPORT_SESSIONS, EXPORT_CONVERSATIONS)
 
 #: Every entry an app may declare, in the order the trust prompt lists them.
-DECLARABLE: tuple[str, ...] = (AWS_PROFILES_READ, AWS_PROFILES_EDIT, ARTIFACTS_READ)
+DECLARABLE: tuple[str, ...] = (
+    AWS_PROFILES_READ,
+    AWS_PROFILES_EDIT,
+    ARTIFACTS_READ,
+    *EXPORT_ENTRIES,
+)
 
 #: The row outcome of an admitted call that found nothing under the name it asked for.
 NOT_FOUND = "not_found"
@@ -222,6 +237,10 @@ __all__ = [
     "AWS_PROFILES_EDIT",
     "AWS_PROFILES_READ",
     "DECLARABLE",
+    "EXPORT_CONVERSATIONS",
+    "EXPORT_ENTRIES",
+    "EXPORT_SESSIONS",
+    "EXPORT_SNAPSHOT",
     "GRANT_KEY",
     "HostDataCall",
     "HostDataRefused",

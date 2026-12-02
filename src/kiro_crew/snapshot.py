@@ -422,7 +422,52 @@ def _redacted_upload_copy(
         ) from e
     if not redact:
         return None
+    try:
+        return redacted_bundle_copy(outfile, workdir)
+    except RedactionFailed as e:
+        advice = _upload_advice(e.__cause__)
+        if not advice:
+            raise
+        raise RedactionFailed(f"{e}{advice}") from e.__cause__
 
+
+def _upload_advice(cause: BaseException | None) -> str:
+    """What the operator can do about a refused UPLOAD, by the redaction's own reason.
+
+    The advice names the upload's own controls (``--components``, the backup directory's
+    redaction switch), so it is added here and not in :func:`redacted_bundle_copy`, whose
+    other caller (an app's export, which always redacts) offers neither.
+    """
+    if isinstance(cause, _redactor().PayloadDatabaseUnprovable):
+        return (
+            ". It was NOT removed — uploading the remainder would report success and "
+            "restore nothing. Your local snapshot is complete and unaffected. Re-run "
+            "`kirocrew snapshot` once the database is readable, or turn the switch off in "
+            "your backup directory to upload the bundle complete and unredacted"
+        )
+    if isinstance(cause, _redactor().OpaqueFilesPresent):
+        return (
+            ". They were NOT removed — a restore that silently lacks your own files is "
+            "worse than an upload that stops. Narrow the selection with --components, or "
+            "turn redaction off in your backup directory to upload the bundle complete and "
+            "unredacted"
+        )
+    return ""
+
+
+def redacted_bundle_copy(
+    outfile: Path, workdir: Path, *, for_app: bool = False
+) -> "tuple[Path, snapshot_redact.RedactionReport]":
+    """A redacted copy of the bundle *outfile*, built inside *workdir*, and its report.
+
+    Always redacts, whatever the operator's upload switch says: a caller that hands the
+    copy to an app's own folder (``apps/host_exports_sdk.py``) redacts every time.
+    Raises `RedactionFailed` when the pass cannot complete, naming what could not be
+    shown clean and no remedy: each caller has its own (:func:`_upload_advice`).
+    *workdir* must be a directory the caller controls and removes. *for_app* marks a copy
+    bound for an app's own folder: the pass then also runs the active credential policy,
+    a loaded companion's patterns included (``snapshot_redact.for_app_policy``).
+    """
     stage = workdir / "redacted"
     try:
         with tarfile.open(outfile) as tf:
@@ -444,26 +489,20 @@ def _redacted_upload_copy(
         raise RedactionFailed(f"expected one bundle root to redact, found {len(roots)}")
 
     try:
-        report = _redactor().redact_bundle_for_egress(roots[0])
+        with _redactor().for_app_policy(for_app):
+            report = _redactor().redact_bundle_for_egress(roots[0])
     except _redactor().PayloadDatabaseUnprovable as e:
         shown = ", ".join(_safe_name(x) for x in sorted(e.details))
         raise RedactionFailed(
             f"the database this backup exists to carry cannot be shown free of "
-            f"credentials: {shown}. It was NOT removed — uploading the remainder would "
-            "report success and restore nothing. Your local snapshot is complete and "
-            "unaffected. Re-run `kirocrew snapshot` once the database is readable, or "
-            "turn the switch off in your backup directory to upload the bundle complete and "
-            "unredacted"
+            f"credentials: {shown}"
         ) from e
     except _redactor().OpaqueFilesPresent as e:
         shown = ", ".join(_safe_name(p) for p in sorted(e.paths)[:10])
         more = "" if len(e.paths) <= 10 else f" (+{len(e.paths) - 10} more)"
         raise RedactionFailed(
             f"{len(e.paths)} file(s) are not text, so they cannot be shown free of "
-            f"credentials: {shown}{more}. They were NOT removed — a restore that "
-            "silently lacks your own files is worse than an upload that stops. Narrow "
-            "the selection with --components, or turn redaction off in your backup directory to "
-            "upload the bundle complete and unredacted"
+            f"credentials: {shown}{more}"
         ) from e
     except (OSError, ValueError) as e:
         # Any failure inside the pass means the copy cannot be proven clean. Letting it
@@ -616,8 +655,17 @@ def _archive_bound_from_args(args: argparse.Namespace) -> int | None:
 
 
 def snapshot_main(
-    argv: list[str] | None = None, *, parsed: argparse.Namespace | None = None
+    argv: list[str] | None = None,
+    *,
+    parsed: argparse.Namespace | None = None,
+    scratch_dir: Path | None = None,
 ) -> int:
+    """Build a snapshot bundle; the exit code is the command's.
+
+    *scratch_dir* is ``_build_snapshot``'s: the existing directory the unredacted staging
+    tree is made in, by default one of its own under the masked staging root
+    (``snapshot_scratch.scratch_tree``).
+    """
     if parsed is None:
         p = argparse.ArgumentParser(
             prog="kirocrew-snapshot",
@@ -779,6 +827,7 @@ def snapshot_main(
             allow_unpinned=allow_unpinned,
             skipped_out=omissions,
             max_archive_bytes=archive_bound,
+            scratch_dir=scratch_dir,
         )
     except _ArchiveTooLarge as e:
         # Refused while staging, before any tarball existed: nothing is published under

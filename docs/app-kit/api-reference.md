@@ -2713,6 +2713,34 @@ Security Event Log row under your app, a read of a missing artifact included. Th
 is the person's own, handed over as the store holds it, so scan it yourself before it
 leaves the machine.
 
+### Host exports (`ctx.host_exports`)
+
+Level 41. Redacted copies of the person's data, made by the Gateway and written into your
+app's own `exports` folder under `ctx.data_dir`. Declare `"export.snapshot"`,
+`"export.sessions"` and, for kiro-cli's conversations, `"export.conversations"` in
+[`permissions.hostData`](manifest-reference.md); `ctx.host_exports` is `None` without one.
+You name no path: the Gateway builds each archive in its own masked staging folder, redacts
+it with the same credential pass every text your app is handed goes through (a credential
+policy the person runs is applied too), and creates the file in `exports/` itself. Every member is blocking and can take minutes:
+call it through `asyncio.to_thread`.
+
+| Member | Description |
+|---|---|
+| `snapshot()` | A redacted data-home snapshot (`kirocrew snapshot`, then the snapshot format's own egress redaction, always). Answers `{"name", "path", "size", "sha256", "redactions"}`. Needs `export.snapshot` |
+| `sessions(cli=False, conversations=False)` | A redacted sessions archive: `crew/` (the Gateway's chat transcripts), `cli/` with *cli* (kiro-cli's session files) and `conversations/` with *conversations* (kiro-cli's conversation tables, which needs `export.conversations`). Every file is redacted; a link, a hard link, a file that is not UTF-8 text or past 64 MiB (when looked at or when read), and a folder that cannot be opened or listed are left out and counted in `leftOut`. Answers `{"name", "path", "size", "sha256", "files", "leftOut", "conversationRows", "conversationsSkipped"}`. Needs `export.sessions` |
+
+A refusal raises `HostDataRefused` having written nothing: `not_declared`, `not_approved`,
+`not_enabled`, `snapshot_failed` (the snapshot build failed; on Windows it always does, since
+it will not stage without descriptor-relative opens), `redaction_failed` (a file in the
+snapshot cannot be shown free of credentials; its message names the files and nothing
+else), `unsupported_platform` (the sessions walk needs descriptor-relative opens, which
+Windows does not have), `build_failed` (the sessions archive could not be built),
+`nothing_to_export` or `write_failed`. `conversationsSkipped` is not a refusal: it names why the conversation tables
+were not carried (`store_absent`, `store_relocated_outside_fence`, `store_rejected_link`,
+`store_unreadable`, `no_conversation_table`, `credential_audit_unavailable` and the like) so
+you can record it. Every call writes one Security Event Log row under your app. Delete an
+export once you have used it; the Gateway does not.
+
 ### Data home (`ctx.data_home`)
 
 Level 26. The absolute path of the Gateway's data home (`~/.kiro/crew`, or the
@@ -3627,7 +3655,8 @@ loops (`update` on the [chat slots'](#chat-slots-ctxchat_slots) `nudges()` view)
 [profile registry](#profile-registry-ctxaws_profiles) and the
 [artifact library](#artifact-library-ctxartifact_library) behind `permissions.hostData`, and level 40 adds
 [`ctx.chat_launch`](#chat-launch-ctxchat_launch), the pool's `keep_transcript` and
-`createChat`'s `resume`; each level
+`createChat`'s `resume`, and level 41 the [host exports](#host-exports-ctxhost_exports);
+each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one
