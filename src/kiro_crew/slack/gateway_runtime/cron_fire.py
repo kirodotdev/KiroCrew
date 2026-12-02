@@ -121,8 +121,6 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     """Initialize the cron service, optionally arming it immediately."""
 
     async def _cron_callback(job: CronJob) -> str | None:
-        # A new run's ending is not written yet (inject_cron_run_ending_to_dashboard).
-        job._cron_ending_written = False  # type: ignore[attr-defined]
         # A crewmate's Daily Goal Reminder is not an ordinary cron turn: it
         # runs as one hidden turn in the crewmate's own thread, built from
         # its current goal record (dashboard.goal_reminder).
@@ -419,6 +417,14 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         fut.add_done_callback(self._auto_pause_alerts.discard)
 
     _cron_svc.set_auto_pause_alert(_notify_auto_pause)
+
+    # The deadline-ended runs' tab rows, from the run's own state the service hands
+    # in. The dashboard is read when a run ends: the gateway boots it after this.
+    def _write_run_ending(run: CronJob, detail: str) -> None:
+        if self.dashboard_state is not None:
+            inject_cron_run_ending_to_dashboard(self.dashboard_state, run, detail)
+
+    _cron_svc.set_run_ending_alert(_write_run_ending)
     if self._no_crons:
         logger.info("Cron scheduler disabled (--no-crons)")
     else:
@@ -472,10 +478,6 @@ async def _alert_cron_timeout(self: GatewayOrchestrator, job: CronJob, detail: s
     """
     if getattr(job, "script", None) and not getattr(job, "run_never_started", False):
         await self._record_bound_script_failure(job)
-    # Before the alert, which a ``silent`` job or a repeat skips: the tab still
-    # shows how the run ended.
-    if self.dashboard_state is not None:
-        inject_cron_run_ending_to_dashboard(self.dashboard_state, job, detail)
     await self._alert_cron_failure(job, detail)
 
 

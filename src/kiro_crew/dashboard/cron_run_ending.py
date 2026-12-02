@@ -38,9 +38,10 @@ _RUN_ENDING_WRITES: set["asyncio.Task[None]"] = set()
 def inject_cron_run_ending_to_dashboard(state: DashboardState, job: "CronJob", reason: str) -> None:
     """Write a run that ended without a result into its tab, as delivery writes one that did.
 
-    The gateway calls this where it learns of such an ending: the timeout alert,
-    which both deadline arms reach (``_alert_cron_timeout``), and the failure
-    handler of a single-agent turn that raised (``_cron_single_failure``).
+    The gateway calls this where it learns of such an ending: the cron service's
+    run-ending alert, which both deadline arms reach with a copy of the run's job
+    taken when the deadline ended it (``CronService.set_run_ending_alert``), and
+    the failure handler of a single-agent turn that raised (``_cron_single_failure``).
     Delivery never runs for those runs, so without this the tab and the
     ``cron:{id}`` transcript a follow-up turn replays show nothing for them.
 
@@ -57,13 +58,11 @@ def inject_cron_run_ending_to_dashboard(state: DashboardState, job: "CronJob", r
     not one that ended without a result, so it gets nothing here.
 
     At most one pair per run. A reaped run can reach both callers, so the first
-    one marks the job object (``_cron_ending_written``, set back to False by the
-    gateway's cron callback when a run starts) in the same step it checks it.
-    shortcut: the mark and ``result_produced`` ride the job object, and the
-    reaper alerts with the store's copy. After a store reload during the run
-    that copy is fresh, so both callers can write a pair, or a reaped run that
-    recorded its result can get an ending row. Hand the alert the run's own
-    object (``taken.job``) or move the mark to the claim if that shows up.
+    one sets the job's runtime-only ``run_ending_written`` in the same step it
+    checks it. The failure handler runs on the run's own job object, and only
+    before the reaper cancels the run's task; the service's copy is taken after
+    that, so it carries the mark and ``result_produced`` as the run left them,
+    whatever a store reload or a later run of the job does to the shared object.
 
     The write runs as its own task and the call returns at once, as the
     service's timeout alert does: the reaper cancels the run's task when its
@@ -78,9 +77,9 @@ def inject_cron_run_ending_to_dashboard(state: DashboardState, job: "CronJob", r
         return
     if agent_sequence_dispatches(job.agent_sequence) or job.result_produced:
         return
-    if getattr(job, "_cron_ending_written", False):
+    if job.run_ending_written:
         return
-    job._cron_ending_written = True  # type: ignore[attr-defined]
+    job.run_ending_written = True
     task = asyncio.get_running_loop().create_task(
         _write_run_ending(
             state, job, f"{RUN_ENDED_WITHOUT_RESULT} {reason or 'no reason reported'}", time.time()

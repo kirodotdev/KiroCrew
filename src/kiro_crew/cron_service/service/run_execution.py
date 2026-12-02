@@ -13,12 +13,13 @@ Instance fields written: ``_fired_schedules``, ``_history``, ``_interrupt_alerts
 ``_timeout_alerts``.
 
 Instance fields read: ``_dir``, ``_interrupt_alert``, ``_on_job``, ``_push_refresh``,
-``_running``, ``_runs``, ``_timeout_alert``.
+``_run_ending_alert``, ``_running``, ``_runs``, ``_timeout_alert``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
@@ -140,6 +141,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # when a result is produced; comparing strings cannot, because a run
         # may reproduce the previous text.
         job.result_produced = False
+        job.run_ending_written = False
         # Before the jitter wait, so a run stopped in it files no earlier output.
         job.run_output = ""
         # Likewise the failure marker: a run stopped in its jitter wait counted
@@ -395,7 +397,7 @@ async def _execute_with_timeout(
             # failure was reported by the handler that recorded it, and a run whose
             # payload never started is not a failure of the job.
             if counted:
-                self._alert_timeout(job, job.last_error)
+                self._alert_timeout(job, job.last_error, copy.copy(job))
         finally:
             # A failed one-shot is auto-paused, not consumed; in a finally so a
             # cancel after the failure still parks it (``freeze_terminal_record``
@@ -404,7 +406,7 @@ async def _execute_with_timeout(
             surface.status = _run_status(job, claim, surface.status)
 
 
-def _alert_timeout(self: CronService, job: CronJob, detail: str) -> None:
+def _alert_timeout(self: CronService, job: CronJob, detail: str, run: CronJob) -> None:
     """Start the timeout alert for *job*, whose deadline ended its run, and return.
 
     Both arms that end a run on its deadline call this: the ``wait_for`` here
@@ -413,7 +415,19 @@ def _alert_timeout(self: CronService, job: CronJob, detail: str) -> None:
     and the job's Slack or channel destination. It runs as its own task, never
     awaited, so a slow delivery cannot hold the run's claim past its deadline
     and into the reaper's. No alert set (the CLI, MCP, tests) is a no-op.
+
+    *run* is a copy of the job the run executed on, taken when its deadline
+    ended it, for the gateway's tab row (``set_run_ending_alert``), which is
+    called here, before the alert's task starts.
     """
+    ending = self._run_ending_alert
+    if ending is not None:
+        try:
+            ending(run, detail)
+        except Exception:
+            logger.warning(
+                "Cron '%s': the run's ending row was not started", job.name, exc_info=True
+            )
     alert = self._timeout_alert
     if alert is None:
         return

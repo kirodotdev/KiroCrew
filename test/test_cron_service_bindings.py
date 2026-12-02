@@ -67,7 +67,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_ack_job_locked": ("function", False, "1dcd84422c4a", "job_writes"),
     "_adopt_job_locked": ("function", False, "a32584aeae3d", "job_ownership"),
     "_alert_interrupt": ("function", False, "a8bd674a6d78", "run_execution"),
-    "_alert_timeout": ("function", False, "a8bd674a6d78", "run_execution"),
+    "_alert_timeout": ("function", False, "82eb4de9eff9", "run_execution"),
     "_apply_held_run_record": ("staticmethod", False, "98caeae2438c", "run_merge"),
     "_apply_held_run_records_to": ("function", False, "ee6ebb250947", "run_merge"),
     "_apply_loop_stall_breaker": ("function", False, "f21e39ec5ffb", "stall_breaker"),
@@ -203,6 +203,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "run_waiting_until": ("function", False, "987a386c5e2e", "run_registry"),
     "set_interrupt_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_refresh_callback": ("function", False, "7a2c52d9ea93", "run_registry"),
+    "set_run_ending_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_timeout_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     # The save's rising-edge auto-pause notice callback, per-service like the
     # timeout and interrupt alerts.

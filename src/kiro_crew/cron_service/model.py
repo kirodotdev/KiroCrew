@@ -244,6 +244,12 @@ class CronJob:
     # repeated result from none. Command and script jobs clear ``last_result``
     # on every result-less exit. Reset at each run start by _run_job_isolated.
     result_produced: bool = False
+    # Runtime-only (never serialized): True once THIS run's "ended without a
+    # result" rows were written into its tab
+    # (dashboard.cron_run_ending.inject_cron_run_ending_to_dashboard), so the
+    # failure handler and the timeout alert write one pair between them.
+    # Reset at each run start by _run_job_isolated.
+    run_ending_written: bool = False
     # Runtime-only, reset by _execute_with_timeout at the start of every run:
     # True once THIS run's failure has been counted via record_failure(). The
     # timeout handler consults it so a run that already recorded its failure

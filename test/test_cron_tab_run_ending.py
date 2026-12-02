@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -63,6 +64,8 @@ class _Harness:
         # "killed" only: the reset returns at once, so the reaper's cancel and
         # the turn's failure handler land in whichever order the loop gives.
         self.race = False
+        self.turns = 0
+        self.second_turn = asyncio.Event()
         self.on_job: Any = None
 
         gw = _make_gw_for_llm()
@@ -84,12 +87,12 @@ class _Harness:
         gw._cron_single_failure = _single_failure
         self.gw = gw
 
-        def _capture(on_job: Any = None, **_kw: Any) -> MagicMock:
+        def _create(on_job: Any = None, **_kw: Any) -> CronService:
             self.on_job = on_job
-            return MagicMock(name="cron_svc")
+            return CronService(base_dir=self.home / "cron", on_job=on_job)
 
         monkeypatch.setattr(
-            gw_mod, "CronService", SimpleNamespace(create=AsyncMock(side_effect=_capture))
+            gw_mod, "CronService", SimpleNamespace(create=AsyncMock(side_effect=_create))
         )
         monkeypatch.setattr(gw_mod, "sel", MagicMock(name="sel"))
         monkeypatch.setattr(
@@ -108,6 +111,11 @@ class _Harness:
         runtime_death._reset_for_tests()
 
     async def _stream(self, _client: Any, _msg: str, **kw: Any) -> str:
+        self.turns += 1
+        if self.turns > 1:
+            # A later run of the job: its turn starts and stays put.
+            self.second_turn.set()
+            await asyncio.Event().wait()
         self.started.set()
         if self.ending == "result":
             kw["on_complete"](SimpleNamespace(stop_reason="end_turn"))
@@ -131,13 +139,17 @@ class _Harness:
         return True
 
     async def service(self) -> CronService:
+        """The cron service ``_init_cron`` built and wired its alerts on.
+
+        The dashboard is attached after ``_init_cron``, as the gateway boots them.
+        """
+        self.gw.dashboard_state = None
         await self.gw._init_cron()
-        assert self.on_job is not None
-        svc = CronService(base_dir=self.home / "cron", on_job=self.on_job)
-        svc.set_timeout_alert(self.gw._alert_cron_timeout)
+        self.gw.dashboard_state = self.state
+        svc = self.gw.cron_svc
+        assert isinstance(svc, CronService) and self.on_job is not None
         svc._sessions = _mock_sessions()
         svc._sessions.reset = AsyncMock(side_effect=self._reset)
-        self.gw.cron_svc = svc
         return svc
 
     def job(self, **overrides: Any) -> CronJob:
@@ -152,7 +164,15 @@ class _Harness:
         fields.update(overrides)
         return CronJob(**fields)
 
-    async def run(self, svc: CronService, job: CronJob, teardown: str = "") -> None:
+    async def run(
+        self,
+        svc: CronService,
+        job: CronJob,
+        teardown: str = "",
+        *,
+        reload: bool = False,
+        second_run: bool = False,
+    ) -> None:
         svc._jobs = [job]
         svc._save()
         claim = svc._claim_run(job.id, "scheduled")
@@ -160,7 +180,13 @@ class _Harness:
         claim.task = task
         if teardown == "reap":
             await await_until(self.started, what="the run's turn")
-            await svc._force_reap(job.id, 1860, 1800, claim=claim)
+            if reload:
+                # A store reload mid-run swaps the registry's job for a fresh copy.
+                svc._jobs = [dataclasses.replace(job)]
+            if second_run:
+                await self._reap_with_a_second_run_before_the_alert(svc, job, claim)
+            else:
+                await svc._force_reap(job.id, 1860, 1800, claim=claim)
         elif teardown == "cancel":
             await await_until(self.started, what="the run's turn")
             await svc.cancel(job.id)
@@ -170,6 +196,35 @@ class _Harness:
             await await_until(alert, what="the timeout alert")
         for write in list(cron_run_ending._RUN_ENDING_WRITES):
             await await_until(write, what="the run-ending write")
+
+    async def _reap_with_a_second_run_before_the_alert(
+        self, svc: CronService, job: CronJob, claim: Any
+    ) -> None:
+        """Reap, and start the job's next run while the reaper files its history row.
+
+        The reaper alerts after that row, so the next run has reset the job's
+        runtime-only fields by the time the alert is started.
+        """
+        filing, release = asyncio.Event(), asyncio.Event()
+        real_append = svc._history.append
+
+        async def _held_append(record: Any) -> None:
+            if record.status == "timeout":
+                filing.set()
+                await await_until(release, what="the test's release of the reaper")
+            await real_append(record)
+
+        svc._history.append = _held_append  # type: ignore[method-assign]
+        reap = asyncio.create_task(svc._force_reap(job.id, 1860, 1800, claim=claim))
+        await await_until(filing, what="the reaper's history row")
+        second = svc._claim_run(job.id, "manual")
+        second.task = asyncio.create_task(svc._run_job_isolated(job, second))
+        await await_until(self.second_turn, what="the second run's turn")
+        release.set()
+        await await_until(reap, what="the reap")
+        await svc.cancel(job.id)
+        with contextlib.suppress(asyncio.CancelledError):
+            await await_until(second.task, what="the cancelled second run")
 
     def tab(self) -> list[tuple[str, str]]:
         slot = self.state.get_slot(SLOT)
@@ -234,6 +289,54 @@ async def test_a_reaped_run_whose_reset_does_not_wait_writes_one_pair(
 
     for where, rows in (("tab", harness.tab()), ("transcript", await harness.transcript())):
         _assert_ending_pair(rows, "", where)
+
+
+@pytest.mark.asyncio
+async def test_a_reaped_run_after_a_store_reload_writes_one_pair(harness: _Harness) -> None:
+    harness.ending = "killed"
+    svc = await harness.service()
+
+    await harness.run(svc, harness.job(), teardown="reap", reload=True)
+
+    for where, rows in (("tab", harness.tab()), ("transcript", await harness.transcript())):
+        _assert_ending_pair(rows, "ran past its time limit and was stopped", where)
+
+
+@pytest.mark.asyncio
+async def test_a_reaped_run_that_recorded_its_result_writes_no_ending_after_a_reload(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _stuck_delivery(*_a: Any, **_kw: Any) -> None:
+        harness.started.set()
+        await asyncio.Event().wait()
+
+    # The turn returns its result, then delivery hangs until the reaper ends it.
+    monkeypatch.setattr("kiro_crew.dashboard.mate_thread_wakes.note_cron_result", _stuck_delivery)
+    svc = await harness.service()
+
+    await harness.run(svc, harness.job(), teardown="reap", reload=True)
+
+    assert not any("without a result" in text for _, text in harness.tab())
+
+
+@pytest.mark.asyncio
+async def test_a_second_run_started_before_the_reapers_alert_does_not_change_its_row(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reaped run recorded its result; the next run resets that mark before the alert."""
+
+    async def _stuck_delivery(*_a: Any, **_kw: Any) -> None:
+        harness.started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("kiro_crew.dashboard.mate_thread_wakes.note_cron_result", _stuck_delivery)
+    svc = await harness.service()
+    job = harness.job()
+
+    await harness.run(svc, job, teardown="reap", second_run=True)
+
+    assert harness.second_turn.is_set() and not job.result_produced
+    assert not any("without a result" in text for _, text in harness.tab())
 
 
 @pytest.mark.asyncio
