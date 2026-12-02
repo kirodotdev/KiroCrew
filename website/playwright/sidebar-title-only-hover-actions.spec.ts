@@ -106,7 +106,9 @@ const ACTION_LOCATIONS = ['sessions.row-menu', 'sessions.row-duplicate', 'sessio
 
 const seeded: string[] = []
 
-test.afterEach(async ({ request }) => {
+test.afterEach(async ({ page, request }) => {
+  // Drop the handlers so a slots read still inside route.fetch at close cannot fail the test.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
   for (const key of seeded.splice(0)) await request.delete(`/api/chat/slots/${key}`)
 })
 
