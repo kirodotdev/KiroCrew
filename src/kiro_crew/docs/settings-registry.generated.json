@@ -955,6 +955,12 @@
       "hint": "The model “Optimize prompt” runs on. 'Same as Background' runs it on the model your background work uses; pick a model to run only Optimize prompt on it."
     },
     {
+      "id": "chat.paste-code-as-a-code-block",
+      "label": "Paste Code as a Code Block",
+      "tab": "chat",
+      "route": "/settings/chat/composer?highlight=chat.paste-code-as-a-code-block"
+    },
+    {
       "id": "chat.pin-forks-of-pinned-sessions",
       "label": "Pin forks of pinned sessions",
       "tab": "chat",

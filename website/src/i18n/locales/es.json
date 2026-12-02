@@ -19307,6 +19307,8 @@
         "show_pasted_text_in_full": "Mostrar el texto pegado completo",
         "show_pasted_text_in_full_desc": "Mantener un pegado largo como texto editable en el campo de mensaje, en lugar de plegarlo en una etiqueta de pegado. Cuando está desactivado, {{chord}} mantiene un solo pegado como texto. Un pegado muy grande puede ralentizar la escritura.",
         "show_pasted_text_in_full_desc_summary": "Un texto pegado muy grande puede ralentizar la entrada.",
+        "paste_code_as_code_block": "Pegar código como bloque de código",
+        "paste_code_as_code_block_desc": "Cuando lo que pegas es claramente código, lo coloca en un bloque de código etiquetado con su lenguaje, para que se envíe y se muestre como código. Desactívalo para pegar el código como texto sin formato. Mientras está activado, {{chord}} pega una vez como texto sin formato.",
         "smooth": "Suave",
         "soft_stop_budget_seconds": "Margen de parada suave (segundos)",
         "somewhat": "Algo técnico",

@@ -9765,6 +9765,8 @@
         "show_pasted_text_in_full": "Show Pasted Text in Full",
         "show_pasted_text_in_full_desc": "Keep a long paste as editable text in the message input instead of folding it into a paste chip. When this is off, {{chord}} keeps a single paste as text. A very large paste can make the input slow.",
         "show_pasted_text_in_full_desc_summary": "A very large paste can make the input slow.",
+        "paste_code_as_code_block": "Paste Code as a Code Block",
+        "paste_code_as_code_block_desc": "When a paste is clearly code, put it in a code block tagged with its language, so it is sent and shown as code. Turn this off to paste code as plain text. While it is on, {{chord}} pastes once as plain text.",
         "smooth": "Smooth",
         "both_head_tail_with_truncation_marker": "Both (head + tail with truncation marker)",
         "data_ml": "Data / ML",

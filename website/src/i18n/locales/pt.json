@@ -19307,6 +19307,8 @@
         "show_pasted_text_in_full": "Mostrar o texto colado por completo",
         "show_pasted_text_in_full_desc": "Manter uma colagem longa como texto editável no campo de mensagem, em vez de dobrá-la em um chip de colagem. Quando está desativado, {{chord}} mantém uma única colagem como texto. Uma colagem muito grande pode deixar a digitação lenta.",
         "show_pasted_text_in_full_desc_summary": "Um texto colado muito grande pode deixar a entrada lenta.",
+        "paste_code_as_code_block": "Colar código como bloco de código",
+        "paste_code_as_code_block_desc": "Quando uma colagem é claramente código, coloca-a em um bloco de código marcado com a linguagem, para que seja enviada e exibida como código. Desative para colar o código como texto simples. Enquanto estiver ativado, {{chord}} cola uma vez como texto simples.",
         "smooth": "Suave",
         "soft_stop_budget_seconds": "Orçamento de parada suave (segundos)",
         "somewhat": "Um pouco",

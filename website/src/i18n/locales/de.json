@@ -18787,6 +18787,8 @@
         "show_pasted_text_in_full": "Eingefügten Text vollständig anzeigen",
         "show_pasted_text_in_full_desc": "Langen eingefügten Text im Nachrichtenfeld als bearbeitbaren Text behalten, statt ihn zu einem Einfüge-Chip zusammenzufalten. Wenn diese Option deaktiviert ist, behält {{chord}} den Inhalt eines einzelnen Einfügevorgangs als Text bei. Bei sehr großem eingefügtem Text kann die Eingabe langsam werden.",
         "show_pasted_text_in_full_desc_summary": "Sehr lange eingefügte Texte können die Eingabe verlangsamen.",
+        "paste_code_as_code_block": "Code als Codeblock einfügen",
+        "paste_code_as_code_block_desc": "Wenn eingefügter Text eindeutig Code ist, wird er in einen Codeblock mit seiner Sprache gesetzt, damit er als Code gesendet und angezeigt wird. Deaktiviere diese Option, um Code als reinen Text einzufügen. Solange sie aktiviert ist, fügt {{chord}} einmal als reinen Text ein.",
         "smooth": "Geglättet",
         "soft_stop_budget_seconds": "Zeitbudget für sanftes Stoppen (Sekunden)",
         "somewhat": "Etwas",

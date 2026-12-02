@@ -18267,6 +18267,8 @@
         "show_pasted_text_in_full": "完整显示粘贴内容",
         "show_pasted_text_in_full_desc": "在消息输入框中把长内容保持为可编辑的文本，而不是折叠成一个粘贴块。关闭时 {{chord}} 仍可对单次粘贴这样做。粘贴内容非常大时输入可能变慢。",
         "show_pasted_text_in_full_desc_summary": "粘贴的内容很大时，输入框可能变慢。",
+        "paste_code_as_code_block": "将代码粘贴为代码块",
+        "paste_code_as_code_block_desc": "粘贴内容明显是代码时，将其放入标注了语言的代码块中，使其作为代码发送和显示。关闭后，代码会作为纯文本粘贴。开启时，{{chord}} 可将单次粘贴作为纯文本粘贴。",
         "smooth": "平滑",
         "soft_stop_budget_seconds": "软停止预算（秒）",
         "somewhat": "略懂",
