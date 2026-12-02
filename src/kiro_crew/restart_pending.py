@@ -15,8 +15,8 @@ Both directions meet here:
 * :func:`hold` / :func:`release` record a restart as claimed or pending, from the
   moment it is accepted until it execs or gives up: ``POST /api/restart``'s restart
   task, the restart's own claim (``dashboard/handlers/updates_apply._restart_gateway``)
-  and Slack's ``/kirocrew restart``. :func:`held` is what the cutover and the
-  removal-lease grant read.
+  and Slack's ``/kirocrew restart``. :func:`held` is what the removal-lease grant
+  reads, and :func:`cutover_refusal` the cutover's answer while one is held.
 
 The holders and the readers all run on the gateway's event loop, and each reads the
 other side's state and takes its own with no await between, so a check and a claim are
@@ -56,6 +56,21 @@ def held() -> bool:
     return any(owner is loop for owner in _HOLDERS.values())
 
 
+def cutover_refusal() -> dict[str, object] | None:
+    """The cutover's answer while a restart is held, or ``None``.
+
+    ``restart_pending``, the code the cutover already gives while a restart it
+    scheduled itself is pending, so a caller handles both the same way.
+    """
+    if not held():
+        return None
+    return {
+        "ok": False,
+        "code": "restart_pending",
+        "error": "the gateway is restarting — retry after it comes back",
+    }
+
+
 def refusal() -> tuple[str, str] | None:
     """``(code, sentence)`` while a restart must not start, else ``None``.
 
@@ -84,4 +99,4 @@ def refusal() -> tuple[str, str] | None:
     return None
 
 
-__all__ = ("held", "hold", "refusal", "release")
+__all__ = ("cutover_refusal", "held", "hold", "refusal", "release")

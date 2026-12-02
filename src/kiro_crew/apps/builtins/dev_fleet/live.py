@@ -366,7 +366,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _live_worktree_path,
         _make_live_inner,
         _restart_gateway,
-        _restart_pending_refusal,
         _service_live_worktree,
         _staged_cancel_available,
         _staged_target_resolved,
