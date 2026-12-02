@@ -202,6 +202,13 @@ approved set and the owner's enable, through the workflow service's own validati
 ceilings, Shared Crew admission and audit, with its steps judged under the app's profile
 and given none of Kiro Crew's own tools; and it reads and cancels only the runs it
 started. The ``/api/workflows/*`` routes keep refusing every app-owned caller.
+
+Level 36 adds ``permissions.members`` and ``ctx.members``: an app creates Bots of its own,
+made as the dashboard makes a Bot, runs their turns on a session of the app's own that
+starts no other session, and retires them through the dashboard's delete, never a Bot a
+person or another app made. A Bot is the app's while its roster record names the app as
+its source, the grant is read with the owner's approval and enable on every call, and it
+is shown at install and held on an update that adds it.
 """
 
-APP_SDK_LEVEL = 35
+APP_SDK_LEVEL = 36

@@ -455,6 +455,7 @@ def list_apps() -> list[dict[str, Any]]:
     from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
     from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
 
     root = apps_dir()
     names = _recorded_app_names(root)
@@ -521,6 +522,7 @@ def list_apps() -> list[dict[str, Any]]:
             **frame_sources_grant_row(entry.name, manifest_data),
             **browser_sites_grant_row(entry.name, manifest_data),
             **kiro_operations_grant_row(entry.name, manifest_data),
+            **members_grant_row(entry.name, manifest_data),
             **agent_tools_grant_row(entry.name, manifest_data),
             **github_cli_grant_row(entry.name, manifest_data),
             **aws_cli_grant_row(entry.name, manifest_data),
@@ -554,6 +556,7 @@ def get_app(name: str) -> dict[str, Any] | None:
     from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
     from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
 
     meta = _read_installed(name)
     if not meta:
@@ -587,6 +590,7 @@ def get_app(name: str) -> dict[str, Any] | None:
         **frame_sources_grant_row(name, manifest_data),
         **browser_sites_grant_row(name, manifest_data),
         **kiro_operations_grant_row(name, manifest_data),
+        **members_grant_row(name, manifest_data),
         **agent_tools_grant_row(name, manifest_data),
         **github_cli_grant_row(name, manifest_data),
         **aws_cli_grant_row(name, manifest_data),

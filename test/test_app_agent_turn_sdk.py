@@ -294,9 +294,10 @@ def test_the_managers_are_read_off_the_application_on_each_call(streamed, admitt
 def test_no_session_open_names_a_start_priority_of_its_own():
     """The app never picks a start priority: only a request's own answer reaches one.
 
-    ``run`` opens with none. ``run_oneshot`` spreads ``_charge_for``'s keywords, which
-    carry ``owner_start_priority`` of the request it is made for and nothing without
-    one (``test_app_agent_turn_sdk_on_behalf_of.py`` pins both answers).
+    ``run`` and ``run_member_turn`` (``ctx.members.run``'s turn) open with none.
+    ``run_oneshot`` spreads ``_charge_for``'s keywords, which carry
+    ``owner_start_priority`` of the request it is made for and nothing without one
+    (``test_app_agent_turn_sdk_on_behalf_of.py`` pins both answers).
     """
     tree = ast.parse(Path(agent_turn_sdk.__file__).read_text(encoding="utf-8"))
     opens = [
@@ -306,7 +307,7 @@ def test_no_session_open_names_a_start_priority_of_its_own():
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "get_or_create"
     ]
-    assert len(opens) == 2
+    assert len(opens) == 3
     assert [kw.arg for call in opens for kw in call.keywords if kw.arg == "start_priority"] == []
     spread = [
         kw.value.id

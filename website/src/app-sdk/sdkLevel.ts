@@ -124,5 +124,9 @@
  * app runs the Dynamic Workflows it ships as itself, and reads and cancels only its own
  * runs. The dashboard lists the workflows at the trust prompt and holds an added one on
  * the app's page; a page gains nothing at that level.
+ *
+ * Level 36 adds `permissions.members` with the backend's `ctx.members` (Bots of the app's
+ * own, created, run and retired, never anyone else's), shown at the trust prompt and held
+ * on the app's page when an update adds it; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 35
+export const APP_SDK_LEVEL = 36

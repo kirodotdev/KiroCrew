@@ -25,11 +25,12 @@ export interface DisclosedPermissions {
   githubCli?: string[]
   awsCli?: string[]
   workflows?: string[]
+  members?: boolean
 }
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli' | 'workflows'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli' | 'workflows' | 'members'
 >
 
 /**
@@ -57,6 +58,7 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     webhookSource: permissions?.webhookSource === true,
     mcpInventory: permissions?.mcpInventory === true,
     sandboxedChildren: permissions?.sandboxedChildren === true,
+    members: permissions?.members === true,
     ...(tools.length ? { agentTools: tools } : {}),
     githubCli: permissions?.githubCli,
     awsCli: permissions?.awsCli,

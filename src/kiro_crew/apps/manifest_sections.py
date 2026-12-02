@@ -816,6 +816,11 @@ class Permissions:
     #: approves them, an update that adds one waits for the owner. Shown at the trust
     #: prompt.
     workflows: list[str] = field(default_factory=list)
+    #: May create Bots of its own, run their turns and retire them, never another Bot,
+    #: through ``ctx.members`` (``apps/app_members_sdk.py``). A staged grant family
+    #: (``apps/members_grant.py``): shown at the trust prompt, held on an update that
+    #: adds it, read on every call.
+    members: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -883,6 +888,8 @@ class Permissions:
             d["awsCli"] = list(self.awsCli)
         if self.workflows:
             d["workflows"] = list(self.workflows)
+        if self.members:
+            d["members"] = True
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -961,6 +968,7 @@ class Permissions:
             awsCli=list(raw_aws) if aws_ok else [],  # noqa: N815
             bad_aws_cli=not aws_ok,
             workflows=declared_workflows(data.get("workflows")),
+            members=data.get("members") is True,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 
