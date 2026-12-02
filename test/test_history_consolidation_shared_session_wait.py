@@ -84,6 +84,7 @@ class TestOneRefusalWaitsForTheProcess:
     async def test_queued_and_later_passes_do_not_start_the_session(self, tmp_path):
         c = _make_consolidator(_seed_log(tmp_path), sessions=object())
         calls: list[str] = []
+        before = time.monotonic()
         with patch.object(history_consolidation, "background_turn", _refusing(calls)):
             await asyncio.wait_for(
                 asyncio.gather(*(_refused_call(c, session_key=f"k{i}") for i in range(8))),
@@ -91,9 +92,12 @@ class TestOneRefusalWaitsForTheProcess:
             )
             await _refused_call(c, session_key="later")
             await _refused_call(c)  # skill detection and the judges wait too
+        after = time.monotonic()
         assert calls == [""]
-        remaining = c._shared_session_wait_until - time.monotonic()
-        assert 0 < remaining <= _CONSOLIDATION_BACKOFF_BASE_SECS
+        # Bounds on the deadline itself, computed with the same float addition the
+        # refusal uses, so a clock that does not advance between reads still holds.
+        base = _CONSOLIDATION_BACKOFF_BASE_SECS
+        assert before + base <= c._shared_session_wait_until <= after + base
 
     @pytest.mark.asyncio
     async def test_the_session_is_tried_again_once_the_window_ends(self, tmp_path):
