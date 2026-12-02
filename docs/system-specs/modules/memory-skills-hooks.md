@@ -2484,7 +2484,15 @@ Per-frame JavaScript changes only uniforms and requests one draw, never iterates
 points. An idle graph has no motion of its own and asks for no animation frame;
 activation requests every animation frame until its last light has faded. After
 each frame cosmos.gl draws, and after an empty graph clears its canvas, the
-`kcAfterDraw` hook moves the names with the marks in that same frame. Lights stop under
+`kcAfterDraw` hook moves the names with the marks in that same frame. The same
+script adds `setLinkColorsNow(rgba)` to cosmos.gl's Graph: it uploads colours for
+the links already drawn and asks for one draw, with no `render()`, so a motion
+that is running keeps running. The next draw uses exactly those as the links'
+own colours (hover, focus and greying still apply on top): a tween of link
+colours in flight uses them from then on, and colours a
+`setLinkColors` staged for a later `render()` are replaced. When it cannot
+upload (no device yet, links waiting for a `render()`, another link count) it
+keeps nothing and returns false. The tab does not call it yet. Lights stop under
 reduced motion, while the browser tab is hidden and while the canvas is off
 screen (scrolled away, or its tab hidden), and reads received while stopped are
 dropped. The canvas holds memories whose own position or whose cluster disc
