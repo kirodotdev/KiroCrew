@@ -71,6 +71,15 @@ class TestRender:
         assert first == "<<<BEGIN_MCP_SERVER_STATES_0a1b2c3d>>>"
         assert second == "<<<BEGIN_MCP_SERVER_STATES_4e5f6a7b>>>"
 
+    def test_a_deferred_wait_tool_is_loaded_before_it_is_called(self):
+        """kiro-cli's Tool Search can defer Kiro Crew's own servers, so ``mcp_server_wait``
+        may be missing from the tool list. The rule names the load, or the model reads
+        "before any other tool" as a ban on it and reports that it has no wait tool."""
+        rule = render({"connecting": ("github",)}).splitlines()[4]
+
+        assert "tool_search" in rule
+        assert rule.index("tool_search") > rule.index("mcp_server_wait")
+
     def test_the_wait_is_offered_only_for_a_server_that_is_still_starting(self):
         settled = render({"failed": ("broken",), "needs_sign_in": ("locked",)})
 
@@ -106,6 +115,14 @@ class TestRender:
             "switched off: off",
             "left out by the organization's MCP registry: banned",
         ]
+
+    def test_a_server_held_back_for_a_secret_reference_names_that_cause_and_its_fix(self):
+        block = render({"secret_withheld": ("secsrv",), "disabled": ("off",)})
+
+        assert "on, but held back for a secret:// reference in its env: secsrv" in block
+        assert "never say it is switched off or tell the user to switch it on" in block
+        assert "turn on Share for it in MCP Servers, Sharing tab" in block
+        assert "secret://" not in render({"disabled": ("off",)})
 
     def test_a_long_settled_row_names_twelve_and_counts_the_rest(self):
         row = render({"failed": tuple(f"s{i:02d}" for i in range(30))}).splitlines()[2]

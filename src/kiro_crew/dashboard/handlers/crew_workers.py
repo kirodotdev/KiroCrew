@@ -64,6 +64,7 @@ from kiro_crew.dashboard.handlers.members import _deny_app_caller
 from kiro_crew.dashboard.session_activity import session_activity
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.dashboard.slot_row_memo import is_posted_note_row
+from kiro_crew.preview_text import strip_markdown_preview
 
 logger = logging.getLogger(__name__)
 
@@ -569,8 +570,10 @@ def _ledger_items(root: str) -> dict[str, LedgerFacts]:
     from kiro_crew.dashboard.handlers import work_ledger_board
 
     def redacted(text: str) -> str:
-        value = work_ledger_board._redact_deep({"line": text}).get("line")
-        return _one_line(value if isinstance(value, str) else "")
+        # The markdown is stripped before the redaction, as _redacted_preview does, so
+        # marks that split a credential cannot join it back after the redactor ran.
+        value = work_ledger_board._redact_deep({"line": _markdown_line(text)}).get("line")
+        return value[:WORKER_LINE_MAX] if isinstance(value, str) else ""
 
     out: dict[str, LedgerFacts] = {}
     remote: list[Any] = []
@@ -672,6 +675,16 @@ def _one_line(text: str) -> str:
         line = raw.strip().strip("*_`#> ").strip()
         if line:
             return line[:WORKER_LINE_MAX]
+    return ""
+
+
+def _markdown_line(text: str) -> str:
+    """The first line of *text* that reads as text once its markdown is stripped."""
+    for raw in text.splitlines():
+        line = strip_markdown_preview(raw)
+        # A line made only of mark characters says nothing, so the next one is read.
+        if line.strip("*_`#> "):
+            return line
     return ""
 
 
@@ -1326,6 +1339,8 @@ async def api_crew_worker_steer(request: web.Request) -> web.Response:
     if not isinstance(message, str) or not message.strip():
         return _bad("message_empty", "message is empty")
     from kiro_crew.dashboard.session_control_parts.session_messaging import MAX_SEND_MESSAGE_CHARS
+    from kiro_crew.shared_crew.attribution import author_meta
+    from kiro_crew.shared_crew.identity import actor_of
 
     if len(message) > MAX_SEND_MESSAGE_CHARS:
         return _bad("message_too_long", f"message exceeds {MAX_SEND_MESSAGE_CHARS} characters")
@@ -1354,7 +1369,9 @@ async def api_crew_worker_steer(request: web.Request) -> web.Response:
     refused = await _load_worker_window(state, root, worker, slot, rows)
     if refused is not None:
         return refused
-    delivered = await _deliver_as_person(state, slot, message, root=root, worker=worker)
+    delivered = await _deliver_as_person(
+        state, slot, message, root=root, worker=worker, author=author_meta(actor_of(request))
+    )
     queue_id = delivered.pop("queue_id", "")
     if delivered.pop("requeued", False):
         # Requeued by the turn's teardown: its hold is on the entry, recorded at delivery.
@@ -1505,15 +1522,21 @@ async def person_steer(
 
 
 async def _deliver_as_person(
-    state: Any, slot: Any, message: str, *, root: str = "", worker: str = ""
+    state: Any,
+    slot: Any,
+    message: str,
+    *,
+    root: str = "",
+    worker: str = "",
+    author: dict | None = None,
 ) -> dict[str, Any]:
     """Steer *message* into *slot*'s running turn, else queue it; the composer's helpers.
 
     ``user_origin=True`` and ``directive_user_origin=True`` are what the composer
-    passes for its own human: this text is the dashboard owner's, typed into the side
-    panel's view of the worker. The containment stamp is taken before any await, as
-    the composer takes it, so the queue drain re-checks the audience it was admitted
-    under.
+    passes for its own human: this text is *author*'s (the owner or a teammate the
+    route's gate admits), typed into the side panel's view of the worker, and its row,
+    ``steer_push`` frame and queue entry name them as a composer send's do. The
+    containment stamp is taken before any await, so the drain re-checks its audience.
     """
     from kiro_crew.dashboard.chat_delivery import (
         STEER_REQUEUED,
@@ -1539,6 +1562,7 @@ async def _deliver_as_person(
             message,
             user_origin=True,
             admission=containment_meta(state, slot),
+            author=author,
         )
         if owns_hold and outcome not in (STEER_STEERED, STEER_REQUEUED):
             # Refused outright. A requeued steer keeps its hold for the teardown's
@@ -1560,7 +1584,7 @@ async def _deliver_as_person(
                 "requeued": True,
             }
     queue_id = queue_for_next_turn(
-        state, slot, message, directive_user_origin=True, composer_send=True
+        state, slot, message, directive_user_origin=True, composer_send=True, author=author
     )
     started = False
     if not slot.running:

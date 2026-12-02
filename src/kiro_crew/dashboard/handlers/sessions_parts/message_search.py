@@ -92,7 +92,9 @@ def _excerpt(text: str, pos: int, needle: str) -> str:
     frag = " ".join(text[start:end].split())
     prefix = "…" if start > 0 else ""
     suffix = "…" if end < len(text) else ""
-    return (prefix + frag + suffix)[:SNIPPET_MAX]
+    shown = prefix + frag + suffix
+    # The cap cuts text, so one character stays free for the "…" that says the text goes on.
+    return shown if len(shown) <= SNIPPET_MAX else (prefix + frag)[: SNIPPET_MAX - 1] + "…"
 
 
 class MessageQuery(NamedTuple):
@@ -165,7 +167,7 @@ def message_hits(
         # message read again is not redacted again.
         text = shown_text(content)
         if not history_search.needles_match_text(
-            query.needles, text.casefold(), query.adjacency_floor
+            query.needles, history_search.fold_text(text), query.adjacency_floor
         ):
             continue
         count += 1
@@ -229,8 +231,11 @@ def _search(
     # The whole scan window, as the other post-filtering readers ask for it
     # (``search_candidate_cap``): the Bot, date and speaker filters run after the
     # ranking, so any smaller pull could hide a qualifying chat ranked below it.
-    # The loop below still stops once ``limit`` chats are listed.
-    ranked = log.search_sessions(q, search_candidate_cap(q), keys=keys, snippets=False)
+    # The loop below still stops once ``limit`` chats are listed. Keyword ranking
+    # alone: this lists the messages that hold the query, which a meaning row need not.
+    ranked = log.search_sessions(
+        q, search_candidate_cap(q), keys=keys, snippets=False, by_meaning=False
+    )
     agents = sorted({r["agent"] for r in ranked if isinstance(r.get("agent"), str) and r["agent"]})
     query = message_query(q)
     if not query.needles:

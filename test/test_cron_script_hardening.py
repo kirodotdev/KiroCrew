@@ -22,6 +22,7 @@ from redaction_structured_cases import github_classic
 from kiro_crew import platform_compat as pc
 from kiro_crew.cron_script import (
     _MAX_BAD_OUTPUT_HEAD,
+    _MAX_SCRIPT_OUTPUT_TAIL,
     _MAX_SCRIPT_STDERR_TAIL,
     _REDACT_STRADDLE_MARGIN,
     _SCRIPT_EXIT_NEXT_STEP,
@@ -148,14 +149,27 @@ class TestRunScriptSandboxedErrorPaths:
         """
         from kiro_crew import cron_script
 
+        # Each redaction is filed by its caller: the failure reason, or the
+        # run's kept output tail, so each is held to its own bound.
         seen: list[int] = []
+        kept: list[int] = []
+        in_output = [False]
         real_redact = cron_script.redact
+        real_tail = cron_script._output_tail
 
         def _spy(text: str) -> str:
-            seen.append(len(text))
+            (kept if in_output[0] else seen).append(len(text))
             return real_redact(text)
 
+        def _tail_spy(text: str) -> str:
+            in_output[0] = True
+            try:
+                return real_tail(text)
+            finally:
+                in_output[0] = False
+
         monkeypatch.setattr(cron_script, "redact", _spy)
+        monkeypatch.setattr(cron_script, "_output_tail", _tail_spy)
         fake_key = github_classic(seed=62)  # 40 chars, redacted by the plan
         # The key sits on a whole line inside the tail the reason shows, so its
         # mask must be shown and no part of it. A key the reason's own cut
@@ -177,8 +191,11 @@ class TestRunScriptSandboxedErrorPaths:
         assert fake_key not in result["error"]
         assert fake_key[1:] not in result["error"]
         assert "credential]\nXXXX" in result["error"]
+        assert fake_key not in result["output"]
         assert seen, "redact was never called on the captured stderr"
         assert max(seen) <= _MAX_SCRIPT_STDERR_TAIL + _REDACT_STRADDLE_MARGIN
+        assert kept, "redact was never called on the kept output"
+        assert max(kept) <= _MAX_SCRIPT_OUTPUT_TAIL + _REDACT_STRADDLE_MARGIN
 
     def test_bad_output_redaction_input_is_bounded_to_a_window(self, tmp_path, monkeypatch):
         """The bad-stdout redaction must not copy an unbounded capture either.
@@ -820,6 +837,32 @@ class TestPostKillDrainTimeoutHardening:
         # The fd-leak assertion: both pipes closed even though EOF never came.
         mock_proc.stdout.close.assert_called_once()
         mock_proc.stderr.close.assert_called_once()
+
+    def test_a_timed_out_script_keeps_what_it_printed(self):
+        import subprocess as sp
+
+        mock_proc = MagicMock()
+        # nosemgrep: kirocrew.mock-pid-allocatable -- literal pid above PID_MAX on a mocked process, as the test above
+        mock_proc.pid = 2**22 + 12345  # > PID_MAX default, never a real pid
+        # The run's read times out; the post-kill drain returns what was printed.
+        mock_proc.communicate.side_effect = [
+            sp.TimeoutExpired("cmd", 30),
+            ("step 1 done\nwaiting on the API\n", "slow\n"),
+        ]
+        with (
+            patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
+            patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
+            patch("subprocess.Popen", return_value=mock_proc),
+            patch("kiro_crew.platform_compat.kill_process_tree", return_value=True),
+        ):
+            result = run_script_sandboxed(
+                "/f.py:run", "j1", "", timeout=30
+            )  # flake-ok: mocked wait
+        assert result == {
+            "status": "error",
+            "error": "Script timed out after 30s",
+            "output": "step 1 done\nwaiting on the API\n\nstderr:\nslow",
+        }
 
     def test_command_drain_timeout_closes_pipes_and_keeps_contract(self, monkeypatch):
         import subprocess as sp

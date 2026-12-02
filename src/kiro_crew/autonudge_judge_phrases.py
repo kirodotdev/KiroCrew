@@ -31,6 +31,20 @@ def screen_phrase() -> str:
     )
 
 
+def ungated_cost_phrase() -> str:
+    """One sentence an UNGATED arm ack appends: what each cycle costs, and the free route.
+
+    Shared by the MCP tool's ack and the applier's so the two cannot drift. It rides
+    only on the ungated path, in a tool result, never in a standing prompt: a loop
+    that acts on silence is legitimate, so this points at the cheaper driver for a
+    deterministic check without refusing the loop.
+    """
+    return (
+        "Each cycle is a full model turn on this chat; for a deterministic check, "
+        "a script cron that raises Skip() until its output changes runs no model."
+    )
+
+
 def ending_phrase() -> str:
     """What ENDS a watch, as one clause. Capitalised to open a sentence.
 

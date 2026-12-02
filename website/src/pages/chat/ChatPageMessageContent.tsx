@@ -6,6 +6,7 @@ import Clickable from '../../components/Clickable'
 import ErrorNotice from '../../components/ErrorNotice'
 import { revealOrOpen, useRevealFailure } from '../../components/FilePathMenu'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
+import { ReadOnlyCodeCtx } from '../../components/markdown/contexts'
 import MessageErrorBoundary from '../../components/MessageErrorBoundary'
 import PastedChip from '../../components/PastedChip'
 import { i18nT } from '../../i18n/t'
@@ -154,9 +155,16 @@ export function renderUserContent(opts: UserContentRenderOpts) {
   // to MarkdownRenderer, which owns the CompactImagesCtx provider internally.
   // (Done there, not here, so tests that mock MarkdownRenderer don't need the
   // context export.)
+  //
+  // Fenced code in a user's message is copy-only: EditableCodeBlock's scratch
+  // editor never writes back to the message, so its pencil would read as
+  // editing what was sent. Edit & resend is the message's real edit. The
+  // context reaches every renderer below, an expanded paste chip included.
   return (
     <MessageErrorBoundary rawContent={opts.content}>
-      {renderUserContentInner(opts)}
+      <ReadOnlyCodeCtx.Provider value={true}>
+        {renderUserContentInner(opts)}
+      </ReadOnlyCodeCtx.Provider>
     </MessageErrorBoundary>
   )
 }

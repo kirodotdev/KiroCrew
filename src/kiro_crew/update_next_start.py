@@ -252,7 +252,9 @@ def installed_version() -> str | None:
 
         layout = wheel_engine.managed_venv_layout()
         if layout.is_managed_tree(layout.stable_link):
-            tree = Path(os.path.realpath(wheel_engine.respawn_executable())).parent.parent
+            # Only the directory is resolved: a venv's ``bin/python3`` links to
+            # the base interpreter, outside the tree.
+            tree = Path(os.path.realpath(Path(wheel_engine.respawn_executable()).parent.parent))
             prefix = f"{layout.legacy.name}-"
             if tree.name.startswith(prefix):
                 return tree.name[len(prefix) :]

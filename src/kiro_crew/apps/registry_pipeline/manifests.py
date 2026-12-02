@@ -660,9 +660,16 @@ def _merge_manifest(entry: dict[str, Any], manifest: dict[str, Any]) -> dict[str
     if isinstance(result.get("repo"), str):
         result["repo"] = _strip_git_target_userinfo(result["repo"])
     subdirectory = entry.get("subdirectory", "")
+    # Imported here so the registry facade's star import gains no name.
+    from urllib.parse import urlencode
 
     def _blob_url(asset_path: str) -> str:
-        return f"/api/apps/blob?repo={repo}&path={_store_asset_path(subdirectory, asset_path)}"
+        # Encoded, so an art name holding `&`, `#`, `+` or `%` reaches the route as
+        # written. `/` and `:` stay bare: both are legal in a query and keep a path
+        # or a repository URL readable. A name that is not valid text (a lone
+        # surrogate) is replaced rather than raised, so the rest of the row lists.
+        query = {"repo": repo, "path": _store_asset_path(subdirectory, asset_path)}
+        return "/api/apps/blob?" + urlencode(query, safe="/:", errors="replace")
 
     # Top-level display fields from app.json
     for key in (

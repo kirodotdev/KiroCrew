@@ -1234,6 +1234,7 @@ class TestRunScriptSandboxed:
         assert run_script_sandboxed("spec:run", "job-9") == {
             "status": "done",
             "message": "bye",
+            "output": "warming up",
         }
         assert _TAG in script_run.launcher_src
 

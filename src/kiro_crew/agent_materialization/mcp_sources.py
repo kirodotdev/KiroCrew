@@ -14,7 +14,6 @@ App ownership is read from the manifests that mint the keys
 from __future__ import annotations
 
 import functools
-import hashlib
 import itertools
 import json
 import os
@@ -27,6 +26,7 @@ from kiro_crew import agent as agent_mod
 from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
 from kiro_crew.agent_materialization import auto_approve, mcp_aliases
+from kiro_crew.agent_spec_format import mcp_file_digest
 from kiro_crew.env import (
     MCP_PATH_HINT,
     dedup_path,
@@ -58,6 +58,7 @@ from kiro_crew.mcp_provenance import (
 )
 from kiro_crew.mcp_utils import kiro_oauth_wire_entry, mcp_server_alias, without_mcp_refs
 from kiro_crew.platform import safe_context_call
+from kiro_crew.platform.operator_deny_grants import add_sibling_grants, stand_in_note
 
 
 def _extra_mcp_scope_globals() -> list[Path]:
@@ -522,7 +523,7 @@ def user_mcp_files() -> list[Path]:
     """
     return [
         agent_mod._user_dir() / "mcp.json",
-        agent_mod._KIRO_MCP_JSON,
+        agent_mod._kiro_mcp_json(),
         *_extra_mcp_scope_globals(),
     ]
 
@@ -539,7 +540,7 @@ def sources_fingerprint() -> tuple[tuple[str, bytes | None], ...]:
     answer: list[tuple[str, bytes | None]] = []
     for path in user_mcp_files():
         try:
-            digest: bytes | None = hashlib.sha256(Path(path).read_bytes()).digest()
+            digest: bytes | None = mcp_file_digest(Path(path).read_bytes())
         except OSError:
             digest = None
         answer.append((str(path), digest))
@@ -742,7 +743,7 @@ def _adopt_stale_alias_rendering(
 def merge_mcp_sources(config: dict) -> McpSources:
     """Merge the app, Kiro-global, provider-global and store MCP servers into *config*.
 
-    A Kiro-global server the config lacks is copied in stamped
+    A Kiro-global or Kiro Crew store server is copied in stamped
     :data:`~kiro_crew.mcp_provenance.COPIED_KEY`, and a stamped entry no source
     launches any more is removed (docs/architecture/mcp.md, "Merge order").
 
@@ -810,7 +811,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
     # raw key (``demo:@playwright/mcp``) claims the alias it renders as.
     _unclaimed = set(_stale) - _app_aliases
 
-    shared_mcp, answered = _load_scope(agent_mod._KIRO_MCP_JSON)
+    shared_mcp, answered = _load_scope(agent_mod._kiro_mcp_json())
     for name, spec in shared_mcp.items():
         if isinstance(spec, dict) and name not in managed_names:
             if _declares_server(spec):
@@ -832,7 +833,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 copied=True,
             )
             if name in edition_names and mcp_entry_names_launch(spec):
-                _claims.setdefault(name, (agent_mod._KIRO_MCP_JSON, spec))
+                _claims.setdefault(name, (agent_mod._kiro_mcp_json(), spec))
 
     # Edition-contributed provider globals (CPP seam) rank BELOW the Kiro global:
     # a name claimed earlier in this pass was retired from ``_stale``, so these only
@@ -927,7 +928,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                     if isinstance(shipped_env, dict):
                         mcps[name]["env"] = {**shipped_env, **store_env}
             else:
-                mcps[name] = dict(spec)
+                mcps[name] = {**spec, COPIED_KEY: True}
     # A stamp a user file carries (a hand copy of a rendered entry) is not
     # app-sourced: only the app loop's own entries keep one.
     for name, entry in config.get("mcpServers", {}).items():
@@ -1744,6 +1745,7 @@ def sync_shared_server_refs(
     _shared_added: list[str] = []
     _shared_removed: list[str] = []
     _shared_not_auto: list[str] = []
+    _stand_in_refs: list[str] = []
     _shared_mount_only: list[str] = []
     # ``disabled`` is TIGHTEST-WINS across scopes, because the scopes disagree by
     # design: ``POST /api/mcp/toggle enabled:false`` writes ``disabled: true``
@@ -1941,6 +1943,19 @@ def sync_shared_server_refs(
                 _strip_owned_refs("allowedTools", strip_per_tool=True)
                 if ref not in _shared_not_auto:
                     _shared_not_auto.append(ref)
+                # Withheld by the operator's deny alone: its other tools keep the
+                # grant they would have had. A mount-only server never had one.
+                if (
+                    mcp_entry_installs_server(spec)
+                    and name not in mount_only
+                    and alias not in mount_only
+                    and not any(
+                        _grant_ref_is_in_alias_family(ref, b) for b in _disabled_grant_families
+                    )
+                ):
+                    _stand_in_refs.append(ref)
+    # After every scope's strip, so a later placeholder cannot remove them again.
+    _shared_stand_ins = add_sibling_grants(config, _stand_in_refs, auto_approve._may_auto_approve)
     if _shared_added:
         agent_mod.sel().log_api_access(
             caller="system",
@@ -1961,6 +1976,7 @@ def sync_shared_server_refs(
             resources=(
                 f"{', '.join(_shared_not_auto)} mounted without auto-approve "
                 f"(governance ceiling); calls go through the approval gate"
+                + stand_in_note(_shared_stand_ins)
             ),
         )
     if _shared_mount_only:

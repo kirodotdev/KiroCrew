@@ -41,8 +41,8 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_synthesis_recheck``, ``_synthesis_rechecks``,
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
 ``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
-``_turn_channel_origin``, ``_turn_owner_sent``, ``_turn_retries``, ``_turn_user_sent``,
-``_turn_wrote_text``,
+``_turn_channel_origin``, ``_turn_owner_sent``, ``_turn_retries``, ``_turn_row``,
+``_turn_user_sent``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
 ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
 """
@@ -459,6 +459,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # Whether the turn running now has streamed reply text. Reset by every
     # outermost turn's open and exit, set by the text-chunk handler.
     self._turn_wrote_text = False
+    # The row the running turn answers, read for who started it (a message queued
+    # behind the turn can own the newest user row). Set at every outermost open;
+    # cleared by the outermost exit tail, which a handed-off turn does not run.
+    self._turn_row = None
     # The containment that held when an in-flight steer was AUTHORIZED, keyed by
     # the same message text and kept in the same LOCKSTEP. The requeue stamps it
     # on the queue entry instead of reading the slot again: its own moment is the

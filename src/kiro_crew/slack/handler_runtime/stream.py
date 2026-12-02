@@ -45,11 +45,13 @@ if TYPE_CHECKING:
         _SteeringMarkerFilter,
         could_be_echo,
         echo_prefix_len,
+        edit_into_markdown,
         ends_plain_sentence,
         is_control_tag_tail,
         is_echo,
         is_wait_identity,
         logger,
+        markdown_table_parts,
         message_landed_since,
         messages_noted,
         redact,
@@ -260,11 +262,23 @@ def _resolve_comment_hold(bracket_hold: str, accumulated: str) -> tuple[str, str
     return "", bracket_hold
 
 
+def _shown_tool_name(title: str) -> str:
+    """A tool call's title as the thread shows it: no ``Running:`` lead, redacted."""
+    tool_name, _ = redact_exfiltration_urls(title.removeprefix("Running: "))
+    tool_name, _ = redact_credentials(tool_name)
+    return tool_name
+
+
+def _tool_line(tool_name: str) -> str:
+    """The line a tool call adds to the answer when the turn does not stream."""
+    return f"\n🫆 `{tool_name}`\n"
+
+
 async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) -> None:
     """Update a Slack message, truncating if too long.
 
     Used for progressive streaming edits — truncation is fine here since
-    the final message uses _safe_final_update which splits instead.
+    the final message uses _final_update_landed which splits instead.
     """
     text, _ = redact_exfiltration_urls(text)
     if len(text) > SLACK_MSG_LIMIT:
@@ -309,8 +323,20 @@ async def _final_update_landed(
     thread_ts: str | None = None,
     *,
     raise_on_primary_failure: bool = False,
+    markdown: str = "",
 ) -> bool:
-    """``_safe_final_update``, reporting whether every part of *text* landed."""
+    """``_safe_final_update``, reporting whether every part of *text* landed.
+
+    *markdown* is the same reply before its mrkdwn render. mrkdwn has no table, so
+    a reply ``markdown_table_parts`` gives parts for is edited in as ``markdown``
+    blocks, where Slack draws it; an edit that fails is made with *text* instead.
+    """
+    tables = markdown_table_parts(markdown)
+    if tables:
+        try:
+            return await edit_into_markdown(slack, channel, ts, tables, thread_ts)
+        except Exception:
+            logger.warning("Slack table edit failed; editing the reply in as text", exc_info=True)
     text, _ = redact_exfiltration_urls(text)
     parts = split_message(text)
     complete = True
@@ -494,6 +520,11 @@ class _AnswerStream:
         self.active_task_id = ""  # current in-progress task
         self.active_task_title = ""  # display title (purpose or tool name)
         self.active_task_has_details = False  # opened with the tool name as details
+        self.active_task_has_purpose = False  # titled with its call's purpose
+        # What a refined title (``on_tool_title``) renames: the running call's
+        # ``tool_call_id`` and, when the turn does not stream, the line it added.
+        self.active_tool_call_id = ""
+        self.tool_line = ""
         self.tool_start_time = 0.0  # monotonic time when current tool started
         self.tool_timer_task: asyncio.Task | None = None  # periodic elapsed-time updater
         self.status_dirty = False  # True when status needs reset to base on next text chunk
@@ -1026,10 +1057,12 @@ class _AnswerStream:
 
     async def release_quoted_hold(self) -> None:
         """Project what the text holds back, before a tool call, an approval prompt or
-        the turn's end breaks it off, so it is never lost: the line the quoted-marker
-        filter holds, then the turn's held opening unless it is the whole alternation
-        placeholder, which is dropped."""
-        held = self.quoted_filter.flush()
+        the turn's end breaks it off, so it is never lost: the text the steer-ack
+        filter holds behind a frame still waiting for its own ``]``, the line the
+        quoted-marker filter holds, then the turn's held opening unless it is the
+        whole alternation placeholder, which is dropped."""
+        steered = "".join(payload for kind, payload in self.steer_filter.flush() if kind == "text")
+        held = (self.quoted_filter.feed(steered) if steered else "") + self.quoted_filter.flush()
         if held:
             await self._hold_opening(held)
         opening = self.echo_held
@@ -1137,12 +1170,12 @@ class _AnswerStream:
     async def on_tool_call(self, event: LLMEvent) -> None:
         """Project a tool call the provider is already running: show its task card (or
         an inline line without streaming), and seal the message before a ``wait``."""
-        tool_name = event.title.removeprefix("Running: ")
-        tool_name, _ = redact_exfiltration_urls(tool_name)
-        tool_name, _ = redact_credentials(tool_name)
+        tool_name = _shown_tool_name(event.title)
         tool_kind = event.tool_kind or ""
         tool_detail = event.tool_purpose or tool_kind
-        tool_status = f"\n🫆 `{tool_name}`\n"
+        tool_status = _tool_line(tool_name)
+        self.active_tool_call_id = event.tool_call_id or ""
+        self.tool_line = ""
         # Keyed on the tool's programmatic identity when the transport
         # sent one (same rule as SlackRenderer); the title compare is the
         # fallback for a frame without ``_meta.kiro``.
@@ -1194,6 +1227,7 @@ class _AnswerStream:
             self.active_task_title = event.tool_purpose or tool_name
             self.active_task_title, _ = redact_exfiltration_urls(self.active_task_title)
             self.active_task_title, _ = redact_credentials(self.active_task_title)
+            self.active_task_has_purpose = bool(event.tool_purpose)
             _details = tool_name if tool_detail else ""
             self.active_task_has_details = bool(_details)
             await self.append_task(
@@ -1205,6 +1239,7 @@ class _AnswerStream:
             self.start_tool_timer()
         else:
             self.accumulated += tool_status
+            self.tool_line = tool_status
             # ``stream_ts`` may be None here: ``ensure_started``
             # demoted (``use_slack_stream`` False) AND its chat.update
             # fallback post failed, so there is no placeholder to edit.
@@ -1285,6 +1320,41 @@ class _AnswerStream:
             if self.carried:
                 # The next text continues that run, so no gap goes between them.
                 self.tool_gap = False
+
+    async def on_tool_title(self, event: LLMEvent) -> None:
+        """Rename the running call's step with the title its ``tool_call_update`` sends.
+
+        ``_run_turn`` calls this only on a backend whose capabilities say
+        ``refines_tool_call_titles``, and it acts only for the call ``on_tool_call``
+        showed last. The open card takes the title in place (same task id) unless
+        its call's purpose titles it; without a stream the call's line is rewritten
+        while it still ends the answer. A closed card, a line that text has
+        followed and the ``is using …`` status keep what they showed.
+        """
+        if not event.tool_call_id or event.tool_call_id != self.active_tool_call_id:
+            return
+        tool_name = _shown_tool_name(event.title)
+        if not tool_name:
+            return
+        if self.use_slack_stream:
+            if (
+                self.active_task_id
+                and not self.active_task_has_purpose
+                and tool_name != self.active_task_title
+            ):
+                self.active_task_title = tool_name
+                await self.append_task(self.active_task_id, tool_name, "in_progress")
+        elif self.tool_line and self.accumulated.endswith(self.tool_line):
+            line = _tool_line(tool_name)
+            if line == self.tool_line:
+                return
+            self.accumulated = self.accumulated[: -len(self.tool_line)] + line
+            self.tool_line = line
+            if self.stream_ts and self.channel_activation != ACTIVATION_REVIEW:
+                await _safe_update(
+                    self.slack, self.channel, self.stream_ts, redact(self.accumulated) + _CURSOR
+                )
+                self.last_edit = time.monotonic()
 
     def take_carried(self) -> None:
         """Put the text carried across a ``wait`` back into the answer.
@@ -1427,7 +1497,12 @@ class _AnswerStream:
             await self.append(self.stream_buffer)
 
     async def seal(
-        self, clean_text: str, *, redacted: bool, footer_blocks: list[dict] | None = None
+        self,
+        clean_text: str,
+        *,
+        redacted: bool,
+        footer_blocks: list[dict] | None = None,
+        markdown: str = "",
     ) -> bool:
         """Seal the stream with the final text, then overwrite it when redaction ran.
 
@@ -1437,6 +1512,7 @@ class _AnswerStream:
         its own message, so it is never lost and never doubled. It is not folded
         when a ``chat.update`` follows the seal (a demoted stream or a redaction
         overwrite), because that update rewrites the message the footer is in.
+        ``markdown`` is ``clean_text`` before its mrkdwn render (``_final_update_landed``).
 
         Disclose real answer text Slack refused for good, while the
         stream is still open (an append after the seal is refused).
@@ -1460,6 +1536,7 @@ class _AnswerStream:
         # this message's final copy starts after it, as the stream did.
         if self.given_back and clean_text.startswith(self.given_back):
             clean_text = clean_text[len(self.given_back) :]
+            markdown = markdown.removeprefix(self.given_back)
         # Sending the last text (in ``finish``) or the held run can fail its retry
         # and demote the stream. Then the update below re-sends the whole text, so
         # there is no gap to disclose.
@@ -1489,6 +1566,7 @@ class _AnswerStream:
                 (_convert_tables(clean_text) if clean_text else "") or _NO_RESPONSE,
                 self.reply_ts,
                 raise_on_primary_failure=True,
+                markdown=markdown,
             )
             if complete and _redact_overwrite:
                 await self._redact_rotated()
@@ -1504,6 +1582,7 @@ class _AnswerStream:
                 self.stream_ts,
                 fallback_text or _NO_RESPONSE,
                 self.reply_ts,
+                markdown=markdown,
             )
             if complete:
                 await self._redact_rotated()

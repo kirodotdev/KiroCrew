@@ -158,8 +158,8 @@ class Binding:
     conversation as (:data:`ROOM_IM`, :data:`ROOM_PRIVATE` or
     :data:`ROOM_PUBLIC`), and ``ended_at`` is stamped when the thread ends; an
     ended thread admits no more dispatch and never becomes a plain thread again.
-    Its ``opener`` is the shared user who started it, if one did: the one person
-    besides the owner it admits.
+    Its ``opener`` is the shared user who started it, if one did; the thread admits
+    every shared user besides the owner (:func:`.shared_refusal.opener_admitted`).
 
     **A Channel Conductor** (``channel_wide=True``, also a thread binding) is the
     Conductor of every thread in its channel: its anchor is the thread it is

@@ -10,7 +10,7 @@ thread it answers:
   ``!bot``: the Bots page is the one route that opens a closed one.
 * **Channel Conductor**: a Conductor-thread binding marked ``channel_wide``
   (:mod:`kiro_crew.slack.conductor_thread` opens it), so every Conductor-thread rule
-  holds for it as it is: only the owner's messages reach it, it needs
+  holds for it as it is, but one: only the owner's messages reach it. It needs
   ``slack.thread_conductor``, and a public channel needs
   ``slack.thread_conductor_public_channels``, both at the start and at each dispatch.
   ``!channel conductor off`` removes the binding, so no thread of the channel keeps it.
@@ -993,9 +993,15 @@ async def set_conductor(
                 dropped = await asyncio.to_thread(
                     store().drop_channel_conductor, channel, binding.anchor_ts
                 )
-            except Exception as e:
+            except Exception:
+                # The error text can name a host path; it goes to the log, not the channel.
                 logger.warning("!channel conductor off: not saved", exc_info=True)
-                await _say(slack, channel, f"❌ Could not end the Conductor: {e}", reply_ts)
+                await _say(
+                    slack,
+                    channel,
+                    "❌ Could not end the Conductor. Try `!channel conductor off` again.",
+                    reply_ts,
+                )
                 return ""
         if dropped is None:
             await _say(slack, channel, "❌ Could not end the Conductor. Try again.", reply_ts)
@@ -1008,6 +1014,10 @@ async def set_conductor(
             source="slack",
             resources=f"{channel}:off slot={binding.session_key}",
         )
+        # Its tasks leave the channel's canvas of Conductor work (never raises).
+        from kiro_crew.slack.code_channels.board import canvas
+
+        await canvas.drop(binding)
         await _say(
             slack,
             channel,

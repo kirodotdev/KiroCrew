@@ -27,6 +27,7 @@ from idle_tab_drain_helpers import (  # noqa: F401 -- the autouse fixture regist
 )
 from subagent_stop_reason_helpers import _manager, _mock_sessions, _single_turn, _spawn_and_wait
 from test_app_agent_turn_sdk import (  # noqa: F401 -- fixtures register by import
+    _every_agent_is_the_apps_own,
     _host_default,
     admitted,
 )

@@ -38,6 +38,9 @@ _FILE = {"name": "zxc", "mcpServers": {}, "tools": [], "allowedTools": []}
 #: A ``toolsSettings`` key outside what the worker carries.
 _ODD = {"toolsSettings": {"execute_bash": {"fallbackAction": "deny"}}}
 _DENY = {"permissions": {"rules": [{"capability": "web_fetch", "effect": "deny"}]}}
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools, ahead of any held or bridged ask.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
 
 
 @pytest.fixture
@@ -419,9 +422,9 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
 
     held = options("m1")
-    assert held["settings"]["permissions"]["ask"] == ["Read", "Grep", "Glob"]
+    assert held["settings"]["permissions"]["ask"] == [*_SCHEDULER_ASKS, "Read", "Grep", "Glob"]
     assert held["allowDangerouslySkipPermissions"] is False
-    assert "settings" not in options("other")
+    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
 
     rules[0]["capability"] = mate_held_rules.ANY
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
@@ -435,8 +438,13 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     monkeypatch.setattr(members, "is_crewmate_worker_session", lambda key: False)
     rules[0]["capability"] = "fs_read"
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
-    assert options("m1")["settings"]["permissions"]["ask"] == ["Read", "Grep", "Glob"]
-    assert "settings" not in options("other")
+    assert options("m1")["settings"]["permissions"]["ask"] == [
+        *_SCHEDULER_ASKS,
+        "Read",
+        "Grep",
+        "Glob",
+    ]
+    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
     # A read limit leaves the helper the user's own MCP servers.
     assert "strictMcpConfig" not in options("m1")
 
@@ -1056,24 +1064,28 @@ def test_the_kiro_cli_helper_check_reads_disk_off_the_event_loop(monkeypatch):
     assert seen == [False]
 
 
-def _web_event() -> LLMEvent:
+def _web_event(tool_id: str = "web_fetch") -> LLMEvent:
     return LLMEvent(
         kind=EVENT_PERMISSION_REQUEST,
         title="Fetching https://example.com",
         request_id="r1",
         tool_kind="fetch",
-        harness_tool_id="web_fetch",
+        harness_tool_id=tool_id,
         kas_builtin_ids=True,
         kas_managed_ask=True,
     )
 
 
-async def _resolve_web(approver=None) -> list[str]:
+#: A web id and a non-web one: KAS's org-ask marker holds both (``web_ask_rule``).
+_ASKED_TOOL_IDS = ["web_fetch", "disclose_context"]
+
+
+async def _resolve_web(approver=None, tool_id: str = "web_fetch") -> list[str]:
     provider = _Provider()
     with patch("kiro_crew.permission_floor.refusal_for", return_value=None):
         await _resolve_permission(
             provider,
-            _web_event(),
+            _web_event(tool_id),
             ToolApprovalPolicy.AUTO_APPROVE,
             None,
             on_tool_approval=approver,
@@ -1099,21 +1111,28 @@ def web_ask_edition(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("edition", ["lts", "oss"])
-async def test_a_surface_with_no_approver_refuses_an_org_web_ask(ledger, web_ask_edition, edition):
+@pytest.mark.parametrize("tool_id", _ASKED_TOOL_IDS)
+async def test_a_surface_with_no_approver_refuses_an_org_web_ask(
+    ledger, web_ask_edition, edition, tool_id
+):
     """``web_ask_rule``: an ``AUTO_APPROVE`` turn with nobody to ask refuses KAS's ask
-    on an organisation's web rule in LTS, and approves it in ``oss`` as before."""
+    on an organisation's rule in LTS, and approves it in ``oss`` as before."""
     web_ask_edition(edition)
-    assert await _resolve_web() == (["reject"] if edition == "lts" else ["approve"])
+    calls = await _resolve_web(tool_id=tool_id)
+    assert calls == (["reject"] if edition == "lts" else ["approve"])
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("edition", ["lts", "oss"])
-async def test_an_auto_cron_asks_a_person_for_an_org_web_ask(ledger, web_ask_edition, edition):
+@pytest.mark.parametrize("tool_id", _ASKED_TOOL_IDS)
+async def test_an_auto_cron_asks_a_person_for_an_org_web_ask(
+    ledger, web_ask_edition, edition, tool_id
+):
     """``web_ask_rule``: an ``auto`` cron job's approver does not answer KAS's ask on an
-    organisation's web rule in LTS; its interactive fallback is asked instead."""
+    organisation's rule in LTS; its interactive fallback is asked instead."""
     web_ask_edition(edition)
     card = AsyncMock(return_value=False)
-    calls = await _resolve_web(auto_job_approver(card))
+    calls = await _resolve_web(auto_job_approver(card), tool_id=tool_id)
     if edition == "lts":
         assert calls == ["reject"]
         card.assert_awaited_once()

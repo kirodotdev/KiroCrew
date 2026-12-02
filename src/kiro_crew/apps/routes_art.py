@@ -280,7 +280,7 @@ _SAFE_SSH_URL_RE = re.compile(
 # the `.match` calls in the blob handler a value like "main\n" passes -- and this feeds
 # git argv. Same defect class as the catalog-side coordinate patterns; this is the blob
 # handler's ref instance. (The class is wider than this file: other `$`-anchored
-# request-path patterns exist elsewhere, e.g. papyrus's GIT_URL_RE.) The `path` grammar
+# request-path patterns exist elsewhere.) The `path` grammar
 # is `_SAFE_PATH_RE`, imported from the registry facade: the owner-tier prewarm applies
 # the same object to a declared path before caching it, so the two cannot drift.
 _SAFE_REF_RE = re.compile(r"^[A-Za-z0-9._/-]+\Z")
@@ -668,7 +668,8 @@ async def handle_blob_proxy(request: web.Request) -> web.Response:
     # and the same-repo credential carve-out decision at fetch time.  The lookup
     # reads local sync caches only (never fetches), so it is cheap and safe here.
     entry = await asyncio.to_thread(get_registry_app_by_repo, repo) if repo else None
-    # Look up the registry entry's branch; fall back to query param or main
+    # A ``ref`` in the query wins; without one, the registry entry's branch, else main.
+    # Owner credentials still attach only to the entry's configured branch (below).
     ref = request.query.get("ref", "")
     if not ref:
         ref = entry.get("branch", "main") if entry else "main"

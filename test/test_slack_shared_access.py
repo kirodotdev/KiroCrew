@@ -1152,7 +1152,11 @@ async def test_owner_commands_stay_the_owners(command: str) -> None:
     assert await _route_bang_command(
         command, slack, None, "D1", "t1", "m1", "s1", FRIEND, None  # type: ignore[arg-type]
     )
-    assert slack.post_message.await_args.args[1] == "⛔ Owner-only command."
+    # What a shared user may type, and no slash command: they cannot run one.
+    assert slack.post_message.await_args.args[1] == (
+        "⛔ Only the owner can use that. You can use `!bot`, `!trust`, `!title`, `!compact`, "
+        "`!stop`, `!conductor` and `!channel agent <Bot>`."
+    )
 
 
 @pytest.mark.asyncio

@@ -50,6 +50,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # calls it (the store reads ``/api/apps/registry``). A loopback cookie still
         # reaches it, as it does every strict path, and sees the same rows there.
         "/api/app-store/search",
+        # Its listing twin: the ``kirocrew-core`` server reads the third-party tools
+        # the owner approved, which the session sandbox cannot read itself.
+        "/api/app-tools/list",
         # External terminal grant redemption. Its only caller is the desktop
         # shell's main process, loopback + internal-secret; the browser holds
         # the grant but must never redeem it, so
@@ -77,6 +80,10 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # Crew-owned Connection proxy: its only caller is the in-session stdio
         # bridge over the Unix socket, which adds no token; the gateway injects it.
         "/api/connection-proxy",
+        # The ``aws_access`` tool's gateway leg (``aws_vend.access``). MCP-only: it
+        # marks an AWS identity confirmed for the caller's attested session, so a
+        # dashboard cookie must not reach it. No browser caller.
+        "/api/aws-access",
         # Computer use: the live-view (PiP) frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser
@@ -143,6 +150,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         "/api/slack-profile",  # MCP-only (slack_profile tool); no browser caller
         "/api/slack-history",  # MCP-only (read_slack_history tool); no browser caller
         "/api/sessions/summarize",  # MCP-only (list_sessions summarize leg); internal-secret, no browser caller
+        # MCP-only: the three conversation tools ask it before a transcript read
+        # (dashboard/shared_turn.py). No browser caller.
+        "/api/sessions/history-access",
         # MCP-only crew-scoped session reads (crew= scope on search_chat_history
         # / list_sessions / get_chat_session). Prefix matching covers
         # "/api/crew-sessions/search|list|read". No browser caller — the
@@ -263,6 +273,7 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         "/api/session-control/summary",
         "/api/session-control/queue",
         "/api/session-control/crews",
+        "/api/session-control/worker-capabilities",
         "/api/session-control/run-queued",
         # MCP-only structured monitor inspection. The caller selects its
         # session identity through X-Session-Key, so cookie authentication can
@@ -273,6 +284,8 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
     # (``strict_internal_paths``): leaf paths under that app's own namespace. The seam
     # refuses any path outside it, so a built-in cannot claim a core route or another
     # app's; each entry still admits its children here, so a row names leaf verbs only.
+    # The middleware chains read this set again through ``_strict_internal_api_paths``
+    # once the boot's adoption pass has run, for a pin row's frozen grants.
     | _builtin_strict_internal_paths()
 )
 

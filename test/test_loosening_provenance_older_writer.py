@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import traceback
 from typing import Any
 
 import pytest
@@ -28,32 +30,149 @@ from kiro_crew.config.paths import config_dir
 #: The running build every test pretends to be.
 _RUNNING = "0.13.0.2"
 
+logger = logging.getLogger(__name__)
+
+#: The threads the test under way owns: its own, plus any it starts through :func:`_owned`.
+_own_threads: set[threading.Thread] = set()
+
+
+def _owned(thread: threading.Thread) -> threading.Thread:
+    """Count *thread*, which the test starts itself, as one of the test's own threads."""
+    _own_threads.add(thread)
+    return thread
+
+
+def _off_own_threads(what: str) -> bool:
+    """Whether this call runs off the test's own threads; such a call is named in one log line."""
+    current = threading.current_thread()
+    if current in _own_threads:
+        return False
+    frames = traceback.extract_stack()[-5:-2]
+    logger.warning(
+        "%s off the test's threads: thread=%s ident=%s stack=%s",
+        what,
+        current.name,
+        current.ident,
+        " <- ".join(f"{f.filename}:{f.lineno} {f.name}" for f in reversed(frames)),
+    )
+    return True
+
+
+def _enforcement_on_own_threads() -> bool:
+    """The scope gate, on only for the test's own threads.
+
+    Enforcement is judged only on the test's own threads; another thread reading
+    config in this home stays out of adoption.
+    """
+    return not _off_own_threads("config content check read")
+
+
+def _cache_stores_from_own_threads(monkeypatch) -> None:
+    """Let only the test's own threads fill the validated-config cache.
+
+    A read on another thread is judged with the check off, so the document it
+    caches is one the test's own reads must not be served.
+    """
+    from kiro_crew.config.validation import _CONFIG_CACHE
+
+    real_store = _CONFIG_CACHE.store
+
+    def _store(*args: Any, **kwargs: Any) -> bool:
+        if _off_own_threads("config cache store"):
+            return False
+        return real_store(*args, **kwargs)
+
+    monkeypatch.setattr(_CONFIG_CACHE, "store", _store)
+
 
 @pytest.fixture
 def _enforcing(monkeypatch):
     """Force the scope gate on and pin the running version, so verdicts are fixed."""
-    monkeypatch.setattr(lp, "enforcement_active", lambda: True)
+    _own_threads.clear()
+    _own_threads.add(threading.current_thread())
+    monkeypatch.setattr(lp, "enforcement_active", _enforcement_on_own_threads)
+    _cache_stores_from_own_threads(monkeypatch)
     monkeypatch.setattr(kiro_crew, "__version__", _RUNNING)
     from kiro_crew.config import loader
 
     loader._invalidate_config_cache()
     yield loader
+    _leave_nothing_to_adopt()
     loader._invalidate_config_cache()
+    _own_threads.clear()
+
+
+def _leave_nothing_to_adopt() -> None:
+    """Remove this test's ``config.json`` under the writers' lock.
+
+    The per-test data home outlives the test, so an older-writer file a test leaves
+    pending (another file's lock, a sandbox) would be adopted by any later config read
+    that still resolves this home, on a thread another test left running, and audited
+    into whichever test is recording then.
+    """
+    from kiro_crew.config.loader_document import _config_write_lock
+
+    path = config_dir() / "config.json"
+    with _config_write_lock(path):
+        path.unlink(missing_ok=True)
 
 
 @pytest.fixture
 def _sel_events(monkeypatch) -> list[dict[str, Any]]:
-    """The security event log rows written during the test."""
+    """The security event log rows written about this test's own data home, on any thread.
+
+    The patch is process-wide, so a thread still running against another home (work an
+    earlier test in the same worker left behind) would otherwise add a row about a file
+    this test never wrote. The home is the one a thread resolves at the call, so a
+    leaked thread on this test's home is still recorded; no test here repoints it, and
+    the adoption tests assert their rows, so the filter cannot empty them unseen.
+    """
     events: list[dict[str, Any]] = []
+    own_home = config_dir()
 
     class _Log:
         def log_api_access(self, **fields: Any) -> None:
-            events.append(fields)
+            if config_dir() == own_home:
+                events.append(fields)
 
     import kiro_crew.sel as sel_module
 
     monkeypatch.setattr(sel_module, "sel", lambda: _Log())
     return events
+
+
+def test_only_rows_about_this_tests_home_are_recorded(_sel_events, tmp_path) -> None:
+    """A thread pinned to another home is left out; one on this home is kept."""
+    import threading
+
+    from kiro_crew.config.paths import run_with_data_home
+
+    args = ("config.json", "writer:0.12.2.6")
+    other = threading.Thread(
+        target=run_with_data_home, args=(tmp_path / "other-home", lp._audit_adoption, *args)
+    )
+    own = threading.Thread(target=lp._audit_adoption, args=args)
+    other.start()
+    other.join(timeout=30)
+    assert not other.is_alive()
+    assert _sel_events == []
+    own.start()
+    own.join(timeout=30)
+    assert not own.is_alive()
+    assert [e["resources"] for e in _sel_events] == ["config.json=writer:0.12.2.6"]
+
+
+def test_a_test_leaves_no_older_writer_file_to_adopt(_enforcing, _sel_events) -> None:
+    """What ``_enforcing`` does at teardown: a later read of this home adopts nothing."""
+    loader = _enforcing
+    _endorse_first(loader)
+    _older_build_writes(_stamped("0.12.2.6"))
+
+    _leave_nothing_to_adopt()
+
+    assert not (config_dir() / "config.json").exists()
+    assert lp.adopt_known_writer("config.json") is None
+    assert _sel_events == []
 
 
 def _older_build_writes(doc: dict) -> bytes:
@@ -211,7 +330,7 @@ def test_adoption_waits_out_another_writer_instead_of_racing_its_save(
             holding.set()
             release.wait(timeout=30)
 
-    t = threading.Thread(target=_writer, daemon=True)
+    t = _owned(threading.Thread(target=_writer, daemon=True))
     t.start()
     try:
         assert holding.wait(timeout=30)
@@ -243,7 +362,7 @@ def test_holding_another_files_lock_does_not_count_as_holding_this_one(
             holding.set()
             release.wait(timeout=30)
 
-    t = threading.Thread(target=_writer, daemon=True)
+    t = _owned(threading.Thread(target=_writer, daemon=True))
     t.start()
     try:
         assert holding.wait(timeout=30)
@@ -404,7 +523,7 @@ def test_a_start_beside_a_live_save_leaves_its_note_alone(_enforcing, _sel_event
             holding.set()
             release.wait(timeout=30)
 
-    t = threading.Thread(target=_writer, daemon=True)
+    t = _owned(threading.Thread(target=_writer, daemon=True))
     t.start()
     try:
         assert holding.wait(timeout=30)

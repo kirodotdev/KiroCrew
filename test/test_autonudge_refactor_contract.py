@@ -843,7 +843,13 @@ class TestModuleSeamsReachTheCodeThatReadsThem:
         monkeypatch.setattr(autonudge, "replace_with_retry", _replace)
         monkeypatch.setattr(autonudge, "fsync_dir", _fsync)
         svc._save()
-        assert calls == [("replace", "autonudge.json"), ("fsync_dir", tmp_path.name)]
+        # The row digest record lands first, so the store never commits an unrecorded row.
+        assert calls == [
+            ("replace", "autonudge-row-digests.json"),
+            ("fsync_dir", ".vault"),
+            ("replace", "autonudge.json"),
+            ("fsync_dir", tmp_path.name),
+        ]
 
     @pytest.mark.asyncio
     async def test_the_judge_scrub(self, tmp_path, monkeypatch) -> None:

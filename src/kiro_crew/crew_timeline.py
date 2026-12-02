@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Final
 
 from kiro_crew.tool_row_prefix import strip_tool_row_lead, tool_row_kind
@@ -107,6 +107,16 @@ def parse_ts(value: Any) -> datetime | None:
 
 def _iso(value: datetime) -> str:
     return value.isoformat()
+
+
+def _instant(iso: str) -> datetime:
+    """The instant an ``_iso`` start names, to order bars and links by.
+
+    Text order is not time order once a transcript holds two UTC offsets (the clocks
+    went back). Every start is ``_iso`` of an aware datetime, so it always parses; the
+    earliest instant stands in for one that did not, so a sort key never raises.
+    """
+    return parse_ts(iso) or datetime.min.replace(tzinfo=timezone.utc)
 
 
 def _meta(row: dict[str, Any]) -> dict[str, Any]:
@@ -356,7 +366,7 @@ def derive_lane(
     if turn_open_at is not None and open_end is not None:
         bars.append(_bar(KIND_TURN, turn_open_at, open_end, END_NOW))
 
-    bars.sort(key=lambda bar: bar["start"])
+    bars.sort(key=lambda bar: _instant(bar["start"]))
     dropped = max(0, len(bars) - MAX_SEGMENTS_PER_LANE)
     if dropped:
         bars = bars[dropped:]
@@ -455,7 +465,7 @@ def handoffs(lanes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "end": _iso(landed),
                 }
             )
-    out.sort(key=lambda link: link["start"])
+    out.sort(key=lambda link: _instant(link["start"]))
     return out
 
 

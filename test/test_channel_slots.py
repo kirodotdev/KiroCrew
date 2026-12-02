@@ -23,6 +23,7 @@ from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.history import _safe_key
+from kiro_crew.history_listing_index import SessionListingIndex
 from kiro_crew.history_projection import METADATA_LINE_READABLE
 from kiro_crew.history_search import SessionCatalogProjection
 from kiro_crew.messaging.link import (
@@ -1467,6 +1468,8 @@ def test_a_pass_after_a_channel_turn_reads_one_listing_row_at_any_size(
         _map_stems(state, "slack:1.1")
         state.push_slots_update = lambda: None  # type: ignore[method-assign]
         log = state.conversation_log
+        # A stopped clock: no stat reconcile falls due, so none can add its reads to the count.
+        log._listing_index = SessionListingIndex(log, clock=lambda: 0.0)
         log.append("slack:1.1", "user", "hi")
         for i in range(bulk):
             (log._dir / f"dashboard_chat-{i}-{i}.jsonl").write_text(

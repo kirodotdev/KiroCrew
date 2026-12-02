@@ -1,0 +1,15 @@
+id,title,owner,status,estimate_h,due,depends_on
+T-01,Set up staging database,Ana,done,5,2026-03-02,
+T-02,Write migration script,Ana,in progress,8,2026-03-10,T-01
+T-03,Load test checkout,Ben,todo,6,2026-03-16,T-02
+T-04,Fix flaky login test,Ben,in progress,3,2026-03-09,
+T-05,Draft release notes,Chloe,todo,2,2026-03-20,T-03
+T-06,Update on-call runbook,Chloe,in progress,4,2026-03-11,
+T-07,Rotate API keys,Dev,in progress,2,2026-03-08,
+T-08,Review billing dashboard,Dev,todo,5,2026-03-13,T-02
+T-09,Archive old buckets,Ana,todo,3,2026-03-05,
+T-10,Customer email template,Chloe,Done ,1,2026-03-04,
+T-11,Accessibility audit,Ben,done,6,2026-03-06,
+T-12,Export metrics to CSV,Dev,todo,4,2026-03-18,T-08
+T-13,Retire v1 endpoint,Ana,blocked,5,2026-03-12,T-02;T-08
+T-14,Translate settings page,Chloe,todo,7,2026-03-25,

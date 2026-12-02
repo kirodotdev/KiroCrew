@@ -42,6 +42,8 @@ import { relayHeaderInFront } from '../../store/instancesSlice'
 // Lazy, like App.tsx's update-found popup: the pill renders nothing without an update,
 // so its code rides the on-demand chunk instead of the app core.
 const UpdatePill = lazy(() => import('../../components/UpdatePill'))
+// The crew switcher's Remote Crews window: lazy, since it is closed almost always.
+const RemoteCrewsWindow = lazy(() => import('../../components/remoteCrewsWindow'))
 // The switcher with its Team Crews group, lazy so the relay list's code stays
 // out of the app core. The group renders nothing while the relay viewer is off.
 const TeamCrewsSwitcher = lazy(() => import('../../components/TeamCrewsGroup'))
@@ -179,7 +181,7 @@ function NotificationsBellButton({ hidden = false }: { hidden?: boolean }) {
 export function ShellHeader({ shell }: { shell: AppShell }) {
   const {
     connected, gatewayConnecting, updateAvailable, authRequired, gatewayStatusMsg, gatewayStatusAnnounce, relayRetrying, focusModeChord, focusModeExitMsgVisible, focusChromeInert, dispatch, colorTheme, resolvedMode, branding, avatar, isMobile, focusMode,
-    toggleFocusMode, focusActive, topPeek, topPeekSurface, topChromeShown, quickSearchLauncher, commandPalette,
+    toggleFocusMode, focusModeOffered, focusActive, topPeek, topPeekSurface, topChromeShown, quickSearchLauncher, commandPalette,
     setKiroUsageOpen, kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
     capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, setReportProblemOpen,
     requestFeature, toggleNav, mobileSingle, membersRoute, membersBarPending, mobileNavOpen, topbarSearch,
@@ -227,6 +229,8 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
       {/* The one Milestones panel; the top-bar indicator, the phone menu row
           and the milestone notice all open it. */}
       {explore && <MilestonesSheet />}
+      {/* The crew switcher's Remote Crews window; a pane asks this window for it. */}
+      {!isEmbeddedPane() && <Suspense fallback={null}><RemoteCrewsWindow /></Suspense>}
       {/* Topbar */}
       {/* stable theming hook — see website/docs/theming-contract.md */}
       <header
@@ -463,7 +467,9 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
           )}
           {/* Focus mode. `aria-pressed` rather than a second label, so a screen
               reader gets the state from the control instead of from copy that
-              would have to be kept in step with the icon. */}
+              would have to be kept in step with the icon. Not drawn on a touch
+              screen (`focusModeOffered`): nothing there could bring it back. */}
+          {focusModeOffered && (
           <HoverTip label={i18nT(IS_MAC ? 'app.focus_mode_title_mac' : 'app.focus_mode_title')}>
           <button
             type="button"
@@ -495,6 +501,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             <Fullscreen size={15} />
           </button>
           </HoverTip>
+          )}
           </div>
         )}
         {/* Mobile centre cell. On the chat page it is the slot the chat page

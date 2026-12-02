@@ -14,7 +14,10 @@ page on the Bots page.
 
 Sent at gateway start and on every config change that touches either harness field,
 once per fact per process: the bell is not refilled on each reload, and a fact that
-stops holding and holds again is told again.
+stops holding and holds again is told again. A Bot's cold start sends it too when the
+fresh read of the Bot's file finds what moves it onto KAS
+(``crewmate_harness.refresh_session_verdict``), on the bell :func:`schedule` bound at
+gateway start (:func:`bound_state`); a Bot's scheduled turn is such a cold start.
 
 A person whose unpinned Bots left KAS because they now follow the Settings harness
 (Claude Code, Codex, Pi) gets one more note, once per install (RFC
@@ -339,9 +342,24 @@ async def deliver_moved(state: Any, config: Any, crew: str) -> bool:
 #: Strong reference to the boot delivery: the loop holds tasks weakly.
 _TASK: "asyncio.Task[int] | None" = None
 
+#: The bell :func:`schedule` was handed at gateway start, for the notes a Bot's
+#: cold start owes later (``crewmate_harness.refresh_session_verdict``). Kept here,
+#: not read from the Slack handler: that handler's copy is published only when
+#: Slack is enabled, so a gateway without Slack would ring none of them.
+_STATE: Any | None = None
+
 
 def schedule(state: Any) -> "asyncio.Task[int]":
-    """Run :func:`deliver` once in the background, at gateway start. Call on the loop."""
-    global _TASK
+    """Run :func:`deliver` once in the background, at gateway start. Call on the loop.
+
+    *state* is also what the cold-start notes ring on from then on (:func:`bound_state`).
+    """
+    global _STATE, _TASK
+    _STATE = state
     _TASK = asyncio.create_task(deliver(state), name="crewmate-harness-fallback-notice")
     return _TASK
+
+
+def bound_state() -> Any | None:
+    """The bell :func:`schedule` bound at gateway start; ``None`` before it ran."""
+    return _STATE

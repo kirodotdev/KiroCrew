@@ -49,6 +49,7 @@ from kiro_crew.messaging import driver as driver_mod
 from kiro_crew.messaging.renderer import SilentRenderer
 from kiro_crew.messaging.script_hooks import ScriptHookTurn
 from kiro_crew.providers.base import LLMEvent
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 _AGENT = "kas-channel-hooked"
 _SESSION = "slack:dm:U1"
@@ -599,6 +600,43 @@ async def test_the_users_hook_files_observe_only_the_operators_own_turn(
     else:
         assert _file_runs(runs) == [(HOOK_EVENT_PRE_TOOL_USE, "file-guard")]
         assert "OPERATOR-PRIVATE" not in provider.messages[0]
+
+
+_SECRET = github_classic(seed=44)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [False, True], ids=["whole", "held-past-the-acp-hold"])
+async def test_a_spec_post_tool_use_hook_gets_the_whole_redacted_output(
+    tmp_path, monkeypatch, runs, store, wire, held
+):
+    """kiro-cli hands the hooks it runs the whole result, so Crew does too for the
+    ones it runs in kiro-cli's place: the spec's own and the ``~/.kiro/hooks``
+    file's. The Hooks page's keep the 2,000 cut. A result the ACP layer held only
+    part of reaches them from its longer copy, which says when it was cut."""
+    _write_spec(_SPEC_HOOKS)
+    _write_user_hook_file(tmp_path, monkeypatch)
+    store.create({"name": "page", "event": HOOK_EVENT_POST_TOOL_USE, "command": "page-post"})
+    output = ("x" * 3000 + f" token={_SECRET} ").ljust(5000, "y")
+    events = _shell_call(finished=True)
+    events[2].tool_output = output[:2500] if held else output
+    if held:
+        events[2].hook_tool_output, events[2].hook_tool_output_cut = output, True
+    await _driver(_Provider(events, tmp_path)).run("run touch")
+    seen = {c: ev["tool_response"] for e, c, _s, ev in runs.seen if e == HOOK_EVENT_POST_TOOL_USE}
+    whole = seen["post"]["output"]
+    assert _SECRET not in whole and whole.endswith(output[-1000:])
+    for command in ("post", "file-post"):
+        assert seen[command] == {
+            "output": whole,
+            "truncated": held,
+            "output_length": len(whole),
+        }
+    assert seen["page-post"] == {
+        "output": whole[:2000],
+        "truncated": True,
+        "output_length": 2500 if held else len(whole),
+    }
 
 
 @pytest.mark.asyncio

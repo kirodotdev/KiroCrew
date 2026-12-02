@@ -32,6 +32,8 @@ counter                                        one increment per
 ``kirocrew.channel.message.received``          inbound channel message, once
                                                admission has decided
 ``kirocrew.ui.control.clicked``                click on an agent-rendered control
+``kirocrew.onboarding.step``                   first-run step a person finished
+                                               (``step``, ``action``)
 ``kirocrew.tips.feedback``                     saved reaction to a feature tip
                                                (``action``, ``source``, ``feature``)
 ``kirocrew.feature_video.status``              saved feature-video status
@@ -85,6 +87,7 @@ APP_OPENED = "kirocrew.app.opened"
 APP_FOREGROUND_TIME = "kirocrew.app.foreground_time"
 CHANNEL_MESSAGE_RECEIVED = "kirocrew.channel.message.received"
 UI_CONTROL_CLICKED = "kirocrew.ui.control.clicked"
+ONBOARDING_STEP = "kirocrew.onboarding.step"
 TIPS_FEEDBACK = "kirocrew.tips.feedback"
 FEATURE_VIDEO_STATUS = "kirocrew.feature_video.status"
 
@@ -237,15 +240,8 @@ BUILTIN_SKILL_IDS: tuple[str, ...] = (
     "living-ui",
     "living-ui-blocks",
     "llm-council",
-    "meetings",
     "ops-mission-control",
-    "papyrus-diagnose-compilation",
-    "papyrus-latex-comments",
-    "papyrus-latex-suggestions",
-    "papyrus-make-fluent",
-    "papyrus-writing",
     "pipeline-conductor",
-    "pptx-maker",
     "remote-crew-microvm",
     "security-conductor",
     "session-summaries",
@@ -674,6 +670,39 @@ def ui_control_label(control: object) -> str:
 def record_ui_control_clicked(control: object) -> None:
     """One click on an agent-rendered control."""
     _emit(UI_CONTROL_CLICKED, {"control": ui_control_label(control)})
+
+
+# -- onboarding.step ----------------------------------------------------------
+
+#: The first-run steps, in the order a new person meets them: the first page
+#: (sign in or skip), Import setup, the Customize tour, the first message sent.
+ONBOARDING_STEP_VALUES: tuple[str, ...] = ("start", "import", "tour", "first_message", OTHER)
+
+#: The steps the dashboard reports (``POST /api/telemetry/onboarding-step``).
+#: ``first_message`` is counted by the gateway itself (``milestones``).
+ONBOARDING_REPORTED_STEP_VALUES: tuple[str, ...] = ("start", "import", "tour")
+
+#: How a step ended. The first page ends with a Kiro sign-in, Kiro CLI, another
+#: harness or a skip; every later step with ``done`` or ``skip``.
+ONBOARDING_ACTION_VALUES: tuple[str, ...] = (
+    "sign_in",
+    "kiro_cli",
+    "own_harness",
+    "skip",
+    "done",
+    OTHER,
+)
+
+
+def record_onboarding_step(step: object, action: object) -> None:
+    """One first-run step a person finished, and how."""
+    _emit(
+        ONBOARDING_STEP,
+        {
+            "step": _closed(step, ONBOARDING_STEP_VALUES),
+            "action": _closed(action, ONBOARDING_ACTION_VALUES),
+        },
+    )
 
 
 # -- tips.feedback ------------------------------------------------------------

@@ -84,6 +84,12 @@ def _turn_seams(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(
         agent_turn_sdk, "_is_own_agent", lambda _app, _agent: False, raising=False
     )
+    # Every turn passes the refusal asked before its session opens
+    # (``test_app_agent_turn_own_agents.py``), so the verdict judged when the
+    # session starts is the one each test sets: a re-pin between the two reads.
+    _floor_monkeypatch.setattr(
+        agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None, raising=False
+    )
     # Each test starts with no stored ownership verdicts and leaves none behind.
     _floor_monkeypatch.setattr(agent_turn_sdk, "_own_agent_by_session", {}, raising=False)
 

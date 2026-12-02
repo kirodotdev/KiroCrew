@@ -73,6 +73,13 @@ export function crewDisplayName(a: Pick<KiroCrewAgent, 'name' | 'display_name'> 
   return a.display_name?.trim() || (isAssistantMember(a) ? i18nT('components.assistantWelcome.default_name') : a.name)
 }
 
+/** The name an agent picker row shows: a crewmate reads under its label, like
+ *  every other surface that names it; a template has no label. The pickers'
+ *  filter searches this same text. */
+export function agentRowLabel(a: Pick<KiroCrewAgent, 'name' | 'display_name' | 'selection_kind'>): string {
+  return a.selection_kind === 'template' ? a.name : crewDisplayName(a)
+}
+
 interface Props {
   agents: KiroCrewAgent[]
   defaultAgent: string
@@ -153,7 +160,7 @@ export default function AgentSelector({ agents, defaultAgent, value, onChange, m
   const filtered = useMemo(
     () => filter
       ? agents.filter(a =>
-          (a.name + ' ' + (a.display_name ?? '')).toLowerCase().includes(filter.toLowerCase()))
+          (a.name + ' ' + crewDisplayName(a)).toLowerCase().includes(filter.toLowerCase()))
       : agents,
     [agents, filter],
   )

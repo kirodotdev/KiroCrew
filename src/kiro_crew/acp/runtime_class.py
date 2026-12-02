@@ -528,6 +528,8 @@ class AcpRuntime:
         # while any of them runs.
         self._shared_scratch: Path | None = Path(shared_scratch) if shared_scratch else None
         self._scratch_dir: Path | None = None
+        # A Codex spawn's private-state scratch dir, until the kill that reclaims it.
+        self._private_state_dir: Path | None = None
         # What the pre-spawn freshness check verified, for the post-handshake half of
         # the bracket. ``None`` until a spawn takes it, and ``None`` for every agent
         # that mirrors no other spec.
@@ -810,6 +812,7 @@ class AcpRuntime:
         # The mask set this spawn asked for, so a trusted corroboration run can
         # exercise the same mounts rather than a weaker profile.
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
+        self._spawn_sandbox_tier = ""  # set by the launch tail
         self._ssh_auth_sock_forwarded = False  # set by the launch tail
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
         # Unroutable-frame drop accounting: (sessionId, method) → count since

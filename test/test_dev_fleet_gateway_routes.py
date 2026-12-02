@@ -807,7 +807,9 @@ class TestRemovalLeasesInTheGateway:
 
     @pytest.mark.asyncio
     async def test_dry_run_ignores_leases(self, clean_leases, monkeypatch) -> None:
-        async def _inner(path, dry_run=False, expected_staged=None, *, undo=False):
+        async def _inner(
+            path, dry_run=False, expected_staged=None, *, undo=False, target_check=None
+        ):
             return {"ok": True, "dry_run": dry_run}
 
         monkeypatch.setattr(live, "_make_live_inner", _inner)

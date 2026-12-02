@@ -513,8 +513,10 @@ on the turn loops that collect a turn's text and hand it over whole:
 `llm_helpers.stream_and_collect` (cron sequential and isolated, heartbeat, and
 its other callers), the background one-liner (`run_bg_oneliner`), a
 team-channel agent's post (`channel._stream_task`), a webhook hook turn
-(`dashboard/handlers/hooks.py`), a task-runner step (`task_executor.execute_task`)
-and the task-runner refine turn. On a refusal hop (`cause: refused`, not a
+(`dashboard/handlers/hooks.py`), a task-runner step (`task_executor.execute_task`),
+the task-runner refine turn, and the title, prompt-optimizer and eval scenario
+turns (`messaging/auto_title.py`, `dashboard/handlers/optimizer.py`,
+`eval/runner.py`). On a refusal hop (`cause: refused`, not a
 promotion) the text since the last tool call leaves what the loop collected;
 text before that call stays. When no model writes text after the hop and the
 turn ends `refusal`, the cut text is put back, so the reply is not empty. Text
@@ -522,9 +524,7 @@ a loop already passed on as it streamed (`stream_and_collect`'s `on_chunk`) is
 not taken back, so `stream_and_collect`'s retries that replay only an attempt
 with no text still count it. Not cut yet (#42779): `kirocrew chat`
 (`cli_chat.py`) and `messaging/driver.TurnDriver`, which show text to the reader
-as it arrives; the title, prompt-optimizer and eval scenario turns
-(`messaging/auto_title.py`, `dashboard/handlers/optimizer.py`,
-`eval/runner.py`); and cron's post-token resume
+as it arrives; and cron's post-token resume
 (`slack/gateway_runtime/cron_dispatch.py`), which keeps the partial from
 `on_chunk` ahead of the continuation's text after a transient error.
 

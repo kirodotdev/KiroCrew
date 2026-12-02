@@ -1306,6 +1306,10 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # press the session reset: the same read the slots frame and the stop route
     # use, so a reader that opens or returns mid-window is warned as well.
     stop_declined = stop_declined_armed(slot)
+    # The slot list's flag, from the same source, so ChatEmbed can say the
+    # session waits on something only the full chat shows.
+    full_chat_waits = slot._full_chat_waits
+    needs_full_chat = full_chat_waits(key) is True if full_chat_waits is not None else False
     display_title = slot.display_title
     # Shallow copies, so the off-loop render below reads a frozen entry while
     # the loop keeps editing the live one; the view helper does the redaction.
@@ -1447,6 +1451,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 "stopping": stopping,
                 "stop_state": stop_state,
                 "stop_declined": stop_declined,
+                "needs_full_chat": needs_full_chat,
             }
         )
         tail = json.dumps(

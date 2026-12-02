@@ -144,6 +144,11 @@ CLAIM_UNSAVED_REASON = "claim_unsaved"
 INTERRUPTED_CYCLE_REASON = "interrupted_cycle"
 
 
+# Persisted reason for a loop ``_load`` held stopped because its stored row is not one
+# the gateway committed. Kept as evidence: the dashboard resumes it, a re-arm does not.
+UNVERIFIED_ROW_REASON = "unverified_row"
+
+
 def new_goal_token() -> str:
     """A fresh opaque identity for a goal write.
 

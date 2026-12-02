@@ -631,7 +631,11 @@ class TestRefusedActivityIsReported:
         finally:
             release(key)
 
-        reported = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        reported = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.members" and r.levelno >= logging.WARNING
+        ]
         assert reported, "a dropped activity entry was not reported above debug"
         assert "DROPPED" in reported[0]
         assert "'s2'" in reported[0] and "select_crew" in reported[0]
@@ -650,7 +654,11 @@ class TestRefusedActivityIsReported:
         with caplog.at_level(logging.DEBUG, logger="kiro_crew.members"):
             assert record_activity("M", "s1", "persistent") is False
 
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.members" and r.levelno >= logging.WARNING
+        ]
         assert [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
 
 

@@ -172,7 +172,12 @@ class _FakeBackend:
         return False
 
     async def forward_from_stub(
-        self, _uuid: str, _msg: dict, caller: Any = None, tenant_nonce: str = ""
+        self,
+        _uuid: str,
+        _msg: dict,
+        caller: Any = None,
+        tenant_nonce: str = "",
+        admitted: Any = None,
     ) -> None:
         self.callers.append(caller)
         self.nonces.append(tenant_nonce)

@@ -245,27 +245,56 @@ def backend_jobs(run_id: int, attempt: int, root: Path) -> list[dict[str, Any]] 
     return None if jobs is None else [j for j in jobs if LINUX_BACKEND_JOB.fullmatch(j["name"])]
 
 
-def run_jobs(run_id: int, attempt: int, root: Path) -> list[dict[str, Any]] | None:
-    """Every job of one run attempt, None when they cannot all be read."""
+#: Jobs a page of an attempt's job listing asks for.
+ATTEMPT_PAGE = 100
+#: The page an attempt's listing is read again at after GitHub answers HTTP 502. On a
+#: re-run's newest attempt a 100-job page can outlast GitHub's gateway every time (502
+#: after 10-11 s), while a 50-job page of the same attempt returns in 6-7 s. Only that
+#: listing pays for smaller pages: an attempt holds about 60 jobs, so 50 a page is two
+#: calls where 100 is one.
+ATTEMPT_RETRY_PAGE = 50
+
+
+def attempt_jobs(run_id: int, attempt: int, root: Path) -> list[dict[str, Any]]:
+    """Every job of one run attempt. Raises when `gh` fails, with what it said.
+
+    A listing GitHub refuses with HTTP 502 is read once more at `ATTEMPT_RETRY_PAGE`;
+    any other failure, or a second 502, raises.
+    """
+    try:
+        return _listed_jobs(run_id, attempt, root, ATTEMPT_PAGE)
+    except subprocess.CalledProcessError as error:
+        if "HTTP 502" not in (error.stderr or ""):
+            raise
+        return _listed_jobs(run_id, attempt, root, ATTEMPT_RETRY_PAGE)
+
+
+def _listed_jobs(run_id: int, attempt: int, root: Path, per_page: int) -> list[dict[str, Any]]:
+    """Every job of one run attempt, read `per_page` at a time."""
     jobs: list[dict[str, Any]] = []
     page = 1
     while True:
-        try:
-            doc = _gh_json(
-                [
-                    "api",
-                    f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}"
-                    f"/jobs?per_page=100&page={page}",
-                ],
-                root,
-            )
-        except subprocess.CalledProcessError:
-            return None  # transient API error
+        doc = _gh_json(
+            [
+                "api",
+                f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}"
+                f"/jobs?per_page={per_page}&page={page}",
+            ],
+            root,
+        )
         jobs += doc["jobs"]
         if not doc["jobs"] or len(jobs) >= doc["total_count"]:
             break
         page += 1
     return jobs
+
+
+def run_jobs(run_id: int, attempt: int, root: Path) -> list[dict[str, Any]] | None:
+    """Every job of one run attempt, None when they cannot all be read."""
+    try:
+        return attempt_jobs(run_id, attempt, root)
+    except subprocess.CalledProcessError:
+        return None  # transient API error
 
 
 def job_log(job: dict[str, Any], root: Path) -> str | None:

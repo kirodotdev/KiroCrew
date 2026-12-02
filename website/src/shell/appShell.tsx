@@ -439,7 +439,7 @@ export function useAppShell() {
     const perform = (intent: NavIntent) =>
       applyNavIntentInMain(intent, {
         navigate,
-        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true })) },
+        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true })) },
         mayLeave: mayLeaveForNavigation,
         appendToOpenComposer: (slotKey, text) => {
           const path = pathnameRef.current
@@ -583,7 +583,7 @@ export function useAppShell() {
   const activeInstanceId = useAppSelector(s => s.instances.activeId)
   const { macFullscreen, macInset, topReservePx } = useMacFullscreen()
   const {
-    focusMode, toggleFocusMode, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
+    focusMode, toggleFocusMode, focusModeOffered, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
     railPeekTrigger, railPeekSurface, topChromeShown, localHeaderDragGaps,
   } = useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topReservePx })
   // Whether the shell's one-shot entrance animation has already played.
@@ -1143,7 +1143,7 @@ export function useAppShell() {
     hasRenderableMobileConnect, getActiveSlotProject, terminalPosition, navigate, mayLeaveForNavigation,
     colorTheme, resolvedMode, onboarded, markOnboarded, markImportOnboarded,
     firstRun, lookPreviewFrame, branding, botName, avatar, isMobile, bottomDock, activeInstanceId,
-    macFullscreen, macInset, topReservePx, focusMode, toggleFocusMode, focusActive, topPeek, railPeek,
+    macFullscreen, macInset, topReservePx, focusMode, toggleFocusMode, focusModeOffered, focusActive, topPeek, railPeek,
     topPeekTrigger, topPeekSurface, railPeekTrigger, railPeekSurface, topChromeShown, localHeaderDragGaps,
     shellEntered, setShellEntered, mobileNavMounted, mobileNavX, mobileNavPanelRef, mobileNavScrimRef, shellRef,
     mobileNavScrim, closeMobileNavDrawer, setMembersBar, advertisedNavItems, sortedAppGroup, activeAppDragId,

@@ -30,6 +30,7 @@ On Webex, use the finite legacy path even for a supported pull request.
 | One GitHub pull request that waits on others | `monitor_watch`, up to 3 of them in `also_wake_on` |
 | PR comments/advisory findings | Finite `monitor_start`, `judge: false` |
 | A required final turn, or acting on silence | Finite `monitor_start`, `gate=false` |
+| Periodic check of a project, query or command | Script cron: `Skip()` until output changes, `Report(diff)` on change; no model per tick |
 | Act on a schedule, multiple subjects, unsupported ticket or deployment | Finite `monitor_start` |
 | Fresh-session work needing no approval-bound tools | `cron_add` |
 | Post-merge cleanup after verified merge | Script cron, roughly every 5 minutes |

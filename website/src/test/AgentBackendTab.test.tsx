@@ -891,6 +891,49 @@ describe('AgentBackendTab switching', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kirocrewConfig'] })
     expect(qc.getQueryData(['available-models', 'acp'])).toBeUndefined()
   })
+
+  it.each([
+    ['Kiro CLI', 'kiro', 'kas'],
+    ['Kiro Agent', 'kas', 'kiro'],
+    ['Claude Code', 'claude', 'kiro'],
+  ])('says in words that the switch to %s was saved, on the row now in use', async (name, id, from) => {
+    kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: from } })
+    // The save lands: the next config read answers the new harness.
+    patchConfigMock.mockImplementation(() => {
+      kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: id } })
+      return Promise.resolve({})
+    })
+    wrap()
+    await waitFor(() => expect(row(name)).toBeInTheDocument())
+    highlight(name)
+    // Nothing was saved in this panel yet.
+    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
+    fireEvent.click(useButton(name))
+    const saved = await screen.findByTestId('agent-harness-saved')
+    expect(saved).toHaveTextContent(`Saved. New sessions use ${name}.`)
+    expect(saved).toHaveAttribute('role', 'status')
+    expect(detail()).toContainElement(saved)
+    expect(row(name)).toHaveAttribute('aria-current', 'true')
+    expect(screen.queryByRole('button', { name: `Use ${name}` })).toBeNull()
+  })
+
+  it('says nothing was saved on first load, on the row in use or on another row', async () => {
+    wrap()
+    await waitFor(() => expect(row('Kiro CLI')).toHaveAttribute('aria-current', 'true'))
+    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
+    highlight('Claude Code')
+    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
+  })
+
+  it('says nothing was saved after a rejected save', async () => {
+    patchConfigMock.mockRejectedValue(new Error('nope'))
+    wrap()
+    await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
+    highlight('Claude Code')
+    fireEvent.click(useButton('Claude Code'))
+    await waitFor(() => expect(screen.getByText('Could not save the agent backend.')).toBeInTheDocument())
+    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
+  })
 })
 
 /** A payload whose Claude row is missing its adapter, with an install command. */

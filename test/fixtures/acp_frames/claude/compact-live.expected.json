@@ -8,7 +8,8 @@
         }
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
@@ -26,15 +27,18 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
+        "status": {},
         "systemPrompt": {
           "mode": {
             "override": {}
           }
-        }
+        },
+        "title": {}
       }
     },
-    "agent_version": "0.94.0",
+    "agent_version": "0.107.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -47,6 +51,24 @@
         "kind": "external",
         "label": "AWS Bedrock"
       }
+    }
+  },
+  {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "kind": "external"
+            }
+          },
+          "active": true,
+          "label": "AWS Bedrock"
+        }
+      ],
+      "state": "authenticated"
     }
   },
   {
@@ -130,11 +152,21 @@
         "type": "select"
       },
       {
-        "currentValue": "",
-        "description": "Main-thread agent persona",
-        "id": "agent",
-        "name": "Agent",
-        "options": [],
+        "category": "model_config",
+        "currentValue": "off",
+        "description": "Dynamic workflows on every task, at any effort level",
+        "id": "ultracode",
+        "name": "Ultracode",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
         "type": "select"
       }
     ],
@@ -157,9 +189,15 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31155,
+      33083,
       1000000
     ],
     "usage_cost": null
@@ -169,7 +207,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_bdrk_43dazcss3hpkzq2kgygodnfcu5mgnyv2umllblmv44xsxsddncya",
+        "message_id": "msg_bdrk_7ljb3xzdm4qjxqoeyx66he3uedmjs5ntg4kxpb72fncpieopd3xa",
         "text": "ok"
       }
     ],
@@ -186,30 +224,19 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31158,
+      33083,
       1000000
     ],
-    "usage_cost": null
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "usage_update",
-    "usage": [
-      31158,
-      1000000
-    ],
-    "usage_cost": 0.0555615
+    "usage_cost": 0.1064047
   },
   {
     "frame": "response",
-    "id": 5,
+    "id": 6,
     "prompt_tokens": [
-      3,
+      2,
       4,
-      17775,
-      13376
+      12690,
+      20387
     ],
     "stop_reason": "end_turn"
   },
@@ -219,7 +246,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31250,
+      33098,
       1000000
     ],
     "usage_cost": null
@@ -229,7 +256,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_bdrk_da6lqh6sn745urtkidxfwxqsm35kecsv6v7flnmyh3kxw3v2ikrq",
+        "message_id": "msg_bdrk_djt2unrqugmrouulr4fyjwq6mtfiaqvz3d6qjiigzhxk25bsf5pa",
         "text": "ok"
       }
     ],
@@ -246,19 +273,19 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31250,
+      33098,
       1000000
     ],
-    "usage_cost": 0.0653208
+    "usage_cost": 0.1288675
   },
   {
     "frame": "response",
-    "id": 6,
+    "id": 7,
     "prompt_tokens": [
-      3,
       4,
-      31151,
-      92
+      4,
+      29809,
+      3281
     ],
     "stop_reason": "end_turn"
   },
@@ -275,12 +302,6 @@
     ],
     "frame": "session/update",
     "session_update": "tool_call"
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
   },
   {
     "action": "update",
@@ -301,9 +322,9 @@
       {
         "kind": "tool_result",
         "tool_call_id": "claude-tool-1",
-        "tool_output": "{\"trigger\": \"manual\", \"preTokens\": 31250, \"postTokens\": 4148, \"durationMs\": 5053}",
+        "tool_output": "{\"trigger\": \"manual\", \"preTokens\": 33098, \"postTokens\": 2812, \"durationMs\": 5921}",
         "tool_output_bytes": 81,
-        "tool_output_digest": "cb1d333f919082c0ce964cdd21e81128346799b5764ebc5f3116e8eab11dd1d1"
+        "tool_output_digest": "d8b2e33b0a494f7ed87f9d08324f593f879a600442dcfa3c65f88dd6c1954eef"
       }
     ],
     "frame": "session/update",
@@ -315,14 +336,14 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      4148,
+      2812,
       1000000
     ],
     "usage_cost": null
   },
   {
     "frame": "response",
-    "id": 7,
+    "id": 8,
     "prompt_tokens": [
       0,
       0,
@@ -337,7 +358,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      26165,
+      17074,
       1000000
     ],
     "usage_cost": null
@@ -347,62 +368,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_bdrk_xgfmyas74ju5g65pzuqn25meiva6wieqai2ziy5muvigmzmmojfa",
-        "text": "amber"
+        "message_id": "msg_bdrk_e6edqortvjqw7uuacri2y4nrshp4vtzciinlcftte56j4etkxg6a",
+        "text": "amber, cobalt"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "amber",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_bdrk_xgfmyas74ju5g65pzuqn25meiva6wieqai2ziy5muvigmzmmojfa",
-        "text": ","
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": ",",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_bdrk_xgfmyas74ju5g65pzuqn25meiva6wieqai2ziy5muvigmzmmojfa",
-        "text": " cob"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " cob",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_bdrk_xgfmyas74ju5g65pzuqn25meiva6wieqai2ziy5muvigmzmmojfa",
-        "text": "alt"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "alt",
+      "text": "amber, cobalt",
       "thinking": false
     }
   },
@@ -412,7 +385,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      26171,
+      17075,
       1000000
     ],
     "usage_cost": null
@@ -423,19 +396,19 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      26171,
+      17075,
       1000000
     ],
-    "usage_cost": 0.1219348
+    "usage_cost": 0.2027103
   },
   {
     "frame": "response",
-    "id": 8,
+    "id": 9,
     "prompt_tokens": [
-      3,
-      7,
-      17775,
-      8386
+      2,
+      9,
+      12690,
+      4374
     ],
     "stop_reason": "end_turn"
   }

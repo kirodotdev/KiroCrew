@@ -19,7 +19,6 @@
  2 apps/builtins/code_review_sage/sage_lib/learning.py
  1 apps/builtins/code_review_sage/sage_lib/report.py
  1 apps/builtins/crew_companion/tests/test_manifest.py
- 5 apps/builtins/design_critique/tests/test_manifest.py
  2 apps/builtins/dev_fleet/fleet_state.py
  1 apps/builtins/issue_radar/backend/agent_tools.py
  3 apps/builtins/issue_radar/backend/azure_client_pr_actions.py
@@ -202,7 +201,6 @@
  1 validation_parts/artifact_schemas.py
  1 vector_memory_runtime/semantic.py
  2 voice_reply.py
- 2 weixin/renderer.py
  1 whatsapp/renderer.py
  5 widget_parse.py
  2 work_ledger_purge.py

@@ -72,7 +72,10 @@ async def test_failed_cron_cleanup_does_not_report_a_successful_revoke(
         async with _client() as client:
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 200, await resp.text()
-            assert (await resp.json())["disabled"] is True
+            body = await resp.json()
+            assert body["disabled"] is True
+            # The success note is a finished step, not a warning on the revoke.
+            assert body["warnings"] == []
     assert _APP not in _stored(home).get("apps_trusted", [])
 
 

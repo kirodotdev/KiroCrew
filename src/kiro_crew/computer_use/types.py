@@ -339,6 +339,14 @@ GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 # this reason). See ``enable_state`` for the full rationale.
 STATE_FILE_NAME = "computer_use.json"
 STATE_KEY_ENABLED = "enabled"
+#: Which desktop driver runs: ``auto`` (the per-platform default), ``native``
+#: (Kiro Crew's own macOS/Windows driver) or ``upstream`` (the pinned open-source
+#: driver). Owner-only, like the enable.
+STATE_KEY_DRIVER = "driver"
+DRIVER_AUTO = "auto"
+DRIVER_NATIVE = "native"
+DRIVER_UPSTREAM = "upstream"
+DRIVER_CHOICES: tuple[str, ...] = (DRIVER_AUTO, DRIVER_NATIVE, DRIVER_UPSTREAM)
 STATE_KEY_ALLOWED_APPS = "allowed_apps"
 STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 
@@ -565,6 +573,38 @@ TRUNCATED_WINDOW_NOTE = (
     "cannot be confirmed free of a secure (password) field. Re-run with a higher "
     "max_tree_nodes / max_tree_depth to capture it."
 )
+#: Why a capture that RAN attached nothing: the closed set of codes a backend or
+#: the spool stamps on ``Snapshot.image_omitted``. Codes, not prose, so the data
+#: model never carries model-facing text: ``render`` maps a code to its note from
+#: ``IMAGE_OMITTED_NOTES`` after the redaction pass, where every appended line
+#: must be package-owned. The two notes above are refusals decided before any
+#: capture; these are what happened when one was attempted. On Windows a
+#: swapchain window (WindowsTerminal measured) hands ``PrintWindow`` a uniform
+#: frame the blank gate drops and a minimized window has no pixels; on every
+#: platform a native call, the encoder or the spool can fail.
+OMITTED_BLANK_FRAME = "blank_frame"
+OMITTED_MINIMIZED = "minimized"
+OMITTED_CAPTURE_FAILED = "capture_failed"
+#: Each note says the tree is complete, which holds by construction: a truncated
+#: walk renders ``TRUNCATED_WINDOW_NOTE`` instead. The blank-frame note states
+#: only what the gate measured (a frame with no distinct pixels): the same frame
+#: comes from a swapchain surface, an empty window or a minimized one whose probe
+#: failed, so a cause would be a guess. None carries a path or pixel data, so the
+#: model has nothing to open and no reason to retry.
+BLANK_FRAME_NOTE = (
+    "Screenshot unavailable: the capture produced a blank frame (this window drew "
+    "no distinct pixels); the tree above is complete."
+)
+MINIMIZED_WINDOW_NOTE = (
+    "Screenshot unavailable: this window is minimized, so it has no pixels to "
+    "capture; the tree above is complete."
+)
+CAPTURE_FAILED_NOTE = "Screenshot capture failed; the tree above is complete."
+IMAGE_OMITTED_NOTES: dict[str, str] = {
+    OMITTED_BLANK_FRAME: BLANK_FRAME_NOTE,
+    OMITTED_MINIMIZED: MINIMIZED_WINDOW_NOTE,
+    OMITTED_CAPTURE_FAILED: CAPTURE_FAILED_NOTE,
+}
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
 #: say so reads as complete: a model shown an empty list told the user nothing was
 #: open while they were looking at a browser on the Kiro Crew dashboard. No hidden
@@ -1140,6 +1180,14 @@ class Snapshot:
     image_path: str = ""
     image_width: int = 0
     image_height: int = 0
+    #: Why a REQUESTED capture attached no image: an ``OMITTED_*`` code stamped by
+    #: the backend's capture step or the service spool, or ``""`` when an image is
+    #: present or no capture ran. A code, never the note itself, so nothing a
+    #: backend writes here reaches the model verbatim: ``render._render_image_note``
+    #: maps it through ``IMAGE_OMITTED_NOTES`` after the secure and truncated
+    #: refusals, which keep precedence, and only when ``walk_budget`` says an image
+    #: was wanted.
+    image_omitted: str = ""
     #: The target window's screen rect ``(x, y, width, height)``, top-left origin —
     #: the origin every :attr:`ElementRec.frame` is expressed relative to. ``None``
     #: when the window list carried no usable bounds, in which case element frames
@@ -1222,10 +1270,15 @@ class PolicyConfig:
     denied). ``extra_denied_apps`` can only ADD to the built-in denylist —
     there is deliberately no mechanism to remove a built-in entry, so the
     floor in ``policy.py`` cannot be edited away from the dashboard.
+
+    ``bot_name`` is the one field that does not come from the keystone: it is
+    ``dashboard.bot_name`` from ``config.json``, the name the dashboard puts in its
+    browser tab title. It can only ADD the self-dashboard refusal, never remove one.
     """
 
     allowed_apps: tuple[str, ...] = ()
     extra_denied_apps: tuple[str, ...] = ()
+    bot_name: str = ""
 
     @classmethod
     def from_state(cls, state: Mapping[str, Any]) -> "PolicyConfig":

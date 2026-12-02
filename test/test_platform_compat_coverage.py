@@ -692,6 +692,42 @@ class TestWindowsSystemDirs:
         assert r"C:\Windows\System32" not in dirs
         assert any(d.endswith(os.path.join("WindowsPowerShell", "v1.0")) for d in dirs)
 
+    def test_inbox_openssh_is_searched_under_the_api_directory_only(self, monkeypatch):
+        """``ssh.exe`` ships in ``<System32>\\OpenSSH``, derived from the API answer.
+
+        A ``SystemRoot`` pointed elsewhere contributes no OpenSSH directory: the
+        subdirectory hangs off the same root as the rest, never the environment.
+        """
+
+        def _get_system_directory(buf: Any, _size: Any) -> int:
+            buf.value = r"C:\Windows\system32"
+            return len(buf.value)
+
+        kernel32 = types.SimpleNamespace(GetSystemDirectoryW=_get_system_directory)
+        _fake_windows(monkeypatch, kernel32=kernel32)
+        monkeypatch.setitem(os.environ, "SystemRoot", r"D:\planted")
+
+        dirs = pc._windows_system_dirs()
+
+        assert os.path.join(r"C:\Windows\system32", "OpenSSH") in dirs
+        assert [d for d in dirs if d.endswith("OpenSSH")] == [
+            os.path.join(r"C:\Windows\system32", "OpenSSH")
+        ]
+        assert not any("planted" in d for d in dirs)
+
+    def test_inbox_openssh_is_appended_per_fallback_root(self, monkeypatch):
+        def _boom(_buf: Any, _size: Any) -> int:
+            raise OSError("no such entry point")
+
+        kernel32 = types.SimpleNamespace(GetSystemDirectoryW=_boom)
+        _fake_windows(monkeypatch, kernel32=kernel32)
+        monkeypatch.setitem(os.environ, "SystemRoot", r"D:\Win")
+
+        dirs = pc._windows_system_dirs()
+
+        assert os.path.join(r"D:\Win", "System32", "OpenSSH") in dirs
+        assert os.path.join(r"C:\Windows\System32", "OpenSSH") in dirs
+
     def test_falls_back_when_the_api_call_fails(self, monkeypatch):
         def _boom(_buf: Any, _size: Any) -> int:
             raise OSError("no such entry point")
@@ -1186,6 +1222,7 @@ class TestPidExistsWindows:
     def test_still_active_exists(self, monkeypatch):
         _fake_windows(monkeypatch, kernel32=self._kernel32(42, 259))
         assert pc.pid_exists(7) is True
+        assert pc.pid_liveness(7) == pc.PID_ALIVE
 
     def test_a_defunct_handle_to_a_dead_pid_does_not_exist(self, monkeypatch):
         # OpenProcess succeeds while asyncio's Proactor transport still holds a
@@ -1193,30 +1230,44 @@ class TestPidExistsWindows:
         # logged a false "PID survived kill".
         _fake_windows(monkeypatch, kernel32=self._kernel32(42, 0))
         assert pc.pid_exists(7) is False
+        assert pc.pid_liveness(7) == pc.PID_DEAD
 
     def test_an_unreadable_exit_code_is_treated_as_alive(self, monkeypatch):
         _fake_windows(monkeypatch, kernel32=self._kernel32(42, 0, got=False))
         assert pc.pid_exists(7) is True
+        assert pc.pid_liveness(7) == pc.PID_ALIVE
 
-    def test_a_failed_open_reports_absent_on_linux_ctypes(self, monkeypatch):
-        # ctypes.get_last_error is Windows-only, so the ERROR_ACCESS_DENIED
-        # probe degrades to "absent" rather than raising.
+    @pytest.mark.parametrize(
+        ("last_error", "liveness"),
+        [
+            pytest.param(87, pc.PID_DEAD, id="ERROR_INVALID_PARAMETER"),
+            pytest.param(5, pc.PID_ALIVE, id="ERROR_ACCESS_DENIED"),
+            pytest.param(8, pc.PID_UNSIGNALABLE, id="ERROR_NOT_ENOUGH_MEMORY"),
+            pytest.param(1450, pc.PID_UNSIGNALABLE, id="ERROR_NO_SYSTEM_RESOURCES"),
+        ],
+    )
+    def test_a_failed_open_reads_gone_only_when_no_process_has_the_pid(
+        self, monkeypatch, last_error, liveness
+    ):
+        _fake_windows(monkeypatch, kernel32=self._kernel32(0, 0))
+        monkeypatch.setattr(pc.ctypes, "get_last_error", lambda: last_error, raising=False)
+        assert pc.pid_liveness(7) == liveness
+        assert pc.pid_exists(7) is (liveness != pc.PID_DEAD)
+
+    def test_a_failed_open_without_an_error_code_is_unknown(self, monkeypatch):
+        # ctypes.get_last_error is Windows-only, so on Linux ctypes the failed
+        # open carries no error code, and no code says nothing about the PID.
         _fake_windows(monkeypatch, kernel32=self._kernel32(0, 0))
         monkeypatch.delattr(pc.ctypes, "get_last_error", raising=False)
-        assert pc.pid_exists(7) is False
+        assert pc.pid_exists(7) is True
+        assert pc.pid_liveness(7) == pc.PID_UNSIGNALABLE
 
-    def test_a_loader_failure_reports_absent(self, monkeypatch):
+    def test_a_loader_failure_is_unknown(self, monkeypatch):
         monkeypatch.setattr(pc, "IS_POSIX", False)
         monkeypatch.setattr(pc, "IS_WINDOWS", True)
         monkeypatch.delattr(pc.ctypes, "WinDLL", raising=False)
-        assert pc.pid_exists(7) is False
-
-    def test_liveness_maps_windows_onto_two_states(self, monkeypatch):
-        monkeypatch.setattr(pc, "IS_POSIX", False)
-        monkeypatch.setattr(pc, "pid_exists", lambda _pid: True)
-        assert pc.pid_liveness(7) == pc.PID_ALIVE
-        monkeypatch.setattr(pc, "pid_exists", lambda _pid: False)
-        assert pc.pid_liveness(7) == pc.PID_DEAD
+        assert pc.pid_exists(7) is True
+        assert pc.pid_liveness(7) == pc.PID_UNSIGNALABLE
 
     def test_liveness_treats_an_unknown_errno_as_unsignalable(self, monkeypatch):
         # Conservative by design: never prune or kill a PID we merely failed to

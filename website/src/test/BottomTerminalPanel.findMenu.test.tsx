@@ -1,6 +1,6 @@
 /**
- * The dock terminal's overflow menu (Find, Hide) and its header Fullscreen
- * toggle (#10176, #9906, #41974).
+ * The dock terminal's overflow menu (Find, Copy all output, Hide) and its
+ * header Fullscreen toggle (#10176, #9906, #41974, #44524).
  *
  * On Linux/Windows the shell keeps bare Ctrl+F (readline forward-char), so the
  * menu's Find item is a discoverable way into scrollback find beside
@@ -14,7 +14,7 @@ import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
 import { TerminalTabsView } from '../components/BottomTerminalPanel'
 import { __resetBottomTerminal, openBottomTerminal, addTab, setTerminalFullscreen, isBottomTerminalOpen } from '../hooks/useBottomTerminal'
-import { openTerminalSearch } from '../components/terminalSessions'
+import { openTerminalSearch, copyTerminalOutput } from '../components/terminalSessions'
 
 const platformMock = vi.hoisted(() => ({ isMac: false }))
 vi.mock('../utils/platform', async (orig) => ({
@@ -34,6 +34,7 @@ vi.mock('../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
   openTerminalSearch: vi.fn(() => true),
+  copyTerminalOutput: vi.fn(),
 }))
 vi.mock('../utils/terminalRegistry', () => ({
   useTerminalTitle: () => '',
@@ -90,6 +91,19 @@ describe('TerminalTabsView overflow menu — Find', () => {
     renderWithProviders(<TerminalTabsView variant="dock" />)
     await openMenu()
     expect(screen.getByTestId('terminal-find-shortcut').textContent).toBe('⌘F')
+  })
+})
+
+describe('TerminalTabsView overflow menu — Copy all output', () => {
+  it('copies the ACTIVE terminal', async () => {
+    openBottomTerminal()
+    addTab()
+    const activeId = addTab()
+    renderWithProviders(<TerminalTabsView variant="dock" />)
+    await openMenu()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Copy all output' }))
+    expect(copyTerminalOutput).toHaveBeenCalledExactlyOnceWith(activeId)
+    await act(async () => {})
   })
 })
 

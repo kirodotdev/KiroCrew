@@ -50,9 +50,9 @@ if TYPE_CHECKING:
         load_window_off_loop,
         logger,
         mint_options_token,
+        post_reply_text,
         redact_credentials,
         redact_exfiltration_urls,
-        render_for_slack,
         run_in_embed_pool,
         save_conversation_turn_off_loop,
         session_store_for_turn,
@@ -627,6 +627,7 @@ async def _route_subagent_to_tab(
     own turn too: one the user stops before it lands still gets the result.
     """
     # Imported here: this body runs on the gateway's globals.
+    from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
     from kiro_crew.tracing import subagents as trace_subagents
 
     assert self.dashboard_state is not None
@@ -786,11 +787,17 @@ async def _route_subagent_to_tab(
                     # drained row is a card without re-parsing the
                     # prose; _start_next_queued_turn reads them. The trace
                     # remembers which runs the entry delivers (tracing/subagents.py).
+                    # The completion is not the person's words, so the text
+                    # mark sends its turn as injected context: a picture the
+                    # result names stays a path.
                     trace_subagents.note_delivery(
                         _injection_slot.queue_append(
                             announce,
                             kind=SUBAGENT_COMPLETION_KIND,
-                            meta={SUBAGENT_COMPLETION_META_KEY: sub_meta},
+                            meta={
+                                SUBAGENT_COMPLETION_META_KEY: sub_meta,
+                                TEXT_INJECTED_META_KEY: True,
+                            },
                         ),
                         carried,
                     )
@@ -843,10 +850,14 @@ async def _route_subagent_to_tab(
                 else:
                     _tab_gone = False
                     _injection_slot._synthesis_completion_turns += 1
+                    # Marked as on the busy path: its turn is injected context.
                     _queue_id = _injection_slot.queue_append(
                         announce,
                         kind=SUBAGENT_COMPLETION_KIND,
-                        meta={SUBAGENT_COMPLETION_META_KEY: sub_meta},
+                        meta={
+                            SUBAGENT_COMPLETION_META_KEY: sub_meta,
+                            TEXT_INJECTED_META_KEY: True,
+                        },
                     )
                     trace_subagents.note_delivery(_queue_id, carried)
                     self._defer_queued_delivery(
@@ -1133,8 +1144,7 @@ async def _inject_subagent_into_channel_parent(
                         # conversion made the controls hostage to
                         # to_slack_mrkdwn's 39,000-char truncation.
                         reply_text, options = extract_options(response)
-                        for part in render_for_slack(reply_text):
-                            await self.slack.post_message(channel, part, _slack_thread)
+                        await post_reply_text(self.slack, channel, reply_text, _slack_thread)
                         try:
                             elapsed = (
                                 info.elapsed

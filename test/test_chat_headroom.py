@@ -329,6 +329,59 @@ async def test_short_work_item_create_is_crew_busy_and_creates_nothing(
 
 
 @pytest.mark.asyncio
+async def test_a_crew_busy_refusal_is_logged_with_what_was_measured(
+    tmp_path, monkeypatch, host, caplog
+):
+    """The peer's gateway log says why it refused, with the numbers the gate read,
+    so an operator whose host shows ample memory can see the reservation."""
+    _flag(monkeypatch, True)
+    _make_short(host, "memory-check")
+    state = _make_state(tmp_path)
+    with caplog.at_level("INFO", logger=headroom_mod.logger.name):
+        async with TestClient(TestServer(_app(state))) as client:
+            resp = await client.post("/api/chat/slots", json={"name": "w1", "work_item": WORK_ITEM})
+            assert resp.status == 503
+    lines = [r.getMessage() for r in caplog.records if r.levelname == "INFO"]
+    assert lines == [
+        "remote dispatch: work-item create refused crew_busy, short on memory "
+        "(32.0 GB available, 0 open hub workers)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("short", "headroom", "detail"),
+    [
+        (
+            "memory",
+            {"mem_free_gb": 23.4, "open_workers": 4},
+            "23.4 GB available, 4 open hub workers each holding one estimate",
+        ),
+        (
+            "memory",
+            {"mem_free_gb": 23.4, "open_workers": 0},
+            "23.4 GB available, 0 open hub workers",
+        ),
+        (
+            "memory",
+            {"mem_free_gb": None, "open_workers": 2},
+            "2 open hub workers each holding one estimate",
+        ),
+        (
+            "disk",
+            {"disk_free_gb": 3.0, "open_workers": 1},
+            "3.0 GB free, 1 open hub worker holding one estimate",
+        ),
+        ("cpu", {"load_per_cpu": 1.25, "open_workers": 3}, "load 1.25 per cpu, 3 open hub workers"),
+        ("cpu", {"load_per_cpu": 0.3, "open_workers": 3}, "3 open hub workers"),
+        ("cpu", {"load_per_cpu": None, "open_workers": None}, ""),
+        ("memory", {}, ""),
+    ],
+)
+def test_busy_detail_formats_only_typed_readings(short, headroom, detail):
+    assert headroom_mod.busy_detail(short, headroom) == detail
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["memory-check", "cpu-load", "disk"])
 async def test_create_without_work_item_is_not_gated(tmp_path, monkeypatch, host, how):
     _flag(monkeypatch, True)

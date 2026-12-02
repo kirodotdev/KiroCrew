@@ -17,8 +17,9 @@ import {
 import { SettingsCard } from '../../components/settings'
 import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
-import { clearCachedModels } from '../../providers/adapters/acp'
+import { rereadModelsAfterSwitch } from '../../providers/adapters/acp'
 import { KiroAccountStatusLine } from './KiroAccountStatusLine'
+import { CrewmateHarnessLine } from './CrewmateHarnessLine'
 import { KasBundleCard, KasEngineDeepLink } from './KasBundleCard'
 import { OrchestratorMemoryDeepLink, OrchestratorMemoryToggle } from './OrchestratorMemoryToggle'
 import { StrandsSetupCard } from './StrandsSetupCard'
@@ -394,7 +395,6 @@ export function AgentBackendTab() {
    * must degrade to auto-only, not to the old backend's ids.
    */
   const applyBackendSwitchSideEffects = () => {
-    qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
     qc.invalidateQueries({ queryKey: ['kas-login-sources'] })
     // The model list is the NEW backend's now. `/api/models` re-reads
     // `agent.acp_backend` on every call, so the server side needs no restart;
@@ -404,8 +404,7 @@ export function AgentBackendTab() {
     // self-heal poll stopping after one live success mean nothing else ever
     // re-asks. That is why the picker looked like it needed a gateway restart:
     // the restart was just the next session spawn.
-    clearCachedModels()
-    qc.resetQueries({ queryKey: ['available-models'] })
+    void rereadModelsAfterSwitch(qc)
     // The usage reading names whichever login the OLD harness ran on (kiro-cli's
     // or the Kiro sign-in's), and the Kiro sign-in card shows that name: drop it.
     qc.resetQueries({ queryKey: ['kiro-usage'] })
@@ -1381,7 +1380,8 @@ export function AgentBackendTab() {
       )}
       {/* What a Crew bot with no pin of its own runs on, and which setting decided
           it (`crewmate_harness.inherited_harness_source`). A fallback is the alarm:
-          the harness picked here is one Crew bots cannot run on, so they run on KAS. */}
+          the harness picked here is one Crew bots cannot run on, so they run on KAS.
+          It also names the Bots kept on KAS and says when Bots there cannot start for want of a sign-in. */}
       {probeQ.data?.crewmate_harness && (
         <CrewmateHarnessLine readout={probeQ.data.crewmate_harness} nameOf={nameOf} />
       )}
@@ -1533,6 +1533,21 @@ export function AgentBackendTab() {
                       onRecheck={canRecheck ? () => recheckMut.mutate(value) : undefined}
                       rechecking={recheckMut.isPending}
                     />
+                    {/* The switch, in words. The row in use carries no Use button
+                        and no switch line, and the in-use word alone reads as
+                        "nothing happened". Only for a save this panel made that the
+                        config read confirms (`isCurrent`), so never on first load,
+                        after a refused save, or for a pick that loads as another
+                        harness. The callout's save has its own line above. */}
+                    {isCurrent && patchMut.isSuccess && patchMut.variables === value && !savedKiroAgent && (
+                      <p
+                        role="status"
+                        data-testid="agent-harness-saved"
+                        className="text-[13px] leading-relaxed text-text"
+                      >
+                        {i18nT('pages.developer.agentBackendTab.switch_saved', { name: nameOf(value) })}
+                      </p>
+                    )}
                     {/* Inline, inside the detail, because that is where the control
                         that failed is. `askAgent` for the same reason as the notice at
                         the top: nothing here is an unsaved draft, and a failed probe
@@ -1633,38 +1648,5 @@ export function AgentBackendTab() {
         </details>
       </div>
     </>
-  )
-}
-
-/**
- * One line under the Agent Harness picker: what Crew bots run on and where it
- * comes from. A fallback (the picked harness cannot run Crew bots) is shown as a
- * warning so the person sees that Crew bots are not on the harness they chose.
- */
-function CrewmateHarnessLine({
-  readout,
-  nameOf,
-}: {
-  readout: CrewmateHarnessReadout
-  nameOf: (value: string) => string
-}) {
-  const harness = nameOf(readout.harness)
-  const settings = nameOf(readout.settings_harness)
-  const fallback = readout.source === 'fallback'
-  const text =
-    readout.source === 'legacy'
-      ? i18nT('pages.developer.agentBackendTab.crewmate_harness_legacy', { harness })
-      : fallback
-        ? i18nT('pages.developer.agentBackendTab.crewmate_harness_fallback', { harness, settings })
-        : i18nT('pages.developer.agentBackendTab.crewmate_harness_settings', { harness })
-  return (
-    <p
-      data-testid="crewmate-harness"
-      data-source={readout.source}
-      role={fallback ? 'alert' : undefined}
-      className={`m-0 mb-3 text-[13px] leading-relaxed ${fallback ? 'text-warn' : 'text-text'}`}
-    >
-      {text}
-    </p>
   )
 }

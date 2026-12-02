@@ -1067,6 +1067,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   "skills.pending_changed": [
     'query invalidateQueries ["skills-pending"]',
     'query invalidateQueries ["skills"]',
+    'query invalidateQueries ["skills-audit"]',
   ],
   "todo_update": [
     'action dashboard/sseTodoUpdate {"slot":"slot-a","todo":{"items":[]}}',
@@ -1633,6 +1634,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["session-dashboard"]',
     'query removeQueries ["member-thread"] <predicate>',
     'query invalidateQueries undefined <predicate>',
+    'action dashboard/triggerRefresh undefined',
     'query fetchQuery ["automation-seed","legacy"] {"staleTime":0,"retry":false}',
     'query fetchQuery ["automation-seed","structured"] {"staleTime":0,"retry":false}',
     'action notifications/fetch/pending',
@@ -1698,6 +1700,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["session-dashboard"]',
     'query removeQueries ["member-thread"] <predicate>',
     'query invalidateQueries undefined <predicate>',
+    'action dashboard/triggerRefresh undefined',
     'query fetchQuery ["automation-seed","legacy"] {"staleTime":0,"retry":false}',
     'query fetchQuery ["automation-seed","structured"] {"staleTime":0,"retry":false}',
     'action notifications/fetch/pending',

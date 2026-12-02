@@ -26,6 +26,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import pytest
 from cloud_staging_walk_helpers import (  # noqa: F401 -- the fixture registers by import
@@ -584,7 +585,9 @@ class TestDashboardFileDiff:
         from kiro_crew.dashboard.handlers.files import api_file_diff
 
         req = make_mocked_request(
-            "GET", f"/api/file-diff?path={path}", app=as_owner(web.Application())
+            "GET",
+            "/api/file-diff?" + urlencode({"path": str(path)}),
+            app=as_owner(web.Application()),
         )
         req["user"] = "local-app"
         req["app"] = ""

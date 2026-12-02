@@ -77,7 +77,7 @@ SELF_PROPOSALS: dict[str, str] = {
     # The crewmate's one offer to write its own Dashboard page
     # (``offer_dashboard_page``): the yes wakes it to write the page.
     "dashboard_page": "crewmate.dashboard_page",
-    # Deletes and edits of the crewmate's own facts and experiences
+    # Deletes and edits of the crewmate's own facts, experiences and lessons
     # (``propose_memory_changes``), each row ticked or unticked by the user.
     "memory": "crewmate.memory",
 }

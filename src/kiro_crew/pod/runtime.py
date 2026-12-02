@@ -956,6 +956,12 @@ def require_backend() -> None:
             raise PodBackendAbsent(str(exc)) from exc
         except win_backend.WindowsTaskError as exc:  # translate to the pod error type
             raise PodError(str(exc)) from exc
+        except subprocess.TimeoutExpired as exc:
+            # Not PodBackendAbsent: a scheduler that did not answer is no proof of none.
+            raise PodError(
+                f"Task Scheduler did not answer within {exc.timeout}s; run "
+                "`sc.exe query Schedule` to check the Task Scheduler service"
+            ) from exc
         return
 
     require_systemd()

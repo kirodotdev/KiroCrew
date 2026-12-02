@@ -11,6 +11,7 @@ patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
@@ -43,9 +44,11 @@ from kiro_crew.llm_helpers_parts.backend_errors import (
     _TRANSIENT_RETRIES,
     TOOL_ACTIVITY_ATTR,
     PromptBusyExhaustedError,
+    acp_error_is_throttle,
     acp_error_is_transient,
     is_context_overflow_error,
     is_prompt_busy,
+    throttle_retry_delay,
     transient_retry_delay,
 )
 from kiro_crew.llm_helpers_parts.model_fallback import (
@@ -105,6 +108,58 @@ def unfinished_turn_error(event: LLMEvent, partial_output: str) -> AcpTimeoutErr
     return error
 
 
+_UNFINGERPRINTED = itertools.count()
+
+
+def _call_fingerprint(event: LLMEvent) -> str:
+    """A digest of what a permission request asks to do, so a retry of the very
+    same call can be told from another call that shares its title."""
+    import hashlib
+
+    raw = getattr(event, "raw_tool_params", None)
+    try:
+        subject = repr(
+            (
+                event.title or "",
+                event.tool_kind or "",
+                event.tool_input or "",
+                getattr(event, "diff_path", "") or "",
+                repr(raw) if raw is not None else "",
+            )
+        )
+    except Exception:
+        # No fingerprint means no retry can match, so a stall stays reported.
+        return f"unfingerprinted:{next(_UNFINGERPRINTED)}"
+    return hashlib.sha256(subject.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _without_retried_stalls(
+    decisions: list[tuple[str, bool, bool, str, bool, str]],
+) -> list[tuple[str, bool, bool, str, bool]]:
+    """The attempt's gate decisions minus each resolver stall a later identical
+    call retried and got approved.
+
+    A stall is the path gate refusing WITHOUT judging the path, and its refusal
+    tells the model to retry the same call. When that retry is approved the work
+    happened, so reporting the stall would count a call the turn did not lose.
+    One approval retires one stall. A stall with no approved identical call after
+    it is reported as before.
+    """
+    from kiro_crew.security import is_unverifiable_path_refusal
+
+    stalls: set[int] = set()
+    retries: set[int] = set()
+    for i, (_title, approved, blocked, reason, _hook_refused, fingerprint) in enumerate(decisions):
+        if approved or not blocked or not is_unverifiable_path_refusal(reason.lstrip()):
+            continue
+        for j in range(i + 1, len(decisions)):
+            if j not in retries and decisions[j][1] and decisions[j][5] == fingerprint:
+                stalls.add(i)
+                retries.add(j)
+                break
+    return [entry[:5] for k, entry in enumerate(decisions) if k not in stalls]
+
+
 def _join_continued(before: str, after: str) -> str:
     """A timed-out prompt's text and its continuation's, as one reply."""
     return f"{before}\n\n{after}" if before and after else before + after
@@ -121,7 +176,7 @@ async def stream_and_collect(
     on_steer_consumed: Callable[[str], None] | None = None,
     on_complete: Callable[[LLMEvent], None] | None = None,
     on_compaction: Callable[[LLMEvent], None] | None = None,
-    on_tool_gate: Callable[[str, bool, bool, str], None] | None = None,
+    on_tool_gate: Callable[[str, bool, bool, str, bool], None] | None = None,
     retry_transient: bool = True,
     max_turns: int | None = None,
     session_key: str = "",
@@ -178,7 +233,8 @@ async def stream_and_collect(
             prompts carried, and this is how a caller learns of it. Raising from
             the callback is swallowed.
         on_tool_gate: Optional callback invoked once per tool permission
-            decision with ``(tool_title, approved, security_blocked, reason)``. Lets a
+            decision with ``(tool_title, approved, security_blocked, reason,
+            hook_refused)``. Lets a
             caller tell "the model did work" apart from "every tool the model
             attempted was blocked" — a distinction the returned text cannot
             carry, because a model whose tools were all refused still returns
@@ -190,9 +246,15 @@ async def stream_and_collect(
             the refusal text the audit row recorded (for a deny pattern it names
             the rule that matched), empty for an approval: without it an
             unattended caller can only say that a call was refused, not why.
+            ``hook_refused`` is True only for a call *spec_hooks* blocked
+            because a policy refused to run the hook (mechanism
+            ``spec_hook_refused``): the hook never gave a verdict, so the call
+            is lost on every run until the policy names the hook.
             Delivered when the attempt settles, not mid-stream, and decisions
             from an abandoned retry attempt are discarded: they describe work
-            the final turn never did. ``tool_title`` and ``reason`` can echo
+            the final turn never did. A resolver-stall refusal whose identical
+            call is approved later in the attempt is discarded too, since that
+            work did happen. ``tool_title`` and ``reason`` can echo
             LLM-authored text: redact them before display or persistence. Raising
             from the callback is swallowed; observing a gate decision must never
             fail the turn.
@@ -332,7 +394,9 @@ async def stream_and_collect(
         # abandoned attempt describe work the final turn never did. Committing them
         # would let a refusal from a discarded attempt outvote a clean retry and fail
         # a healthy job.
-        gate_this_attempt: list[tuple[str, bool, bool, str]] = []
+        # Each entry also carries the request's fingerprint, read only to drop a
+        # resolver stall its identical retry got through (``_without_retried_stalls``).
+        gate_this_attempt: list[tuple[str, bool, bool, str, bool, str]] = []
         # Tool calls that reached the gate, and tool calls that actually ran.
         # A tool auto-approved upstream never raises a permission request, so it
         # executes without a gate decision: correlating the two by
@@ -415,7 +479,14 @@ async def stream_and_collect(
                     if on_tool_gate:
                         _mech, _why = _decision[-1][1:] if _decision else ("", "")
                         gate_this_attempt.append(
-                            (event.title or "", approved, _mech.startswith("always_deny"), _why)
+                            (
+                                event.title or "",
+                                approved,
+                                _mech.startswith("always_deny"),
+                                _why,
+                                _mech == "spec_hook_refused",
+                                _call_fingerprint(event),
+                            )
                         )
                         if event.tool_call_id:
                             gate_decided_ids.add(event.tool_call_id)
@@ -570,8 +641,12 @@ async def stream_and_collect(
                 transient_attempts += 1
                 # Exponential backoff with per-process jitter (see _JITTER_RNG):
                 # deterministic within a process for tests, uniform across the
-                # fleet so co-located peers don't retry in lockstep.
-                delay = transient_retry_delay(transient_attempts)
+                # fleet so co-located peers don't retry in lockstep. A throttle
+                # waits on the throttle curve, as the interactive ladder does.
+                if acp_error_is_throttle(exc):
+                    delay = throttle_retry_delay(transient_attempts)
+                else:
+                    delay = transient_retry_delay(transient_attempts)
                 logger.warning(
                     "Transient backend error (attempt %d/%d), retrying in %.1fs: %s",
                     transient_attempts,
@@ -728,9 +803,9 @@ async def stream_and_collect(
                 for consumed_text in consumed_this_attempt:
                     on_steer_consumed(consumed_text)
             if not retrying and on_tool_gate:
-                for gate_title, gate_approved, gate_blocked, gate_reason in gate_this_attempt:
+                for gate_decision in _without_retried_stalls(gate_this_attempt):
                     try:
-                        on_tool_gate(gate_title, gate_approved, gate_blocked, gate_reason)
+                        on_tool_gate(*gate_decision)
                     except Exception:
                         # A caller's bookkeeping must never abort the turn.
                         logger.debug("on_tool_gate callback failed", exc_info=True)
@@ -743,7 +818,7 @@ async def stream_and_collect(
                     if _exec_id and _exec_id in gate_decided_ids:
                         continue
                     try:
-                        on_tool_gate(_exec_title, True, False, "")
+                        on_tool_gate(_exec_title, True, False, "", False)
                     except Exception:
                         logger.debug("on_tool_gate callback failed", exc_info=True)
 
@@ -758,12 +833,13 @@ async def stream_and_collect_json(
     model_fallback: bool = False,
     allow_image: bool = True,
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
+    spec_hooks: Any = None,
 ) -> dict | None:
     """Stream a message and parse the response as JSON.
 
     Combines ``stream_and_collect`` with ``parse_llm_json``.
-    Returns parsed dict or None on failure. *on_event* is handed to
-    ``stream_and_collect`` unchanged.
+    Returns parsed dict or None on failure. *on_event* and *spec_hooks* are
+    handed to ``stream_and_collect`` unchanged.
     """
     text = await stream_and_collect(
         provider,
@@ -774,5 +850,6 @@ async def stream_and_collect_json(
         model_fallback=model_fallback,
         allow_image=allow_image,
         on_event=on_event,
+        spec_hooks=spec_hooks,
     )
     return parse_llm_json(text)

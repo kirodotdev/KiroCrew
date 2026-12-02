@@ -121,6 +121,7 @@ def build_session_context(
     conversation_reset: bool = False,
     native_documents: Mapping[str, str] | None = None,
     _keeps_stored_context: bool | None = None,
+    loads_project_memory: bool = False,
 ) -> str:
     """Build context for a new session (memory + skills + history).
 
@@ -154,6 +155,10 @@ def build_session_context(
     (:func:`kiro_crew.agent_sdk.served_model_identity.crew_states_served_model`);
     it becomes the ``[ACTIVE MODEL]`` block, in a minimal start too. Empty adds
     nothing.
+
+    *loads_project_memory* is the live provider's record that this session's harness
+    loads the project's own memory files (``LLMProvider.loads_project_memory``); it
+    only decides whether the steering load leaves ``AGENTS.md`` out on Claude Code.
 
     *context_groups* selects which switchable groups are injected (see
     ``SWITCHABLE_CONTEXT_GROUPS``). ``None`` injects all of them. An omitted
@@ -447,6 +452,7 @@ def build_session_context(
         context_groups=context_groups,
         project=project,
         steering_off=steering_off,
+        loads_project_memory=loads_project_memory,
     )
     if steering_ctx:
         append_required(

@@ -22,7 +22,6 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 _KNOWN_GAPS = (
     "?token={v}",
     "open ?token={v} trailing prose",
-    "x &token={v}",
     "https://h/p?token&#61;{v}",
     "https://h/p?token&#x3D;{v}",
     "https://h/p?token&#0000061;{v}",
@@ -37,9 +36,11 @@ _KNOWN_GAPS = (
     "https://h/p?%&#55;&#52;oken={v}",
 )
 
-#: A ``token=`` after an entity-spelled separator, or a ``token%3D`` run, is read as the
-#: named key ``token``: the value is masked there although the URL reader does not read it.
+#: A ``token=`` after a plain ``&`` outside a URL, after an entity-spelled separator, or a
+#: ``token%3D`` run, is read as the named key ``token``: the value is masked there although
+#: the URL reader does not read it.
 _MASKED_BY_NAME = (
+    ("x &token={v}", "x &token=[REDACTED: credential]"),
     ("https://h/p?a=1&AMP;token={v}", "https://h/p?a=1&AMP;token=[REDACTED: credential]"),
     ("https://h/p?a=1&#38;token={v}", "https://h/p?a=1&#38;token=[REDACTED: credential]"),
     ("https://h/p?a=1&#x26;token={v}", "https://h/p?a=1&#x26;token=[REDACTED: credential]"),
@@ -73,7 +74,7 @@ def test_stays_visible_known_gap(shape: str) -> None:
 
 
 @pytest.mark.parametrize(("shape", "expected"), _MASKED_BY_NAME)
-def test_a_token_name_after_an_entity_separator_is_masked_at_the_value(
+def test_a_token_name_the_url_reader_skips_is_masked_at_the_value(
     shape: str, expected: str
 ) -> None:
     assert redact_credentials(shape.format(v="Xk9fQ2mP4nR7sT1v"))[0] == expected
@@ -208,13 +209,13 @@ class TestTokenParamValueRedaction:
             assert self._OPAQUE not in result, text
             assert kept in result, text
 
-    def test_bare_token_assignment_outside_a_query_not_matched(self) -> None:
+    def test_bare_token_assignment_outside_a_query_is_masked_by_the_key_name(self) -> None:
         """The anchor is `[?&]token=`: a prose or config `token=` is not a URL
-        parameter, and matching it would false-positive on ordinary text."""
+        parameter. The named key `token` still masks its value, as a credential."""
         text = f"config line token={self._OPAQUE} stays"
         result, warnings = redact_credentials(text)
-        assert result == text
-        assert warnings == []
+        assert result == "config line token=[REDACTED: credential] stays"
+        assert warnings == ["Redacted credential pattern (16 chars)"]
 
     def test_near_miss_parameter_names_not_matched(self) -> None:
         """Anchor-widening control: names that merely CONTAIN `token` stay.

@@ -157,7 +157,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _LIVE_TARGET_LEAF _LIVE_TARGET_STAGING_LEAF _AUTH_STORE_STAGING_LEAF
         _SECRET_REQUEST_POLICY_LEAF _UPDATE_STAGING_LEAF MD_NOTEBOOK_APP_NAME
         _MD_NOTEBOOK_STATE_LEAVES _MD_NOTEBOOK_STAGING_LEAF _CREW_HIDDEN_LEAVES
-        _MD_NOTEBOOK_STATE_FILES _MD_NOTEBOOK_RETIRED_STATE_LEAVES
+        _MD_NOTEBOOK_STATE_FILES _MD_NOTEBOOK_RETIRED_STATE_LEAVES _CREW_SEALED_MASK_LEAVES
         _CREW_UNREADABLE_MASK_LEAVES _RELOCATED_CREW_HIDDEN_LEAVES _CREW_READONLY_LEAVES
         _CREW_SANDBOX_VISIBLE_LEAVES _crew_home_entries _CREW_HIDDEN_DIRS _CREW_READONLY_TARGETS
         _CREW_CHILD_WITHHELD_LEAVES _CREW_CHILD_READABLE_LEAVES crew_host_runtime_leaves
@@ -248,6 +248,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.sandbox_argv": tuple("""
         _LAUNCHER_MAX_AGE_SECONDS _SANDBOX_ARTIFACT_PREFIX _LAUNCHER_SCRIPT_SUFFIX
         _SEATBELT_PROFILE_SUFFIX _PI_GATE_ARTIFACT_PREFIX _PI_GATE_ARTIFACT_SUFFIXES
+        _WINDOWS_MASK_PLAN_SUFFIX
         _RUN_DIR_ARTIFACTS _DSH_GATE_ARTIFACT_PREFIX _DSH_PATCH_ARTIFACT_PREFIX
         _DSH_GATE_ARTIFACT_SUFFIXES _PI_GATE_DIR_ARTIFACTS _LEGACY_LAUNCHER_DIR
         _resolve_agent_executable _ssh_supports_accept_new _runtime_dir_is_durable
@@ -373,6 +374,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _retry_interpreter_enoent popen_limited
         _FORK_FREE_SPAWN _FORK_ONLY_SPAWN_KWARGS fork_free_spawns _fork_free_spawn_plan
         _SHIM_SETSID_FLAG _SHIM_CHDIR_FLAG _SHIM_CLOSE_FDS_FLAG
+        _PROFILE_NICE _SHIM_NICE_FLAG _UNBOUNDED_SESSION_HOST_NICE
+        RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
         """.split()),
     "kiro_crew.sandbox_spawn": tuple("""
         corroborate_launcher_refusal credential_mask_applies spawn_delegates_masking
@@ -382,6 +385,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _CGROUP_SCOPE_BUS_ENV_KEYS cgroup_scope_bus_env without_python_env
         _namespace_launcher_child_is_confined _NAMESPACE_LAUNCHERS
         _NAMESPACE_LAUNCHERS_LOCK remember_namespace_launcher
+        _AWS_KEY_ENV_NAMES _aws_key_drop_logged _aws_key_drop_lock _log_dropped_aws_keys
         """.split()),
 }
 
@@ -1444,12 +1448,16 @@ _LAYERED: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_launcher_parts.exec_lockdown",
             "kiro_crew.sandbox_launcher_parts.mask_stages",
             "kiro_crew.sandbox_launcher_parts.pinned_mounts",
+            "kiro_crew.sandbox_launcher_parts.sealed_roots",
         }
     ),
     "kiro_crew.sandbox_launcher_parts.pinned_mounts": frozenset(
         {"kiro_crew.sandbox_launcher_program"}
     ),
     "kiro_crew.sandbox_launcher_parts.mask_stages": frozenset(
+        {"kiro_crew.sandbox_launcher_program"}
+    ),
+    "kiro_crew.sandbox_launcher_parts.sealed_roots": frozenset(
         {"kiro_crew.sandbox_launcher_program"}
     ),
     "kiro_crew.sandbox_launcher_parts.exec_lockdown": frozenset(),

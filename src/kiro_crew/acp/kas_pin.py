@@ -67,6 +67,10 @@ __all__ = [
 #: :data:`KAS_PIN_AL2_VERSION`). A ``-node<N>`` suffix names a republish of the
 #: same engine build with a different bundled Node runtime; the engine release is
 #: the part before it.
+#: Engine releases from 0.66.135 apply an organization's sandbox rule by default
+#: and then refuse every tool server the engine would start itself, Crew's own
+#: included. Keep this pin at or below 0.66.134 until Kiro Crew is known to work
+#: with the organization sandbox rule in force.
 KAS_PIN_VERSION = "0.66.117-node22.23.4"
 
 #: The engine release both pins run: :data:`KAS_PIN_VERSION` without its

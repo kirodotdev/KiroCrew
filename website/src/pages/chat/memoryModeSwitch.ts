@@ -147,7 +147,7 @@ export async function runMemorySwitch(
     else if (left) revisited = true
   })
   // Recorded before the switch: `switchSlot.pending` makes `next` active at
-  // once, and a host embedding `from` (the Papyrus co-author panel) must
+  // once, and a host embedding `from` (an app's ChatPanel) must
   // already know it is the hand-over, not an unrelated change of session.
   // Pending until the hand-over below: an attachment failure that lands
   // meanwhile stays with `from`, which keeps it if the switch fails.

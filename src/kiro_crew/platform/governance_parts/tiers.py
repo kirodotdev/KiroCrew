@@ -157,6 +157,15 @@ def reset_process_state() -> None:
     _process_state = _TierProcessState()
 
 
+def bundled_tier_loaded() -> bool:
+    """Whether a load in this process resolved a companion-bundled ceiling.
+
+    A process that never runs the composition (``gatewayd``) cannot see that tier,
+    so the owning gateway tells it (``mcp_gateway.tab_tenancy.ceiling_bundled``).
+    """
+    return _process_state.last_bundled is not None
+
+
 def last_composed_ceiling() -> Optional["GovernanceCeiling"]:
     """The last fold that actually LANDED, or ``None`` before the first one.
 

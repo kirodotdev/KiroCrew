@@ -315,6 +315,7 @@ so the panel's effects keep one order.
 | `useChatPaneDraft.ts` | the pane-local composer draft, parked and restored per slot |
 | `useChatPaneUploads.ts` | uploads, drops, and their per-slot notices |
 | `useChatPanePickers.ts`, `ChatPanePickerMenus.tsx` | the agent and model pickers' data and actions, and their two portaled menus |
+| `ChatPaneCrewModeChip.tsx` | the Conductor Mode chip row above the composer on a new session, run through the main chat's `pages/chat/page/crewModeSwitch.ts` (the one module outside `pages/ChatPage.tsx` that imports a page owner) and the pane's own agent switch |
 | `useChatPaneSend.ts` | send, steer, the slash commands the pane intercepts, the message quote, the question card's one-click answer (its 404 fallback, `onFallbackSend`, stays in `ChatPane.tsx`) |
 | `useChatPaneTurnControl.ts` | the Stop press protocol and the run-state reconciliation |
 | `useChatPaneContinue.ts` | the pane's side of Resume: the composer's and the newest error row's offer for the pane's own slot, and the notice when the gateway refuses it. The press and its spinner are `hooks/useContinuePress.ts`, the one ChatPage's `useTurnRecovery` uses too |
@@ -659,9 +660,9 @@ card, which counts the replaced text from 1.
 How a refused destination RENDERS is part of the contract: the
 transform's rejection sentinel is `''`, and `MdAnchor`'s `!href` guard renders
 the label as inert text with **no anchor** — never `<a href="">`, whose empty
-href resolves to the current page — matching `md-notebook/Preview.tsx`'s
-`href ? <a …> : <span>` trade. A test that pins an anchor existing for a
-destination the transform rejects is pinning a defect.
+href resolves to the current page — the `href ? <a …> : <span>` trade. A test
+that pins an anchor existing for a destination the transform rejects is pinning
+a defect.
 
 The inert label is not silent in the chat renderers (`MdAnchor` and Mochi's
 `ChatPanelMarkdown`): it wears a muted dotted underline built from existing
@@ -677,8 +678,7 @@ cue covers every input that reaches the guard: the `''` sentinel, an href the
 sanitizer deleted (`javascript:`, `data:`), and a raw `<a>` with no href, which
 arrives in the same absent shape. A named in-page anchor (`name` or `id`) and
 an anchor with no content are targets, not links, and keep the plain span
-(`components/markdown/refusedLinkCue.ts`). `md-notebook/Preview.tsx` is not a chat
-renderer and keeps the plain span.
+(`components/markdown/refusedLinkCue.ts`).
 
 One deliberate, key-scoped exception exists: a Windows absolute path
 (`WINDOWS_ABS_PATH_RE` — a drive-letter path) is passed through **for image
@@ -705,11 +705,10 @@ fails, the broken-image fallback names and probes the path as written, as it
 does for any other image, so its "no longer exists" wording speaks for that path
 alone. That fallback states the failure through an inline `ErrorNotice` beside
 a chip that copies the on-disk path. The notice offers no agent hand-off: the
-renderer also previews unsaved drafts (the meeting note's Preview), and the
+renderer also previews unsaved drafts (the Meetings app's note Preview), and the
 navigation would unmount one. Every surface that
-provides `BasePathCtx` gets this (the file preview, the file explorer, the
-meeting notes sidebar); outside them (chat, artifacts) a leading-slash path
-stays absolute only.
+provides `BasePathCtx` gets this (the file preview, the file explorer); outside
+them (chat, artifacts) a leading-slash path stays absolute only.
 
 To SHOW a gateway path's file name, use `pathBasename` (and
 `stripTrailingSeparators` for a directory) from `utils/pathBasename.ts`, never

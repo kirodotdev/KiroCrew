@@ -37,6 +37,7 @@ Three things are its own:
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import stat
@@ -123,8 +124,10 @@ def copilot_installed_version(copilot_bin: str) -> str:
     so it is the one ``initialize`` will report. On POSIX the bin link resolves into
     the package; on Windows the bin is a ``copilot.cmd`` shim in the npm prefix, with
     the package under that directory's ``node_modules`` (or beside it, from
-    ``node_modules/.bin``). A standalone build carries no manifest and answers
-    ``""``: an unread version is not a wrong one, and the handshake still checks.
+    ``node_modules/.bin``). A Volta shim runs the package Volta keeps beside its
+    ``bin`` folder (:func:`~kiro_crew.acp.launch._volta_package_manifests`). A
+    standalone build carries no manifest and answers ``""``: an unread version is
+    not a wrong one, and the handshake still checks.
 
     Blocking (reads files); the probe runs off the loop.
     """
@@ -136,6 +139,7 @@ def copilot_installed_version(copilot_bin: str) -> str:
     if here.name == ".bin":
         roots.append(here.parent)
     candidates = [root / _COPILOT_NPM_PACKAGE / "package.json" for root in roots]
+    candidates += launch_mod._volta_package_manifests(copilot_bin, _COPILOT_NPM_PACKAGE)
     candidates += [
         directory / "package.json"
         for directory in [here, *here.parents][:_COPILOT_MANIFEST_SEARCH_DEPTH]
@@ -528,6 +532,7 @@ class CopilotLaunch(ProcessAdapter):
                 *acp_tool_gate.adapter_expose_files(self.backend, hidden),
                 *((session._copilot_mcp_config_path,) if session._copilot_mcp_config_path else ()),
             ),
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, self.backend),
         )
 
     def session_mcp_servers(self, session: ProcessSession) -> list[dict[str, Any]]:

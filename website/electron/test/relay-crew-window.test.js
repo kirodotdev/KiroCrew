@@ -190,15 +190,74 @@ test("view: off-origin navigation and redirects are denied, same origin allowed"
   assert.strictEqual(redirected, true);
 });
 
-test("view: window opens are denied and other web origins go to the system browser", () => {
+// The new page Electron makes for an allowed window open: an id, events, its own handler.
+function fakeContents(id) {
+  const contents = Object.assign(new EventEmitter(), { id });
+  contents.setWindowOpenHandler = (fn) => { contents.openHandler = fn; };
+  return contents;
+}
+
+// What Electron does for an allowed open: hands the page's features and the new
+// contents to the handler's `createWindow`. Answers the window main built.
+function popOut(f, opener, id, features = { width: 800, height: 600 }) {
+  const answer = opener.openHandler({ url: `${ORIGIN}/popout/chat/c${id}` });
+  assert.strictEqual(answer.action, "allow");
+  const contents = fakeContents(id);
+  assert.strictEqual(answer.createWindow({ ...features, webContents: contents }), contents);
+  return f.popoutWindows[f.popoutWindows.length - 1];
+}
+
+test("view: a pop-out on the Crew's own https origin is allowed, locked down; other web origins go to the system browser", () => {
   const f = fakeDeps();
   const { view } = createRelayCrewView({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps);
   const open = view.webContents.openHandler;
   assert.deepStrictEqual(open({ url: "https://docs.example.test/a" }), { action: "deny" });
-  assert.deepStrictEqual(open({ url: `${ORIGIN}/popup` }), { action: "deny" });
+  const allowed = open({ url: `${ORIGIN}/popout/chat/c1` });
+  assert.strictEqual(allowed.action, "allow");
+  assert.strictEqual(typeof allowed.createWindow, "function");
+  assert.deepStrictEqual(allowed.overrideBrowserWindowOptions, {
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
+  });
+  // The Crew's host on another scheme or port is another origin; a blob: of its origin is not a page of it.
+  assert.deepStrictEqual(open({ url: `http://${ENDPOINT}.${DOMAIN}/popout/chat/c1` }), { action: "deny" });
+  assert.deepStrictEqual(open({ url: `${ORIGIN}:8443/popout/chat/c1` }), { action: "deny" });
+  assert.deepStrictEqual(open({ url: `blob:${ORIGIN}/0d6f4a52-2a8e-4c4e-9b1e-3f1f6a1e7c11` }), { action: "deny" });
+  assert.deepStrictEqual(open({ url: "about:blank" }), { action: "deny" });
   assert.deepStrictEqual(open({ url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" }), { action: "deny" });
   assert.deepStrictEqual(open({ url: "javascript:alert(1)" }), { action: "deny" });
-  assert.deepStrictEqual(f.opened, ["https://docs.example.test/a"]);
+  assert.deepStrictEqual(f.opened, [
+    "https://docs.example.test/a", `http://${ENDPOINT}.${DOMAIN}/popout/chat/c1`, `${ORIGIN}:8443/popout/chat/c1`,
+  ]);
+});
+
+test("view: a pop-out window takes only its size and place from the page, and its page cannot hold it open", () => {
+  const f = fakeDeps();
+  const { view } = createRelayCrewView({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps);
+  const win = popOut(f, view.webContents, 11, {
+    width: 640, height: 480, x: 10, y: 20, frame: false, alwaysOnTop: true, kiosk: true, transparent: true, show: false,
+  });
+  assert.deepStrictEqual(win.options, { width: 640, height: 480, x: 10, y: 20, show: true, webContents: win.webContents });
+  assert.ok(f.logs.some((line) => line.endsWith("pop-out window opened")));
+  // The page's beforeunload cannot keep the window open.
+  let ignored = false;
+  win.webContents.emit("will-prevent-unload", { preventDefault: () => { ignored = true; } });
+  assert.strictEqual(ignored, true);
+});
+
+test("view: a pop-out, and a pop-out of a pop-out, gets the view's guards and window-open handler", () => {
+  const f = fakeDeps();
+  const { view } = createRelayCrewView({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps);
+  const child = popOut(f, view.webContents, 11);
+  const grandchild = popOut(f, child.webContents, 12);
+  for (const contents of [child.webContents, grandchild.webContents]) {
+    let offOrigin = false;
+    contents.emit("will-navigate", { preventDefault: () => { offOrigin = true; } }, "https://evil.example.test/");
+    let redirected = false;
+    contents.emit("will-redirect", { url: "https://evil.example.test/", isMainFrame: true, preventDefault: () => { redirected = true; } });
+    assert.deepStrictEqual([offOrigin, redirected], [true, true]);
+    assert.strictEqual(contents.openHandler({ url: `${ORIGIN}/popout/chat/c2` }).action, "allow");
+    assert.deepStrictEqual(contents.openHandler({ url: "javascript:x" }), { action: "deny" });
+  }
 });
 
 test("window: one per Crew, loads the origin, reports main-frame status, cleans up on close", async () => {
@@ -245,6 +304,67 @@ test("window: visibility changes report hidden on minimize and hide, shown on re
   handle.close();
   f.windows[0].emit("show");
   assert.deepStrictEqual(seen, [true, false, true, false]);
+});
+
+test("window: a pop-out's own loads and retries never drive the Crew's status, notice or watch", () => {
+  const f = fakeDeps();
+  const handle = openRelayCrewWindow({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps);
+  const statuses = [];
+  let unreachable = 0;
+  handle.onMainFrameStatus((code) => statuses.push(code));
+  handle.onUnreachable(() => { unreachable += 1; });
+  const popout = popOut(f, f.views[0].webContents, 21);
+  f.ses.completedRule.listener({ resourceType: "mainFrame", statusCode: 401, webContentsId: 21, url: `${ORIGIN}/popout/chat/c21` });
+  f.ses.completedRule.listener({ resourceType: "mainFrame", statusCode: 503, webContentsId: 21, url: `${ORIGIN}/popout/chat/c21` });
+  f.ses.errorRule.listener({ resourceType: "mainFrame", error: "net::ERR_FAILED", webContentsId: 21, url: `${ORIGIN}/popout/chat/c21` });
+  assert.deepStrictEqual([statuses, unreachable, handle.showsError()], [[], 0, false]);
+  // The view's own (and an unattributed) request still counts, and a closed pop-out's id is the view's again to judge.
+  f.ses.completedRule.listener({ resourceType: "mainFrame", statusCode: 404, webContentsId: 1 });
+  popout.destroy();
+  f.ses.completedRule.listener({ resourceType: "mainFrame", statusCode: 401, webContentsId: 21 });
+  assert.deepStrictEqual(statuses, [404, 401]);
+  handle.close();
+});
+
+test("window: a pop-out on screen keeps renewal going while the Crew's own window is hidden", () => {
+  const f = fakeDeps();
+  const handle = openRelayCrewWindow({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps);
+  const seen = [];
+  handle.onVisibilityChange((hidden) => seen.push(hidden));
+  const popout = popOut(f, f.views[0].webContents, 31);
+  seen.length = 0;
+  f.windows[0].emit("minimize");
+  assert.deepStrictEqual(seen, [false], "the pop-out is on screen");
+  popout.minimized = true;
+  popout.emit("minimize");
+  assert.deepStrictEqual(seen, [false, true]);
+  popout.minimized = false;
+  popout.emit("restore");
+  popout.destroy();
+  assert.deepStrictEqual(seen, [false, true, false, true]);
+  handle.close();
+});
+
+test("window and pane: closing the Crew destroys its pop-outs first, while the header still reaches them", async () => {
+  for (const open of [
+    (f) => ({ handle: openRelayCrewWindow({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps), view: f.views[0] }),
+    (f) => openPane(f),
+  ]) {
+    const f = fakeDeps();
+    const { handle, view } = open(f);
+    const child = popOut(f, view.webContents, 41);
+    const grandchild = popOut(f, child.webContents, 42);
+    const atDestroy = [];
+    for (const win of [child, grandchild]) {
+      const destroy = win.destroy.bind(win);
+      win.destroy = () => { atDestroy.push([f.ses.headerRule !== null, f.ses.cleared]); destroy(); };
+    }
+    handle.close();
+    await flush();
+    assert.deepStrictEqual([child.destroyed, grandchild.destroyed], [true, true]);
+    assert.deepStrictEqual(atDestroy, [[true, 0], [true, 0]]);
+    assert.strictEqual(f.ses.cleared, 1);
+  }
 });
 
 test("window: focus restores a minimized window, then shows and focuses it", () => {
@@ -547,7 +667,11 @@ test("pane: built by the window's own view factory, so its isolation is the wind
       guards: [view.webContents.listenerCount("will-navigate"), view.webContents.listenerCount("will-redirect")],
       offOrigin,
       redirected,
-      popups: [`${ORIGIN}/popup`, "https://docs.example.test/a", "javascript:x"].map((url) => view.webContents.openHandler({ url })),
+      // A pop-out's builder is each view's own function: compare that there is one.
+      popups: [`${ORIGIN}/popup`, "https://docs.example.test/a", "javascript:x"].map((url) => {
+        const { createWindow, ...answer } = view.webContents.openHandler({ url });
+        return { ...answer, builds: typeof createWindow };
+      }),
       permission: [ses.permissionCheck(null, "media"), ses.permissionCheck(null, "notifications")],
       header: send(ses, `${ORIGIN}/`, { "Kiro-Relay-Authorization": "Bearer page" }),
       headerElsewhere: send(ses, "https://elsewhere.example.test/", { "Kiro-Relay-Authorization": "Bearer page" }),

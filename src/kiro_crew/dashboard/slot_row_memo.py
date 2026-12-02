@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any, NamedTuple
 
+from kiro_crew.dashboard.system_notices import is_speech_row
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 
 
@@ -113,7 +114,7 @@ class RowSummary(NamedTuple):
     last_conv_role: str
     last_activity_ts: str
     last_agent_ts: str
-    #: The newest assistant reply, what badges a crewmate thread.
+    #: The newest assistant reply the crewmate's chat draws, what badges a crewmate thread.
     last_reply_ts: str = ""
     #: The newest durable row that badges any other chat: not a prompt or a recycle notice.
     last_unread_ts: str = ""
@@ -197,9 +198,23 @@ def summarize_rows(
             cycle_after_reply = True
         if not last_activity_ts and role not in transient_roles and not notice:
             last_activity_ts = message.get("ts") or ""
-        if not last_agent_ts and role in ("tool_call", "tool_result", "assistant") and not notice:
+        if (
+            not last_agent_ts
+            and role in ("tool", "tool_call", "tool_result", "assistant")
+            and not notice
+        ):
             last_agent_ts = message.get("ts") or ""
-        if not last_reply_ts and role == "assistant" and not notice:
+        # Only speech (``is_speech_row``, what the crewmate's chat draws) moves the
+        # reply time: a quiet turn's file-chip row, the say-nothing reply, a bare
+        # steer ack or a workflow envelope shows nothing new in that chat.
+        if (
+            not last_reply_ts
+            and role == "assistant"
+            and not notice
+            and is_speech_row(
+                role, message.get("content"), msg_meta, variants=message.get("variants")
+            )
+        ):
             last_reply_ts = message.get("ts") or ""
         kind = msg_meta.get("kind") if isinstance(msg_meta, dict) else None
         failed = role == "error" and retry_kind not in (kind, message.get("kind"))

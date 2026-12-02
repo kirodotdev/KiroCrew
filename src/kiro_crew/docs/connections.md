@@ -500,6 +500,15 @@ lets all your chats use one copy of a server instead, which saves memory when ma
 chats are open. A shared copy runs outside each chat's sandbox, with your access, so
 share a server only if you added it yourself and its command is what you expect.
 
+A shared copy still works in each chat's own folder. A relative folder argument,
+such as `repo_path`, points into the calling chat's folder, and a required one left
+out is filled with it. When the server asks for its roots, Kiro Crew answers with the
+folders of the dashboard chats using it. A browser server that can open a tab per
+caller gives each chat its own tab; one that drives a single page keeps one copy
+per chat. All these chats are yours, so a shared server that reads files can read
+any of their folders. With Shared Crew on, or when a messaging, cron or terminal
+chat uses the server, a server that asks for its roots keeps one copy per chat.
+
 **Turn on MCP server sharing** is the switch on the
 **Share MCP servers across chats** card at the top of the page
 (`mcp_gateway.enabled`). The card's diagram
@@ -537,7 +546,7 @@ changes, Details names the folders added and removed. A row's state is one of:
 | State | Meaning |
 |---|---|
 | **shared** | All new chats use one copy |
-| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps |
+| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. The server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text |
 | **Can't share** | It has no stdio pipe, it hands out credentials, or its command cannot be approved here, such as when too many agents start it with different settings (the row names the limit and the way back) |
 | **Paused · command changed** | Its command or settings changed since you approved it, so it runs inside each chat until you press **Approve update** |
 | **Paused · not approved yet** | It was added in a config file and never approved here; **Share across chats** shares it |

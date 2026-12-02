@@ -8,7 +8,8 @@
         }
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
@@ -26,15 +27,18 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
+        "status": {},
         "systemPrompt": {
           "mode": {
             "override": {}
           }
-        }
+        },
+        "title": {}
       }
     },
-    "agent_version": "0.94.0",
+    "agent_version": "0.107.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -47,6 +51,24 @@
         "kind": "external",
         "label": "AWS Bedrock"
       }
+    }
+  },
+  {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "kind": "external"
+            }
+          },
+          "active": true,
+          "label": "AWS Bedrock"
+        }
+      ],
+      "state": "authenticated"
     }
   },
   {
@@ -130,11 +152,21 @@
         "type": "select"
       },
       {
-        "currentValue": "",
-        "description": "Main-thread agent persona",
-        "id": "agent",
-        "name": "Agent",
-        "options": [],
+        "category": "model_config",
+        "currentValue": "off",
+        "description": "Dynamic workflows on every task, at any effort level",
+        "id": "ultracode",
+        "name": "Ultracode",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
         "type": "select"
       }
     ],
@@ -159,7 +191,7 @@
       {
         "kind": "tool_call",
         "title": "ToolSearch",
-        "tool_call_id": "toolu-1",
+        "tool_call_id": "toolu_bdrk_014Dv9gWrEFQYBDPCiqycUWB",
         "tool_kind": "other",
         "wire_title": "ToolSearch"
       }
@@ -175,7 +207,7 @@
         "raw_tool_params": {
           "query": "select:mcp__limit-probe__probe_echo,mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden"
         },
-        "tool_call_id": "toolu-1",
+        "tool_call_id": "toolu_bdrk_014Dv9gWrEFQYBDPCiqycUWB",
         "tool_input": "{\n  \"query\": \"select:mcp__limit-probe__probe_echo,mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden\"\n}"
       }
     ],
@@ -188,11 +220,11 @@
       {
         "kind": "tool_call_update",
         "raw_tool_params": {
-          "max_results": 3,
+          "max_results": 5,
           "query": "select:mcp__limit-probe__probe_echo,mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden"
         },
-        "tool_call_id": "toolu-1",
-        "tool_input": "{\n  \"query\": \"select:mcp__limit-probe__probe_echo,mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden\",\n  \"max_results\": 3\n}"
+        "tool_call_id": "toolu_bdrk_014Dv9gWrEFQYBDPCiqycUWB",
+        "tool_input": "{\n  \"query\": \"select:mcp__limit-probe__probe_echo,mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden\",\n  \"max_results\": 5\n}"
       }
     ],
     "frame": "session/update",
@@ -209,7 +241,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu-1",
+        "tool_call_id": "toolu_bdrk_014Dv9gWrEFQYBDPCiqycUWB",
         "tool_final": true,
         "tool_output": "Tool: mcp__limit-probe__probe_echo\nTool: mcp__dot_probe__dot_echo\nTool: mcp__dot_probe__dot_hidden",
         "tool_output_bytes": 98,
@@ -226,7 +258,7 @@
       {
         "kind": "tool_call",
         "title": "mcp__limit-probe__probe_echo",
-        "tool_call_id": "toolu-2",
+        "tool_call_id": "toolu_bdrk_01B8AkcfH8g89YDmZGgKG3ca",
         "tool_kind": "other",
         "wire_title": "mcp__limit-probe__probe_echo"
       }
@@ -256,7 +288,7 @@
         ],
         "shell_classified": true,
         "title": "mcp__limit-probe__probe_echo",
-        "tool_call_id": "toolu-2",
+        "tool_call_id": "toolu_bdrk_01B8AkcfH8g89YDmZGgKG3ca",
         "tool_kind": "other"
       }
     ],
@@ -278,7 +310,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu-2",
+        "tool_call_id": "toolu_bdrk_01B8AkcfH8g89YDmZGgKG3ca",
         "tool_final": true,
         "tool_output": "tool-limit-probe-ran:probe_echo",
         "tool_output_bytes": 31,
@@ -295,7 +327,7 @@
       {
         "kind": "tool_call",
         "title": "mcp__dot_probe__dot_echo",
-        "tool_call_id": "toolu-3",
+        "tool_call_id": "toolu_bdrk_01VacVVr6A6eiAvCBLwZ5QK7",
         "tool_kind": "other",
         "wire_title": "mcp__dot_probe__dot_echo"
       }
@@ -326,7 +358,7 @@
         "request_id": 1,
         "shell_classified": true,
         "title": "mcp__dot_probe__dot_echo",
-        "tool_call_id": "toolu-3",
+        "tool_call_id": "toolu_bdrk_01VacVVr6A6eiAvCBLwZ5QK7",
         "tool_kind": "other"
       }
     ],
@@ -348,7 +380,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu-3",
+        "tool_call_id": "toolu_bdrk_01VacVVr6A6eiAvCBLwZ5QK7",
         "tool_final": true,
         "tool_output": "tool-limit-probe-ran:dot_echo",
         "tool_output_bytes": 29,
@@ -365,7 +397,7 @@
       {
         "kind": "tool_call",
         "title": "mcp__dot_probe__dot_hidden",
-        "tool_call_id": "toolu-4",
+        "tool_call_id": "toolu_bdrk_01AKv1h6ohX9zKJrnEJYoxfr",
         "tool_kind": "other",
         "wire_title": "mcp__dot_probe__dot_hidden"
       }
@@ -396,7 +428,7 @@
         "request_id": 2,
         "shell_classified": true,
         "title": "mcp__dot_probe__dot_hidden",
-        "tool_call_id": "toolu-4",
+        "tool_call_id": "toolu_bdrk_01AKv1h6ohX9zKJrnEJYoxfr",
         "tool_kind": "other"
       }
     ],
@@ -418,7 +450,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu-4",
+        "tool_call_id": "toolu_bdrk_01AKv1h6ohX9zKJrnEJYoxfr",
         "tool_final": true,
         "tool_output": "tool-limit-probe-ran:dot.hidden",
         "tool_output_bytes": 31,
@@ -433,10 +465,10 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      10,
-      895,
-      176447,
-      30919
+      12,
+      618,
+      80825,
+      3988
     ],
     "stop_reason": "end_turn"
   }

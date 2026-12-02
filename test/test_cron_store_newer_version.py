@@ -109,6 +109,34 @@ def test_a_known_field_this_build_clears_stays_cleared(tmp_path, monkeypatch):
     assert "managed_by" not in by_id[a], "a value this build cleared is not restored"
 
 
+def test_a_released_app_origin_is_written_only_when_set_and_stays_cleared(tmp_path, monkeypatch):
+    from kiro_crew.cron_service.store import _KNOWN_JOB_KEYS
+
+    assert "released_app_origin" in _KNOWN_JOB_KEYS
+    svc = _service(tmp_path, monkeypatch)
+    a = _id(svc.add_job(name="plain", message="m", cron_expr="0 9 * * *"))
+    path = tmp_path / "crons.json"
+    _doc, by_id = _jobs_by_id(path)
+    assert "released_app_origin" not in by_id[a], "an unset origin writes no key"
+    assert CronService(base_dir=tmp_path).get_job(a).released_app_origin == ""
+
+    _edit(path, lambda doc: doc["jobs"][0].update({"released_app_origin": "shop"}))
+    older = CronService(base_dir=tmp_path)
+    job = older.get_job(a)
+    assert job.released_app_origin == "shop"
+    with older._file_lock():
+        older._save()
+    _doc, by_id = _jobs_by_id(path)
+    assert by_id[a]["released_app_origin"] == "shop"
+
+    job.released_app_origin = ""
+    with older._file_lock():
+        older._save()
+    _doc, by_id = _jobs_by_id(path)
+    assert "released_app_origin" not in by_id[a], "a value this build cleared is not restored"
+    assert CronService(base_dir=tmp_path).get_job(a).released_app_origin == ""
+
+
 def test_a_job_this_build_deletes_is_gone_with_its_unknown_keys(tmp_path, monkeypatch):
     svc = _service(tmp_path, monkeypatch)
     keep = _id(svc.add_job(name="keep", message="m", cron_expr="0 9 * * *"))

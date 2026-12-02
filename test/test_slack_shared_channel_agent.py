@@ -785,7 +785,7 @@ class TestTheCommandRouter:
 
     @pytest.mark.parametrize("command", ["!channel", "!channel always", "!channel off"])
     def test_a_shared_users_other_word_is_refused_as_before(self, crew, command):
-        assert _route(command, _SHARED) == ["⛔ Owner-only command."]
+        assert _route(command, _SHARED) == [sca.OTHER_WORD_TEXT]
         assert not config_path().exists()
         crew.log_api_access.assert_any_call(
             caller=_SHARED,
@@ -810,7 +810,7 @@ class TestTheCommandRouter:
         assert _route("!channel Agent research", _SHARED)[0].startswith("Agent for this channel")
 
     def test_a_stranger_is_refused_as_before(self, crew):
-        assert _route("!channel agent research", _STRANGER) == ["⛔ Owner-only command."]
+        assert _route("!channel agent research", _STRANGER) == [sca.OTHER_WORD_TEXT]
         assert not config_path().exists()
         crew.log_api_access.assert_any_call(
             caller=_STRANGER,

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -269,6 +270,7 @@ def delete_group_unless_edited(
     old_stamps: dict[str, str],
     new_item_ids: list[str],
     owner_source_id: str,
+    in_txn: Callable[[list[str]], None] | None = None,
 ) -> tuple[list[str], bool]:
     """Replace a document's old group with *new_item_ids*, unless an old item was edited.
 
@@ -279,8 +281,10 @@ def delete_group_unless_edited(
     attached another source to part of the new group claimed the whole document, so
     that source is given every new item and inherits them; an unclaimed new group is
     destroyed. The re-read and the delete share one write lock, so no edit lands
-    between them. Returns the group that now holds the document and whether it is
-    the old one.
+    between them. *in_txn* receives that group inside the same transaction, so a
+    caller's ownership write commits with the replace; it must not commit, and a
+    raise rolls both back. Returns the group that now holds the document and whether
+    it is the old one.
     """
     self.db.execute("BEGIN IMMEDIATE")
     try:
@@ -298,12 +302,15 @@ def delete_group_unless_edited(
             self.delete_items_batch_in_txn(new_item_ids, owner_source_id)
         else:
             self.delete_items_batch_in_txn(list(old_stamps), owner_source_id)
+        group = list(current) if kept else list(new_item_ids)
+        if in_txn is not None:
+            in_txn(group)
         self.db.execute("COMMIT")
     except BaseException:
         self.db.execute("ROLLBACK")
         raise
     self.reload_graph()
-    return (list(current) if kept else list(new_item_ids)), kept
+    return group, kept
 
 
 def delete_source_cascade(self: KnowledgeStore, source_id):

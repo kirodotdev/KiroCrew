@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.dashboard import chat_history_search as shs
 from kiro_crew.history import ConversationLog
@@ -37,6 +38,12 @@ class _PagedRows:
 
     def read_messages(self, key):
         return list(self.rows)
+
+    def chained_keys(self, key):
+        return []
+
+    def rotation_generation(self, key):
+        return 0
 
 
 def _row(i: int, content: str, *, role: str = "user", day: int = 1, **meta) -> dict:
@@ -146,7 +153,11 @@ def test_kind_files_and_images_filter_by_what_the_row_carries(tmp_path):
     rows = [
         _row(0, "[attached_file 1] /home/u/report.pdf"),
         _row(1, "look", files=[str(cat)]),
-        _row(2, f"drawn ![chart](<{chart.as_posix()}>)", role="assistant"),
+        _row(
+            2,
+            f"drawn ![chart](<{md_image_dest(chart.as_posix(), angle_wrapped=True)}>)",
+            role="assistant",
+        ),
         _row(3, "plain words"),
     ]
     log = _PagedRows(rows)
@@ -160,6 +171,14 @@ def test_kind_files_and_images_filter_by_what_the_row_carries(tmp_path):
     assert images["hits"][0]["snippet"] == "drawn"
     assert files["hits"][1]["snippet"] == ""
     assert files["hits"][1]["file_count"] == 1
+
+
+def test_a_reference_inside_another_ones_title_goes_with_it_and_the_words_after_stay():
+    # The scan reports the inner reference as well as the outer one, and
+    # cutting the inner one first moves the text under the outer span.
+    row = 'see ![a](/home/u/a.png "next to ![b](/home/u/b.png) here") and pick one'
+
+    assert shs.readable_text(row) == "see  and pick one"
 
 
 def test_kind_links_keeps_rows_with_a_web_link_and_the_snippet_reads_as_text():
@@ -259,9 +278,9 @@ def test_a_widget_reply_is_found_by_its_title_and_prose_never_its_body():
 def test_only_a_markdown_widget_body_counts_its_pictures_and_videos(tmp_path):
     quoted, shot = tmp_path / "example.png", tmp_path / "shot.png"
     replies = [
-        f'<mcwidget title="Ex"><pre>![example](<{quoted.as_posix()}>)</pre></mcwidget>',
+        f'<mcwidget title="Ex"><pre>![example](<{md_image_dest(quoted.as_posix(), angle_wrapped=True)}>)</pre></mcwidget>',
         '<mcwidget title="Ex"><pre>![clip](/home/u/clip.mp4)</pre></mcwidget>',
-        f'<mcwidget title="Board">![shot](<{shot.as_posix()}>)</mcwidget>',
+        f'<mcwidget title="Board">![shot](<{md_image_dest(shot.as_posix(), angle_wrapped=True)}>)</mcwidget>',
         '<mcwidget title="Reel">![reel](/home/u/reel.mp4)</mcwidget>',
     ]
     log = _PagedRows([_row(i, text, role="assistant") for i, text in enumerate(replies)])
@@ -681,6 +700,39 @@ async def test_an_app_that_does_not_own_the_slot_is_refused(real_log):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["history/search?q=plum", "history/around?start=0&end=3"])
+async def test_row_layout_holds_across_appends_and_changes_with_a_rotation(
+    tmp_path, monkeypatch, route
+):
+    from kiro_crew.dashboard import chat_history_cached
+
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 2000)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 3)
+    monkeypatch.setattr(shs, "slot_history_key", lambda slot: slot.key)
+    # The paged scan answers every read here; the cache path has its own test.
+    monkeypatch.setattr(chat_history_cached, "start_build", lambda _log, _key: False)
+    key = "dashboard:chat-1"
+    log = ConversationLog(base_dir=tmp_path)
+    log.append(key, "user", "where is the plum report")
+    app = _app(log, {key: _slot(key)})
+    path = f"/api/chat/slots/{key}/{route}"
+
+    _, first = await _get(app, path)
+    log.append(key, "assistant", "the plum report is in docs")
+    _, appended = await _get(app, path)
+    generation = log.rotation_generation(key)
+    for i in range(100):
+        log.append(key, "user", f"plum filler {i:03d} with enough text to rotate " * 4)
+        if log.rotation_generation(key) != generation:
+            break
+    assert log.rotation_generation(key) != generation, "fixture must rotate"
+    _, rotated = await _get(app, path)
+
+    assert first.get("row_layout") and first.get("row_layout") == appended.get("row_layout")
+    assert rotated.get("row_layout") != first.get("row_layout")
+
+
+@pytest.mark.asyncio
 async def test_preview_relocates_a_saved_hit_after_rotation(monkeypatch):
     log = _PagedRows([_row(i, f"plum {i}") for i in range(400)])
     hit = _search(log, query=shs.message_query("plum 395"))["hits"][0]
@@ -1067,6 +1119,45 @@ def test_a_user_hit_keeps_its_sender_stamps_and_a_reply_keeps_none():
     assert "meta" not in by_index[1]
 
 
+def test_a_credential_in_a_user_hits_sender_stamps_is_redacted():
+    token = SAMPLE_SLACK_BOT_TOKEN
+    author = {"id": "u1", "kind": "user", "display": {"name": f"ann {token}"}}
+    log = _PagedRows([_row(0, "plum", author=author, turnActor="app", appLabel=token)])
+
+    hits = _search(log, query=shs.message_query("plum"))["hits"]
+
+    assert [h["index"] for h in hits] == [0]
+    assert token not in json.dumps(hits[0]["meta"])
+    assert hits[0]["meta"]["author"]["id"] == "u1"
+    assert hits[0]["meta"]["turnActor"] == "app"
+
+
+def test_a_search_cache_stored_with_raw_sender_stamps_is_rebuilt(tmp_path):
+    """Format 3 stored a user hit's sender stamps unredacted, and a cached hit is
+    served as stored, so a format-3 cache is dropped and rebuilt."""
+    import sqlite3
+
+    from kiro_crew import chat_search_cache as csc
+    from kiro_crew._sqlite_compat import fts5_available
+    from kiro_crew.dashboard import chat_history_cached as chc
+    from kiro_crew.history import ConversationLog
+
+    if not fts5_available():
+        pytest.skip("SQLite has no FTS5")
+    log = ConversationLog(base_dir=tmp_path)
+    key = "dashboard:chat-1"
+    log.append(key, "user", "plum")
+    store = csc.store_for(log._dir)
+    store.update(log, key, chc.cache_entry)
+    store.close_all()
+    conn = sqlite3.connect(store.path(key))
+    conn.execute("PRAGMA user_version=3")
+    conn.close()
+    with store._use(key, 0) as reopened:
+        assert reopened.execute("SELECT count(*) FROM rows").fetchone()[0] == 0
+    store.close_all()
+
+
 def _mixed_rows(n: int, pic: Path) -> list[dict]:
     """*n* rows: every third has a link, every fifth attaches *pic*, an absolute
     path on this platform (a POSIX literal is not one on Windows)."""
@@ -1171,3 +1262,52 @@ async def test_counts_refuse_a_bad_time(real_log):
 
     assert status == 400
     assert body["code"] == "invalid_time"
+
+
+_FLAG = "\U0001f1fa\U0001f1f8"
+_THAI = "\u0e01\u0e49"
+
+
+@pytest.mark.parametrize("cluster", [_FLAG, _THAI], ids=["flag", "thai_tone"])
+def test_the_excerpt_is_cut_before_a_character_it_would_split(cluster):
+    limit = shs.PLAIN_SNIPPET_MAX
+
+    out = shs._plain_snippet("x" * (limit - 1) + cluster + "y" * 30)
+
+    assert out == "x" * (limit - 1) + "\u2026"
+
+
+@pytest.mark.parametrize("cluster", [_FLAG, _THAI], ids=["flag", "thai_tone"])
+def test_a_listed_name_is_cut_before_a_character_it_would_split(cluster):
+    keep = shs.MAX_LABEL_CHARS - 2
+
+    out = shs._label("z" * keep + cluster + "w" * 30)
+
+    assert out == "z" * keep + "\u2026"
+
+
+@pytest.mark.parametrize("cluster", [_FLAG, _THAI], ids=["flag", "thai_tone"])
+def test_a_whole_character_that_ends_at_the_cut_is_kept(cluster):
+    limit, name = shs.PLAIN_SNIPPET_MAX, shs.MAX_LABEL_CHARS - 1
+
+    excerpt = shs._plain_snippet("x" * (limit - len(cluster)) + cluster + "y" * 30)
+    label = shs._label("z" * (name - len(cluster)) + cluster + "w" * 30)
+
+    assert excerpt == "x" * (limit - len(cluster)) + cluster + "\u2026"
+    assert label == "z" * (name - len(cluster)) + cluster + "\u2026"
+
+
+def test_text_at_each_limit_comes_back_as_it_is():
+    assert shs._plain_snippet("a" * shs.PLAIN_SNIPPET_MAX) == "a" * shs.PLAIN_SNIPPET_MAX
+    assert shs._label("a" * shs.MAX_LABEL_CHARS) == "a" * shs.MAX_LABEL_CHARS
+
+
+def test_plain_text_over_each_limit_is_cut_at_the_same_index():
+    assert shs._plain_snippet("a" * 300) == "a" * shs.PLAIN_SNIPPET_MAX + "\u2026"
+    assert shs._label("a" * 300) == "a" * (shs.MAX_LABEL_CHARS - 1) + "\u2026"
+
+
+def test_a_listed_name_with_a_credential_is_still_redacted():
+    token = SAMPLE_SLACK_BOT_TOKEN
+
+    assert token not in shs._label(f"{token}.pdf")

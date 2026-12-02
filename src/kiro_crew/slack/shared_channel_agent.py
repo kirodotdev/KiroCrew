@@ -34,9 +34,12 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: The command router sends only ``!channel agent ...`` here and answers the other
-#: words itself, with this same reply.
-OTHER_WORD_TEXT = "⛔ Owner-only command."
+#: The command router sends only ``!channel agent ...`` here and answers every other
+#: owner-only ``!`` word itself, with this same reply: what a shared user may type.
+OTHER_WORD_TEXT = (
+    "⛔ Only the owner can use that. You can use `!bot`, `!trust`, `!title`, `!compact`, "
+    "`!stop`, `!conductor` and `!channel agent <Bot>`."
+)
 USAGE_TEXT = "Usage: `!channel agent <Bot>` or `!channel agent off`"
 DM_TEXT = "⛔ Only the bot owner can set an agent in a DM."
 CODE_CHANNEL_TEXT = "⛔ Only the bot owner can set a code channel's agent."

@@ -22,7 +22,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import { attachOsc52Copy, type Osc52CopyHandle } from '../lib/terminalOsc52'
 
 import { i18nT } from '../i18n/t'
-import { searchOpeners, registerDestroyTerm } from './terminalSessions'
+import { searchOpeners, outputCopiers, registerDestroyTerm } from './terminalSessions'
 import { useStandInKeys } from '../utils/terminalStandInKeys'
 import { apiTransport } from '../api/apiTransport'
 /* ── Per-session xterm instance cache ──
@@ -34,6 +34,23 @@ const termCache = new Map<string, { term: Terminal; fit: FitAddon; search: Searc
 const osc52ResultListeners = new Map<string, (ok: boolean) => void>()
 /** How long the "Copied from terminal" notice stays up. */
 const OSC52_COPIED_NOTICE_MS = 3000
+
+/** The terminal's whole active buffer as text, for Copy all output: a wrapped
+ *  row rejoins its line, and the blank rows under the last output are dropped. */
+function bufferText(term: Terminal): string {
+  const buf = term.buffer.active
+  const lines: string[] = []
+  for (let i = 0; i < buf.length; i++) {
+    const row = buf.getLine(i)
+    if (!row) continue
+    // Trimming drops only cells nothing was printed in, so a wrap that falls
+    // on a printed space keeps it.
+    const text = row.translateToString(true)
+    if (row.isWrapped && lines.length > 0) lines[lines.length - 1] += text
+    else lines.push(text)
+  }
+  return lines.join('\n').trimEnd()
+}
 
 /* ── Terminal theme from CSS custom properties ── */
 function getTermTheme() {
@@ -397,6 +414,15 @@ function TerminalView({ sessionId, cwd, remoteSlot, chatSlot, visible, onSendToC
     searchOpeners.set(sessionId, openSearchFn)
     return () => { if (searchOpeners.get(sessionId) === openSearchFn) searchOpeners.delete(sessionId) }
   }, [sessionId, openSearchFn])
+  // The menus' Copy all output (copyTerminalOutput), confirmed by the same
+  // notices as an OSC 52 copy.
+  useEffect(() => {
+    const copyAll = () => {
+      void copyToClipboard(bufferText(term)).then(ok => osc52ResultListeners.get(sessionId)?.(ok))
+    }
+    outputCopiers.set(sessionId, copyAll)
+    return () => { if (outputCopiers.get(sessionId) === copyAll) outputCopiers.delete(sessionId) }
+  }, [sessionId, term])
 
   // Touch scrolling with momentum, and long-press selection with drag handles.
   // xterm's own selection is mouse-only and its touch scroll stops on lift.
@@ -569,12 +595,19 @@ function TerminalView({ sessionId, cwd, remoteSlot, chatSlot, visible, onSendToC
     // press is read document-wide so a press anywhere else clears it.
     const doc = wrap.ownerDocument
     let leftPressOnScreen = false
+    let pressOnToolbar = false
     const onMouseDown = (e: MouseEvent) => {
       leftPressOnScreen = e.button === 0 && !!term.element?.contains(e.target as Node)
+      pressOnToolbar = !!toolbarRef.current?.contains(e.target as Node)
     }
     const onMouseUp = (e: MouseEvent) => {
       const fromScreen = leftPressOnScreen
+      const fromToolbar = pressOnToolbar
       leftPressOnScreen = false
+      pressOnToolbar = false
+      // A click on the toolbar's own buttons leaves it in place, and a right or
+      // middle release never places it.
+      if (fromToolbar || e.button !== 0) return
       // Defer one frame: xterm finalises the selection on its own mouseup
       // handler, which may run after ours depending on listener order.
       requestAnimationFrame(() => {
@@ -590,13 +623,18 @@ function TerminalView({ sessionId, cwd, remoteSlot, chatSlot, visible, onSendToC
         }
       })
     }
+    // The browser's own menu takes over, and a word it selects on the way is
+    // not the text the toolbar captured.
+    const onContextMenu = () => setSel(null)
     doc.addEventListener('mousedown', onMouseDown, true)
     wrap.addEventListener('mouseup', onMouseUp)
+    wrap.addEventListener('contextmenu', onContextMenu)
     const selDisp = term.onSelectionChange(() => { if (!term.hasSelection()) setSel(null) })
     const scrollDisp = term.onScroll(() => setSel(null))
     return () => {
       doc.removeEventListener('mousedown', onMouseDown, true)
       wrap.removeEventListener('mouseup', onMouseUp)
+      wrap.removeEventListener('contextmenu', onContextMenu)
       selDisp.dispose()
       scrollDisp.dispose()
     }
@@ -842,8 +880,8 @@ function TerminalView({ sessionId, cwd, remoteSlot, chatSlot, visible, onSendToC
       {touchDevice && <TerminalKeyBar term={term} />}
       {sel && (
         // Positioning-only container; the interactive affordances are the
-        // native <button>s inside. The mouse handlers merely guard event
-        // bubbling to the wrapper, so this element carries no interactive role.
+        // native <button>s inside. The mouse handlers merely guard the press
+        // and its release, so this element carries no interactive role.
         // eslint-disable-next-line jsx-a11y/no-static-element-interactions
         <div
           ref={toolbarRef}
@@ -856,8 +894,9 @@ function TerminalView({ sessionId, cwd, remoteSlot, chatSlot, visible, onSendToC
             opacity: pos ? 1 : 0,
             pointerEvents: pos ? 'auto' : 'none',
           }}
-          // Keep the pointer interaction from bubbling back to the wrapper
-          // mouseup handler (which would re-evaluate and flicker the toolbar).
+          // A press here cannot start a drag or clear the selection. React runs
+          // onMouseUp after the wrapper's native listener (which skips a press
+          // that began here), so it only keeps it from document listeners.
           onMouseDown={e => e.preventDefault()}
           onMouseUp={e => e.stopPropagation()}
         >

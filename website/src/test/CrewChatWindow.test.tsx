@@ -184,6 +184,22 @@ describe('CrewChatWindow', () => {
     expect(mocks.approveChatSlot).not.toHaveBeenCalled()
   })
 
+  // The peer refuses Approve on a security-rule override card, so the window
+  // offers Reject alone and says where the command can be allowed.
+  it('offers only Reject on a peer\'s security-rule override card', async () => {
+    slotRow = { ...slotRow, running: true, pending_approval_info: { origin: 'native', request_id: '7', request_mid: 'm-7', tool: 'shell', tool_input: 'ls' } }
+    const row = permissionRow('7')
+    detail = { running: true, messages: [{ role: 'user', content: 'hi', ts: 't1' }, { ...row, meta: { ...row.meta, deny_override_rule: 'wipe' } }] }
+    renderWindow()
+    await waitFor(() => expect(screen.getByTestId('crew-window-approval-hint')).toHaveTextContent("A security rule blocked this command. Reject it here, or allow it on devbox's own dashboard."), PEER_ROW_WAIT)
+    const reject = await screen.findByRole('button', { name: 'Reject' }, PEER_ROW_WAIT)
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+    fireEvent.click(reject)
+    await waitFor(() => expect(posted()).toContainEqual([
+      'api/chat/slots/k1/approve', { action: 'rejected', request_id: '7', request_mid: 'm-7', origin: 'native' },
+    ]))
+  })
+
   // The window mounts the shared Composer root, so the mic shows as it does in
   // a local chat. Without the root ChatInput has no voice slice and no mic.
   it('offers voice input in the composer', async () => {

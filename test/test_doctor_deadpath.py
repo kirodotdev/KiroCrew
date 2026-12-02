@@ -868,3 +868,285 @@ class TestExplicitAgentsDir:
         assert "foreign.json" in out
         assert dead in out
         assert any("foreign" in i for i in issues)
+
+
+# ── derived read-only side-chat specs ───────────────────────────────────────
+
+
+def _write_derived(agents_dir: Path, base: str, servers: dict, *, marker: bool = True) -> Path:
+    """``<base>--readonly.json`` as ``side_readonly_spec`` writes it, or a look-alike."""
+    from kiro_crew.dashboard.side_readonly_spec import OWNER_MARKER, readonly_agent_name
+
+    name = readonly_agent_name(base)
+    description = (
+        f"{OWNER_MARKER} of {base!r}; generated on every side turn, do not edit."
+        if marker
+        else "my own read-only helper"
+    )
+    path = agents_dir / f"{name}.json"
+    path.write_text(
+        json.dumps({"name": name, "description": description, "mcpServers": servers}),
+        encoding="utf-8",
+    )
+    return path
+
+
+class TestDerivedReadonlySpec:
+    """A spec the side chat derived is Kiro Crew's, told by its owner marker.
+
+    Publication rewrites it only on a side turn, so after an update whose
+    install path moved it keeps the old install's commands until someone opens
+    a side chat. Doctor removes it (the next side turn writes it again) rather
+    than calling it another tool's spec; a look-alike without the marker is
+    still foreign and never touched, and a dead path the base itself carries
+    is the base's finding, not staleness.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _derived_registry(self, _floor_monkeypatch, agents_dir: Path) -> None:
+        """The publisher resolves the base through its own registry hook; aim it at the fixture dir."""
+        from kiro_crew import agent as agent_mod
+        from kiro_crew.dashboard import side_readonly_spec as srs
+
+        _floor_monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", agents_dir)
+        _floor_monkeypatch.setattr(srs, "_refresh_materialized_snapshot", lambda: None)
+
+    def test_marked_spec_with_dead_paths_is_removed_not_reported_foreign(
+        self, agents_dir: Path
+    ) -> None:
+        dead = str(agents_dir / "previous-install" / "bin" / "kirocrew")
+        _write_spec(agents_dir, AGENT_FILENAME, {"kirocrew-core": {"command": str(agents_dir)}})
+        derived = _write_derived(agents_dir, "kirocrew", {"kirocrew-core": {"command": dead}})
+
+        def rebuild() -> None:  # the base is healthy, so the rebuild never runs
+            raise AssertionError("rebuild must not run for a stale derived spec")
+
+        report = dp.check_dead_paths(repair=rebuild)
+
+        result = next(r for r in report.results if r.spec == derived.name)
+        assert result.derived is True
+        assert result.managed is False
+        assert result.outcome == "removed"
+        assert not derived.exists()
+        assert report.foreign_dead == []
+        assert report.derived_dead == [result]
+        assert report.has_findings is False
+
+    def test_a_look_alike_without_the_marker_stays_foreign_and_untouched(
+        self, agents_dir: Path
+    ) -> None:
+        dead = str(agents_dir / "gone" / "server")
+        mine = _write_derived(agents_dir, "mine", {"srv": {"command": dead}}, marker=False)
+        before = mine.read_bytes()
+
+        report = dp.check_dead_paths(repair=lambda: None)
+
+        result = next(r for r in report.results if r.spec == mine.name)
+        assert result.derived is False
+        assert report.foreign_dead == [result]
+        assert mine.read_bytes() == before
+        assert report.has_findings is True
+
+    def test_marked_spec_whose_paths_resolve_is_left_alone(self, agents_dir: Path) -> None:
+        derived = _write_derived(
+            agents_dir, "kirocrew", {"kirocrew-core": {"command": str(agents_dir)}}
+        )
+        before = derived.read_bytes()
+
+        report = dp.check_dead_paths(repair=lambda: None)
+
+        result = next(r for r in report.results if r.spec == derived.name)
+        assert result.derived is True
+        assert result.dead == []
+        assert result.outcome is None
+        assert derived.read_bytes() == before
+
+    def test_report_only_pass_keeps_the_stale_spec(self, agents_dir: Path) -> None:
+        dead = str(agents_dir / "previous-install" / "bin" / "kirocrew")
+        derived = _write_derived(agents_dir, "kirocrew", {"kirocrew-core": {"command": dead}})
+
+        report = dp.check_dead_paths(repair=dp._report_only, remove_derived=False)
+
+        result = next(r for r in report.results if r.spec == derived.name)
+        assert result.derived is True
+        assert result.dead[0].path == dead
+        assert result.outcome is None
+        assert derived.exists()
+
+    def test_a_dead_path_the_base_carries_too_is_the_bases_finding(self, agents_dir: Path) -> None:
+        """The next side turn would derive the same path back, so the copy is not stale."""
+        dead = str(agents_dir / "rotated" / "notes_server.py")
+        servers = {"notes-tool": {"command": str(agents_dir), "args": [dead]}}
+        _write_spec(agents_dir, AGENT_FILENAME, servers)
+        derived = _write_derived(agents_dir, "kirocrew", servers)
+
+        report = dp.check_dead_paths(repair=lambda: None)  # the rebuild writes it back
+
+        result = next(r for r in report.results if r.spec == derived.name)
+        assert result.outcome == "kept"
+        assert derived.exists()
+        base = next(r for r in report.results if r.spec == AGENT_FILENAME)
+        assert base.repaired is False
+        assert report.repair_failed == [base]
+
+    def test_derived_copy_is_judged_after_the_base_is_rebuilt(self, agents_dir: Path) -> None:
+        """A path the rebuild just cleared from the base is stale in the derived copy."""
+        dead = str(agents_dir / "previous-install" / "bin" / "kirocrew")
+        base = _write_spec(agents_dir, AGENT_FILENAME, {"kirocrew-core": {"command": dead}})
+        derived = _write_derived(agents_dir, "kirocrew", {"kirocrew-core": {"command": dead}})
+
+        def rebuild() -> None:
+            base.write_text(
+                json.dumps({"mcpServers": {"kirocrew-core": {"command": str(agents_dir)}}}),
+                encoding="utf-8",
+            )
+
+        report = dp.check_dead_paths(repair=rebuild)
+
+        assert next(r for r in report.results if r.spec == AGENT_FILENAME).repaired is True
+        assert next(r for r in report.results if r.spec == derived.name).outcome == "removed"
+        assert not derived.exists()
+        assert report.has_findings is False
+
+    def test_doctor_prints_the_removal_and_raises_no_issue(
+        self, agents_dir: Path, capsys, monkeypatch
+    ) -> None:
+        dead = str(agents_dir / "previous-install" / "bin" / "kirocrew")
+        _write_spec(agents_dir, AGENT_FILENAME, {"kirocrew-core": {"command": str(agents_dir)}})
+        derived = _write_derived(agents_dir, "kirocrew", {"kirocrew-core": {"command": dead}})
+        monkeypatch.setattr(dp, "_default_repair", lambda: None)
+
+        issues: list[str] = []
+        dp.doctor_dead_paths(issues)
+
+        out = capsys.readouterr().out
+        assert f"{derived.name}: ✅" in out
+        assert "side chat" in out
+        assert "foreign" not in out
+        assert issues == []
+        assert not derived.exists()
+
+    def test_doctor_reports_a_marked_spec_it_could_not_remove(
+        self, agents_dir: Path, capsys, monkeypatch
+    ) -> None:
+        dead = str(agents_dir / "previous-install" / "bin" / "kirocrew")
+        _write_spec(agents_dir, AGENT_FILENAME, {"kirocrew-core": {"command": str(agents_dir)}})
+        derived = _write_derived(agents_dir, "kirocrew", {"kirocrew-core": {"command": dead}})
+        # The marker is present but the file's declared name is not its stem, so
+        # the owner-shape check that guards the unlink refuses it.
+        data = json.loads(derived.read_text(encoding="utf-8"))
+        data["name"] = "something-else"
+        derived.write_text(json.dumps(data), encoding="utf-8")
+        monkeypatch.setattr(dp, "_default_repair", lambda: None)
+
+        issues: list[str] = []
+        dp.doctor_dead_paths(issues)
+
+        out = capsys.readouterr().out
+        assert f"{derived.name}: ❌" in out
+        assert dead in out
+        assert issues == [f"stale derived agent spec: {derived.name}"]
+        assert derived.exists()
+
+    def test_a_project_bases_dead_path_is_reported_on_the_copy(
+        self, agents_dir: Path, tmp_path: Path, capsys, monkeypatch
+    ) -> None:
+        """The base lives in a checkout outside the scan, so nothing else names its dead path."""
+        from kiro_crew.dashboard import side_readonly_spec as srs
+
+        project = tmp_path / "proj"
+        (project / ".kiro" / "agents").mkdir(parents=True)
+        dead = str(tmp_path / "removed" / "bin" / "helper-server")
+        base = {"name": "helper", "prompt": "hi", "mcpServers": {"helper": {"command": dead}}}
+        (project / ".kiro" / "agents" / "helper.json").write_text(
+            json.dumps(base), encoding="utf-8"
+        )
+        derived = agents_dir / f"{srs.publish_readonly_spec('helper', str(project)).name}.json"
+        monkeypatch.setattr(dp, "_default_repair", lambda: None)
+
+        issues: list[str] = []
+        dp.doctor_dead_paths(issues)
+
+        out = capsys.readouterr().out
+        assert f"{derived.name}: ❌" in out
+        assert "project agent" in out
+        assert dead in out
+        assert issues == [f"stale derived agent spec: {derived.name}"]
+        assert derived.exists()
+
+    def test_a_copy_rewritten_healthy_before_the_removal_is_no_finding(
+        self, agents_dir: Path, capsys, monkeypatch
+    ) -> None:
+        dead = str(agents_dir / "previous-install" / "bin" / "kirocrew")
+        _write_spec(agents_dir, AGENT_FILENAME, {"kirocrew-core": {"command": str(agents_dir)}})
+        derived = _write_derived(agents_dir, "kirocrew", {"kirocrew-core": {"command": dead}})
+        healthy = _write_derived(
+            agents_dir, "kirocrew", {"kirocrew-core": {"command": str(agents_dir)}}
+        )
+        assert healthy == derived
+        monkeypatch.setattr(dp, "_default_repair", lambda: None)
+
+        issues: list[str] = []
+        dp.doctor_dead_paths(issues)
+        assert issues == []
+        assert "all agent spec paths resolve" in capsys.readouterr().out
+
+        # Judged stale, then rewritten healthy between the walk and the removal.
+        derived.write_text(
+            json.dumps(
+                {
+                    "name": derived.stem,
+                    "description": json.loads(derived.read_text(encoding="utf-8"))["description"],
+                    "mcpServers": {"kirocrew-core": {"command": dead}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        real_remove = dp._remove_stale_derived
+
+        def rewrite_then_remove(path: Path) -> str:
+            _write_derived(agents_dir, "kirocrew", {"kirocrew-core": {"command": str(agents_dir)}})
+            return real_remove(path)
+
+        monkeypatch.setattr(dp, "_remove_stale_derived", rewrite_then_remove)
+        issues = []
+        dp.doctor_dead_paths(issues)
+        out = capsys.readouterr().out
+        assert f"{derived.name}: ✅ derived spec rewritten" in out
+        assert issues == []
+        assert derived.exists()
+
+    def test_a_repaired_managed_row_does_not_vouch_for_a_project_copy(
+        self, agents_dir: Path, tmp_path: Path, capsys, monkeypatch
+    ) -> None:
+        """The managed spec is rebuilt clean; the project copy's base still names the dead path."""
+        from kiro_crew.dashboard import side_readonly_spec as srs
+
+        dead = str(agents_dir / "previous-install" / "bin" / "kirocrew")
+        managed = _write_spec(agents_dir, AGENT_FILENAME, {"kirocrew-core": {"command": dead}})
+        project = tmp_path / "proj"
+        (project / ".kiro" / "agents").mkdir(parents=True)
+        base = {
+            "name": "helper",
+            "prompt": "hi",
+            "mcpServers": {"kirocrew-core": {"command": dead}},
+        }
+        (project / ".kiro" / "agents" / "helper.json").write_text(
+            json.dumps(base), encoding="utf-8"
+        )
+        derived = agents_dir / f"{srs.publish_readonly_spec('helper', str(project)).name}.json"
+
+        def rebuild() -> None:
+            managed.write_text(
+                json.dumps({"mcpServers": {"kirocrew-core": {"command": str(agents_dir)}}}),
+                encoding="utf-8",
+            )
+
+        monkeypatch.setattr(dp, "_default_repair", rebuild)
+        issues: list[str] = []
+        dp.doctor_dead_paths(issues)
+
+        out = capsys.readouterr().out
+        assert f"{AGENT_FILENAME}: ✅" in out
+        assert f"{derived.name}: ❌" in out
+        assert issues == [f"stale derived agent spec: {derived.name}"]

@@ -37,7 +37,7 @@ from kiro_crew.sel import SecurityEvent, SecurityEventLog
 
 from .deny_gate_nesting import _DEPTH_NOTE, _DEPTH_REFUSAL, _nested_past_cap
 from .redaction_switch import always_scan
-from .shell_commands import sharing_views
+from .shell_commands import _double_quoted_substitution_spans, heredoc_text_spans, sharing_views
 from .text_redaction import redact_and_truncate
 
 if TYPE_CHECKING:
@@ -523,6 +523,44 @@ def _reentered_floor_hit(command: str) -> "tuple[str, str | None] | None":
     return hit
 
 
+def _windows_line_ends(text: str) -> str:
+    """*text* with a newline after each backslash that escapes a newline outside single quotes,
+    where PowerShell and cmd end a statement and bash joins the lines. A body the joined reading
+    reads as data (``_heredoc_data_view``) is blanked; each body's quotes pair only inside it."""
+    held = "\r" in text or any("<<" in ln and ln.endswith("\\") for ln in text.split("\n"))
+    view = text if held else _submodule("argv_floor")._heredoc_data_view(text)
+    spans = sorted(heredoc_text_spans(text))
+    outside = list(text)
+    for start, end in spans:  # a nested body lies in its outer one
+        outside[start:end] = [c if c == "\n" else " " for c in text[start:end]]
+    parts = [(0, "".join(outside))] + [(start, text[start:end]) for start, end in spans]
+    walk, ends = _submodule("shell_normalizer")._iter_shell_chars, set()
+    for a, p in parts:  # appended to: bash reads a double-quoted ``$( )`` body in new quotes
+        for at, end, proven in _double_quoted_substitution_spans(p):
+            parts.append((a + at + 2, p[at + 2 : end - proven]))
+            p = p[: at + 2] + " " * len(parts[-1][1]) + p[end - proven :]
+        ends |= {a + s.offset for s in walk(p) if s.text == "\\\n" and s.state != 1}
+    return "".join(c + "\n" * (c == "\\" and i in ends) for i, c in enumerate(view))
+
+
+def _windows_ssh_self_hit(
+    lower: str, raw_text: str, floor_enabled: "set[str] | None"
+) -> "tuple[str, str] | None":
+    """The ssh-to-self floor's hit on the submitted command read by :func:`_windows_line_ends`,
+    on Windows only. A command another program runs (a git ``core.sshCommand`` the
+    dispatcher re-enters) is not read so: a POSIX shell runs it and joins its lines."""
+    from kiro_crew import platform_compat
+
+    pattern = _submodule("denied_rules")._SELF_PROTECTION_FLOOR_BY_ID.get("sandbox-escape-ssh-self")
+    if pattern is None or floor_enabled is not None and pattern not in floor_enabled:
+        return None
+    lines = _windows_line_ends(raw_text) if platform_compat.IS_WINDOWS and "\\\n" in lower else ""
+    reaches = _submodule("argv_floor")._reaches_self_over_ssh
+    if lines not in ("", raw_text) and reaches(lines.lower(), raw_text=lines):
+        return "sandbox-escape-ssh-self", pattern
+    return None
+
+
 def _self_protection_floor_hit(
     lower: str, raw_text: str, floor_enabled: "set[str] | None"
 ) -> "tuple[str, str | None] | None":
@@ -585,8 +623,11 @@ def _self_protection_floor_hit(
         ("self-protection-restart", _argv._is_self_restart),
         ("self-protection-update", _argv._is_self_update),
         ("self-protection-gateway-restart", _argv._is_self_gateway_restart),
+        ("self-protection-stop", _argv._is_self_stop),
+        ("self-protection-service-uninstall", _argv._is_self_service_uninstall),
         ("self-protection-cloud", _argv._is_self_cloud_destructive),
         ("self-protection-skills-authority-retire", _argv._is_self_skills_authority_retire),
+        ("self-protection-cron-remove", _argv._is_self_cron_remove),
     ):
         if predicate(lower):
             return rule_id, None
@@ -759,7 +800,9 @@ def is_denied(
     # as git-publish, so a disabled row stays disabled.
     _argv_rules = _submodule("argv_rules")
     argv_enabled = {p for p in regex_patterns if p in _argv_rules.ARGV_RULE_PATTERNS}
-    regex_patterns = [p for p in regex_patterns if p not in _argv_rules.ARGV_RULE_PATTERNS]
+    # An operator's own copy of a row's text is not shipped-only, so it stays a regex.
+    stripped = argv_enabled & shipped if hasattr(denied_regexes, "shipped") else argv_enabled
+    regex_patterns = [p for p in regex_patterns if p not in stripped]
     # The two self-protection rules get an ADDITIONAL argv-structural floor
     # below, for the reason documented on ``_SELF_PROTECTION_FLOOR_PATTERNS``:
     # only a tokenized view can tell ``kirocrew "token"`` from
@@ -924,6 +967,8 @@ def is_denied(
     # if its catalog row is still in the effective set, so an operator-disabled
     # rule stays disabled (``_self_protection_floor_hit``).
     floor_hit = _self_protection_floor_hit(lower, tool_name, floor_enabled)
+    if floor_hit is None:
+        floor_hit = _windows_ssh_self_hit(lower, tool_name, floor_enabled)
     if floor_hit is not None:  # never waived: a self-guard rule (``_DenyWaiver``)
         rule_id, floor_pattern = floor_hit
         # The kill floor derives its matched target's offsets so the diagnostic
@@ -952,17 +997,18 @@ def is_denied(
         )
 
     # ── Pattern passes (shared with the synthesized tier's ``segments=True``) ──
-    # The shipped ``rm -rf /.*`` row matches every absolute path. It reads a view where
-    # each plain ``rm`` of scratch entries only (``rm -rf /tmp/build``) is blanked, so it
-    # still judges every other rm and every other mention of the text. An operator's
-    # own copy of the pattern is not shipped-only and keeps reading the full text.
+    # The shipped ``rm -rf /.*`` and ``rm -rf ~.*`` rows match every path under the root
+    # or home. They read a view where each plain ``rm`` of scratch entries only
+    # (``rm -rf /tmp/build``, ``rm -rf ~/.cache/pip``) is blanked, so they still judge
+    # every other rm and every other mention of the text. An operator's own copy of
+    # either pattern is not shipped-only and keeps reading the full text.
     _rm = _submodule("rm_floor")
-    rm_root = (_rm._RM_FLOOR_BY_KIND.get("root", ("", ""))[1], True)
-    scratch_view = (
-        _rm.scratch_rm_view(tool_name)
-        if rm_root in all_patterns and rm_root[0] in shipped
-        else None
-    )
+    rm_rows = [
+        (pattern, True)
+        for _rule_id, pattern in _rm._RM_FLOOR_BY_KIND.values()
+        if (pattern, True) in all_patterns and pattern in shipped
+    ]
+    scratch_view = _rm.scratch_rm_view(tool_name) if rm_rows else None
     if scratch_view is None:
         pattern_denial = _deny_pattern_passes(
             tool_name, lower, all_patterns, _reason, shipped, waive
@@ -972,13 +1018,13 @@ def is_denied(
         pattern_denial = _deny_pattern_passes(
             tool_name,
             scratch_view.lower(),
-            [rm_root],
+            rm_rows,
             _reason,
             shipped,
             waive,
             match_text=scratch_view,
         ) or _deny_pattern_passes(
-            tool_name, lower, [p for p in all_patterns if p != rm_root], _reason, shipped, waive
+            tool_name, lower, [p for p in all_patterns if p not in rm_rows], _reason, shipped, waive
         )
     if pattern_denial is not None:
         return pattern_denial

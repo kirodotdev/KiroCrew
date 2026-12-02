@@ -14,7 +14,7 @@ from typing import Any
 from kiro_crew import change_card_memory as _memory_kind
 from kiro_crew import member_goals as _goals
 from kiro_crew.constants import MAX_SHORT_STRING
-from kiro_crew.mcp_shared_listing import StdioServer
+from kiro_crew.mcp_shared_listing import ADVERTISED_MAX_LENGTH_CAP, StdioServer
 
 SERVER_NAME = "kirocrew-mate"
 
@@ -69,10 +69,17 @@ _ONLY_WHEN_ASKED = (
 )
 
 
+_STALE_CARD_NOTE = (
+    "A turn that started before the user pressed the button (a cron notification, "
+    "a heartbeat or a worker report can start one at once) still sees the old "
+    "state: call get_change_status before you say whether the card was pressed "
+    "or what changed."
+)
+
 _CARD_NOTE = (
     "Nothing changes when you call this: the user sees a card with a button in "
     "this chat and decides. Write ONE reply that refers to the card and end your "
-    "turn; the outcome is given to you at the start of your next turn."
+    "turn; the outcome is given to you at the start of your next turn. " + _STALE_CARD_NOTE
 )
 
 
@@ -175,8 +182,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "worker reports it does not have. It changes nothing; when it names "
                 "the addition the work needs, call request_capabilities with it "
                 "straight away: the card is how the user is asked. While your Dynamic "
-                "capabilities (a Preview) is off it is refused; ask with "
-                "request_capabilities."
+                "capabilities (a Preview) is off it answers only your worker's server "
+                "names, or for a query a yes or no with the matches."
             ),
             "inputSchema": {
                 "type": "object",
@@ -408,8 +415,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "html": {
                         "type": "string",
                         "minLength": 1,
-                        # The server holds the real cap, in bytes of UTF-8.
-                        "maxLength": _goals.REPORT_HTML_MAX_BYTES,
+                        # The server holds the real cap, in bytes of UTF-8; the hint
+                        # stays under what a provider accepts in a tool schema.
+                        "maxLength": min(_goals.REPORT_HTML_MAX_BYTES, ADVERTISED_MAX_LENGTH_CAP),
                     },
                 },
                 "required": ["kind", "title"],
@@ -438,13 +446,16 @@ def _tool_definitions() -> list[dict[str, Any]]:
             "name": "memory_list",
             "description": (
                 "List your own memories, one kind at a time: kind fact (what you "
-                "learned) or episode (experiences). Each row has its id, its text as "
-                "the Memory page shows it, created_at, updated_at, confidence (facts) "
-                "or importance (experiences). An experience also has last_used, when "
-                "recall last returned it, only if your store records that; no "
+                "learned), episode (experiences) or directive (your lessons). Each row "
+                "has its id, its text as the Memory page shows it (a lesson's rule), "
+                "created_at, updated_at, confidence (facts, lessons) or importance "
+                "(experiences). A lesson also has negative (its NOT clause), "
+                "repo_scope and applies when it has them. A row also has "
+                "last_used, when recall last returned it, and uses, how many times, "
+                "only if your store recorded that; no "
                 "last_used means unknown, not unused. Pages of up to 50; pass next_offset as offset for the next page. "
-                "query keeps only rows containing those words. Lessons are not here; "
-                "learn_list lists them. Use it when the user asks you to review or "
+                "query keeps only rows containing those words. Use it when the user "
+                "asks you to review or "
                 "clean up your memory, then propose the cleanup with "
                 "propose_memory_changes."
             ),
@@ -464,19 +475,21 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": "propose_memory_changes",
             "description": (
-                "Ask the user to delete or edit some of your own facts and experiences, "
+                "Ask the user to delete or edit some of your own facts, experiences and "
+                "lessons, "
                 f"up to {_memory_kind.MAX_CHANGES} at once, on one card. Call it only "
                 "when the user has asked you to clean up or correct your memory, after "
                 "memory_list. Each change names the memory by kind and id from "
                 "memory_list, action delete (stale, wrong, duplicate) or edit, and a "
                 "one-line reason the user reads on the card. An edit of an episode "
-                "passes the whole new text; an edit of a fact passes the whole new "
-                "value. The user can untick rows before applying, and only ticked rows "
+                "passes the whole new text, of a lesson the whole new rule text (its "
+                "NOT clause, scope and tier stay); an edit of a fact passes the whole "
+                "new value. The user can untick rows before applying, and only ticked rows "
                 "change. The card shows the memory as it is when it is raised, and a "
                 "memory that changes before Apply is left as it is. It puts one card "
                 "in this chat. Reply with one short line saying how many changes you "
                 "put on the card for the user to review, then end your turn. The "
-                "outcome is given to you at the start of your next turn."
+                "outcome is given to you at the start of your next turn. " + _STALE_CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",

@@ -63,6 +63,8 @@ class StaticHostTokenSource:
         self._credential = credential
         self._callback: Optional[NewTokenCallback] = None
         self.renewals: list[bool] = []
+        #: How many times the client said a connection reached ready.
+        self.ready_reports = 0
 
     async def current(self) -> HostCredential:
         return self._credential
@@ -80,6 +82,9 @@ class StaticHostTokenSource:
         people: Optional[ConnectedPeople] = None,
     ) -> None:
         return None
+
+    def relay_ready(self) -> None:
+        self.ready_reports += 1
 
     async def aclose(self) -> None:
         return None

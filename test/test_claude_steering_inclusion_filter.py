@@ -10,10 +10,12 @@ matter is stripped from every document that is delivered.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
 
+from conftest import make_dir_link
 from kiro_crew.agent_files import AGENT_FILENAME
 
 
@@ -92,3 +94,23 @@ def test_an_all_withheld_root_loads_nothing(steering_home):
     _write(steering_home, "a.md", "---\ninclusion: manual\n---\nWITHHELD-RULE\n")
 
     assert _load() == ""
+
+
+def test_a_refused_document_logs_its_reason_without_the_path(steering_home, tmp_path, caplog):
+    """A hit the admission gate refuses is logged by its reason word alone."""
+    from kiro_crew.context_assembly.agent_spec import steering_resource_documents
+
+    project = tmp_path / "proj"
+    (project / "steer" / "folder.md").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    make_dir_link(project / "steer" / "link.md", outside)
+
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.context"):
+        assert steering_resource_documents(str(project)) == []
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("steering doc")]
+    assert sorted(lines) == [
+        "steering document not admitted: reason=not_a_file",
+        "steering document not admitted: reason=outside_base",
+    ]

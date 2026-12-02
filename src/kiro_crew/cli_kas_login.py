@@ -19,8 +19,9 @@ The verbs speak the vocabulary the cloud sign-in already reads from kiro-cli:
   company sign-in that lists several Kiro profiles never prompts: it keeps the
   profile already signed in with when listed, else the first, and names it.
 - ``whoami`` exits 0 and prints the identity when signed in, exits 1 when not;
-  ``--format json`` prints the ``kiro-cli whoami --format json`` document
-  (:func:`kiro_crew.auth.whoami.whoami_document`).
+  the text names the vault's profile ARN when it holds one; ``--format json`` prints
+  the ``kiro-cli whoami --format json`` keys
+  (:func:`kiro_crew.auth.whoami.whoami_document`), with no profile key.
 - ``logout`` removes every stored identity. A gateway on this host notices on its
   next turn: the vault is part of its identity fingerprint, and the pre-turn
   identity-change check retires the running agent processes, so nothing keeps
@@ -189,6 +190,14 @@ def _whoami(args: argparse.Namespace) -> int:
     token = resolve_signed_in(default_token_store())
     if token is None:
         print("Not signed in to Kiro Crew.", file=sys.stderr)
+        from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
+
+        # The key is no stored sign-in, so the answer and exit code stay; say what runs.
+        if args.format != "json" and engine_sign_in().kind == API_KEY:
+            print(
+                "Kiro Agent signs in with KIRO_API_KEY (agent.kas_api_key_sign_in).",
+                file=sys.stderr,
+            )
         return 1
     if args.format == "json":
         print(json.dumps(whoami_document(token)))
@@ -197,6 +206,8 @@ def _whoami(args: argparse.Namespace) -> int:
     print(f"Signed in to Kiro Crew: {doc['accountType']} ({describe_vault_identity()})")
     if doc.get("startUrl"):
         print(f"  start URL: {doc['startUrl']}")
+    if token.profile_arn:
+        print(f"  profile:   {token.profile_arn}")
     return 0
 
 
@@ -222,6 +233,15 @@ def _logout(_args: argparse.Namespace) -> int:
         print("Not signed in to Kiro Crew; nothing to sign out.")
     else:
         print("Signed out of Kiro Crew.")
+    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
+
+    # The key is not a stored sign-in, so no sign-out turns it off: say where it is.
+    if engine_sign_in().kind == API_KEY:
+        print(
+            "Kiro Agent signs in with KIRO_API_KEY, so new chats run on the key. To stop "
+            "using it, run `kirocrew config set agent.kas_api_key_sign_in false` and "
+            "restart Kiro Crew."
+        )
     return 0
 
 
@@ -239,6 +259,17 @@ def _login(args: argparse.Namespace) -> int:
             "Run `kirocrew kas logout` first to switch accounts."
         )
         return 0
+    from kiro_crew import edition, lts_sign_in
+
+    # An LTS build reads only an organisation sign-in: a Builder ID or social one
+    # stored in the vault would close its gate, so it is not started.
+    if edition.is_lts() and not lts_sign_in.provider_eligible(args.provider):
+        print(
+            "❌ this Kiro Crew build signs in only with your organisation's IAM Identity "
+            f"Center. Sign in with {lts_sign_in.sign_in_hint()}.",
+            file=sys.stderr,
+        )
+        return 2
     if args.provider == "idc" and not (args.start_url or "").strip():
         print("❌ --provider idc requires --start-url", file=sys.stderr)
         return 2

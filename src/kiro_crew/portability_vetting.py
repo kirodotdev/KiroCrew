@@ -182,7 +182,7 @@ def _sanitize_imported_crons(
     and reporting it as unreadable — while a codepage that decodes most bytes
     (cp1252) yields mojibake that the rewrite below then persists to disk.
 
-    Three rules, each closing a different way an archive can act on the host:
+    Four rules, each closing a different way an archive can act on the host:
 
     1. A job that is not an object, or whose ``schedule`` is not one, is DROPPED.
        ``CronService._load`` skips such a record with a warning on every load and
@@ -204,8 +204,15 @@ def _sanitize_imported_crons(
        name resolves against whatever the target already has there. Both become an
        ambush if they start running on their own. Disabling keeps the restore — the
        jobs, their schedules and their history are all still there — while making
-       the first run an explicit human action. Message-only jobs are untouched:
-       they prompt an agent, they do not execute anything on the host.
+       the first run an explicit human action. A message-only job is not paused:
+       it prompts an agent, it does not execute anything on the host.
+
+    4. A grant the writing install recorded is removed from every job, message-only
+       or not: a Bot's carried Profile grant (``owner_approval_mode``), a person-tab
+       mark (``person_owner_key``) and the job's own ``approval_mode``. A job that
+       arrives enabled would otherwise auto-approve its first fire here with an
+       approval this install never gave. ``owner_member_id`` stays: it names who made
+       the job and grants nothing by itself.
     """
     # The store is resolved ONCE for the read and published by an atomic replace
     # in the same pinned directory. A by-name read followed by a by-name rewrite is
@@ -293,7 +300,7 @@ def _publish_staged_cron_store(crons_path: Path, dir_fd: int | None, data: objec
 def _sanitize_cron_text(
     text: str | None, crons_path: Path, dir_fd: int | None, *, drop_malformed: bool = True
 ) -> tuple[list[str], list[str]]:
-    """Apply the three rules of :func:`_sanitize_imported_crons` to the bytes read once."""
+    """Apply the four rules of :func:`_sanitize_imported_crons` to the bytes read once."""
     try:
         if text is None:
             raise ValueError("the staged cron store is not one regular file")
@@ -380,6 +387,16 @@ def _sanitize_cron_text(
                 "Error: an imported job that runs a command or script is "
                 "restored paused until it is enabled by hand",
             )
+        # Rule 4: grants this install never made stay out. A Bot's carried Profile
+        # grant (owner_approval_mode), a person-tab mark (person_owner_key) and the
+        # job's own approval_mode were recorded on the install that wrote the
+        # archive; kept, they let the job auto-approve or run its cron session here
+        # without a check on this install. owner_member_id stays: it names who made
+        # the job and grants nothing alone.
+        for field in ("owner_approval_mode", "person_owner_key", "approval_mode"):
+            if field in job:
+                del job[field]
+                changed = True
         kept.append(job)
 
     if changed:

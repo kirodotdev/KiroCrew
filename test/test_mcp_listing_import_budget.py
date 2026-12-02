@@ -38,12 +38,15 @@ pytestmark = pytest.mark.xdist_group(name="mcp_listing_import_budget")
 #: two facades that load every sub-agent and tool handler. ``jsonschema`` is never
 #: loaded at all: every server validates its config before the list, with the in-house
 #: ``kiro_crew.config.schema_check`` (jsonschema and its stack cost ~3 MB RSS a server).
+#: Neither SQLite driver loads either: the text sanitizer every listing runs reads its
+#: CJK helpers from ``kiro_crew.cjk_script``, not from ``kiro_crew._sqlite_compat``.
 FORBIDDEN_BEFORE_THE_LIST = (
     "aiohttp",
     "awscrt",
     "boto3",
     "botocore",
     "jsonschema",
+    "pysqlite3",
     "slack_sdk",
     "kiro_crew.acp.client",
     "kiro_crew.cli",
@@ -54,6 +57,7 @@ FORBIDDEN_BEFORE_THE_LIST = (
     "kiro_crew.sandbox",
     "kiro_crew.session",
     "kiro_crew.subagent",
+    "sqlite3",
 )
 
 #: command -> the most ``kiro_crew`` modules it may hold when it has listed. A ceiling
@@ -140,11 +144,38 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for each server: config validation checks the schema with the in-house
 #: ``kiro_crew.config.schema_check`` instead of importing ``jsonschema`` (66 modules,
 #: none of them ``kiro_crew``); that one file is the whole rise.
+#: Raised by 1 for ``mcp-core`` (507 to 508): the AWS access tool's declaration lives in
+#: its own ``kiro_crew.mcp_tools.catalog.aws_access``, which the core listing loads from
+#: ``mcp_tools.DOMAIN_MODULES`` like every other domain.
+#: Raised by 1 for ``mcp-core`` (508 to 509): a pin row now freezes a deleted copy's
+#: ``agentTools``, so the core listing's ``app_agent_tools.shipped_tools`` reads that block
+#: through ``kiro_crew.apps.builtin_adoption_pins`` (a stdlib-only loader); that one file
+#: is the whole rise, and a table that freezes no ``agentTools`` still never loads it.
+#: Raised by 1 for ``mcp-cron``, ``mcp-guide`` and ``mcp-mate``: a pin row now freezes a
+#: deleted copy's ``credentialMasks`` (Notes' ``state/``), so the built-in mask leg the
+#: ``security`` import reads for its static rows loads the same loader
+#: (``credential_masks.pin_table_may_freeze``) on every server; that one file is the whole
+#: rise, and ``mcp-core``, which already loads it for ``agentTools``, does not move.
+#: Raised by 1 for each server: the manifest's ``l10n`` block lives in its own
+#: ``kiro_crew.apps.manifest_l10n``, which ``manifest_sections`` imports back (that file
+#: stood at the 1,600-line split threshold); that one file is the whole rise.
+#: Raised by 1 more for ``mcp-core`` (510 to 511): its list asks the gateway for the
+#: third-party agent tools the owner approved (``GET /api/app-tools/list``), through
+#: ``kiro_crew.mcp_core_parts.gateway``, the client the small servers use; every module
+#: that client imports was loaded already, so the count rose by that one file.
+#: Raised by 1 for each server: the line-cap split of ``security.argv_floor_ssh`` moved
+#: its same-line variable-assignment reader into the owner ``security.argv_floor_ssh_assign``,
+#: which the facade imports with the rest of its owners; the module count rose by that one
+#: file and nothing new loads.
+#: Raised by 1 for each server: ``security.shell_normalizer`` moved its
+#: local-assignment value helpers into the new sibling ``security.shell_normalizer_values``
+#: to stay under the 2,000-line cap, and imports them back; the module count rose by that
+#: one file and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 507,
-    "mcp-cron": 373,
-    "mcp-guide": 367,
-    "mcp-mate": 370,
+    "mcp-core": 513,
+    "mcp-cron": 377,
+    "mcp-guide": 371,
+    "mcp-mate": 374,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
@@ -203,7 +234,8 @@ _REQUESTS = "".join(
 
 
 class _Policy(http.server.BaseHTTPRequestHandler):
-    """The one gateway read a listing makes: this session's tool policy."""
+    """The gateway reads a listing makes: this session's tool policy, and core's approved
+    third-party agent tools, which an answer with no ``tools`` lists none of."""
 
     def do_GET(self) -> None:  # noqa: N802 - the handler protocol's name
         body = b'{"exclude": []}'
@@ -320,15 +352,38 @@ def test_the_live_hint_readers_are_inside_cores_budget(
 #: ``kiro_crew.mcp_core`` for its HTTP helpers took each of them to 750-970 modules.
 #: Same rules as the listing ceiling: room for a platform's extras, lowered when a change
 #: brings a count down.
+#: Lowered by 29 for ``mcp-guide``, ``mcp-mate``, ``mcp-panel`` and ``mcp-work``: they import
+#: the validation names from the ``validation_parts`` owners, so the facade and the owners
+#: only it loads (cron schemas, member goals, monitoring, the artifact store) stay out.
+#: Lowered by 180 for ``mcp-cron`` (305 loaded): the cron engine, the script runner, the
+#: trigger client and the hook graph load on a tool's first call, not with the handlers.
 HANDLER_MODULE_CEILING = {
-    "mcp-cron": 500,
+    "mcp-cron": 320,
     "mcp-crew-log": 320,
     "mcp-debug": 320,
-    "mcp-guide": 380,
-    "mcp-mate": 380,
-    "mcp-panel": 400,
-    "mcp-work": 320,
+    "mcp-guide": 351,
+    "mcp-mate": 351,
+    "mcp-panel": 371,
+    "mcp-work": 291,
 }
+
+#: command -> what its handler module never loads. ``kiro_crew.validation`` eagerly imports
+#: every one of its owners; these servers need a few names, read from the owners (the same
+#: objects, so a patch through the facade still reaches them). They keep no database, so
+#: neither SQLite driver loads.
+FORBIDDEN_IN_A_SMALL_HANDLER = {
+    command: ("kiro_crew.validation", "pysqlite3", "sqlite3")
+    for command in ("mcp-guide", "mcp-mate", "mcp-panel", "mcp-work")
+}
+#: ``mcp-cron`` reads its schedule, store and model names from the ``cron_service``
+#: owners and imports the cron engine, the script runner and the trigger client on a
+#: tool's first call, so listing does not pay for them or the hook graph (about 7 MB RSS).
+FORBIDDEN_IN_A_SMALL_HANDLER["mcp-cron"] = (
+    "kiro_crew.cron",
+    "kiro_crew.cron_script",
+    "kiro_crew.cron_trigger",
+    "kiro_crew.hooks",
+)
 
 _HANDLER_PROBE = f"""
 import importlib, json, sys
@@ -355,8 +410,32 @@ def test_a_small_servers_handlers_do_not_load_the_core_server(command: str, tmp_
     modules = set(json.loads(marked[-1][len(_MARK) :]))
     assert handler_module in modules
     assert "kiro_crew.mcp_core" not in modules
+    assert sorted(set(FORBIDDEN_IN_A_SMALL_HANDLER.get(command, ())) & modules) == []
     package = sorted(name for name in modules if name.split(".")[0] == "kiro_crew")
     assert len(package) <= HANDLER_MODULE_CEILING[command], (len(package), package)
+
+
+_DASHBOARD_CALL_PROBE = f"""
+import json, sys
+from kiro_crew import mcp_dashboard
+reply = mcp_dashboard._call_tool("chat_folder_tree", {{}})
+sys.stderr.write({_MARK!r} + json.dumps([reply, sorted(sys.modules)]) + "\\n")
+"""
+
+
+def test_a_dashboard_tool_call_does_not_load_the_core_server(
+    loaded_snapshots: tuple[set[str], tuple[str, set[str]], set[str]],
+) -> None:
+    """The client's verbs and the caller's resolvers come from ``mcp_core_parts``.
+
+    Importing ``kiro_crew.mcp_core`` for those seven names took ``mcp-dashboard``
+    from about 58 to 83 MB RSS after its first call.
+    """
+    _, (reply, modules), _ = loaded_snapshots
+    # The stub answers every GET with the policy body, so the tree refuses its shape:
+    # proof the request went out through the client.
+    assert "/api/chat/folders" in reply, reply
+    assert "kiro_crew.mcp_core" not in modules
 
 
 #: Never loaded by a config load. Every server loads its config before it lists, so
@@ -388,7 +467,9 @@ sys.stderr.write({_MARK!r} + json.dumps(sorted(sys.modules)) + "\\n")
 
 
 @pytest.fixture(scope="module")
-def loaded_snapshots(tmp_path_factory: pytest.TempPathFactory) -> tuple[set[str], set[str]]:
+def loaded_snapshots(
+    tmp_path_factory: pytest.TempPathFactory, gateway_port: int
+) -> tuple[set[str], tuple[str, set[str]], set[str]]:
     tmp_path = tmp_path_factory.mktemp("loaded_snapshots")
     (tmp_path / "home").mkdir()
     (tmp_path / "home" / "config.json").write_text(
@@ -399,11 +480,16 @@ def loaded_snapshots(tmp_path_factory: pytest.TempPathFactory) -> tuple[set[str]
         [
             sys.executable,
             "-c",
-            _CONFIG_PROBE + _IMPORTS_PROBE,
+            _CONFIG_PROBE + _DASHBOARD_CALL_PROBE + _IMPORTS_PROBE,
             handler_module,
             "kiro_crew.mcp_tools.sessions",
         ],
-        env=_child_env(tmp_path, KIROCREW_PROJECT_DIR=str(tmp_path)),
+        env=_child_env(
+            tmp_path,
+            KIROCREW_PROJECT_DIR=str(tmp_path),
+            KIROCREW_PORT=str(gateway_port),
+            KIROCREW_SESSION_KEY="dashboard:budget",
+        ),
         cwd=str(tmp_path),
         capture_output=True,
         timeout=FALLBACK_TIMEOUT_SECS,
@@ -411,22 +497,23 @@ def loaded_snapshots(tmp_path_factory: pytest.TempPathFactory) -> tuple[set[str]
         **UTF8_TEXT,
     )
     marked = [line for line in done.stderr.splitlines() if line.startswith(_MARK)]
-    assert done.returncode == 0 and len(marked) == 2, done.stderr[-4000:]
-    config_modules, core_modules = [set(json.loads(line[len(_MARK) :])) for line in marked]
-    return config_modules, core_modules
+    assert done.returncode == 0 and len(marked) == 3, done.stderr[-4000:]
+    config_modules, dashboard, core_modules = [json.loads(line[len(_MARK) :]) for line in marked]
+    reply, dashboard_modules = dashboard
+    return set(config_modules), (reply, set(dashboard_modules)), set(core_modules)
 
 
 def test_a_config_load_cleans_the_roster_without_the_roster_graph(
-    loaded_snapshots: tuple[set[str], set[str]],
+    loaded_snapshots: tuple[set[str], tuple[str, set[str]], set[str]],
 ) -> None:
     """A disk read runs the unsafe-row check (the ``../x`` row is dropped) and still
     leaves the roster and hook graph unloaded."""
-    modules, _ = loaded_snapshots
+    modules, _, _ = loaded_snapshots
     assert sorted(set(FORBIDDEN_IN_A_CONFIG_LOAD) & modules) == []
 
 
 def test_core_does_not_load_the_context_graph_before_a_call(
-    loaded_snapshots: tuple[set[str], set[str]],
+    loaded_snapshots: tuple[set[str], tuple[str, set[str]], set[str]],
 ) -> None:
-    _, modules = loaded_snapshots
+    _, _, modules = loaded_snapshots
     assert sorted(set(FORBIDDEN_IN_CORE_BEFORE_A_CALL) & modules) == []

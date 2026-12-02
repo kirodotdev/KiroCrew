@@ -71,11 +71,16 @@ export interface SlackConfigData extends SlackCodeSwitchFields {
   /** What an unset default folder means: the auto folder (top level), its id
    *  once it exists, and the agent an earlier release created it with. */
   code_channel_auto_folder?: SlackCodeAutoFolder
+  /** `slack.conductor_mode`, "Always use conductor mode", as chosen: new threads
+   *  open as Conductor threads and new code channels run in conductor mode. null
+   *  (or absent) is never chosen: threads start as normal chats, and new code
+   *  channels follow `code_channel_defaults.conductor_mode`. */
+  conductor_mode?: boolean | null
   /** The conductor mode agent (`agent.crew_mode_agent`) "Always use conductor mode" runs. */
   code_channel_conductor_agent?: string
-  /** Whether `config.local.json` sets `slack.code_channel_defaults.conductor_mode`:
+  /** Whether `config.local.json` sets `slack.conductor_mode`:
    *  `pinned` or `unreadable` disables the switch (the PUT refuses a change). */
-  code_channel_conductor_mode_overlay_state?: 'pinned' | 'unreadable' | 'absent'
+  conductor_mode_overlay_state?: 'pinned' | 'unreadable' | 'absent'
   /** The agents the code-channel default-agent picker offers; null when they
    *  could not be listed. */
   code_channel_agents?: string[] | null
@@ -108,7 +113,8 @@ export interface SlackCodeChannelDefaults {
   reasoning_effort: string | null
   /** "trust_reads" | "trust"; null is "ask" (Normal). */
   approval_mode?: string | null
-  /** "Always use conductor mode": true when on; null/absent is off. */
+  /** Read-only: "Always use conductor mode" as a new code channel reads it, which
+   *  is the earlier code-channel key while `slack.conductor_mode` is unset. */
   conductor_mode?: boolean | null
 }
 
@@ -220,10 +226,13 @@ export interface SlackConfigSave extends Partial<Record<SlackCodeSwitchKey, bool
   auto_link_sessions?: boolean
   /** `slack.show_in_session_list`: list conversations that start in Slack in the session list (off by default). */
   show_in_session_list?: boolean
-  /** Sent only when changed; turning Code channels on never sends it. */
+  /** Sent when its switch is flipped, and with the flip that turns Code channels on. */
   code_channel_dispatch?: boolean
+  /** `slack.conductor_mode`, "Always use conductor mode". Sent when the switch is
+   *  flipped; an off is stored as false. */
+  conductor_mode?: boolean
   /** Keys sent replace the stored value (null clears); omitted keys are kept. */
-  code_channel_defaults?: Partial<SlackCodeChannelDefaults>
+  code_channel_defaults?: Partial<Omit<SlackCodeChannelDefaults, 'conductor_mode'>>
 }
 
 /** Discord config as returned by GET /api/discord/config (secret masked). */
@@ -257,6 +266,16 @@ export interface DiscordConfigData {
    */
   install_url?: string
   install_url_dm_only?: string
+}
+
+/** GET /api/discord/intents: what Discord says the bot's Message Content intent is set to. */
+export interface DiscordIntentsData {
+  /** "limited" is on, capped at 100 servers until the app is verified. */
+  message_content: 'enabled' | 'limited' | 'disabled' | 'unknown'
+  /** The app's id (a snowflake), or "" when the check got no answer. */
+  application_id: string
+  /** Why the check got no answer: a status code or an error type. */
+  error: string
 }
 
 /** Telegram config as returned by GET /api/telegram/config (secret masked). */
@@ -637,6 +656,7 @@ export function createMessagingEndpoints({ get, post, put, del, j }: ClientTrans
     removeSlackSharedUser: (userId: string) => del('/api/slack/shared-access/users/' + encodeURIComponent(userId)).then(j) as Promise<{ ok: boolean }>,
     // Discord integration config
     getDiscordConfig: () => get('/api/discord/config').then(j) as Promise<DiscordConfigData>,
+    getDiscordIntents: () => get('/api/discord/intents').then(j) as Promise<DiscordIntentsData>,
     saveDiscordConfig: (body: Partial<DiscordConfigSave>) => put('/api/discord/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; verify_warning: string; reconnect_error?: string }>,
     // Telegram integration config
     getTelegramConfig: () => get('/api/telegram/config').then(j) as Promise<TelegramConfigData>,

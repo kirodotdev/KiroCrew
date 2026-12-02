@@ -516,6 +516,11 @@ class SubagentInfo:
     include_memory: bool = True
     include_lessons: bool = True
     include_project: bool = True
+    # True when ``agent.subagent_memory`` is ``shadow`` and the model's spawn left
+    # memory unset: the run keeps memory and logs what ``withhold`` would drop.
+    # Carried like the triple above so a queued or retried run still measures.
+    # Not persisted: a run recovered after a restart keeps memory but logs nothing.
+    memory_shadow: bool = False
     # The parent's folder steering directories, resolved when each run of this
     # child starts (``SubagentManager._parent_steering_dirs``) and handed to
     # ``build_message`` so the child follows the guides its parent follows. Kept
@@ -704,6 +709,12 @@ class SubagentInfo:
     # One re-run on a fresh runtime after a live backend lost this run's
     # session; a second loss is terminal.
     _session_not_found_retry_used: bool = False
+    # The runtime ``agent.acp_failover`` trigger (``usage_limit`` / ``auth``) that
+    # handed this run to a ``backend_failover`` respawn, and the refused
+    # attempt's error text, kept for the failure the respawn records when no
+    # chain member can start. ``""`` when no runtime hop is in flight.
+    _failover_verdict: str = ""
+    _failover_detail: str = ""
     _force_dedicated: bool = False
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).

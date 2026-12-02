@@ -70,7 +70,7 @@ export type McpCwdUse = 'uses_cwd' | 'not_used'
 export type McpManagedServer = {
   name: string
   stub: boolean            // effective: can_stub AND in_allowlist
-  can_stub: boolean       // stdio AND not denylisted — a property of the server, not a choice
+  can_stub: boolean       // the gateway's effective stubbing eligibility (stdio, not denylisted, not asking roots, not session-labelled); the reason fields below name which. A property of the server, not a choice
   in_allowlist: boolean    // present in config mcp_gateway.stub_servers
   entry_poolable: boolean  // some agent entry sets poolable:true — RETIRED, informational only
   agents: string[]         // agent configs that declare this server
@@ -88,6 +88,9 @@ export type McpManagedServer = {
   // The gateway saw this server ask a chat for its roots (`roots/list`): it reads
   // the chat's project folder, so it cannot share and is never asked.
   cwd_roots?: boolean
+  // The server opts into the chat's session label, which a shared backend cannot
+  // carry, so it never shares. Optional: an older gateway does not send it.
+  session_label?: boolean
   // True when stubbing this server cannot produce a SHARED backend anyway: the
   // rewriter leaves an env-declaring entry unwrapped rather than spawn a pooled
   // backend without a declared key. Optional for the same reason as
@@ -203,7 +206,10 @@ export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientT
     // is written against and is present only when every command could be shown.
     mcpGatewayLaunchPreview: (name: string) => fetch(`/api/mcp-gateway/servers/launch?name=${encodeURIComponent(name)}`).then(j) as Promise<{ name: string; commands: string[][]; envs: string[][]; complete: boolean; expected_launch?: string }>,
     mcpGatewayLaunchPreviews: (names: string[]) => post('/api/mcp-gateway/servers/launch', { names }).then(j) as Promise<{ launches: Record<string, { name: string; commands: string[][]; envs: string[][]; complete: boolean; expected_launch?: string }>; errors: Record<string, string> }>,
-    mcpGatewaySetStub: (name: string, stub: boolean, expectedLaunch?: string, resolveEligibility = false, cwdUse?: McpCwdUse, trustChanges = false) => post('/api/mcp-gateway/servers/stub', { name, stub, ...(expectedLaunch ? { expected_launch: expectedLaunch } : {}), ...(resolveEligibility ? { resolve_eligibility: true } : {}), ...(cwdUse ? { cwd_use: cwdUse } : {}), ...(trustChanges ? { trust_changes: true } : {}) }).then(j) as Promise<{ ok: boolean; name: string; stub: boolean; stubbed?: string[]; skipped?: Array<{ name: string; reason: string }>; sharing_on?: boolean; enabled?: boolean; applied?: boolean; restart_required?: boolean; stub_servers?: string[] }>,
+    // `deferApply` records the write without restarting the broker; one
+    // `mcpGatewayApplyStubs` later applies every write deferred before it.
+    mcpGatewaySetStub: (name: string, stub: boolean, expectedLaunch?: string, resolveEligibility = false, cwdUse?: McpCwdUse, trustChanges = false, deferApply = false) => post('/api/mcp-gateway/servers/stub', { name, stub, ...(expectedLaunch ? { expected_launch: expectedLaunch } : {}), ...(resolveEligibility ? { resolve_eligibility: true } : {}), ...(cwdUse ? { cwd_use: cwdUse } : {}), ...(trustChanges ? { trust_changes: true } : {}), ...(deferApply ? { defer_apply: true } : {}) }).then(j) as Promise<{ ok: boolean; name: string; stub: boolean; stubbed?: string[]; skipped?: Array<{ name: string; reason: string }>; sharing_on?: boolean; enabled?: boolean; applied?: boolean; restart_required?: boolean; apply_deferred?: boolean; stub_servers?: string[] }>,
+    mcpGatewayApplyStubs: () => post('/api/mcp-gateway/servers/stub', { apply: true }).then(j) as Promise<{ ok: boolean; applied?: boolean; restart_required?: boolean; stub_servers?: string[] }>,
     // Takes "Always trust changes to this server" off; the share stays.
     mcpGatewayStopTrustingChanges: (name: string) => post('/api/mcp-gateway/servers/stub', { name, trust_changes: false }).then(j) as Promise<{ ok: boolean; name: string; trust_changes: false }>,
     // Turns it back on from the Sharing row, for a shared server whose launch is approved.

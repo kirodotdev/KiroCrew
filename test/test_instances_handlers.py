@@ -488,6 +488,9 @@ class TestHandlers:
             async def refresh_token(self, iid):
                 return None  # re-mint failed (SSH/link unreachable)
 
+            def last_refresh_error(self, iid):
+                return None  # no reason kept: the route's own wording stands
+
         r = asyncio.run(
             handlers.api_instances_connect(_FakeReq(_State(reg, FakeMgr()), match={"id": "cd-1"}))
         )
@@ -1002,6 +1005,9 @@ class TestHandlers:
 
             def last_error(self, instance_id):
                 return None
+
+            def get_token(self, instance_id):
+                return "TOK"
 
             def token_ttl_remaining(self, instance_id):
                 return None

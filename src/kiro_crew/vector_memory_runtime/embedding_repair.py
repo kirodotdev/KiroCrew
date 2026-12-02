@@ -15,6 +15,7 @@ import logging
 import struct
 from typing import TYPE_CHECKING, Callable, cast
 
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import lesson_candidates as _lesson_candidates
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 
@@ -38,16 +39,24 @@ def recorded_rebuild_generation(store: VectorMemoryStore) -> str:
 
 
 def embedding_repair_state(store: VectorMemoryStore, generation: str) -> tuple[bool, int]:
-    """Snapshot invalidation acknowledgment and remaining live NULL vectors."""
+    """Snapshot invalidation acknowledgment and remaining live NULL vectors.
+
+    The NULL count is kept until a write moves the store's change token
+    (:mod:`count_cache`); a vector commit is such a write.
+    """
+
+    def count_missing() -> int:
+        row = store._fetch_one_locked(
+            "SELECT "
+            "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted = 0 AND embedding IS NULL), "
+            "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted = 0 AND embedding IS NULL)"
+        )
+        assert row is not None  # a scalar-subquery SELECT always returns one row
+        return int(row[0]) + int(row[1])
+
     with store._db_lock:
         pending = bool(generation and store.recorded_rebuild_generation() != generation)
-        remaining = sum(
-            store.db.execute(
-                f"SELECT COUNT(*) FROM {relation} WHERE is_deleted = 0 AND embedding IS NULL"
-            ).fetchone()[0]
-            for relation in ("semantic_memory", "episodic_memories")
-        )
-        return pending, remaining
+        return pending, _count_cache.cached_count(store, "missing_vectors", count_missing)
 
 
 def begin_space_change(store: VectorMemoryStore) -> None:

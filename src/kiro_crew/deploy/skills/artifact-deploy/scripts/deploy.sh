@@ -284,7 +284,9 @@ else
 fi
 MANIFEST="$(mktemp)"
 # Build via json.dumps (argv) — a raw heredoc would break on quotes/backslashes
-# in $USER, producing invalid JSON that silently makes the deploy un-reapable.
+# in the account name, producing invalid JSON that silently makes the deploy
+# un-reapable. The owner is read as the dashboard deploy reads it: USER, then
+# USERNAME (Windows sets it instead), then the OS login.
 python3 -c '
 import json, sys
 slug, owner, created, expires, ttl = sys.argv[1:6]
@@ -292,7 +294,7 @@ print(json.dumps({
     "slug": slug, "owner": owner, "created_at": created,
     "expires_at": None if expires == "null" else expires,
     "persistent": expires == "null", "ttl_hours": ttl,
-}))' "$SLUG" "${USER:-unknown}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$EXPIRES_RAW" "$TTL_HOURS" > "$MANIFEST"
+}))' "$SLUG" "${USER:-${USERNAME:-$(id -un 2>/dev/null || echo unknown)}}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$EXPIRES_RAW" "$TTL_HOURS" > "$MANIFEST"
 "${AWS[@]}" s3 cp "$MANIFEST" "s3://$BUCKET/$SLUG/.kirocrew-deploy.json" \
   --content-type application/json --only-show-errors
 rm -f "$MANIFEST"

@@ -476,10 +476,35 @@ paths:
       x-crew-tier: public
       x-crew-scope: responses:write
       x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        request-headers:
+        - Idempotency-Key
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/chat_api/turn_stop.py:822 (api_chat_slot_stop)
       x-crew-coverage: done
-      description: An already finished turn returns its current state without error. A cancelled turn has status=cancelled.
+      x-crew-stability: preview
+      description: 'An already finished turn returns its current state without error. A cancelled turn has status=cancelled.
+        A tool approval the turn was waiting on reads expired with reason turn_cancelled and can no longer be answered.
+        Proposed amendments, 2026-12-01, waiting for a maintainer''s sign-off: (1) The answer waits until the turn
+        has ended and is kept. The wait lasts at most the engine''s stop limit (`agent.soft_stop_budget_secs`, 10
+        seconds unless set) after the stop was sent. A turn that has not ended by then answers 200 with status
+        in_progress; the stop was sent, and the caller reads the turn again. (2) A turn that ended by itself while
+        the stop was on its way answers the state it reached, completed or failed. An approval the cancel had already
+        refused still reads expired with reason turn_cancelled; its tool did not run. The approval is refused before
+        the stop is sent, and its record is written to disk after that, no later than when the stop returns. A
+        gateway process that ends before that write reads the approval expired with reason gateway_restart after
+        the restart. A turn that runs in a conversation writes approval.decided for it, with state expired and
+        expired_reason turn_cancelled, ahead of its turn.completed. (3) A turn that is not kept
+        (see GET /v1/responses/{response_id}) cannot be named, running or not; cancelling it is 404 not_found.
+        (4) A turn answered as JSON gives its id only when it ends; the id of a running turn comes from the first
+        event of a streamed answer, or from turn.started on its conversation''s event stream. (5) Idempotency-Key
+        is accepted and not read; a repeated call answers as the first did. (6) The request body is not read.'
   /v1/responses/{response_id}/input_items:
     get:
       operationId: get_v1_responses_response_id_input_items
@@ -846,7 +871,7 @@ paths:
         null: a conversation is given no title. `crew.model` is the model its latest turn named, and is absent
         before the first turn ends. `crew.status` is running while a turn runs in the conversation and idle otherwise;
         needs_approval is not reported yet, and a turn that waits for an approval reads running. `crew.latest_seq`
-        is absent: the event stream is not served yet. (2) A conversation whose retention is over, and an id that
+        is absent. (2) A conversation whose retention is over, and an id that
         names none, are the same 404 not_found.'
     post:
       operationId: post_v1_conversations_conversation_id
@@ -1141,7 +1166,9 @@ paths:
       - src/kiro_crew/dashboard/handlers/members_roster.py:331 (api_members)
       x-crew-coverage: done
       description: 'Lists only what the current credential can use: for a delegated credential, the template id
-        of the app''s capability bundle, <client_id>/<bundle.agent.id>, plus the grant''s bots; for the owner, everything.'
+        of the app''s capability bundle, <client_id>/<bundle.agent.id>, plus the grant''s bots; for the owner, everything.
+        Served so far: the owner gets every Bot and agent template a turn can name; an app credential gets an
+        empty list, because no route lets an app run a Bot or an agent yet.'
   /v1/crew/capabilities:
     get:
       operationId: get_v1_crew_capabilities
@@ -1373,15 +1400,29 @@ paths:
           $ref: ./components.yaml#/components/responses/InternalError
         '503':
           $ref: ./components.yaml#/components/responses/InstanceUnavailable
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
       x-crew-tier: public
       x-crew-scope:
       - conversations:read
       - instance:read
       - bots:wake
       x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        request-headers:
+        - Last-Event-ID
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/crew_log/read.py:559 (read_page)
       x-crew-coverage: done
+      x-crew-stability: preview
       description: 'Filtered by the scopes held: conversations:read receives events of this grant''s conversations;
         instance:read receives instance-level notices sent to this grant that belong to no conversation; bots:wake
         receives the Bot events of the turns this grant woke. A credential receives each class it holds a scope
@@ -1394,7 +1435,46 @@ paths:
         events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default;
         the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation
         deletes its responses and events. When since is older than the oldest retained event, 410 resync_required
-        with oldest_seq and latest_seq in the body. The instance stream is numbered separately for each grant.'
+        with oldest_seq and latest_seq in the body. The instance stream is numbered separately for each grant.
+        Served so far, to the machine owner: the conversation stream as paged JSON, with `since`, `limit` and
+        `wait`, and the events turn.started, message.created, approval.requested, approval.decided and
+        turn.completed. Not served yet: the instance
+        stream (a request with no `conversation`) and the SSE form (`Accept: text/event-stream`) are 422
+        capability_unavailable; the `bot` parameter is not read; the other event types are not sent; the event
+        retention setting and the ceilings on concurrent streams are not built. Proposed amendments, 2026-11-27,
+        waiting for a maintainer''s sign-off: (1) A conversation''s `seq` counts the events the gateway wrote for
+        that conversation, from 1, whichever engine session each turn ran on. (2) A conversation''s events are
+        kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a
+        conversation made before the gateway served this operation has no earlier events. (3) message.created is
+        sent when its turn ends, for each item of the turn
+        that the history then lists, because a running turn is not in the history. (4) approval.requested and
+        approval.decided are sent for a tool approval that a turn `POST /v1/responses` runs in the conversation
+        waits on, not for one a background run asks for. approval.requested carries `approval_id` and no `tool`
+        or `reason`: the gateway keeps neither on disk, and an event is stored before it is sent. It is sent
+        once the approval is stored, so the Owner approval routes read the same id; an approval that cannot be
+        stored is not announced and leaves the stream broken, as in (5). approval.decided carries `approval_id`,
+        `state` and, when `state` is expired, `expired_reason`, as the approval reads them: a Stop pressed while
+        it waited reads denied, a turn cancelled while it waited reads expired with timeout, turn_cancelled is
+        never sent, and there is no `decided_by`. It is sent once the ending of the approval is stored; an
+        ending that cannot be stored is not announced and leaves the stream broken, as in (5). No
+        approval.decided is sent after its turn''s turn.completed, nor for an approval the
+        gateway''s stop cut, which also reads expired with reason gateway_restart after the restart.
+        (5) An event that cannot be stored never changes its turn. The
+        stream is then broken: every request that names `since` is 410 resync_required, with the newest `seq`
+        that is stored as `latest_seq`, until the stream can be read and written whole again. The gateway then
+        stores a gap in the stream, numbered one above its newest `seq`, and a `since` below a gap is 410
+        resync_required; no number is given to a gap from memory. A stream that cannot be read is 503
+        instance_unavailable. A stream file that cannot be believed is replaced by one gap above the highest
+        `seq` it names, wherever in the file. A gateway that stops while a turn of a conversation is running
+        leaves that stream broken for the gateway that starts next, because the end of the turn was not stored. When no
+        note that a stream is broken can be stored, it is held in memory and a gateway restart forgets it.
+        A stream that has reached its size limit drops its oldest events to store a new one, and a `since` that
+        would pass over a dropped event is 410 resync_required, with the oldest kept `seq` as `oldest_seq`; a
+        `since` of the newest dropped `seq` passes over no dropped event. (6) A `since` past the newest `seq` is
+        410 resync_required. (7) A `since`, `limit` or `wait` outside what the parameters
+        allow is 400 invalid_request; the 400 and 422 responses are part of this amendment. (8) At most 10
+        requests wait (`wait`) at once, the number this operation proposes for one user''s streams; one more is
+        429 concurrency_limit with `limit: event_streams`.'
   /v1/crew/approvals:
     get:
       operationId: get_v1_crew_approvals
@@ -1440,6 +1520,8 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/ApprovalList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
@@ -1453,9 +1535,30 @@ paths:
       x-crew-tier: public
       x-crew-scope: conversations:read
       x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/state_parts/dashboard_state.py:762 (_pending_approvals)
       x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Read only: no route of this pair answers an approval. With no state, the pending ones are listed,
+        oldest first. Proposed amendments, 2026-12-01, waiting for a maintainer''s sign-off: (1) The list holds the
+        tool approvals that turns in a conversation of this API raised themselves. An approval raised anywhere
+        else on this Kiro Crew, a subagent''s included, is not in it; the owner reads those from GET
+        /v1/crew/owner/approvals. (2) An approval is listed only while its turn is running or has a kept
+        record, and only until the gateway process ends. The approval of a turn that is not kept, and every
+        approval from before a gateway restart, is not listed. Its record is not lost: GET
+        /v1/crew/owner/approvals/{approval_id} still reads it, and one that was pending at the restart reads
+        expired with reason gateway_restart there. (3) expires_at is not given: the gateway sets no time at
+        which it answers by itself. (4) approval_url is not given: there is no approval page. (5) decided_by
+        holds kind alone.
+        (6) A query value the parameters do not allow, or an after that names no approval of the list, is 400
+        invalid_request.'
   /v1/crew/approvals/{approval_id}:
     get:
       operationId: get_v1_crew_approvals_approval_id
@@ -1508,9 +1611,22 @@ paths:
       x-crew-tier: public
       x-crew-scope: conversations:read
       x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - None; new work.
       x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Proposed amendments, 2026-12-01, waiting for a maintainer''s sign-off: (1) An approval that GET
+        /v1/crew/approvals would not list is 404 not_found here: one that no turn in a conversation of this
+        API raised itself, one whose turn is not kept, and one from before a gateway restart. Its record is
+        not lost: GET /v1/crew/owner/approvals/{approval_id} still reads it. (2) expires_at and approval_url are
+        not given, and decided_by holds kind alone, as in the list.'
   /v1/crew/approvals/{approval_id}/decision:
     post:
       operationId: post_v1_crew_approvals_approval_id_decision

@@ -69,6 +69,7 @@ from kiro_crew.cron_script_redaction import (
     _MAX_BAD_OUTPUT_HEAD,
     _MAX_SCRIPT_STDERR_TAIL,
     _REDACT_STRADDLE_MARGIN,
+    _output_tail,
     _safe_tail_redaction_window,
 )
 from kiro_crew.github_runner import prevalidated_gh_env
@@ -102,6 +103,19 @@ def _envelope_line(stdout: str, tag: str) -> str:
         if line.startswith(tag):
             return line[len(tag) :]
     raise LookupError("no launcher status line")
+
+
+def _script_output(stdout: str, stderr: str, tag: str, grants: dict[str, str]) -> str:
+    """The end of what the script printed, without the launcher's status line.
+
+    Granted values are scrubbed over the whole capture before it is split into
+    lines (a value may hold a line separator), then each stream keeps its
+    redacted tail (``_output_tail``); stderr follows under its own label.
+    """
+    lines = _scrub_grant_values(stdout, grants).splitlines()
+    out = _output_tail("\n".join(line for line in lines if not line.startswith(tag)))
+    err = _output_tail(_scrub_grant_values(stderr, grants))
+    return "\n\n".join(s for s in (out, f"stderr:\n{err}" if err else "") if s)
 
 
 _SCRIPT_EXIT_NEXT_STEP = "Next: fix what it reports, or run `kirocrew cron preview <script>:<function>` to see all of it."
@@ -369,6 +383,8 @@ def run_script_sandboxed(
     # exists, after which the sweep -- not this function -- reclaims it.
     cron_scratch: Path | None = None
     cron_scratch_used = False
+    # What a timed-out child printed before it was killed.
+    timed_out_output: dict[str, str] = {}
     try:
         try:
             # Tighten the DACL BEFORE writing the secret bytes so the file is
@@ -595,12 +611,20 @@ def run_script_sandboxed(
                 # Popen.communicate does not kill the child on timeout
                 # (unlike subprocess.run) — clean up before re-raising.
                 _kill_proc_group(proc)
-                _drain_after_kill(proc, job_id)
+                streams = _drain_after_kill(proc, job_id)
+                if isinstance(streams, tuple):
+                    printed = _script_output(
+                        streams[0] or "", streams[1] or "", envelope_tag, resolved_secret_env
+                    )
+                    timed_out_output = {"output": printed} if printed else {}
                 raise
         finally:
             cancelled = _unregister_proc(job_id, proc)
         if cancelled:
             return {"status": "cancelled", "error": "Cancelled by user"}
+        # Kept on every outcome below, so the run's history shows what it printed.
+        printed = _script_output(stdout or "", stderr or "", envelope_tag, resolved_secret_env)
+        output = {"output": printed} if printed else {}
 
         # Any non-zero exit is a failure, even with stdout: the launcher's own
         # code exits 0 after its envelope, so a non-zero exit means the run
@@ -632,6 +656,7 @@ def run_script_sandboxed(
                 "status": "error",
                 "error": _script_exit_error(proc.returncode, tail),
                 "exit_code": proc.returncode,
+                **output,
             }
 
         try:
@@ -650,6 +675,8 @@ def run_script_sandboxed(
                 for k, v in parsed.items():
                     if k != "status" and isinstance(v, str):
                         parsed[k] = _scrub_grant_values(v, resolved_secret_env)
+            if isinstance(parsed, dict):
+                parsed.update(output)
             return parsed
         except (json.JSONDecodeError, LookupError):
             # Redact BEFORE truncating: slicing first could cut a credential at
@@ -665,9 +692,14 @@ def run_script_sandboxed(
                     "Bad output: "
                     f"{redact(scrubbed_out[: _MAX_BAD_OUTPUT_HEAD + _REDACT_STRADDLE_MARGIN])[:_MAX_BAD_OUTPUT_HEAD]}"
                 ),
+                **output,
             }
     except subprocess.TimeoutExpired:
-        return {"status": "error", "error": f"Script timed out after {timeout}s"}
+        return {
+            "status": "error",
+            "error": f"Script timed out after {timeout}s",
+            **timed_out_output,
+        }
     except SandboxUnavailableError as exc:
         # Same reasoning as run_command_sandboxed: a host with no sandbox backend
         # must surface a failed job carrying the remedy, not an escaping
@@ -1207,6 +1239,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.cron_script_grants import (  # noqa: F401
         _GRANT_EPOCHS_LOCK,
         _MAX_GRANTED_SCRIPT_BYTES,
+        _MOUNTINFO_PATH,
         _SECRET_ENV_DENIED_EXACT,
         _SECRET_ENV_DENIED_PREFIXES,
         _SECRET_ENV_MAX_ENTRIES,
@@ -1214,6 +1247,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _SECRET_ENV_VAULT_NAME_RE,
         GRANT_PIN_MISSING_ERROR,
         GRANT_PIN_STALE_ERROR,
+        GrantEpochsMasked,
         _grant_epoch,
         _grant_epochs_guard,
         _grant_epochs_path,
@@ -1222,6 +1256,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _pin_payload,
         _read_grant_epochs,
         _resolve_secret_env,
+        _vault_is_masked,
         _write_grant_epochs,
         bump_grant_epoch,
         commit_grant_epoch,
@@ -1267,6 +1302,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         kill_running_process,
     )
     from kiro_crew.cron_script_redaction import (  # noqa: F401
+        _MAX_SCRIPT_OUTPUT_TAIL,
         _PEM_BEGIN_LITERAL,
         _PEM_KEY_MARKER_RE,
         _PEM_SCAN_CARRY,

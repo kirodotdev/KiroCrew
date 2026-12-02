@@ -200,6 +200,7 @@
       "stale_owner_session_sign_in_again": "This session predates the configured owner (it was signed in before KIROCREW_OWNER_ID was set). Run kirocrew token in a terminal, then paste the sign-in URL into the banner at the top of this page to sign back in.",
       "stream_ended_without_completion": "Stream ended without completion",
       "token_not_accepted": "That sign-in URL was not accepted. Run kirocrew token again and paste the new sign-in URL below.",
+      "sign_in_url_not_verified_here": "This {{productName}} could not verify that sign-in URL. This address may reach a different {{productName}} than the one you meant, for example through a forwarded port, or the URL may not have been copied in full. Make sure this address reaches the {{productName}} you meant, run kirocrew token there, and paste the new sign-in URL below.",
       "token_exchange_unreachable": "Could not reach the gateway, so the sign-in URL was not checked. Make sure it is running, then press Enter again.",
       "unexpected_server_response": "Unexpected server response"
     }
@@ -302,7 +303,9 @@
       "server_refused_with_status": "The server rejected it (HTTP {{status}}) — try again in a moment.",
       "message": "Message...",
       "stop_restarts_session": "Stop will restart this session: the chat history stays, but work in progress and queued messages are dropped.",
-      "stop_did_not_go_through": "That Stop didn't go through."
+      "stop_did_not_go_through": "That Stop didn't go through.",
+      "waits_on_full_chat": "This session is waiting on something this view can't show or answer. Open it in {{page}} to respond.",
+      "question_waits_on_full_chat": "This question can't be answered here. Answer it in {{page}}."
     },
     "chatMessageList": {
       "copied": "Copied!",
@@ -321,30 +324,6 @@
       "console": {
         "library_remove_confirm_slug": "This empties the cloud folder <folder>{{folder}}</folder>.",
         "setup_searched_region": "No drive found in {{region}}. Only this region was searched, so a drive in another region of this account will not show here."
-      }
-    },
-    "meetings": {
-      "transcript": {
-        "empty": "No transcript yet",
-        "emptyHintLive": "Final speech will appear here as the meeting continues.",
-        "emptyHintPaused": "Paused — speech will appear here after you resume.",
-        "emptyHintRecorded": "No transcript was recorded for this meeting.",
-        "full": "Transcript is full. New speech and broadcasts are no longer being recorded or sent to agents.",
-        "jumpToLatest": "Jump to latest",
-        "live": "Live",
-        "regionLabel": "Meeting transcript",
-        "title": "Transcript",
-        "typed": "Typed"
-      },
-      "meeting": {
-        "endingReview": "Ending — preparing review…",
-        "pausing": "Pausing…",
-        "resuming": "Resuming…"
-      },
-      "broadcastBar": {
-        "pausedPlaceholder": "Agents paused — resume to send",
-        "pausingPlaceholder": "Pausing — sending is unavailable",
-        "resumingPlaceholder": "Resuming — sending will be available shortly"
       }
     },
     "autoResearch": {
@@ -409,141 +388,6 @@
         "state_stalled": "Stalled",
         "state_stopped": "Stopped",
         "state_working": "Working"
-      }
-    },
-    "designTweak": {
-      "comments": {
-        "an_earlier_comment": "an earlier comment",
-        "element_count": "{{n}} elements",
-        "follow_up_to": "↩ follow-up to {{label}}",
-        "meta": "{{label}} · {{element}} · {{ago}}",
-        "open_in_preview": "Click to open this comment in the preview",
-        "remove_from_draft": "Remove this comment from the draft"
-      },
-      "devServer": {
-        "detect_hint": "Preview this project from its running dev server (keeps hot reload working)",
-        "dev_server": "Dev server",
-        "looking": "Looking…",
-        "preview_from_disk_instead": "Preview from disk instead",
-        "url_placeholder": "http://localhost:5173",
-        "use": "Use",
-        "url_label": "Dev server URL"
-      },
-      "layout": {
-        "drag_to_resize": "Drag to resize"
-      },
-      "modes": {
-        "edit": "Edit",
-        "label": "Mode",
-        "preview": "Preview"
-      },
-      "page": {
-        "tagline": "Point, describe, and watch the code catch up.",
-        "title": "Design Tweak"
-      },
-      "preview": {
-        "backend_did_not_answer": "The app backend did not answer. If you just changed it, toggle Design Tweak off and on in the Apps page.",
-        "dev_server_not_reachable": "Dev server not reachable",
-        "dim_desktop": "Desktop",
-        "dim_mobile": "Mobile",
-        "dim_tablet": "Tablet",
-        "dimensions": "Dimensions",
-        "fallback_name": "preview",
-        "frame_title": "App preview",
-        "loading_name": "Loading {{name}}…",
-        "needs_dev_server_title": "This is a web app — it needs a dev server",
-        "no_dev_script_in_package_json": "No dev script found in package.json — start it yourself, then press Dev server below.",
-        "no_html_entry": "There is no HTML entry point to serve from disk, so it has to be built and served by its own dev server.",
-        "not_reachable": "Preview not reachable",
-        "nothing_answered_at": "Nothing answered at {{url}}. Start the dev server for this project, then retry — or clear its URL to preview the files from disk instead.",
-        "refresh_preview": "Refresh preview",
-        "retry": "Retry",
-        "runs_command_in_project": "Runs {{command}} in {{name}}",
-        "start_dev_server": "Start dev server",
-        "starting": "Starting…",
-        "timed_out": "timed out",
-        "unbundled_entry": "Its entry point is {{entry}} — TypeScript/JSX, which a browser cannot run. The files have to be built as they are served, so there is nothing to preview from disk."
-      },
-      "projects": {
-        "add": "Add",
-        "browse_or_type_path": "Browse for a folder, or type its path",
-        "click_again_to_disconnect": "Click again to disconnect",
-        "connect": "Connect",
-        "connected": "Connected",
-        "dev_badge": "dev",
-        "load_new_app": "Load new app",
-        "loading": "Loading…",
-        "loading_your_apps": "Loading your apps…",
-        "looking_for_connected_apps": "Looking for your connected apps…",
-        "needs_dev_server": "Needs a dev server ({{command}})",
-        "no_app_selected": "No web app selected. Pick one in the dropdown — switching is instant.",
-        "no_dev_script": "no dev script found",
-        "none_loaded": "No web apps loaded yet.",
-        "path_placeholder": "/path/to/your/app",
-        "previewing_from": "Previewing from {{url}}",
-        "remove_from_list": "Remove from list",
-        "select_app": "Select a web app…",
-        "path_label": "Project folder path"
-      },
-      "requests": {
-        "archive_to_history": "Archive to History",
-        "chip_done": "{{n}} done",
-        "chip_in_progress": "{{n}} in progress",
-        "chip_not_sent": "{{n}} not sent",
-        "chip_queued": "{{n}} queued",
-        "delete_confirm": "Delete Request {{number}}? Its comments are removed permanently — this cannot be undone.",
-        "delete_request": "Delete request",
-        "empty_for_app": "No edit requests for {{name}} yet. Switch the preview to Edit mode, right-click an element, and describe the change. Comments collect into a request you send as a batch.",
-        "empty_no_app": "No web app connected. Pick one in the dropdown above — each app keeps its own requests, history, and chat session.",
-        "history": "History",
-        "more_actions": "More actions for Request {{number}}",
-        "no_comments": "No comments yet.",
-        "open_in_chat": "Open in chat",
-        "request_number": "Request {{number}}",
-        "sending": "Sending…",
-        "send_request": "Send as Request {{number}}",
-        "send_missing_request": "Send Request {{number}}",
-        "this_app": "this app"
-      },
-      "status": {
-        "add_failed": "Add failed: {{error}}",
-        "added_comment": "Added {{label}} — {{n}} in Request {{number}}, not sent yet.",
-        "added_dev_previewing": "Added {{name}} (dev server) — previewing.",
-        "added_found_dev_server": "Added {{name}} — found its dev server at {{url}}.",
-        "added_many_dev_servers": "Added {{name}} — {{n}} dev servers match this folder, so none was assumed. Set one in the dropdown.",
-        "added_previewing": "Added {{name}} — previewing.",
-        "already_registered": "Already registered — switched to {{name}}.",
-        "already_sent": "Request {{number}} was already sent.",
-        "archive_failed": "Archive failed: {{error}}",
-        "capture_failed": "Capture failed: {{error}}",
-        "could_not_start_dev_server": "Could not start the dev server.",
-        "delete_failed": "Delete failed: {{error}}",
-        "detect_failed": "Detect failed: {{error}}",
-        "dev_server_running": "Dev server running at {{url}}.",
-        "dev_server_stopped": "Dev server stopped — previewing from disk.",
-        "failed": "Failed: {{error}}",
-        "follow_up_added": "Follow-up {{label}} added to Request {{number}} — not sent yet.",
-        "follow_up_failed": "Follow-up failed: {{error}}",
-        "follow_up_origin_missing": "Could not find that comment to follow up on.",
-        "looking_for_dev_server": "Looking for a dev server…",
-        "no_dev_server_found": "No dev server found for this folder — start it, or type the URL.",
-        "opening_folder_picker": "Opening folder picker…",
-        "picker_unavailable": "Picker unavailable ({{error}}) — type the path instead.",
-        "preview_refreshed": "Preview refreshed — {{label}} done",
-        "previewing_from_disk": "Previewing {{name}} from disk.",
-        "previewing_from_url": "Previewing {{name}} from {{url}}.",
-        "remove_failed": "Remove failed: {{error}}",
-        "dispatch_failed_unconfirmed": "Request {{number}} was sealed but delivery could not be confirmed ({{error}}). Checking the session — the list will update.",
-        "sent_request_to_session": "Sent Request {{number}} ({{n}}) → {{label}} session.",
-        "no_session_for_request": "Request {{number}} is ready but this app has no folder, so there is no session to send it to. Set the app's folder, then send it from the list.",
-        "servers_match_folder": "{{n}} servers match this folder ({{ports}}) — pick one.",
-        "set_dev_server_for": "Set dev server for {{name}}.",
-        "starting_command": "Starting {{command}}…",
-        "starting_dev_server": "Starting the dev server…",
-        "stop_failed": "Stop failed: {{error}}",
-        "unknown": "unknown",
-        "unknown_error": "unknown error",
-        "using_running_dev_server": "Using the dev server already running at {{url}}."
       }
     },
     "fileExplorer": {
@@ -1134,7 +978,10 @@
         "cancelled": "Cancelled",
         "result": "Result",
         "failed_with_error": "Failed: {{error}}",
-        "unknown_error": "unknown error"
+        "unknown_error": "unknown error",
+        "no_transcript": "No transcript is kept for this step.",
+        "transcript_dropped": "Earlier parts of this transcript were dropped to keep it short.",
+        "transcript_load_failed": "Couldn't load this step's transcript."
       },
       "workflowSourcePanel": {
         "invalid_script": "Invalid script",
@@ -1504,66 +1351,6 @@
         "skip": "Skip"
       }
     },
-    "pptxMaker": {
-      "libraryPanel": {
-        "font_specimen": "Aa"
-      }
-    },
-    "designCritique": {
-      "askLayer": {
-        "answer_failed_ask_again_below": "Answer failed — ask again below",
-        "ask_a_follow_up": "Ask a follow-up…",
-        "ask_again": "Ask again…",
-        "what_dont_you_understand_about_this": "What don’t you understand about this?"
-      },
-      "constants": {
-        "blocked_figma_app_missing_hint": "Open the file in Figma desktop and try again, or export the frames as PNGs and drop them here.",
-        "blocked_figma_app_missing_say": "I can’t reach Figma — the desktop app isn’t running, or I don’t have the Figma tools available.",
-        "blocked_figma_export_needed_hint": "Export each frame as a PNG and drop them in as screenshots — I critique the pixels either way.",
-        "blocked_figma_export_needed_say": "I can’t pull frames straight from a Figma link here — I don’t run the Figma desktop tools.",
-        "blocked_figma_file_closed_hint": "Open it in Figma desktop, then try again.",
-        "blocked_figma_file_closed_say": "Figma is running, but that file isn’t open.",
-        "blocked_figma_no_permission_auth_lead": "Figma access is per account, and I read whatever the desktop app has open — I have no login of my own. Here is how to fix it.",
-        "blocked_figma_no_permission_auth_step_1": "1. Ask the file owner to share it with your Figma account",
-        "blocked_figma_no_permission_auth_step_2": "2. Open it in Figma desktop",
-        "blocked_figma_no_permission_auth_step_3": "3. Come back and press Try again",
-        "blocked_figma_no_permission_auth_tail": "If access isn’t coming, exporting the frames as PNGs works just as well — I critique pixels either way.",
-        "blocked_figma_no_permission_hint": "Ask for access, or export the frames as PNGs and drop them here.",
-        "blocked_figma_no_permission_say": "Your Figma account can’t view that file.",
-        "blocked_no_access_hint": "If you have it checked out, give me the folder path instead.",
-        "blocked_no_access_say": "I couldn’t open that repo. It’s either private (and I have no credentials for it) or it doesn’t exist — GitHub returns the same error for both.",
-        "blocked_not_found_hint": "Check the owner and name, or give me a local folder path.",
-        "blocked_not_found_say": "That repo doesn’t exist at that URL.",
-        "blocked_other_hint": "Screenshots are the quickest way around it.",
-        "blocked_other_say": "I couldn’t get into that.",
-        "kind_figma": "Figma file",
-        "kind_local": "local code",
-        "kind_repo": "repo",
-        "kind_url": "running app",
-        "scan_finding_screens": "Finding the screens",
-        "scan_grouping_flows": "Grouping them into likely flows",
-        "scan_which_renderable": "Working out which ones I can render",
-        "sev_catastrophe": "Catastrophe",
-        "sev_cosmetic": "Cosmetic",
-        "sev_major": "Major",
-        "sev_minor": "Minor",
-        "stage_checking_hierarchy": "Checking hierarchy, contrast, and content",
-        "stage_double_checking": "Double-checking each finding",
-        "stage_getting_pixels": "Getting real pixels to look at",
-        "stage_reading_screens": "Reading the screens",
-        "stage_weighing_task": "Weighing it against the task",
-        "stage_writing_up": "Writing up the critique",
-        "wait_figma": "Opening the Figma file and listing its frames…",
-        "wait_local": "Scanning the code for routes…",
-        "wait_repo": "Cloning the repo and listing its routes…",
-        "wait_url": "Loading the page and following its links…"
-      }
-    },
-    "mdNotebook": {
-      "row": {
-        "deleteConfirm": "You can restore it from <trash>.trash</trash>. Trashed notes aren't synced to the remote."
-      }
-    },
     "mochi": {
       "chatPanel": {
         "open_in_file_explorer": "Open in File Explorer",
@@ -1656,14 +1443,6 @@
       "mate_also_called": "also called {{identity}}",
       "no_mates_yet_open": "No bots yet — open the Bots page",
       "action_open_crewmates": "Open Bots"
-    },
-    "papyrus": {
-      "workspace": {
-        "co_author_conflict_discard_button": "Discard changes",
-        "co_author_conflict_discard_title": "Discard unsaved changes?",
-        "context_not_attached": "Mention the paper in your next message so the co-author can see it. You can dismiss this once you've mentioned it.",
-        "context_notice_title": "Couldn't share this paper with the co-author"
-      }
     }
   },
   "components": {
@@ -1760,7 +1539,11 @@
       "resume": "Resume reading",
       "stop": "Stop reading",
       "restart": "Read again",
-      "restartFromStart": "Read again from the start"
+      "restartFromStart": "Read again from the start",
+      "speedAppliesNext": "Applies to what is read next. Press Read again to hear the whole reply at this speed.",
+      "speedLoadFailed": "Couldn't load your reading speed.",
+      "speedSaveFailed": "Couldn't save the speed. Your previous speed is kept.",
+      "speedUnavailablePollyNeural": "Speed is unavailable with the Polly neural engine."
     },
     "avatarBuilder": {
       "apply": "Apply",
@@ -1978,7 +1761,7 @@
       "credit_usage_no_limit": "Kiro’s usage service reports credits used but no credit limit for the signed-in account, so there is no balance to show.",
       "credit_usage_config_unreadable": "Could not load settings, so your balance can’t be shown.",
       "credit_usage_signin_required": "Live credit usage isn’t available: no live Kiro sign-in credential could be read, so the free usage API was never asked. Sign in to Kiro again — for example by running kiro-cli login — to restore it.",
-      "credit_usage_api_key": "{{productName}} is running on a KIRO_API_KEY, so its credits are spent on that key’s account, not on your signed-in Kiro login. No balance is shown here.",
+      "credit_usage_api_key": "{{productName}} is running on a KIRO_API_KEY, so its credits are spent on that key’s account. No balance is shown here.",
       "credit_usage_unavailable": "Could not read your balance.",
       "days_until_expiration": "Days until expiration: {{count}}",
       "estimated_overage_cost": "Estimated overage cost",
@@ -2000,7 +1783,10 @@
       "switch_in_settings": "Switch account in Settings",
       "bots_sign_in_in_settings": "Kiro sign-in for bots in Settings",
       "kiro_account_in_settings": "Kiro account in Settings",
-      "credit_usage_not_ready": "Your balance isn’t ready yet."
+      "credit_usage_not_ready": "Your balance isn’t ready yet.",
+      "crew_runs_on_account": "This Crew runs on this Kiro account for everyone who uses it.",
+      "owner_check_failed": "Couldn't confirm this is your Crew, so this Kiro account may not be your own.",
+      "teammate_name_failed": "Couldn't load your name on this Crew, so your account icon shows no initials."
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",
@@ -2106,15 +1892,13 @@
       },
       "trustAppModal": {
         "title": "Trust “{{app}}” to run its own code?",
-        "scope": "This applies to “{{app}}” only. Every other third-party app stays blocked.",
-        "on_cancel": "“Cancel” changes nothing: “{{app}}” stays in place, switched off, and you can turn it on later.",
         "on_cancel_granted": "“Cancel” keeps “{{app}}” trusted and switched off; you can turn it on later from its page.",
         "on_close_desktop_unsupported": "No trust decision is needed here: “{{app}}” was not installed and nothing was changed, so closing leaves nothing behind.",
-        "intro": "If you trust “{{app}}”, {{productName}} will allow it to do all of the following.",
-        "capability_python": "Run its own code inside {{productName}}, with the same access {{productName}} has — your files, your saved credentials, and the internet",
-        "capability_backend": "Keep a program of its own running on this computer, in the background, while {{productName}} is open",
-        "capability_shell": "Run commands on this computer, from a list the app ships with that you have not seen",
-        "capability_note": "Trusting the app grants all three, whether or not it uses them all. {{productName}} cannot limit it to less.",
+        "can_heading": "What it can do",
+        "capability_python": "Run its own code with {{productName}}'s access: your files, saved credentials and the internet",
+        "capability_backend": "Keep a program running in the background while {{productName}} is open",
+        "capability_shell": "Run commands from a list it ships with",
+        "capability_note": "Trusting grants all three, and you can't limit it to fewer.",
         "session_approval_heading": "This app also asks to control your chats",
         "worker_auto_approve_heading": "This app also asks to approve its own background sessions",
         "worker_auto_approve_desc": "The agent sessions it starts and runs with nobody watching may approve their own tool calls. Never your chats. Each grant expires within 24 hours, is audited, stays within your approval-mode policy, and ends when you turn the app off or remove it.",
@@ -2126,6 +1910,12 @@
         "desktop_shortcuts": "Keyboard shortcuts that work in every program while the app is on.",
         "chat_slots_heading": "This app also runs its own chat sessions",
         "chat_slots_desc": "It can start chats it owns, listed under the app in the sidebar, send them work, stop or archive them, and keep them going on a timer. Never your chats. Their tool calls follow your approval rules for this app.",
+        "sandboxed_children_heading": "This app also runs long-running programs of its own",
+        "sandboxed_children_desc": "It can start programs, such as a build, that keep running in the sandbox under resource limits. It reads their output and can stop them, and they end when the app is turned off or removed.",
+        "github_cli_heading": "GitHub commands this app runs with your gh sign-in",
+        "github_cli_note": "{{productName}} runs only these gh commands for the app, with your gh sign-in, and records each run in the audit log. The app gets their output with credentials removed, never your token.",
+        "aws_cli_heading": "This app can also run AWS commands with your AWS profiles",
+        "aws_cli_desc": "{{productName}} runs a fixed set of S3, Cost Explorer, STS and tagging commands for it and passes only the profile name. None of these commands prints your AWS keys. A command that costs money, such as S3 storage or Cost Explorer, runs only after you confirm that service for that AWS account.",
         "hidden_sessions_heading": "Its chats stay out of your session list",
         "hidden_sessions_desc": "Chats it creates as its own private chats do not appear in your sidebar or Older sessions; open them from the app's page. Its other chats stay listed under the app. Approvals and questions from hidden chats still reach you.",
         "chat_launch_heading": "This app can also open chats for you",
@@ -2153,19 +1943,23 @@
         "kiro_operations_note": "Installing approves none of these: you approve them on the app's page. {{productName}} then makes each call with your Kiro sign-in, and the app gets only the answer.",
         "browser_recipes_heading": "Automatic clicks in your browser",
         "browser_recipes_note": "{{productName}} makes these clicks only on pages of the app's approved sites, without asking the assistant. This is your own signed-in browser. Installing approves none of these: you approve them on the app's page.",
+        "agent_tools_heading": "Tools for your agents",
+        "agent_tools_note": "Agents call these without asking. An update that changes them asks again.",
         "browser_preview_off": "App browser access is off on this gateway, so these do nothing yet. Turn it on in Settings > Developer > Feature previews.",
         "host_api_heading": "It can also use parts of {{productName}} outside the app",
         "host_api_chat": "It can start its own chats with the agent and send messages in them.",
         "host_api_paths": "Paths it calls",
+        "host_api_one_segment": "A * in the middle of a path stands for any one part of it, such as one job's ID.",
         "webhook_source_heading": "This app also accepts requests from outside services",
         "webhook_source_desc": "Other services can send it requests, and a request can start work. If you set up a security policy, it controls this app under the name {{source}}.",
+        "mcp_inventory_heading": "This app can also see your MCP servers",
+        "mcp_inventory_desc": "It sees the names of your MCP servers and of their tools, never their commands, settings or credentials. It may start a server you turned on to list its tools, and never one you turned off.",
         "session_approval_desc": "Sending messages or choosing response options in your chats, approving or denying tool prompts, and switching a chat's approval mode.",
         "session_approval_member_threads": "This includes your own chats with your Bots. The app can send your Bots messages in your name.",
         "session_approval_modes": "Chat approval modes it can set",
-        "revocable": "You can take this back at any time in Settings → Security → Third-party apps. The app stops working when you do.",
+        "revocable": "Remove it later in Settings → Security → Third-party apps.",
         "source": "Published at",
-        "not_reviewed": "{{productName}} lists this app but has not reviewed its code, and the name above comes from the app itself.",
-        "not_reviewed_local": "{{productName}} has not reviewed this app's code, and the name above comes from the app itself.",
+        "not_reviewed": "Not reviewed by {{productName}}.",
         "registry_community": "A community registry listed “{{app}}”. Its contributors check listings lightly, and the {{productName}} team did not vet this listing. Trust it only if you recognise it.",
         "registry_community_credentialed": "A community registry listed “{{app}}”. Its contributors check listings lightly, and the {{productName}} team did not vet this listing. {{productName}} downloads it with your saved Git sign-in, so trust it only if you recognise it.",
         "cancel": "Cancel",
@@ -2179,15 +1973,13 @@
         "working": "Trusting and enabling...",
         "failed": "Trusting “{{app}}” is what turns it on. It is now trusted, but it could not be turned on. To remove the trust, open Settings → Security → Third-party apps.",
         "failed_generic": "Trusting “{{app}}” is what turns it on. It could not be turned on, and trust was not saved.",
-        "install_outcome": "Trusting “{{app}}” does not turn it on: it installs switched off, and you turn it on from this page when you're ready.",
+        "install_outcome": "It installs switched off, and you turn it on later from its page.",
         "update_outcome": "Trusting “{{app}}” updates it: the new version replaces the one you have.",
         "local_source_switch": "“{{app}}” is installed from a folder on this computer. Trusting this repository replaces that copy with the repository version and keeps the app's data. Its trust then covers the repository instead of the folder.",
         "confirm_switch_local_source": "Trust the repository and update",
-        "install_on_cancel": "“Cancel” changes nothing: nothing is installed, and “{{app}}” is not trusted.",
         "install_on_cancel_granted": "“Cancel” keeps “{{app}}” trusted, and the install does not run again.",
         "install_failed": "“{{app}}” is now trusted, but it could not be installed. To remove the trust, open Settings → Security → Third-party apps.",
         "install_failed_generic": "“{{app}}” could not be installed, and trust was not saved.",
-        "update_on_cancel": "“Cancel” changes nothing: “{{app}}” stays as it is, on the version you have, and is not trusted.",
         "update_on_cancel_granted": "“Cancel” keeps “{{app}}” trusted, and the update does not run again; the version you have stays as it is.",
         "update_failed": "“{{app}}” is now trusted, but it could not be updated. To remove the trust, open Settings → Security → Third-party apps.",
         "update_failed_generic": "“{{app}}” could not be updated, and trust was not saved.",
@@ -2347,6 +2139,8 @@
       "agent_cycle_hint": "Next agent: Alt+Shift+A · Previous: Alt+Shift+Z",
       "agent_cycle_hint_mac": "Next agent: ⌥⇧A · Previous: ⌥⇧Z",
       "model_inherited_default": "This session runs on the default model ({{name}}). It has no model of its own, so it changes if the default does. Click to pin one.",
+      "model_set_by_agent": "This session runs on the model its agent sets ({{name}}), not on the Default Model. Click to pick one for this chat.",
+      "model_set_by_agent_mark": "agent",
       "harness_mark": "Runs on {{harness}}",
       "model_switch_applies_next_turn": "Your next message runs on the model you pick. This reply finishes on the model it started with.",
       "approve_sub_agent": "Approve sub-agent: {{name}}",
@@ -2732,6 +2526,8 @@
       "default_agent_hint": "Pre-selected for new chats created here.",
       "default_prompt": "Default first prompt",
       "default_prompt_hint": "Put in the message box of a new chat started from this folder, unsent. Subfolders don't inherit it.",
+      "chat_expiry": "Chat expiry time (hours)",
+      "chat_expiry_hint": "Whole hours (1 or more), checked hourly: a chat here idle this long moves to Older Sessions unless pinned or busy. Subfolders inherit it. Empty uses the parent folder's value, else the global setting.",
       "enter_to_submit": "Enter to submit",
       "folder_settings": "Folder settings",
       "icon": "Icon",
@@ -2808,7 +2604,9 @@
       "click_to_send_instantly_shift_click_to_add_without_sending": "Click to send instantly, Shift+Click to add to the message without sending",
       "click_to_replace_selection": "Click to replace selection",
       "click_to_replace_selection_double_click_to_send": "Click to replace selection (double-click to send)",
-      "send_now_2": "Send now: {{option}}"
+      "send_now_2": "Send now: {{option}}",
+      "action_closes_this_session": "Close session — {{label}}",
+      "action_click_again_to_close": "Click again to close — {{label}}"
     },
     "followUpCard": {
       "create_worktree_and_open_session": "Create a git worktree (a separate copy of {{path}} on its own branch) and open a new session there",
@@ -2877,6 +2675,7 @@
       "could_not_load_this_issue": "Could not load this issue",
       "description": "Description",
       "due": "Due {{time}}",
+      "fields": "Fields",
       "issue_sections": "Issue sections",
       "issues": "Issues",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "{{productName}} uses your local provider CLI to load issues.",
@@ -2938,7 +2737,7 @@
       "chat_folder_none": "Do not file runs",
       "chat_folder_description": "Put this job's chat tab under a folder in the chat sidebar, so its runs are easy to find together. Filing does not hide anything: notifications and Slack delivery are unchanged.",
       "chat_folder_hidden_in_chat": "Turn off “Hide in chat” to use this. A hidden job's runs get no chat session, so there is nothing to file. The folder you pick is kept.",
-      "chat_folder_needs_persistent_session": "Filing runs into a folder needs a persistent session. This job was created to start a fresh session every run, so there is no tab to file. That choice is made when a job is created, not on this form.",
+      "chat_folder_needs_persistent_session": "This job starts a fresh session every run and opens no chat tab, so there is nothing to file. Runs can be filed only when they open a chat tab: when a job keeps one conversation, or starts each run in a new chat.",
       "chat_folder_list_unavailable": "Could not load your chat folders, so this list is empty. Everything else on this form still saves.",
       "chat_folder_retry": "Retry",
       "chat_folder_retrying": "Retrying…",
@@ -2948,7 +2747,11 @@
       "new_chat_per_run_description": "Each run opens its own chat tab on a fresh session, so you can reply to that run alone. For jobs that run at most once a day.",
       "new_chat_per_run_keeps_one_session": "This job keeps one conversation across all its runs, so it cannot start a new chat per run. Create a new job with this switch on instead.",
       "new_chat_per_run_hidden_in_chat": "Turn off “Hide in chat” to use this. A hidden job's runs open no chat tab.",
-      "chat_folder_new_chat_per_run": "Each run opens its own chat tab, and those tabs are not filed into a folder.",
+      "chat_folder_new_chat_per_run": "Each run opens its own chat tab, and each new tab goes into the folder you pick. Chats from earlier runs stay where they are.",
+      "fresh_tab_after_close": "Reopen the chat tab empty after you close it",
+      "fresh_tab_after_close_description": "After you close this job's chat tab, the next run reopens it without the earlier messages. They are kept, and a reply in the tab still has them as context.",
+      "fresh_tab_after_close_hidden_in_chat": "Turn off “Hide in chat” to use this. A hidden job's runs open no chat tab.",
+      "fresh_tab_after_close_no_tab": "Only a job whose runs all post to one chat tab has a tab to reopen.",
       "auto_pause_after_failures": "Auto-pause after N failures in a row",
       "auto_pause_after_failures_description": "0 means never pause. From the 5th failure in a row, a job set to 0 or above 5 waits 5 minutes before its next run, doubling up to an hour.",
       "auto_pause_after_failures_invalid": "The auto-pause limit must be a whole number from 0 to 10000.",
@@ -3139,6 +2942,8 @@
       "unzip_missing_install_first": "First, install unzip. The installer needs it, and the gateway host does not have it. Use one of these commands or your system's package manager.",
       "unzip_command_debian_ubuntu": "Debian or Ubuntu",
       "unzip_command_fedora_rhel": "Fedora or RHEL",
+      "unzip_needs_administrator": "Both commands need sudo. If you cannot use sudo on this machine, ask its administrator to install unzip, then check again.",
+      "sandbox_fix_needs_administrator": "This command needs sudo, and it must run from the gateway's own account, so the service is installed for that account. If you cannot use sudo here, ask an administrator of this machine to give this account sudo rights for it. Run from their own account, it installs the service for them, not for you.",
       "install_kiro_cli_then_run_on_host": "Then run this on the {{platform}} gateway host to install Kiro CLI.",
       "setup_intro": "Get a coding agent running on the <0>{{platform}} gateway host</0>, then the dashboard will open automatically.",
       "setup_intro_unknown_platform": "Get a coding agent running on the <0>gateway host</0>, then the dashboard will open automatically.",
@@ -3208,7 +3013,13 @@
       "held_elsewhere": "{{label}} is in use by another session.",
       "unavailable": "This destination is unavailable.",
       "unknown_error": "unknown error",
-      "targets_load_failed": "Couldn’t load the channels this session can connect to."
+      "targets_load_failed": "Couldn’t load the channels this session can connect to.",
+      "discord_add_user_id": "Add your Discord user ID",
+      "discord_add_user_id_why": "Until then, messages you send in Discord, in DMs or threads, are ignored.",
+      "feishu_add_open_id": "Add your Feishu open_id",
+      "feishu_add_open_id_why": "Until then, messages you send in Feishu, in DMs or groups, are ignored.",
+      "webex_add_email": "Add your Webex email",
+      "webex_add_email_why": "Until then, messages you send in Webex, in DMs or spaces, are ignored."
     },
     "linkPreview": {
       "copied": "Copied",
@@ -3412,7 +3223,12 @@
         "relay_crew_added_body": "Open it from Remote Crews in the Crew switcher.",
         "relay_crews_available_title_one": "You have access to {{count}} Shared Crew",
         "relay_crews_available_title_other": "You have access to {{count}} Shared Crews",
-        "relay_crews_available_body": "Open them from Remote Crews in the Crew switcher."
+        "relay_crews_available_body": "Open them from Remote Crews in the Crew switcher.",
+        "crew_mode_chats_not_moved_title": "A conductor mode chat did not move",
+        "crew_mode_chats_not_moved_body": "These chats stay on their own agent instead of {{target}}: {{names}}. {{productName}} tries again after the next config change or restart.",
+        "crew_mode_agent_unusable_title": "Conductor mode agent not changed",
+        "crew_mode_agent_unusable_body": "agent.crew_mode_agent names {{configured}}, which is not an agent template ({{why}}). Conductor mode chats stay on {{fallback}} until it is installed or the setting changes.",
+        "heartbeat_result_title": "Heartbeat"
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
@@ -4062,7 +3878,11 @@
       "configured_default_marker": "Default effort",
       "slider_locked_hint": "Locked to the default. Turn the switch off to pick a level.",
       "default_with_level": "Default · {{level}}",
-      "effort_help": "Reasoning effort sets how long the model thinks before answering. Higher means more time reasoning through hard problems (slower, better answers); lower is faster. Turning off the per-session override falls back to the default in Settings → Chat, or to the model's own choice when no default is set. Only models that support reasoning effort offer this setting."
+      "effort_help": "Reasoning effort sets how long the model thinks before answering. Higher means more time reasoning through hard problems (slower, better answers); lower is faster. Turning off the per-session override falls back to the default in Settings → Chat, or to the model's own choice when no default is set. Only models that support reasoning effort offer this setting.",
+      "not_offered_runs": "{{running}} ({{level}} is not offered by this model)",
+      "not_offered_model_own": "The model decides the level ({{level}} is not offered by this model)",
+      "not_offered_short": "{{level}} not offered",
+      "model_own_short": "Model decides"
     },
     "readingWidthToggle": {
       "title_full": "Full width",
@@ -4260,7 +4080,8 @@
       "filter_refused_title_unreadable_changes": "Kiro can't show changes right now",
       "filter_refused_title_unreadable_history": "Kiro can't show history right now",
       "ask_agent_changes": "Ask the agent about the changes",
-      "ask_agent_history": "Ask the agent about the history"
+      "ask_agent_history": "Ask the agent about the history",
+      "dubious_ownership": "Git refuses this repository because another user owns it. To trust it, add the repository's root folder to Git's safe.directory setting."
     },
     "workspaceTree": {
       "status_failed": "Couldn’t read the repository status.",
@@ -4372,7 +4193,6 @@
       "show_the_exact_markdown_source": "Show the exact markdown source"
     },
     "fileMenuContributions": {
-      "app_actions": "App actions",
       "contributed_by": "App: {{app}}"
     },
     "featurePreviewIntro": {
@@ -4452,7 +4272,17 @@
       "clear_monitor": "Clear stopped monitor",
       "confirm_clear": "Clear monitor for good",
       "terminal_exits": "Restart watches the same pull request again. Clear stopped monitor removes this monitor for good and lets this session watch something else.",
-      "clear_monitor_question": "Remove this monitor for good?"
+      "restart_skips_also_wake": "Restart does not watch the other pull requests listed above.",
+      "clear_monitor_question": "Remove this monitor for good?",
+      "also_wakes_on": "Also wakes on",
+      "also_wake_states": {
+        "open": "Waiting",
+        "merged": "Merged",
+        "closed": "Closed",
+        "unreadable": "Can't be read",
+        "stopped": "Stopped with the watch"
+      },
+      "also_wake_not_delivered": "Not delivered"
     },
     "agentTemplateDetail": {
       "changes_count_one": "{{count}} change",
@@ -4480,6 +4310,10 @@
       "edition_tooltip": "This edition does not offer this setting, and an admin cannot turn it on. A change made here has no effect.",
       "edition_set_label": "Set by this edition",
       "edition_set_tooltip": "This edition sets this value, and an admin cannot change it."
+    },
+    "pierre": {
+      "code_view_load_failed": "The code view couldn't load. Check the connection to the gateway, then try again.",
+      "editor_load_failed": "The editor couldn't load. Check the connection to the gateway, then try again."
     },
     "pierreEditorImpl": {
       "highlighting_unavailable_with_reason": "Syntax highlighting is unavailable until you reload. Content remains readable. Last failure: {{classification}} (generation {{generation}}, attempt {{attempt}}): {{reason}}"
@@ -4994,6 +4828,8 @@
       "memory_delete_episode": "Delete experience",
       "memory_edit_fact": "Edit fact",
       "memory_edit_episode": "Edit experience",
+      "memory_delete_lesson": "Delete lesson",
+      "memory_edit_lesson": "Edit lesson",
       "memory_now": "Current",
       "memory_new": "New",
       "memory_last_ticked": "Decline the card to keep this one too.",
@@ -5301,6 +5137,10 @@
       "restored_last": "Stashed draft restored.",
       "restored_one": "Stashed draft restored. {{count}} draft is still stashed.",
       "restored_other": "Stashed draft restored. {{count}} drafts are still stashed.",
+      "restored_dropped_one": "Stashed draft restored without {{files}}, which can no longer be found.",
+      "restored_dropped_other": "Stashed draft restored without {{files}}, which can no longer be found.",
+      "restored_nothing_dropped_one": "{{files}} can no longer be found, so this stashed draft was removed.",
+      "restored_nothing_dropped_other": "{{files}} can no longer be found, so this stashed draft was removed.",
       "save_failed": "Couldn’t stash the draft: browser storage is full or unavailable. Your draft is still in the message input.",
       "shortcut_label": "Stash the draft, or restore it into an empty message input",
       "stashed_one": "Draft stashed. {{count}} draft is stashed; press {{chord}} in an empty message input to restore it.",
@@ -5506,27 +5346,6 @@
       "new_notifications_one": "{{count}} new notification",
       "new_notifications_other": "{{count}} new notifications"
     },
-    "useSceneInteraction": {
-      "all_slots_are_occupied": "All slots are occupied",
-      "create_a_new_chat_session_a_new_agent_joins_this": "Create a new chat session — a new agent joins this world",
-      "cron": "Cron{{detail}}",
-      "cron_running": "Cron · running",
-      "idle": "Idle",
-      "message": "Message {{name}}",
-      "message_sent": "Message sent",
-      "message_this_agent": "Message this agent…",
-      "new_session": "+ New session",
-      "recent_messages_for": "Recent messages for {{name}}",
-      "retry": "Retry",
-      "retry_sending_message": "Retry sending message",
-      "send": "Send",
-      "send_message": "Send message",
-      "sending_message": "Sending message",
-      "steer_this_agent": "Steer this agent…",
-      "subagent": "Subagent{{detail}}",
-      "summoning": "summoning…",
-      "working": "Working"
-    },
     "useSessionActions": {
       "close_confirm": {
         "title": "Close this session?",
@@ -5540,7 +5359,15 @@
         "reason_work": "It still has work running. Closing stops that work.",
         "reason_setting": "Nothing is running in it. You are asked because “{{setting}}” is turned on in Settings.",
         "actions": "The conversation and the draft in your message box are kept, and you can reopen the session later.",
-        "confirm": "Close session"
+        "confirm": "Close session",
+        "conductor_title_one": "Close this session and its {{count}} worker?",
+        "conductor_title_other": "Close this session and its {{count}} workers?",
+        "conductor_workers": "Its open workers close with it and stop what they are doing. Each one's conversation is kept in History.",
+        "conductor_confirm": "Close all",
+        "conductor_title_unknown": "Close this session and its open workers?",
+        "reason_workers_unknown": "It has open workers, which close with it.",
+        "reason_workers_one": "It has {{count}} open worker, which closes with it.",
+        "reason_workers_other": "It has {{count}} open workers, which close with it."
       },
       "reload_failed": "Session reload failed. The agent may be mid-turn or the gateway unreachable; try again when the session is idle.",
       "duplicate_unreachable": "Couldn't duplicate this session. {{productName}} couldn't be reached. Check your connection and try again.",
@@ -5733,6 +5560,7 @@
       "grants_reconsent_notice": "This version of {{name}} asks for new permissions. They stay off until you approve them.",
       "grants_reconsent_keep": "Ignore this to keep {{name}} on the permissions you already approved.",
       "grants_reconsent_undo": "After you approve, you can stop {{name}} using them by disabling it.",
+      "grants_reconsent_undo_agent_tools": "After you approve, you can turn off each tool with its own switch on this page.",
       "grants_reconsent_notice_disabled": "{{name}} is off. Turn it on, then approve these new permissions here.",
       "grant_not_approved": "not approved",
       "grants_reconsent_api": "API access: lets the app call these {{productName}} API paths with its own token.",
@@ -5752,7 +5580,15 @@
       "grants_approved": "Approved: {{entries}}. The app can use them now.",
       "grants_reconsent_browser_sites": "Browsing sites: the app's own agent can open, read, type and click on these pages in your browser, signed in as you, without asking each time.",
       "grants_reconsent_kiro_operations": "Kiro operations: the app can call these as you, with your Kiro sign-in. It gets the answers, never the sign-in.",
+      "grants_reconsent_github_cli": "gh commands: the app can have these run with your gh sign-in. It gets their output, never your token.",
+      "grants_reconsent_aws_cli": "AWS commands: the app can have these run with your AWS profiles. One that costs money runs only after you confirm that service for the account.",
       "grants_reconsent_browser_recipes": "Automatic clicks in your browser: {{productName}} makes these clicks for the app without asking the assistant.",
+      "grants_reconsent_agent_tools": "Agent tools: your agents can call these without asking each time.",
+      "agent_tool_turn_on_title": "Let your agents use {{tool}}?",
+      "agent_tool_turn_on_body": "They can call it without asking each time.",
+      "agent_tool_turn_on": "Turn on",
+      "agent_tool_change_failed": "Couldn't change {{tool}}: {{error}}",
+      "agent_tool_enable_app_first": "Enable the app to turn these on.",
       "kiro_operations_card_heading": "Kiro operations this app can call as you",
       "browser_recipes_card_heading": "Automatic clicks in your browser",
       "browser_recipes_card_note": "Only on the app's approved sites. A click that runs by itself does so while the app's media plays, for example to skip an advert.",
@@ -6420,6 +6256,13 @@
         "untracked": "Some servers are not tracked",
         "list_label": "MCP servers in this session"
       },
+      "turnClock": {
+        "running_for": "Running for {{elapsed}}",
+        "notify_offer": "Notify me when done",
+        "notify_offer_hint": "Shows a desktop notification when a chat finishes while you are away from this window.",
+        "dismiss_offer": "Don't offer again",
+        "load_failed": "The running time couldn't load. Check the connection to the gateway, then try again."
+      },
       "taskProgressBar": {
         "all_tasks_complete": "All tasks complete",
         "current_task": "Current task",
@@ -7074,6 +6917,7 @@
         "feed_lost": "Lost live updates from {{name}}.",
         "feed_lost_hint": "Updates stopped. Retry to catch up.",
         "approval_hint": "Approve runs this one command. Reject skips it; the agent continues without it.",
+        "override_hint": "A security rule blocked this command. Reject it here, or allow it on {{name}}'s own dashboard.",
         "file_on_crew": "The agent on {{name}} sent {{file}}. The file stays on {{name}}.",
         "retry": "Retry",
         "running_on_header": "On {{name}}",
@@ -7208,6 +7052,8 @@
       "mcp_session_restart_to_load": "{{name}} is missing a credential, or its credential was rejected. Once the credential works, start a new session to load {{name}}.",
       "mcp_session_started": "Started in this session",
       "mcp_sign_in_needed_single": "<name/> (an MCP server you added) needs you to sign in before its tools work in this chat. Send a message that names <name/>, such as \"Sign in to <name/>\".",
+      "mcp_sign_in_needed_menu": "Sign in",
+      "mcp_sign_in_needed_send": "Sign in to {{name}}",
       "mcp_sign_in_needed_several": "These MCP servers you added need you to sign in before their tools work in this chat: <names/>. Each one needs its own sign-in. Send a message that names it, such as \"Sign in to <first/>\".",
       "mcp_sign_in_needed_more_one": "{{count}} more",
       "mcp_sign_in_needed_more_other": "{{count}} more",
@@ -7222,6 +7068,7 @@
       "attached_file_inert": "Attached file (can't be opened here): {{path}}",
       "open_folder": "Open folder {{path}}",
       "send_failed": "Send failed",
+      "mcp_sign_in_message": "Sign in to {{name}}",
       "send_failed_connection": "Couldn't send — check your connection and try again.",
       "session_not_found": "Session \"{{name}}\" not found",
       "no_session_named": "No session is named {{name}}. Check the link, or start a new chat.",
@@ -7249,6 +7096,7 @@
       "delivery_unconfirmed_pending": "Delivery not confirmed yet.",
       "delivery_unconfirmed_resend_manually": "Delivery not confirmed yet. If no reply arrives within a minute and the message above still says it is pending, copy it and send it again. If the first send did get through, the agent receives it twice.",
       "could_not_read_file_reason": "Could not read {{path}} ({{reason}})",
+      "could_not_read_unc_path": "Could not read {{path}}: {{productName}} does not open network paths outside its own folders. For a WSL project, run {{productName}} inside WSL and open its dashboard from your Windows browser.",
       "screenshot_failed_reason": "Screenshot failed: {{reason}}",
       "snip_refused_in_embedded_pane": "Screen snip isn't available in this tab. Take a screenshot yourself and attach it.",
       "source_hosts_failed_reason": "Self-hosted GitLab and Jira links can't be opened in Changes for now: {{reason}}",
@@ -7275,6 +7123,8 @@
       "run_in_terminal_shell_alive_error": "The command wasn't sent to the new terminal, but its shell is running — the tab was left open so you can run the command there.",
       "run_in_terminal_dispatch_rolled_back_error": "The command wasn't sent to the new terminal, so that terminal was closed.",
       "delivery_removed_delivered": "A message you removed was delivered after all. Clear the composer to avoid sending it twice.",
+      "delivery_recovered_after_reload": "A message from before the page reloaded was never confirmed, so its text is back in the composer.",
+      "delivery_recovered_delivered": "A message from before the page reloaded was delivered after all. Clear the composer to avoid sending it twice.",
       "delivery_remove": "Remove message, keep the text",
       "delivery_unconfirmed_resend": "Delivery unconfirmed — resending may send it twice.",
       "delivery_unconfirmed_dismiss_note": "Your text returns to the composer, and this tab tells you if the message arrived anyway.",
@@ -7321,6 +7171,8 @@
     },
     "chatSidebar": {
       "session_already_in_another_pane": "Already open in another pane",
+      "worker_count_failed": "Couldn't read how many workers close with it.",
+      "worker_count_changed": "The number of workers that close changed. Check the list, then press Close again.",
       "no_sessions_match_folders": "No sessions match — only a folder name did",
       "history_search_failed": "Search failed. Showing title matches only.",
       "search_results_count_one": "{{count}} match, best first",
@@ -7475,7 +7327,9 @@
       "pinned_always_shown": "Pinned · always shown",
       "resume_all_filters": "Resume all filters",
       "resume_named_filter": "Resume {{filter}} filter",
+      "paused_pinned_chip_title": "Resume {{filter}} filter — pinned sessions currently follow the other filters.",
       "filter_paused_suffix": "paused",
+      "pinned_paused_suffix": "paused · pins filtered",
       "filter_chip_pause_hint": "pause",
       "filter_chip_resume_hint": "resume",
       "resume_all_interrupted_one": "{{count}} interrupted session",
@@ -8385,12 +8239,13 @@
       "details_runs_failed": "Could not read what it runs.",
       "details_runs_cut": "Part of it is too long to show.",
       "handoff_hint_staged_edits": "Apply or discard your MCP server edits to ask the agent.",
-      "why_direct": "Each chat launches its own MCP server. Turn on Share to use one for all chats.",
-      "why_stub_off": "Share is on. It takes effect when MCP sharing is on.",
+      "why_direct": "Each chat launches its own MCP server. Turn on Share to use one for all chats. Any MCP Apps it has show as plain text until Share is on.",
+      "why_stub_off": "Share is on, so it runs through the gateway, which MCP Apps need. Using one copy for all chats waits for MCP sharing to be turned on.",
       "why_private_backend": "Its env names a vault secret, so each chat launches its own MCP server.",
       "why_shared": "All new chats use one copy.",
       "why_credentials": "Hands out credentials, so each chat launches its own MCP server.",
       "why_no_stdio": "It has no stdio pipe, so each chat connects on its own.",
+      "why_session_label": "It asks for the chat's session label, which a shared backend can't carry, so each chat runs its own copy.",
       "why_roots": "It starts in each chat's folder, so each chat runs its own copy.",
       "stub_error_cwd_roots": "{{name}} starts in each chat's folder, so each chat runs its own copy. If it doesn't use the folder, choose “Allow sharing (it doesn't use the folder)”.",
       "cwd_roots_not_used": "Allow sharing (it doesn't use the folder)",
@@ -8426,8 +8281,8 @@
       "reload_confirm_title_other": "Reload {{count}} chats?",
       "review_title_one": "Share this server across chats?",
       "review_title_other": "Share these servers across chats?",
-      "confirm_will_share_one": "Sharing then runs {{count}} server as one copy for all your chats, outside each chat's sandbox.",
-      "confirm_will_share_other": "Sharing then runs {{count}} servers as one copy each for all your chats, outside each chat's sandbox.",
+      "confirm_will_share_one": "Sharing then runs {{count}} server as one copy for all your chats, outside each chat's sandbox. Outside the sandbox, a shared server can read and change your files, like a program you start yourself.",
+      "confirm_will_share_other": "Sharing then runs {{count}} servers as one copy each for all your chats, outside each chat's sandbox. Outside the sandbox, a shared server can read and change your files, like a program you start yourself.",
       "review_approved": "Shared",
       "review_skipped": "Not shared",
       "review_skip": "Don't share",
@@ -8444,7 +8299,6 @@
       "stop_sharing": "Don't share this server",
       "footprint_failed": "Could not read how much memory MCP servers use.",
       "footprint_owner_only": "Memory figures are visible to the crew owner only.",
-      "share_risk": "Outside the sandbox, a shared server can read and change your files, like a program you start yourself.",
       "cwd_question_title": "Share {{name}} across chats?",
       "cwd_question_help": "A shared server starts once, in one folder, for all chats. Servers that call an online service, like Slack or Jira, can be shared. Servers designed to be folder specific, like git or file search, may read the wrong project.",
       "cwd_question_keep": "Keep one per chat",
@@ -8663,6 +8517,10 @@
         "scope_switch_pending_off": "{{label}}: turns off when you press Apply (click to revert)",
         "all_off": "All off",
         "all_off_help": "Turn off the {{productName}} switch of every server listed, then Apply. Servers built into {{productName}} stay on.",
+        "all_on": "All on",
+        "all_on_none": "Nothing here for All on to turn back on.",
+        "all_on_help": "Turns back on servers you switched off here, and undoes an All off you haven't applied yet. New installs stay off.",
+        "switch_all": "Switch all",
         "disabled_count_one": "{{count}} disabled",
         "disabled_count_other": "{{count}} disabled",
         "temp_refusal_sealed": "Declared {{key}}={{path}} was ignored because it is inside the read-only runtime folder. The probe used the managed temp folder instead.",
@@ -8685,9 +8543,9 @@
         "consolidated_sessions_skipped_other": "Summarized {{succeeded}}/{{total}} sessions — {{count}} private sessions skipped ({{modes}})",
         "consolidated_sessions_skipped_mode": "Summarized {{succeeded}}/{{total}} sessions ({{skipped}} skipped: {{mode}})",
         "consolidate_failed_summary": "The server rejected a summarize request — its reply, which calls this operation \"consolidation\", is shown below; the other sessions were not affected. Press Summarize now to retry.",
-        "consolidate_failed_session_one": "{{count}} failed session: <session>{{session}}</session>",
-        "consolidate_failed_session_other": "{{count}} failed sessions, the first: <session>{{session}}</session>",
-        "consolidate_failed_reply": "Server's reply: <reply>{{reply}}</reply>",
+        "consolidate_failed_session_one": "{{count}} failed session: <session/>",
+        "consolidate_failed_session_other": "{{count}} failed sessions, the first: <session/>",
+        "consolidate_failed_reply": "Server's reply: <reply/>",
         "consolidate_list_failed": "Could not list the sessions to summarize",
         "consolidate_list_failed_summary": "The server did not answer the request for the list of sessions, so nothing was summarized. Press Summarize now to retry.",
         "controls_how_conversation_history_is_consolidate": "Controls how conversation history is summarized into memory.",
@@ -8843,7 +8701,27 @@
         "sort_default": "Default order",
         "sort_most_used": "Most used",
         "sort_recently_used": "Recently used",
-        "sort_newest_first": "Newest first"
+        "sort_newest_first": "Newest first",
+        "related_skills": "Related skills",
+        "audit_find_overlapping_skills": "Find overlapping skills",
+        "audit_duplicate": "Duplicate",
+        "audit_subsumed": "Covered by a live skill",
+        "audit_covers_candidate": "Covers this candidate",
+        "audit_overlapping": "Overlapping",
+        "audit_similarity": "{{percent}} similar",
+        "audit_more_items_one": "+{{count}} more",
+        "audit_more_items_other": "+{{count}} more",
+        "audit_more_skills_one": "+{{count}} skill not compared",
+        "audit_more_skills_other": "+{{count}} skills not compared",
+        "audit_more_relations_one": "+{{count}} relationship not shown",
+        "audit_more_relations_other": "+{{count}} relationships not shown",
+        "audit_member_missing": "That skill is no longer in this list. Refresh and try again.",
+        "audit_member_draft_open": "Save or cancel your open skill draft first, then pick another skill.",
+        "audit_loading": "Comparing pending candidates with live skills…",
+        "audit_empty": "No overlapping skills.",
+        "audit_modal_title": "Overlapping skills",
+        "audit_pending_badge": "Pending",
+        "audit_related_failed": "Could not check related skills."
       },
       "steeringTab": {
         "delete_confirm": "Delete “{{path}}”?",
@@ -8892,8 +8770,9 @@
         "network_error_during_preview": "Network error during preview",
         "mode": "Mode",
         "export_apps_not_included": "This export doesn't include these apps or their data: {{names}}. On the other machine, install them again or turn them back on; their data stays on this one.",
-        "export_templates_not_included": "This export doesn't include the agent templates your crews use: {{names}}. Copy them from ~/.kiro/agents to the same folder on the other machine.",
-        "import_templates_missing": "Some crews use an agent template this machine doesn't have (crew → template): {{crews}}. Copy the missing templates into ~/.kiro/agents before you use these crews.",
+        "export_templates_not_included": "This export doesn't include the agent templates your crews use: {{names}}. Copy them from {{folder}} to the agents folder on the other machine.",
+        "export_templates_not_asked_for": "This export doesn't include the agent templates your crews use: {{names}}. To bring them, turn on “Include agent templates” and export again, or copy them from {{folder}} to the agents folder on the other machine.",
+        "import_templates_missing": "Some crews use an agent template this machine doesn't have (crew → template): {{crews}}. Copy the missing templates into {{folder}} before you use these crews.",
         "import_apps_missing": "These apps from the other machine aren't set up here: {{names}}. Install them again or turn them on; the archive doesn't include any app data.",
         "import_apps_unlisted": "Apps from the other machine that the archive doesn't list, so they weren't checked here: {{number}}.",
         "import_items_refused": "Some items could not be imported and were left unchanged: {{names}}.",
@@ -8979,7 +8858,7 @@
         "model_auto_title": "Model: auto (backend default)",
         "title": "Custom agents",
         "new_template": "New custom agent",
-        "new_template_intro": "Saved to ~/.kiro/agents/<name>.json and offered in the chat picker right away. Nothing is enrolled as a bot.",
+        "new_template_intro": "Saved to {{folder}}/<name>.json and offered in the chat picker right away. Nothing is enrolled as a bot.",
         "read_only_lead_package": "From a package",
         "read_only_lead_runtime": "Built in",
         "read_only_lead_markdown": "Markdown file",
@@ -9026,7 +8905,7 @@
         "duplicate_to_edit": "Duplicate to edit",
         "duplicate_title": "Duplicate {{name}}",
         "delete": "Delete",
-        "delete_confirm": "Delete the custom agent “{{name}}”? Nothing points at it any more, so only its file is removed from ~/.kiro/agents; chats that used it keep their history.",
+        "delete_confirm": "Delete the custom agent “{{name}}”? Nothing points at it any more, so only its file is removed from “{{folder}}”; chats that used it keep their history.",
         "cannot_delete_title": "Can’t delete {{name}} yet",
         "cannot_delete_body_one": "{{count}} thing still points at this custom agent. Rebind or remove it first — deleting underneath it would leave sessions that cannot start.",
         "cannot_delete_body_other": "{{count}} things still point at this custom agent. Rebind or remove them first — deleting underneath them would leave sessions that cannot start.",
@@ -9124,14 +9003,14 @@
         "default_template_overridden_file": "File: {{path}}",
         "default_template_saved": "Saved",
         "unlisted_title": "Files not shown",
-        "unlisted_hint": "These files in ~/.kiro/agents are not in the list, yet each one still takes its file name (without .json or .md), so no new custom agent can use that name. Fix, rename or delete a file to free its name.",
+        "unlisted_hint": "These files in {{folder}} are not in the list, yet each one still takes its file name (without .json or .md), so no new custom agent can use that name. Fix, rename or delete a file to free its name.",
         "unlisted_reason_unreadable": "Cannot be read as an agent spec: it does not parse, has a field of the wrong type, is too large, or is a link that is not followed.",
         "unlisted_reason_duplicate": "Declares the name “{{name}}”, which “{{file}}” already uses, so only that file is listed.",
-        "unlisted_by_hand": "Rename or delete this file in ~/.kiro/agents to free its name.",
+        "unlisted_by_hand": "Rename or delete this file in {{folder}} to free its name.",
         "unlisted_delete_aria": "Delete “{{file}}”",
         "unlisted_delete_confirm": "Delete the file “{{file}}”?",
-        "unlisted_delete_confirm_body": "It is removed from ~/.kiro/agents and a backup ending in .bak stays beside it, so its name becomes free for a new custom agent.",
-        "unlisted_delete_confirm_body_duplicate": "It is removed from ~/.kiro/agents and a backup ending in .bak stays beside it. “{{file}}” and the “{{name}}” agent stay as they are, and the name “{{stem}}” becomes free for a new custom agent.",
+        "unlisted_delete_confirm_body": "It is removed from “{{folder}}” and a backup ending in .bak stays beside it, so its name becomes free for a new custom agent.",
+        "unlisted_delete_confirm_body_duplicate": "It is removed from “{{folder}}” and a backup ending in .bak stays beside it. “{{file}}” and the “{{name}}” agent stay as they are, and the name “{{stem}}” becomes free for a new custom agent.",
         "unlisted_delete_button": "Delete file",
         "err_name_taken_unlisted": "That name is taken by the file “{{file}}”, which the list does not show. Free it under Files not shown on this tab.",
         "err_name_taken_listed": "That name is taken by the file “{{file}}”, which the list shows as “{{name}}” because that is the name it declares. Change the name inside the file, or choose another name."
@@ -9203,81 +9082,6 @@
       "remote_artifact_2": "Remote artifact · {{provider}}",
       "remote_artifact_3": "Remote artifact: {{name}}",
       "show_comments": "Show comments"
-    },
-    "scenes": {
-      "config": {
-        "office_label": "Office",
-        "office_desc": "Classic pixel office",
-        "panda_label": "Panda Den",
-        "panda_desc": "Bamboo forest workspace, all pandas",
-        "neural_label": "Neural Net",
-        "neural_desc": "Constellation map",
-        "wizard_label": "Wizard Tower",
-        "wizard_desc": "Alchemy lab",
-        "underwater_label": "Deep Lab",
-        "underwater_desc": "Underwater station",
-        "mission_label": "Mission Control",
-        "mission_desc": "NASA ops center",
-        "serengeti_label": "Watering Hole",
-        "serengeti_desc": "Serengeti savanna with giraffes, warthogs, and elephants",
-        "ghost_label": "Kiro Haunt",
-        "ghost_desc": "Kiro ghosts in hats, glasses, and capes"
-      },
-      "ghostScene": {
-        "kiro_ghost_haunt_animation": "Kiro ghost haunt animation",
-        "kiro_ghost_haunt_text_overlay": "Kiro ghost haunt text overlay",
-        "friendly_hauntings_only": "friendly hauntings only",
-        "kiro_haunt": "Kiro Haunt"
-      },
-      "missionControl": {
-        "missionControlScene": {
-          "mission_control_scene": "Mission control scene",
-          "lv_level_title": "Lv.{{level}} {{title}}"
-        }
-      },
-      "neuralConstellationScene": {
-        "active": "active",
-        "idle": "idle",
-        "neural_constellation_animation": "Neural constellation animation",
-        "neural_constellation_text_overlay": "Neural constellation text overlay",
-        "neural_network": "Neural Network"
-      },
-      "officeScene": {
-        "active": "Active",
-        "agent_office": "Agent Office",
-        "done": "Done",
-        "headquarters": "headquarters",
-        "no_tasks": "No tasks",
-        "office_scene": "Office scene",
-        "office_scene_labels": "Office scene labels",
-        "to_do": "To Do"
-      },
-      "pandaOfficeScene": {
-        "panda_office_scene": "Panda office scene",
-        "panda_office_scene_labels": "Panda office scene labels",
-        "panda_den": "🐼 Panda Den"
-      },
-      "underwaterLabScene": {
-        "deep_sea_lab": "Deep Sea Lab",
-        "research_station": "research station",
-        "underwater_lab_scene": "Underwater lab scene",
-        "underwater_lab_scene_labels": "Underwater lab scene labels"
-      },
-      "wateringHoleScene": {
-        "on_the_savanna": "{{n}}/{{total}} on the savanna",
-        "watering_hole": "Watering Hole",
-        "watering_hole_scene": "Watering hole scene",
-        "watering_hole_scene_labels": "Watering hole scene labels"
-      },
-      "wizardTowerScene": {
-        "arcane_academy": "Arcane Academy",
-        "casting": "casting",
-        "empty": "empty",
-        "i_see": "I see!",
-        "resting": "resting",
-        "wizard_tower_scene": "Wizard tower scene",
-        "wizard_tower_spell_text": "Wizard tower spell text"
-      }
     },
     "schedulePage": {
       "batch_delete_failed": "Batch delete failed",
@@ -9394,8 +9198,16 @@
       "backing_off_after_n_failures_one": "Delayed until {{time}} · {{count}} failure in a row",
       "backing_off_after_n_failures_other": "Delayed until {{time}} · {{count}} failures in a row",
       "backoff_ends_on_success": "A successful run ends the delay.",
+      "never_runs": "Never runs",
+      "never_runs_hint": "This schedule matches no calendar date (such as Feb 30), so the job never runs. Edit the job and pick a schedule that runs.",
+      "never_runs_note": "No date matches · edit the schedule",
       "full_run_text_load_failed": "Couldn't load the full text of the last run, so the text below may be cut short. The job's settings are not affected.",
-      "jobs_table": "Scheduled jobs"
+      "jobs_table": "Scheduled jobs",
+      "waiting_starts_by": "Waiting, starts by {{time}}",
+      "waiting_to_start_hint": "This run has not started yet. A repeating job starts at a random time after its scheduled time, so that jobs do not all start at once.",
+      "cancel_waiting_run": "Cancel this run before it starts",
+      "waiting_to_start": "Waiting",
+      "starts_by": "Starts by {{time}}"
     },
     "servicesTab": {
       "channels": "Messaging Channels",
@@ -9589,6 +9401,7 @@
         "armed_run_this_to_install": "To install v{{version}}, run this on the gateway host.",
         "armed_run_this_to_switch": "To switch to v{{version}}, run this on the gateway host.",
         "restart_stops_replies": "Replies in progress stop.",
+        "restart_loads_waiting_update": "Restarting loads the update that is already set or installed. Active sessions briefly disconnect.",
         "applying_restart_note": "The new version is installed beside the running one and starts the next time you restart the gateway; this page keeps working.",
         "restart_to_use_version": "Restart to use v{{version}}",
         "armed_why_host": "Only someone on the gateway host can approve this update. Once it is approved, progress appears here."
@@ -9647,18 +9460,12 @@
       "computerUsePanel": {
         "computer_use_lets_the_agent_read_any_app_window": "Computer use lets the agent read any app window and send clicks and keystrokes into it. Most clicks are delivered straight to the app and leave your pointer alone, but the agent can ask to move the real pointer when a target needs it. Password fields are never read; nothing else limits which apps it may drive.",
         "computer_use_not_available": "Computer use is not available on {{platform}}.",
-        "could_not_check": "Could not check",
         "could_not_save_computer_use_settings": "Could not save computer-use settings.",
         "draw_a_cursor_that_glides_to_each_target_and_pul": "Draw a cursor that glides to each target and pulses when it clicks, so you can follow along on screen. Purely visual — it changes nothing about what the agent is allowed to do, and it only appears for clicks that move the real pointer.",
-        "granted": "Granted",
         "how_many_controls_one_window_reading_returns_a_w": "How many controls one window reading returns. A window with more than this gets truncated, and the agent is told so. Raise it for dense apps (a spreadsheet, an IDE); lower it to spend fewer tokens per reading.",
-        "how_much_of_a_window_the_agent_reads_at_once_the": "How much of a window the agent reads at once. These are cost and speed dials, not security settings — every value stays within a built-in ceiling. Leave them alone unless a window is too large to read in one pass, or screenshots feel slow.",
         "longest_edge_of_the_screenshot_in_pixels_smaller": "Longest edge of the screenshot, in pixels. Smaller is cheaper and faster to read; larger keeps small text legible if the agent has to fall back to the image.",
         "macos_only": "macOS only",
-        "not_applicable": "Not applicable",
-        "not_detected": "Not detected",
         "not_detected_does_not_always_mean_unavailable_ma": "Not detected does not always mean unavailable — macOS attributes a permission grant to the process that launched {{productName}}, not to {{productName}} itself.",
-        "open_system_settings_for": "Open System Settings for {{label}}",
         "takes_focus_and_cursor": "Focus + cursor",
         "on_windows_keystrokes_take_your_keyboard_focus": "On Windows, keystrokes take your keyboard focus and coordinate clicks move your real cursor — there is no per-app input route on this platform.",
         "the_app_lists_in_computer_use_json_could_not_be": "The app lists in computer_use.json could not be read, so they are shown empty here. The agent still refuses every action that depends on them until the file is valid JSON.",
@@ -9702,6 +9509,7 @@
         "remove": "Remove {{name}}",
         "save_failed_is_the_gateway_running": "Save failed. Is the gateway running?",
         "save_slack_settings": "Save Slack settings",
+        "switches_save_note": "Switches are saved when you flip them. This button saves everything else.",
         "saved": "Saved.",
         "saved_restart_the_gateway_to_apply": "Saved. Restart the gateway to apply.",
         "saving": "Saving…",
@@ -9772,8 +9580,12 @@
           "agent_hint": "Pick Inherited to use the folder's agent, else Slack's.",
           "agent_none": "Inherited",
           "conductor_mode": "Always use conductor mode",
-          "conductor_mode_desc": "Every new code channel starts on {{agent}}, which plans the work and hands it to helper agents. This overrides the default agent and the folder's agent.",
-          "conductor_mode_hint": "Channels already running keep their agent. A conductor hands work to helper agents, so turn on “Let code channels start helper agents” too.",
+          "conductor_mode_desc": "Every new Slack thread starts as a Conductor thread, and every new code channel starts on {{agent}}, which plans the work and hands it to helper agents.",
+          "conductor_mode_choices_desc": "Pick what starts in conductor mode. Your pick is saved at once. Code channels: a new code channel starts on {{agent}}, which plans the work and hands it to helper agents. Threads: a new Slack thread starts as a Conductor thread.",
+          "conductor_mode_hint": "A thread starts as a Conductor thread only where `!conductor` works for its sender: Conductor threads must be on (slack.thread_conductor), and a public channel also needs slack.thread_conductor_public_channels. Otherwise it starts as a normal chat. A new code channel also needs “Let code channels start helper agents”, and this overrides its default agent and its folder's agent. Threads and channels already running keep what they have.",
+          "conductor_mode_off": "Off",
+          "conductor_mode_code_only": "Code channels only",
+          "conductor_mode_everywhere": "Threads and code channels",
           "conductor_mode_helpers_off": "Helper agents are off, so the conductor can't hand out work. Turn on <toggle>Let code channels start helper agents</toggle> under Code channels on this page.",
           "conductor_mode_overlay_unreadable": "Off: {{path}} can't be read, so this switch is off and can't be changed here. Fix that file, then restart {{productName}}.",
           "agent_conductor_note": "Always use conductor mode picks the agent while it is on. Your choice here is kept for when you turn it off.",
@@ -9828,8 +9640,6 @@
           "detail_token_type": "Slack refused this kind of token for Agent sessions. Paste the app's bot token (it starts with xoxb-, under OAuth & Permissions in your app's Slack settings) in Slack bot token at the top of this page, then select Check again.",
           "detail_check_failed": "Slack could not be reached to check the app. Select Check again to retry.",
           "status_load_failed": "Could not check the installed Slack app. Check again in a moment.",
-          "pending_save": "Save your Slack settings to apply these changes to the generated manifest. The lines below show what saving adds; the steps to update your Slack app appear once it is saved.",
-          "after_save": "after you save",
           "missing": "missing",
           "lines_features": "Features",
           "lines_scopes": "Scopes",
@@ -10115,14 +9925,15 @@
         "fallback_auto": "Auto (recommended)",
         "failed_to_save_fallback_model": "Failed to save fallback model",
         "refusal_fallback": "Content-filter fallback",
-        "refusal_fallback_desc": "When your current model's content filter declines a message, retry it once on this model. Your primary model returns on the next message.",
-        "refusal_fallback_same_model_note": "Choosing the same model as your default model turns the automatic retry off, since retrying the same model hits the same filter.",
+        "refusal_fallback_desc": "When your current model's content filter declines a message, retry it once on this model. Your primary model returns on the next message. Choosing the same model as your default model turns the automatic retry off, since retrying the same model hits the same filter.",
         "refusal_fallback_model": "Content-filter fallback model",
         "refusal_fallback_auto_hint": "Auto retries on the model the provider suggests in its refusal, when it names one. The retry is announced in chat. Disabled shows the refusal as before.",
         "refusal_fallback_auto": "Auto (model named in the refusal)",
         "failed_to_save_refusal_fallback_model": "Failed to save content-filter fallback model",
         "session_card_source_links": "PR and Issue Chips on Session Cards",
         "session_card_source_links_desc": "Show a chip on each session's sidebar card for every pull request, merge request and issue mentioned in that session. Turning it off also stops the periodic provider calls that keep those chips up to date.",
+        "compact_session_cards": "Title-Only Session Cards",
+        "compact_session_cards_desc": "Show only each session title in the sidebar. This hides metadata, activity previews, and linked source chips.",
         "failed_to_load_tips_preference": "Failed to load tips preference.",
         "feature_videos": "Feature Videos",
         "feature_videos_cached": "Saved on this device: {{cached}} of {{total}} · release {{release}}",
@@ -10458,7 +10269,7 @@
         "custom_sound_choose_where": "Choose where it plays in Per-category sounds",
         "custom_sound_kind_file": "File",
         "custom_sound_kind_tones": "Tones",
-        "channel_tip_agent": "When an agent sends you a message or alert outside a chat, and for general {{productName}} notices, such as an expired tool approval, an available update, or sessions moved to History.",
+        "channel_tip_agent": "When an agent sends you a message or alert outside a chat, and for general {{productName}} notices, such as an expired tool approval or sessions moved to History.",
         "channel_tip_approval": "When an agent is stopped until you approve a tool it wants to use.",
         "channel_tip_cron": "When a scheduled job finishes or fails. If it keeps giving the same result or error, each repeat is still noted here, marked as a repeat.",
         "channel_tip_heartbeat": "When a heartbeat task (a background task the agent checks on a timer) finishes. Tasks still in progress stay quiet. Also when {{productName}} restarts after it stopped responding.",
@@ -10472,6 +10283,8 @@
         "channel_tip_terminal": "When a terminal tab's shell exits with an error or is killed. The tab closes, so the exit code is kept here.",
         "channel_tip_member": "When a bot replies to you in its own chat. Quiet by default: no sound or banner.",
         "channel_tip_apps": "When a newer version of an app you installed is published. You hear about each version once.",
+        "channel_update": "{{productName}} updates",
+        "channel_tip_update": "When a {{productName}} update needs a step from you to apply or finish it, or an agent asks you to approve one.",
         "channel_tip_turn": "When a chat stops with an error you need to act on, such as a provider outage or rate limit, a refused reply, or a lost connection. Chats an app runs are not included.",
         "channel_memory": "Repeated failures",
         "channel_tip_memory": "Once a week, when an agent tool failure kept coming back. Only if you turned on the weekly note in Memory.",
@@ -10574,6 +10387,7 @@
         "posture_pinned": "{{members}} · posture pinned",
         "profile_2": "profile",
         "security_deep_dive": "Security Deep Dive",
+        "security_model": "Security Model",
         "security_module_spec": "Security Module Spec",
         "show_pattern": "Show pattern",
         "standard": "Standard",
@@ -10892,7 +10706,7 @@
         "status_unavailable_provider": "unavailable",
         "unavailable_provider_off": "Voice is on, but the provider is set to Off, so nothing is listening. Pick another provider from the Provider menu below.",
         "unavailable_extra_missing": "The voice packages are not installed in the gateway's Python environment.",
-        "unavailable_no_wheel": "There is no prebuilt speech recogniser for this platform. Install a C++ compiler and CMake, then reinstall the voice packages.",
+        "unavailable_no_wheel": "There is no prebuilt speech recogniser for this computer. Pick \"Transcribe (AWS)\" as the provider (your audio goes to AWS and is billed to your AWS account), or turn voice off. Installed {{productName}} with pip rather than the desktop app? You can instead install a C++ compiler and CMake, then reinstall the voice packages.",
         "unavailable_import_failed": "The speech recogniser is installed but could not be loaded on this machine.",
         "unavailable_unsupported_cpu": "The speech recogniser can't run on this computer's processor, so it is not loaded. Pick \"Transcribe (AWS)\" in the Provider menu below (your audio goes to AWS and is billed to your AWS account), or switch off \"Enabled\" above. Installed {{productName}} with pip rather than the desktop app? You can instead rebuild the recogniser from source on this machine.",
         "unavailable_load_crashed": "The last attempt to load the speech model crashed {{productName}}, so it is not loaded again until the voice packages are reinstalled. Reinstall the voice packages, or pick another provider or Off from the Provider menu below.",
@@ -10930,6 +10744,7 @@
         "active": "Active",
         "jwt_required": "<strong>Microsoft Teams needs the PyJWT dependency.</strong> Inbound Bot Framework requests carry a signed token that has to be validated, so the channel refuses to start without it. If you have just installed it, restart the gateway to load it.",
         "microsoft_app_id": "Microsoft App ID",
+        "public_host_required_detail": "<strong>Requires a public HTTPS URL.</strong> Teams delivers messages by calling this endpoint from the internet, so a <localhost/> or SSH-tunneled address won't work. Expose the gateway with a tunnel (ngrok / cloudflared) or a reverse proxy, then use that public host as <host/> above. Unlike Slack, the Bot Framework has no outbound-only mode.",
         "needs_setup": "Needs setup",
         "not_active": "Not active",
         "save_failed_is_the_gateway_running": "Save failed. Is the gateway running?",
@@ -11131,6 +10946,11 @@
         "invite_pending": "Invite links appear here once the bot is connected.",
         "invite_threads": "Invite with thread access",
         "invite_title": "Add the bot to a server",
+        "message_content_off_dm_only": "<mono>Message Content Intent</mono> is off. DMs work without it. Turn it on in the Developer Portal (<mono>Bot</mono> page, <mono>Privileged Gateway Intents</mono>) before you allow a server thread or channel.",
+        "message_content_off_needed": "<mono>Message Content Intent</mono> is off, so the bot reads nothing in the server threads and channels you allowed. Turn it on in the Developer Portal on the <mono>Bot</mono> page, under <mono>Privileged Gateway Intents</mono>. Then save these settings again.",
+        "message_content_on": "<mono>Message Content Intent</mono> is on.",
+        "message_content_open_bot_page": "Open the Bot page",
+        "message_content_unknown": "Couldn't check Message Content Intent ({{error}}). If messages in server threads arrive empty, turn it on in the Developer Portal on the Bot page, under Privileged Gateway Intents.",
         "open_developer_portal": "Open Developer Portal",
         "reactions_description": "Mark your message with an emoji for the phase the agent is in (queued → thinking → coding → done). Off leaves your message unmarked.",
         "reactions_label": "Phase reactions",
@@ -11396,16 +11216,6 @@
         "lts_note": "This install is on the LTS line. LTS has its own version numbers and updates only from the LTS channel, so open-source releases with higher numbers are a separate line, not updates for it. This build carries no release notes for LTS versions."
       }
     },
-    "worldsPage": {
-      "hide_controls": "Hide controls",
-      "show_controls": "Show controls",
-      "scene_label": "Scene"
-    },
-    "worldsPopout": {
-      "hide_controls": "Hide controls",
-      "show_controls": "Show controls",
-      "scene_label": "Scene"
-    },
     "developer": {
       "featurePreviewsTab": {
         "chat_on_a_crew": "Chat on a crew",
@@ -11662,6 +11472,7 @@
       "kiroSignInCard": {
         "checking": "Checking sign-in…",
         "signed_in_with": "Signed in with {{provider}}",
+        "profile_location": "Kiro is set up in AWS account {{account}}, Region {{region}}.",
         "access_token_expires": "Access token expires {{when}} ({{at}}).",
         "sign_in_expired": "Sign-in expired.",
         "sign_in_expired_body": "Sign in again to resume sessions and agent work.",
@@ -11673,6 +11484,11 @@
         "signed_in_body_no_refresh": "Agents run as this Kiro account. This sign-in has no refresh token, so it cannot renew itself — sign in again before it expires.",
         "search_label": "Sign out or switch Kiro account",
         "search_description": "Log out of the Kiro sign-in your agents use, or sign in with another account.",
+        "api_key_ignored": "KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set <settingRef/> to true and restart {{productName}}.",
+        "api_key_sign_in_wins": "Your Kiro sign-in is used instead of KIRO_API_KEY.",
+        "api_key_in_use_title": "Running on KIRO_API_KEY",
+        "api_key_in_use_body": "Kiro Agent signs in with the KIRO_API_KEY set on this machine. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead.",
+        "api_key_in_use_stop": "To stop using the key, set <settingRef/> to false and restart {{productName}}.",
         "using_kiro_cli_title": "Using your Kiro CLI sign-in",
         "using_kiro_cli_body": "Kiro Agent runs as the account Kiro CLI is signed in to: {{account}}. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead.",
         "using_kiro_cli_body_moves": "Kiro Agent runs as the account Kiro CLI is signed in to: {{account}}. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead, and new chats move to the built-in engine.",

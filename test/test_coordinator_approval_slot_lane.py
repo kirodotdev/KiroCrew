@@ -90,6 +90,28 @@ def test_projection_reads_coordinator_record_for_this_slot() -> None:
     assert payload["waiting_for_input"] is False
 
 
+def test_projection_carries_the_first_use_aws_mark_from_either_registry() -> None:
+    # A form that relays the card reads the mark here: it shows the card's text
+    # beside its approving choice, or offers none.
+    slot = _ChatSlot("parent")
+    slot._coordinator_approvals = lambda key: [
+        {**_record("req-8", key), "instance": "inst-8", "aws_first_use": "1"}
+    ]
+    assert slot.to_dict()["pending_approval_info"]["aws_first_use"] == "1"
+
+    own = _ChatSlot("own")
+    meta = json.dumps({"tool_input": "card text", "request_id": "r1", "aws_first_use": "1"})
+    row = own.append("permission", "Ask for AWS access", meta)
+    loop = asyncio.new_event_loop()
+    try:
+        own.register_approval("r1", loop.create_future(), row)
+        info = own.to_dict()["pending_approval_info"]
+    finally:
+        loop.close()
+    assert info["origin"] == "native"
+    assert info["aws_first_use"] == "1"
+
+
 def test_projection_names_the_coordinator_request_instance() -> None:
     # The id is the caller's and recurs; a client decides through the slot and
     # this instance, so a stale card cannot decide a later request under the id.

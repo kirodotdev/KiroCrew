@@ -3,6 +3,8 @@
 The launch-approval hash (``_admit_launch``) and the card's entry guard
 (``launch_resolve.matches_entry``) expand the declared env only to fingerprint
 it; both must name the server in the unset-placeholder warning, never ``None``.
+A rewrite pass that expands the env for the hash and again for the sidecar
+reports the placeholder once.
 """
 
 from __future__ import annotations
@@ -42,6 +44,29 @@ def test_a_refused_launch_names_the_server_in_the_unset_warning(tmp_path, monkey
     assert approvals.refused
     lines = _unset_lines(caplog)
     assert lines and all("'srv'" in m for m in lines), lines
+
+
+def test_an_approved_launch_reports_an_unset_placeholder_once(tmp_path, monkeypatch, caplog):
+    from kiro_crew.mcp_gateway import rewriter
+
+    monkeypatch.delenv(_VAR, raising=False)
+    mod = _approval_module()
+    stem = mod.target_stem("srv")
+    approvals = mod.LaunchApprovals()
+    approvals.approved[stem] = {mod.launch_fingerprint(_APPROVED_CMD, [], _ENV)}
+    # An unset placeholder stays literal, so the expanded env is the declared one.
+    approvals.approved_pairs[stem] = {
+        mod.launch_pair(rewriter.hash_command(_APPROVED_CMD, []), mod.env_fingerprint(_ENV))
+    }
+    _write_agent(
+        tmp_path / "agents", {"srv": {"command": _APPROVED_CMD, "args": [], "env": dict(_ENV)}}
+    )
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
+        _rewrite(tmp_path, frozenset({"srv"}), approvals)
+
+    assert approvals.refused == {}
+    lines = _unset_lines(caplog)
+    assert len(lines) == 1 and "'srv'" in lines[0], lines
 
 
 def test_the_entry_guard_names_the_server_in_the_unset_warning(monkeypatch, caplog):

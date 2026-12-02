@@ -1026,10 +1026,13 @@ def _collapse_doc(store, loser: DocRef, winner: DocRef) -> None:
                 continue
             if not ids or not set(ids) & set(loser.item_ids):
                 continue
+            # The row takes the hash of the items it gave up, which is what its claim
+            # is matched by: a row can name its items under another hash (a kept read).
             store.db.execute(
                 f"UPDATE {table} SET status = 'deduped', item_ids = '[]', "  # noqa: S608
-                "merged_into_source_id = ? WHERE source_id = ? AND slug = ?",
-                (winner.source_id, loser.source_id, r["slug"]))
+                "merged_into_source_id = ?, content_hash = COALESCE(?, content_hash) "
+                "WHERE source_id = ? AND slug = ?",
+                (winner.source_id, loser.content_hash, loser.source_id, r["slug"]))
     store.db.commit()
     if _source_is_now_empty(store, loser.source_id):
         store.delete_source_cascade(loser.source_id)

@@ -1,12 +1,12 @@
 /**
  * `containedSelectionRange` — the containment predicate shared by the chat
- * selection toolbar, the user bubble's copy interceptor, and the spec-builder
- * document pane (#7891).
+ * selection toolbar, the user bubble's copy interceptor, and the artifact
+ * comment surfaces (#7891).
  *
  * The predicate exists because `range.commonAncestorContainer` is hoisted OUT of
  * the container when a browser normalizes a multi-click selection of the
- * container's first or last block to a boundary point just outside it. Each of
- * the three consumers wires the helper into its own surface and pins the
+ * container's first or last block to a boundary point just outside it. Each
+ * consumer wires the helper into its own surface and pins the
  * user-visible symptom; this file pins the contract itself, including the two
  * branches no single consumer exercises alone: the identity fast path and the
  * O(1) rejection tier that must run before any stringification.
