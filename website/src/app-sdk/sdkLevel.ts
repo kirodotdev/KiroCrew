@@ -140,5 +140,10 @@
  * read-only), granted by `permissions.hostData`. The dashboard lists the entries at the
  * trust prompt and holds an added one on the app's page; a page gains nothing at that
  * level.
+ *
+ * Level 40 adds the backend's `ctx.chat_launch.prepare`, which readies the chat a
+ * page's `createChat` then opens: its declared folder, and the check of a pooled turn
+ * the gateway recorded as the app's own. `createChat` gains `resume`, that checked
+ * record's id, which the create alone applies to the new chat it makes.
  */
-export const APP_SDK_LEVEL = 39
+export const APP_SDK_LEVEL = 40

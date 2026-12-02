@@ -1389,6 +1389,11 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"backend/review.py": "def f(ctx):\n    return ctx.turns.pool(\n"},
             {"ctx.turns.pool": 38},
         ),
+        (
+            {},
+            {"backend/followup.py": "async def f(ctx):\n    await ctx.chat_launch.prepare('k')\n"},
+            {"ctx.chat_launch": 40},
+        ),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),
         (
             {},

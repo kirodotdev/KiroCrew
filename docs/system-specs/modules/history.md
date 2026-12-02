@@ -74,8 +74,8 @@ served from its owner for the two globals an owner rebinds at run time). A few
 members with real bodies stay on the class too: `init`, `has_log`, `has_messages`,
 `listing_has_messages`, `indexed_has_messages`, `listing_identities`, `session_mtime`,
 `_cache_key_identities`,
-`delete_session` (with its durable-vouch cleanup), `delete_memory_consolidation_session`
-and `get_unconsolidated`. `get_unconsolidated` stays only because the derivation-seam
+`delete_session` (with its durable-vouch cleanup), `delete_if_metadata_only`,
+`delete_memory_consolidation_session` and `get_unconsolidated`. `get_unconsolidated` stays only because the derivation-seam
 fence's `PLAIN_READS` list keys on its name, so new consolidation-progress work goes to
 `history_marker.py`, not beside it. The rest
 lives in flat `history_*.py` siblings of the facade, not in a package: the
@@ -1133,6 +1133,13 @@ side is the irreversible false positive, which nothing undoes.
   reversible, while deleting a successor's state is not. The teardown contract
   is specified in [session.md](session.md) under **Permanent history deletion
   keeps ownership exact**.
+- `delete_if_metadata_only(key, guard)` — `delete_session`, only while the
+  transcript is one metadata line that `guard` accepts, all read under the
+  transcript lock: a file holding any message row, an unreadable line, or a line
+  `guard` refuses is kept (False). For a create withdrawing the record line it wrote
+  (`dashboard/app_chat_launch_resume._roll_back`, app-kit-platform §44), which a
+  plain delete could not tell from a conversation another writer started on the file
+  meanwhile; that rollback holds the key's `delete_in_flight_window` around it.
 - `delete_in_flight_window(key)` / `delete_in_flight(key)` — process-local
   marker for a permanent delete in progress, keyed by store directory and
   transcript lock stem (every spelling of one session shares it). Non-blocking,

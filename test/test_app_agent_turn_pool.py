@@ -3,8 +3,8 @@
 A pooled task takes the level-2 turn's whole path (the spawn ceiling, the hook gate,
 admission), and adds only what these tests pin: a work dir inside the app's own data
 directory and nowhere else, a model and effort checked before a session opens, a
-redacted tool feed, one per-app bound under the host's ceiling, and a session ended with
-the task.
+redacted tool feed, one per-app bound under the host's ceiling, a session ended with
+the task, and a transcript kept only as the gateway's own record (level 40).
 
 Every manager here is a recorder; no real session, provider or gate runs.
 """
@@ -22,7 +22,7 @@ import pytest
 
 from kiro_crew import llm_helpers
 from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_RESULT, AcpEvent
-from kiro_crew.apps import agent_turn_pool, agent_turn_sdk, spawn_sdk
+from kiro_crew.apps import agent_turn_pool, agent_turn_sdk, app_turn_transcripts, spawn_sdk
 from kiro_crew.apps.agent_turn_pool import (
     DEFAULT_MAX_CONCURRENT,
     MAX_CONCURRENT_CEILING,
@@ -41,8 +41,28 @@ APP = "pool-probe"
 _BOUND = 30.0
 
 
+class _SessionClient:
+    """The ACP session provider an ``AcpProvider`` holds as ``client``: it owns the switch."""
+
+    def __init__(self) -> None:
+        self.kept: list[bool] = []
+
+    def set_keep_transcript(self, value: bool) -> None:
+        self.kept.append(value)
+
+
 class _Provider:
-    """The provider a session hands out; only its cancellation is read."""
+    """Shaped like ``AcpProvider``: no ``set_keep_transcript`` of its own."""
+
+    def __init__(self, cwd: str = "", memory_mode: str = "persistent") -> None:
+        self.cwd = cwd
+        self.memory_mode = memory_mode
+        self.client = _SessionClient()
+        self.session_id = ""
+
+    @property
+    def kept(self) -> list[bool]:
+        return self.client.kept
 
     async def cancel(self, *, wait_ack_timeout: float = 0.0) -> str:
         return "acked"
@@ -63,10 +83,18 @@ class _Manager:
         self.opened.append({"key": key, "agent": agent, **kwargs})
         self.agents[key] = agent or ""
         self.sids[key] = f"sid-{len(self.sids) + 1}"
+        # The live id the provider reports for the session it runs.
+        self.provider.session_id = self.sids[key]
         return self.provider, True, False
 
     def get_agent(self, key: str) -> str:
         return self.agents.get(key, "")
+
+    def mapped_sid(self, key: str) -> str:
+        return self.sids.get(key, "")
+
+    def conversation_provider(self, key: str) -> str:
+        return "acp"
 
     def release(self, key: str) -> None:
         self.events.append(("release", key))
@@ -147,6 +175,18 @@ def admitted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return calls
 
 
+@pytest.fixture
+def recorded(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+
+    def _record(app: str, **fields: Any) -> str:
+        rows.append({"app": app, **fields})
+        return "a" * 32
+
+    monkeypatch.setattr(app_turn_transcripts, "record", _record)
+    return rows
+
+
 def _sdk(manager: Any, data_dir: Path | None) -> AgentTurnSDK:
     return AgentTurnSDK(APP, lambda: manager, lambda: None, data_dir=data_dir)
 
@@ -168,7 +208,7 @@ def test_a_task_runs_on_a_session_of_its_own_and_ends_it(tmp_path, streamed, adm
         pool.run("review", agent="a1", work_dir=work, model="auto", effort="high", label="review")
     )
 
-    assert answer.reply == "reply"
+    assert answer.reply == "reply" and answer.resume == ""
     (opened,) = manager.opened
     key = opened["key"]
     assert key.startswith(f"{APP}-review-") and len(key) == len(f"{APP}-review-") + 32
@@ -194,16 +234,17 @@ def test_an_unset_model_effort_and_work_dir_open_the_session_default(tmp_path, s
     assert set(manager.opened[0]) == {"key", "agent", "crew_agent", "owning_app"}
 
 
-def test_a_failed_task_still_ends_its_session(tmp_path, monkeypatch, admitted):
+def test_a_failed_task_still_ends_its_session(tmp_path, monkeypatch, admitted, recorded):
     async def _boom(provider: Any, message: str, **kwargs: Any) -> str:
         raise RuntimeError("turn failed")
 
     monkeypatch.setattr(llm_helpers, "stream_and_collect", _boom)
     manager = _Manager()
     with pytest.raises(RuntimeError, match="turn failed"):
-        _run(_sdk(manager, tmp_path).pool().run("x", agent="a1"))
+        _run(_sdk(manager, tmp_path).pool().run("x", agent="a1", keep_transcript=True))
     key = manager.opened[0]["key"]
     assert manager.events[-1] == ("destroy", key)
+    assert recorded == [] and manager.provider.kept == []
 
 
 def test_the_spawn_ceiling_refuses_before_a_session_opens(
@@ -517,3 +558,99 @@ def test_a_failing_callback_never_fails_the_task(tmp_path, monkeypatch, admitted
     assert (
         _run(_sdk(_Manager(), tmp_path).pool().run("x", agent="a1", on_event=_bad)).reply == "reply"
     )
+
+
+# ── a kept transcript is the gateway's record (level 40) ──────────────────────
+
+
+def test_a_kept_task_records_the_managers_own_session(tmp_path, streamed, admitted, recorded):
+    provider = _Provider(cwd=str(tmp_path))
+    manager = _Manager(provider)
+    answer = _run(_sdk(manager, tmp_path).pool().run("x", agent="a1", keep_transcript=True))
+
+    assert answer.resume == "a" * 32
+    assert provider.kept == [True]
+    assert recorded == [
+        {"app": APP, "sid": "sid-1", "provider": "acp", "cwd": str(tmp_path), "agent": "a1"}
+    ]
+    # Kept before the session ends, so the record never names a deleted transcript.
+    assert manager.events[-1][0] == "destroy"
+
+
+def test_a_kept_tasks_reply_reaches_the_app_masked(tmp_path, monkeypatch, admitted, recorded):
+    """Keeping the transcript hands back the same reply: the turn's own masked one."""
+    secret = github_classic()
+
+    async def _stream(provider: Any, message: str, **_kw: Any) -> str:
+        return f"the token is {secret}"
+
+    monkeypatch.setattr(llm_helpers, "stream_and_collect", _stream)
+    provider = _Provider(cwd=str(tmp_path))
+    pool = _sdk(_Manager(provider), tmp_path).pool()
+    answer = _run(pool.run("x", agent="a1", keep_transcript=True))
+
+    assert answer.resume == "a" * 32 and provider.kept == [True]
+    assert secret not in answer.reply and answer.reply.startswith("the token is ")
+
+
+def test_a_provider_with_no_switch_still_records_the_session(
+    tmp_path, streamed, admitted, recorded
+):
+    provider = _Provider()
+    provider.client = object()  # type: ignore[assignment]
+    answer = _run(
+        _sdk(_Manager(provider), tmp_path).pool().run("x", agent="a1", keep_transcript=True)
+    )
+    assert answer.resume == "a" * 32 and len(recorded) == 1
+
+
+def test_a_session_outside_the_persistent_mode_records_nothing(
+    tmp_path, streamed, admitted, recorded
+):
+    manager = _Manager(_Provider(memory_mode="temporary"))
+    answer = _run(_sdk(manager, tmp_path).pool().run("x", agent="a1", keep_transcript=True))
+    assert answer.resume == "" and recorded == [] and manager.provider.kept == []
+
+
+def test_a_discarded_id_the_map_still_answers_is_never_recorded(
+    tmp_path, monkeypatch, streamed, admitted, recorded
+):
+    manager = _Manager()
+    real_open = manager.get_or_create
+
+    async def _open(key: str, agent: str | None = None, **kwargs: Any) -> Any:
+        opened = await real_open(key, agent=agent, **kwargs)
+        manager.provider.session_id = ""  # the session holds no live conversation
+        return opened
+
+    monkeypatch.setattr(manager, "get_or_create", _open)
+    # ``mapped_sid`` keeps answering the emptied conversation from ``discarded_sid``.
+    monkeypatch.setattr(manager, "mapped_sid", lambda key: "sid-discarded")
+    answer = _run(_sdk(manager, tmp_path).pool().run("x", agent="a1", keep_transcript=True))
+    assert answer.resume == "" and recorded == []
+
+
+def test_a_session_on_another_harness_records_nothing(tmp_path, streamed, admitted, recorded):
+    manager = _Manager()
+    manager.conversation_provider = lambda key: "claude"  # type: ignore[method-assign]
+    answer = _run(_sdk(manager, tmp_path).pool().run("x", agent="a1", keep_transcript=True))
+    assert answer.resume == "" and recorded == [] and manager.provider.kept == []
+
+
+def test_a_task_not_asked_to_stay_resumable_records_nothing(tmp_path, streamed, admitted, recorded):
+    manager = _Manager()
+    assert _run(_sdk(manager, tmp_path).pool().run("x", agent="a1")).resume == ""
+    assert recorded == [] and manager.provider.kept == []
+
+
+def test_a_record_write_that_fails_loses_the_resume_not_the_task(
+    tmp_path, monkeypatch, streamed, admitted
+):
+    def _disk_full(app: str, **fields: Any) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(app_turn_transcripts, "record", _disk_full)
+    manager = _Manager()
+    answer = _run(_sdk(manager, tmp_path).pool().run("x", agent="a1", keep_transcript=True))
+    assert answer.reply == "reply" and answer.resume == ""
+    assert manager.events[-1][0] == "destroy"

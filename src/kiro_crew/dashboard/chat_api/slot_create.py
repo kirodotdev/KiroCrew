@@ -755,10 +755,10 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 return denied
         if "app_launch" in body:
             # The key may have taken another slot during the awaits above; checked
-            # again with none between this and the mint.
+            # again with none between this and the mint (and a resume's rollback armed).
             from kiro_crew.dashboard.app_chat_launch import live_slot_refusal
 
-            launch_refused = live_slot_refusal(body, state, _requested_key)
+            launch_refused = live_slot_refusal(request, body, state, _requested_key, creation_stack)
             if launch_refused is not None:
                 return launch_refused
         is_new_slot = not _requested_key or _requested_key not in state._slots
@@ -1088,18 +1088,14 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         if not slot.project:
             slot.project = await _birth_default_project(cfg, workspace)
         # A person's create on an app's page names that app (the app SDK's client adds
-        # it). Only a first line this create writes records it, ahead of the owner's
-        # selection record below, which writes a line of its own; so uninstalling the
-        # app drops the resume pointer of a conversation its page began, a key already
-        # on disk stays the person's, and the record grants the app nothing.
+        # it) on the first line this create writes, ahead of the owner's selection record
+        # below (``app_chat_launch_resume.record_launched_slot`` says why).
         from kiro_crew.apps.manifest import app_name_error
+        from kiro_crew.dashboard import app_chat_launch_resume as launch_resume
 
         embed_app = body.get("embed_app") if is_new_slot and not request_app else None
         if isinstance(embed_app, str) and not app_name_error(embed_app):
-            from kiro_crew.history_schema import EMBED_APP_META_KEY
-            from kiro_crew.shared_crew.host_hooks import ensure_slot_recorded
-
-            if not await ensure_slot_recorded(state, slot, extra={EMBED_APP_META_KEY: embed_app}):
+            if not await launch_resume.record_launched_slot(request, state, slot, embed_app):
                 if not _retract_failed_newborn(state, slot):
                     slot._dirty = True
                 return web.json_response(
@@ -1351,6 +1347,10 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     },
                     status=503,
                 )
+        if (unsaved := await launch_resume.seed_launched_resume(request, state, slot)) is not None:
+            if is_new_slot and _retract_failed_newborn(state, slot):
+                await drained_to_thread(restore_agent_selection, assignment_key, selection_change)
+            return unsaved
         if folder_applied:
             # Past the last step that can refuse the create, so the folder's
             # un-hide and claim are written only for a create that stands. A

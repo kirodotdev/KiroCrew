@@ -152,6 +152,12 @@ with a `403` whose body carries `app_chat_launch_refused`:
   only when you create one.
 - `folderId`: the id of a folder named your declared `folder`, to file the chat in.
 - `memoryMode`: one of your declared `memoryModes`; `'persistent'` when omitted.
+- `resume` (level 40): the id your backend's
+  [`ctx.chat_launch.prepare`](#chat-launch-ctxchat_launch) answered, so the NEW chat
+  starts from that pooled turn of your app's. It is applied only to a chat this create
+  makes, in persistent memory, and a key that holds anything (a chat, a saved
+  conversation, a running session) is refused; send it only when your backend got one,
+  since an older host refuses the field.
 
 The chat is the person's: it records no owning app and runs under their own approval
 rules, exactly like one they opened. `createChat` does not navigate; pass the key to
@@ -2987,10 +2993,44 @@ print(done.reply)
 | `model` | `""` (the session's default) or a model id the person chose, in the shape every spawn surface accepts; never pick a model id yourself |
 | `effort` | `""` (the default) or one of `low`, `medium`, `high`, `xhigh`, `max` |
 | `on_event` | Called with a `TurnEvent(kind="tool", title, step)` for each tool the agent calls: the title through the credential redactor and cut to 200 characters, never the tool's input or output. An awaitable it returns is awaited for at most 5 seconds; an exception it raises is ignored |
+| `keep_transcript` | Level 40. `True` keeps the task's transcript when it answers, and the gateway records it as your app's own turn: `PooledTurn.resume` is that record's id, for [`ctx.chat_launch.prepare`](#chat-launch-ctxchat_launch). Only a persistent Kiro CLI session is kept; anything else, or a failed record write, answers `resume=""` and never fails the task |
 
-It returns a `PooledTurn(reply)`. A malformed `label`, `model` or `effort`
+It returns a `PooledTurn(reply, resume)`, `resume` being `""` unless the task kept its
+transcript. A malformed `label`, `model` or `effort`
 raises `ValueError`, and a refused `work_dir` or agent `AgentTurnRefused`; each refusal
 leaves a Security Event Log row.
+
+### Chat launch (`ctx.chat_launch`)
+
+Present (level 40) when your manifest declares a well-formed `permissions.chatLaunch`, and
+`None` otherwise; read it with `getattr(ctx, "chat_launch", None)`. `await
+ctx.chat_launch.prepare(key, resume="")` readies the chat your page's
+[`createChat`](#app-sdk-hooks-dashboard-ui) is about to open, and writes nothing to any
+conversation:
+
+```python
+done = await pool.run(prompt, agent="reviewer", keep_transcript=True)
+...
+prepared = await ctx.chat_launch.prepare(f"notes-followup-{run_id}", resume=done.resume)
+# Hand prepared.key, prepared.agent, prepared.folder_id and prepared.resume to the page,
+# which sends them to createChat({ slotKey, agent, folderId, resume }).
+```
+
+It checks the key as the create does (your `keyPrefix`, slot-key form, held by no other
+app), finds or makes your declared `folder` (never one in a Bot's home), and with `resume`
+checks that the id names a turn the gateway recorded for your app, of one of your declared
+agents, whose transcript is still on disk, and that the key holds nothing: no chat, saved
+conversation or running session. It returns `PreparedLaunch(key, folder_id, agent,
+resume)`, `agent` and `resume` the recorded turn's (empty without a resume). A refusal
+raises `ChatLaunchRefused` (a `PermissionError` whose `code` is `not_declared`,
+`prefix_shared`, `bad_key`, `key_taken`, `gateway_unavailable`, `agent_not_declared`,
+`transcript_gone`, `not_recorded`, `ownership_unreadable` or `ownership_corrupt`) and
+leaves a Security Event Log row. The create checks it all again and is the only step that
+seeds the new chat, saved before the chat's first message can read it. A record resumes
+one chat: the create that applies it uses it up, and a create that fails gives it back, so
+to reopen that chat later send `createChat` with the same key and no `resume`. A session
+id you or your agent name is never a resume: only the gateway's record of your own pooled
+turn is.
 
 ### Chat slots (`ctx.chat_slots`)
 
@@ -3585,8 +3625,9 @@ loops (`update` on the [chat slots'](#chat-slots-ctxchat_slots) `nudges()` view)
 [`ctx.auto_approve.holds`](#worker-auto-approve-ctxauto_approve), and level 38 adds
 [`ctx.turns.pool`](#a-bounded-pool-of-tasks-ctxturnspool-level-38), and level 39 adds the
 [profile registry](#profile-registry-ctxaws_profiles) and the
-[artifact library](#artifact-library-ctxartifact_library) behind `permissions.hostData`;
-each level
+[artifact library](#artifact-library-ctxartifact_library) behind `permissions.hostData`, and level 40 adds
+[`ctx.chat_launch`](#chat-launch-ctxchat_launch), the pool's `keep_transcript` and
+`createChat`'s `resume`; each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one

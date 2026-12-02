@@ -230,6 +230,12 @@ the owner's enable: ``ctx.aws_profiles``, the deploy profile registry read
 (``awsProfiles.read``) and edited under the registry's own lock (``awsProfiles.edit``);
 and ``ctx.artifact_library``, the person's artifact library listed and read, read-only,
 every read through a pinned, no-follow open (``artifacts.read``).
+
+Level 40 adds ``ctx.chat_launch`` for an app that declares ``permissions.chatLaunch``:
+``prepare`` finds or makes the declared folder and checks a resume of a transcript the
+gateway recorded as the app's own pooled turn (``pool.run(..., keep_transcript=True)``,
+whose ``PooledTurn.resume`` names that record), and the page's create carries the
+checked id as ``resume``, which the create alone applies, only to a new chat it makes.
 """
 
-APP_SDK_LEVEL = 39
+APP_SDK_LEVEL = 40
