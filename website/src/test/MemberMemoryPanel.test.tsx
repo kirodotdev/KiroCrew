@@ -209,6 +209,18 @@ describe('private member memory lifecycle', () => {
     expect(screen.queryByRole('menuitem', { name: i18nT('memoryPage.copy_from') })).toBeNull()
   })
 
+  it.each([
+    ['a bot-owned store', 2, ''],
+    ['Global memory', 0, '_legacy'],
+    ['a named store with no owner', 1, '_legacy'],
+  ] as const)('asks for the Profile and Recovery hints that fit %s', async (_case, row, suffix) => {
+    renderWithProviders(<MemberMemoryPanel store={stores[row].name} summary={stores[row]} />)
+    pressMouse(await screen.findByRole('tab', { name: i18nT('memoryV2.tab_profile') }), { button: 0, ctrlKey: false })
+    expect(await screen.findByText(i18nT(`memoryV2.profile_hint${suffix}`))).toBeVisible()
+    pressMouse(screen.getByRole('tab', { name: i18nT('memoryV2.tab_recovery') }), { button: 0, ctrlKey: false })
+    expect(await screen.findByText(i18nT(`memoryV2.recovery_hint${suffix}`))).toBeVisible()
+  })
+
   it('names a named store with no owner by its declared name and offers no copy action', async () => {
     window.history.replaceState({}, '', `/settings/memory?store=${LEGACY_STORE}`)
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
