@@ -1320,7 +1320,7 @@ components:
               type: string
         answerable_by_you:
           type: boolean
-          description: 'Proposed amendment, 2026-12-01, waiting for a maintainer''s sign-off: whether the caller,
+          description: 'Amendment, 2026-12-01, accepted by a maintainer on 2026-12-02: whether the caller,
             as the person or app this credential stands for, can answer this approval now, through any route.
             For the owner it is true while the approval is pending; the owner answers through POST
             /v1/crew/owner/approvals/{approval_id}/decision.'

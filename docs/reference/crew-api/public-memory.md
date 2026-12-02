@@ -15,7 +15,7 @@ Memory recall (off by default).
 | Stability | stable |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `memory:read`. The app also needs the entitlement `memory.read` and `memory.global`. |
 
-Needs the entitlements memory.read and memory.global, the scope memory:read and the grant's memory_global=true. A third party can read only Global memory, so without memory.global the answer is 403 entitlement_required with entitlement memory.global in the error body; with both entitlements but memory_global off on the grant, 403 insufficient_scope. A Bot's private memory is never readable. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway.
+Needs the entitlements memory.read and memory.global, the scope memory:read and the grant's memory_global=true. Recall reads only Global memory, so without memory.global the answer is 403 entitlement_required with entitlement memory.global in the error body; with both entitlements but memory_global off on the grant, 403 insufficient_scope. Recall never reads a Bot's private memory. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway.
 
 Request headers:
 
