@@ -8666,7 +8666,9 @@ library read-only (§55);
 level 40 adds `ctx.chat_launch`, whose `prepare` makes the declared folder and checks a
 resume of a transcript the gateway recorded as the app's own pooled turn
 (`keep_transcript`), and the `resume` the page's create carries, which the create alone
-applies to the new chat it makes (§44).
+applies to the new chat it makes (§44);
+level 41 adds `ctx.host_exports`, redacted copies of the person's data the gateway makes into
+the app's own `exports` folder, behind three more `permissions.hostData` entries (§55).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -14363,10 +14365,11 @@ a declared permission shown at install. `permissions.hostData` is that shape.
 
 **Declared, shown at install, checked on every call.** `permissions.hostData` is a list of
 entries from the frozen table in `apps/host_data_grants.py`: `awsProfiles.read`,
-`awsProfiles.edit` and `artifacts.read`. An entry off the table, a repeat, or anything but a
+`awsProfiles.edit`, `artifacts.read`, and at level 40 `export.snapshot`, `export.sessions` and
+`export.conversations`. An entry off the table, a repeat, or anything but a
 list of strings fails validation (`host_data_errors`). `ctx.aws_profiles` is `None` unless
 the manifest declares an `awsProfiles.*` entry, and `ctx.artifact_library` unless it
-declares `artifacts.read`. The trust prompt lists each declared entry in plain words in its
+declares `artifacts.read`, and `ctx.host_exports` unless it declares an `export.*` entry. The trust prompt lists each declared entry in plain words in its
 own box (`trust-host-data`), a store entry discloses the list before install, and the CLI
 install summary prints each under a `Your data:` line. Each entry is an entry of the
 `hostData` grant family (`point_grants`, explicit-only), staged like `kiroOperations`: an
@@ -14381,8 +14384,9 @@ A refusal raises `HostDataRefused` having read or written nothing. Every call wr
 exactly one Security Event Log row however it leaves, caller `app:<name>`, source
 `app_context`, naming the operation and a count, never a profile name: the row is written
 by `host_data_grants.admitted` and nowhere else, as `allowed`, a denial with its reason, a
-mapped outcome (`not_found` for a missing artifact) or `error` with the exception's class. An adopted former built-in may declare only
-the entries its wheel copy declares (E9), so the AWS Control wheel copy declares all three.
+mapped outcome (`not_found` for a missing artifact) or `error` with the exception's class.
+An adopted former built-in may declare only the entries its wheel copy declares (E9), so
+the AWS Control wheel copy declares all six.
 
 **The profile registry (`ctx.aws_profiles`, `apps/aws_profiles_sdk.py`).** `awsProfiles.read`
 gives `registry()` (each entry's name, region and the AWS account id it was last verified
@@ -14429,9 +14433,54 @@ credential scan before an upload stays the app's. The grant reaches every artifa
 person's library, not only ones the app made, and the trust prompt, the store disclosure and
 the CLI summary each say so in those words.
 
-**Level 39.** `permissions.hostData`, `ctx.aws_profiles` and `ctx.artifact_library` are the
-level's; `scripts/adoption_pin.py` counts the key and both context names at 39. Neither seam
-has a backend SDK spelling: the app that needs them runs its routes in the gateway.
+**The host-run exports (`ctx.host_exports`, `apps/host_exports_sdk.py`, level 40).** The
+AWS Control app's backups archive the data-home snapshot, every chat session and kiro-cli's
+conversation store, which it built by private name (`snapshot.snapshot_main`,
+`snapshot.prepare_redacted_copy`, `config.paths.data_home`, `kiro_sessions_dir`,
+`identity_stores`, `hooks.emit_internal_read_audit`). The ruling's shape is that the gateway
+makes each copy, redacts it before it is written, and writes it into the app's own data
+folder. Three more `hostData` entries give it: `export.snapshot` is `snapshot()`, the
+snapshot `kirocrew snapshot` builds, then always redacted by the snapshot format's own egress
+pass (`snapshot.redacted_bundle_copy`: credentials and exfiltration URLs through the
+tool-output redactor's shared pair, the signing key and salt dropped, and a file that cannot
+be shown clean refuses the whole export as `redaction_failed`, its message naming the files
+and no remedy: the upload's advice, `--components` and the backup directory's switch, is
+added only on the upload path, `_redacted_upload_copy`), whatever the operator's upload
+switch says. The snapshot's own unredacted staging tree is made inside the export's own masked
+staging directory (`snapshot_main(scratch_dir=...)`), so it goes when the export's does. A snapshot that fails or raises is `snapshot_failed`; where the snapshot
+cannot stage through descriptors (Windows) it refuses, as `kirocrew snapshot` does without
+`--allow-unpinned-staging`, and so does the export. `export.sessions` is `sessions(cli=False, conversations=False)`, the
+gateway's chat transcripts under `crew/` and, with `cli`, kiro-cli's session files under
+`cli/`: a descriptor-pinned, no-follow walk (a link, a hard link, a FIFO, a file past 64 MiB
+and a tree past 32 levels left out and counted), each file UTF-8 text and redacted
+(`security.redact`) before it is archived, a member name the redactor would change left out;
+a platform without the pinned walk refuses (`unsupported_platform`), as the built-in's
+sessions backup did on Windows, an archive that cannot be built is `build_failed`, and one
+with no file in it `nothing_to_export`. `export.conversations` lets `sessions(conversations=True)`
+add kiro-cli's conversation tables under `conversations/` (`apps/host_export_conversations.py`):
+the store at a fixed, home-anchored location only (a relocated or linked one is skipped with
+a reason), read read-only under one snapshot, the two allowlisted tables copied into a fresh
+database with every text cell redacted and every cell bounded, under core's own
+credential-read audit row (`apps.host_export.conversations` in `hooks._AUDIT_ONLY_READ_IDS`),
+fail-closed when the audit cannot be recorded; the answer's `conversationsSkipped` names why
+they were not carried. Each archive is built in the gateway's masked staging root
+(`deploy.transfer_staging`), which no sandbox and no app path reaches, and only the finished,
+redacted archive is copied out, into `<data_dir>/exports/` (`apps/host_export_output.py`): the
+data folder pinned by its resolved path, `exports` opened through that pin refusing a link
+or junction, and the file created exclusive and no-follow through the `exports` pin, under a
+name the gateway chooses; a failed copy removes the partial file. The app names no path, and
+no export's unredacted bytes ever sit in the app's folder. Each call answers the file's name,
+path, size and SHA-256. Each call writes exactly one row through `host_data_grants.admitted`:
+allowed, a denial with its reason (an absent `export.conversations` too, naming that entry),
+or `error` for a call that fails before it is refused, such as staging that cannot be made;
+a refusal writes nothing into the app's folder. The snapshot leaves `apps/` out, so an
+export is never swept into the next one.
+
+**Levels 39 and 40.** `permissions.hostData`, `ctx.aws_profiles` and `ctx.artifact_library`
+are level 39's, and `ctx.host_exports` with the three `export.*` entries level 40's;
+`scripts/adoption_pin.py` counts the key at 39 (40 when it names an `export.*` entry), both
+level 39 context names at 39 and `ctx.host_exports` at 40. None has a backend SDK spelling:
+the app that needs them runs its routes in the gateway.
 
 `test/test_app_host_data.py` pins the declaration (validation, the context attributes, the
 staged family and the app row, an entry an update added held for the owner), the grant on
@@ -14445,11 +14494,18 @@ profile when it cannot, and re-points the default), the library (the list and a 
 link at the slug, a hard-linked or linked `meta.json`, a linked `current.html`, a record
 under another slug; no store write on any read; a file-backed artifact's live content and
 its snapshot fallback), and the install surfaces (the CLI summary, the store disclosure, E9
-and the pin tool at 39). `website/src/test/TrustAppModalHostData.test.tsx` pins the trust
-prompt box and the app page's held entry.
+and the pin tool at 39 and 40). `test/test_app_host_exports.py` pins the exports: each entry's
+grant; the snapshot always redacted, a redaction that cannot complete refusing with nothing
+written; the sessions walk leaving out a link, a hard link, a non-UTF-8 file and a name the
+redactor changes, and redacting every file; the conversation tables carried redacted under
+the audit, a relocated or linked store skipped, an unrecorded audit dropping them; and the
+writer refusing a linked `exports` folder and an existing name, and removing a partial file.
+`website/src/test/TrustAppModalHostData.test.tsx` pins the trust prompt box and the app
+page's held entry.
 
 Writers: `apps/host_data_grants.py`, `apps/aws_profiles_sdk.py`,
-`apps/artifact_library_sdk.py`, `apps/context.py`, `apps/point_grants.py`,
+`apps/artifact_library_sdk.py`, `apps/host_exports_sdk.py`, `apps/host_export_output.py`,
+`apps/host_export_conversations.py`, `snapshot.py`, `hooks.py`, `apps/context.py`, `apps/point_grants.py`,
 `apps/manifest_sections.py`, `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/manager_lookup.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`.
 
