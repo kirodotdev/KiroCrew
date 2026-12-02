@@ -60,6 +60,14 @@ With ``--check-body`` it also reads the PR body the skill writes --
   no script to run from the base). A miss prints CI's message and is exit 26. The
   three ``HARVEST_*`` patterns are that step's; a test fails if the workflow's change.
 
+* **Real-machine verification.** When the base's PR template carries a
+  ``## Real-machine verification`` section, the body's section must hold one of the two
+  forms testing-conventions defines: an ``N/A -- <why>`` line, or a ``Machine:``,
+  ``Before (...):``, ``After (...):`` and ``Cleanup:`` line each. A missing or empty section,
+  the template's comment left as it is, or a "Not run" note is exit 27. Whether the
+  output really shows red then green is the reviewers' call; this checks only that the
+  run was recorded. A base whose template has no such section skips it.
+
 A branch title git cannot read is exit 2 from the three checks that need it (sibling
 sweep, proof line, Pattern harvest), never a skip or an exemption.
 
@@ -78,6 +86,7 @@ Exit:   0 printed / body passes | 20 unaccounted area(s) | 21 What changed too l
         24 Proof line missing, malformed or stale (when enforced) |
         25 a Gate proof: line the recorded proof contradicts |
         26 Pattern harvest heading or line missing on a fix/revert |
+        27 Real-machine verification section missing, empty or not filled in |
         2 environment error
 """
 
@@ -162,6 +171,18 @@ PROVE_RECORD = "prepare-pr-prove.json"
 HARVEST_TITLE_RE = r"^(fix|revert)([(!:]|$)"
 HARVEST_HEADING_RE = r"^##+ *Pattern harvest"
 HARVEST_LINE_RE = r"^ *(Rule candidate|Not generalizable) *:"
+
+# The Real-machine verification section, read from the base's PR template; the
+# template's own comment shows the lines. A test pins each label to the template.
+PR_TEMPLATE = ".github/PULL_REQUEST_TEMPLATE.md"
+RMV_HEADING = "## Real-machine verification"
+RMV_LABELS = ("Machine", "Before", "After", "Cleanup")
+# A line that starts with the label, in a list item or in bold if need be:
+# "- **Before (main ab12):** `cmd` -> x". Text between the label and its colon (the sha)
+# is allowed, and the output may sit on the same line or in a block below it.
+_RMV_LINE = r"^[ \t]*(?:[-*+][ \t]+)?\**{}\b[^:\n]*:"
+_RMV_NA_RE = re.compile(r"\AN/A[ \t]*(?:--|\u2014|\u2013|:)[ \t]*\S", re.IGNORECASE)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 
 # Bare file names that appear in many places at once; naming one of these does
 # not tell the reader WHICH one changed, so it never satisfies the accounting.
@@ -578,6 +599,57 @@ def harvest_check(body, base):
     return 0
 
 
+def real_machine_problem(body):
+    """What is wrong with ``body``'s Real-machine verification section, or None.
+
+    Fenced blocks and HTML comments are dropped first, so the template's commented
+    example lines, or a heading quoted in a fence, never count as a record.
+    """
+    text = _HTML_COMMENT_RE.sub("", _review_contract().drop_fenced_blocks(body))
+    m = re.search(
+        r"^ {0,3}" + re.escape(RMV_HEADING) + r"[^\n]*\n?(.*?)(?=^ {0,3}#{1,2}[ \t]|\Z)",
+        text,
+        re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    )
+    if not m:
+        return "no '{}' section".format(RMV_HEADING)
+    section = m.group(1).strip()
+    if not section:
+        return "the section is empty"
+    if _RMV_NA_RE.match(section):
+        return None
+    missing = [
+        label
+        for label in RMV_LABELS
+        if not re.search(_RMV_LINE.format(re.escape(label)), section, re.MULTILINE)
+    ]
+    if missing:
+        return "no {} line".format(", ".join(label + ":" for label in missing))
+    return None
+
+
+def real_machine_check(body, base):
+    """Return 27 when the body's Real-machine verification section is not filled in, else 0.
+
+    Applies only when the base's PR template carries the section; another repo skips it.
+    """
+    rc, template, _ = run(["git", "show", "{}:{}".format(remote_ref(base), PR_TEMPLATE)])
+    if rc != 0 or not re.search(
+        r"^" + re.escape(RMV_HEADING), template, re.IGNORECASE | re.MULTILINE
+    ):
+        return 0
+    problem = real_machine_problem(body)
+    if problem is None:
+        return 0
+    print(
+        "REAL-MACHINE VERIFICATION: {} - run the loop in testing-conventions "
+        "(Real-machine verification) and record Machine, Before, After and Cleanup, or "
+        "write 'N/A -- <what in the diff runs nothing>'. No machine to run it on is a "
+        "question for the user, not a 'Not run' line".format(problem)
+    )
+    return 27
+
+
 def template_check(body, base):
     """Run the base ref's ``TEMPLATE_CHECK`` on ``body``; return 0 or 22.
 
@@ -842,7 +914,8 @@ def main(argv):
         proof = proof_check(body, base, gitdir)
         gate_proof = gate_proof_check(body, gitdir)
         harvest = harvest_check(body, base)
-        return rc or tpl or sibling or proof or gate_proof or harvest
+        machine = real_machine_check(body, base)
+        return rc or tpl or sibling or proof or gate_proof or harvest or machine
     return 0
 
 
