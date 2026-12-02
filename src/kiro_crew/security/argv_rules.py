@@ -254,13 +254,20 @@ _SYSTEM_DIRS = ("/usr", "/etc", "/sbin", "/boot", "/lib", "/lib64")
 _CHMOD_DASH_MODE = re.compile(r"^-[rwxXst]+(?:,[ugoa]*[-+=][rwxXst]*)*$")
 
 
-def _program_index(tokens: "list[str]", options: "list[str] | None" = None) -> "int | None":
+def _program_index(
+    tokens: "list[str]",
+    options: "list[str] | None" = None,
+    wrappers: "list[int] | None" = None,
+) -> "int | None":
     """Index in *tokens* of the program a command runs, wrappers and ``VAR=x`` stepped over.
 
     *options* is *tokens* in the case they were written in, when the caller has
     it: a wrapper's option words are read from it (``sudo -H`` takes no value,
     ``sudo -h`` does), and ``sudo -e`` / ``--edit`` runs no program at all.
     Without it the option words are read from *tokens* as they are.
+
+    *wrappers*, when the caller passes a list, receives the index of each wrapper
+    word stepped over, in order: the words that stand where a program runs.
     """
     opts = tokens if options is None else options
     i = 0
@@ -277,6 +284,8 @@ def _program_index(tokens: "list[str]", options: "list[str] | None" = None) -> "
         wrapper = _WRAPPERS.get(program)
         if wrapper is None:
             return i
+        if wrappers is not None:
+            wrappers.append(i)
         value_opts, positionals = wrapper
         i += 1
         while i < len(tokens) and opts[i].startswith("-") and opts[i] != "-":

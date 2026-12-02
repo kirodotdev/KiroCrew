@@ -1,0 +1,17 @@
++143
+The payload walk rebuilds the command `xargs` runs from its own words plus the
+words piped into it, appended after everything that follows `xargs`. When a pipe
+follows the `xargs` command, `_xargs_pipe_rebuild` gives the walk a second rebuild:
+the command ends at the next pipe of its pipeline, the piped words go there and the
+rest of the pipeline follows them. A word glued to that pipe (`name|cat`) is split
+at it, a pipe that stands after a list separator ends nothing, a redirect word that
+ends in `&` is no separator, and the rebuild is made from the first `xargs` word that
+stands where a program runs: first in its command, or behind the wrappers that
+`argv_rules._program_index` steps over, which now hands back the wrapper words it
+passed. An `xargs` word that is another program's argument gets no second rebuild.
+Each command is resolved once, so the rebuild is linear in the token count. The walk
+and `xargs_cut_rebuilds` read the second rebuild beside the first, as one more frame.
+Each frame carries which rebuilds it takes, so a rebuild goes on its own way and a
+chain of `xargs` stages is two lines of frames instead of every mix of the two.
+The git/tar floor pairs its written and lowered readings on the walk without the
+second rebuild and reads the frames only that rebuild adds after the paired ones.
