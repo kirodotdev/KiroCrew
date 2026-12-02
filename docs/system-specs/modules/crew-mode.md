@@ -5218,7 +5218,9 @@ compaction, and the long-task and
 team rules every turn needs: the item budget, no split by default, one owner per
 artifact and one integrator per output, merging two lines, reusing a finished
 worker only for the next step of its own line, the plan reviewer, the `pr_merged` bar,
-the hourly check on a quiet wake, routine incidents, and reporting before a park) are written once,
+the hourly check on a quiet wake, routine incidents, reporting before a park, and
+writing every time the person reads in the zone `[CURRENT DATE]` names, since the
+`work_brief`, work-ledger, GitHub and log stamps a conductor reads are UTC) are written once,
 in `agent_parts/spec_prompts.py` `_LEDGER_CONDUCTOR_RULES`: the root charter is
 assembled from them (`_CONDUCTOR_PROMPT_SECTIONS`) and `conductor.patrol` names
 each as a placeholder (`context_assembly.member.ledger_rules_block`).
