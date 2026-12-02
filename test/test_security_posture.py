@@ -1231,6 +1231,9 @@ class TestRedactionSinkRegistry:
             # routes' _redact (redact_exfiltration_urls THEN redact_credentials) over
             # every `text` and `message` string of what it is given.
             "_texts_redacted(",
+            # redacted_for_app_off_loop (apps/app_redaction.py) runs redacted_for_app,
+            # redact_via_context under always_scan, in a worker thread.
+            "redacted_for_app_off_loop(",
         )
         for label, module, detail in security_posture._REDACTION_SINKS:
             text = (pkg / module).read_text(encoding="utf-8")

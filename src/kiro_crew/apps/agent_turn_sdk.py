@@ -24,7 +24,8 @@ it fixes the parts an app must not choose:
 * **Reply.** What :meth:`AgentTurnSDK.run` and :meth:`AgentTurnSDK.run_oneshot`
   return is model output the app's own code reads, and the model can repeat a
   secret it read, so the whole reply runs through the credential redactor first
-  (:func:`redacted_for_app`), whatever the owner's redaction setting.
+  (:func:`kiro_crew.apps.app_redaction.redacted_for_app`), whatever the owner's
+  redaction setting.
 * **Admission.** Every turn is admitted as Crew automation
   (``OperationKind.BACKGROUND``); a refusal raises ``TurnRefused`` and the work
   never runs. A one-shot made ``on_behalf_of`` a request is charged to the person
@@ -78,6 +79,8 @@ import logging
 import re
 import uuid
 from typing import Any, Callable
+
+from kiro_crew.apps.app_redaction import redacted_for_app_off_loop
 
 logger = logging.getLogger(__name__)
 
@@ -255,26 +258,6 @@ def _legacy_owner_denial(app: str, key: str) -> str | None:
         logger.warning("%s: install records unreadable; refusing key %s", app, key, exc_info=True)
         return f"the installed apps could not be read to decide whose session key {key!r} is"
     return None
-
-
-def redacted_for_app(text: str) -> str:
-    """*text*, model output on its way to an app's own code, with credentials masked. Blocking.
-
-    The model can repeat a secret it read (a file, a tool result) in what it writes,
-    and an app is never the owner alone, so the whole text runs through the active
-    credential policy (``platform.redact_via_context``: exfiltration URLs and
-    credentials, a loaded companion's patterns too) under ``always_scan``, whatever
-    the owner's redaction setting. A host that cannot compose its policy raises, so
-    the caller fails rather than hand the text over unredacted.
-    """
-    if not text:
-        return text
-    from kiro_crew.platform import redact_via_context
-    from kiro_crew.security.redaction_switch import always_scan
-
-    # An app is never the owner alone, so no owner view may stand the pass down.
-    with always_scan():
-        return redact_via_context(text)
 
 
 async def _refuse_unsettled(_event: Any) -> bool:
@@ -579,8 +562,8 @@ class AgentTurnSDK:
             )
             # A directive tool result the reply quotes is protocol, not reply text.
             reply = "\n\n".join([*refusals, strip_quoted_markers(reply)])
-            # Off the loop: a reply can be long, and the pass reads all of it.
-            return await asyncio.to_thread(redacted_for_app, reply)
+            # The app's code is never the owner alone: a secret the model repeats is masked.
+            return await redacted_for_app_off_loop(reply)
 
         from kiro_crew.shared_crew.admission import OperationKind
         from kiro_crew.shared_crew.turn_gate import run_admitted_or_raise
@@ -690,7 +673,7 @@ class AgentTurnSDK:
             reply = await stream_and_collect(
                 provider, prompt, approval_policy=ToolApprovalPolicy.REJECT_ALL
             )
-            return await asyncio.to_thread(redacted_for_app, reply)
+            return await redacted_for_app_off_loop(reply)
 
         from kiro_crew.shared_crew.admission import OperationKind
         from kiro_crew.shared_crew.turn_gate import run_admitted_or_raise

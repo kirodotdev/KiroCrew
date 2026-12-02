@@ -464,6 +464,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # the spawned app's own code and emits nothing, so, as for
         # `apps/scrub_sdk.py`, the app's own write is the boundary.
         "apps/backend_sdk/redaction.py",
+        # Pure helper: `redacted_for_app` returns a redacted copy and emits nothing; the
+        # seams that hand it to the app (the gh output, a turn's reply) are the sinks.
+        "apps/app_redaction.py",
         # Scrubs, through ScrubSDK, the two texts an app writes onto its own chat
         # slot that the dashboard pushes to every client: a queued message's
         # `queued` row and the slot title. It owns no output -- both leave only in

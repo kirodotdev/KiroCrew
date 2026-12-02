@@ -1192,10 +1192,10 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "An app's agent turn replies",
         "apps/agent_turn_sdk.py",
         "The reply text an app's agent turn hands back to the app, from `ctx.turns.run` and "
-        "`ctx.turns.run_oneshot` (App Kit seam level 2). The whole reply runs through the "
-        "active credential policy (`redact_via_context`, both scanners) under `always_scan`, "
-        "so a secret the model repeats from a file or a tool result is masked before the app "
-        "reads it.",
+        "`ctx.turns.run_oneshot` (App Kit seam level 2). The whole reply passes "
+        "`redacted_for_app` in a worker thread, the app pass the gh output takes too: the "
+        "active credential policy, both scanners, under `always_scan`, so a secret the model "
+        "repeats from a file or a tool result is masked before the app reads it.",
     ),
     (
         "A Bot's held limits on its Profile tab",

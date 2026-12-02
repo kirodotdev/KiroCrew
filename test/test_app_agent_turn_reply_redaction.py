@@ -3,7 +3,9 @@
 The model can repeat a secret it read (a file, a tool result) in its reply, and that
 reply goes to the app's own code, which is never the owner alone. So ``run`` and
 ``run_oneshot`` pass the whole reply through the active credential policy under
-``always_scan`` before returning it, whatever the owner's redaction setting.
+``always_scan`` before returning it, whatever the owner's redaction setting. It is
+``apps.app_redaction.redacted_for_app``, the one app-facing pass, which the ``gh``
+seam's output takes too.
 
 Every manager here is a recorder; ``stream_and_collect`` answers with a planted reply.
 """
@@ -24,6 +26,7 @@ from test_app_agent_turn_sdk import (  # noqa: F401 -- fixtures register by impo
 
 import kiro_crew.platform as crew_platform
 from kiro_crew import llm_helpers, redaction_seams, security
+from kiro_crew.apps.app_redaction import redacted_for_app
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET, github_classic
 
@@ -117,3 +120,16 @@ def test_a_redactor_that_cannot_run_fails_the_turn_never_hands_back_the_reply(mo
         turn(app_turns._sdk(manager))
     # The lease is still released on the failure.
     assert any(event[0] == "release" for event in manager.events)
+
+
+def test_the_gh_seam_takes_the_same_app_pass():
+    """One app-facing pass: the gh output is masked by the same function, empty stays empty."""
+    from kiro_crew.apps import github_cli_sdk
+
+    reply, secrets = _planted()
+    out = github_cli_sdk._redacted(reply)
+
+    assert out == redacted_for_app(reply)
+    for secret in secrets:
+        assert secret not in out
+    assert github_cli_sdk._redacted(None) == github_cli_sdk._redacted("") == ""
