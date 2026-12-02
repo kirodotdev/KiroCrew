@@ -6311,9 +6311,11 @@ lists in the brief (the user's wording when the answer shows no name), passes
 on unchanged what the user said about how to use the skill, and writes none
 of the skill's content. When the skills could not be
 read it asks again once. Otherwise it tells the user what the answer says. It
-never writes a substitute. A Bot's chat carries the rule in `conductor.operating_mode`
-and both conductors read it in goal-conductor's `references/dispatch.md`
-(`test/test_crewmate_prompts.py`). Its description is deferred like every
+never writes a substitute. A Bot's chat carries the rule in
+`conductor.operating_mode`, and both conductors read the same rule, word for
+word, in goal-conductor's `references/dispatch.md`
+(`test/test_crewmate_prompts.py`). The reference adds that there the brief is
+the seed. Its description is deferred like every
 tool's. The gateway
 adds nothing to a reply that says something is unavailable; the hand-off note
 above already shows the catalog. Once the catalog
