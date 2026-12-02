@@ -176,7 +176,7 @@ import { countDiffStats } from '../utils/diffLineCounts'
 import { i18nT } from '../i18n/t'
 import { useDocumentImeLatch, useImeGuard } from '../hooks/useImeGuard'
 import { useScrollMemory } from '../hooks/useScrollMemory'
-import { pathBasename } from '../utils/pathBasename'
+import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { overlayCaptionClearancePx } from '../lib/electron'
 
 /**
@@ -359,7 +359,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   const fsImeLatch = useDocumentImeLatch(fullscreen)
   // Read at render time: `.embedded-win-inset` toggles at runtime.
   const captionTop = overlayCaptionClearancePx()
-  const fileName = pathBasename(filePath) || filePath
+  const fileName = uploadDisplayName(filePath) ?? (pathBasename(filePath) || filePath)
   // Artifact + knowledge state power the header star/knowledge toggles and
   // the ⋯ menu's Snapshot entry (same query cache as the OverflowMenu's own
   // hooks, so states stay coherent).

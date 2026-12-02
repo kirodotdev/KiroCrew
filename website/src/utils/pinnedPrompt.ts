@@ -2,7 +2,7 @@ import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
 import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { mdImageDestToPath } from './fileTokens'
-import { pathBasename } from './pathBasename'
+import { displayBasename } from './pathBasename'
 import { type PasteBlock, expandAll } from './pasteTokens'
 import { withoutSessionSeed } from '../lib/crewSeed'
 
@@ -436,7 +436,7 @@ export function promptPreview(content: string): string {
     // A hair space anywhere else is the user's and falls to the whitespace
     // pass below like any other space (fork GPT review).
     .replace(/\u200a(?=\[attached_file \d+\])/g, '')
-    .replace(/\[attached_file \d+\]\s*(\S+)\u200a?/g, (_m, p: string) => pathBasename(p))
+    .replace(/\[attached_file \d+\]\s*(\S+)\u200a?/g, (_m, p: string) => displayBasename(p))
     .replace(/\s+/g, ' ')
     .trim()
 }
