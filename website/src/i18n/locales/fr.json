@@ -17031,6 +17031,8 @@
         "sign_in_required_help": "Ce serveur utilise OAuth et personne ne s’est encore connecté. <chatLink>Accédez au chat</chatLink>, démarrez une nouvelle session et envoyez n’importe quel message : il vous sera demandé d’approuver la connexion dans le chat. Sondez ensuite pour actualiser cette liste.",
         "sign_in_kas_chat_note": "Les chats sur Kiro Agent n’utilisent pas une connexion faite ici. Connecte-toi depuis le chat, avec sa carte Autoriser.",
         "sign_in_kas_chat_again_note": "Les chats sur Kiro Agent n’utilisent pas encore cette connexion. Reconnecte-toi pour l’enregistrer pour eux.",
+        "sign_in_harness_note": "Les chats sur {{harness}} n’utilisent pas cette connexion.",
+        "sign_in_harness_crew_note": "Les chats sur {{harness}} n’utilisent pas cette connexion. Activer « Connexion MCP par {{productName}} » leur donne une connexion qui fonctionne.",
         "sign_in_unsupported_on_kas": "Ce serveur ne peut pas encore se connecter avec le moteur Kiro Agent. Il a été configuré avec ses propres réglages de connexion, que Kiro Agent ne peut pas utiliser.",
         "sign_in_unsupported_vendor_pending": "Ce serveur ne peut pas encore se connecter avec le moteur Kiro Agent. {{provider}} n’accepte les connexions que des applications qu’il a approuvées.",
         "sign_in_unavailable": "Connexion indisponible",

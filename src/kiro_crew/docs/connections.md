@@ -257,10 +257,22 @@ Who runs the OAuth chain depends on the backend and one preview:
   Crew to keep (below).
 - **The gateway itself** runs it for a Connections card while the **MCP sign-in
   by Kiro Crew** preview (`dashboard.feature_previews.crew_oauth`, off by default)
-  is on and chats run on KAS: it opens the consent page, swaps the code for
-  tokens, keeps the pair in your Settings → Secrets vault, refreshes it before
-  it expires, and serves the access token to KAS chats. **Disconnect** revokes it
-  upstream and deletes the vault entry.
+  is on and chats run on a harness that reaches it through the gateway bridge (KAS,
+  Claude Code and the other bridged harnesses): it opens the consent page, swaps the
+  code for tokens, keeps the pair in your Settings → Secrets vault, refreshes it
+  before it expires, and serves the access token to those chats. **Disconnect**
+  revokes it upstream and deletes the vault entry.
+
+On a harness other than Kiro CLI and KAS, a sign-in from the Connections page or
+the MCP Servers table that Kiro Crew does not hold runs on kiro-cli, and those
+chats do not read its grant.
+Claude Code's own MCP sign-in cannot open a browser in a session Kiro Crew starts,
+so with the preview off a Claude Code chat gets an OAuth server's tools only from a
+sign-in you made in Claude Code itself. The MCP Servers row says so beside its
+sign-in control, naming the harness. Where the harness reaches the preview, the row
+also links to it, unless the bridge cannot serve that server (a legacy SSE server you
+added, or one that sends its own credential header, for example). A DCR card such as
+Atlassian carries the "Some chats can't use this kind of sign-in yet" caveat.
 
 On the Kiro CLI backend, a successful sign-in writes two
 files into kiro-cli's own cache directory, keyed by a hash of the server's URL — one holding
