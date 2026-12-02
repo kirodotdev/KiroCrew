@@ -3,9 +3,9 @@
 Dev Fleet runs its git in the agent sandbox, which masks the whole scratch root
 (``sandbox_leaves``: one session must not read another session's scratch). So a
 worktree created under any session's ``$KIROCREW_SCRATCH`` reads as ``prunable``
-to that git and discovery drops it, which on its own reads as a bare "worktree
-not found". The gateway process is not sandboxed, so it can still see where the
-recorded path is and say so.
+to that git, or as ``missing`` when it is locked, and discovery drops it, which on
+its own reads as a bare "worktree not found". The gateway process is not
+sandboxed, so it can still see where the recorded path is and say so.
 """
 
 from __future__ import annotations
@@ -18,14 +18,16 @@ from kiro_crew.agent_scratch import scratch_root
 
 
 def scratch_worktree_entry(entries: list[dict], name: str) -> dict | None:
-    """The record of a prunable worktree named *name* under the scratch root.
+    """The record of an unseen worktree named *name* under the scratch root.
 
-    Blocking (resolves paths): run it on the executor.
+    Unseen is ``prunable``, or ``missing`` for a locked record, which git never
+    flags prunable. Blocking (resolves paths): run it on the executor.
     """
     root = os.path.realpath(scratch_root())
     for entry in entries:
         path = entry.get("path") or ""
-        if entry.get("is_main") or not entry.get("prunable") or Path(path).name != name:
+        unseen = entry.get("prunable") or entry.get("missing")
+        if entry.get("is_main") or not unseen or Path(path).name != name:
             continue
         try:
             inside = os.path.commonpath([root, os.path.realpath(path)]) == root

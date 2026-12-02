@@ -15174,6 +15174,7 @@
       "repoint_the_live_gateway_back_at_main_restarts_t": "Aponta o gateway ativo de volta para o main (reinicia o gateway)",
       "restart": "Reiniciar",
       "restart_failed": "Falha ao reiniciar",
+      "restart_waits_for_removal": "O reinício aguarda a remoção de uma worktree. Tente novamente quando ela terminar.",
       "restart_gateway": "Reiniciar gateway",
       "restart_gateway_2": "Reiniciar o gateway?",
       "restart_gateway_to_apply_the_new_build": "reinicie o gateway para aplicar o novo build",

@@ -7621,6 +7621,7 @@
       "repoint_the_live_gateway_at_this_worktree_restar": "Repoint the live gateway at this worktree (restarts the gateway)",
       "restart": "Restart",
       "restart_failed": "Restart failed",
+      "restart_waits_for_removal": "Restart waits for a worktree removal. Try again once it finishes.",
       "restart_gateway_2": "Restart gateway?",
       "restart_pod": "Restart pod",
       "restarting_reconnecting": "Restarting — reconnecting…",

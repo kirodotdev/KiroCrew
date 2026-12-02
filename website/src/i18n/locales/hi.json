@@ -14760,6 +14760,7 @@
       "repoint_the_live_gateway_back_at_main_restarts_t": "लाइव गेटवे को फिर से main पर लगाएं (गेटवे रीस्टार्ट होगा)",
       "restart": "पुनः आरंभ करें",
       "restart_failed": "पुनः आरंभ विफल",
+      "restart_waits_for_removal": "पुनः आरंभ एक वर्कट्री के हटने का इंतज़ार कर रहा है। पूरा होने पर फिर से कोशिश करो।",
       "restart_gateway": "गेटवे रीस्टार्ट करें",
       "restart_gateway_2": "गेटवे पुनः आरंभ करें?",
       "restart_gateway_to_apply_the_new_build": "नया बिल्ड लागू करने के लिए गेटवे रीस्टार्ट करें",

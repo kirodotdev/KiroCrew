@@ -12,8 +12,8 @@ one loop:
   awaits its target check is still seen;
 * once a restart is accepted, the lease route grants nothing and the cutover refuses
   ``restart_pending``, until the restart ends;
-* ``_restart_gateway``'s own claim, Dev Fleet's restart and Slack's ``/kirocrew
-  restart`` meet the same checks;
+* ``_restart_gateway``'s own claim and Slack's ``/kirocrew restart`` meet the same
+  checks;
 * a hold taken on a loop that has closed holds nothing.
 
 Owning specs: docs/system-specs/modules/learn-cron-dashboard.md (the restart's
@@ -39,7 +39,7 @@ from kiro_crew import restart_pending
 from kiro_crew.apps import core_route_grants
 from kiro_crew.dashboard.handlers import gateway_cutover as routes
 from kiro_crew.dashboard.handlers import updates_apply
-from kiro_crew.gateway_cutover import cutover, leases
+from kiro_crew.gateway_cutover import cutover, leases, target
 from kiro_crew.slack import events
 from kiro_crew.testing.wait import await_until, finished
 
@@ -249,29 +249,19 @@ async def test_a_restart_during_a_cutover_is_refused_with_a_denied_row(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dry_run", [True, False])
 async def test_a_cutover_during_a_pending_restart_is_refused(
-    dry_run: bool, audit, restart_calls
+    dry_run: bool, audit, restart_calls, monkeypatch
 ) -> None:
     check = AsyncMock(side_effect=AssertionError("no target is judged while a restart is pending"))
+    monkeypatch.setattr(target, "verify_cutover_target", check)
     state = _state()
     async with _gateway(state) as client:
         assert (await _restart(client))[0] == 200
-        result = await cutover.make_live("/wt/feat", dry_run, target_check=check)
+        result = await cutover.make_live("/wt/feat", dry_run)
         assert (result["ok"], result["code"]) == (False, "restart_pending")
         restart_calls.release.set()
         await await_until(state._gateway_restart_task, what="the released restart task")
     check.assert_not_awaited()
     assert not restart_pending.held()
-
-
-@pytest.mark.asyncio
-async def test_dev_fleets_restart_refuses_while_another_restart_is_pending() -> None:
-    claim = object()
-    restart_pending.hold(claim)
-    assert await finished(cutover._restart_gateway(), "Dev Fleet's restart") == {
-        "ok": False,
-        "error": "the gateway is already restarting",
-    }
-    restart_pending.release(claim)
 
 
 # ── the restart's own claim, for the callers that skip the route ──────────────

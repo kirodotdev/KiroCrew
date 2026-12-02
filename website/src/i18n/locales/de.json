@@ -14760,6 +14760,7 @@
       "repoint_the_live_gateway_back_at_main_restarts_t": "Das Live-Gateway wieder auf main umstellen (startet das Gateway neu)",
       "restart": "Neu starten",
       "restart_failed": "Neustart fehlgeschlagen",
+      "restart_waits_for_removal": "Der Neustart wartet, bis ein Worktree entfernt ist. Versuch es noch einmal, sobald das erledigt ist.",
       "restart_gateway": "Gateway neu starten",
       "restart_gateway_2": "Gateway neu starten?",
       "restart_gateway_to_apply_the_new_build": "Gateway neu starten, um den neuen Build anzuwenden",
