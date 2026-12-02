@@ -578,7 +578,10 @@ def _mark_mcp_broker_ready(
     sharing: bool,
 ) -> None:
     """Publish a broker whose start succeeded, at boot or on a retry."""
+    from kiro_crew.mcp_gateway.live_manager import set_live_manager
+
     self._mcp_gateway_manager = manager
+    set_live_manager(manager)
     # Wired at boot with whatever was up then, so a broker a retry brings up
     # later reaches the dashboard only through this.
     if self.dashboard_state is not None:
@@ -877,9 +880,12 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
             await stop_active_service()
         except Exception:
             logger.exception("mcp-gateway: resource subscription holders did not stop cleanly")
+    from kiro_crew.mcp_gateway.live_manager import set_live_manager
+
     managers = (self._mcp_gateway_pending, self._mcp_gateway_manager)
     self._mcp_gateway_pending = None
     self._mcp_gateway_manager = None
+    set_live_manager(None)
     for mgr in managers:
         if mgr is None:
             continue

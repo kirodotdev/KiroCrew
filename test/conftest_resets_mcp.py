@@ -38,6 +38,26 @@ def _reset_mcp_sources_read_snapshot():
 
 
 @per_test_guard
+def _reset_live_broker_manager():
+    """Start each test with no broker manager published in ``live_manager._LIVE_MANAGER``.
+
+    The broker publishes its manager there for the KAS readiness barrier; one a test
+    published would answer the next test's spawn-gate reads.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_gateway.live_manager")
+        if module is not None:
+            module.set_live_manager(None)
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_managed_server_tool_spellings():
     """Start each test with no remembered tool list of Kiro Crew's own MCP servers.
 
