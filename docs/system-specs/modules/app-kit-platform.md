@@ -2489,7 +2489,12 @@ lifecycle lock and the one step that can safely refuse runs FIRST:
    runs from the manifest the hooks were LOADED from and only when one is retained,
    and its job runs, SDK entry, hook health and loaded-hook record are dropped. A
    failed `on_shutdown` or incomplete job or cron cleanup is reported in both
-   `warnings` and the uninstall log; none of it aborts the uninstall.
+   `warnings` and the uninstall log; none of it aborts the uninstall. Disable and
+   trust withdrawal read the same `on_app_disable` result in
+   `teardown_app_runtime`: an incomplete job cleanup (`partial:` or `failed:`)
+   and a failed `on_shutdown` are warnings in their responses, a `failed:` cron,
+   startup or sandboxed-children cleanup is a failure that refuses a trust
+   withdrawal, and each cleanup's own success note adds nothing.
    The stop is ungated for the same reason as step 1, and the port recorded for
    the app is observed after it. The stop signals the backend's process group but
    waits only on the root it spawned, and a sandboxed backend's root is the
