@@ -593,6 +593,42 @@ class TestLogin:
         if code == "profile_lookup_failed":
             assert "no Kiro profile" not in err
 
+    def test_a_rate_limited_lookup_prints_its_own_line_and_not_a_failed_sign_in(
+        self, home_store, fake_service, capsys
+    ):
+        fake_service.polls = [{"status": "error", "code": "profile_lookup_throttled"}]
+        assert cli_kas.kas_cmd(_parse("login")) == 1
+        captured = capsys.readouterr()
+        assert captured.err.strip() == cli_kas_login._THROTTLED_LINE
+        assert "code:" not in captured.err.lower()
+
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            {"status": 400, "type": "AccessDeniedException"},
+            {"status": 503, "type": "InternalServerException"},
+            {"status": 200},
+        ],
+        ids=["refused", "error-of-its-own", "unreadable"],
+    )
+    def test_a_lookup_kiro_answered_prints_one_line_with_the_status_and_the_type(
+        self, home_store, fake_service, capsys, refusal
+    ):
+        fake_service.polls = [
+            {"status": "error", "code": "profile_lookup_failed", "refusal": refusal}
+        ]
+        assert cli_kas.kas_cmd(_parse("login")) == 1
+        err = capsys.readouterr().err.strip()
+        assert err == cli_kas_login._refusal_line(refusal)
+        assert len(err.splitlines()) == 1
+        assert f"HTTP {refusal['status']}" in err
+        assert refusal.get("type", "") in err
+        assert "code:" not in err.lower()
+
+    @pytest.mark.parametrize("refusal", [None, {"status": 302}, {"status": "400"}, "400"])
+    def test_a_lookup_with_no_answer_to_show_has_no_line_of_its_own(self, refusal):
+        assert cli_kas_login._refusal_line(refusal) == ""
+
     def test_only_one_code_line_is_printed(self, home_store, fake_service, capsys):
         """``parse_login_output`` takes the FIRST ``code: ...`` match, so the waiting
         line must not read as a second code."""

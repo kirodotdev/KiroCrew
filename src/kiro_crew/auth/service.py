@@ -254,6 +254,11 @@ class _PendingOidcLogin:
     start_url: str = ""
     # Same budget as _PendingLogin.transport_failures, for the SSO-OIDC poll.
     transport_failures: int = 0
+    # True while one poll of this login is between the token call and its answer.
+    # That poll may have redeemed the device code and be waiting on the profile
+    # lookup; a second poll then would present the spent code, be refused, and
+    # drop the login under the first.
+    polling: bool = False
     # Out of the repr: KasToken's own repr prints the token.
     held_token: KasToken | None = field(default=None, repr=False)
     profiles: list[control_plane.KiroProfile] = field(default_factory=list)
@@ -361,6 +366,15 @@ def _expires_at(entry: _PendingKind) -> datetime:
     if isinstance(entry, _PendingOidcLogin) and entry.choice_deadline is not None:
         return entry.choice_deadline
     return entry.auth.expires_at
+
+
+def _poll_in_flight(entry: _PendingKind) -> bool:
+    """Whether a poll of this SSO-OIDC login is running (``_PendingOidcLogin.polling``).
+
+    Such a login is neither polled again nor dropped as expired: the poll owns it
+    until it answers.
+    """
+    return isinstance(entry, _PendingOidcLogin) and entry.polling
 
 
 def _release(entry: _PendingKind) -> None:
@@ -646,7 +660,11 @@ class KasLoginService:
             # the server) is otherwise never polled again, so repeated
             # start-and-abandon would grow this process-lifetime dict without bound.
             now = datetime.now(timezone.utc)
-            expired = [lid for lid, entry in self._pending.items() if _expires_at(entry) <= now]
+            expired = [
+                lid
+                for lid, entry in self._pending.items()
+                if _expires_at(entry) <= now and not _poll_in_flight(entry)
+            ]
             for lid in expired:
                 entry = self._drop_records(lid)
                 if entry is not None:
@@ -680,6 +698,11 @@ class KasLoginService:
         if isinstance(pending, _PendingLoopbackLogin):
             return await self._poll_loopback(login_id, pending)
 
+        if _poll_in_flight(pending):
+            # Ahead of the expiry check: the poll in flight may have redeemed the
+            # code just before it expired, and its token is still good.
+            return {"status": "pending"}
+
         if datetime.now(timezone.utc) >= _expires_at(pending):
             await self._forget(login_id)
             return {"status": "expired"}
@@ -689,7 +712,11 @@ class KasLoginService:
             if held is not None:
                 # The device code is already redeemed: never poll it again.
                 return await self._pick_profile(login_id, pending, held, profile_arn)
-            return await self._poll_oidc(login_id, pending)
+            pending.polling = True
+            try:
+                return await self._poll_oidc(login_id, pending)
+            finally:
+                pending.polling = False
 
         session = await self._http()
         url = f"{social_service_url()}/oauth/device/poll"
@@ -837,7 +864,9 @@ class KasLoginService:
             # already redeemed, so a later poll cannot re-obtain the token, and
             # answering "pending" would only loop the dashboard until expiry.
             # The code tells the two apart, so the card can say "no Kiro profile"
-            # only when the lookup answered and the list was empty.
+            # only when the lookup answered and the list was empty. A lookup that
+            # failed after a page was refused as rate-limited has its own code, so
+            # the card can name Kiro's request limit; no page is asked again.
             try:
                 listing = await control_plane.list_available_profiles(
                     token.access_token,
@@ -850,7 +879,18 @@ class KasLoginService:
                     "could not resolve IdC profile ARN (%s): %s", _idc_lookup_context(pending), err
                 )
                 await self._forget(login_id)
-                return {"status": "error", "code": "profile_lookup_failed"}
+                throttled = isinstance(err, control_plane.ControlPlaneThrottled)
+                answer: dict[str, Any] = {
+                    "status": "error",
+                    "code": "profile_lookup_throttled" if throttled else "profile_lookup_failed",
+                }
+                if err.status is not None:
+                    # What Kiro answered, for the card and the CLI to show: the HTTP
+                    # status and the error type, a bare name. Never the body.
+                    answer["refusal"] = {"status": err.status}
+                    if err.kind:
+                        answer["refusal"]["type"] = err.kind
+                return answer
             profiles = listing.profiles
             if not profiles:
                 # Everything needed to tell a wrong host or region from a real
