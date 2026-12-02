@@ -62,6 +62,7 @@ export type {
   McpCustomSpecResponse,
   McpScopePresence,
   McpTempRefusal,
+  McpHarnessSignInUnused,
   McpKasChatSignIn,
   McpServer,
   McpApplyChange,

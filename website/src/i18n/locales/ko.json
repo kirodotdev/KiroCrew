@@ -16670,6 +16670,8 @@
         "sign_in_required_help": "이 서버는 OAuth를 사용하며 아직 아무도 로그인하지 않았습니다. <chatLink>채팅으로 이동한 다음</chatLink> 새 세션을 시작하고 아무 메시지나 보내면 채팅에서 로그인을 승인하라는 요청이 표시됩니다. 그런 다음 탐색을 실행해 목록을 새로 고칩니다.",
         "sign_in_kas_chat_note": "Kiro Agent 채팅은 여기서 한 로그인을 사용하지 않습니다. 채팅의 인증 카드로 로그인하세요.",
         "sign_in_kas_chat_again_note": "Kiro Agent 채팅은 아직 이 로그인을 사용하지 않습니다. 다시 로그인하면 채팅용으로 저장됩니다.",
+        "sign_in_harness_note": "{{harness}} 채팅은 이 로그인을 사용하지 않습니다.",
+        "sign_in_harness_crew_note": "{{harness}} 채팅은 이 로그인을 사용하지 않습니다. '{{productName}}의 MCP 로그인'을 켜면 이 채팅에서 작동하는 로그인을 사용할 수 있습니다.",
         "sign_in_unsupported_on_kas": "이 서버는 아직 Kiro Agent 엔진으로 로그인할 수 없습니다. 자체 로그인 설정으로 구성되어 있는데, Kiro Agent는 그 설정을 사용할 수 없습니다.",
         "sign_in_unsupported_vendor_pending": "이 서버는 아직 Kiro Agent 엔진으로 로그인할 수 없습니다. {{provider}}은(는) 승인한 앱의 로그인만 받습니다.",
         "sign_in_unavailable": "로그인 불가",

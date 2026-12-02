@@ -428,6 +428,12 @@ export interface McpTempRefusal {
  *  is kiro-cli's only, so signing in again here is what reaches them. */
 export type McpKasChatSignIn = 'chat' | 'again'
 
+/** A row's `harnessSignInUnused`: chats run on `backend`, a harness that does not
+ *  read the sign-in this row holds or offers (not KAS, and not Kiro CLI).
+ *  `crewSignIn`: that harness reaches MCP sign-in by Kiro Crew and this build can
+ *  turn it on, so the row links to that setting. */
+export type McpHarnessSignInUnused = { backend: string; crewSignIn: boolean }
+
 export interface McpServer {
   name: string; command: string; args?: string[]
   url?: string
@@ -477,6 +483,10 @@ export interface McpServer {
    *  OAuth whose sign-in a KAS chat would not use (see `McpKasChatSignIn`).
    *  Absent: no caveat. */
   kasChatSignIn?: McpKasChatSignIn
+  /** Set by the gateway only while chats run on a harness that does not use this
+   *  row's sign-in (see `McpHarnessSignInUnused`), on a row that asked for OAuth
+   *  whose sign-in Kiro Crew does not hold. Absent: no line. */
+  harnessSignInUnused?: McpHarnessSignInUnused
   /** Spec-declared temp keys the probe refused (path already redacted); the
    *  probe ran with the managed temp instead. Absent when nothing was refused. */
   tempRefusals?: McpTempRefusal[]

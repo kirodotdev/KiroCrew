@@ -31,7 +31,7 @@ import SortableHeader from '../../components/SortableHeader'
 import { connectionProviderForServer, providerOwningRow, vendorPendingProviderForServer } from '../connections/registry'
 import { settingsPath } from '../../components/settingsPath'
 import { connectionsOAuthClientEntryId } from '../../components/commandPalette/settingsManual'
-import McpRowSignIn, { type McpSignInTarget } from './McpRowSignIn'
+import McpRowSignIn, { CrewSignInSettingLink, type McpSignInTarget } from './McpRowSignIn'
 import McpToolsPanel from './McpToolsPanel'
 import { useConnectionsUiEnabled } from '../../hooks/useConnectionsUi'
 
@@ -1028,12 +1028,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                   values={{ provider: crewSignInProvider.name, tab: i18nT('settings.tabs.agent.label') }}
                   components={{ settingsLink: <Link to={settingsPath({ tab: 'agent' })} className="underline hover:text-accent transition-colors" /> }}
                 />{' '}
-                <Link
-                  to={settingsPath({ tab: 'developer', sub: 'feature-previews', highlight: 'developer.mcp-sign-in-by-kiro-crew' })}
-                  className="underline hover:text-accent transition-colors"
-                >
-                  {i18nT('pages.connectionsPage.open_crew_sign_in_setting')}
-                </Link>
+                <CrewSignInSettingLink />
               </span>
             ) : connectionsUi && managedProvider && !signInTarget ? (
               <Link
@@ -1425,7 +1420,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       )}
                       {!!s.authChallenge && !s.headers && signInTarget && (
                         <span className="flex flex-col items-start gap-1 mt-1">
-                          <McpRowSignIn target={signInTarget} serverName={s.name} again kasChatNote={s.kasChatSignIn} />
+                          <McpRowSignIn target={signInTarget} serverName={s.name} again kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
                           <span className="text-muted text-[12px]">{i18nT('pages.overview.mcpTab.sign_in_again_hint')}</span>
                         </span>
                       )}
@@ -1448,7 +1443,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                     signInUnsupported ? (
                       <KasSignInUnsupported vendor={vendorPending} />
                     ) : signInTarget ? (
-                      <McpRowSignIn target={signInTarget} serverName={s.name} kasChatNote={s.kasChatSignIn} />
+                      <McpRowSignIn target={signInTarget} serverName={s.name} kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
 
                     ) : signInNotice ? (
                       signInNotice
@@ -1492,7 +1487,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                        on a row that reads Signed in looks like it would undo the
                        sign-in. */
                     <div className="flex flex-col items-start gap-1">
-                      <McpRowSignIn target={signInTarget} serverName={s.name} again kasChatNote={s.kasChatSignIn} />
+                      <McpRowSignIn target={signInTarget} serverName={s.name} again kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
                       <span className="text-muted text-[12px]">{i18nT('pages.overview.mcpTab.sign_in_again_no_tools_hint')}</span>
                     </div>
                   ) : mcpAuthState(s) === 'signed_in' && connectionsUi && !signInTarget && !s.tools?.length && !s.authCrewHeld ? (

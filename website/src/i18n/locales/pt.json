@@ -17596,6 +17596,8 @@
         "sign_in_required_help": "Este servidor usa OAuth e ainda ninguém iniciou sessão. <chatLink>Vá para o chat</chatLink>, inicie uma nova sessão e envie qualquer mensagem: será pedido que aprove o início de sessão no chat. Depois faça uma sondagem para atualizar esta lista.",
         "sign_in_kas_chat_note": "Os chats no Kiro Agent não usam um login feito aqui. Entre pelo chat, com o cartão Autorizar dele.",
         "sign_in_kas_chat_again_note": "Os chats no Kiro Agent ainda não usam este login. Entre novamente para salvá-lo para eles.",
+        "sign_in_harness_note": "Os chats no {{harness}} não usam este login.",
+        "sign_in_harness_crew_note": "Os chats no {{harness}} não usam este login. Ativar “Login MCP pelo {{productName}}” dá a eles um login que funciona.",
         "sign_in_unsupported_on_kas": "Este servidor ainda não consegue fazer login com o motor Kiro Agent. Ele foi configurado com as próprias configurações de login, que o Kiro Agent não consegue usar.",
         "sign_in_unsupported_vendor_pending": "Este servidor ainda não consegue fazer login com o motor Kiro Agent. O {{provider}} só aceita login de apps que aprovou.",
         "sign_in_unavailable": "Login indisponível",
