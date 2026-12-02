@@ -20,7 +20,7 @@ whose ``Location`` is a sign-in host; and every request to a sign-in host, of an
 resource type. Both are failed, so the browser never sends a request to a sign-in
 host and the sign-in host never sets a cookie in it. Only a tab's main frame is
 signed; a frame is blocked only. A main-frame ``fetch`` or XHR to a sign-in host is
-blocked and only reported, as ``page_request_blocked``.
+blocked, and reported as ``page_request_blocked`` unless it signs (below).
 
 **Which origin.** The origin of the URL whose response redirected (or, for a
 script that went to the sign-in host itself, the page the tab is on), never the
@@ -30,6 +30,15 @@ own ``navigate`` asked for (:meth:`SignInGuard.begin`), a host that an HTTP redi
 of that navigation's own requests led to from a listed host it may sign
 (:meth:`SignInGuard._follow_chain`), or a host already signed in this browser context
 (a renewal). Anything else is ``origin_not_requested``.
+
+**A page's own request.** A main-frame ``fetch`` or XHR to a sign-in host is failed,
+and signs nothing unless the provider has the OPTIONAL third method
+``page_request_origin(sign_in_url) -> str | None``, which reads the origin that URL
+signs in (the API host a console calls). That origin is then signed for itself when
+it passes every check above plus the caller's URL gate, whichever page names it
+(:meth:`SignInGuard._sign_page_request`). The provider gets no sign-in URL for it
+(``""``, ``target.reason == "page_request"``): the page built that URL, so the
+provider starts its own sign-in at the origin.
 
 **Which cookies.** Each one the provider returns must name ``origin``'s host
 exactly (or no domain): it is written host-only (``url=origin``), ``secure``, as a
@@ -63,6 +72,12 @@ logger = logging.getLogger(__name__)
 #: The two optional provider methods, read with ``getattr``.
 HOSTS_METHOD = "sign_in_hosts"
 SIGN_METHOD = "sign_in_for_origin"
+#: The optional third: which origin a page's own request to a sign-in host signs in.
+PAGE_REQUEST_METHOD = "page_request_origin"
+#: ``target.reason`` of a sign a page's own request started.
+REASON_PAGE_REQUEST = "page_request"
+#: The resource types of a page's own request (``fetch``, ``XMLHttpRequest``).
+_PAGE_REQUEST_TYPES = frozenset({"Fetch", "XHR"})
 
 OUTCOME_SIGNED_IN = "signed_in"
 OUTCOME_NOT_SIGNED = "not_signed"
@@ -368,9 +383,17 @@ class SignInGuard:
     _ops: dict[str, int] = field(default_factory=dict)
     _new_tabs: list[str] = field(default_factory=list)
     _signed: dict[tuple[str, str], float] = field(default_factory=dict)
+    #: When a page's own request last asked the provider for each (context, host),
+    #: signed or not: a page that retries every few seconds asks at most once a window.
+    _page_asked: dict[tuple[str, str], float] = field(default_factory=dict)
     _inflight: dict[tuple[str, str], asyncio.Task[dict[str, Any]]] = field(default_factory=dict)
     #: Tabs whose page the guard is re-opening: their landing is judged by the gate.
     _reopening: set[str] = field(default_factory=set)
+    #: A page request's sign per (context, host): its own, so a navigate's sign never
+    #: joins it and one tab's cut never cancels another's. In ``_pending`` too.
+    _page_inflight: dict[tuple[str, str], asyncio.Task[dict[str, Any]]] = field(
+        default_factory=dict
+    )
     #: Tabs waiting on each sign in ``_inflight``.
     _waiters: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     _pending: dict[str, set[asyncio.Task[None]]] = field(default_factory=dict)
@@ -455,19 +478,28 @@ class SignInGuard:
             await self._answer(session_id, "Fetch.continueRequest", {"requestId": request_id})
             return
         task = None
-        if action == "sign" and event.get("frameId") == target_id:
-            # Registered before the request is answered, so an op's ``settle`` that
-            # runs as soon as its navigation fails still sees this sign.
+        if (
+            action == "block"
+            and event.get("frameId") == target_id
+            and event.get("resourceType") in _PAGE_REQUEST_TYPES
+            and callable(getattr(self.provider, PAGE_REQUEST_METHOD, None))
+        ):
+            task = asyncio.ensure_future(self._sign_page_request(target_id, sign_in_url))
+        elif action == "sign" and event.get("frameId") == target_id:
             # Taken now, before any await: an op that starts meanwhile is a move.
             bounce = (self._ops.get(target_id, 0), target_id in self._navigating)
             task = asyncio.ensure_future(
                 self._sign(target_id, session_id, event, sign_in_url, bounce)
             )
+        elif event.get("frameId") == target_id and event.get("resourceType") in ("Fetch", "XHR"):
+            self._note_page_request(target_id, host_of(sign_in_url))
+        if task is not None:
+            # Registered before the request is answered, so an op's ``settle`` that
+            # runs as soon as its navigation fails still sees this sign, and its
+            # ``end`` cuts it.
             pending = self._pending.setdefault(target_id, set())
             pending.add(task)
             task.add_done_callback(pending.discard)
-        elif event.get("frameId") == target_id and event.get("resourceType") in ("Fetch", "XHR"):
-            self._note_page_request(target_id, host_of(sign_in_url))
         reason = "Aborted" if event.get("responseStatusCode") is not None else "BlockedByClient"
         await self._answer(
             session_id, "Fetch.failRequest", {"requestId": request_id, "errorReason": reason}
@@ -719,6 +751,112 @@ class SignInGuard:
             outcome["during_navigate"] = True  # the op's navigate re-runs (``sign_in``)
         self._record(target_id, outcome)
 
+    async def _sign_page_request(self, target_id: str, sign_in_url: str) -> None:
+        """A main-frame ``fetch`` or XHR of *target_id*'s page went to a sign-in host:
+        sign in the origin the provider's ``page_request_origin`` reads from that URL.
+
+        Any page the caller's URL gate passes may name one. The named origin must be a
+        bare ``https://host``, not a sign-in host, in both domain lists, and pass the
+        caller's URL gate, the live settings and the ceiling. The page's URL is only
+        read for that name: the provider gets no sign-in URL (``""``) and starts its own
+        sign-in at the origin. The request stays failed and nothing is re-opened; the
+        page's own retry carries the cookie. A refused name is reported as
+        ``page_request_blocked``, as without the method; a host asked within the
+        window, or in flight, is neither asked again nor reported."""
+
+        def refused() -> None:
+            self._note_page_request(target_id, host_of(sign_in_url))
+
+        try:
+            named = getattr(self.provider, PAGE_REQUEST_METHOD)(sign_in_url)
+        except Exception:  # noqa: BLE001 - a provider that cannot read the URL names none
+            named = None
+        host = host_of(named)
+        origin = f"https://{host}"
+        # A well-formed host name only: a backslash or other character a browser
+        # reads as a separator must never pass the domain lists by its suffix.
+        valid = bool(_HOST.fullmatch(host)) and not host.replace(".", "").isdigit()
+        if not valid or not isinstance(named, str) or named.rstrip("/") != origin:
+            return refused()
+        try:
+            info = await self.relay.send("Target.getTargetInfo", {"targetId": target_id})
+        except Exception:  # noqa: BLE001 - a tab already gone has nothing to sign
+            return
+        page_url = str((info.get("targetInfo") or {}).get("url") or "")
+        context = self.relay.context_of(target_id)
+        key = (context, host)
+
+        def waiting() -> bool:
+            """Asked or signed within the window, or in flight now."""
+            last = max(
+                self._signed.get(key, -RENEW_WINDOW_S), self._page_asked.get(key, -RENEW_WINDOW_S)
+            )
+            return time.monotonic() - last < RENEW_WINDOW_S or key in self._page_inflight
+
+        if waiting():
+            return
+        if (
+            not self.active
+            or self._held(target_id)
+            or not self._gate_allows(target_id, page_url)
+            or not self._gate_allows(target_id, origin + "/")
+            or not await self._allowed_now(target_id, host)
+        ):
+            return refused()
+        # Read again after the awaits: another request for this host may have been
+        # asked, and finished, while this one waited.
+        if waiting():
+            return
+        shared = asyncio.ensure_future(
+            self._audited(self._sign_named(target_id, key, origin, page_url))
+        )
+        self._page_inflight[key] = shared
+        try:
+            outcome = await shared
+        finally:
+            if self._page_inflight.get(key) is shared:
+                del self._page_inflight[key]
+        self._record(target_id, outcome)
+
+    async def _sign_named(
+        self, target_id: str, key: tuple[str, str], origin: str, page_url: str
+    ) -> dict[str, Any]:
+        """The provider's work for a page request's *key*: the checks again after the
+        provider's wait, then the same fenced write as any sign."""
+        context, host = key
+        self._page_asked[key] = time.monotonic()
+        told = {
+            "outcome": OUTCOME_NOT_SIGNED,
+            "provider": credentials.provider_name(self.provider),
+            "host": host,
+            "via": REASON_PAGE_REQUEST,
+        }
+        generation = self.generation
+        cookies, reason, message = await self._ask(
+            target_id, context, origin, "", {}, why=REASON_PAGE_REQUEST
+        )
+        if reason is not None:
+            return {**told, "reason": reason, **({"message": message} if message else {})}
+        # The awaited read first, then the flags it could have raced with.
+        allowed = await self._allowed_now(target_id, host)
+        if (
+            not allowed
+            or not self.active
+            or generation != self.generation
+            or self._held(target_id)
+            # The tab's caller, and its URL gate, may have changed meanwhile.
+            or not self._gate_allows(target_id, page_url)
+            or not self._gate_allows(target_id, origin + "/")
+        ):
+            return {**told, "reason": "origin_not_requested"}
+        if not cookies:
+            return {**told, "reason": "other"}
+        if not await self._write(context, cookies, host):
+            return {**told, "reason": "readback_missing"}
+        self._signed[key] = time.monotonic()
+        await self.sweep()
+        return {**told, "outcome": OUTCOME_SIGNED_IN, "reason": None, "count": len(cookies)}
+
     @staticmethod
     async def _audited(sign: Awaitable[dict[str, Any]]) -> dict[str, Any]:
         """One SEL row per sign, however many tabs wait on it."""
@@ -873,12 +1011,13 @@ class SignInGuard:
         origin: str,
         sign_in_url: str,
         event: Mapping[str, Any],
+        why: str = "",
     ) -> tuple[list[dict[str, Any]], str | None, str | None]:
         """The provider's answer, fenced: ``(cookies, reason, message)``."""
         site_cookies = tuple(
             await self._jar_pairs(context, host_of(origin)) + _set_cookie_pairs(event)
         )
-        reason = "navigate" if target_id in self._requested else "renew"
+        reason = why or ("navigate" if target_id in self._requested else "renew")
         target = credentials.Target("kiro_chromium", self.headless, reason)
         method = getattr(self.provider, SIGN_METHOD)
         try:
@@ -1137,7 +1276,11 @@ async def halt(guard: SignInGuard | None, relay: Any) -> SignInGuard | None:
     if guard is None or guard.relay is not relay:
         return None
     guard.active, guard.generation = False, guard.generation + 1
-    tasks = [*guard._inflight.values(), *(t for held in guard._pending.values() for t in held)]
+    tasks = [
+        *guard._inflight.values(),
+        *guard._page_inflight.values(),
+        *(t for held in guard._pending.values() for t in held),
+    ]
     for task in tasks:
         task.cancel()
     if tasks:
@@ -1177,6 +1320,7 @@ def _audit(outcome: Mapping[str, Any]) -> None:
             resources=(
                 f"provider={clean(outcome.get('provider'))} host={clean(outcome.get('host'))} "
                 f"reason={clean(outcome.get('reason'))} cookies={int(outcome.get('count') or 0)}"
+                + (f" via={clean(outcome['via'])}" if outcome.get("via") else "")
             ),
         )
     except Exception:  # noqa: BLE001 - an audit failure never stops the browser
@@ -1188,6 +1332,7 @@ __all__ = [
     "OUTCOME_HELD",
     "OUTCOME_NOT_SIGNED",
     "OUTCOME_SIGNED_IN",
+    "PAGE_REQUEST_METHOD",
     "PROVIDER_REASONS",
     "REASON_TEXT",
     "SIGN_METHOD",
