@@ -89,6 +89,11 @@ TOKEN_MIN_CAP = 50
 #: full rebuild is due.
 REBUILD_DRIFT = 0.2
 
+#: Meta key a build writes once forgetting a memory clears the names of the topics
+#: it was in; a file without it is rebuilt once, since a name there may still be
+#: a forgotten memory's.
+FORGET_CLEARS_NAMES = "forget_clears_names"
+
 PLACED_VECTOR = "vector"
 PLACED_TOKENS = "tokens"
 PLACED_BAND = "band"
@@ -1057,6 +1062,7 @@ def write_layout(layout: Layout, path: Path) -> None:
             "n": len(layout.nodes),
             "embed_dim": layout.proj.dim if layout.proj else 0,
             "incr_count": 0,
+            FORGET_CLEARS_NAMES: 1,
         }
         db.executemany(
             "INSERT INTO meta VALUES (?, ?)", ((k, json.dumps(v)) for k, v in meta.items())

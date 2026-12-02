@@ -147,6 +147,10 @@ class LayoutSidecar:
             return True
         if embed_dim and meta.get("embed_dim") != embed_dim:
             return True
+        # A file from before a forget cleared its topics' names may still name a topic
+        # after a memory forgotten since: rebuilt once, while it keeps serving.
+        if not meta.get(gl.FORGET_CLEARS_NAMES):
+            return True
         return not hold_drift and self.drift() > gl.REBUILD_DRIFT
 
     def adopt(self, built: Path) -> None:
@@ -165,7 +169,15 @@ class LayoutSidecar:
         return {"totals": totals, "bounds": bounds}
 
     def clusters(self) -> list[dict]:
-        rows = self._read("SELECT id, x, y, r, count, label FROM clusters ORDER BY id")
+        # A file from before a forget cleared its topics' names may name a topic after a
+        # memory forgotten since; until its rebuild lands, its topics go unnamed. A
+        # band's name (id < 0) is fixed text. One statement, so the names and the mark
+        # come from the same file even while a rebuild is adopted.
+        rows = self._read(
+            "SELECT id, x, y, r, count, CASE WHEN id < 0 OR EXISTS "
+            "(SELECT 1 FROM meta WHERE key = ?) THEN label END FROM clusters ORDER BY id",
+            (gl.FORGET_CLEARS_NAMES,),
+        )
         return [
             {"id": i, "x": x, "y": y, "r": r, "count": c, "label": label}
             for i, x, y, r, c, label in rows
@@ -330,6 +342,7 @@ class LayoutSidecar:
         with self._lock:
             db = self._connect()
             try:
+                removed = 0
                 for rid in ids:
                     row = db.execute("SELECT cluster FROM nodes WHERE id = ?", (rid,)).fetchone()
                     if row is None:
@@ -339,6 +352,17 @@ class LayoutSidecar:
                     # A forgotten memory's redacted id and label leave with it.
                     db.execute("DELETE FROM redacted WHERE node = ?", (rid,))
                     db.execute("UPDATE clusters SET count = MAX(count - 1, 0) WHERE id = ?", row)
+                    # A topic's name can be the forgotten memory's own title, or words of
+                    # its text: the topic goes unnamed until the next build names it from
+                    # the rows that are left. A band's name (id < 0) is fixed text.
+                    db.execute("UPDATE clusters SET label = NULL WHERE id = ? AND id >= 0", row)
+                    removed += 1
+                if removed:
+                    # Each forgotten row counts toward the rebuild that names topics again.
+                    db.execute(
+                        "UPDATE meta SET value = CAST(value AS INTEGER) + ? WHERE key = 'incr_count'",
+                        (removed,),
+                    )
                 db.commit()
             finally:
                 db.close()
@@ -407,6 +431,10 @@ class LayoutSidecar:
                         )
                     toks = gl.row_tokens(item.id, item.kind, item.tags)
                     x, y, cid, how = self._where(item, toks, model, token_rows, n_rows)
+                    if old is not None and old[0] != cid:
+                        # The topic it left may be named after it: a later forget only
+                        # reaches the topic it moved to (remove clears that one).
+                        db.execute("UPDATE clusters SET label = NULL WHERE id = ? AND id >= 0", old)
                     # Any vector, placed by it or not: the reconcile compares it with the live one.
                     fp = gl.vector_fingerprint(item.embedding) if item.embedding else ""
                     db.execute(
