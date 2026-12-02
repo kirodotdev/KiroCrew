@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from governance_distribution_helpers import _doc, _sign
 
 from kiro_crew.cron_script import run_script_sandboxed
 from kiro_crew.platform import PROFILE_ENTERPRISE
@@ -219,3 +220,75 @@ def test_launcher_is_profile_independent(_cron_home, monkeypatch, profile):
     _child_profile(monkeypatch, profile)
     script_path = _write_cron_script(_cron_home, "def run(ctx):\n    pass\n")
     assert "boot_platform(KiroCrewConfig.load())" in _capture_launcher(script_path)
+
+
+def test_launcher_restores_only_gateway_policy_markers(_cron_home, monkeypatch):
+    from kiro_crew.platform import policy_distribution as pd
+    from kiro_crew.platform.enterprise_policy_fetch import PROFILE_PIN_ENV
+
+    monkeypatch.setattr(pd, "central_ceiling_installed", lambda: True)
+    monkeypatch.setattr(pd, "effective_max_cache_age", lambda: 3600)
+    monkeypatch.setenv(PROFILE_PIN_ENV, "test-profile")
+    monkeypatch.setenv(pd.POLICY_URL_ENV, "https://policy.example/source")
+    monkeypatch.setenv(pd.POLICY_HEADERS_ENV, "test-policy-header")
+    script = _write_cron_script(_cron_home, "def run(ctx):\n    pass\n")
+
+    launcher = _capture_launcher(script)
+
+    assert "'KIROCREW_POLICY_CACHE_ONLY': '1'" in launcher
+    assert "'KIROCREW_POLICY_MAX_CACHE_AGE_SECS': '3600'" in launcher
+    assert "'KIROCREW_POLICY_PROFILE_PIN': 'test-profile'" in launcher
+    assert "policy.example" not in launcher
+    assert "test-policy-header" not in launcher
+
+
+def test_launcher_does_not_invent_a_central_policy(_cron_home, monkeypatch):
+    from kiro_crew.platform import policy_distribution as pd
+
+    monkeypatch.setattr(pd, "central_ceiling_installed", lambda: False)
+    script = _write_cron_script(_cron_home, "def run(ctx):\n    pass\n")
+
+    assert "KIROCREW_POLICY_CACHE_ONLY" not in _capture_launcher(script)
+
+
+@pytest.mark.parametrize("cache_present", [True, False])
+def test_centrally_governed_script_boots_from_cache(
+    _cron_home, _spawns_real_child, monkeypatch, cache_present
+):
+    """The real cron launcher must carry the gateway's ceiling into its child."""
+    from kiro_crew.platform import policy_distribution as pd
+
+    monkeypatch.setattr(pd, "central_ceiling_installed", lambda: True)
+    monkeypatch.setattr(pd, "effective_max_cache_age", lambda: 3600)
+    monkeypatch.setenv(pd.POLICY_URL_ENV, "https://policy.example/source")
+    admission = _cron_home.parent / "admission_policy.json"
+    admission.write_text(
+        json.dumps(
+            {"require_policy_signature": True, "trust_keys": {"fleet-control": "trust-key"}}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KIROCREW_ADMISSION_POLICY", str(admission))
+    if cache_present:
+        doc = _sign(_doc("fleet-control"), "trust-key")
+        pd.write_cache(
+            json.dumps(doc).encode("utf-8"), source="https://policy.example/source"
+        )
+    script = _write_cron_script(
+        _cron_home,
+        "import os\n"
+        "def run(ctx):\n"
+        "    from kiro_crew.platform.context import current_context\n"
+        "    from kiro_crew.cron_script import Report\n"
+        "    assert current_context().governance.signature_state == 'verified'\n"
+        "    assert 'KIROCREW_POLICY_URL' not in os.environ\n"
+        "    raise Report('signed policy loaded')\n",
+    )
+
+    result = run_script_sandboxed(script + ":run", "job-policy", timeout=60)
+
+    if cache_present:
+        assert result == {"status": "report", "message": "signed policy loaded"}
+    else:
+        assert result["status"] == "error"
+        assert "cache-only policy resolution found no cached ceiling" in result["error"]
