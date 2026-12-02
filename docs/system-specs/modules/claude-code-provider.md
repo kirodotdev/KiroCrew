@@ -238,7 +238,10 @@ gets none, as with the scheduler rules. Both copies ride the command line: the S
 passes `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows
 caps, with the rest of the line, at 32,767 characters. Settings past
 `_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without Crew's copy of these rules, with a
-warning, so the spawn does not fail with `E2BIG`. On Windows the rule set is larger
+warning, so the spawn does not fail with `E2BIG`. The budget counts the bytes the frame
+sends: a lone surrogate, such as a held project server name Kiro Crew cannot pass on,
+counts as the U+FFFD written in its place, so measuring it never stops a start before the
+bad-name refusal or the whole-file hold decides it. On Windows the rule set is larger
 than that budget, so there only a seed Crew governs carries them. Another open Crew
 session's seed that the exclusion leaves out, recorded in this data home, carries the
 same rules; those equal to the session's own count as Crew's copy, not the project's
