@@ -143,6 +143,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -575,7 +576,9 @@ async def _host_codex_version(
     home = ctx.environ.get("HOME") or str(ctx.home)
     startup_env = _windows_startup_env(ctx.environ)
     cwd = str(ctx.work_dir) if ctx.work_dir else None
-    version_argv, cleanup = await wrap_argv_async(
+    version_argv, cleanup = await launch_mod.wrap_harness_child(
+        wrap_argv_async,
+        ACP_BACKEND_CODEX,
         [host_codex, "--version"],
         mode=ctx.sandbox_mode,
         strip_python_env=True,
@@ -857,6 +860,7 @@ class CodexHarness(MembershipHarness):
             extra_expose_files=expose,
             private_state_env=None if sqlite_home_set else _SQLITE_HOME_ENV,
             private_state_seed=seed_private_state,
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, ACP_BACKEND_CODEX),
         )
 
     async def _decide_host_codex(

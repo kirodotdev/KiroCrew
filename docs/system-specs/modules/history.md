@@ -375,6 +375,27 @@ is cut by the plain page's byte budget, oldest rows first, with `next_before` an
 `cursor.from` naming the first row sent; a window starting older than the held
 `from` is answered whole. Only the dashboard store sends it, because it pages older
 with `before=next_before`; the embed does not page back, so its window is not cut.
+A paged or cursor read that passes `prompt_above=1` also gets `prompt_above`:
+`{index, message}` for the newest prompt the person typed above the page's first
+row, or `null` when nothing is older or no prompt was found
+(`dashboard/prompt_above.py`). A prompt is a `user` row that is not a sub-agent
+completion envelope and not a retracted steer, the backend twin of the
+pinned-prompt banner's `isPromptMessage`. The scan starts with rows the read holds
+but does not send (a byte-budget cut, a cursor's reach back), then the composed
+window rows above the page, then the durable prefix one `read_messages_chained_page`
+of 250 rows at a time, and stops at the first prompt or after `PROMPT_ABOVE_SCAN_ROWS`
+(10,000) rows. The durable part runs after the page's consistent read, so it never
+lengthens a retried attempt, and it is not pinned to the page's revision: an append
+does not move durable rows older than the window. Any read failure there, an
+undecodable row or a rewrite meanwhile, ends the scan with `null`, never the page. The row is rendered by `wire_render` like a page
+row. A transcript with a display floor answers `null`, and the no-limit route never
+carries the field. Every page read the dashboard makes through `api.chatSlotDetail`
+asks for it and records it by page start (`website/src/api/promptAbove.ts`). A
+probe narrower than the held newest page (a hover preview), the app-sdk `ChatEmbed`
+and other HTTP readers do not ask, so they pay nothing for the scan. Reads and
+row-keyed `chat_message_update` patches share one sequence: a read that started
+earlier cannot replace the answer of a read that started later, and a patch that
+landed after a read started is applied to that read's answer when it arrives.
 When a chain member after the first has rotated-archive segments, the archived
 block sits between rows the page serves, so slot detail serves that page through
 `read_messages_chained_full` rather than leaving the block unreachable. A
@@ -4155,7 +4176,7 @@ Contract:
   `![image](<stored copy>)`, and its `image_location_note` is dropped, since that
   note holds only until the turn's temp cleanup. A picture that cannot be kept
   leaves both lines as written, and nothing the user typed is copied. Feishu,
-  Teams, Webex, WeCom and Weixin pass their pictures. A Slack message routed to a linked dashboard slot is stored the same
+  Teams, Webex, WeCom, Weixin and WhatsApp pass their pictures. A Slack message routed to a linked dashboard slot is stored the same
   way before the hand-off, through `ConversationLog.store_ingested_images(key,
   content, images)` (the slot saves its own window, so this is the store without the
   append); see [slack-gateway](slack-gateway.md). Telegram calls the same method

@@ -2557,6 +2557,111 @@ update added the operation and the owner has not approved it yet), `not_enabled`
 your app, a refusal as a denial. The person's confirmation itself is recorded only on the
 Gateway's own consent card; an app cannot write it.
 
+### Workflows (`ctx.workflows`)
+
+Level 35. Your app runs the Dynamic Workflows it ships, as itself. Put each script at
+`workflows/<id>.py` beside your `app.json` and list the ids in
+[`permissions.workflows`](manifest-reference.md); the Gateway reads the script from your
+app's folder, so a source your code builds at run time cannot be started. The trust prompt
+and the CLI's install summary list the ids, an update that adds one waits for the owner's
+approval on your app's page, and `ctx.workflows` is `None` when you list none. Every start
+checks the declaration, the owner's approval and the owner's enable again, so an id the
+owner approves later runs with no restart.
+
+```python
+async def start(ctx, campaign):
+    workflows = getattr(ctx, "workflows", None)
+    if workflows is None:
+        raise RuntimeError("this host cannot run the app's workflows")  # older host
+    run = await workflows.run("research", args={"question": campaign.question}, name=campaign.key)
+    if run.refused:
+        raise RuntimeError(run.error or run.refused)
+    return run.run_id
+```
+
+A run goes through the Gateway's workflow service as any run does: the engine's checks and
+ceilings, Shared Crew admission (charged to your app), the task queue and the audit. Its
+agents' tool calls are judged under your app's limits, and its agents get none of the
+Gateway's own tools (memory, skills, sessions, crons, sub-agents, other runs), so nothing a
+step starts runs outside your app's limits. A run has no chat to report to: read its state
+with `status` or `result`.
+
+| Method | Returns | Description |
+|---|---|---|
+| `await run(workflow, *, args=None, name="")` | `AppWorkflowRun` | Starts the script `workflows/<workflow>.py` as a background run. `args` is the script's `ctx.args`, a JSON object of at most 256 KiB; `name` names the run (its `META["name"]` when empty), at most 200 printable characters. Answers `run_id`. Never raises: `refused` is `"invalid_arguments"`, `"not_declared"`, `"not_enabled"`, `"not_approved"`, `"workflow_unavailable"` (no readable script at that path), `"service_unavailable"`, `"admission_refused"` (`error` names the reason) or `"start_failed"` (`error` says why, for example the script's validation errors), and then nothing runs |
+| `await status(run_id)` | `AppWorkflowRun` | `snapshot` is the run as the Workflows page lists it: status, phase, last log line and error, without its events |
+| `await result(run_id)` | `AppWorkflowRun` | `snapshot` is the whole run: its events and, once it finished, its `result` |
+| `await cancel(run_id)` | `AppWorkflowRun` | Cancels the run; `cancelled` is whether a running run stopped |
+| `await workflows()` | `tuple[str, ...]` | The ids you may run now: listed, approved, and the app enabled |
+
+`status`, `result` and `cancel` answer only for a run your app started: another app's run
+and a person's run (a rerun the person started from one of yours included) are refused as
+`"not_own_run"`, a run whose owner cannot be read as
+`"ownership_unknown"` and an unknown id as `"run_not_found"`. Every snapshot is a copy with
+credentials removed. Every refusal writes a Security Event Log row under your app; a start
+and a cancel write one naming the run, never your `args`.
+
+### Bots of your own (`ctx.members`)
+
+Level 36. Bots your app adds to the person's crew, gives work and removes: a standing team
+your app keeps, each an ordinary Bot made as the dashboard makes one, with its own memory and
+workspace, chatting on the same conductor every Bot uses. Declare
+[`permissions.members`](manifest-reference.md) as `true`; the trust prompt and the CLI's
+install summary show it, and `ctx.members` is `None` without it. An install approves it; an
+update of your app that newly declares it gets nothing until the owner approves it on your
+app's page. Every call checks the declaration, that approval and the owner's enable again.
+
+A turn you run (`run`) is the Bot's work, so it runs on the Bot's worker, the agent its
+scheduled turns run on, with the Bot's own tools, limits and memory. It runs on a session of
+your app's own for that Bot, never the thread the person chats with it in, starting fresh
+for each turn and ending when the turn ends; turns for one Bot run one at a time. That
+session cannot start other work: it has no session control, sub-agent, task, workflow,
+monitor, webhook or scheduling tool, so do the work in the turn. Each tool call is judged
+under your app, the Bot's name and the agent it runs, the strictest answer holding, and a
+call nothing approves asks the person. Your text is the whole prompt, so put the Bot's role
+in it. A Bot whose worker runs on a harness that cannot hold those tools off runs no turn
+(`harness_unsupported`).
+
+```python
+async def ensure_scout(ctx, known_id: str | None) -> str:
+    members = getattr(ctx, "members", None)
+    if members is None:
+        raise RuntimeError("this host cannot make Bots for the app")  # older host
+    if known_id and any(m.member_id == known_id for m in await members.list()):
+        return known_id
+    scout = await members.create("Scout", description="Finds work")
+    return scout.member_id
+
+
+async def scout_once(ctx, scout_id: str) -> str:
+    return await ctx.members.run(
+        scout_id, "You are the Scout. List three concrete fixes in this repo.", timeout_secs=900
+    )
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await list()` | `tuple[AppMember, ...]` | Your app's own Bots still in the crew, in roster order: `member_id` (the Bot's immutable identity), `name` (its key, which the person may rename), `display_name`, `description`. A Bot the person deleted is left out |
+| `await create(name, *, description="")` | `AppMember` | Creates a Bot of your own, as the dashboard's create makes one: its own agent file, a private memory store and workspace. *name* follows the rules of that create: no credential-shaped text, no line breaks, tabs or edge whitespace; a name that is not a plain id becomes the label of an id derived from it. A name another Bot already has or shows is refused, and that Bot is never changed. `description` follows the rule every Bot description follows: at most 4,000 characters, never credential-shaped, control characters dropped |
+| `await run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` | `str` | Runs one turn of your own Bot *member_id* on *text* and returns its reply. Past *timeout_secs* the turn is cancelled and `asyncio.TimeoutError` raised. The turn also raises what a `ctx.turns` turn raises for its own refusals: `AgentTurnRefused` (the person's spawn settings refuse it) and `TurnRefused` (Crew is too busy) |
+| `await retire(member_id)` | `bool` | Deletes your own Bot *member_id* as the dashboard's delete does: its thread sessions and a turn of yours in flight end, and its memory store is kept. `True` once deleted, `False` when the person already deleted it. A Bot renamed by the person is still found by its id |
+
+Every refusal raises `AppMemberRefused` (a `PermissionError`) with a `code`, and writes a
+Security Event Log row under your app: `not_declared`, `not_approved` (an update added the
+grant and the owner has not approved it yet), `not_enabled`, `reserved_name` (your app is
+named like a source the Gateway writes on a person's Bot, such as `kirocrew`), and
+`roster_unreadable` (nothing can be read safely, so nothing is done), `invalid_name`,
+`name_taken`, `name_is_an_agent` (the name is an agent's: one in the person's agents folder,
+the Bot template's, or the conductor's or worker's), `invalid_description`,
+`too_many_members` (64 Bots at a time), `invalid_member`, `invalid_text`,
+`harness_unsupported`, `member_unavailable` (the Bot has no private store, or its file is
+gone), `session_not_member` (the turn's session is not the Bot's worker), `not_owned` (any Bot but your own:
+a person's, another app's, or a Bot no longer yours), `member_changed` (it was re-made under
+its name while you retired it), `member_is_default` and `write_failed`. A Bot is yours while
+its roster record names your app as its source, so keep the `member_id`s you get back. An
+uninstall leaves your Bots in the crew under your app's name, and a reinstall of your app
+finds them again.
+
 ### Data home (`ctx.data_home`)
 
 Level 26. The absolute path of the Gateway's data home (`~/.kiro/crew`, or the
@@ -2761,7 +2866,12 @@ line = await ctx.turns.run_oneshot(prompt, label="translate")
 | `has_session(key)` | bool | Whether a live session exists for *key* |
 
 A key is `<app>-<id>`, where *id* is 1 to 400 of `A-Z a-z 0-9 . _ -`; any other key
-raises `ValueError` before anything runs. You choose neither the identity nor the
+raises `ValueError` before anything runs. A key's conversation belongs to the app that
+opened it: `run` on a key whose saved conversation another app opened raises
+`AgentTurnRefused` (an app named `review` can spell `review-followup-x`, a key of an app
+named `review-followup`, but cannot resume it). A conversation saved before the host
+recorded this is yours only when your app is the longest installed app name the key
+starts with. You choose neither the identity nor the
 approval: every tool `run` asks for is decided by the host's tool gate with your
 app's name, so the operator's profile for your app applies, and a call the gate
 neither denies nor grants goes to the owner's approval prompt, as a cron job's
@@ -3077,7 +3187,38 @@ Knowledge Library, declare `=/api/knowledge/ingest` and post it as the multipart
 budget is spent. To save an artifact, declare `=/api/artifacts` and post it there; send
 the same `source_path` to save a new version of the artifact made from that file, and
 list with `?source_path=` to find it again. The workflow routes refuse every app token,
-and every cron job or subagent an app owns, whatever the manifest declares.
+and every cron job or subagent an app owns, whatever the manifest declares; run the
+workflows your app ships through [`ctx.workflows`](#workflows-ctxworkflows) instead.
+
+#### Live-target routes
+
+Level 34. The Gateway runs from one checkout of its repository, and can be pointed at
+another of that repository's worktrees and restarted into it: the cutover. Three routes
+expose it, and only through exact entries (an entry that starts with `=`): a broader
+entry that matches the path admits your token past the scope check and is refused by the
+route all the same.
+
+- `GET /api/gateway/live-target`, declared as `=/api/gateway/live-target`, answers
+  `{ok, live, staged, staged_cancel_available, previous, live_verified}`: the checkout
+  the Gateway runs from, the one a cutover has staged for its next start, whether that
+  stage can be cancelled without a restart, the one-level undo target, and `false` in
+  `live_verified` when the Gateway cannot confirm the checkout it runs. Add `?fresh=1` to
+  skip the caches. Paths only.
+- `/api/gateway/live-target/removal-lease`, declared as
+  `=/api/gateway/live-target/removal-lease`, holds a cutover off while you remove a
+  worktree: `POST {path}` answers `{ok, granted, token}`, `PUT {token}` renews it
+  (`{ok, renewed}`; renew every 10 seconds, it lapses 30 seconds after the last), and
+  `DELETE {token}` releases it. `granted: false` is a normal answer: a cutover is in
+  flight or has committed, or a start from that checkout runs. A lease only delays a
+  cutover; keep the token to yourself, since it is what renews and releases the lease.
+- `POST /api/gateway/live-target/cutover` is the cutover itself, with
+  `{path, dry_run?, expected_staged?, undo?}`. It is the machine owner's alone: your
+  page calls it with the person's session through a declared
+  `=/api/gateway/live-target/cutover`, and your app's token, a Shared Crew teammate and
+  every other caller are refused `403 owner_only`. The Gateway checks the target itself:
+  a worktree its own `git worktree list` names for the repository it runs from, a real
+  directory the operator owns, holding the package. Refusals come back as `ok: false`
+  with a `code`; `dry_run` answers the `plan` without changing anything.
 
 ### Verified download (`ctx.verified_download`)
 
@@ -3341,8 +3482,12 @@ the chat slots' crew log (`append_log_entry` and `read_log`), and level 31 adds
 [`ctx.is_local_internal_caller`](#local-internal-caller-ctxis_local_internal_caller) and one
 JSON document from each of the `kirocrew pod` read verbs (`pod url --json` and
 `pod logs --json`, and the service unit and home in `pod status --json`), level 32 adds
-`permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli), and level 33 adds
-the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`); each level
+`permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli), level 33 adds
+the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`), level
+34 adds the [live-target routes](#live-target-routes) under `/api/gateway/live-target`,
+level 35 adds `permissions.workflows` with your app's own
+[workflows](#workflows-ctxworkflows), and level 36 adds `permissions.members` with
+[Bots of your own](#bots-of-your-own-ctxmembers) (`ctx.members`); each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one

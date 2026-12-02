@@ -50,8 +50,16 @@ it fixes the parts an app must not choose:
   ``A-Z a-z 0-9 . _ -``. Any other key is refused with :class:`ValueError` before
   the session manager is touched, so an app cannot address a person's chat slot
   or a core session. The separator is a plain ``-``, so an app named ``x`` can
-  still spell a key of an app named ``x-y``; the SDK is not a boundary against
-  the app's own in-gateway Python, which could reach the manager anyway.
+  still spell a key of an app named ``x-y``. The session map therefore records
+  the app each conversation was opened under (``owning_app``, written beside the
+  session id), and :meth:`AgentTurnSDK.run` refuses, before any session opens,
+  a key whose entry names another app. An entry that names none predates the
+  field: only the longest installed app whose prefix covers the key may resume
+  it, and it is claimed that app's on disk first (:func:`_legacy_owner_denial`). The session
+  allocation checks the owner again before it reads the saved session id and
+  before it records a new one, so a race with another app's start refuses too.
+  The SDK is not a boundary against the app's own in-gateway Python, which could
+  reach the manager anyway.
 
 Present on ``ctx.turns`` only when the manifest declares
 ``permissions.agentTurns``. The session manager and the gate are looked up on
@@ -65,6 +73,7 @@ import asyncio
 import logging
 import re
 import uuid
+from collections.abc import Awaitable
 from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
@@ -164,6 +173,85 @@ def _not_own_denial(app: str, agent: str) -> str | None:
     if _is_own_agent(app, agent):
         return None
     return f"agent {agent!r} is not one of this app's own agents ({app}--<agent>.json)"
+
+
+def _entry_owner(sessions: Any, key: str) -> str | None:
+    """The app the session map records *key*'s conversation as belonging to.
+
+    ``None`` when the map holds no entry for *key*, ``""`` for an entry that names no
+    app (written before the field existed). Raises when the manager has no map that can
+    say, so the caller refuses rather than guess. In memory: safe on the event loop.
+    """
+    probe = getattr(getattr(sessions, "_session_map", None), "app_owner", None)
+    if not callable(probe):
+        raise RuntimeError("the session map cannot say whose session key this is")
+    owner = probe(key)
+    if owner is not None and not isinstance(owner, str):
+        raise RuntimeError("the session map's owner answer is not a name")
+    return owner
+
+
+async def _claim_entry(sessions: Any, key: str, app: str) -> bool:
+    """Claim *key*'s entry, which names no app, as *app*'s, saved; whether *app* owns it.
+
+    Raises when the claim could not be written (``SessionMap.claim_app_owner`` takes it
+    back first), so the caller refuses.
+    """
+    claim = getattr(getattr(sessions, "_session_map", None), "claim_app_owner", None)
+    return bool(callable(claim) and await claim(key, app))
+
+
+def _covering_apps(key: str) -> list[str]:
+    """Every app name *key* can be a session key of (``<name>-<id>``), shortest first."""
+    from kiro_crew.apps.execution import APP_NAME_RE
+
+    return [
+        key[:i]
+        for i, char in enumerate(key)
+        if char == "-" and APP_NAME_RE.fullmatch(key[:i]) and _KEY_ID_RE.fullmatch(key[i + 1 :])
+    ]
+
+
+def _app_installed(name: str) -> bool:
+    """Whether app *name* has an install record. Blocking; raises when that cannot be told.
+
+    The record test ``apps.manager._recorded_app_names`` lists an app by: a
+    regular ``installed.json`` in its folder. A missing record is no app; any other
+    error reading it is not an answer.
+    """
+    import os
+    import stat
+
+    from kiro_crew.apps.manager import _MISSING_RECORD_ERRNOS, INSTALLED_META_FILENAME, app_dir
+
+    try:
+        record = os.stat(app_dir(name) / INSTALLED_META_FILENAME)
+    except OSError as exc:
+        if exc.errno in _MISSING_RECORD_ERRNOS:
+            return False
+        raise
+    return stat.S_ISREG(record.st_mode)
+
+
+def _legacy_owner_denial(app: str, key: str) -> str | None:
+    """Why *app* may not resume *key*'s entry that names no app, or None when it may.
+
+    Such an entry was written before the map recorded an owning app. Of the installed
+    apps whose ``<name>-`` prefix covers *key*, only the longest may resume it: its name
+    is the most specific reading of the key. *app* must be installed and none of the
+    covering names longer than it may be. Blocking (a stat per covering name); run it
+    in a thread. An install record that cannot be read refuses.
+    """
+    try:
+        if not _app_installed(app):
+            return f"app {app!r} has no install record, so it cannot claim session key {key!r}"
+        for name in _covering_apps(key):
+            if len(name) > len(app) and _app_installed(name):
+                return f"session key {key!r} is read as a longer-named installed app's key"
+    except (OSError, ValueError):
+        logger.warning("%s: install records unreadable; refusing key %s", app, key, exc_info=True)
+        return f"the installed apps could not be read to decide whose session key {key!r} is"
+    return None
 
 
 async def _refuse_unsettled(_event: Any) -> bool:
@@ -322,6 +410,48 @@ class AgentTurnSDK:
             await self._require_spawn_permit(key, running, own_only=own_only)
         return running
 
+    async def _require_key_owner(self, sessions: Any, key: str, agent: str) -> None:
+        """Refuse *key* unless its conversation is this app's, before any session opens.
+
+        The session map's entry for *key* names the app the conversation was opened
+        under (:func:`_entry_owner`): another app's is refused, and so is a map that
+        cannot be read. No entry is a new conversation, which the session's start
+        stamps this app's. An entry that names no app is refused unless this app is the
+        longest installed one covering the key (:func:`_legacy_owner_denial`), and is
+        then claimed this app's, on disk, before the session opens; a claim that cannot
+        be saved refuses, and so does a call that meets another call's claim still being
+        saved. Each refusal raises :class:`AgentTurnRefused` after one SEL denial row.
+        """
+        try:
+            owner = _entry_owner(sessions, key)
+        except Exception:
+            logger.warning("%s: session map unreadable for %s", self._app, key, exc_info=True)
+            owner = None
+            denial = f"whose session key {key!r} is could not be read from the session map"
+        else:
+            denial = ""
+        from kiro_crew.session_map_selection import PENDING_OWNER
+
+        if not denial and owner == PENDING_OWNER:
+            # Another call's claim on this unowned entry is still being written.
+            denial = f"a claim on session key {key!r} is still being saved"
+        if not denial and owner not in (None, "", PENDING_OWNER, self._app):
+            denial = f"session key {key!r} belongs to another app"
+        if not denial and owner == "":
+            legacy = await asyncio.to_thread(_legacy_owner_denial, self._app, key)
+            denial = legacy or ""
+            if not denial:
+                try:
+                    claimed = await _claim_entry(sessions, key, self._app)
+                except Exception:
+                    logger.warning("%s: claim on %s not saved", self._app, key, exc_info=True)
+                    denial = f"the claim on session key {key!r} could not be saved"
+                else:
+                    if not claimed:
+                        denial = f"session key {key!r} was claimed by another app"
+        if denial:
+            raise self._refuse(agent, denial, by="key ownership")
+
     def _manager(self) -> Any:
         sessions = self._sessions()
         if sessions is None:
@@ -359,21 +489,29 @@ class AgentTurnSDK:
         When the budget runs out, or the caller is cancelled, the provider is
         asked to cancel (waiting *cancel_ack_secs* for its acknowledgement) and
         the session is reset when it does not acknowledge. Raises on failure,
-        :class:`AgentTurnRefused` for the spawn ceiling or an agent that is not
-        this app's own, ``asyncio.TimeoutError`` for the budget and ``TurnRefused``
-        for admission.
+        :class:`AgentTurnRefused` for the spawn ceiling, an agent that is not this
+        app's own or a key whose conversation is another app's,
+        ``asyncio.TimeoutError`` for the budget and ``TurnRefused`` for admission.
         """
         key = self.check_key(key)
         sessions = self._manager()
         asked = await self._require_spawn_permit(key, agent)
+        await self._require_key_owner(sessions, key, agent)
         # ``owning_app`` is the app the gate below judges this session's calls
         # under, so the session's own governance reads (its KAS projection among
         # them) judge under the same app. ``crew_agent=""`` states the template
         # namespace: without it the crew-namespace fallback makes a name that is
         # also a ``config.agents`` key that Bot's session (resolve_crew_identity).
-        provider, is_new, _resumed = await sessions.get_or_create(
-            key, agent=asked, crew_agent="", owning_app=self._app
-        )
+        from kiro_crew.session_map_selection import AppConversationRefused
+
+        try:
+            provider, is_new, _resumed = await sessions.get_or_create(
+                key, agent=asked, crew_agent="", owning_app=self._app
+            )
+        except AppConversationRefused as exc:
+            # The allocation's own check: another app's session took the key after
+            # the one above, or the map stopped being readable.
+            raise self._refuse(agent, str(exc), by="key ownership") from exc
         try:
             running = await self._require_recorded_agent(sessions, key, asked)
             # Only a turn on one of the app's own agents may follow the gateway's
@@ -390,9 +528,122 @@ class AgentTurnSDK:
         except BaseException:
             sessions.release(key)
             raise
+        return await self._drive(
+            provider,
+            sessions,
+            key,
+            text,
+            running=running,
+            own_agent=own_agent,
+            timeout_secs=timeout_secs,
+            cancel_ack_secs=cancel_ack_secs,
+        )
+
+    async def run_member_turn(
+        self,
+        key: str,
+        text: str,
+        *,
+        bot: str,
+        agent: str,
+        cwd: str,
+        before_open: Callable[[], Awaitable[None]],
+        verify_open: Callable[[Any], Awaitable[None]],
+        timeout_secs: float | None,
+        cancel_ack_secs: float,
+    ) -> str:
+        """The turn ``ctx.members.run`` runs for one of this app's own Bots; the reply.
+
+        Not an app's door: *key* is a host-derived Bot turn key
+        (``members.member_app_turn_session_key``), which :meth:`check_key` never admits,
+        and ``apps/app_members_sdk.py`` calls this only once the Bot is the app's own.
+        *agent* is the agent the Bot's work runs on (its worker), asked of the spawn
+        ceiling under this app like any turn's agent but not held to the own-agent rule,
+        since the app does not choose it. *cwd* is the folder the session works in (the
+        Bot's own workspace). *before_open* is awaited once the ceiling
+        permits it and before the session is acquired (the Bot's execution is bound
+        there); *verify_open* is awaited with the session manager once the session is
+        held, and a refusal there releases it. Each call has a session of its own: whatever
+        the key held is ended before it opens (a turn a crash cut off left its session
+        mapped), and it is ended when the turn ends, whatever its outcome, so nothing one
+        turn was granted or said reaches another. The hook gate judges every call under the Bot's name *bot* and the agent
+        the session runs, the stricter verdict holding (``also_agent``), and a call it
+        does not settle asks the owner, never following the ``auto`` approval mode.
+        """
+        sessions = self._manager()
+        asked = await self._require_spawn_permit(key, agent, own_only=False)
+        # Whatever a turn the gateway lost (a crash, a kill) left on the key ends first,
+        # so this turn opens fresh and never resumes that conversation.
+        await self._end(sessions, key, release=False)
+        await before_open()
+        try:
+            provider, _is_new, _resumed = await sessions.get_or_create(
+                key, agent=asked, crew_agent="", owning_app=self._app, cwd=cwd
+            )
+        except BaseException:
+            await self._end(sessions, key, release=False)
+            raise
+        try:
+            running = await self._require_recorded_agent(sessions, key, asked, own_only=False)
+            if running != asked:
+                raise self._refuse(running, "the session does not run the Bot's worker")
+            await verify_open(sessions)
+        except BaseException:
+            await self._end(sessions, key)
+            raise
+        try:
+            return await self._drive(
+                provider,
+                sessions,
+                key,
+                text,
+                running=running,
+                own_agent=False,
+                timeout_secs=timeout_secs,
+                cancel_ack_secs=cancel_ack_secs,
+                gate_agent=bot,
+                release=False,
+            )
+        finally:
+            await self._end(sessions, key)
+
+    async def _end(self, sessions: Any, key: str, *, release: bool = True) -> None:
+        """Release *key*'s lease (when held) and end its session. Never raises."""
+        if release:
+            try:
+                sessions.release(key)
+            except Exception:
+                logger.debug("%s: session release failed for %s", self._app, key, exc_info=True)
+        try:
+            await sessions.destroy(key)
+        except Exception:
+            logger.warning("%s: could not end session %s", self._app, key, exc_info=True)
+        _own_agent_by_session.pop(key, None)
+
+    async def _drive(
+        self,
+        provider: Any,
+        sessions: Any,
+        key: str,
+        text: str,
+        *,
+        running: str,
+        own_agent: bool,
+        timeout_secs: float | None,
+        cancel_ack_secs: float,
+        gate_agent: str = "",
+        release: bool = True,
+    ) -> str:
+        """Stream *text* on the held session *key* through the gate, admitted; the reply.
+
+        *gate_agent* is the name the hook gate judges each call under, with *running*
+        (the agent the session runs) judged too when it differs; empty is *running*
+        alone. With *release* the turn lease is released at the end, never the session.
+        """
         app = self._app
         hooks = self._hooks()
         approver = _approver_for(app, own_agent=own_agent) or _refuse_unsettled
+        also_agent = running if gate_agent and gate_agent != running else ""
 
         async def _run_turn() -> str:
             from kiro_crew.channel_spec_hooks import SessionSpecGate
@@ -409,7 +660,9 @@ class AgentTurnSDK:
                 approval_policy=ToolApprovalPolicy.HOOK_BASED,
                 hooks=hooks,
                 session_key=key,
-                agent=running,
+                agent=gate_agent or running,
+                # A Bot's turn only; a plain turn's is empty, judged under one name.
+                also_agent=also_agent,
                 app=app,
                 on_tool_approval=approver,
                 on_event=person_only_directive_refuser(key, refusals),
@@ -456,10 +709,11 @@ class AgentTurnSDK:
             if not turn_task.done():
                 turn_task.cancel()
             await asyncio.gather(turn_task, return_exceptions=True)
-            try:
-                sessions.release(key)
-            except Exception:
-                logger.debug("%s: session release failed for %s", app, key, exc_info=True)
+            if release:
+                try:
+                    sessions.release(key)
+                except Exception:
+                    logger.debug("%s: session release failed for %s", app, key, exc_info=True)
 
     async def _cancel_or_reset(
         self, provider: Any, sessions: Any, key: str, cancel_ack_secs: float

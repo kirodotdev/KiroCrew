@@ -2489,7 +2489,12 @@ lifecycle lock and the one step that can safely refuse runs FIRST:
    runs from the manifest the hooks were LOADED from and only when one is retained,
    and its job runs, SDK entry, hook health and loaded-hook record are dropped. A
    failed `on_shutdown` or incomplete job or cron cleanup is reported in both
-   `warnings` and the uninstall log; none of it aborts the uninstall.
+   `warnings` and the uninstall log; none of it aborts the uninstall. Disable and
+   trust withdrawal read the same `on_app_disable` result in
+   `teardown_app_runtime`: an incomplete job cleanup (`partial:` or `failed:`)
+   and a failed `on_shutdown` are warnings in their responses, a `failed:` cron,
+   startup or sandboxed-children cleanup is a failure that refuses a trust
+   withdrawal, and each cleanup's own success note adds nothing.
    The stop is ungated for the same reason as step 1, and the port recorded for
    the app is observed after it. The stop signals the backend's process group but
    waits only on the root it spawned, and a sandboxed backend's root is the
@@ -6797,7 +6802,7 @@ and dispatches the row; no app markup or code runs in the menu.
   notice (`newChatError`).
 
 Writers: `apps/manifest_session_create.py`, `apps/manifest_contributes.py`,
-`apps/manifest.py`, `dashboard/chat_api/slot_create.py` (`_birth_project`),
+`apps/manifest.py`, `dashboard/chat_api/slot_birth_project.py` (`_birth_project`),
 `website/src/apps/sessionCreateContributions.tsx`, `website/src/store/chat/lifecycle.ts`,
 `website/src/pages/chat-sidebar/create.ts`, `website/src/pages/chat-sidebar/SidebarHeader.tsx`.
 
@@ -8630,7 +8635,13 @@ level 32 adds `permissions.githubCli` with `ctx.github_cli`, the gateway running
 own `gh` commands from a frozen catalog with the person's `gh` login (§50);
 level 33 adds `ctx.aws_cli`, the AWS CLI through the gateway's chokepoint with paid calls
 under the operator's recorded consent, behind `permissions.awsCli`, core's own transfer
-staging root, and the seam providers of a tree adopted under pin trust (§51, §30).
+staging root, and the seam providers of a tree adopted under pin trust (§51, §30);
+level 34 adds the live-target routes under `/api/gateway/live-target`, the cutover the
+machine owner's alone and the pointer state and removal lease an app token's exact
+entry reaches (§52);
+level 35 adds `permissions.workflows` with `ctx.workflows`, an app running the Dynamic
+Workflows it ships as itself and reading and cancelling only its own runs (§53); level 36 adds `permissions.members` with
+`ctx.members`, Bots of the app's own that it creates, runs and retires (§54).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -8794,8 +8805,39 @@ reads liveness. No method takes an app name, an approval policy or an admission 
 A key must be `<app>-<id>` with *id* 1 to 400 of `[A-Za-z0-9._-]`, checked before
 the session manager is touched, so an app cannot address a person's chat slot or a
 core session. The separator is a plain `-`, so app `x` can spell a key of app
-`x-y`: the check is attribution, not a boundary against the app's own in-gateway
-Python, which could reach the manager anyway. The managers are read off the
+`x-y` (`review-followup-x` is app `review`'s id `followup-x` and app
+`review-followup`'s id `x`), and a key outlives its live session: `<app>-<id>` is not
+a stateless prefix, so it resumes its native conversation across restarts. The
+session map therefore records the app each conversation was opened under: the
+entry's `owning_app` field (`session_map_selection.OWNING_APP_FIELD`), stamped by
+`get_or_create` beside the session id when the allocation names its `owning_app` for
+one of that app's own keys, as `run` does (`SessionMap.stamp_app_owner`, written once,
+never over another app's). Before any session opens, `run` asks the live map whose the
+key is (`_require_key_owner`, through `SessionMap.app_owner`): no entry is a new
+conversation; this app's entry runs; another app's is refused ("refused by key
+ownership: session key ... belongs to another app"); and a map that cannot say
+refuses, including one whose file could not be read (`app_owner` raises while
+`writes_refused()` holds). The allocation asks again
+(`session_map_selection.require_app_conversation`), before it reads the key's saved
+session id and under its registration lock before it records one, so two apps racing
+for one fresh key cannot leave one app's session recorded under the other's owner;
+`run` turns that `AppConversationRefused` into the same refusal and denial row
+([session](session.md), "The app a conversation belongs to"). An entry with no `owning_app` was written before the field: it is resumed
+only when this app is the longest installed app whose `<name>-` prefix covers the
+key (`_legacy_owner_denial`: every covering name is probed for a regular
+`installed.json`, this app's included, and an unreadable record refuses), and it is
+claimed this app's before the session opens (`SessionMap.claim_app_owner`, which awaits
+the map's write and takes the stamp back when it fails, so the turn is then refused and
+the entry stays unclaimed; a claim held only in memory would come back unowned after a
+restart for a longer-named app installed later to claim). While that write is pending the
+entry reads `<claim pending>`, so another call on the key, this app's included, is refused
+("a claim on session key ... is still being saved") rather than let through on a claim that
+may fail; any other caller is refused. Each
+refusal writes one `agent_turn` SEL denial row. `run_oneshot` is not asked: its key
+ends in fresh random hex and the session is destroyed after the call. The live
+session of another app's key is refused already by the recorded-agent check, since
+it runs that app's agent. The checks are attribution, not a boundary against the
+app's own in-gateway Python, which could reach the manager anyway. The managers are read off the
 Application on every call, so a context built before the gateway state exists
 works once it does. The agent a session starts as is the app's choice among its
 own agents, and the operator's
@@ -8883,12 +8925,14 @@ manifest-declared HIDDEN leaf under the app's own data directory is the credenti
 seam and the adopted Meetings does not declare one. Its `notes/` and Spec Builder's
 decision record under `trust/` are `agentReadOnlyDirs` declarations (§ 39).
 
-Writers: `apps/agent_turn_sdk.py`, `apps/untrusted_text_sdk.py`, `apps/context.py`,
+Writers: `apps/agent_turn_sdk.py`, `session_map_selection.py` (the `owning_app` field),
+`apps/untrusted_text_sdk.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
 `test/test_app_agent_turn_approval.py`, `test/test_app_agent_turn_spec_gate.py`,
-`test/test_app_agent_turn_own_agents.py`, `test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_own_agents.py`, `test/test_app_agent_turn_key_owner.py`,
+`test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 
@@ -9307,7 +9351,7 @@ for the seams above level 1 it uses (`_seam_level_uses`): `agentTools`,
 shortcut's `platformAccelerators` and `contributes.memoryProviders` (level 8),
 `permissions.chatLaunch` and any `credentialMasks` again (level 10), a `ui.pages[]`
 `opensPathParam` (level 21), a `permissions.api` entry with a `*` part before its last part
-(level 23), `permissions.sandboxedChildren` (level 29), `permissions.awsCli` (level 33), and `ctx.turns`,
+(level 23), `permissions.sandboxedChildren` (level 29), `permissions.awsCli` (level 33), `permissions.members` (level 36), and `ctx.turns`,
 `ctx.untrusted`, `ctx.lifecycle` or
 `ctx.auto_approve` in any `.py` file outside a `tests/` or `test/` directory, a `test_*.py` or a
 `conftest.py` (level 2), `ctx.app_token` or `ctx.gateway_origin` there (level 5), and
@@ -9931,17 +9975,35 @@ token that declares it: the list returns the library's records, and a `source_pa
 create is given is read into the artifact when `_promote_verdict` admits it (home, the
 data home, a project folder or a relocate root, sensitive paths refused). The workflow
 routes are not declared. They refuse every app-owned caller ([workflows](workflows.md),
-"App-owned callers"), so an entry would reach nothing, and the campaign's Dynamic
-Workflow mode keeps its private `workflow_service` reach until a ruling gives an app a
-run of its own. The built-in approves the entries at every start, so a builtin-owned
+"App-owned callers"), so an entry would reach nothing. Ruling D13 (option B) gives an app a
+run of its own instead, `ctx.workflows` (§53): the wheel copy declares
+`permissions.workflows: ["research"]`, the repository copy ships that script in its own
+`workflows` folder and runs the campaign's Dynamic Workflow mode through the seam, and the wheel copy keeps
+its private `workflow_service` reach until it is deleted. The built-in approves the entries at every start, so a builtin-owned
 record, the one an adoption compares with, holds them, and the app repository declares
 the same list. A record already adopted at the current pin no longer registers the
 wheel copy (`builtin_released`); it updates from the repository like any installed app,
 so an update that adds these entries holds them back until the owner approves them on
 the app's page (§ 13).
+The campaign worker's slot is declared the same way. The wheel copy creates it with
+`get_or_create_slot` off the dashboard state, walks the slot registry, drives its
+AutoNudge loop through the service object and auto-approves it by setting `slot._trust`
+and the session's cached approval policy itself, all private reaches (§ 40). Each has a
+public spelling behind a manifest permission, so the copy declares both:
+`permissions.chatSlots` (`ctx.chat_slots`, § 41: the slot, its title, model and loop,
+and, once its pin row carries `legacySlotKeyPrefixes`, the `research-<cid>` slots it
+already holds), which is no grant family and adds no reach, and
+`permissions.workerAutoApprove` (`ctx.auto_approve`, § 36: a SEL-audited scoped grant
+on the app's own slot, at most 24 hours, revoked with the app), whose one `ownSlots`
+entry the built-in approves at every start like the host paths above. The grant is narrower than the flag the copy sets: it is re-checked on every
+approval and ends on a disable. Neither changes what the wheel copy itself does, since
+its routes hook takes no context. An adopted manifest that declares either while the
+wheel copy does not is `permission_widening` (E9), which is why the copy declares them
+before the app repository does.
 `test/test_auto_research_host_paths.py` pins the entries, the routes they reach and the
-neighbours they do not, the approved and frozen sets, E9 against the repository's list,
-and `ctx.turns` on the backend's context.
+neighbours they do not, the approved and frozen sets, E9 against the repository's list
+and against a copy that lacks either worker declaration, and `ctx.turns`,
+`ctx.chat_slots` and `ctx.auto_approve` on the backend's context.
 
 **The trust prompt names the host paths.** `TrustAppModal` lists the manifest's
 `permissions.api` entries outside the app's own namespace in a box of their own, as
@@ -10691,6 +10753,9 @@ each watchdog cycle, the same re-mint at the ceiling and the same revocation pat
 no backend module imports `kiro_crew.safety_override`, and that the built-in registered
 as at startup passes the seam's own gate with nothing stubbed. Its SEL source is
 `app:issue-radar` and the scope key `app:issue-radar:grant:crew-<id>:autoapprove`.
+Research Lab's wheel copy declares it too, for its repository's campaign worker (§ 33,
+"Permission parity of the wheel copies"); the copy itself keeps setting the slot's
+trust flag until it is deleted.
 
 **Seam level.** `APP_SDK_LEVEL` is unchanged; an app feature-detects the seam with
 `getattr(ctx, "auto_approve", None)`, which is `None` on an older host and for an app
@@ -11923,7 +11988,10 @@ to the app-owned chat slot seam of ruling item 4),
 `link_unfurl.pinned_connector` and `PinnedResolver`, the downloader's own staging and
 install steps (`asset_downloader.open_staging_nofollow` and `install_verified`; the
 verified download is the public form of `download_to`), `executors.subprocess_executor`,
-`KiroCrewConfig` beyond the UI language (`ui_language`, level 26) and `config_dir` beyond
+`KiroCrewConfig` beyond the UI language (`ui_language`, level 26) and the app's own Bots
+(`ctx.members`, level 36, § 54, which replaces the `KiroCrewConfig`, `KiroCrewAgentConfig`,
+`member_workspace`, `memory_stores` and `execution_context` reaches a Bot-making app took to
+create, run and delete its Bots) and `config_dir` beyond
 the data home itself (`ctx.data_home` in-process, `KIROCREW_HOME` in a spawned backend,
 level 26), `platform.boot_platform`,
 and the domain modules
@@ -11937,9 +12005,10 @@ in it: a Knowledge Library upload is the declared `=/api/knowledge/ingest` route
 artifact is made through `=/api/artifacts`, and a one-shot model call is
 `ctx.turns.run_oneshot` (§ 32a) in place of `knowledge.llm_pool.LLMPool`, as Research
 Lab's wheel copy declares them (§ 33, "Permission parity of the wheel copies"). The
-workflow service is not offered: every workflow route refuses an app-owned caller
-([workflows](workflows.md)), and a seam that ran one for an app would open what those
-routes close. `platform.boot_platform` was vetted for level 17 and left out: it
+workflow service is not offered by name: an app runs the workflows it ships through
+`ctx.workflows` (§53, level 35), which holds each run to the app's own declaration,
+governance and runs, and every workflow route keeps refusing an app-owned caller
+([workflows](workflows.md)). `platform.boot_platform` was vetted for level 17 and left out: it
 is no predicate, constant or argv builder but the edition's composition root, which
 reads the operator's config, runs companion discovery and the companion's code,
 registers ACP backends and speech providers and installs the whole platform context,
@@ -12116,7 +12185,7 @@ owner, a person's included. A new slot is then created by
 the folded key lands on that is not the app's is refused too. `open(..., project=, model=)`
 (level 21) stamps a NEW slot as `POST /api/chat/slots` stamps a create's, and an existing
 slot keeps both, unjudged: `project` is judged off the event loop before that last lookup
-by `slot_create._resolved_birth_project`, the one check the route's `_birth_project` also
+by `slot_birth_project._resolved_birth_project`, the one check the route's `_birth_project` also
 runs (a directory; no Windows share outside the gateway's roots, refused before any
 probe; not a sensitive path; not overlapping the data home), audited under
 `app:<ctx.name>` when it refuses, which raises `ChatSlotProjectRefused` (a `ValueError`
@@ -13433,7 +13502,7 @@ redactor unchanged.
 
 **Local files only inside the call's own staging directory.** `staging(prefix)` is a `with`
 block around `deploy/transfer_staging.pinned_staging`: a private directory under the
-`aws-control-staging` leaf of the data home, which every agent sandbox masks, cut owner-only
+`transfer-staging` leaf of the data home, which every agent sandbox masks, cut owner-only
 under a pinned root and itself pinned, and removed on exit. Each component is created and
 then opened through the pin of the one above it (the data home, by its resolved path, then
 the leaf, then the call's directory), and that open refuses a link or reparse point at the
@@ -13496,6 +13565,451 @@ Nothing here names an app, and the only state is the SDK's own live staging hand
 tickets, per app context.
 
 Pinned by `test/test_app_aws_cli_sdk.py` and `test/test_deploy_transfer_staging.py`.
+
+## 52. The live-target cutover: core routes an app reaches by exact entry (seam level 34)
+
+The live-target pointer (`service/live_target.py`, its only writer) names the checkout
+the gateway runs at its next start. A cutover writes it, restages the service
+definition when the gateway runs under a manager it can drive, and restarts the gateway
+into that checkout. Dev Fleet's Make Live was that cutover, inside the built-in. The
+owner's ruling (D9, option A, "core ships generic owner-only routes") is: the cutover
+and restart become core's generic, owner-only routes, and an app's page calls them
+through exactly declared API. So the cutover is core's (`kiro_crew/gateway_cutover/`),
+no route names an app, and an app reaches each route only through its exact
+`permissions.api` entry.
+
+**Where it lives.** `host_tools.run_tool` is the one spawn path (the tool from the
+trusted system directories, the child's `PATH` pinned to them, the sandbox chokepoint
+at the standard tier, the process tree killed on a timeout or a cancel); `leases` the
+removal-lease and checkout-start registries; `service` which checkout and unit the gateway runs as, its
+probes and the drop-in; `plan` the dry-run plan, the operator's text and the undo
+binding; `target` the target check; `cutover` the single-flight cutover and its
+restart, the committed latch, staged cancel, undo and the pointer state. The systemd,
+launchd and foreground restart backends it drives are `service/gateway_backends.py`,
+beside the installer that writes their units. The pointer stays hidden from every
+sandboxed process, as before: a process that is not the
+gateway installs a pointer provider and reads the state from the gateway, and
+`cutover.make_live` refuses there with `wrong_process`. Dev Fleet's built-in copy
+delegates: its `live` is a facade over the six `gateway_cutover` modules (its
+`gateway_service`, `live_service`, `live_plan` and `live_leases` paths are aliases of
+`gateway_backends`, `service`, `plan` and `leases`), and its own
+in-gateway routes run the same cutover with its own target check until its wheel copy
+moves onto these routes.
+
+**The routes** (`dashboard/handlers/gateway_cutover.py`):
+
+| Route | Who | What |
+|---|---|---|
+| `POST /api/gateway/live-target/cutover` | the machine owner | The cutover, staged cancel and undo: `{path, dry_run?, expected_staged?, undo?}`, answered with the cutover's own result. The shared owner gate, with this path in `teammate_access.GATEWAY_CUTOVER_PATHS`, so a teammate, an app token, an internal-secret caller and every other session are refused `403 owner_only` |
+| `GET /api/gateway/live-target` | an app token holding `=/api/gateway/live-target` | The pointer state: `{ok, live, staged, staged_cancel_available, previous, live_verified}`, paths and no secret |
+| `POST`, `PUT`, `DELETE /api/gateway/live-target/removal-lease` | an app token holding `=/api/gateway/live-target/removal-lease` | Take (`{path}`, answers `{granted, token}`), renew and release (`{token}`) a lease that holds a cutover off while a worktree is removed |
+
+The app-token routes ask `apps/core_route_grants.app_holds_exact_entry`: the app's live
+manifest declares the exact entry, the app is enabled, its sealed owner-enable marker
+stands, and the entry is in its approved set, every read fresh and any failure holding
+nothing. The token middleware has already admitted the token through some approved
+entry that matches the path, and a broad one (`/api`, `/api/*`, `*`) matches too, so
+the route asks for the exact entry itself; the exact entry admits its own path and no
+other `/api/gateway/` route. The exact entries are `permissions.api` entries outside the
+app's namespace, so the trust prompt lists them in its host-path box at install, enable
+and update (§ 33, "The trust prompt names the host paths").
+
+**The target check** (`target.verify_cutover_target`) is the gateway's, never the
+app's: (a) a worktree that `git worktree list` lists for the repository of the
+checkout the gateway runs from, with the trusted git run by the gateway through the
+spawn path and the repository's config-defined hooks off; a gateway running from a
+packaged install has no such repository and refuses `no_live_checkout`; (b) a real
+directory the operator owns, opened with no link followed at its name
+(`platform_compat.pin_directory`), whose device and inode match the directory git
+lists; on Windows the owner is read from its security descriptor under
+`windows_acl.owner_is_trusted_allocator`; (c) `src/kiro_crew/__init__.py` inside it, no
+part a link. Codes: `invalid_path`, `unsafe_path`, `missing_package`,
+`no_live_checkout`, `git_failed`, `unknown_path`. The cutover then validates as it
+always has: in a pod or with pod status unknown it refuses, then `already_live`, the
+venv entry point `live_target.target_bin` names (`.venv/Scripts/kirocrew.exe` on
+Windows; the built-in had looked for `.venv/bin/kirocrew` there and refused every
+Windows checkout), the built dashboard, and `live_target.validate`.
+
+**The restart is a step of the cutover.** It runs under the cutover's lock and latch,
+and only after the pointer and the service definition are staged; there is no public
+restart route here. `POST /api/restart` is unchanged: it refuses an app token in its
+handler (the owner gate) whatever the app declares, and a teammate keeps it.
+
+**Unreachable from an agent.** A sandboxed agent holds no owner session (the dashboard
+token files are hidden from it), an internal-secret or agent-socket caller is no host
+owner, and an app token is refused by the gate, so the cutover is no wider than the
+built-in's owner-only route it replaces. The removal lease delays a cutover at most:
+it lapses 30 seconds after its last renewal, its holder's token renews and releases it,
+and the gateway holds at most 32.
+
+**Audited.** Every refusal writes a security event log row: the owner gate's own
+denial (`gateway.live_target.cutover`, `non_owner_block`) for the cutover, and
+`gateway.live_target.read` or `gateway.live_target.removal_lease` with outcome `denied`
+for the others, a malformed body included. An accepted call writes its outcome
+(`planned` for a dry run, `success`, `read`, `granted`, `refused`, `renewed`, `lapsed`,
+`released`); a lease token is never logged.
+
+**Level 34.** The three routes are the level's; `scripts/adoption_pin.py` counts a
+`permissions.api` entry under `/api/gateway` that admits one of them as a use of level
+34 (`_HOST_ROUTE_LEVELS`), so a pin cannot adopt onto a host without them. A broad
+entry names none of them and is not counted.
+
+`test/test_gateway_cutover_routes.py` pins the routes: the owner reaches the cutover and
+a teammate, an app token holding the cutover's own exact entry, an internal caller and
+another session are refused with one denial row each; a malformed body and a refused
+cutover are audited; a live lease holds the real cutover off; the pointer and lease
+answer an app holding their exact entries and refuse a broad entry the token check
+admits, a disabled or unrecorded app, an entry an update added before the owner approves
+it, and every caller without an app token; each exact entry admits no other
+`/api/gateway/` path; `POST /api/restart` refuses an app token holding `=/api/restart`
+server-side and a teammate keeps it; and the pin tool counts the entries at level 34.
+`test/test_gateway_cutover_target.py` pins the target check against stubbed and real
+repositories, `test/test_gateway_cutover_host_tools.py` the spawn path, and
+`test/test_gateway_cutover_engine.py` the entry point's own refusals. Dev Fleet's cutover
+tests run through its facade onto the same code.
+
+Writers: `gateway_cutover/`, `service/gateway_backends.py`, `dashboard/handlers/gateway_cutover.py`,
+`dashboard/route_access.py`, `shared_crew/teammate_access.py`,
+`apps/core_route_grants.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`.
+
+## 53. An app runs the Dynamic Workflows it ships, as itself (seam level 35)
+
+Research Lab's workflow mode starts, reads and cancels a Dynamic Workflow run through the
+gateway's `workflow_service` by private name, which a repository copy cannot reach, and
+every `/api/workflows/*` route refuses an app-owned caller ([workflows](workflows.md),
+"App-owned callers"). The owner's ruling D13 (option B) is: a dedicated seam, with the HTTP
+routes left as they are, so they keep refusing apps and no client outside this repository
+is affected; it runs only the workflows the manifest declares, as the app, through the same
+approval, admission and audit as any run; the app reads and cancels only the runs it
+started; and it is shown at install. `ctx.workflows` (`apps/workflows_sdk.py`, with the
+declaration and ownership half in `apps/app_workflows.py`) is that shape.
+
+**A workflow is a script the app ships.** `permissions.workflows` lists ids. The id `<id>`
+is the Dynamic Workflow script `workflows/<id>.py` beside the app's `app.json`, 1 to 64 of
+`a-z 0-9 -`, starting and ending with a letter or digit and never a Windows device name,
+so it is one plain file name on every platform; anything but a list, an invalid id and a
+repeat declare nothing, and past 32 ids the rest are dropped (`declared_workflows`). The
+gateway reads the script itself from the app's own tree (the shipped package of a
+built-in, else its folder under the apps root) with `hooks.safe_read_file_bytes_nolink`
+inside that tree, so a link, a hardlinked or non-regular file, a path that leaves the tree
+or a sensitive one, a file over `validate.MAX_SCRIPT_BYTES` and one that is not UTF-8 is
+`workflow_unavailable`. The app never hands a source over, so the ids the trust prompt
+showed are all that can run.
+
+**The declaration and the grant.** Each id is an entry of the `workflows` grant family,
+registered explicit-only in `point_grants`: an install approves the declared ids, an update
+that adds one holds it until the owner approves it on the app's page (`workflowsGrant` on
+both app rows, `staged-workflows` on the page), and a set stored before this host knew the
+key approves none. The trust prompt lists every declared id (`trust-workflows`), a store
+entry discloses them before install (`_disclosed_permissions_manifest`), and the CLI's
+install summary prints a `Workflows:` line. `ctx.workflows` is present when the manifest has
+a `permissions.workflows` list and the gateway's Application is wired in (`turn_host`). The
+hook contexts are built from the approved list (`approved_manifest_permissions`), which is
+empty while every declared id waits for the owner, and the seam stays then: each start
+reads the approval again, so an id the owner approves later runs with no restart. An
+adopted copy declares only the ids its wheel copy declares (E9,
+`builtin_adoption_checks.widening_refusal`); an id both declare is no widening even when the
+record's approved set was stored before the family existed, since every start reads the
+owner's approval itself.
+
+**A start** (`await run(workflow, *, args=None, name="")`), in a fixed order, a refusal at
+any step starting nothing: the argument types (`invalid_arguments`: an id of the grammar
+above, `args` a JSON object of at most 256 KiB, `name` at most 200 printable characters);
+the live manifest declares the id (`not_declared`), the owner's sealed enable marker stands
+(`host_exec_grants.host_exec_granted`, `not_enabled`) and the approved set holds the id
+(`not_approved`), each read fresh, an unreadable one refusing as `not_enabled`; the script
+(`workflow_unavailable`); the service (`service_unavailable`); Shared Crew fair admission
+(`shared_crew.admission_entry.admit_app_workflow_run`), charged to the app's bounded system
+principal (`Principal.system("app:<name>")`, the one `admit_app_spawn` charges) as the
+`workflow` operation with the probe and the deadline cancel every background run registers,
+and never queued (`admission_refused`, the reason code as `error`). The admitted call is
+`WorkflowService.start` with the script, `args`, `name`, `author` `app:<name>` and the
+execution context a run with no launching session captures (`capture_execution()`) with
+the app named: the engine's own validation, ceilings, task queue and SEL run rows, as any
+run. A start the service refuses, or that raises, is `start_failed` with the service's
+reason redacted as `error`, and gives the admission slot back; a started run is attached to
+it with its step session keys. Nothing raises.
+
+**Governed as the app.** The run's `ExecutionContext.app` is the app's name, and
+`WorkflowService._runner` hands it to both executors. Each `ctx.agent()` step is vetted
+against `capabilities.spawn` under the app (`vet_step_spawn`, as before); its tool calls are
+judged by the gate under the app's own profile (`stream_and_collect(app=)`, through
+`agent_exec.step_gate_app_kwargs`), so `POLICY ∩ PROFILE` binds them as it binds the app's
+own turns; and its session opens with `owning_app` (`shared_nodes.owning_app_kwargs`), on a
+process of its own, never a chat's shared KAS process. A run nobody attributed to an app
+passes neither keyword, so every other run is unchanged.
+
+**What a step may hand on is withheld at the spec.** A step's session key names a run
+(`wf:`, `wf-pool:`, `wf-unpooled:`, `wf-worker:`), not an app, while every tool on Kiro
+Crew's managed servers acts as the session that calls it and records what it starts
+against that session's key: a `spawn_run`, `session_create`, `cron_add`, `workflow_run` or
+`aws_access` from a step would run with the person's reach, outside the app's profile. So
+`GET /api/session-tool-policy` answers a step of an app's run with every server in
+`mcp_cleanup.KIROCREW_BIN_MCP_SERVERS` withheld whole (`app_workflows.withhold_crew_servers`:
+an empty `include` entry, the answer a spec's `managedToolPolicy.excludeServers` gets), which
+every managed server enforces on every harness by its own name: it lists none of its tools
+and refuses each call. The answer comes before the route resolves the step's agent: the
+agent's own policy cannot widen a server withheld whole, and a step that names no agent
+records none, where the route's "agent not resolved" answer would leave every tool listed.
+The run is read from the live registry, else from its durable record (`step_session_app`),
+and a step whose run's owner cannot be read is withheld too. This is
+a listing the model never sees, not a refusal matched on tool names, so no spelling is left
+to chase and a tool added to those servers later is withheld as well. The cost is stated:
+an app's workflow steps have no memory, skill or artifact tool of Kiro Crew's; they keep the
+agent's built-in tools and every other MCP server it mounts, under the gate. The script's
+own session verbs already refuse a run with no launching session (`no_launching_session`,
+[workflows](workflows.md) "Session verbs act AS the launching session"), and `ctx.nudge`
+finds no slot to arm.
+
+**What a step calls without a tool is the app's.** A step's agent can still reach the
+gateway from its own shell, with its session key on the internal transport. So
+`derive_caller_app` attributes a step key to the app its run's execution context names
+(its fifth lookup, `app_workflows.live_step_run_app`, which reads the live run registry
+only, since the middleware runs on the event loop), and every app-owned refusal on that
+transport applies: the `/api/workflows/*` routes refuse it as they refuse the app's own
+calls, so a step cannot read, start or cancel a run. The registry never evicts a running
+run, so a step key whose run it does not hold, or whose run's owner cannot be read, is
+`caller_record_missing` (`caller_record_is_missing`), refused rather than read as the
+person. A step of a person's run is attributed to no app, as before.
+
+**Own runs only.** `await status(run_id)`, `await result(run_id)` and `await cancel(run_id)`
+answer only for a run whose handle's execution context names this app
+(`app_workflows.run_app`) and whose author is `app:<name>`, both of which the gateway set at
+the start, keeps on the handle and in the run's durable record, keyed by the name the
+gateway gave the app's context. Another app's run and a person's run are `not_own_run`, and
+so is a rerun a person starts from one of the app's runs: it keeps that run's execution
+context, so it is still governed as the app, but its author is the person. A run whose
+owner cannot be read is `ownership_unknown`, an unknown run `run_not_found` and a malformed
+id `invalid_arguments`; none is read or cancelled. `status` is the compact snapshot, `result` the full one with the
+event stream and the result, each a detached JSON copy passed through the workflow routes'
+own `_redact_obj` (keys included) under `redaction_switch.always_scan`, so the owner's
+redaction setting never stands it down for an app.
+
+**Every decision is recorded.** Each refusal writes one Security Event Log row, caller
+`app:<name>`, source `app_context`, operation `app_workflow_run`, `app_workflow_status`,
+`app_workflow_result` or `app_workflow_cancel`, outcome `denied`, the refusal code as the
+error and `workflow=<id>` or `run=<id>` as the resource. An admitted start and an admitted
+cancel write one `allowed` row naming the run, never the `args`. An admitted read writes
+none, since an app polls its run. The run's own rows (`workflow.run_started`,
+`workflow.agent_call`, `workflow.run_finished`) carry `author` `app:<name>`.
+
+**Not here.** The `/api/workflows/*` routes are unchanged and keep refusing an app token and
+every internal caller an app owns. No backend SDK spelling ships: Research Lab serves its
+routes in-process. Research Lab's wheel copy declares `permissions.workflows: ["research"]`
+so its repository copy may (E9), and keeps its private `workflow_service` reach until it is
+deleted; the repository ships the `research` script in its own `workflows` folder and runs
+it through the seam. The pin
+tool counts `permissions.workflows` and `ctx.workflows` at level 35 (`_seam_level_uses`,
+`_CONTEXT_SEAMS`).
+
+Writers: `apps/app_workflows.py`, `apps/workflows_sdk.py`, `apps/context.py`,
+`apps/manifest_sections.py` (`Permissions.workflows`), `apps/point_grants.py`,
+`apps/manager_lookup.py`, `apps/permissions.py` (`format_permissions_summary`),
+`apps/official_catalog.py`, `apps/builtin_adoption_checks.py` (`widening_refusal`),
+`shared_crew/admission_entry.py` (`admit_app_workflow_run`), `workflows/agent_exec.py`,
+`workflows/agent_pool.py`, `workflows/shared_nodes.py`,
+`dashboard/handlers/sessions_parts/tool_policy.py`, `redaction_seams.py`,
+`security_posture_sinks_gateway.py`, `scripts/adoption_pin.py`,
+`website/src/components/appstore/TrustAppModal.tsx`,
+`website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
+`website/src/pages/appDetailPageStagedGrants.ts`. Tests: `test/test_app_workflows_sdk.py`,
+`test/test_auto_research_host_paths.py`, `website/src/test/TrustAppModalWorkflows.test.tsx`.
+App authors: `docs/app-kit/api-reference.md` § Workflows, `docs/app-kit/manifest-reference.md`
+(`permissions.workflows`).
+
+## 54. An app creates, runs and retires Bots of its own, never anyone else's (seam level 36)
+
+An app that keeps a standing team of agents (Auto-Improvement's Scout and Engineer) made
+them ordinary Bots: it wrote the roster record, provisioned each Bot's private memory
+store and workspace, ran their turns on the session manager and kept the role-to-id map
+in its own data directory, all by private name (`KiroCrewConfig`, `KiroCrewAgentConfig`,
+`member_workspace`, `memory_stores`, `execution_context`). The owner's ruling on that reach
+(D6, option A, "write only its own share") is: the app creates and retires only the Bots it
+made, declared and shown at install, and their turns go through the `ctx.turns` gate.
+`ctx.members` (`apps/app_members_sdk.py`) is that shape and nothing more, built on the owners
+the dashboard's Bots already run through, so an app's Bot is an ordinary Bot in every
+respect but who may create, run and delete it. Issue #45557 carries the design; the
+constraints below are the ones the review rounds of #45515 established.
+
+**Declared, approved, and checked on every call.** The capability is `permissions.members`
+as the literal `true` (`Permissions.members`). `ctx.members` is `None` without it and on a
+context no gateway Application was wired into (`turn_host`, as for `ctx.turns`). It is also
+the `members` family of the app's approved-grants set (entry `ownBots`,
+`apps/members_grant.py`), registered explicit-only in `apps/point_grants.py`: an install
+approves it with the rest of what its trust prompt showed, while an update or a
+re-registration that adds it holds it back until the owner approves it on the app's page
+(`membersGrant` on the app row, the page's held-back grants and their Approve), and a set
+stored before the family existed approves none of it. Every call reads the grant again
+(`grant_refusal`): the live manifest must still declare it (`not_declared`), the approved
+set must hold it (`staged_app_grants`, `not_approved`), and the owner's enable must stand,
+read from the sandbox-sealed marker `host_exec_grants.host_exec_granted`, never from
+`installed.json` (`not_enabled`). A grant that cannot be read is `not_enabled`.
+
+**Shown at install.** The trust prompt names it in its own box (`TrustAppModal`,
+`trust-members`, read through `trustGrants`), a store entry discloses it before install
+(`official_catalog._DISCLOSED_PERMISSIONS`), and the CLI's install summary prints a `Bots:`
+line (`permissions.format_permissions_summary`). An adopted former built-in may declare it
+only where the wheel copy it replaces does (E9, `builtin_adoption_checks.widening_refusal`),
+so the Auto-Improvement wheel copy declares it, and the frozen `deletedCopy` carries it with
+the copy's `permissions`.
+
+**What makes a Bot the app's own.** Its roster record names the app as its `source`. The
+host writes that value when the app creates the Bot, under the name the gateway gave the
+app's context, and nowhere else an app reaches: `config.json` is read-only in every sandbox
+mode (`sandbox_leaves`), and the dashboard and CLI doors that write a `source` are the
+owner's. Every other Bot, a person's or another app's, is `not_owned`, and so is a member
+id more than one record carries. A roster the loader marked degraded (the whole file,
+`agents`, `memory_stores` or `memory`) refuses every call as `roster_unreadable`, since a
+config that does not parse loads an empty roster. An app named like a `source` core writes
+on a person's Bot (the roster's `kirocrew`, `builtin` and `package`, and the legacy `aim`)
+holds no grant at all (`reserved_name`), or every Bot a person made would read as its own.
+One app owns at most `MAX_OWNED_MEMBERS` (64, a proposal) Bots, counted from the roster, so
+a Bot the owner deleted holds no place. An uninstall leaves the app's Bots in the crew under
+its name, and a later install under that name owns them again (pinned by
+`test_the_roster_record_alone_names_a_bots_app`).
+
+**Create.** `create(name, *, description="")` makes the Bot as the dashboard's create
+(`POST /api/agents`) makes one, under that create's config lock (`_get_config_lock`), with
+the grant read again inside it: the create route's name rules (the credential shape the
+roster would mask, `_name_would_be_masked`, and `members.validate_member_name`), its keying
+(`members.key_new_crew`: an id-shaped name is the key, any other the label of a derived key),
+the description rule every Bot description follows (`members.clean_description`), the Bot's
+own file written before the binding is published (`mate_config.capture_mate_config`,
+`write_mate_config(unbound=True)`) and the binding's `kiro_agent` named after the Bot, a
+private V2 memory store and a workspace of its own (`provision_member_memory`,
+`provision_member_workspace`), and the one locked publish
+(`persist_member_config(create=True)`), with the file restored and the unpublished
+allocation retired on any failure (`write_failed`). So the Bot runs the conductor and its
+worker as every Bot does, and the startup crewmate move (decision 2026-10-28) finds nothing
+to move for it, as for any Bot already on its own file. The create reads no template, as the
+dashboard's reads none beyond the built-in one (`start_template_refusal`): the app's role
+prompt travels in each turn's text. A Windows device name is allowed as on every door: the
+Bot's own file takes the escaped name (`mate_config_path`, #45390) and the member id the
+allocation derives keeps off the device names. A name another Bot has or shows is
+`name_taken` and that Bot is untouched. A key that names an agent is `name_is_an_agent`,
+with the create route's own test (`kiro_agent == name or user_agent_named(name)`, the
+template being the built-in one) and the conductor's and worker's own names. A member id a
+call takes is held to the member id rule (`members.validate_slug`, `invalid_member`). The
+session defaults are rebuilt afterwards, as after the route.
+
+**Retire.** `retire(member_id)` deletes the app's own Bot through the dashboard delete's own
+steps (`crew_removal._delete_crew_member`, which `DELETE /api/agents/{name}` runs too): the
+record, its team membership, crew log and page offer under the namespace lock, then its
+avatar, goal check-ins, thread sessions, worktrees and private template copy, with its memory
+store kept as every delete keeps one. The thread teardown
+(`_destroy_member_thread_sessions`) ends every mapped session past the thread key's
+`.memory-` boundary, the app's turn session for the Bot among them, so a retire ends a turn
+the app is running on the Bot with no selector of its own. It is armed with the Bot's `member_id`,
+the Card-Undo identity guard, and with the Bot's `source` and `memory_store`
+(`expected_source`, `expected_store`), all re-read from the raw record under the delete's own
+lock, so neither a Bot re-made under the same name nor a person's Bot made meanwhile on the
+retired one's kept store (which carries the same id) is erased (`member_changed`). The Bot
+is found by its id, so a rename by the owner is followed. The default agent is refused
+(`member_is_default`). A member id no roster record carries (the owner deleted the Bot)
+answers `False`.
+
+**Turns.** `run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` runs one turn
+of the app's own Bot and returns its reply. Each part is the answer to a way #45515's member
+turns failed review:
+
+- *Its own session, under the Bot's thread.* The key is the Bot's private-store thread key
+  with the app appended (`members.member_app_turn_session_key`:
+  `dashboard:member-<id>.memory-<store>.app-<app>`, matched positively by
+  `is_member_app_turn_key`; a slug and a store name hold no `.`, so no thread key has that
+  shape). An app name longer than 24 characters appears as a prefix of it and eight hex
+  digits of its hash (`_app_turn_part`), so the key's transcript stays one file name
+  whatever the app's name. It is never the thread the person shares with the Bot, so the turn inherits none
+  of that thread's approvals, approval mode or mounts, and `is_member_session_key` answers
+  False for it, so nothing keyed on the thread (session control, the crew panel, the
+  member route) reaches it. The crew delete's teardown still ends it (Retire above). A Bot
+  with no private store has no such key (`member_unavailable`). `ctx.turns.check_key`
+  never admits it, so no app addresses it except through this seam. Each turn opens a
+  fresh session and ends it when the turn ends, whatever its outcome
+  (`AgentTurnSDK.run_member_turn`, `_end`), and first ends whatever the key still holds,
+  so a turn a crash cut off, whose session stayed mapped, is never resumed. The key's
+  execution record is kept and replaced by the next turn's; turns for one Bot run one at
+  a time in the process, and the writes under its lock and under the create's config
+  lock run through `drained_to_thread`, so a cancellation never releases a lock while a
+  write still runs under it.
+- *The Bot's worker, as its scheduled turn.* The turn is the Bot's work, so it runs on the
+  Bot's worker: the record shape a Bot's scheduled turn takes
+  (`mate_worker.cron_worker_execution`, the worker template on the Bot's own store, member
+  and mode kept), in the Bot's own workspace folder, resolved as the scheduled turn's is
+  (`usable_workspace_dir_from_entry`, the base workspace folder for one that is
+  sensitive or a broad root), with the app named on the record (`app`), bound under the key without
+  vouching (`_bind_turn_session`, listed in `test_every_binder_declares_whether_it_vouches`)
+  and marked as the Bot's worker so it takes the worker's backend route
+  (`note_worker_session`). Once the session is held it must still carry that record and
+  the Bot must still be the app's own, or the session is ended unused
+  (`session_not_member`, `not_owned`).
+- *Nothing that starts other work, withheld at the spec.* The worker's spec is built per
+  session by its one owner, `mate_worker.worker_session_spec`, which the KAS projection
+  and the session MCP projection both read. For an app's turn key it layers
+  `mate_worker_app_turns.app_turn_additions` onto the Bot file's additions before the
+  merge, so the merge applies them as it applies the Bot's own switch-offs: `kirocrew-cron`
+  muted whole and excluded (every scheduling tool), and the `kirocrew-core` tools that
+  start, resume, steer or wake other work switched off with their pre-approvals and
+  `autoApprove` dropped (`APP_TURN_SWITCHED_OFF_CORE_TOOLS`: the sub-agent tools the
+  conductor already excludes, `task_run`, `workflow_run`, `workflow_rerun_subtree`, the
+  monitor tools that wake the session later, `register_hook`). The session is no
+  conducting worker (only the Bot's thread opens one), so session control and its
+  pre-approved dispatch verbs are never mounted, and KAS's own sub-agent tool is not
+  mounted on it (`kas_engine_subagents.engine_subagents_on`). No tool call is refused by
+  name: a tool that is not in the session's spec and mounts cannot be called. A host that
+  cannot hold one MCP tool off for one session refuses the session at its start
+  (`refuse_uncarried`, `capability_tool_limits_unsupported`), and the seam refuses up
+  front a worker whose harness is outside `ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS` or
+  that `worker_kit_backend_refusal` refuses (`harness_unsupported`). A harness's own
+  in-session sub-agent stays inside the session, under its key and its gate.
+- *The `ctx.turns` turn, tightest-wins.* The turn runs through the same ceiling, gate,
+  approval prompt and admission as `ctx.turns.run` (§32a): the spawn ceiling is asked
+  about the worker under the app (not held to the own-agent rule, since the app does not
+  choose it), every call goes to the hook gate under `app=<name>` with
+  `ToolApprovalPolicy.HOOK_BASED`, a call the gate does not settle asks the owner and never
+  follows the `auto` approval mode, person-only directives are refused out loud, the
+  spec's own PreToolUse hooks are asked first, and the turn is admitted as Crew automation
+  (`OperationKind.BACKGROUND`). The gate judges each call under the Bot's name and the
+  agent the session runs (`stream_and_collect(also_agent=)`, `_resolve_permission`, each
+  consultation with `**hook_gate_kwargs(event)`), and the stricter verdict holds: a deny
+  under either name denies, and a call is approved without asking only when both names
+  approve it. So neither the name the app gave its Bot nor the agent it runs can loosen a
+  profile bound to the other.
+
+The text is the whole prompt, as for `ctx.turns.run`; the Bot's rules and memory are not
+assembled into it, and the turn writes no row to the Bot's thread transcript.
+
+**Every call is recorded.** One Security Event Log row per call, caller `app:<name>`, source
+`app_context`, operation `app_member_list`, `app_member_create`, `app_member_turn` or
+`app_member_retire`:
+`denied` with the refusal code for every refusal, `allowed` with the member id once the call
+completed (for a turn, once its session is held and checked), and `failed` for a create or
+retire that broke part way. A refusal of the turn's spawn ceiling writes its own `agent_turn`
+row (§32a). A refusal raises
+`AppMemberRefused` (a `PermissionError`) with its `code`. Each row is best effort, as the host's admission audit is: the decision stands whether
+or not it was written.
+
+**Not here.** The Bots a wheel copy made before this level name the app as their `source`,
+so `ctx.members` reaches them as the app's own once the crewmate move has put them on their
+own files. No backend SDK spelling ships: the app that needs it runs in-process. The pin tool
+counts `permissions.members` and `ctx.members` at level 36 (`_seam_level_uses`,
+`_CONTEXT_SEAMS`), so a host below it keeps the wheel copy. KiroCrewCaptain/kirocrew-app-auto-improvement#38
+declares `permissions.members: true`, the shape this level reads.
+
+Writers: `apps/app_members_sdk.py`, `apps/agent_turn_sdk.py` (`run_member_turn`),
+`mate_worker.py` and `mate_worker_app_turns.py` (the turn's worker spec),
+`members_parts/member_sessions.py` (the turn key), `acp/kas_engine_subagents.py`,
+`llm_helpers_parts/tool_approval.py` and `turn_stream.py` (`also_agent`),
+`apps/members_grant.py`, `apps/point_grants.py` (the
+`members` family), `apps/manager_lookup.py` (`membersGrant`), `apps/context.py`, `apps/manifest_sections.py` (`Permissions.members`),
+`apps/permissions.py` (`format_permissions_summary`), `apps/official_catalog.py`
+(`_DISCLOSED_PERMISSIONS`), `apps/builtin_adoption_checks.py` (`widening_refusal`),
+`dashboard/agent_admin/crew_removal.py` (`_delete_crew_member`), `scripts/adoption_pin.py`,
+`website/src/components/appstore/TrustAppModal.tsx`,
+`website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx` and
+`appDetailPageStagedGrants.ts` (the held-back grant and its approval). Tests:
+`test/test_app_members_sdk.py`, `website/src/test/TrustAppModalMembers.test.tsx`. App authors:
+`docs/app-kit/api-reference.md` § Bots of your own, `docs/app-kit/manifest-reference.md`
+(`permissions.members`).
 
 ## Windows stale-backend cleanup capacity
 

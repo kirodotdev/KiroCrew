@@ -43,8 +43,10 @@ from kiro_crew.apps.webhook_source_sdk import WebhookSourceSDK
 from kiro_crew.apps.worker_auto_approve import WorkerAutoApprove
 
 if TYPE_CHECKING:
+    from kiro_crew.apps.app_members_sdk import AppMembersSDK
     from kiro_crew.apps.backend_sdk.children import SandboxedChild
     from kiro_crew.apps.github_cli_sdk import GithubCliSDK
+    from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
 
 @dataclass
@@ -179,6 +181,17 @@ class AppContext:
     # manifest declares an operation in ``permissions.awsCli``; every call re-reads
     # that declaration and the owner's enable.
     aws_cli: AwsCliSDK | None = None
+    # The Dynamic Workflows this app ships, run as the app through the gateway's
+    # workflow service (seam level 35, ``workflows_sdk``). None unless the manifest
+    # has a ``permissions.workflows`` list and the gateway's Application was wired
+    # in; every start re-reads that declaration, the approved set and the owner's
+    # enable, and every read or cancel answers only for a run this app started.
+    workflows: AppWorkflowsSDK | None = None
+    # The Bots this app creates, runs and retires, only its own (seam level 36,
+    # ``app_members_sdk``). None unless the manifest declares ``permissions.members``
+    # and the gateway's Application was wired in; every call re-reads that declaration,
+    # the owner's approval and the owner's enable.
+    members: AppMembersSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -534,7 +547,10 @@ def build_app_context(
         crewmate_host: The gateway's Application for ``ctx.crewmate``, built
             only when the manifest declares ``proposeCrewmate``.
         turn_host: The gateway's Application for ``ctx.turns``, built only
-            when the manifest declares ``agentTurns``.
+            when the manifest declares ``agentTurns``, and for ``ctx.workflows``,
+            built only when it declares ``workflows``.
+            when the manifest declares ``agentTurns``, and for ``ctx.members``,
+            built only when it declares ``members``.
 
     Returns:
         AppContext with services populated based on permissions.
@@ -619,6 +635,21 @@ def build_app_context(
         if declared_commands(perms.get("githubCli")):
             github_cli = GithubCliSDK(app_name)
     aws_cli = AwsCliSDK(app_name) if declared_aws_operations(perms.get("awsCli")) else None
+    workflows = None
+    # The hook contexts hand the approved list (``approved_manifest_permissions``), which
+    # is empty while every declared workflow waits for the owner: the seam stays, and
+    # each start reads the approval again.
+    if isinstance(perms.get("workflows"), list) and turn_host is not None:
+        from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
+
+        workflows = AppWorkflowsSDK(app_name, turn_host)
+
+    members = None
+    if perms.get("members") is True and turn_host is not None:
+        # Deferred: only an app that declares the grant imports the members seam.
+        from kiro_crew.apps.app_members_sdk import AppMembersSDK
+
+        members = AppMembersSDK(app_name, turn_host)
 
     return AppContext(
         name=app_name,
@@ -644,4 +675,6 @@ def build_app_context(
         mcp_inventory=mcp_inventory,
         github_cli=github_cli,
         aws_cli=aws_cli,
+        workflows=workflows,
+        members=members,
     )

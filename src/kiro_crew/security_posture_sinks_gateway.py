@@ -1180,6 +1180,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "`s3 presign`'s stdout, the signed share link the app asked for.",
     ),
     (
+        "An app's workflow runs",
+        "apps/workflows_sdk.py",
+        "The status, events and result of a Dynamic Workflow run an app started through "
+        "`ctx.workflows` (App Kit seam level 35), and a refused start's reason, on their "
+        "way to the app. Each is a detached copy passed through the workflow routes' own "
+        "`_redact_obj` (exfiltration URLs and credentials, mapping keys included) under "
+        "`always_scan`, so agent output a step returned is masked before the app reads it.",
+    ),
+    (
         "A Bot's held limits on its Profile tab",
         "mate_held_rules.py",
         "The stored text of each limit a Bot's move held for a person, on its way "

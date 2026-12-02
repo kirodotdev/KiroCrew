@@ -557,6 +557,7 @@ _DISCLOSED_PERMISSIONS = (
     "webhookSource",
     "mcpInventory",
     "sandboxedChildren",
+    "members",
 )
 
 
@@ -567,8 +568,9 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
     ``reachableByUserSessions`` is a list of verbs and ``desktopCapabilities`` a list
     of capabilities, each kept to the known ones; ``browser`` (``apps/browser_sdk.py``)
     is a list of verbs too, ``kiroOperations`` a list of the valid operation names
-    (``apps/kiro_operations.py``) and ``githubCli`` a list of the catalog's ``gh``
-    commands (``apps/github_cli_commands.py``). ``chatLaunch`` is kept only as it
+    (``apps/kiro_operations.py``), ``githubCli`` a list of the catalog's ``gh``
+    commands (``apps/github_cli_commands.py``) and ``workflows`` a list of the valid
+    workflow ids (``apps/app_workflows.py``). ``chatLaunch`` is kept only as it
     parses (``apps/chat_launch.py``), normalized. ``api`` is kept to its non-empty
     string entries, the ones the scope check can match. A top-level ``agentTools``
     block is kept to each tool's name and description (:func:`_disclosed_agent_tools`).
@@ -608,6 +610,11 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
 
     if aws_operations := declared_aws_operations(permissions.get(AWS_CLI_KEY)):
         disclosed[AWS_CLI_KEY] = aws_operations
+    from kiro_crew.apps.app_workflows import GRANT_FAMILY as WORKFLOWS_KEY
+    from kiro_crew.apps.app_workflows import declared_workflows
+
+    if workflows := declared_workflows(permissions.get(WORKFLOWS_KEY)):
+        disclosed[WORKFLOWS_KEY] = workflows
     from kiro_crew.apps.browser_recipes import GRANT_FAMILY as BROWSER_RECIPES_KEY
     from kiro_crew.apps.browser_recipes import browser_recipe_grant_entries
 

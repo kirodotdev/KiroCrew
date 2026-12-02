@@ -268,6 +268,9 @@ async def drain_held_queue(state: Any, slot: Any, *, send_restored: bool = False
             started = await chat_handlers._start_next_queued_turn(state, slot)
         finally:
             slot._turn_admission_reserved = False
+            # The slot list read the reservation as running; a drain that
+            # started nothing has no task to publish the idle slot.
+            state.push_slots_update()
     if started:
         return "drained"
     if chosen is not None and not any(e.get("id") == chosen for e in slot._queue or []):

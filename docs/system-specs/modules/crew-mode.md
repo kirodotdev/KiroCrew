@@ -1467,7 +1467,10 @@ boot step creates under the data home. A create that fails afterwards calls
 `retire_unpublished_workspace`, which restores the snapshot; a directory the locked
 step already made is left in place by the same rule as every other workspace
 create. Every create path takes these steps: the dashboard, the CLI, the first
-Bot and an app's `ensure_team`. Crews created before this rule keep the
+Bot, an app's `ensure_team` and an app's `ctx.members.create`
+([app-kit-platform](app-kit-platform.md) §54), which also writes the Bot's own file
+before the binding that names it, as the dashboard's create does. Crews created before
+this rule keep the
 binding they have; deleting a crew leaves its workspace, like its memory store,
 on disk and in `workspaces`. The workspace is the crew's own data directory; it
 does not become the `project` of the crew's sessions. Its pinned thread's
@@ -3782,7 +3785,9 @@ never replaces another's real text with redaction placeholders. Deleting a Bot r
 the slug; the goal record stays, like the rules file. Every removal of a Bot
 runs it through `crew_removal._remove_member_leftovers`: the route,
 `kirocrew agent delete`, the `POST /api/agents/sync` prune of a package Bot
-whose spec is gone, and the startup prune of never-chatted generated mates.
+whose spec is gone, the startup prune of never-chatted generated mates, and an
+app retiring a Bot of its own (`ctx.members.retire`), which runs the route's own
+delete (`crew_removal._delete_crew_member`) armed with the Bot's `member_id`.
 
 Since such a Bot has a goal and no description, the Profile card's About
 shows its first goal, marked **From the goal**, while the description is
@@ -4897,7 +4902,18 @@ parts:
   turn on the worker, which refuses it. Read from
   the gateway's live config, and
   `cron_fire._resolve_cron_agent` dispatches the worker in the Bot's
-  workspace with no crew alias, as a hand-off opens it. The job keeps its
+  workspace with no crew alias, as a hand-off opens it. An app's turn for one of its own Bots
+  (`ctx.members.run`, [app-kit-platform](app-kit-platform.md) §54) runs on the
+  worker the same way (`cron_worker_execution`, the app named on the record, in the
+  Bot's workspace folder), on a
+  session of the app's own keyed under the Bot's thread
+  (`members.member_app_turn_session_key`,
+  `dashboard:member-<id>.memory-<store>.app-<app>`). That key is not the thread:
+  `is_member_session_key` answers False for it, so it gets no session control, crew
+  panel or member route, and the worker spec built for it
+  (`mate_worker.worker_session_spec`, `mate_worker_app_turns`) mutes `kirocrew-cron`
+  and switches off the `kirocrew-core` tools that start or wake other work. The crew
+  delete's thread teardown still ends it, past the thread key's `.memory-` boundary. The job keeps its
   `cron:` key and principal, so the worker projection reads that Bot's kit
   (`worker_session_spec`) and the backend selection routes it to the Bot's
   backend. A 1.0 job (`template_id` `kirocrew` with the member id) takes the
@@ -5102,7 +5118,10 @@ parts:
   Every other key or tool, in any form (`web_fetch.trusted`, a
   `use_subagent` key), is refused by name. One that cannot land as written
   (anything outside the allowlist, an entry for a tool the base sets differently or under another
-  spelling of it, a `permissions` block KAS would refuse whole, a built-in
+  spelling of it, a `permissions` block KAS would refuse whole (an `allow` rule
+  for kiro-cli's AWS tool, `use_aws`, `useAws` or `aws`, does not make it one:
+  it is carried as written and KAS's projection leaves it out alone, while a
+  `deny` or `ask` naming that tool still does), a built-in
   `allow` rule KAS's projection drops beside the worker's `allowedTools` list
   (`kas_tool_view.permission_allow_derivable`) that no `allowedTools` entry can
   grant exactly, a hook past the `spec_hooks._MAX_SPEC_HOOKS` (64) Crew fires)
@@ -5709,7 +5728,16 @@ of that agent applies: shell `deniedCommands`, `allowedCommands`,
 only. `subagent.autoAllow` and `subagent.defaultAgent` are carried as written
 too (`mate_spec_policy._CARRIED_INERT`): neither KAS nor kiro-cli's documented
 sub-agent settings read them, so an ordinary session of the agent ignores them
-and the worker does the same. Crew's gate answers the shell keys, the `allowedPaths` and a write
+and the worker does the same. So are `use_aws.allowedServices` and
+`use_aws.autoAllowReadonly`: kiro-cli reads them, but no engine on a Bot's
+worker does (KAS has no AWS tool and no `toolsSettings` slot, and Crew's
+`autoAllowReadonly` readers are shell-only), so the worker behaves as an
+ordinary KAS session of the agent; `use_aws.deniedServices` is still refused by
+name, and a Bot moved on upgrade counts `use_aws.allowedServices` as a grant
+(`mate_restriction_carry._GRANT_ONLY_SETTINGS`), as does the Kiro CLI helper
+check: a helper whose own spec sets it for a tool its Bot holds is refused, as
+one that sets `autoAllowReadonly` already is. Owner decision:
+`docs/decisions/2026-12-01-an-agents-aws-tool-allow-and-grant-settings-no-longer-block-it-on-kas.md`. Crew's gate answers the shell keys, the `allowedPaths` and a write
 `fallbackAction` of `"deny"`, whose `spec-write-allowlist` row refuses every
 write-tool call of the worker's own agent that no usable `allowedPaths` entry
 covers, unasked; KAS turns `trustedAgents` into a `subagent` allow. A write
@@ -6195,7 +6223,35 @@ conductor, a Bot's or not, can also ask before it dispatches with
 conducting worker, else the named agent's spec in the caller's project -- the
 server names, or for a `query` a yes or no with the matching servers or tools
 and the switched-on gateway servers the worker lacks
-(`mate_capability_catalog.lookup`, names only, 30 per list then a count). No
+(`mate_capability_catalog.lookup`, names only, 30 per list then a count). A
+`query` is answered for skills too, because a conductor's own skill scope is its
+mapping and it cannot see a skill only its worker reaches: the matching skill
+keys in the worker's scope (`skills`) and the installed
+ones outside it (`gateway_only_skills`), with who adds one -- the Bot's own
+Abilities for a Bot's worker (`skill_added_by: bot`), else the agent whose
+mapping the worker runs on (`skill_agent`; the stock worker mirrors the default
+agent's). The worker's scope is read as `session_create(skills=...)` reads a
+child's (`agent_discovery.child_skill_globs`, then the loader's keys under it;
+`worker_capabilities._worker_skill_keys`), on the harness the worker starts on
+(a Bot's worker on its Bot's backend, `mate_worker.crewmate_worker_backend`,
+unless the caller names one). So the answer follows the worker's real scope: a
+Bot with no skill added reaches the whole catalog; an
+unmapped custom agent on Kiro CLI beside a `~/.kiro/skills` or trusted workspace
+tree reaches only those trees; a Bot with skills added reaches only those. A
+Bot's worker never runs on Kiro CLI (`mate_worker.worker_kit_backend_refusal`).
+On KAS the skills KAS loads by itself count too
+(`agent_sdk.harness_skills.self_loaded_skill_names`, read from the scope KAS's
+own deny rule is built from): the default trees for a worker no rule narrows,
+and for a mapped worker the skills its own `permissions` allow by name. KAS
+names a skill by its front matter and the catalog by its key, so a catalog skill
+KAS loads under that name is reached, never offered for mapping. `worker_has`
+stays the server and tool answer: a skill match is reported beside it and never
+turns a missing server into a yes. Keys only, 30 per list
+then a count, listed whole or counted (`skills_unlisted`), never a description,
+a path or a body, and no skill is loaded into the caller
+(`mate_capability_catalog.lookup_skills`). A scope that cannot be resolved, or a
+catalog still building, answers `skills_unread` instead of a "no"
+(`test/test_worker_capabilities_skills.py`). No
 prompt names it; its description is deferred like every tool's. The gateway
 adds nothing to a reply that says something is unavailable; the hand-off note
 above already shows the catalog. Once the catalog

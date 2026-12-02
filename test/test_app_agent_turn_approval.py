@@ -90,6 +90,10 @@ def _turn_seams(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(
         agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None, raising=False
     )
+    # No key here has a session-map entry (``test_app_agent_turn_key_owner.py``).
+    _floor_monkeypatch.setattr(
+        agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None, raising=False
+    )
     # Each test starts with no stored ownership verdicts and leaves none behind.
     _floor_monkeypatch.setattr(agent_turn_sdk, "_own_agent_by_session", {}, raising=False)
 

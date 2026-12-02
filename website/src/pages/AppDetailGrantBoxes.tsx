@@ -158,6 +158,11 @@ export function WorkerAutoApproveStaged() {
   return <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_worker_auto_approve')}</div>
 }
 
+/** The reconsent line for a held-back `permissions.members`. */
+export function MembersStaged() {
+  return <div className="text-[13px]" data-testid="members-staged">{i18nT('pages.appDetailPage.grants_reconsent_members')}</div>
+}
+
 /**
  * What `permissions.desktopCapabilities` lets the app's desktop windows do. Each
  * capability an update holds back carries its own "not approved" tag.

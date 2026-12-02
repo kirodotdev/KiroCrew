@@ -76,6 +76,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Internal secret plus an attested bot turn in its own thread
     # (handlers/member_memory_self.py); reads the bot's own memory, writes nothing.
     ("POST", "/api/member/self/memory/list"): RouteAccess("member.memory.list", UNSTABLE),
+    # Memory owner gate (resolve_requested_memory_store in
+    # handlers/memory_graph_layout_api.py). Each first refreshes the store's layout
+    # file (StoreGraph.refresh: places new rows, and starts a background build when
+    # the file is missing or stale), then answers from it.
+    ("GET", "/api/memory/graph/overview"): RouteAccess("memory.graph.overview.refresh", UNSTABLE),
+    ("GET", "/api/memory/graph/nodes"): RouteAccess("memory.graph.nodes.refresh", UNSTABLE),
+    ("GET", "/api/memory/graph/search"): RouteAccess("memory.graph.search.refresh", UNSTABLE),
+    ("GET", "/api/memory/graph/select"): RouteAccess("memory.graph.select.refresh", UNSTABLE),
     # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     ("GET", "/api/connections/app-manifests"): RouteAccess(
         "connections.app_manifests.read", UNSTABLE
@@ -273,6 +281,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and then the machine owner alone, who lists every Bot. Reads only.
     # Contract test: test_crew_api_bots.py.
     ("GET", "/v1/crew/bots"): RouteAccess("crew_api.bots.list", PREVIEW),
+    # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
+    # checks as the Bot list: a verified app credential reads a Bot of its grant, the
+    # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.
+    ("GET", "/v1/crew/bots/{bot_id}/goals"): RouteAccess("crew_api.bots.goals.read", PREVIEW),
+    ("GET", "/v1/crew/bots/{bot_id}/reports"): RouteAccess(
+        "crew_api.bots.reports.resolve", PREVIEW
+    ),
     # Owner dashboard only (handlers/project_mcp_approve.py); the mcp.project_server
     # card's Apply. Records the approval and restarts open chats.
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(
@@ -281,4 +296,25 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # The owner or a teammate, as the Discord config read
     # (messaging_api/discord_settings.py); one read-only call to Discord, writes nothing.
     ("GET", "/api/discord/intents"): RouteAccess("discord.intents.read", UNSTABLE),
+    # The machine owner alone (handlers/gateway_cutover.py): the shared owner gate, with
+    # this path among teammate_access's owner-only routes, so a teammate, an app token
+    # and an internal caller are refused. Writes the live-target pointer and restarts
+    # the gateway into the checkout it names.
+    ("POST", "/api/gateway/live-target/cutover"): RouteAccess(
+        "gateway.live_target.cutover", UNSTABLE
+    ),
+    # Only an app token whose app holds the route's exact permissions.api entry
+    # (handlers/gateway_cutover.py). Reads the pointer state; writes nothing.
+    ("GET", "/api/gateway/live-target"): RouteAccess("gateway.live_target.read", UNSTABLE),
+    # The same gate: take, renew and release a removal lease, which holds a cutover off
+    # while it lives.
+    ("POST", "/api/gateway/live-target/removal-lease"): RouteAccess(
+        "gateway.live_target.removal_lease.take", UNSTABLE
+    ),
+    ("PUT", "/api/gateway/live-target/removal-lease"): RouteAccess(
+        "gateway.live_target.removal_lease.renew", UNSTABLE
+    ),
+    ("DELETE", "/api/gateway/live-target/removal-lease"): RouteAccess(
+        "gateway.live_target.removal_lease.release", UNSTABLE
+    ),
 }

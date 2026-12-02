@@ -110,6 +110,8 @@ def denials(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         agent_turn_sdk, "_spawn_denial", lambda _key, agent, _app: (agent or "host-default", None)
     )
     monkeypatch.setattr(agent_turn_sdk, "_own_agent_by_session", {})
+    # A new conversation: no session-map entry names an owner for the key.
+    monkeypatch.setattr(agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None)
 
     async def _admit(work: Any, **_kwargs: Any) -> Any:
         return await work

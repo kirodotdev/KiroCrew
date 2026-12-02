@@ -114,5 +114,19 @@
  * granted by `permissions.awsCli`), with paid calls only under the person's recorded
  * consent. The dashboard shows the grant at the trust prompt; a page gains nothing at
  * that level.
+ *
+ * Level 34 adds the live-target routes under `/api/gateway/live-target`: the cutover,
+ * which a page calls with the owner's session through an exact `permissions.api` entry,
+ * and the pointer state and removal lease, which answer an app token holding the
+ * route's exact entry. The dashboard client gains no name at that level.
+ *
+ * Level 35 adds the backend's `ctx.workflows`, granted by `permissions.workflows`: the
+ * app runs the Dynamic Workflows it ships as itself, and reads and cancels only its own
+ * runs. The dashboard lists the workflows at the trust prompt and holds an added one on
+ * the app's page; a page gains nothing at that level.
+ *
+ * Level 36 adds `permissions.members` with the backend's `ctx.members` (Bots of the app's
+ * own, created, run and retired, never anyone else's), shown at the trust prompt and held
+ * on the app's page when an update adds it; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 33
+export const APP_SDK_LEVEL = 36

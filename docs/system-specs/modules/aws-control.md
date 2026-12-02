@@ -18,7 +18,7 @@ code asks a seam"), and `seams.py` at the package root fills them: `crew_runtime
 and `aws_account_policy` from `backend/accounts.py`. It also registers
 `transfer_staging` from `backend/storage.py`, which no core caller asks any more: the
 MicroVM lane cuts its staging directory under core's own root
-(`deploy/transfer_staging.py`), the same `aws-control-staging` leaf. Once the copy is
+(`deploy/transfer_staging.py`), the generic `transfer-staging` leaf. Once the copy is
 deleted, the adopted tree's `backend.seams:register` hook registers the same providers in every
 process, under pin trust (`app-kit-platform.md` § 33, row 5). Each provider method looks its target up on the owning module at
 call time, so a patch of that module reaches core's callers. The package `__init__`
@@ -59,7 +59,11 @@ These stay in core because they protect a path on disk, not app code. They are k
 the app's name and are correct only while the app is installed as `aws-control`: the
 `apps/aws-control/data` and `aws-control-staging` sandbox leaves (`sandbox_leaves.py`,
 `security/paths_lists.py`, `sandbox_precreate.py`, `sandbox_aliases.py`), and the `s3` and
-`ce` services in `aws_consent.GATED_SERVICES`.
+`ce` services in `aws_consent.GATED_SERVICES`. Core's own staging is the generic
+`transfer-staging` leaf; `aws-control-staging`, which the app's copies stage under, keeps
+exactly the same disposition beside it (masked, fenced from the file tools, made before
+every spawn) until a later change confirms no host still holds data there, so the rename
+unmasks nothing (`test_sandbox_absent_ceiling_seal.py::TestMaskableDirsAreMaterializedBeforeTheSpawn::test_files_already_under_the_legacy_staging_leaf_stay_masked`).
 
 Two core test files still load the app's planner for its Dockerfile reader
 (`logical_instructions`): `test_docker_wheel_layer_contract.py` and

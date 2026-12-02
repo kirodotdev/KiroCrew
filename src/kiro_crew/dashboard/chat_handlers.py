@@ -108,6 +108,7 @@ from kiro_crew.dashboard.chat_api import resume_window as _owner_resume_window
 from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
+from kiro_crew.dashboard.chat_api import slot_birth_project as _owner_slot_birth_project
 from kiro_crew.dashboard.chat_api import slot_create as _owner_slot_create
 from kiro_crew.dashboard.chat_api import slot_detail as _owner_slot_detail
 from kiro_crew.dashboard.chat_api import slot_discard as _owner_slot_discard
@@ -303,10 +304,17 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     bare_approval_decide_allowed,
     deny_session_approval_caller,
 )
-from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
-    _app_hides_own_mode,
+from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
+    PreviousChatCarry,
     _birth_default_project,
     _birth_project,
+    _previous_chat_carry,
+    _previous_chat_lends_project,
+    _previous_chat_source,
+    _resolved_birth_project,
+)
+from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
+    _app_hides_own_mode,
     _check_new_slot_assignment,
     _created_slot_row,
     _default_template_stamp,
@@ -314,7 +322,6 @@ from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
     _persist_app_agent_owner,
     _persist_birth_line,
     _resolved_birth_bindings,
-    _resolved_birth_project,
     _retract_failed_newborn,
     api_chat_slot_create,
 )
@@ -360,12 +367,14 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.slot_guards import (  # noqa: F401
     _CommitToken,
     _record_explicit_agent_selection,
+    _replay_gap_open,
     _reset_slot_session_or_warn,
     _send_writes_persona,
     _slot_replaced_while_queued,
     _subagents_attached_detail,
     _subagents_attached_response,
     _switch_target_busy,
+    _take_turn_lease,
 )
 from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _RESOURCE_SUBSCRIPTION_RETIRE_SECS,
@@ -718,6 +727,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     _MAX_DISMISSED_SOURCE_LINKS,
     TURN_OPENING_INJECT_KINDS,
     DashboardState,
+    SlotOrigin,
     _ChatSlot,
     _mark_permission_resolved,
     _normalize_slot_key,
@@ -1560,6 +1570,7 @@ _facade_compose(
         _owner_resume_window,
         _owner_session_relaunch,
         _owner_slot_approval,
+        _owner_slot_birth_project,
         _owner_slot_create,
         _owner_slot_detail,
         _owner_slot_discard,

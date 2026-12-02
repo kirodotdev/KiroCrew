@@ -186,6 +186,29 @@ again right before the call, all shown at install. Level 33 also cuts that stagi
 directory under core's own root, which the MicroVM control calls use with no app, and
 loads the seam providers of a former built-in whose wheel copy is gone from its tree
 adopted under pin trust, in every process; neither adds a name.
+
+Level 34 adds the live-target routes under ``/api/gateway/live-target``: ``POST
+.../cutover``, the gateway's cutover onto another worktree of the repository it runs
+from, which the gateway checks itself and answers to the machine owner alone (an app's
+page calls it with the owner's session, through an exact ``permissions.api`` entry it
+declares); and ``GET /api/gateway/live-target`` and ``.../removal-lease``, the pointer
+state and the removal lease that holds a cutover off, answered only to an app token
+whose app holds that route's approved exact entry.
+
+Level 35 adds ``permissions.workflows`` and ``ctx.workflows``: an app runs the Dynamic
+Workflows it ships (``workflows/<id>.py``, the ids it declares, shown at install, an added
+one held for the owner) as itself, each start checked against the live declaration, the
+approved set and the owner's enable, through the workflow service's own validation,
+ceilings, Shared Crew admission and audit, with its steps judged under the app's profile
+and given none of Kiro Crew's own tools; and it reads and cancels only the runs it
+started. The ``/api/workflows/*`` routes keep refusing every app-owned caller.
+
+Level 36 adds ``permissions.members`` and ``ctx.members``: an app creates Bots of its own,
+made as the dashboard makes a Bot, runs their turns on a session of the app's own that
+starts no other session, and retires them through the dashboard's delete, never a Bot a
+person or another app made. A Bot is the app's while its roster record names the app as
+its source, the grant is read with the owner's approval and enable on every call, and it
+is shown at install and held on an update that adds it.
 """
 
-APP_SDK_LEVEL = 33
+APP_SDK_LEVEL = 36

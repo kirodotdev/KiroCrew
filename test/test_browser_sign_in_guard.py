@@ -568,6 +568,39 @@ async def test_a_page_fetch_to_sign_in_is_still_only_blocked() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_page_fetch_to_sign_in_is_reported_once_and_a_sign_outranks_it() -> None:
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    await guard.on_event(TAB, SID, _request(f"https://{IDP}/sso", "Fetch"))
+    await guard.on_event(TAB, SID, _request(f"https://{IDP}/sso", "XHR"))
+    await guard.on_event(TAB, SID, _request(f"https://{IDP}/sso", "Fetch", frame="F-child"))
+    assert provider.asked == [] and relay.methods("Storage.setCookies") == []
+    assert len(relay.methods("Fetch.failRequest")) == 3
+    notices = guard.take(TAB)
+    assert [n["reason"] for n in notices] == ["page_request_blocked"]
+    assert sign_in_guard.told(notices) == {
+        "outcome": "not_signed",
+        "provider": "Test sign-in",
+        "host": IDP,
+        "reason": "page_request_blocked",
+        "note": sign_in_guard.REASON_TEXT["page_request_blocked"],
+    }
+    signed = {"outcome": "signed_in", "provider": "Test sign-in", "host": "app.example.com"}
+    assert sign_in_guard.told([{**signed, "reason": None}, *notices])["outcome"] == "signed_in"
+
+
+@pytest.mark.asyncio
+async def test_origin_not_requested_tells_the_agent_to_open_that_site_itself() -> None:
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, "https://other.example.com/")
+    await guard.on_event(TAB, SID, _redirect())
+    block = sign_in_guard.told(guard.take(TAB))
+    assert block is not None and block["host"] == "app.example.com"
+    assert "open that site yourself, then this page again" in block["note"]
+
+
+@pytest.mark.asyncio
 async def test_a_navigate_url_with_spaces_is_kept_as_the_host_it_opens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -623,7 +656,10 @@ async def test_a_switch_turned_off_since_the_last_apply_stops_a_renewal() -> Non
     guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    outcomes = guard.take(TAB)
+    assert outcomes[-1]["reason"] == "origin_not_requested"
+    block = sign_in_guard.told(outcomes)
+    assert block is not None and "open that site yourself" not in block["note"]
 
 
 @pytest.mark.asyncio

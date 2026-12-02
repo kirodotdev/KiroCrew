@@ -1691,6 +1691,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _subagent_caller_record,
         _subagent_owner,
         _subagent_record_exists,
+        _workflow_runs,
+        _workflow_step_owner,
         _would_refuse_log_last,
         app_owner_of_session_key,
         app_owns_transcript,

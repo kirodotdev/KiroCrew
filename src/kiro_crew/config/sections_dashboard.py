@@ -1102,6 +1102,18 @@ class DashboardConfig:
             "new chats are unfiled.",
         ),
     )
+    # Read at each create, so turning it on or off needs no restart.
+    new_chat_previous_project: bool = field(
+        default=False,
+        metadata=_meta(
+            "Use the Previous Chat's Working Directory for New Chats",
+            "Open a New dashboard chat in the working directory of the chat you last "
+            "had open. A folder you pick that is linked to a project keeps its "
+            "project. A chat with a Bot, or one an agent, an app, a schedule or a "
+            "messaging channel started, lends nothing. A directory that is gone or "
+            "cannot be used falls back to where new chats start, with a notice.",
+        ),
+    )
     theme_mode: str = field(
         default="",
         metadata=_meta(

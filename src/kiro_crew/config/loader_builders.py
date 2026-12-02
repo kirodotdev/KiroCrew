@@ -1542,6 +1542,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         default_session_folder=_default_session_folder_or_empty(
             section.get("default_session_folder")
         ),
+        new_chat_previous_project=section.read("new_chat_previous_project", _safe_bool),
         theme_mode=section.get("theme_mode"),
         theme_schedule_light=section.get("theme_schedule_light"),
         theme_schedule_dark=section.get("theme_schedule_dark"),

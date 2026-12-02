@@ -935,3 +935,77 @@ def test_check_fails_on_every_bundle_that_lacks_a_table(
         path.write_bytes(damaged)
         assert ctm.main(["check", "--bundle", str(path)]) == 2
     assert ctm.main(["check", "--bundle", str(tmp_path / "absent.json.gz")]) == 2
+
+
+# -- an attempt's job listing that GitHub refuses with HTTP 502 ---------------------
+
+_BAD_GATEWAY = "gh: Server Error (HTTP 502)"
+
+
+def _attempt_listing(
+    monkeypatch: pytest.MonkeyPatch, jobs: list[dict[str, Any]], refused: dict[int, str]
+) -> list[str]:
+    """Serve `jobs` page by page; a page size in `refused` fails with what gh says."""
+    calls: list[str] = []
+
+    def fake(args: list[str], root: Path) -> dict[str, Any]:
+        url = args[1]
+        calls.append(url)
+        per_page = int(url.split("per_page=")[1].split("&")[0])
+        page = int(url.split("page=")[-1])
+        if per_page in refused:
+            raise subprocess.CalledProcessError(1, ["gh", *args], stderr=refused[per_page])
+        start = (page - 1) * per_page
+        return {"total_count": len(jobs), "jobs": jobs[start : start + per_page]}
+
+    monkeypatch.setattr(shadow, "_gh_json", fake)
+    return calls
+
+
+def _jobs(count: int) -> list[dict[str, Any]]:
+    return [{"id": n, "name": f"job {n}", "conclusion": "success"} for n in range(1, count + 1)]
+
+
+def test_a_listing_refused_with_502_is_read_again_in_smaller_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _attempt_listing(monkeypatch, _jobs(61), {shadow.ATTEMPT_PAGE: _BAD_GATEWAY})
+
+    found = shadow.attempt_jobs(7, 2, ROOT)
+
+    assert [job["id"] for job in found] == list(range(1, 62))
+    base = f"repos/{shadow.REPO}/actions/runs/7/attempts/2/jobs"
+    assert calls == [
+        f"{base}?per_page=100&page=1",
+        f"{base}?per_page=50&page=1",
+        f"{base}?per_page=50&page=2",
+    ]
+
+
+def test_a_listing_that_reads_pays_for_no_smaller_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _attempt_listing(monkeypatch, _jobs(61), {})
+
+    assert len(shadow.attempt_jobs(7, 1, ROOT)) == 61
+    assert calls == [f"repos/{shadow.REPO}/actions/runs/7/attempts/1/jobs?per_page=100&page=1"]
+
+
+@pytest.mark.parametrize(
+    ("refused", "said"),
+    [
+        pytest.param({100: "gh: Not Found (HTTP 404)"}, "HTTP 404", id="another-status"),
+        pytest.param({100: ""}, "", id="nothing-said"),
+        pytest.param({100: _BAD_GATEWAY, 50: _BAD_GATEWAY}, "HTTP 502", id="502-twice"),
+    ],
+)
+def test_any_other_failure_or_a_second_502_raises_with_what_gh_said(
+    monkeypatch: pytest.MonkeyPatch, refused: dict[int, str], said: str
+) -> None:
+    calls = _attempt_listing(monkeypatch, _jobs(61), refused)
+
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        shadow.attempt_jobs(7, 2, ROOT)
+
+    assert said in (raised.value.stderr or "")
+    # One re-read at most, and only after a 502.
+    assert len(calls) == (2 if refused.get(100) == _BAD_GATEWAY else 1)
+    assert shadow.run_jobs(7, 2, ROOT) is None

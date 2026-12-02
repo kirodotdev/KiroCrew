@@ -306,11 +306,12 @@ async def _start_chosen_restored_after_release(
                 return
             slot._turn_admission_reserved = True
             try:
-                started = await _start_next_queued_turn(state, slot, required_queue_id=chosen)
+                await _start_next_queued_turn(state, slot, required_queue_id=chosen)
             finally:
                 slot._turn_admission_reserved = False
-        if started:
-            state.push_slots_update()
+                # The slot list read the reservation as running: the frame goes
+                # out whether a turn started or the drain left the slot idle.
+                state.push_slots_update()
     except Exception:
         # A background task: an error here would otherwise surface only at exit.
         logger.warning("chosen restored card could not start on slot %s", slot.key, exc_info=True)

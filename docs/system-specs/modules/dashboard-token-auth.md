@@ -207,7 +207,7 @@ goes to the owner of its responsibility:
 | `token_auth_paths.py` | Requests that skip token auth (static assets, self-authenticating webhooks, CSRF exemptions, the SPA shell and app-window paths), and the refusal and auth-log helpers |
 | `token_auth_tokens.py` | Minting, validating, pinning and revoking session tokens; app secrets; the per-process token state |
 | `token_auth_app_scope.py` | What an app token may reach: its namespace and its manifest `permissions.api` prefixes; the refusal body when it reaches past them, worded by `app_scope_refusal.py` (not a facade owner) |
-| `token_auth_callers.py` | Unix-socket peer verification, and attributing a request to its app, cron job, sub-agent or member |
+| `token_auth_callers.py` | Unix-socket peer verification, and attributing a request to its app, cron job, sub-agent, workflow run (a step of a run an app started is that app's, [app-kit-platform](app-kit-platform.md) §53) or member |
 
 #### Token Format
 
@@ -642,7 +642,9 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `GET /v1/crew/capabilities` (`crew_api_instance`), which answer it with the
      instance and with what its grant can use, and `GET /v1/crew/bots`
      (`crew_api_bots`), which lists the Bots of its grant to a credential that
-     holds `bots:read` or `bots:chat`. This is the one
+     holds `bots:read` or `bots:chat`, and `GET /v1/crew/bots/{bot_id}/goals`
+     and `GET /v1/crew/bots/{bot_id}/reports` (`crew_api_bot_goals`), which read
+     one of those Bots for a credential that holds `bots:read`. This is the one
      point where token auth lets an app credential through: it publishes the actor
      and calls the handler, and runs none of the later steps, which judge a session
      (the peer pin, the link exchange, the installed-app allowlist). A route joins
@@ -746,7 +748,8 @@ permission errors have the Crew API error shape and no `WWW-Authenticate` header
 an invalid credential still gets `401 invalid_token` with the Bearer challenge.
 `GET /v1/crew/bots` passes `app_route` too, and is in `OWNER_ONLY_PUBLIC_ROUTES` under
 `crew_api.bots.list`; its handler asks for the machine owner only when the request
-carries no verified app credential.
+carries no verified app credential. The two routes under `/v1/crew/bots/{bot_id}`
+do the same, under `crew_api.bots.goals.read` and `crew_api.bots.reports.resolve`.
 `GET /v1/crew/grant` is the one Public route not behind `owner_route`: its handler
 calls `crew_api_scopes.require_scope` with its own key, reads the grant named by the
 verified credential, and answers a first-party session `404 not_found`.

@@ -51,6 +51,8 @@ import { ChatProjectDirCtx } from './markdown/contexts'
 import PinnedPrompt from '../pages/chat/PinnedPrompt'
 import SessionTitleControl from '../pages/chat/SessionTitleControl'
 import { pinCandidateKey, usePinnedPrompt } from '../pages/chat/usePinnedPrompt'
+import { useChatPanePromptAbove } from './useChatPanePromptAbove'
+import { PROMPT_ABOVE_IDX } from '../utils/pinnedPrompt'
 import { useJevAutoSend } from '../pages/chat/useJevAutoSend'
 import { useConnected } from '../hooks/useConnected'
 import type { DisplayItem } from '../pages/chat/types'
@@ -281,6 +283,7 @@ export default function ChatPane({
   // that still describes the previous chat never draws the bar.
   const pagesActiveSlot = useAppSelector((s) => slotKey === s.chat.activeSlot && s.chat.slotCursorKey === slotKey)
   const activeHasMore = useAppSelector((s) => s.chat.slotHasMore)
+  const activeOldestIndex = useAppSelector((s) => s.chat.slotOldestIndex)
   const loadingOlder = useAppSelector((s) => s.chat.loadingOlder)
   const olderFailed = useAppSelector((s) => !!s.chat.slotOlderError)
   const loadOlder = useCallback(() => {
@@ -583,7 +586,7 @@ export default function ChatPane({
   const pinnedIdx = pinnedState?.idx
   const pinnedStripUncovered = pinnedState?.stripUncovered === true
   const pinHiddenRow = useMemo(
-    () => (pinnedIdx == null ? undefined : { ts: pinnedTs, index: pinnedIdx, stripUncovered: pinnedStripUncovered }),
+    () => (pinnedIdx == null || pinnedIdx === PROMPT_ABOVE_IDX ? undefined : { ts: pinnedTs, index: pinnedIdx, stripUncovered: pinnedStripUncovered }),
     [pinnedTs, pinnedIdx, pinnedStripUncovered],
   )
 
@@ -622,6 +625,17 @@ export default function ChatPane({
   // uses) until a bubble shows or the history runs out. Never one unbounded
   // read: a long patroller's whole transcript is slow to fetch and parse.
   const olderHasMore = pagesActiveSlot ? activeHasMore : warmHasMore === true
+  // The prompt above the loaded rows (useChatPanePromptAbove): recorded under
+  // the page start the pane's rows begin at, and reached by the pane's own walk.
+  const pinJumpSteer = useMemo(() => ({
+    mountIndex: (index: number, opts?: { unionOnly?: boolean }) => listRef.current?.mountIndex(index, opts) ?? false,
+    estimateRowTop: (index: number) => listRef.current?.estimateRowTop(index) ?? null,
+  }), [])
+  const jumpToPinnedPrompt = useChatPanePromptAbove({
+    slotKey, pin, messages: paneMessages, steer: pinJumpSteer,
+    pageStart: pagesActiveSlot ? (activeHasMore ? activeOldestIndex : null) : (pagesPane ? paneCursor : null),
+    older: { hasMore: olderHasMore, loading: pagesActiveSlot ? loadingOlder : paneLoadingOlder, failed: pagesActiveSlot ? olderFailed : paneOlderFailed, load: pagesActiveSlot ? loadOlder : pagesPane ? loadOlderPane : null },
+  })
   const crewmateQuietUnproven = !!crewmate && olderHasMore && paneMessages.length > 0 && messages.length === 0
   const walkFailed = pagesActiveSlot ? olderFailed : paneOlderFailed
   const walkLoading = pagesActiveSlot ? loadingOlder : paneLoadingOlder
@@ -1059,10 +1073,7 @@ export default function ChatPane({
                 bannerH={pinnedState.bannerH}
                 expanded={pin.pinExpanded}
                 onToggleExpanded={() => setPinExpanded(p => !p)}
-                onJump={() => pin.jumpToPinnedPromptInPlace(pinnedState.idx, {
-                  mountIndex: (index, opts) => listRef.current?.mountIndex(index, opts) ?? false,
-                  estimateRowTop: (index) => listRef.current?.estimateRowTop(index) ?? null,
-                })}
+                onJump={() => jumpToPinnedPrompt(pinnedState.idx)}
                 cardRef={pin.pinCardRef}
                 onCollapsedHeight={pin.onPinCollapsedHeight}
                 promptKey={pinCandidateKey(pinnedState.idx, pinnedState.ts)}

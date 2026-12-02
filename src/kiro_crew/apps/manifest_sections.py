@@ -810,6 +810,17 @@ class Permissions:
     awsCli: list[str] = field(default_factory=list)  # noqa: N815
     #: ``awsCli`` present but not a list of strings. Not serialized.
     bad_aws_cli: bool = False
+    #: The Dynamic Workflows the app ships (``workflows/<id>.py``) and may run as itself
+    #: through ``ctx.workflows`` (``apps/workflows_sdk.py``): their ids, invalid ones and
+    #: repeats dropped (``apps/app_workflows.py``). A staged grant family: an install
+    #: approves them, an update that adds one waits for the owner. Shown at the trust
+    #: prompt.
+    workflows: list[str] = field(default_factory=list)
+    #: May create Bots of its own, run their turns and retire them, never another Bot,
+    #: through ``ctx.members`` (``apps/app_members_sdk.py``). A staged grant family
+    #: (``apps/members_grant.py``): shown at the trust prompt, held on an update that
+    #: adds it, read on every call.
+    members: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -875,6 +886,10 @@ class Permissions:
             d["githubCli"] = list(self.githubCli)
         if self.awsCli:
             d["awsCli"] = list(self.awsCli)
+        if self.workflows:
+            d["workflows"] = list(self.workflows)
+        if self.members:
+            d["members"] = True
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -905,6 +920,7 @@ class Permissions:
         # imports this module before it lists its tools but parses no manifest there,
         # and `test_mcp_listing_import_budget.py` caps the modules that listing loads.
         # The browser verb reader is deferred for the same reason.
+        from kiro_crew.apps.app_workflows import declared_workflows
         from kiro_crew.apps.browser_sdk import declared_verbs as browser_verbs
         from kiro_crew.apps.chat_launch import parse_chat_launch
         from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
@@ -951,6 +967,8 @@ class Permissions:
             githubCli=github_cli_commands(data.get("githubCli")),  # noqa: N815
             awsCli=list(raw_aws) if aws_ok else [],  # noqa: N815
             bad_aws_cli=not aws_ok,
+            workflows=declared_workflows(data.get("workflows")),
+            members=data.get("members") is True,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 

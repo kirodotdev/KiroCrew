@@ -682,7 +682,10 @@ registered outside those prefixes.
 
 `/api/managed-environments/*` is owner-only for teammates through
 `teammate_access.is_owner_only_for_teammates`; `/api/cloud/*` refuses a teammate on a
-`kiro_managed_env` job.
+`kiro_managed_env` job. So is the live-target cutover, `POST
+/api/gateway/live-target/cutover` (`GATEWAY_CUTOVER_PATHS`): it repoints the gateway
+at another checkout and restarts it there, choosing the code every person on the
+Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same code.
 
 Three things stay the machine owner's (`is_owner_only_for_teammates`). The
 Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts

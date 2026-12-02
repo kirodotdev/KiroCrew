@@ -1529,6 +1529,9 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
                 },
                 status=429,
             )
+        # A press is a person asking now, so it ends the process-wide wait a refused
+        # start of the shared consolidation session began.
+        state.consolidator._shared_session_wait_until = 0.0
         task = asyncio.create_task(state.consolidator._consolidate(key, include_history))
         dispatched = True
         state.consolidator._tasks.add(task)

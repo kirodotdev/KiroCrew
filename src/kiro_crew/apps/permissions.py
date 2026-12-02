@@ -466,6 +466,15 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("             that costs money runs only after you confirm that service")
         lines.append("             for the AWS account:")
         lines.extend(f"               aws {entry}" for entry in perms.awsCli)
+    if perms.workflows:
+        lines.append("  Workflows: runs these workflows it ships, as itself, under your approval")
+        lines.append("             rules and its own limits; their agents get none of the")
+        lines.append("             gateway's own tools:")
+        lines.extend(f"             {workflow}" for workflow in perms.workflows)
+    if perms.members:
+        lines.append("  Bots:      adds bots of its own to your crew, gives them work and removes")
+        lines.append("             them again; never changes or removes a bot you made or")
+        lines.append("             another app's")
 
     if not lines:
         return "  No special permissions required"

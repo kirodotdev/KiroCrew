@@ -2,7 +2,7 @@
 
 [rfc-app-run-tool-enforcement.md](../request-for-change/rfc-app-run-tool-enforcement.md)
 lets an app ask that a run start only where its agent is held to its `tools` list
-(`HarnessGuarantee.TOOLS_ALLOWLIST`). A harness route may claim that property only with
+(the RFC's planned tools-allowlist harness guarantee). A harness route may claim that property only with
 a committed live capture and a version floor. This guide is Phase 0 of that RFC: the
 script that takes the capture, the spec variants it covers, the output shape, and the
 dated verdict table per harness, route, engine version and variant.
@@ -243,10 +243,10 @@ What the table says, read with the RFC's rules:
   `to_client_custom_agent` never forwards `includeMcpJson: true`. The `mcp-json-named`
   control shows the engine does read both files when `tools` names their servers.
 - `"*"` offers every built-in family, and with `includeMcpJson: true` both `mcp.json`
-  servers too. The RFC's `spec_not_bounded` rule for `"*"` stands.
+  servers too. The RFC's spec-not-bounded refusal for `"*"` stands.
 - A spec that grants `use_subagent` is NOT bounded: the model can start an
   engine-bundled agent (`semantic_reviewer`) whose own tools include shell and file
-  writes, and that sub-agent called `execute_bash`. The RFC's `spec_not_bounded` rule for
+  writes, and that sub-agent called `execute_bash`. The RFC's spec-not-bounded refusal for
   `use_subagent` stands.
 - With the `kas_subagents` preview on, an app run's session key gets no
   `invoke_sub_agent`, and its model says so. A chat key gets it mounted after

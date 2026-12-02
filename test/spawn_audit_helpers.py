@@ -23,6 +23,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # Embedding child: this interpreter, -P, a fixed module; requests travel
         # on its pipes as data, never as argv. No agent input reaches the spawn.
         "embeddings_child.py::spawn",
+        # Memory graph layout build: this interpreter, -P, the fixed module
+        # `kiro_crew.memory_graph_layout build`, and two paths the gateway derives
+        # itself -- the resolved store database (`StoreGraph.db_path`) and a
+        # pid-named file beside its layout (`memory_graph_service._start_build`).
+        # stdin/stdout/stderr are DEVNULL; no agent or model text reaches argv,
+        # env or cwd.
+        "memory_graph_layout.py::spawn_rebuild",
         # `kirocrew eval run --suite tasks` (rfc-builtin-eval.md §3-§5). Every argv
         # below is built by the runner from fixed strings, the suite's case files
         # and paths the runner created; none comes from the agent or the model.
@@ -856,6 +863,15 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "doctor_checks/resources.py::_tmpfiles_ages",
         "cli_server.py::_logs_cmd",
         "cli_server_restart.py::_spawn_detached_gateway",
+        # Foreground last-resort restart (a cutover on a host with no drivable
+        # service manager): a detached `kirocrew restart --port <marker port>`,
+        # fixed argv whose binary is validated (basenamed kirocrew, absolute,
+        # executable) from the gateway's own keystone-fenced run-marker — never
+        # agent input. Deliberately NOT sandboxed for the same reason as
+        # cli_server_restart.py::_spawn_detached_gateway above: the child must
+        # outlive and REPLACE the gateway (kill + respawn + own session), which a
+        # scoped/sandboxed child cannot do.
+        "service/gateway_backends.py::default_detached_spawn",
         "cli_server_update.py::_update",
         # `git ls-remote` for a checkout on no branch, split out of _update: the
         # same `git` the fetch runs, under the same env, after the same source-pin

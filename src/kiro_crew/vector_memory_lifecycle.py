@@ -38,7 +38,7 @@ from kiro_crew.boot_timing import timed_step
 from kiro_crew.memory_index import changelog as index_changelog
 from kiro_crew.memory_index.store_index import index_log_unwanted
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
-from kiro_crew.sqlite_uri import read_only_uri
+from kiro_crew.sqlite_uri import read_only_uri, read_write_uri
 
 if TYPE_CHECKING:
     from types import FrameType
@@ -451,7 +451,7 @@ def _init_database(self: VectorMemoryStore) -> None:
     if expected is not None:
         # mode=rw is intentional: admission never provisions a missing file.
         self._db = sqlite3.connect(
-            self._db_path.resolve().as_uri() + "?mode=rw",
+            read_write_uri(self._db_path.resolve()),
             uri=True,
             check_same_thread=False,
         )

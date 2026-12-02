@@ -3,7 +3,7 @@ import { motion } from 'framer-motion'
 import type { ChatNavigationData } from '../../../hooks/useChatNavigation'
 import type { UseVirtualChatReturn, VirtualItem } from '../../../hooks/virtualizer/types'
 import type { ChatSlot, ChatMessage } from '../../../types'
-import type { PinnedPromptState } from '../../../utils/pinnedPrompt'
+import { PROMPT_ABOVE_IDX, type PinnedPromptState } from '../../../utils/pinnedPrompt'
 import type { TurnItem, DisplayItem } from '../types'
 import { isHiddenInvisibleAssistantRow } from '../../../utils/invisibleText'
 import { ChatTranscriptSkeleton } from '../../../components/ChatTranscriptSkeleton'
@@ -340,7 +340,8 @@ export default function ChatTranscriptView({
           // the pointer for that last stretch. Once the strip is under the card
           // or behind the header the marker is empty and the strip hides with
           // its row again, or Tab would stop on controls nobody can see.
-          const pinnedStandin = !!(pinned && (pinned.ts != null
+          // A prompt older than the list (PROMPT_ABOVE_IDX) has no row to stand in for.
+          const pinnedStandin = !!(pinned && pinned.idx !== PROMPT_ABOVE_IDX && (pinned.ts != null
             ? (item.kind === 'single' && item.msg.ts === pinned.ts)
             : pinned.idx === displayIdx))
           return <div key={vi.key} ref={virt.measureRef(vi.index)} data-display-index={displayIdx} data-image-turn="" className={`px-4 mx-auto w-full py-1 empty:hidden`} data-pinned-standin={pinnedStandin ? (pinned?.stripUncovered ? 'folding' : '') : undefined} style={{
