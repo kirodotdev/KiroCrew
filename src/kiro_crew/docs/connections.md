@@ -311,7 +311,8 @@ Enter both under **Settings → Connections**, which also shows the exact redire
 to register in the vendor console. The panel is write-only for the secret: it never
 reads one back, so a screenshot of it leaks nothing. An environment pair
 (`KIROCREW_CONNECTIONS_<SLUG>_CLIENT_ID` and `_CLIENT_SECRET`) overrides both, for
-containers and CI. The registered redirect URI is fixed and cannot be renumbered —
+containers and CI. Only the gateway reads that environment secret: agent processes
+and scheduled jobs start without it. The registered redirect URI is fixed and cannot be renumbered —
 every operator who followed the runbook registered that exact string.
 
 Do not hand-write a client secret into a server entry instead. A secret there sits in
