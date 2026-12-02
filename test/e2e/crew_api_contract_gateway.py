@@ -389,6 +389,18 @@ class Gateway:
         assert agents, f"the seeded gateway lists no agent\n{self.diagnostics()}"
         return str(agents[0])
 
+    @functools.cached_property
+    def bot(self) -> str:
+        """A Bot the owner can name as ``bot_id``."""
+        listed = self._must(
+            self._http("GET", "/v1/crew/bots", headers={"Authorization": f"Bearer {self._owner}"}),
+            200,
+            "GET /v1/crew/bots",
+        )
+        bots = [row["id"] for row in json.loads(listed.body)["data"]]
+        assert bots, f"the seeded gateway lists no Bot\n{self.diagnostics()}"
+        return str(bots[0])
+
     def send(self, operation: Operation, case: Case) -> tuple[Reply, str]:
         """Send *case* to *operation*; the reply and the request id that went with it."""
         if case.before is not None:
