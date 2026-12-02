@@ -14217,8 +14217,8 @@ against, and the default, exactly what the trust prompt names: an entry's free-t
 verification time are not handed over; read through the registry's own reader, which reads
 an unreadable file as empty for display), `resolve(name)`, `discover()` (the names
 `aws configure list-profiles` reports through the deploy engine's chokepoint, `None` when the
-gateway cannot ask: an AWS CLI v1 or Windows), `aws_cli_is_v1()` and `drive_policy()` (the
-drive-tier IAM policy text). `awsProfiles.edit` gives `add(names, regions)` and
+gateway cannot ask: an AWS CLI v1 or Windows) and `drive_policy()` (the drive-tier IAM policy
+text); the AWS CLI v1 check is `ctx.aws_cli`'s `--version` (§51), not a second spelling here. `awsProfiles.edit` gives `add(names, regions)` and
 `remove(names)`, each run inside `deploy.profiles.locked_registry`, so the read, the change
 and the save hold the registry's exclusive lock, and an unreadable registry is moved aside
 or refused (`registry_unreadable`), never saved over. The gateway holds the registry's

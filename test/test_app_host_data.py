@@ -184,7 +184,6 @@ def registry_home(tmp_path, monkeypatch, aws_names) -> Path:
     home.mkdir()
     monkeypatch.setattr(profiles, "config_dir", lambda: home)
     monkeypatch.setattr(profiles, "discover_aws_profiles", lambda: aws_names["names"])
-    monkeypatch.setattr(profiles, "aws_cli_is_v1", lambda: False)
     return home
 
 
@@ -267,7 +266,6 @@ def test_the_reads_answer_the_registry_and_its_helpers(
     assert sdk.discover() == ["work", "play", "ops"]
     aws_names["names"] = None
     assert sdk.discover() is None
-    assert sdk.aws_cli_is_v1() is False
     assert "Statement" in json.loads(sdk.drive_policy())
     assert all("work" not in row.get("resources", "") for row in rows), "no name is logged"
 

@@ -2675,7 +2675,7 @@ Every member is blocking: call it through `asyncio.to_thread`.
 | `registry()` | The registry as the trust prompt names it: `{"profiles": [{"name", "region", "account"}], "default"}`, `account` being the AWS account id the profile was last verified against; a stored note is not handed over, and an unreadable file reads as empty. Needs `awsProfiles.read` |
 | `resolve(name="")` | `(name, region)` of a registered profile, the default's for `""`, or `None`. Needs `awsProfiles.read` |
 | `discover()` | The profile names `aws configure list-profiles` reports (never a file read), or `None` when the Gateway cannot ask (AWS CLI v1, Windows). Needs `awsProfiles.read` |
-| `aws_cli_is_v1()`, `drive_policy()` | Whether the Gateway's `aws` is AWS CLI v1; the drive-tier IAM policy JSON the person pastes into their account. Need `awsProfiles.read` |
+| `drive_policy()` | The drive-tier IAM policy JSON the person pastes into their account. Needs `awsProfiles.read`. To ask whether the Gateway's `aws` is AWS CLI v1, run `--version` through [`ctx.aws_cli`](#aws-cli-ctxaws_cli) |
 | `add(names, regions=None)` | Registers each name, with its region from *regions* (`""` for the default region), inside the registry's lock, and answers `{"added", "skipped"}`. Each name must be one the AWS CLI reports on this machine; a registered name, or one past 50 entries, is skipped. Needs `awsProfiles.edit` |
 | `remove(names)` | Drops each name, inside the registry's lock, after withdrawing every paid-service confirmation that names it, and answers `{"removed", "skipped", "consentWithdrawn"}`. `~/.aws` is never touched. Needs `awsProfiles.edit` |
 

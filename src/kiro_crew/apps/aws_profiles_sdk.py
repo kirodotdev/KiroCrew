@@ -8,9 +8,10 @@ registry lock, as a declared permission:
 
 * ``hostData: ["awsProfiles.read"]`` gives :meth:`AwsProfilesSDK.registry`,
   :meth:`~AwsProfilesSDK.resolve`, :meth:`~AwsProfilesSDK.discover` (the names
-  ``aws configure list-profiles`` reports, never a file read),
-  :meth:`~AwsProfilesSDK.aws_cli_is_v1` and :meth:`~AwsProfilesSDK.drive_policy` (the
-  drive-tier IAM policy text the person pastes into their account).
+  ``aws configure list-profiles`` reports, never a file read) and
+  :meth:`~AwsProfilesSDK.drive_policy` (the drive-tier IAM policy text the person pastes
+  into their account). Whether the gateway's ``aws`` is AWS CLI v1 is ``ctx.aws_cli``'s
+  ``--version``, which an app declares under ``permissions.awsCli``.
 * ``hostData: ["awsProfiles.edit"]`` gives :meth:`~AwsProfilesSDK.add` and
   :meth:`~AwsProfilesSDK.remove`. Each runs inside ``deploy.profiles.locked_registry``,
   so the read, the change and the save happen under the registry's exclusive lock, and
@@ -148,11 +149,6 @@ class AwsProfilesSDK:
             names = _profiles().discover_aws_profiles()
             call.resources = "unavailable" if names is None else f"profiles={len(names)}"
             return names
-
-    def aws_cli_is_v1(self) -> bool:
-        """Whether the ``aws`` the gateway runs is AWS CLI v1, which cannot list profiles."""
-        with admitted(self._app, AWS_PROFILES_READ, "aws_profiles_cli_version"):
-            return bool(_profiles().aws_cli_is_v1())
 
     def drive_policy(self) -> str:
         """The drive-tier IAM policy JSON the person pastes into their AWS account."""
