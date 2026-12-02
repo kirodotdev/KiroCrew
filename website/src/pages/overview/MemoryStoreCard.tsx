@@ -262,9 +262,16 @@ export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; o
   const face = <span className="flex min-w-0 items-center gap-1.5 py-1 pl-1.5 text-left sm:gap-2.5 sm:pl-2.5">
     <MemoryStoreAvatar summary={pending ? undefined : selected} size={28} />
     <span className="min-w-0">
-      {/* A phone wraps the name rather than cutting it, and drops the muted key first. */}
-      <span data-testid="memory-store-name" className={phone ? 'block whitespace-normal px-1 [overflow-wrap:anywhere]' : 'block truncate px-1'}>{pending ? name : <StoreName summary={selected} showKey={!phone} />}</span>
-      {inPill && <>{' '}<span data-testid="memory-store-users" className={STORE_USERS_LINE}>{users}</span></>}
+      {/* Global's name and line are both catalog text, so they come from one key
+          that a translator orders as one phrase; a bot's name is data. */}
+      {inPill && selected?.is_default ? <Trans i18nKey="memoryPage.global_name_with_users" components={{
+        name: <span data-testid="memory-store-name" className="block truncate px-1" />,
+        users: <span data-testid="memory-store-users" className={STORE_USERS_LINE} />,
+      }} /> : <>
+        {/* A phone wraps the name rather than cutting it, and drops the muted key first. */}
+        <span data-testid="memory-store-name" className={phone ? 'block whitespace-normal px-1 [overflow-wrap:anywhere]' : 'block truncate px-1'}>{pending ? name : <StoreName summary={selected} showKey={!phone} />}</span>
+        {inPill && <>{' '}<span data-testid="memory-store-users" className={STORE_USERS_LINE}>{users}</span></>}
+      </>}
     </span>
   </span>
   return (

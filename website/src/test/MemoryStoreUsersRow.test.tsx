@@ -3,6 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { renderHookWithProviders, renderWithProviders } from './helpers'
 import { MemoryStoreSwitcher, MemoryStoreUsersRow, useStoreNameKey } from '../pages/overview/MemoryStoreCard'
 import type { MemoryStoreSummary } from '../types'
+import { i18nT } from '../i18n/t'
 
 const { api, viewport } = vi.hoisted(() => ({ viewport: { mobile: false }, api: { memoryStores: vi.fn() } }))
 vi.mock('../api/client', () => ({ api }))
@@ -35,6 +36,17 @@ describe('the store switcher line that says who uses a store', () => {
     const switcher = mount(store)
     expect(await within(switcher).findByTestId('memory-store-users')).toBeInTheDocument()
     expect(screen.queryByTestId('memory-store-users-row')).toBeNull()
+  })
+
+  it('draws Global memory\'s name and line in the pill as before, from their one merged key', async () => {
+    const switcher = mount('')
+    const users = await within(switcher).findByTestId('memory-store-users')
+    const name = within(switcher).getByTestId('memory-store-name')
+    expect(name).toHaveTextContent(i18nT('memoryPage.global_memory'))
+    expect(name).toHaveClass('block', 'truncate', 'px-1')
+    expect(users).toHaveTextContent(i18nT('memoryPage.global_users'))
+    expect(users).toHaveClass('text-muted', 'truncate')
+    expect(name.parentElement).toBe(users.parentElement)
   })
 
   it.each(['', 'member-reviewer'])('moves to its own row under the header on a phone (%s)', async store => {

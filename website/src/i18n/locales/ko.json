@@ -22670,6 +22670,7 @@
     "field_value": "{{label}}: {{value}}",
     "global_memory": "전역 메모리",
     "global_users": "일반 채팅에서 사용됩니다",
+    "global_name_with_users": "<name>전역 메모리</name> <users>일반 채팅에서 사용됩니다</users>",
     "bot_users": "{{name}}만 사용합니다",
     "this_bot_users": "이 Bot만 사용합니다",
     "embedded_count": "{{total}}개 중 {{embedded}}개 임베딩됨",

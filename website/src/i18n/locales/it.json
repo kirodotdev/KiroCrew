@@ -23818,6 +23818,7 @@
     "field_value": "{{label}}: {{value}}",
     "global_memory": "Memoria globale",
     "global_users": "Usata nelle tue chat normali",
+    "global_name_with_users": "<name>Memoria globale</name> <users>Usata nelle tue chat normali</users>",
     "bot_users": "Usata solo da {{name}}",
     "this_bot_users": "Usata solo da questo Bot",
     "embedded_count": "{{embedded}} su {{total}} con embedding",

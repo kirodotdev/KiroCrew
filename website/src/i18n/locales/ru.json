@@ -24392,6 +24392,7 @@
     "field_value": "{{label}}: {{value}}",
     "global_memory": "Общая память",
     "global_users": "Используется в твоих обычных чатах",
+    "global_name_with_users": "<name>Общая память</name> <users>Используется в твоих обычных чатах</users>",
     "bot_users": "Использует только {{name}}",
     "this_bot_users": "Использует только этот Bot",
     "embedded_count": "Векторизовано {{embedded}} из {{total}}",
