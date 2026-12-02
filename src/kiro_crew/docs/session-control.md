@@ -531,8 +531,8 @@ Takes one optional argument, `logins` (boolean). Advertised only while `work_led
 ### `worker_capabilities`
 
 Takes three optional arguments: `agent` and `backend` (as `session_create` takes
-them; omitted, the ones `session_create` would pick) and `query` (a server name or
-keyword, at most 100 characters). Template additions count only on a backend that
+them; omitted, the ones `session_create` would pick) and `query` (a server, tool
+or skill name or keyword, at most 100 characters). Template additions count only on a backend that
 reads them at spawn. It answers for the worker your next `session_create` or
 `work_dispatch` would open: a Bot's own chat, and its worker that conducts, get
 the Bot's worker whatever `agent` names, as `session_create` does. With no
@@ -542,7 +542,32 @@ hit as `server/tool`), and names the switched-on servers this gateway has that
 match while the worker lacks them. Names only, 30 per list and then a count, so
 the answer stays a line or two. A tool match is a hint: tool names are compared
 literally and gateway-wide per-tool switch-offs are not read, so the worker's MCP
-report after the dispatch stays the authority. It writes nothing. It passes the caller checks
+report after the dispatch stays the authority.
+
+A `query` is also answered for skills, because a conductor or a Bot's own chat
+loads only the skills it names itself and cannot see one that only its worker
+reaches. The yes or no stays about servers and tools. Beside it the answer names
+the matching skill keys the worker can load and the installed ones it cannot,
+with the way to add one: for a
+Bot's worker, a `request_capabilities` card or the Bot's **Abilities**; for any
+other worker, mapping the skill to its agent under **Customize → Custom agents →
+Skills**. What a worker can load depends on what was added to it:
+
+| Worker | Skills it can load |
+|---|---|
+| A Bot's worker, no skill added under Abilities | every installed skill |
+| A Bot's worker, skills added under Abilities | only the added skills |
+| `kirocrew-worker` | what the default agent maps, or every installed skill when it maps none |
+| Any other agent | what it maps; with none mapped, the `~/.kiro/skills` and trusted workspace `.kiro/skills` folders on Kiro CLI and KAS, and none elsewhere |
+
+On KAS a worker that maps no skill also loads the `~/.kiro/skills` and trusted
+workspace folders, which KAS reads by itself. A Bot's worker never runs on Kiro
+CLI.
+
+Keys only, 30 per list and then a count. When the worker's skills cannot be read
+just now the answer says so instead of saying no.
+
+It writes nothing. It passes the caller checks
 `session_status` passes, so a channel-linked, mirrored, incognito or app-scoped
 session is refused. It is auto-approved for conductors, team leads and Bots.
 
