@@ -506,6 +506,12 @@ Resources:
       #   `set -e` is relaxed only for the first attempt (the `if` guard); a
       #   failed retry still exits nonzero so the outer `|| fail` signals the
       #   WaitCondition.
+      # "Prebuilt dashboard": the npm ci + vite build is most of this phase.
+      #   The launcher puts its own built SPA in the S3 source when it was built
+      #   from the website/ it ships (cloud/source_dashboard.py), and
+      #   KIROCREW_PREBUILT_FRONTEND=1 makes install.sh keep that bundle rather
+      #   than rebuild it. A source without one (a clone, a stale local build)
+      #   still builds here, and the verification below covers both.
       # "Dashboard build verification": install.sh treats a frontend build
       #   failure as a NON-FATAL warning (it falls back to a "legacy" page) --
       #   correct for a local CLI user who may not even have Node, wrong for a
@@ -716,8 +722,8 @@ Resources:
             git clone --depth 1 --branch "${KirocrewRef}" -- "${KirocrewRepo}" kirocrew
           fi
           cd kirocrew
-          # Make a failed frontend build fatal so the retry below re-runs it.
-          export KIROCREW_REQUIRE_FRONTEND=1
+          # A failed build is fatal, so the retry re-runs it.
+          export KIROCREW_REQUIRE_FRONTEND=1 KIROCREW_PREBUILT_FRONTEND=1
           # One retry on a cold first boot: see "Source fetch" above.
           if ! bash install.sh --voice; then
             echo "--- install.sh failed once; retrying ---"

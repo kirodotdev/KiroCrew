@@ -1632,6 +1632,19 @@ class TestFirstDeployConfirmsAccount:
         assert "/mo if left running (approx" in out, out
         assert ("us-east-1 on-demand rate, other Regions may differ" in out) is named, out
 
+    @pytest.mark.parametrize(("size_key", "warned"), [("light", True), ("balanced", False)])
+    def test_the_light_size_states_its_longer_setup_before_confirming(
+        self, monkeypatch, capsys, size_key, warned
+    ):
+        _, prompts = self._setup(monkeypatch)
+        monkeypatch.setattr(wizard.ui, "confirm", self._decline(prompts))
+
+        assert wizard.launch(profile="prod", region="us-east-1", size_key=size_key) == 0
+
+        out = capsys.readouterr().out
+        assert ("can take up to 15 min" in out) is warned, out
+        assert len(prompts) == 1
+
     @pytest.mark.parametrize("tty", [False, True])
     def test_end_of_input_is_no_and_deploys_nothing(self, monkeypatch, capsys, tty):
         deploys, _ = self._setup(monkeypatch)

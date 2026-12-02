@@ -35,6 +35,8 @@ _TOTAL_STEPS = 6
 _PROGRESS_POLL_SECS = 8
 # A launch quiet for this long prints the elapsed time, so the wait never looks hung.
 _HEARTBEAT_SECS = 30
+# Sizes this small get the longer setup estimate before the launch is confirmed.
+_SLOW_SETUP_MAX_VCPU = 4
 # Indirections so tests can stub the poll sleep and the clock.
 _sleep = time.sleep
 _now = time.monotonic
@@ -568,6 +570,13 @@ def launch(
             f"~${sizes.monthly_estimate(tier):.0f}/mo if left running "
             f"({sizes.price_basis(region)})"
         )
+        # The dashboard build dominates setup, and on the 4-vCPU sizes a launch that
+        # builds it on the instance took about 14 minutes to a healthy crew.
+        if tier.vcpu <= _SLOW_SETUP_MAX_VCPU:
+            ui.detail(
+                "Setup on this size can take up to 15 min when the instance builds "
+                "the dashboard itself (a launch from a built checkout skips that)."
+            )
         # An image of the other architecture fails only at the Instance resource,
         # after the role exists; refuse it before anything is asked or created.
         if ami_id:

@@ -26,6 +26,7 @@ from typing import Any, Callable, NamedTuple, Optional
 
 from kiro_crew import github_runner, platform_compat
 from kiro_crew.cloud import aws
+from kiro_crew.cloud.source_dashboard import add_dashboard, prebuilt_dashboard
 from kiro_crew.config.loader import config_dir
 from kiro_crew.platform.update_governance import git_command_env, repo_exec_driver_reason
 from kiro_crew.sel import sel
@@ -598,7 +599,9 @@ def _write_tar_gz(
     fh.flush()
 
 
-def _use_git_archive(root: Path, *, digest: Optional["hashlib._Hash"] = None) -> Optional[Path]:
+def _use_git_archive(
+    root: Path, *, digest: Optional["hashlib._Hash"] = None, dashboard: Optional[Path] = None
+) -> Optional[Path]:
     """Try ``git archive`` (fast, respects .gitignore). Returns the tarball or None.
 
     The archive is then re-filtered through the same exclusion rules as the
@@ -627,7 +630,7 @@ def _use_git_archive(root: Path, *, digest: Optional["hashlib._Hash"] = None) ->
         )
         # fstat on the handle, not stat on the name, for the same reason.
         if rc.returncode == 0 and os.fstat(out.fileno()).st_size > 0:
-            filtered = _refilter_archive(out, digest=digest)
+            filtered = _refilter_archive(out, digest=digest, dashboard=dashboard)
             _discard_staged(out)
             return filtered
     except (OSError, subprocess.SubprocessError, tarfile.TarError):
@@ -647,8 +650,12 @@ def _use_git_archive(root: Path, *, digest: Optional["hashlib._Hash"] = None) ->
     return None
 
 
-def _refilter_archive(archive: Any, *, digest: Optional["hashlib._Hash"] = None) -> Path:
+def _refilter_archive(
+    archive: Any, *, digest: Optional["hashlib._Hash"] = None, dashboard: Optional[Path] = None
+) -> Path:
     """Rewrite a tarball keeping only members that pass :func:`_exclude_filter`.
+
+    A *dashboard* from :func:`prebuilt_dashboard` is appended after them.
 
     *archive* is the open handle its caller holds on the unfiltered tarball, read
     through that descriptor rather than reopened by name, for the reason
@@ -670,6 +677,7 @@ def _refilter_archive(archive: Any, *, digest: Optional["hashlib._Hash"] = None)
                         continue
                     fh = src.extractfile(member) if member.isreg() else None
                     dst.addfile(member, fh)
+            add_dashboard(dst, dashboard, _exclude_filter)
 
         _write_tar_gz(filtered, _fill, digest)
     except BaseException:
@@ -793,7 +801,9 @@ def _tracked_tree_is_dirty(root: Path) -> bool:
     return bool(rc.stdout.strip())
 
 
-def _tar_fallback(root: Path, *, digest: Optional["hashlib._Hash"] = None) -> Path:
+def _tar_fallback(
+    root: Path, *, digest: Optional["hashlib._Hash"] = None, dashboard: Optional[Path] = None
+) -> Path:
     """Build a source tarball from the repo's TRACKED files (fail-closed).
 
     Uses ``git ls-files`` so untracked / gitignored files (arbitrarily-named
@@ -882,6 +892,7 @@ def _tar_fallback(root: Path, *, digest: Optional["hashlib._Hash"] = None) -> Pa
                     # just stores an empty dir entry we don't need).
                     continue
                 tar.add(abs_path, arcname=rel, recursive=False)
+            add_dashboard(tar, dashboard, _exclude_filter)
 
         _write_tar_gz(out, _fill, digest)
     except BaseException:
@@ -937,6 +948,11 @@ def build_source_tarball(root: Optional[Path] = None) -> StagedSource:
         packaged = _tar_fallback(root, digest=guarded_digest)
         return _staged(packaged, guarded_digest)
 
+    # A current prebuilt dashboard rides along, so the instance skips its build.
+    dashboard = prebuilt_dashboard(root)
+    if dashboard is not None:
+        logger.info("shipping the prebuilt dashboard from %s", dashboard)
+
     # `git archive` runs under the isolated env, which drops global config -- and
     # with it a globally configured filter like `git lfs install`'s. A tracked
     # path bound to ANY filter would then ship as its raw blob (an LFS pointer),
@@ -944,24 +960,24 @@ def build_source_tarball(root: Optional[Path] = None) -> StagedSource:
     if _tracked_paths_use_a_filter(root):
         logger.info("tracked files use a content filter; packaging the working tree")
         filtered_digest = hashlib.sha256()
-        packaged = _tar_fallback(root, digest=filtered_digest)
+        packaged = _tar_fallback(root, digest=filtered_digest, dashboard=dashboard)
         return _staged(packaged, filtered_digest)
 
     if _tracked_tree_is_dirty(root):
         logger.info("working tree has uncommitted tracked changes; packaging the working tree")
         dirty_digest = hashlib.sha256()
-        packaged = _tar_fallback(root, digest=dirty_digest)
+        packaged = _tar_fallback(root, digest=dirty_digest, dashboard=dashboard)
         return _staged(packaged, dirty_digest)
 
     archive_digest = hashlib.sha256()
-    archive = _use_git_archive(root, digest=archive_digest)
+    archive = _use_git_archive(root, digest=archive_digest, dashboard=dashboard)
     if archive is not None:
         logger.info("packaged source via git archive: %s", archive)
         return _staged(archive, archive_digest)
 
     logger.info("git archive unavailable; using tracked-file tarfile fallback")
     fallback_digest = hashlib.sha256()
-    fallback = _tar_fallback(root, digest=fallback_digest)
+    fallback = _tar_fallback(root, digest=fallback_digest, dashboard=dashboard)
     return _staged(fallback, fallback_digest)
 
 

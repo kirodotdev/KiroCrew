@@ -592,15 +592,15 @@ class TestSourceChecksumPin:
         handed: list[object] = []
         real_fallback = source._tar_fallback
 
-        def _dirties_its_digest_then_gives_up(root, *, digest=None):
+        def _dirties_its_digest_then_gives_up(root, *, digest=None, dashboard=None):
             handed.append(digest)
             if digest is not None:
                 digest.update(b"bytes from an attempt that produced no file")
             return None
 
-        def _recording_fallback(root, *, digest=None):
+        def _recording_fallback(root, *, digest=None, dashboard=None):
             handed.append(digest)
-            return real_fallback(root, digest=digest)
+            return real_fallback(root, digest=digest, dashboard=dashboard)
 
         monkeypatch.setattr(source, "_use_git_archive", _dirties_its_digest_then_gives_up)
         monkeypatch.setattr(source, "_tar_fallback", _recording_fallback)

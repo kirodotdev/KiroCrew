@@ -520,7 +520,12 @@ cd "$KIROCREW_APP_DIR"
 # ── Frontend (npm + vite) ──
 # Vite emits to website/dist; we stage it into src/kiro_crew/static/dist
 # where setup.py copies it into the package at install time.
-if has node && [ -d "$KIROCREW_APP_DIR/website" ]; then
+# KIROCREW_PREBUILT_FRONTEND=1 (the cloud bootstrap) keeps a bundle the source
+# arrived with instead of rebuilding it; the launcher ships one only when it was
+# built from this website/ (src/kiro_crew/cloud/source_dashboard.py).
+if [ "${KIROCREW_PREBUILT_FRONTEND:-0}" = "1" ] && [ -f "$KIROCREW_APP_DIR/src/kiro_crew/static/dist/index.html" ]; then
+    ok "Using the prebuilt dashboard shipped with the source"
+elif has node && [ -d "$KIROCREW_APP_DIR/website" ]; then
     info "Building frontend (website/)…"
     _fe_log="$(mktemp)"
     (
