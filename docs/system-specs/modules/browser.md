@@ -594,12 +594,16 @@ narrower choice (pausing only sign-in-host requests and reading the redirect fro
 the provider needs. Only a
 tab's main frame is signed; a frame is blocked only. The origin is that of the URL
 whose response redirected (or of the page the tab is on, for a script that went to
-the sign-in host itself), never the sign-in URL, and it must be `https` and not a
-sign-in host (no domain list narrows it, under the owner's decision
+the sign-in host itself), never the sign-in URL, and it must be `https` (or `http`
+when its `host:port` is an exact `dashboard.browser_local_origins` entry, read when
+each sign starts and empty when unreadable) and not a sign-in host. Bare loopback
+hosts (`localhost`, `127.0.0.1`, `::1`) are refused before the provider is asked,
+with reason `loopback_host`; `[::1]` is unsupported as a sign-in origin. Cookie
+normalization is unchanged. No domain list narrows it, under the owner's decision
 `docs/decisions/2026-12-02-the-agent-browser-signs-in-without-a-domain-list.md`;
 `domains()` and `browser.credentials.domains` decide only, for a host's own 3xx,
 whether its sign-in URL is handed on (below), and scope the bulk cookie pull and
-the sweep), and either a host the agent asked for in the
+the sweep. It is either a host the agent asked for in the
 op now running (its `navigate` URL, or a `tabs new` URL for the tab it opens; a
 `tabs new` that reuses a blank current tab counts for that tab), a host an HTTP
 redirect of that `navigate` led to, or a host already signed in that browser
@@ -635,13 +639,14 @@ script, a meta refresh, a `location` change, a link) and was then sent to sign i
 from. When the provider has the optional `page_request_origin` (below), that host
 is signed for itself (`via=page_move`), under the owner's decision
 `docs/decisions/2026-12-02-a-page-that-moves-itself-signs-the-listed-host-it-lands-on.md`:
-it passes every other check above (`https`, not a sign-in host,
-the caller's URL gate, the live settings, the governance ceiling), and the provider
+it passes every other check above (`https` or an exactly listed `http` origin,
+not a sign-in host or a bare loopback host, the caller's URL gate, the live settings,
+the governance ceiling), and the provider
 gets the sign-in URL only when that host's own HTTP 3xx answer named it (the
 server's `Location`, as a `navigate` sign gets it); when the page went to the
 sign-in host itself (a request-stage `Document`), the page built that URL, so the
 provider gets `target.reason` `page_request` and an empty one and starts its own
-sign-in at `https://<host>/`.
+sign-in at that origin.
 Without the method it stays `origin_not_requested`. A frame that moves itself is
 still blocked only.
 A page's own `fetch` or XHR to a sign-in host is always failed. It signs nothing
@@ -657,7 +662,7 @@ origin passes the same check a sign makes now (not a sign-in
 host, the live settings, the governance ceiling). There is no limit on how many
 origins one page names. The provider gets `target.reason` `page_request` and an
 empty sign-in URL, never the page's: the page built that URL, so the provider starts
-its own sign-in at the origin. Each (context, host) is asked at most once per 30 s,
+its own sign-in at the origin. Each (context, origin) is asked at most once per 30 s,
 signed or not, and one at a time. The request stays failed and is never re-sent:
 after its cross-origin redirect to the sign-in host the browser would send it again
 with `Origin: null`, which a console's API refuses. The guard re-opens nothing; a
@@ -673,17 +678,21 @@ or when it refuses, the request is reported on the tab's next op as `not_signed`
 since such a page retries; no SEL row, since nothing is signed); a sign reported for
 the same op outranks it. A frame's request is not reported. The sign is
 registered before its request is answered, so the op that waits for it
-(`settle`) always sees it. One sign runs per context and host; a host
-signed under 30 s ago that bounces again is not signed again
-(`still_redirected`); a second tab that bounces for the same host meanwhile waits
-on that sign and is opened again with it. The provider gets the origin, the sign-in URL (empty, with
+(`settle`) always sees it. One sign runs per context and canonical origin (scheme,
+host and port); an origin signed under 30 s ago that bounces again is not signed
+again (`still_redirected`). A second tab that bounces for the same origin meanwhile
+waits on that sign and is opened again with it. Different schemes or ports share
+neither the in-flight result nor the renewal window. The provider gets the origin, the sign-in URL (empty, with
 `target.reason` `page_request`, when the page built it: a script that went to the
 sign-in host itself, for a provider that has `page_request_origin`) and the site's
 own cookies for that host (the context's jar plus the failed redirect's
-`Set-Cookie`, which the failure would otherwise lose), in a worker thread bounded
+`Set-Cookie`, which the failure would otherwise lose). For an `http` origin, the
+jar contributes only non-Secure cookies whose path is `/`, the path at which the
+provider starts its sign-in; an `https` origin receives all host-matching jar
+cookies. The provider runs in a worker thread bounded
 at 15 s; `target.reason` is `navigate`, `renew` or `page_request`. Its cookies are kept only when
 each names the origin's host exactly or no domain (`cross_host` when none is
-left), written host-only (`url=origin`), `secure`, as session cookies into that
+left), written host-only (`url=origin`), `secure` for an `https` origin, as session cookies into that
 tab's browser context, then read back by name, host, path and value: every cookie must have landed and
 an older one of the same name does not count (`readback_missing`).
 The switch, the caller's URL gate and the governance ceiling's
@@ -696,7 +705,19 @@ page, so an app is signed only on its own sites while a same-origin login hop
 such as `/oauth2/start` still counts) are
 read as they are NOW before the provider is asked and again once it answers, together
 with whether the person holds the tab: a takeover (`held`) or a settings change
-meanwhile (`origin_not_requested`) writes nothing. A
+meanwhile (`origin_not_requested`) writes nothing. For an `http` origin, the Local
+preview origins list is re-read after the post-provider authorization read.
+Every `Storage.setCookies` attempt passes one synchronous final gate,
+`SignInGuard._may_write`, through the setter's `before_send` callback. It checks
+the origin, caller's URL gate, active state, generation and live unheld waiter;
+there is no await between that check and the `relay.send` call. A failed batch's individual
+cookie retries pass the same gate, and cookies are recorded for cleanup only
+after the gate passes. Each sign captures its generation before its first await.
+The gate advances that generation when the published in-memory sign-in switch,
+Local preview list or combined ceiling/profile revision changes. This reads
+`config.live.snapshot()` and `governance_answer_generation()` without disk I/O;
+file changes take effect once those readers publish them. Port 0 is never a
+signable `http` origin. A
 renewal re-opens the page in the tab, unless an op that can move the page (not a
 read-only one) started on that tab since it bounced (a click or navigate meanwhile keeps its page: `moved_on`). It re-opens the
 bounced page when the caller's URL gate allows it, else the same-origin page the
@@ -734,7 +755,7 @@ opened from; nothing is asked); `reason` is a provider code (`not_signed_in`, `d
 that host itself and then the page again only when the host was neither asked for
 nor signed in that context, while a refusal by the governance
 ceiling, the caller's URL gate or the switch keeps the plain note,
-`page_request_blocked`, `provider_timeout`, `provider_failed`, `provider_bad_shape`,
+`loopback_host`, `page_request_blocked`, `provider_timeout`, `provider_failed`, `provider_bad_shape`,
 `cross_host`, `readback_missing`, `still_redirected`, `nav_failed`, `reopen_cap`, `moved_on`, `resubmit`: a bounced form post is
 never re-sent as a GET); `note` is a fixed sentence or the
 provider's

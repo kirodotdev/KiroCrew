@@ -241,7 +241,7 @@ async def test_a_navigate_sent_to_sign_in_is_signed_for_its_own_origin_only(rows
 async def test_a_page_that_bounces_by_itself_is_renewed_and_reopened() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked[0][0].reason == "renew"
     assert relay.methods("Page.navigate") == [{"url": PAGE}]
@@ -524,7 +524,7 @@ async def test_a_takeover_or_a_turned_off_switch_during_the_providers_wait_write
         guard = _guard(relay, SlowProvider(release))
         state = {"held": False}
         guard.held = lambda _t: state["held"]
-        guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+        guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
         handling = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
         await _until(lambda: bool(relay.methods("Storage.getCookies")))
         if change == "held":
@@ -547,7 +547,7 @@ async def test_two_tabs_bouncing_together_share_one_sign_and_both_reopen() -> No
     relay, provider = Relay(), SlowProvider(threading.Event())
     provider.release = release
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(provider.asked or relay.methods("Storage.getCookies")))
     second = asyncio.ensure_future(guard.on_event("T2", "S2", _redirect(frame="T2")))
@@ -565,7 +565,7 @@ async def test_a_page_fetch_to_sign_in_is_still_only_blocked() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.begin(TAB, PAGE)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _request(f"https://{IDP}/me.json", "Fetch"))
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
     assert relay.methods("Fetch.failRequest") == [
@@ -659,7 +659,7 @@ async def test_a_switch_turned_off_since_the_last_apply_stops_a_renewal() -> Non
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.settings_of = lambda _p: credentials.CredentialSettings(False, ("example.com",))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
     outcomes = guard.take(TAB)
@@ -766,7 +766,7 @@ async def test_a_sign_cut_by_a_takeover_never_reopens_the_page_later() -> None:
     release = threading.Event()
     relay = Relay()
     guard = _guard(relay, SlowProvider(release))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     guard.allow(TAB, PAGE)
     handling = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
@@ -786,7 +786,7 @@ async def test_a_renewal_under_a_browsing_denial_asks_nothing_and_writes_nothing
         return "dashboard:chat-1" in keys
 
     guard.browse_denied = denied
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked == [] and relay.methods("Page.navigate") == []
 
@@ -801,12 +801,12 @@ async def test_a_cut_first_tab_leaves_the_shared_sign_to_the_tab_still_waiting(
     release = threading.Event()
     relay = Relay()
     guard = _guard(relay, SlowProvider(release))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     guard.allow(TAB, PAGE)
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
     second = asyncio.ensure_future(guard.on_event("T2", "S2", _redirect(frame="T2")))
-    await _until(lambda: len(guard._waiters.get(("C1", "app.example.com"), ())) == 2)
+    await _until(lambda: len(guard._waiters.get(("C1", "https://app.example.com"), ())) == 2)
     guard.end(TAB)
     release.set()
     await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), _HANG)
@@ -828,7 +828,7 @@ async def test_a_takeover_during_the_last_settings_read_writes_nothing() -> None
         return credentials.CredentialSettings(True, ("example.com",))
 
     guard.settings_of = settings
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked and relay.methods("Storage.setCookies") == []
     assert guard.take(TAB)[-1]["outcome"] == "held"
@@ -872,11 +872,11 @@ async def test_a_tab_joining_another_tabs_sign_is_judged_by_its_own_caller() -> 
 
     guard.browse_denied = denied
     guard.note_caller("T2", "denied-chat")
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
     second = asyncio.ensure_future(guard.on_event("T2", "S2", _redirect(frame="T2")))
-    await _until(lambda: len(guard._waiters.get(("C1", "app.example.com"), ())) == 2)
+    await _until(lambda: len(guard._waiters.get(("C1", "https://app.example.com"), ())) == 2)
     release.set()
     await asyncio.wait_for(asyncio.gather(first, second), _HANG)
     assert [sid for m, _p, sid in relay.sent if m == "Page.navigate"] == [SID]
@@ -894,7 +894,7 @@ async def test_a_popup_is_judged_by_its_openers_chat_and_an_unknown_tab_by_none(
         return False
 
     guard.browse_denied = denied
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_adopted("P1", "SP")
     await guard.on_event("P1", "SP", _redirect(frame="P1"))
     assert ["", "dashboard:chat-1"] in seen
@@ -923,7 +923,7 @@ async def test_a_tab_that_moved_on_during_a_renewal_is_not_sent_back() -> None:
     release = threading.Event()
     relay = Relay()
     guard = _guard(relay, SlowProvider(release))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     handling = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
     guard.note_caller(TAB, "dashboard:chat-1")  # a click op started on the tab meanwhile
@@ -938,7 +938,7 @@ async def test_a_renewal_of_a_page_the_callers_gate_refuses_signs_nothing() -> N
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.note_caller(TAB, "app:one", lambda url: url.endswith("/public"))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked == [] and relay.methods("Page.navigate") == []
     assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
@@ -994,7 +994,7 @@ async def test_a_read_only_op_during_a_renewal_does_not_count_as_a_move() -> Non
     release = threading.Event()
     relay = Relay()
     guard = _guard(relay, SlowProvider(release))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     handling = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
     guard.note_caller(TAB, "dashboard:chat-1", moves=False)  # a snapshot meanwhile
@@ -1011,7 +1011,7 @@ async def test_a_popups_same_origin_login_hop_counts_as_its_openers_page() -> No
     guard.note_caller(TAB, "app:one", allowed)
     guard.begin(TAB, "https://app.example.com/dashboard")
     guard.end(TAB)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_adopted("P1", "SP")
     hop = _redirect(frame="P1")
     hop["params"]["request"]["url"] = "https://app.example.com/oauth2/start"
@@ -1082,7 +1082,7 @@ async def test_a_failing_domains_lookup_keeps_the_sign_in_hosts_blocked() -> Non
     guard = await sign_in_guard.reconcile(None, relay, Broken(), on, choice)
     assert guard is not None and relay.on_tab_event == guard.on_event
     assert relay.methods("Fetch.enable")  # still intercepting
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert relay.methods("Fetch.failRequest") and relay.methods("Storage.setCookies") == []
 
@@ -1092,7 +1092,7 @@ async def test_a_popup_of_a_held_tab_is_held_before_the_hub_claims_it() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.held = lambda target: target == TAB  # the person holds the opener only
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_adopted("P1", "SP")
     await guard.on_event("P1", "SP", _redirect(frame="P1"))
     assert provider.asked == [] and relay.methods("Page.navigate") == []
@@ -1109,7 +1109,7 @@ async def test_an_op_that_starts_while_the_tab_is_read_still_counts_as_a_move() 
 
     relay, provider = Slow(), Provider()
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert relay.methods("Page.navigate") == []
     assert guard.take(TAB)[-1]["reason"] == "moved_on"
@@ -1126,7 +1126,7 @@ async def test_a_reopen_that_fails_to_load_reports_nav_failed() -> None:
 
     relay, provider = Refused(), Provider()
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     last = guard.take(TAB)[-1]
     assert (last["outcome"], last["reason"]) == ("signed_in", "nav_failed")
@@ -1136,7 +1136,7 @@ async def test_a_reopen_that_fails_to_load_reports_nav_failed() -> None:
 async def test_a_bounced_form_post_is_not_reopened_as_a_get() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     post = _redirect()
     post["params"]["request"]["method"] = "POST"
     await guard.on_event(TAB, SID, post)
@@ -1162,7 +1162,7 @@ async def test_a_new_gate_forgets_the_origins_the_old_one_passed() -> None:
     guard.note_caller(TAB, "app:one", lambda url: True)
     guard.begin(TAB, PAGE)
     guard.end(TAB)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     relay.tab_url = "https://other.example.com/"
     guard.note_caller(
         TAB, "app:one", lambda url: urlsplit(url).hostname != "app.example.com"
@@ -1181,7 +1181,7 @@ async def test_a_takeover_of_one_tab_leaves_the_other_tabs_shared_renewal_alone(
     guard = _guard(relay, SlowProvider(release))
     taken: set[str] = set()
     guard.held = lambda target: target in taken
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     second = asyncio.ensure_future(guard.on_event("T2", "S2", _redirect(frame="T2")))
     await _until(lambda: len(relay.methods("Target.getTargetInfo")) >= 2)
@@ -1218,7 +1218,7 @@ async def test_a_gate_withdrawn_while_the_provider_answers_writes_nothing() -> N
     relay = Relay()
     guard = _guard(relay, SlowProvider(release))
     guard.note_caller(TAB, "app:one", lambda url: True)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     handling = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
     guard.note_caller(TAB, "app:one", lambda url: False, moves=False)  # site withdrawn
@@ -1233,7 +1233,7 @@ async def test_a_reopened_page_that_lands_off_the_callers_sites_is_blocked() -> 
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.note_caller(TAB, "app:one", lambda url: urlsplit(url).hostname == "app.example.com")
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert relay.methods("Page.navigate") == [{"url": PAGE}]
     hop = {
@@ -1270,7 +1270,7 @@ async def test_a_denied_waiter_does_not_stop_an_authorized_one_sharing_its_renew
         return "denied-chat" in keys
 
     guard.browse_denied = denied
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    guard._signed[("C1", "https://app.example.com")] = time.monotonic() - 3600
     gate = asyncio.Event()
 
     async def slow_settings_reader(keys: list[str]) -> bool:
@@ -1280,7 +1280,7 @@ async def test_a_denied_waiter_does_not_stop_an_authorized_one_sharing_its_renew
     guard.browse_denied = slow_settings_reader
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     second = asyncio.ensure_future(guard.on_event("T2", "S2", _redirect(frame="T2")))
-    await _until(lambda: len(guard._waiters.get(("C1", "app.example.com"), ())) == 2)
+    await _until(lambda: len(guard._waiters.get(("C1", "https://app.example.com"), ())) == 2)
     gate.set()
     release.set()
     await asyncio.wait_for(asyncio.gather(first, second), _HANG)
@@ -1493,3 +1493,59 @@ async def test_a_turn_off_during_an_adoptions_enable_still_disables_that_tab() -
     s9 = [m for m, _p, sid in relay.sent if sid == "S9" and m.startswith("Fetch.")]
     assert s9 == ["Fetch.enable", "Fetch.disable"]
     assert relay.on_tab_event is None
+
+
+# --- an http origin the owner listed as a Local preview origin ---------------------
+
+
+HTTP_PAGE = "http://app.example.com:3000/x"
+
+
+def _redirect_at(page: str) -> dict[str, Any]:
+    event = _redirect()
+    event["params"]["request"] = {"url": page}
+    return event
+
+
+def _http_guard(relay: Relay, provider: Provider, listed: Any) -> SignInGuard:
+    guard = _guard(relay, provider)
+    guard.local_origins = listed if callable(listed) else (lambda: listed)
+    return guard
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["localhost:5173", "127.0.0.1:5173", "[::1]:5173"])
+async def test_a_configured_loopback_host_is_refused_before_asking_the_provider(
+    entry: str, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.config import loader as config_loader
+
+    class FromOrigin(Provider):
+        def page_request_origin(self, _url: str) -> None:
+            return None
+
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps({"dashboard": {"browser_local_origins": [entry]}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(config_loader, "config_path", lambda: config_path)
+    monkeypatch.setattr(config_loader, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(config_loader, "config_local_path", lambda: tmp_path / "config.local.json")
+    assert KiroCrewConfig.load().dashboard.browser_local_origins == [entry]
+    page = f"http://{entry}/x"
+    relay, provider = Relay(), FromOrigin()
+    guard = _http_guard(relay, provider, sign_in_guard._local_origins)
+    guard.begin(TAB, page)
+    await guard.on_event(TAB, SID, _redirect_at(page))
+    assert provider.asked == []
+    assert relay.methods("Storage.setCookies") == []
+    assert sign_in_guard.told(guard.take(TAB)) == {
+        "outcome": "not_signed",
+        "provider": "Test sign-in",
+        "host": urlsplit(page).hostname,
+        "reason": "loopback_host",
+        "note": "bare loopback hosts cannot be signed in automatically",
+    }

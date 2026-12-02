@@ -56,7 +56,7 @@ import dataclasses
 import logging
 import re
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -433,16 +433,23 @@ async def _provider_cookies(
 
 
 async def _set_cookies(
-    relay: _Relay, cookies: list[dict[str, Any]], browser_context_id: str = ""
+    relay: _Relay,
+    cookies: list[dict[str, Any]],
+    browser_context_id: str = "",
+    *,
+    before_send: Callable[[], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """``Storage.setCookies``; on a refused batch, one at a time. Returns those that landed.
 
     With *browser_context_id* the cookies go into that browser context only, never
-    into the default one the person's tabs share.
+    into the default one the person's tabs share. The synchronous *before_send*
+    gate runs immediately before every send, including each fallback after a failure.
     """
     if not cookies:
         return []
     scope = {"browserContextId": browser_context_id} if browser_context_id else {}
+    if before_send is not None and not before_send():
+        return []
     try:
         await relay.send("Storage.setCookies", {"cookies": cookies, **scope})
         return cookies
@@ -450,6 +457,8 @@ async def _set_cookies(
         pass
     landed = []
     for cookie in cookies:
+        if before_send is not None and not before_send():
+            break
         try:
             await relay.send("Storage.setCookies", {"cookies": [cookie], **scope})
             landed.append(cookie)

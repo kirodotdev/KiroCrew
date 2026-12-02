@@ -19,17 +19,20 @@ import pytest
 from test_browser_sign_in_guard import (
     _HANG,
     IDP,
+    PAGE,
     SECRET,
     SID,
     TAB,
     Provider,
     Relay,
     _guard,
+    _redirect,
     _request,
     _until,
 )
 
 from kiro_crew.browser_harness import sign_in_guard
+from kiro_crew.testing.wait import LoopHop, await_until
 
 API = "https://api.example.com"
 
@@ -70,6 +73,62 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         sel_mod, "sel", lambda: SimpleNamespace(log_api_access=lambda **r: sink.append(r))
     )
     return sink
+
+
+@pytest.mark.asyncio
+async def test_a_page_request_cannot_use_a_cached_origin_to_bypass_its_page_gate() -> None:
+    allowed = {"page": True}
+
+    class Revoking(PageProvider):
+        def sign_in_for_origin(self, *args: Any, **kwargs: Any) -> Any:
+            allowed["page"] = False
+            return super().sign_in_for_origin(*args, **kwargs)
+
+    relay, provider = Relay(), Revoking()
+    guard = _page_guard(relay, provider)
+    guard.note_caller(TAB, "dashboard:chat-1", lambda url: allowed["page"] or url == API + "/")
+    guard.allow(TAB, API + "/")
+    assert API in guard._gated[TAB]
+    await guard.on_event(TAB, SID, _fetch(API))
+    assert len(provider.asked) == 1
+    assert not guard._gate_allows(TAB, PAGE)
+    assert relay.methods("Storage.setCookies") == []
+    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+
+
+@pytest.mark.asyncio
+async def test_a_page_request_does_not_borrow_another_tabs_navigate_waiters() -> None:
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), asyncio.Event()
+    hop = LoopHop(loop)
+
+    class PausedNavigate(PageProvider):
+        def sign_in_for_origin(self, target: Any, *args: Any, **kwargs: Any) -> Any:
+            answer = super().sign_in_for_origin(target, *args, **kwargs)
+            if target.reason == "navigate":
+                loop.call_soon_threadsafe(entered.set)
+                hop.run(release.wait(), "release the other tab's navigate sign")
+            return answer
+
+    relay, provider = Relay(), PausedNavigate()
+    guard = _page_guard(relay, provider)
+    guard.begin("T2", API + "/x")
+    event = _redirect(frame="T2")
+    event["params"]["request"]["url"] = API + "/x"
+    navigating = asyncio.create_task(guard.on_event("T2", "S2", event))
+    try:
+        await await_until(entered, what="the other tab's navigate provider call")
+        assert guard._waiters[("C1", API)] == ["T2"]
+        await await_until(
+            asyncio.create_task(guard.on_event(TAB, SID, _fetch(API))), what="the page request sign"
+        )
+        outcome = guard.take(TAB)[-1]
+    finally:
+        release.set()
+        await await_until(navigating, what="the other tab's navigate sign")
+    hop.check()
+    assert [asked[0].reason for asked in provider.asked] == ["navigate", "page_request"]
+    assert (outcome["outcome"], outcome["reason"]) == ("signed_in", None)
 
 
 @pytest.mark.asyncio
@@ -179,7 +238,7 @@ async def test_a_page_retrying_asks_once_a_window_signed_or_not() -> None:
     assert len(provider.asked) == 1
     assert [o["reason"] for o in guard.take(TAB)] == ["refused"]
     # An hour later it may ask again.
-    guard._page_asked[("C1", "api.example.com")] -= 3600
+    guard._page_asked[("C1", API)] -= 3600
     await guard.on_event(TAB, SID, _fetch(API))
     assert len(provider.asked) == 2
 

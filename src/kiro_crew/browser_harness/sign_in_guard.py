@@ -24,9 +24,13 @@ blocked, and reported as ``page_request_blocked`` unless it signs (below).
 
 **Which origin.** The origin of the URL whose response redirected (or, for a
 script that went to the sign-in host itself, the page the tab is on), never the
-sign-in URL. It must be ``https`` and not a sign-in host; no domain list narrows it
-(``domains()`` and ``browser.credentials.domains`` only scope the bulk cookie pull
-and the sweep). It is either the host the agent's own ``navigate`` asked for
+sign-in URL. It must be ``https`` (or ``http`` when its ``host:port`` is an exact
+entry of ``dashboard.browser_local_origins``, the owner's Local preview origins)
+and not a sign-in host. Bare loopback hosts (``localhost``, ``127.0.0.1``, ``::1``)
+are refused before the provider is asked (``loopback_host``); ``[::1]`` is not a
+supported sign-in origin. No domain list narrows it (``domains()`` and
+``browser.credentials.domains`` only scope the bulk cookie pull and the sweep).
+It is either the host the agent's own ``navigate`` asked for
 (:meth:`SignInGuard.begin`), a host that an HTTP redirect of that navigation's own
 requests led to from a host it may sign (:meth:`SignInGuard._follow_chain`), or a
 host already signed in this browser context (a renewal). Any other host is one the
@@ -50,8 +54,8 @@ it passes every check above plus the caller's URL gate, whichever page names it
 provider starts its own sign-in at the origin.
 
 **Which cookies.** Each one the provider returns must name ``origin``'s host
-exactly (or no domain): it is written host-only (``url=origin``), ``secure``, as a
-session cookie, into that tab's browser context, then read back by name. A cookie
+exactly (or no domain): it is written host-only (``url=origin``), ``secure`` for an
+``https`` origin, as a session cookie, into that tab's browser context, then read back by name. A cookie
 for any other host is dropped (``cross_host`` when none is left), so a sign-in for
 one site never reaches another. After each op and each sign every cookie on a
 sign-in host is deleted (:meth:`SignInGuard.sweep`).
@@ -66,7 +70,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
@@ -95,6 +99,8 @@ OUTCOME_NOT_SIGNED = "not_signed"
 OUTCOME_HELD = "held"
 #: A main-frame ``fetch``/XHR to a sign-in host: failed, never signed, only reported.
 PAGE_REQUEST_BLOCKED = "page_request_blocked"
+#: Bare loopback hosts cannot be represented by the host-only cookie contract.
+LOOPBACK_HOST = "loopback_host"
 
 #: The codes a provider may answer; anything else reads as ``other``.
 PROVIDER_REASONS = frozenset(
@@ -118,6 +124,7 @@ REASON_TEXT = {
     "refused": "this site cannot be signed in to automatically",
     "other": "could not sign in automatically",
     "origin_not_requested": "the page was sent to sign in for a site the agent did not open",
+    LOOPBACK_HOST: "bare loopback hosts cannot be signed in automatically",
     PAGE_REQUEST_BLOCKED: (
         "the page's own request to sign in was blocked and is never signed, "
         "so parts of the page may not load"
@@ -201,17 +208,25 @@ def _bare(host: str) -> str:
     return host[:-1] if host.endswith(".") else host
 
 
-def origin_of(url: Any) -> str:
-    """``https://host[:port]`` of an ``https`` *url*, else ``""``."""
+def origin_of(url: Any, local_origins: Collection[str] = ()) -> str:
+    """``https://host[:port]`` of an ``https`` *url*, else ``""``.
+
+    An ``http`` *url* has an origin only when its ``host:port`` (port 80 when none) is
+    one of *local_origins*, the owner's Local preview origins: a dev server they listed.
+    """
     try:
         parts = urlsplit(url) if isinstance(url, str) else None
         port = parts.port if parts is not None else None
     except ValueError:
         return ""
-    if parts is None or parts.scheme != "https" or not parts.hostname or "@" in parts.netloc:
+    if parts is None or not parts.hostname or "@" in parts.netloc:
         return ""
     host = parts.hostname.lower()
-    return f"https://{host}" + (f":{port}" if port and port != 443 else "")
+    if parts.scheme == "https":
+        return f"https://{host}" + (f":{port}" if port and port != 443 else "")
+    if parts.scheme == "http" and port != 0 and f"{host}:{port or 80}" in local_origins:
+        return f"http://{host}" + (f":{port}" if port and port != 80 else "")
+    return ""
 
 
 def classify(event: Mapping[str, Any], hosts: Sequence[str]) -> tuple[str, str]:
@@ -317,7 +332,8 @@ def fence(raw: Any, origin: str) -> list[dict[str, Any]]:
         domain = item.get("domain")
         if domain is not None and (not isinstance(domain, str) or domain.strip().lower() != host):
             continue
-        cookie = credentials.normalize_cookie({**item, "domain": host, "secure": True}, now)
+        secure = origin.startswith("https://")  # an http origin never sends a secure cookie
+        cookie = credentials.normalize_cookie({**item, "domain": host, "secure": secure}, now)
         if cookie is None:
             continue
         cookie.pop("domain")
@@ -357,6 +373,12 @@ class SignInGuard:
     settings_of: Callable[[Any], credentials.CredentialSettings] | None = None
     #: Whether the ceiling denies browsing for any of these session keys.
     browse_denied: Callable[[list[str]], Awaitable[bool]] = field(default=_never_denied)
+    #: The owner's Local preview origins (``host:port``), read in a worker thread: the
+    #: only ``http`` origins that can be signed. Empty when the list cannot be read.
+    local_origins: Callable[[], Collection[str]] = lambda: ()
+    _listed: frozenset[str] = frozenset()
+    authority_revision: Callable[[], object] = lambda: None
+    _authority: object = None
     #: Off while ``reconcile`` has unhooked it; a sign in flight then writes nothing.
     active: bool = True
     #: Bumped by every ``reconcile``: a sign that began under older settings is dropped.
@@ -400,14 +422,15 @@ class SignInGuard:
     #: Tab -> how many ops have started on it: a renewal re-opens only if none did since.
     _ops: dict[str, int] = field(default_factory=dict)
     _new_tabs: list[str] = field(default_factory=list)
+    #: Renewal timestamps per (context, canonical origin), including scheme and port.
     _signed: dict[tuple[str, str], float] = field(default_factory=dict)
-    #: When a page's own request last asked the provider for each (context, host),
+    #: When a page's own request last asked the provider for each (context, origin),
     #: signed or not: a page that retries every few seconds asks at most once a window.
     _page_asked: dict[tuple[str, str], float] = field(default_factory=dict)
     _inflight: dict[tuple[str, str], asyncio.Task[dict[str, Any]]] = field(default_factory=dict)
     #: Tabs whose page the guard is re-opening: their landing is judged by the gate.
     _reopening: set[str] = field(default_factory=set)
-    #: A page request's sign per (context, host): its own, so a navigate's sign never
+    #: A page request's sign per (context, origin): its own, so a navigate's sign never
     #: joins it and one tab's cut never cancels another's. In ``_pending`` too.
     _page_inflight: dict[tuple[str, str], asyncio.Task[dict[str, Any]]] = field(
         default_factory=dict
@@ -609,9 +632,19 @@ class SignInGuard:
         if asked and target_id in self._navigating:
             self._chain_next[target_id] = asked
 
+    def _origin(self, url: Any) -> str:
+        """:func:`origin_of` with the Local preview origins as of the last sign."""
+        return origin_of(url, self._listed)
+
+    async def _read_listed(self) -> None:
+        try:
+            self._listed = frozenset(await asyncio.to_thread(self.local_origins))
+        except Exception:  # noqa: BLE001 - a list that cannot be read admits no http origin
+            self._listed = frozenset()
+
     def _pass_gate(self, target_id: str, url: str) -> None:
         if self._gate_allows(target_id, url):
-            self._gated.setdefault(target_id, set()).add(origin_of(url))
+            self._gated.setdefault(target_id, set()).add(self._origin(url))
 
     def allow(self, target_id: str, requested_url: str) -> None:
         """*requested_url*'s host may be signed on *target_id*; the guard re-opens it."""
@@ -706,6 +739,8 @@ class SignInGuard:
         sign_in_url: str,
         bounce: tuple[int, bool],
     ) -> None:
+        self._sync_authority()
+        generation = self.generation
         try:
             info = await self.relay.send("Target.getTargetInfo", {"targetId": target_id})
         except Exception:  # noqa: BLE001 - a tab already gone has nothing to sign
@@ -715,14 +750,13 @@ class SignInGuard:
         context = self.relay.context_of(target_id)
         response = event.get("responseStatusCode") is not None
         page_url = str((event.get("request") or {}).get("url") if response else tab.get("url"))
-        origin = origin_of(page_url)
-        key = (context, host_of(origin))
+        if page_url[:5].lower() == "http:":  # only an http page needs the list
+            await self._read_listed()
+        origin = self._origin(page_url)
+        key = (context, origin)
         ops_at_bounce, during = bounce
         self._pass_gate(target_id, str(tab.get("url")))  # the page the tab shows
-        if not (
-            self._gate_allows(target_id, page_url)
-            or origin_of(page_url) in self._gated.get(target_id, ())
-        ):
+        if not (self._gate_allows(target_id, page_url) or origin in self._gated.get(target_id, ())):
             # The caller may not open this page (an app's own sites): nothing is signed.
             told = {
                 "outcome": OUTCOME_NOT_SIGNED,
@@ -736,7 +770,11 @@ class SignInGuard:
         shared = self._inflight.get(key)
         if shared is None:
             shared = asyncio.ensure_future(
-                self._audited(self._sign_once(target_id, key, origin, sign_in_url, event, page_url))
+                self._audited(
+                    self._sign_once(
+                        target_id, key, origin, sign_in_url, event, page_url, generation
+                    )
+                )
             )
             self._inflight[key] = shared
         self._waiters.setdefault(key, []).append(target_id)
@@ -782,7 +820,7 @@ class SignInGuard:
                 url = next(
                     (
                         u
-                        for u in (page_url, shown if origin_of(shown) == origin else "")
+                        for u in (page_url, shown if self._origin(shown) == origin else "")
                         if u and self._gate_allows(target_id, u)
                     ),
                     "",
@@ -819,6 +857,8 @@ class SignInGuard:
         def refused() -> None:
             self._note_page_request(target_id, host_of(sign_in_url))
 
+        self._sync_authority()
+        generation = self.generation
         try:
             named = getattr(self.provider, PAGE_REQUEST_METHOD)(sign_in_url)
         except Exception:  # noqa: BLE001 - a provider that cannot read the URL names none
@@ -836,7 +876,7 @@ class SignInGuard:
             return
         page_url = str((info.get("targetInfo") or {}).get("url") or "")
         context = self.relay.context_of(target_id)
-        key = (context, host)
+        key = (context, origin)
 
         def waiting() -> bool:
             """Asked or signed within the window, or in flight now."""
@@ -860,7 +900,7 @@ class SignInGuard:
         if waiting():
             return
         shared = asyncio.ensure_future(
-            self._audited(self._sign_named(target_id, key, origin, page_url))
+            self._audited(self._sign_named(target_id, key, origin, page_url, generation))
         )
         self._page_inflight[key] = shared
         try:
@@ -873,11 +913,12 @@ class SignInGuard:
         self._record(target_id, outcome)
 
     async def _sign_named(
-        self, target_id: str, key: tuple[str, str], origin: str, page_url: str
+        self, target_id: str, key: tuple[str, str], origin: str, page_url: str, generation: int
     ) -> dict[str, Any]:
         """The provider's work for a page request's *key*: the checks again after the
         provider's wait, then the same fenced write as any sign."""
-        context, host = key
+        context, _ = key
+        host = host_of(origin)
         self._page_asked[key] = time.monotonic()
         told = {
             "outcome": OUTCOME_NOT_SIGNED,
@@ -885,28 +926,23 @@ class SignInGuard:
             "host": host,
             "via": REASON_PAGE_REQUEST,
         }
-        generation = self.generation
         cookies, reason, message = await self._ask(
             target_id, context, origin, "", {}, why=REASON_PAGE_REQUEST
         )
         if reason is not None:
             return {**told, "reason": reason, **({"message": message} if message else {})}
-        # The awaited read first, then the flags it could have raced with.
-        allowed = await self._allowed_now(target_id, host)
-        if (
-            not allowed
-            or not self.active
-            or generation != self.generation
-            or self._held(target_id)
-            # The tab's caller, and its URL gate, may have changed meanwhile.
-            or not self._gate_allows(target_id, page_url)
-            or not self._gate_allows(target_id, origin + "/")
-        ):
+        if not await self._allowed_now(target_id, host):
             return {**told, "reason": "origin_not_requested"}
-        if not cookies:
-            return {**told, "reason": "other"}
-        if not await self._write(context, cookies, host):
-            return {**told, "reason": "readback_missing"}
+        reason = await self._write(
+            context,
+            cookies,
+            host,
+            lambda: self._may_write(
+                key, target_id, target_id, origin, page_url, generation, named=True
+            ),
+        )
+        if reason is not None:
+            return {**told, "reason": reason}
         self._signed[key] = time.monotonic()
         await self.sweep()
         return {**told, "outcome": OUTCOME_SIGNED_IN, "reason": None, "count": len(cookies)}
@@ -931,7 +967,7 @@ class SignInGuard:
             if self._held(tab):
                 continue
             gated = self._gate_allows(tab, page_url) or origin in self._gated.get(tab, ())
-            if gated and await self._allowed_now(tab, key[1]) and not self._held(tab):
+            if gated and await self._allowed_now(tab, host_of(origin)) and not self._held(tab):
                 return tab, True
         # Asked after the awaits above: a takeover during them counts.
         return None, self._live_waiter(key, first) is not None
@@ -944,12 +980,17 @@ class SignInGuard:
         sign_in_url: str,
         event: Mapping[str, Any],
         page_url: str,
+        generation: int,
     ) -> dict[str, Any]:
         """The provider's work for *key*, shared by every tab waiting on it; authorised
         on behalf of a waiting tab the person does not hold."""
-        context, host = key
+        context, _ = key
+        host = host_of(origin)
         name = credentials.provider_name(self.provider)
         told = {"outcome": OUTCOME_NOT_SIGNED, "provider": name, "host": host or "-"}
+        page_host = host_of(page_url)
+        if page_host in {"localhost", "127.0.0.1", "::1"}:
+            return {**told, "host": page_host, "reason": LOOPBACK_HOST}
         # Held is asked after every await: a takeover can land during any of them.
         who, unheld = await self._authorizer(key, target_id, origin, page_url)
         if not unheld:
@@ -964,7 +1005,7 @@ class SignInGuard:
         moved = not (
             host in self._requested.get(target_id, ())
             or host in self._requested.get(who, ())
-            or (context, host) in self._signed
+            or key in self._signed
         )
         can_start = callable(getattr(self.provider, PAGE_REQUEST_METHOD, None))
         if moved and not can_start:
@@ -980,10 +1021,9 @@ class SignInGuard:
             return {**told, "reason": "origin_not_requested"}
         if moved:
             told["via"] = VIA_PAGE_MOVE
-        signed_at = self._signed.get((context, host))
+        signed_at = self._signed.get(key)
         if signed_at is not None and time.monotonic() - signed_at < RENEW_WINDOW_S:
             return {**told, "reason": "still_redirected"}
-        generation = self.generation
         # A script that went to the sign-in host itself built that URL, and so did a host
         # off the lists: a provider that can start at the origin is never handed it. A
         # listed host's own 3xx ``Location`` is.
@@ -998,19 +1038,20 @@ class SignInGuard:
         )
         if reason is not None:
             return {**told, "reason": reason, **({"message": message} if message else {})}
-        # Asked again after the provider's wait: a takeover, the switch turned off, or
-        # the ceiling or URL gate tightened meanwhile wins over the answer. The awaited read first,
-        # then the flags it could have raced with.
-        who, unheld = await self._authorizer(key, target_id, origin, page_url)
-        if not unheld:
+        who, _ = await self._authorizer(key, target_id, origin, page_url)
+        if origin.startswith("http://"):
+            await self._read_listed()
+        reason = await self._write(
+            context,
+            cookies,
+            host,
+            lambda: self._may_write(key, who, target_id, origin, page_url, generation),
+        )
+        if reason == OUTCOME_HELD:
             return {**told, "outcome": OUTCOME_HELD, "reason": None}
-        if who is None or not self.active or generation != self.generation:
-            return {**told, "reason": "origin_not_requested"}
-        if not cookies:
-            return {**told, "reason": "other"}
-        if not await self._write(context, cookies, host):
-            return {**told, "reason": "readback_missing"}
-        self._signed[(context, host)] = time.monotonic()
+        if reason is not None:
+            return {**told, "reason": reason}
+        self._signed[key] = time.monotonic()
         await self.sweep()
         return {**told, "outcome": OUTCOME_SIGNED_IN, "reason": None, "count": len(cookies)}
 
@@ -1105,9 +1146,7 @@ class SignInGuard:
         why: str = "",
     ) -> tuple[list[dict[str, Any]], str | None, str | None]:
         """The provider's answer, fenced: ``(cookies, reason, message)``."""
-        site_cookies = tuple(
-            await self._jar_pairs(context, host_of(origin)) + _set_cookie_pairs(event)
-        )
+        site_cookies = tuple(await self._jar_pairs(context, origin) + _set_cookie_pairs(event))
         reason = why or ("navigate" if target_id in self._requested else "renew")
         target = credentials.Target("kiro_chromium", self.headless, reason)
         method = getattr(self.provider, SIGN_METHOD)
@@ -1147,7 +1186,10 @@ class SignInGuard:
             return [], ("cross_host" if elsewhere else "provider_bad_shape"), None
         return kept, None, None
 
-    async def _jar_pairs(self, context: str, host: str) -> list[dict[str, str]]:
+    async def _jar_pairs(self, context: str, origin: str) -> list[dict[str, str]]:
+        """A plain HTTP sign starts at the origin's root, without Secure cookies."""
+        host = host_of(origin)
+        plain = origin.startswith("http://")
         scope = {"browserContextId": context} if context else {}
         try:
             got = await self.relay.send("Storage.getCookies", scope)
@@ -1156,22 +1198,93 @@ class SignInGuard:
         return [
             {"name": str(c.get("name")), "value": str(c.get("value", ""))}
             for c in got.get("cookies") or []
-            if isinstance(c, Mapping) and credentials.cookie_host(str(c.get("domain", ""))) == host
+            if isinstance(c, Mapping)
+            and credentials.cookie_host(str(c.get("domain", ""))) == host
+            and (not plain or (not c.get("secure") and (c.get("path") or "/") == "/"))
         ]
 
-    async def _write(self, context: str, cookies: list[dict[str, Any]], host: str) -> bool:
-        """Set *cookies* into *context*, then read them back by name and host."""
-        # Remembered BEFORE the write: a stop that cancels it mid-reply still deletes
-        # and purges whatever landed.
-        self.placed._record(context, cookies, {})
-        landed = await credentials._set_cookies(self.relay, cookies, context)
-        if len(landed) != len(cookies):
+    def _sync_authority(self) -> bool:
+        """Invalidate signs when the published settings or governance revision changes."""
+        try:
+            current = self.authority_revision()
+        except Exception:  # noqa: BLE001 - an unreadable revision cannot authorize a write
+            self.generation += 1
             return False
+        if current != self._authority:
+            self._authority = current
+            self.generation += 1
+        return True
+
+    def _may_write(
+        self,
+        key: tuple[str, str],
+        who: str | None,
+        target_id: str,
+        origin: str,
+        page_url: str,
+        generation: int,
+        *,
+        named: bool = False,
+    ) -> str | None:
+        """The sole synchronous gate, evaluated immediately before each cookie send."""
+        if not self._sync_authority():
+            return "origin_not_requested"
+        waiters = [target_id] if named else self._waiters.get(key, [target_id])
+        if not any(not self._held(tab) for tab in waiters):
+            return "origin_not_requested" if named else OUTCOME_HELD
+        host = host_of(origin)
+        if (
+            who is None
+            or not self.active
+            or generation != self.generation
+            or self._held(who)
+            or who not in waiters
+            or not (
+                self._gate_allows(who, page_url)
+                or (not named and origin in self._gated.get(who, ()))
+            )
+            or not origin
+            or self._origin(origin) != origin
+            or not self._allowed(host)
+            or host in {"localhost", "127.0.0.1", "::1"}
+            or (origin.startswith("http://") and self._origin(page_url) != origin)
+            or (named and not self._gate_allows(who, origin + "/"))
+        ):
+            return "origin_not_requested"
+        return None
+
+    async def _write(
+        self,
+        context: str,
+        cookies: list[dict[str, Any]],
+        host: str,
+        may_write: Callable[[], str | None],
+    ) -> str | None:
+        """Gate each send, then read back by name and host; None means it landed."""
+        if not cookies:
+            return may_write() or "other"
+        refusal: str | None = None
+
+        def before_send() -> bool:
+            nonlocal refusal
+            refusal = may_write()
+            if refusal is None:
+                # Record before the send so a cancellation still purges anything landed.
+                self.placed._record(context, cookies, {})
+            return refusal is None
+
+        landed = await credentials._set_cookies(
+            self.relay, cookies, context, before_send=before_send
+        )
+        if refusal is not None:
+            return refusal
+        if len(landed) != len(cookies):
+            return "readback_missing"
         scope = {"browserContextId": context} if context else {}
         try:
             got = await self.relay.send("Storage.getCookies", scope)
         except Exception:  # noqa: BLE001 - no read-back is a missing one
-            return False
+            return "readback_missing"
         # Name, path AND value: an older cookie of the same name, which the site
         # rejects, must not read as the new one. Compared here, never logged.
         held = {
@@ -1179,7 +1292,11 @@ class SignInGuard:
             for c in got.get("cookies") or []
             if isinstance(c, Mapping) and c.get("domain") == host
         }
-        return all((c["name"], c["path"], c["value"]) in held for c in cookies)
+        return (
+            None
+            if all((c["name"], c["path"], c["value"]) in held for c in cookies)
+            else "readback_missing"
+        )
 
     def _note_page_request(self, target_id: str, host: str) -> None:
         """Tell the next op a page's own request to *host* was blocked; once per host,
@@ -1241,6 +1358,27 @@ class SignInGuard:
         return removed
 
 
+def _authority_revision() -> tuple[int, object, tuple[str, ...]]:
+    """Published in-memory authority only: never read settings or profiles from disk."""
+    from kiro_crew.config import live
+    from kiro_crew.platform.governance_profiles import governance_answer_generation
+
+    snapshot = live.snapshot()
+    enabled = snapshot.browser.credentials.enabled if snapshot is not None else None
+    origins = tuple(snapshot.dashboard.browser_local_origins) if snapshot is not None else ()
+    return governance_answer_generation(), enabled, origins
+
+
+def _local_origins() -> tuple[str, ...]:
+    """``dashboard.browser_local_origins`` as it is now; ``()`` when it cannot be read."""
+    try:
+        from kiro_crew.config import KiroCrewConfig
+
+        return tuple(KiroCrewConfig.load().dashboard.browser_local_origins)
+    except Exception:  # noqa: BLE001 - an unreadable list admits no http origin
+        return ()
+
+
 async def _keys_browse_denied(keys: list[str]) -> bool:
     """The ceiling denies browsing for any of *keys* (``""`` is the gateway's own)."""
     from kiro_crew.browser_harness import governance
@@ -1285,6 +1423,8 @@ def prepare(
     if guard is None:
         guard = SignInGuard(relay, provider, hosts, settings.domains, (), choice.headless)
         guard.held, guard.browse_denied = _tab_held, _keys_browse_denied
+        guard.local_origins = _local_origins
+        guard.authority_revision = _authority_revision
     guard.generation += 1
     guard.provider, guard.settings_of, guard.allowed = provider, settings_of, settings.domains
     guard._want, guard.settled = hosts, False
