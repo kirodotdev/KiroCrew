@@ -1989,11 +1989,14 @@ choose the gateway's next image. Instead:
   ran in one process. The backend takes a lease on the worktree it is about to
   remove (`live.removal_lease`, via `GatewayPointerBroker`) and holds it across the
   protection re-check and `git worktree remove`; the gateway refuses a lease while
-  `_MAKE_LIVE_LOCK` is held or a cutover has committed, and `_make_live` /
+  `_MAKE_LIVE_LOCK` is held, a cutover has committed or a restart of the gateway is
+  claimed or pending (`kiro_crew.restart_pending`), and `_make_live` /
   `_restart_gateway` refuse `busy` while any lease is live — checked again under
   `_MAKE_LIVE_LOCK`, where no new lease can be granted, so the window is closed from
   both sides. A restart tree-kills the backend, which is why it must not land
-  mid-removal. Three properties carry the design:
+  mid-removal: every in-gateway restart, Settings → About's included, refuses while a
+  lease is live (app-kit-platform.md § 52, "A restart never overlaps a cutover or a
+  removal"). Three properties carry the design:
   - **A lease is a capability.** `POST {path}` returns an unguessable token
     (`secrets.token_urlsafe(24)`); `PUT {token}` (heartbeat) and `DELETE {token}`
     require it, and a wrong token is a no-op. The shared Dev Fleet app credential is

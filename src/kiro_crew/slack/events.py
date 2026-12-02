@@ -1972,6 +1972,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.events_slash import _handle_status  # noqa: F401
     from kiro_crew.slack.events_slash import _handle_voice  # noqa: F401
     from kiro_crew.slack.events_slash import _handle_yolo  # noqa: F401
+    from kiro_crew.slack.events_slash import _restart_approved  # noqa: F401
     from kiro_crew.slack.events_slash import _selector_agent_names  # noqa: F401
     from kiro_crew.slack.events_slash import register_slash_command  # noqa: F401
     from kiro_crew.slack.events_home_tab import _HOME_TAB_COLLECT_CONCURRENCY  # noqa: F401

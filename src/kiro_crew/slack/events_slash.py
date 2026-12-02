@@ -700,6 +700,33 @@ async def _handle_restart(
         )
         return
 
+    # The successor reaps every app backend, and the exit can land between a cutover's
+    # writes: refused while a removal lease is live or a cutover is in flight, and
+    # otherwise held with no await since that read, so neither starts until the exit.
+    from kiro_crew import restart_pending
+
+    overlap = restart_pending.refusal()
+    if overlap is not None:
+        sel().log_tool_invocation(
+            session_key="",
+            source="slack",
+            tool_name="/kirocrew restart",
+            outcome="denied",
+            resources=f"user={caller_id},reason={overlap[0]}",
+        )
+        await respond(f"⛔ {overlap[1]}")
+        return
+    claim = object()
+    restart_pending.hold(claim)
+    try:
+        await _restart_approved(orch, caller_id, respond)
+    finally:
+        # Reached only when the restart raised instead of exiting.
+        restart_pending.release(claim)
+
+
+async def _restart_approved(orch: GatewayOrchestrator, caller_id: str, respond: Callable) -> None:
+    """The owner's approved restart: save the chats, stop, close the sessions, and exit."""
     sel().log_tool_invocation(
         session_key="",
         source="slack",
