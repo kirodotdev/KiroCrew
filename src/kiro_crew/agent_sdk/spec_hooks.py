@@ -1618,8 +1618,10 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
         )
     if any(key.startswith("permissions.rules[") for key in keys):
         notice += (
-            f" An allow rule whose exclude list has more than {allow_exclude_limit()} "
-            "patterns is not sent, so what it allows asks for approval."
+            " An allow rule for kiro-cli's AWS tool, which this backend does not have "
+            "(AWS calls run as aws commands in the shell, under its approval rules), "
+            f"or one whose exclude list has more than {allow_exclude_limit()} "
+            "patterns, is not sent, so what it allows asks for approval."
         )
     if any(".deniedCommands: " in key for key in rest):
         notice += (

@@ -180,7 +180,7 @@ def _pieces(policy: dict[str, Any]) -> list[tuple[str, dict[str, Any], list[str]
         for tool, entry in settings.items():
             # Not narrowed to ``tool:<name>`` as a hook is: a setting limits what the
             # tool reaches, and a harness with no such tool (KAS, Claude) reaches it
-            # through the shell, so ``use_aws`` settings keep every call held.
+            # through the shell, so a ``use_aws`` entry that limits keeps every call held.
             cap = _capability_of_tool(str(tool)) or ANY
             paths = settings_paths(cap, entry, _GRANT_ONLY_SETTINGS)
             out.append((cap, {"toolsSettings": {tool: entry}}, paths))
