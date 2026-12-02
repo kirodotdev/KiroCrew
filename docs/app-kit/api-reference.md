@@ -2664,7 +2664,7 @@ finds them again.
 
 ### Profile registry (`ctx.aws_profiles`)
 
-Level 38. The person's deploy profile registry, the list of AWS profiles they work with
+Level 39. The person's deploy profile registry, the list of AWS profiles they work with
 (names, regions, the account each last resolved to, and the default; never a key), read and
 edited by the Gateway. Declare `"awsProfiles.read"` and, to edit, `"awsProfiles.edit"` in
 [`permissions.hostData`](manifest-reference.md); `ctx.aws_profiles` is `None` without either.
@@ -2688,7 +2688,7 @@ count and never a profile name.
 
 ### Artifact library (`ctx.artifact_library`)
 
-Level 38. The person's whole artifact library, every artifact in it and not only ones your
+Level 39. The person's whole artifact library, every artifact in it and not only ones your
 app made, listed and read, never written; the trust prompt tells the person so. Declare
 `"artifacts.read"` in [`permissions.hostData`](manifest-reference.md); `ctx.artifact_library`
 is `None` without it. Every read goes through a pinned, no-follow open of the store's own

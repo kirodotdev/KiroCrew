@@ -1,4 +1,4 @@
-"""``permissions.hostData`` (seam level 38): the profile registry and the artifact library.
+"""``permissions.hostData`` (seam level 39): the profile registry and the artifact library.
 
 What is pinned, per ruling D8 A ("align everything with the built-in version and go
 through the gateway"): each seam exists only for a manifest that declares its entry; every
@@ -760,7 +760,7 @@ def test_the_wheel_copy_declares_every_entry() -> None:
     assert declared == list(grants.DECLARABLE)
 
 
-def test_the_pin_tool_holds_the_grant_and_the_seams_at_level_thirty_eight(
+def test_the_pin_tool_holds_the_grant_and_the_seams_at_level_thirty_nine(
     monkeypatch, tmp_path
 ) -> None:
     from builtin_adoption_helpers import repository_manifest, write_tree
@@ -771,10 +771,10 @@ def test_the_pin_tool_holds_the_grant_and_the_seams_at_level_thirty_eight(
         permissions={**repository_manifest()["permissions"], "hostData": ["artifacts.read"]}
     )
     tree = write_tree(tmp_path / "declared", declared)
-    assert tool._seam_level_uses(tree)["app.json permissions.hostData"] == 38
+    assert tool._seam_level_uses(tree)["app.json permissions.hostData"] == 39
     for seam, source in (
         ("aws_profiles", "def f(ctx):\n    return ctx.aws_profiles.registry()\n"),
         ("artifact_library", "def f(ctx):\n    return ctx.artifact_library.list()\n"),
     ):
         tree = write_tree(tmp_path / seam, repository_manifest(), {"backend/hooks.py": source})
-        assert tool._seam_level_uses(tree)[f"ctx.{seam}"] == 38
+        assert tool._seam_level_uses(tree)[f"ctx.{seam}"] == 39

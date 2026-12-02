@@ -14176,7 +14176,7 @@ Writers: `apps/app_members_sdk.py`, `apps/agent_turn_sdk.py` (`run_member_turn`)
 `docs/app-kit/api-reference.md` § Bots of your own, `docs/app-kit/manifest-reference.md`
 (`permissions.members`).
 
-## 55. The gateway's own records an app reads or edits: the profile registry and the artifact library (seam level 38)
+## 55. The gateway's own records an app reads or edits: the profile registry and the artifact library (seam level 39)
 
 Two of the AWS Control app's reaches are the person's records the gateway keeps, not the
 app's: the deploy profile registry (`deploy/profiles.py`), which its accounts pane lists
@@ -14254,8 +14254,8 @@ credential scan before an upload stays the app's. The grant reaches every artifa
 person's library, not only ones the app made, and the trust prompt, the store disclosure and
 the CLI summary each say so in those words.
 
-**Level 38.** `permissions.hostData`, `ctx.aws_profiles` and `ctx.artifact_library` are the
-level's; `scripts/adoption_pin.py` counts the key and both context names at 38. Neither seam
+**Level 39.** `permissions.hostData`, `ctx.aws_profiles` and `ctx.artifact_library` are the
+level's; `scripts/adoption_pin.py` counts the key and both context names at 39. Neither seam
 has a backend SDK spelling: the app that needs them runs its routes in the gateway.
 
 `test/test_app_host_data.py` pins the declaration (validation, the context attributes, the
@@ -14270,7 +14270,7 @@ profile when it cannot, and re-points the default), the library (the list and a 
 link at the slug, a hard-linked or linked `meta.json`, a linked `current.html`, a record
 under another slug; no store write on any read; a file-backed artifact's live content and
 its snapshot fallback), and the install surfaces (the CLI summary, the store disclosure, E9
-and the pin tool at 38). `website/src/test/TrustAppModalHostData.test.tsx` pins the trust
+and the pin tool at 39). `website/src/test/TrustAppModalHostData.test.tsx` pins the trust
 prompt box and the app page's held entry.
 
 Writers: `apps/host_data_grants.py`, `apps/aws_profiles_sdk.py`,
