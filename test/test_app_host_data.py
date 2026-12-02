@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import aws_consent, platform_compat
 from kiro_crew.apps import artifact_library_sdk as lib
 from kiro_crew.apps import aws_profiles_sdk as reg
@@ -38,7 +39,6 @@ from kiro_crew.deploy import profiles
 from kiro_crew.testing.links import make_dir_link
 
 APP = "cloud-app"
-_POSIX_ONLY = pytest.mark.skipif(os.name != "posix", reason="a symlink or hard link fixture")
 
 
 class _Rows:
@@ -663,18 +663,24 @@ def test_a_link_at_the_slug_is_refused_and_left_out(granted, rows, store, tmp_pa
     _refused(rows, lib.LINK_REFUSED)
 
 
-@_POSIX_ONLY
 @pytest.mark.parametrize("leaf", ["meta.json", "current.html"])
-@pytest.mark.parametrize("shape", ["symlink", "hardlink"])
+@pytest.mark.parametrize(
+    "shape", [pytest.param("symlink", marks=requires_symlinks), "hardlink", "dir_link"]
+)
 def test_a_linked_record_file_is_refused(granted, rows, store, tmp_path, leaf, shape) -> None:
+    """A file symlink, a hard link, and a directory link (a junction on Windows) at the name."""
     artifact = _make(store, "doc", "<p>doc</p>", "2026-01-01T00:00:00+00:00")
     decoy = tmp_path / f"decoy-{leaf}"
     decoy.write_bytes((artifact / leaf).read_bytes())
     (artifact / leaf).unlink()
     if shape == "symlink":
         (artifact / leaf).symlink_to(decoy)
-    else:
+    elif shape == "hardlink":
         os.link(decoy, artifact / leaf)
+    else:
+        decoy_dir = tmp_path / f"decoy-dir-{leaf}"
+        decoy_dir.mkdir()
+        make_dir_link(artifact / leaf, decoy_dir)
     sdk = lib.ArtifactLibrarySDK(APP)
     with pytest.raises(grants.HostDataRefused) as raised:
         sdk.read("doc")
