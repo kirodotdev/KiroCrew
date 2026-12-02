@@ -422,10 +422,10 @@ _SHIPPED_PINS = [
     {
         "name": "spec-builder",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-        "commit": "519b8a6dc49e7d39a23801838ec5ed12ec41781a",
-        "version": "0.1.3",
-        "treeSha256": "b6f8fff28ff0a2a48808becbcbb37086c14d772c9e5993f6a21208b85670c0f4",
-        "archiveSha256": "5c6ca15efd2c3a8f17ae602c030ca3321f4dfd5fab476223ff5497d41536b804",
+        "commit": "d23249373e9fedc8f4d5c3d828edb376a52f396a",
+        "version": "0.1.4",
+        "treeSha256": "0722f5c7a1259c49a37cacbf0288e5919d989b6192173a78cc5ffba7f5c916c9",
+        "archiveSha256": "97a0bfd48fb0d5fb00dc81338bfd5b6677efcf402b9d69bdb20ba0dc90e381f1",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/spec-builder", "icon": "ClipboardList"},
         # ``adoption_pin.py freeze spec-builder``: the copy at the parent of the commit
