@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import signal
 import sys
@@ -217,6 +218,40 @@ async def test_reap_sigkills_a_matching_pid(tmp_path: Path) -> None:
         (111, platform_compat.SIGKILL),
         (222, platform_compat.SIGKILL),
     ]
+
+
+@pytest.mark.asyncio
+async def test_reap_logs_why_each_entry_was_left(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The summary line names each entry it did not kill by outcome, so a backend
+    still answering to its recorded identity is not reported as recycled."""
+    path = tmp_path / "gw.sock.backends"
+    path.write_text("111 s\n222 old\n333\n444 s\n555 s\n666 s\n", encoding="utf-8")
+    live = {222: "new", 444: "s", 555: "s", 666: "s"}  # 111 is gone; 444 leads no group
+
+    def _killpg(pgid: int, sig: int) -> bool:
+        if pgid == 555:
+            raise PermissionError("not ours to signal")
+        return True
+
+    with (
+        patch.object(platform_compat, "IS_WINDOWS", False),
+        patch.object(platform_compat, "get_process_start_id", side_effect=live.get),
+        patch.object(
+            process_identity,
+            "isolated_group_of",
+            side_effect=lambda pid, start: pid if pid in (555, 666) else None,
+        ),
+        patch.object(platform_compat, "kill_process_group", side_effect=_killpg),
+        caplog.at_level(logging.WARNING, logger=backend_record.__name__),
+    ):
+        assert await backend_record.reap(path, reason="test") == 1
+    [line] = [r.getMessage() for r in caplog.records if r.name == backend_record.__name__]
+    assert line.endswith(
+        "left 5 entr(ies): not_found=[111] identity_mismatch=[222] no_identity=[333] "
+        "unconfirmed=[444] refused:PermissionError=[555]"
+    ), line
 
 
 @pytest.mark.asyncio
