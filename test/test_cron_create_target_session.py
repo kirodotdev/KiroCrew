@@ -442,3 +442,30 @@ async def test_mirrored_chat_gets_the_note_without_its_context(monkeypatch, note
     assert await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hi")
     ((_slot, kwargs),) = notes
     assert kwargs["context_withheld"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        # An unreadable or corrupt metadata line.
+        OSError("metadata unreadable"),
+        pytest.param("unknown", id="unreadable-record"),
+        # A chat from before 0.7.0.6: a member_id but no execution context.
+        pytest.param("missing", id="no-execution-context"),
+    ],
+)
+async def test_unreadable_target_record_is_refused_not_a_crash(monkeypatch, tmp_path, error):
+    from kiro_crew.memory_stores import MissingExecutionIdentity, UnknownMemoryStore
+
+    raised = {
+        "unknown": UnknownMemoryStore("unreadable session record"),
+        "missing": MissingExecutionIdentity("member_id but no execution_context"),
+    }.get(error, error)
+
+    def _read(_key, **_kw):
+        raise raised
+
+    monkeypatch.setattr("kiro_crew.execution_context.read_session_execution", _read)
+    resp, data, jobs = await _create(tmp_path, _body(session_key="chat-1"), {"chat-1": _chat()})
+    assert (resp.status, data["code"], jobs) == (400, "unknown_session", [])

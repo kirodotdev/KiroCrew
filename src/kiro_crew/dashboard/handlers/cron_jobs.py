@@ -798,7 +798,12 @@ async def _resolve_target_session(
         return _target_session_refusal("no such open chat", "unknown_session")
     from kiro_crew.execution_context import read_session_execution
 
-    execution = await asyncio.to_thread(read_session_execution, key)
+    try:
+        execution = await asyncio.to_thread(read_session_execution, key)
+    except (OSError, ValueError):
+        # An unreadable record, or an old chat with a member but no execution
+        # context (MissingExecutionIdentity): its member cannot be checked.
+        return _target_session_refusal("no such open chat", "unknown_session")
     session_member = (execution.member_id if execution is not None else None) or ""
     job_member = ""
     if member_id:
