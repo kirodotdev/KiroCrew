@@ -93,6 +93,7 @@ from kiro_crew.service.linux_systemctl import (
     _stale_unit_lines,
     _systemctl,
     _unit_state,
+    user_unit_cleanup,
 )
 from kiro_crew.service.linux_uninstall import _first_line
 
@@ -521,6 +522,36 @@ def restart_policy_notes() -> list[str]:
     return notes
 
 
+def two_scope_unit_note() -> str | None:
+    """One note, for ``kirocrew doctor``, when BOTH scopes hold a unit of ours
+    that runs a gateway now or will at the next boot
+    (:attr:`_UnitState.starts_gateway` in each): the state `service install` now
+    refuses to create, found on a host where an earlier install created it. The
+    first line names the condition; the lines after it are the cleanup of the
+    per-user unit (:func:`user_unit_cleanup`), never run from here. No other way
+    out is named: `kirocrew service uninstall` removes our unit in BOTH scopes, so
+    it is not the command that keeps the user unit.
+    ``None`` when either scope's unit is absent, disabled and stopped, an alias,
+    or unreachable: a unit that waits to be started contends with nothing. Both
+    scopes are read with an unprivileged ``show``.
+    """
+    if not _unit_state(user=False).starts_gateway:
+        return None
+    user_state = _unit_state(user=True)
+    if not user_state.starts_gateway:
+        return None
+    where = f" ({user_state.fragment})" if user_state.fragment else ""
+    return (
+        f"{SERVICE_NAME}.service is installed in both systemd scopes: the system unit "
+        f"and this account's own unit{where}, which is {user_state.active} and "
+        f"{'enabled' if user_state.enabled else 'not enabled'}. Both start a gateway "
+        f"for the same data home and contend for the gateway lock whenever both are "
+        f"started. To keep the system service, take the user unit out as this account "
+        f"(not under sudo):\n"
+        f"{user_unit_cleanup(user_state)}"
+    )
+
+
 # This module is the facade of the Linux service owners, and every name is reached through
 # it as ``kiro_crew.service.linux.<name>``: a read is served by the owner that binds the
 # name, and a write -- ``monkeypatch.setattr``, ``mock.patch`` -- reaches every owner holding
@@ -572,8 +603,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         remove_launcher_profile,
         selinux_refusal,
         selinux_start_failure_hint,
+        user_unit_refusal,
     )
     from kiro_crew.service.linux_systemctl import (  # noqa: F401
+        _ENABLED_UNIT_FILE_STATES,
         _SHOW_PROPERTIES,
         _STOPPED_STATES,
         _UNIT_INTERVAL_SHOWN,
@@ -643,6 +676,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import subprocess  # noqa: F401
     import sys  # noqa: F401
     import tempfile  # noqa: F401
+    from pathlib import PurePosixPath  # noqa: F401
 
     from kiro_crew.gateway_lock import (  # noqa: F401
         LIVE_HOLDER_EXIT_CODE,
