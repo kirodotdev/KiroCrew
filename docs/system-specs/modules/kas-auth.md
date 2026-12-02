@@ -291,6 +291,11 @@ transport that can receive the result.** kiro-cli already does this with `is_rem
 | Local container (Docker) | browser on host, gateway in container | **loopback callback**, requires `-p 127.0.0.1:<port>:<port>` mapping | callback must be port-mapped into the container |
 | Remote host (VPS / cloud / remote desk) | browser on laptop, gateway remote | **device code** | remote `localhost` ≠ laptop `localhost`; device flow needs no callback port |
 
+`detect_shape` reads a shell as remote when it was reached over SSH (`SSH_CONNECTION` /
+`SSH_CLIENT`) or AWS Session Manager, which sets neither and is found from the process
+ancestry (`dashboard.urls.is_remote_session`); `KIRO_AUTH_INSTALL_SHAPE` overrides it. The
+ancestry read runs off the event loop (`KasLoginService.status`, `begin_loopback`).
+
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
 code. Device code works everywhere, so it is the safe default when detection is
 uncertain.

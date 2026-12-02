@@ -581,6 +581,34 @@ def _bundle_version_alignment() -> str:
     return _format_version_line({"version": running}, selected, None)
 
 
+def _doctor_remote_access_hint(port: int) -> None:
+    """Print how to reach the dashboard from a laptop, on an SSH or Session Manager shell.
+
+    The boot line's rule (``format_dashboard_urls``): the routable address the SSH
+    client reached, else a placeholder with the machine's own name beside it, which
+    on a cloud VM is a private name the laptop cannot resolve.
+    """
+    from kiro_crew.dashboard import urls
+
+    is_ssh = urls.is_ssh_session()
+    if not is_ssh and not urls.is_ssm_session():
+        return
+    server = urls.ssh_server_address()
+    placeholder = "<the host you ssh to>" if is_ssh else "<the host you reach this box on>"
+    print("\n  💡 Remote access: Run on your LOCAL machine:")
+    print(f"     ssh -NL {port}:localhost:{port} {server or placeholder}")
+    if server is None and (mh := cli_doctor.machine_hostname()):
+        print(f"     (this machine calls itself {mh})")
+    if not is_ssh:
+        from kiro_crew.cloud.ssm import _PORT_FORWARD_DOC
+
+        print(
+            f"     or Session Manager: {_PORT_FORWARD_DOC} "
+            f"(localPortNumber={port}, portNumber={port})"
+        )
+    print("     Then run: kirocrew token")
+
+
 def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str]) -> None:
     """The ``Connectivity`` rows after the kiro-cli one: is the gateway up, and does
     it enforce token auth off loopback."""
@@ -588,8 +616,6 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
     # Check if gateway is running — connect to 127.0.0.1 (loopback)
     # to avoid DNS resolution issues with the configured hostname.
     # Any HTTP response (even 401/403 from token auth) means the gateway is up.
-    is_remote = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
-
     if _port:
         gateway_up = False
         try:
@@ -625,12 +651,7 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
         if gateway_up:
             _doctor_running_version(_port, issues)
 
-        # SSH tunnel hint for remote hosts
-        if is_remote:
-            mh = cli_doctor.machine_hostname() or "this-host"
-            print("\n  💡 Remote access: Run on your LOCAL machine:")
-            print(f"     ssh -NL {_port}:localhost:{_port} {mh}")
-            print("     Then run: kirocrew token")
+        _doctor_remote_access_hint(_port)
 
     # Verify token auth is enforced on non-loopback (security check)
     if _port and not _local:
