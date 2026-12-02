@@ -536,6 +536,14 @@ def _start_limit_line(state: _UnitState) -> str | None:
     )
 
 
+def _loaded_program(state: _UnitState) -> str:
+    """The program the scope's LOADED ``ExecStart`` starts, as ``systemctl``
+    printed it, or ``""`` when it printed none (:func:`_loaded_property`)."""
+    loaded = _loaded_property("ExecStart", user=state.scope == "user") or ""
+    # Printed as `{ path=<program> ; argv[]=<program> <args> ; ... }`.
+    return loaded.partition("path=")[2].partition(" ;")[0].strip()
+
+
 def _exec_start_line(state: _UnitState) -> str | None:
     """One line saying the LOADED unit starts the installer's venv while an
     in-app update installed a newer tree, with the command that points the unit
@@ -554,9 +562,7 @@ def _exec_start_line(state: _UnitState) -> str | None:
         return None
     from kiro_crew.platform.wheel_engine_layout import managed_venv_layout
 
-    loaded = _loaded_property("ExecStart", user=state.scope == "user") or ""
-    # Printed as `{ path=<program> ; argv[]=<program> <args> ; ... }`.
-    program = loaded.partition("path=")[2].partition(" ;")[0].strip()
+    program = _loaded_program(state)
     if not program:
         return None
     layout = managed_venv_layout()
@@ -587,9 +593,56 @@ def _exec_start_line(state: _UnitState) -> str | None:
     )
 
 
+def _toolbox_version_line(state: _UnitState) -> str | None:
+    """One line saying the LOADED unit starts a program inside a Toolbox
+    tool-version dir while this build's unit would start the Toolbox launcher,
+    with the remedy, or ``None``.
+
+    A unit written before ``service install`` named the launcher still starts
+    the version dir it was installed from, and a later Toolbox update removes
+    that dir: the next start fails with ``203/EXEC``. The program is read as
+    printed, so a dir already removed is still named. Same reading as
+    :func:`_stale_unit_line`, and no claim unless a re-install from here would
+    write that launcher (:func:`kiro_crew.service.common.service_exec_path`):
+    otherwise this build's own unit names the version dir too.
+    """
+    if state.load != "loaded" or not state.ours:
+        return None
+    # Deferred: the facade serves every module-level name of this family.
+    from kiro_crew.service.common import (
+        kirocrew_bin,
+        service_exec_path,
+        toolbox_launcher_for,
+        user_restart_command_hint,
+    )
+
+    program = _loaded_program(state)
+    launcher = toolbox_launcher_for(program)
+    if launcher is None or service_exec_path(kirocrew_bin()) != launcher:
+        return None
+    if state.scope == "system":
+        remedy = _unit_remedy(state, "it")
+    else:
+        where = f" in {state.fragment}" if state.fragment else ""
+        remedy = (
+            f"point `ExecStart=`{where} at `{systemd_quote(launcher)}`, then run "
+            f"`systemctl --user daemon-reload`, `systemctl --user reset-failed "
+            f"{SERVICE_NAME}.service` and `{user_restart_command_hint()}`"
+        )
+    return (
+        f"the loaded unit starts `{program}` from a Toolbox version folder, which a "
+        f"later Toolbox update removes, and the service then fails to start: {remedy}."
+    )
+
+
 def _stale_unit_lines(state: _UnitState) -> list[str]:
     """Every way the scope's LOADED unit lags this build's: :func:`_stale_unit_line`,
-    :func:`_start_limit_line` and :func:`_exec_start_line`, each when it has
-    something to say."""
-    lines = (_stale_unit_line(state), _start_limit_line(state), _exec_start_line(state))
+    :func:`_start_limit_line`, :func:`_exec_start_line` and
+    :func:`_toolbox_version_line`, each when it has something to say."""
+    lines = (
+        _stale_unit_line(state),
+        _start_limit_line(state),
+        _exec_start_line(state),
+        _toolbox_version_line(state),
+    )
     return [line for line in lines if line is not None]
