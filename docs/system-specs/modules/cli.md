@@ -3564,6 +3564,20 @@ pins the contract.
     `ExecStart=` at that path in the reported `FragmentPath`, quoted the way
     systemd reads it (`%` doubled), and `systemctl --user daemon-reload`. A
     link that names the installer's venv itself (no update yet) makes no claim.
+    The same `ExecStart` read also names a program inside a Toolbox
+    tool-version folder (`~/.toolbox/tools/<tool>/<version>/`), which a unit
+    written before `service install` named the Toolbox launcher still starts:
+    a later Toolbox update removes that folder and the next start fails with
+    `203/EXEC`. The path is read as printed, so a folder already removed is
+    still named. The remedy is the re-install for the system unit (it now names
+    the launcher) and, for the per-user unit, pointing `ExecStart=` at the
+    launcher `~/.toolbox/bin/<name>`, systemd-quoted, then
+    `systemctl --user daemon-reload`, `systemctl --user reset-failed
+    kirocrew.service` and `systemctl --user restart kirocrew`, since a unit
+    that failed to start sits at its start limit. The line is printed only when
+    a re-install from the running build would write that launcher
+    (`service_exec_path` of the running console script); otherwise this
+    build's own unit names the version folder too, and no claim is made.
     `kirocrew doctor` repeats these lines, each
     naming its scope, as `unit:` rows of its Managed Service section
     (`service.controller.stale_unit_notes`; empty off systemd), and the
