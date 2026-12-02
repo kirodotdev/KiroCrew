@@ -474,6 +474,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _prepare_scan,
         _refuse,
         _syntax_refusal,
+        _trusted_git,
+        repository_of,
         verify_cutover_target,
     )
 

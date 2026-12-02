@@ -837,6 +837,11 @@ describe('DevFleetPage', () => {
     fireEvent.click(item)
     await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
     expect(screen.getByText('Make “feature-x” live?')).toBeInTheDocument()
+    // The gateway accepts any operator-owned worktree root, so the confirm names the
+    // full path it will run, not only the row.
+    expect(screen.getByTestId('make-live-target-path')).toHaveTextContent(
+      'The gateway will run /wt/feature-x next.',
+    )
   })
 
   it('hides "Make live" for the worktree that is already live', async () => {

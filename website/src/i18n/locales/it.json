@@ -15090,6 +15090,7 @@
       "undo_make_live_failed": "Impossibile riportare il dashboard alla versione precedente",
       "undo_to_name": "Torna a {{name}}",
       "make_name_live": "Rendere attivo «{{name}}»?",
+      "make_live_runs_path": "Il gateway eseguirà poi {{path}}.",
       "manage_the_git_worktrees_of_your_main_checkout_s": "Gestisci i worktree git del tuo checkout principale — sincronizzazione, rebase, pod di QA e pulizia in un unico posto.",
       "more_actions": "Altre azioni",
       "needs_provision": "Richiede il provisioning",

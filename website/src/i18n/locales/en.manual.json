@@ -7648,6 +7648,7 @@
       "pruned_worktrees_some_failed_one": "Pruned {{count}} worktree ({{failed}} failed)",
       "pruned_worktrees_some_failed_other": "Pruned {{count}} worktrees ({{failed}} failed)",
       "make_name_live": "Make “{{name}}” live?",
+      "make_live_runs_path": "The gateway will run {{path}} next.",
       "pod_up_name": "Pod up: {{name}}",
       "provision_failed": "Provision failed",
       "provision_failed_exit_code": "Provision failed (exit {{code}})",

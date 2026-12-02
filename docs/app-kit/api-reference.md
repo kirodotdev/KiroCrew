@@ -3353,8 +3353,8 @@ workflows your app ships through [`ctx.workflows`](#workflows-ctxworkflows) inst
 
 #### Live-target routes
 
-Level 34. The Gateway runs from one checkout of its repository, and can be pointed at
-another of that repository's worktrees and restarted into it: the cutover. Three routes
+Level 34. The Gateway runs from one checkout, and can be pointed at a worktree of any
+operator-owned Kiro Crew repository and restarted into it: the cutover. Three routes
 expose it, and only through exact entries (an entry that starts with `=`): a broader
 entry that matches the path admits your token past the scope check and is refused by the
 route all the same.
@@ -3377,8 +3377,9 @@ route all the same.
   page calls it with the person's session through a declared
   `=/api/gateway/live-target/cutover`, and your app's token, a Shared Crew teammate and
   every other caller are refused `403 owner_only`. The Gateway checks the target itself:
-  a worktree its own `git worktree list` names for the repository it runs from, a real
-  directory the operator owns, holding the package. Refusals come back as `ok: false`
+  a worktree root its own `git worktree list` names for the repository the path belongs
+  to, a real directory the operator owns, holding the package. Show the person the full
+  path before they confirm: any operator-owned checkout's worktree can be a target. Refusals come back as `ok: false`
   with a `code`; `dry_run` answers the `plan` without changing anything.
 
 ### Verified download (`ctx.verified_download`)
