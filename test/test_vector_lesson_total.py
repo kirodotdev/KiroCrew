@@ -356,3 +356,35 @@ def test_a_re_added_rule_ranks_as_the_newest_row(
     finally:
         if bot:
             target.close()
+
+
+def test_a_consolidation_finding_never_displaces_a_standing_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from member_memory_helpers import declare_v2_store
+
+    from kiro_crew import memory_stores
+    from kiro_crew.vector_memory import open_member_database
+
+    monkeypatch.setattr(memory_stores, "memory_stores_root", lambda: tmp_path / "memory_stores")
+    directory = declare_v2_store(tmp_path, "member-alice")
+    bot = open_member_database(
+        directory / "memory.db", member_id="alice", store_id="member-alice", embedding_dim=32
+    )
+    try:
+        rules = _rules(_MAX_LESSONS_TOTAL)
+        for rule in rules:
+            bot.write_lesson(rule, "knowledge", applies=LESSON_APPLIES_ALWAYS)
+        finding = _rules(1, start=500)[0]
+        receipt = bot.apply_consolidation(
+            source_id="span-1",
+            session_key="chat:alice",
+            source_total=0,
+            snapshot={},
+            messages=[],
+            result={"lessons": [{"rule": finding, "applies": LESSON_APPLIES_ON_TOPIC}]},
+        )
+        assert receipt["lessons"] == 0
+        assert _active_rules(bot) == set(rules)
+    finally:
+        bot.close()

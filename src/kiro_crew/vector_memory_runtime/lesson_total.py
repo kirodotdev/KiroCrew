@@ -62,6 +62,14 @@ def _tier(row: dict) -> str:
     return _lessons._lesson_applies(_lessons._decoded_lesson_value(row))
 
 
+def _survives(rows: list[dict], key: str, applies: str | None, leaving: Collection[str]) -> bool:
+    tiers: list[str | None] = [
+        _tier(row) for row in rows if row["key"] != key and row["key"] not in leaving
+    ]
+    tiers.append(applies)
+    return len(tiers) - 1 not in lessons_to_evict(tiers, len(tiers) - MAX_LESSONS_TOTAL)
+
+
 def admits(
     store: VectorMemoryStore, key: str, applies: str | None, *, leaving: Collection[str] = ()
 ) -> bool:
@@ -72,13 +80,23 @@ def admits(
     """
     if live_lesson_count(store) < MAX_LESSONS_TOTAL:
         return True
-    tiers: list[str | None] = [
-        _tier(row)
-        for row in _rows_oldest_first(store)
-        if row["key"] != key and row["key"] not in leaving
+    return _survives(_rows_oldest_first(store), key, applies, leaving)
+
+
+def admits_in_transaction(db: sqlite3.Connection, key: str, applies: str | None) -> bool:
+    """``admits`` for a writer inside its own transaction on *db*, which sees its rows.
+
+    A key already active is an update, which adds no row and is always admitted.
+    """
+    rows = [
+        dict(row)
+        for row in db.execute(
+            f"SELECT key, value_json, created_at {_ACTIVE} ORDER BY created_at, key"
+        )
     ]
-    tiers.append(applies)
-    return len(tiers) - 1 not in lessons_to_evict(tiers, len(tiers) - MAX_LESSONS_TOTAL)
+    if len(rows) < MAX_LESSONS_TOTAL or any(row["key"] == key for row in rows):
+        return True
+    return _survives(rows, key, applies, ())
 
 
 def hold(store: VectorMemoryStore, source: str, *, written: str) -> None:

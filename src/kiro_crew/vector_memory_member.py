@@ -784,6 +784,11 @@ def apply_consolidation(
                         if dedup.mode == lesson_dedup.MODE_ENFORCE:
                             receipt["lessons_merged"] = receipt.get("lessons_merged", 0) + 1
                             continue
+                # A new lesson the total would evict at once is not written, as
+                # ``write_lesson`` refuses it; the pass's earlier rows count.
+                if not _lesson_total.admits_in_transaction(self.db, key, applies):
+                    logger.info("Consolidation skipped %s: every stored lesson outranks it", key)
+                    continue
                 existed = (
                     self.db.execute(
                         "SELECT 1 FROM semantic_memory WHERE key=? AND is_deleted=0", (key,)
@@ -845,8 +850,7 @@ def apply_consolidation(
     for kind, identities in fresh.items():
         _embedding_repair.queue_fresh_vectors(self, kind, identities)
     if fresh["directive"]:
-        # The pass's own rows are the newest, so a full store evicts its oldest rows,
-        # or one of these (never the last) when every older row outranks it.
+        # Every new row was admitted above, so the excess is the store's lowest rows.
         try:
             _lesson_total.hold(self, source, written=fresh["directive"][-1])
         except vm.sqlite3.Error:
