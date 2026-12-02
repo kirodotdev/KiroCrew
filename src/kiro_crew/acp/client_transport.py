@@ -1296,9 +1296,9 @@ async def _drain_notifications(
         _capture_config_update(msg)
         _capture_agent_switched(msg)
         # Frames below the floor were buffered by an EARLIER session attempt
-        # (a session/load that failed before the fallback session/new). The
-        # OAuth and config captures above still want them — the user must
-        # answer that authorization either way — but the report must not
+        # (a session/load that failed before the fallback session/new). OAuth
+        # still wants them (the user must answer either way; the config handler
+        # skips them, as they name the failed session), but the report must not
         # credit this session with a server that reported to another attempt.
         if idx >= self._mcp_report_frame_floor:
             # Owned by construction: this transport runs one session per

@@ -529,7 +529,7 @@ def _resolve_effort(self: AcpProvider, *, model: str = "") -> str | None:
     )
 
 
-async def _set_effort_config_option(self: AcpProvider, level: str, *, client: Any = None) -> None:
+async def _set_effort_config_option(self: AcpProvider, level: str, *, client: Any = None) -> bool:
     """Push an effort level over ``session/set_config_option``, stepping down
     on reject.
 
@@ -554,12 +554,14 @@ async def _set_effort_config_option(self: AcpProvider, level: str, *, client: An
 
     A session that advertises no effort option skips the push: the adapter would
     answer ``Unknown config option`` (-32603) and reset the session every turn.
+
+    Returns True when a level was written, False when the push was skipped.
     """
     session = self._client if client is None else client
     effort_option = effort_config_option_id(self._client.backend)
     if not session.supports_config_option(effort_option):
         logger.debug("adapter exposes no %r config option; skipping effort push", effort_option)
-        return
+        return False
     advertised = self._advertised_effort_levels()
     target = effort_config_option_value(self._client.backend, level, advertised)
     if target != level:
@@ -578,12 +580,12 @@ async def _set_effort_config_option(self: AcpProvider, level: str, *, client: An
             level,
             self._client.backend,
         )
-        return
+        return False
     try:
         start = EFFORT_LEVELS.index(target)
     except ValueError:
         await session.set_config_option(effort_option, target)
-        return
+        return True
     ladder = [lvl for lvl in reversed(EFFORT_LEVELS[: start + 1])]
     if advertised:
         ladder = [lvl for lvl in ladder if lvl in advertised]
@@ -598,13 +600,13 @@ async def _set_effort_config_option(self: AcpProvider, level: str, *, client: An
                     session._model,
                     candidate,
                 )
-            return
+            return True
         except AcpError as exc:
             if "unknown config option" in str(exc).lower():
                 # Adapter has no effort option at all (older build) —
                 # nothing to set; skip silently rather than reset.
                 logger.debug("adapter rejected %r as unknown; skipping", effort_option)
-                return
+                return False
             if not _is_config_value_rejection(exc, effort_option):
                 raise  # not a value-rejection — a real failure
             last_exc = exc
@@ -612,6 +614,7 @@ async def _set_effort_config_option(self: AcpProvider, level: str, *, client: An
     # Every candidate rejected (unexpected) — surface the last error.
     if last_exc is not None:
         raise last_exc
+    return False
 
 
 async def change_effort(self: AcpProvider, level: str) -> bool:
@@ -1099,15 +1102,9 @@ async def _apply_initial_effort(self: AcpProvider, *, client: Any = None) -> Non
         return
     try:
         if client is None:
-            await self._set_effort_config_option(level)
+            written = await self._set_effort_config_option(level)
         else:
-            await self._set_effort_config_option(level, client=client)
-        logger.info(
-            "ACP initial effort applied: backend=%s model=%s effort=%s",
-            self._client.backend,
-            session._model,
-            level,
-        )
+            written = await self._set_effort_config_option(level, client=client)
     except Exception:
         logger.warning(
             "ACP initial effort apply failed (backend=%s model=%s effort=%s)",
@@ -1115,4 +1112,21 @@ async def _apply_initial_effort(self: AcpProvider, *, client: Any = None) -> Non
             session._model,
             level,
             exc_info=True,
+        )
+        return
+    if written:
+        logger.info(
+            "ACP initial effort applied: backend=%s model=%s effort=%s",
+            self._client.backend,
+            session._model,
+            level,
+        )
+    else:
+        # The session runs at the model's default while the slot keeps the level.
+        logger.warning(
+            "ACP initial effort not applied: backend=%s model=%s effort=%s "
+            "(the session offers no effort option that takes it)",
+            self._client.backend,
+            session._model,
+            level,
         )

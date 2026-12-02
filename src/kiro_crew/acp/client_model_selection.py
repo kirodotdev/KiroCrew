@@ -1015,8 +1015,21 @@ def _handle_config_option_update(self: AcpClient, msg: JsonRpcMessage) -> None:
 
     ACP emits this when config changes (e.g. model switch rebuilds effort options).
     The payload is a full configOptions array that replaces the previous one.
+
+    A frame that names another session is not this session's configuration:
+    claude-agent-acp sends each subagent's options under the child's own
+    ``sessionId``, as a model-only list, and a ``session/load`` that failed
+    before its ``session/new`` fallback leaves frames naming the session that did
+    not load. The start and new-conversation drains pass frames here without a
+    native-child filter (the turn path filters first), so the check lives in the
+    handler every caller shares. A frame that names no session is still this one's.
     """
     params = msg.params or {}
+    frame_session = params.get("sessionId")
+    own = self._session_id
+    if isinstance(frame_session, str) and frame_session and own and frame_session != own:
+        logger.debug("ACP config options update for session %s ignored", frame_session)
+        return
     update = params.get("update", {})
     if not isinstance(update, dict):
         return
