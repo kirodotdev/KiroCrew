@@ -352,6 +352,13 @@ export function CrewRow({
   const shownStatus = cloudStopped
     ? { ...inst.status, state: 'stopped' as const, error: undefined }
     : { ...inst.status, state: failing ? 'disconnected' as const : inst.status.state, error: undefined }
+  // A delete or stop in flight replaces the state: the tunnel still reports
+  // Connected until the machine goes, which read as a live crew beside "Deleting…".
+  const teardown = deleting
+    ? i18nT('pages.settings.remoteCrewPanel.deleting')
+    : busy === `stop:${cloudTag}`
+      ? i18nT('pages.settings.remoteCrewPanel.stopping')
+      : undefined
   const updateShown = useCrewUpdateShown(inst.id, connected && !inst.disabled)
   // A row that needs sign-in opens with its sign-in block showing: that block
   // is the only way to finish the crew's setup. The need can be learned after
@@ -441,9 +448,9 @@ export function CrewRow({
         <div className="min-w-0">
           <div className="text-text-strong text-sm font-medium truncate">{inst.name}</div>
           <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[12px] text-muted">
-            {inst.disabled
+            {inst.disabled && !teardown
               ? <span>{i18nT('pages.settings.remoteCrewPanel.crew_disabled')}</span>
-              : <StatusBadge status={shownStatus} />}
+              : <StatusBadge status={shownStatus} pending={teardown} />}
             <span aria-hidden>·</span>
             {(inst.provisioner_id === BUILTIN_PROVISIONER_ID || isCloud) && (
               <Badge
