@@ -66,12 +66,12 @@ def _seed(store: VectorMemoryStore, tiers: list[str | None], start: int = 0) -> 
 
 
 @pytest.fixture(autouse=True)
-def ticking_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+def ticking_clock(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """Give every write a strictly later stamp than ``_seed``'s, never a tie or the host clock."""
     from kiro_crew import vector_memory
 
     ticks = iter(range(100_000))
-    monkeypatch.setattr(
+    _floor_monkeypatch.setattr(
         vector_memory, "_now_iso", lambda: f"2026-01-02T00:00:00.{next(ticks):06d}+00:00"
     )
 
