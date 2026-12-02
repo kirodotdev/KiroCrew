@@ -23,10 +23,13 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import context_omissions, injection_receipts
 from kiro_crew import memory_lesson_fold as _lesson_fold
+from kiro_crew import memory_lesson_topic_index as _topic_index
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_rule_authority as _rule_authority
+from kiro_crew import memory_usage
 from kiro_crew.config.memory_sections import (
     lesson_fold_mode_from,
+    lesson_topic_index_mode_from,
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
@@ -36,6 +39,7 @@ from kiro_crew.lesson_validation import (
     LESSON_APPLIES_UNSTATED,
     LESSON_APPLIES_VALUES,
     LESSON_RULES_HEADER,
+    authored_lesson_applies,
     cjk_parts,
     contains_volatile_lesson_fact,
     render_lesson_tier,
@@ -49,6 +53,7 @@ from kiro_crew.project_scope import (
     scope_is_admissible,
     scope_selector_is_inadmissible,
 )
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery, _RecallSpaceChanged
 
@@ -709,12 +714,17 @@ def count_lessons(store: VectorMemoryStore) -> int:
     seconds per client) must not pull every lesson row into memory just to
     ``len()`` it. Same predicate and ``_db_lock`` serialization as
     ``get_lessons``, so it is safe from executor threads and the loop
-    alike and always agrees with ``len(get_lessons())``.
+    alike and always agrees with ``len(get_lessons())``. Every recall reports it, so the
+    answer is kept until a write moves the store's change token (:mod:`count_cache`).
     """
-    rows = store._fetch_all_locked(
-        "SELECT COUNT(*) AS n FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
-    )
-    return int(rows[0]["n"]) if rows else 0
+
+    def count() -> int:
+        rows = store._fetch_all_locked(
+            "SELECT COUNT(*) AS n FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+        )
+        return int(rows[0]["n"]) if rows else 0
+
+    return _count_cache.cached_count(store, "lessons", count)
 
 
 def has_any_decodable_lesson(store: VectorMemoryStore) -> bool:
@@ -895,6 +905,52 @@ def _keep_one_identity(val: object) -> str:
     return json.dumps(["value", norm], sort_keys=True, default=repr)
 
 
+def _with_topic_index(
+    store: VectorMemoryStore,
+    block: str,
+    directives: list[tuple[dict, str]],
+    kept: list[tuple[object, str]],
+    mode: str,
+    hard_cap: int,
+) -> str:
+    """*block* with the topic index of the rules it left out, under ``enforce``.
+
+    Under ``shadow`` the block is returned unchanged and the index ``enforce``
+    would add is recorded on the receipt. The index fits the room *hard_cap*
+    leaves after the block (0: no ceiling), so the ceiling that bounds the lesson
+    blocks still holds. A failure leaves the block unchanged.
+    """
+    # One for the newline the index adds before itself.
+    room = hard_cap - len(block) - 1 if hard_cap else _topic_index.INDEX_CHARS_CAP
+    if room <= 0:
+        return block
+    kept_ids = {id(row) for row, _ in kept}
+    omitted = [entry for entry in directives if id(entry[0]) not in kept_ids]
+    try:
+        # shortcut: a vector of the store's width from an older embedding space
+        # still groups (labels come from the text, so the index stays readable);
+        # check the recorded space if a provider switch leaves many such rows.
+        topics = _topic_index.group(omitted, directives, dim=int(store._embedding_dim))
+        index, shown = _topic_index.render(topics, len(omitted), room)
+    except Exception:  # noqa: BLE001 -- an index is optional; the rule block is not
+        logger.warning("Could not build the lesson topic index", exc_info=True)
+        return block
+    if not index:
+        return block
+    if mode == _topic_index.MODE_SHADOW:
+        injection_receipts.record_stage(
+            injection_receipts.LESSON_TOPIC_INDEX,
+            mode=mode,
+            policy=_topic_index.POLICY_VERSION,
+            chars=len(index) + 1,
+            topics=_topic_index.receipt_topics(shown),
+        )
+        return block
+    # The omission notice ends the block with a blank line; the index sits after
+    # the notice and keeps that blank line after itself.
+    return block.rstrip("\n") + "\n" + index + "\n\n"
+
+
 def get_lessons_context(
     store: VectorMemoryStore,
     query_text: str = "",
@@ -909,6 +965,7 @@ def get_lessons_context(
     authority_order: str = "off",
     lesson_fold: str = "off",
     relevance_rule: str = "off",
+    lesson_topic_index: str = "off",
 ) -> str:
     """Format lessons for prompt injection, most relevant first.
 
@@ -952,10 +1009,13 @@ def get_lessons_context(
             many.
         relevance_rule: ``memory.relevance_rule`` for a background read
             (:mod:`kiro_crew.memory_relevance_rule`). ``off`` admits the
-            findings tier on any shared stemmed word; ``shadow`` keeps that and
-            records in the injection receipt the finding ids the shared token
-            rule would drop; ``enforce`` admits the tier only on a shared token
-            of that rule. The rule block is the same under every mode.
+            findings tier on any shared stemmed word; ``enforce`` admits the
+            tier only on a shared token of that rule. The rule block is the same under every mode.
+        lesson_topic_index: ``memory.lesson_topic_index`` for a background read
+            (:mod:`kiro_crew.memory_lesson_topic_index`). ``off`` adds nothing;
+            ``shadow`` records the index on the receipt and adds nothing;
+            ``enforce`` adds the index of the rules the budget left out after the
+            rule block. What the rule block keeps is the same under every mode.
     """
     # Scope is applied BEFORE the counts are taken, so a lesson withheld as
     # out-of-scope is not reported as "omitted" -- omitted means "did not fit
@@ -1052,7 +1112,7 @@ def get_lessons_context(
         # The model-safety ceiling bounds the two blocks TOGETHER, and the
         # directive block is served first: when room is short, a past finding
         # yields to a standing rule rather than the two sharing the shortfall.
-        directive_tier = {
+        directive_tier: dict[str, Any] = {
             "header": LESSON_RULES_HEADER + "]" + fold_header,
             "footer": "[End of learned corrections]",
             "omission": (
@@ -1084,12 +1144,19 @@ def get_lessons_context(
                 mode=order_mode,
                 policy=_rule_authority.POLICY_VERSION,
             )
+        kept_directives: list[tuple[object, str]] = []
         directive_block, directive_omitted = render_lesson_tier(
             directives,
             directive_room,
             omission_kind=context_omissions.LESSON_RULES,
+            kept_out=kept_directives,
             **directive_tier,
         )
+        topic_mode = lesson_topic_index_mode_from(lesson_topic_index)
+        if directive_omitted and topic_mode != _topic_index.MODE_OFF:
+            directive_block = _with_topic_index(
+                store, directive_block, directives, kept_directives, topic_mode, hard_cap
+            )
         # ``max(1, …)`` rather than the bare remainder: ``tighter_lesson_budget``
         # reads 0 as "no limit from this source", so a directive block that
         # consumed the whole ceiling would hand the experience tier an
@@ -1113,7 +1180,8 @@ def get_lessons_context(
             and relevance_mode != _relevance_rule.MODE_OFF
             and not store._any_lesson_overlap(experiences, query_text, significant=True)
         )
-        if withheld or (withheld_by_rule and relevance_mode == _relevance_rule.MODE_ENFORCE):
+        kept_experiences: list[tuple[object, str]] = []
+        if withheld or withheld_by_rule:
             # Nothing here is about this request, so spend none of the allowance
             # on it. A finding is DEFINED as material worth having when the task
             # touches it; newest-first filler is not a weaker version of that, it
@@ -1142,6 +1210,7 @@ def get_lessons_context(
                 experiences,
                 experience_room,
                 omission_kind=context_omissions.LESSON_FINDINGS,
+                kept_out=kept_experiences,
                 header=(
                     "[Learned experience — past findings, relevant ones first.\n"
                     "Reference material, not standing rules; call memory_recall for more.]"
@@ -1153,24 +1222,6 @@ def get_lessons_context(
                     "judgement that they stopped applying: call memory_recall or "
                     "learn_list for the rest.]"
                 ),
-            )
-        if relevance_mode == _relevance_rule.MODE_SHADOW:
-            # The rows this block carries only because the old test admitted it,
-            # read from this render's own receipt before anything replaces it.
-            shown = injection_receipts.current_ids(injection_receipts.FINDINGS)
-            injection_receipts.record_stage(
-                injection_receipts.RELEVANCE_RULE,
-                mode=relevance_mode,
-                policy=_relevance_rule.POLICY_VERSION,
-                would_drop=sorted(shown) if withheld_by_rule else (),
-                part=_relevance_rule.PART_FINDINGS,
-            )
-        elif relevance_mode == _relevance_rule.MODE_ENFORCE:
-            injection_receipts.record_stage(
-                injection_receipts.RELEVANCE_RULE,
-                mode=relevance_mode,
-                policy=_relevance_rule.POLICY_VERSION,
-                part=_relevance_rule.PART_FINDINGS,
             )
         # Observability without new state: the two blocks are separately
         # labelled in the prompt and each omission notice names its own
@@ -1189,6 +1240,7 @@ def get_lessons_context(
             len(experiences),
             len(experience_block),
         )
+        memory_usage.note_lessons(store, [*kept_directives, *kept_experiences])
         return directive_block + experience_block
     total = len(entries)
     ranked = (
@@ -1210,10 +1262,12 @@ def get_lessons_context(
 
     if not cap:
         injection_receipts.note_recalled_lessons(ranked)
+        memory_usage.note_lessons(store, ranked)
         return render(ranked)
     whole = render(ranked)
     if len(whole) <= cap:
         injection_receipts.note_recalled_lessons(ranked)
+        memory_usage.note_lessons(store, ranked)
         return whole
 
     # Each entry is judged against the RENDERED block, frame included, so an
@@ -1231,6 +1285,7 @@ def get_lessons_context(
         # for a caller that needs the block to fit.
         selected = ranked[:1]
     injection_receipts.note_recalled_lessons(selected)
+    memory_usage.note_lessons(store, selected)
     return render(selected)
 
 
@@ -1306,6 +1361,7 @@ def turn_lessons(
     max_rows: int,
     max_chars: int,
     render_lesson: Callable[[str], str] | None = None,
+    facts: dict[str, dict[str, str]] | None = None,
 ) -> list[tuple[str, str]]:
     """``(key, text)`` of the lessons a follow-up message should add, best first.
 
@@ -1322,6 +1378,9 @@ def turn_lessons(
     length, the startup order, and taken while their rendered forms fit
     *max_rows* and *max_chars*. A lesson too long for the room left is skipped,
     not a stop. No embedding is spent.
+
+    *facts*, when given, is filled with :func:`lesson_trace_facts` of each chosen
+    lesson, by key.
     """
     if not query_text.strip() or max_rows <= 0:
         return []
@@ -1365,8 +1424,32 @@ def turn_lessons(
         if used + size > max_chars:
             continue
         chosen.append((row["key"], text))
+        if facts is not None:
+            facts[row["key"]] = lesson_trace_facts(row)
         used += size
     return chosen
+
+
+def lesson_trace_facts(row: dict) -> dict[str, str]:
+    """A lesson row's ``tier``, ``source`` and ``created_at``, for a receipt; never its text.
+
+    ``tier`` is the authored ``applies`` value, ``unstated`` for a structured row
+    without one, or ``legacy`` for a row stored as a plain string. ``source`` is
+    the row's writer label (``user_explicit``, ``consolidation``, ...).
+    """
+    try:
+        decoded = json.loads(row.get("value_json") or "")
+    except (TypeError, ValueError, RecursionError):
+        decoded = None
+    if isinstance(decoded, dict):
+        tier = authored_lesson_applies(decoded.get("applies")) or LESSON_APPLIES_UNSTATED
+    else:
+        tier = "legacy"
+    return {
+        "tier": tier,
+        "source": str(row.get("source") or ""),
+        "created_at": str(row.get("created_at") or ""),
+    }
 
 
 _EXPLICIT_LESSONS_FOOTER = "[End of learned corrections]\n"
@@ -1422,7 +1505,7 @@ def startup_lesson_query(store: VectorMemoryStore, query_text: str) -> _RecallQu
         with store._db_lock:
             generation = store._space_generation
             signature = store.recorded_embedding_space()
-        vector = store._try_embed(query_text, PRIORITY_INTERACTIVE)
+        vector = store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
     except (OSError, ValueError, RuntimeError, vector_memory.sqlite3.Error):
         logger.debug("startup lesson query embed skipped", exc_info=True)
         return _RecallQuery(None, None, None)
@@ -1477,7 +1560,7 @@ def rank_lessons(
     if recall_query is not None:
         query_emb = recall_query.vector
     elif store.embed_fn:
-        query_emb = store._try_embed(query_text, PRIORITY_INTERACTIVE)
+        query_emb = store._try_embed(query_text, PRIORITY_INTERACTIVE, query=True)
     else:
         query_emb = None
     # Same row-side derivation, and the same width rule, as the semantic scan:

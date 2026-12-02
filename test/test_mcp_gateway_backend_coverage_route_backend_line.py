@@ -6,7 +6,8 @@ original id with its latency metric, the initialize and MCP Apps sentinel respon
 notification routed to its one owner, a ``subscriptions/listen`` stream frame routed to its listener
 under the listener's own id, a global notification broadcast and an unattributable request-scoped
 one dropped. Most of the file is resource-update routing: an update reaches only the
-subscribers of its URI and is never routed by ``relatedRequestId``; one subscribe per URI is
+subscribers of its URI, a listen-stream one only a listener that named its URI, and none is ever
+routed by ``relatedRequestId``; one subscribe per URI is
 forwarded while later subscribers join the granted lease locally or park until the server's verdict;
 a refusal grants nobody, an update racing the grant is dropped and a refused final unsubscribe keeps
 routing; a co-tenant's replacement subscribe parks behind an in-flight release, while the releasing
@@ -21,7 +22,7 @@ respawn replay restores routing on its grant, carries the caller on an identity-
 is skipped there without one; retracted subscribe ids are answered; a subscribe past the per-stub
 cap is refused locally, a malformed subscribe records nothing and a malformed update is dropped. A
 server-to-client request routes by ``relatedRequestId`` or to the single attached stub, and one that
-cannot be attributed recycles the backend. A topic of the ``test_mcp_gateway_backend_coverage``
+cannot be attributed is refused to the server. A topic of the ``test_mcp_gateway_backend_coverage``
 family: ``test_mcp_gateway_backend_coverage.py`` keeps ``forward_from_stub``, the initialize state
 machine and notification ownership, the other siblings are
 ``test_mcp_gateway_backend_coverage_call_metrics_logging.py``,
@@ -39,6 +40,7 @@ import asyncio
 import json
 import time
 from typing import Any
+from unittest.mock import ANY
 
 import pytest
 from mcp_gateway_backend_coverage_helpers import _no_real_metrics_file  # noqa: F401 -- autouse
@@ -233,6 +235,58 @@ class TestRouteBackendLine:
         await backend._route_backend_line(ack("gw-2"))
         await backend._route_backend_line(ack("gw-unknown"))
         assert inbox1.empty() and inbox2.empty()
+
+    @pytest.mark.asyncio
+    async def test_a_listen_stream_resource_update_reaches_only_its_listener(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """On the newer MCP protocol a client subscribes to a resource in its
+        ``subscriptions/listen`` (it cannot send ``resources/subscribe``), and
+        the server tags each update with that listen's id. The update reaches
+        only that listener, under its own id, with no hazard charged. It is
+        dropped, hazard recorded, when the tagged listen never named the URI
+        or when it carries no tag, since no ``resources/subscribe`` named it."""
+        recorded: list[str] = []
+
+        def _capture(name: str, code: str, identity: Any) -> bool:
+            recorded.append(code)
+            return True
+
+        monkeypatch.setattr(backend_mod.hazards, "record_observed", _capture)
+        backend = _make_backend()
+        inbox1 = await backend.attach_stub("s1")
+        inbox2 = await backend.attach_stub("s2")
+        for stub, uri in (("s1", "file:///a.txt"), ("s2", "file:///b.txt")):
+            await backend.forward_from_stub(
+                stub,
+                {
+                    "jsonrpc": "2.0",
+                    "id": f"listen-{stub}",
+                    "method": "subscriptions/listen",
+                    "params": {"notifications": {"resourceSubscriptions": [uri]}},
+                },
+            )
+        s1_listen, s2_listen = (frame["id"] for frame in _frames(backend))
+        key = "io.modelcontextprotocol/subscriptionId"
+
+        def update(meta: dict[str, Any]) -> bytes:
+            return _line(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/resources/updated",
+                    "params": {"uri": "file:///a.txt", "_meta": meta},
+                }
+            )
+
+        await backend._route_backend_line(update({key: s1_listen}))
+        assert inbox1.qsize() == 1 and inbox2.empty()
+        delivered = await _drain(inbox1)
+        assert delivered["params"] == {"uri": "file:///a.txt", "_meta": {key: "listen-s1"}}
+        assert recorded == []
+        await backend._route_backend_line(update({key: s2_listen}))
+        await backend._route_backend_line(update({}))
+        assert inbox1.empty() and inbox2.empty()
+        assert recorded == [backend_mod.hazards.HAZARD_UNATTRIBUTABLE_NOTIFICATION] * 2
 
     @pytest.mark.asyncio
     async def test_resource_update_reaches_only_the_subscriber(self) -> None:
@@ -1464,13 +1518,60 @@ class TestRouteBackendLine:
         assert (await _drain(inbox))["id"] == "srv-1"
 
     @pytest.mark.asyncio
-    async def test_unattributable_server_request_recycles_backend(self) -> None:
+    async def test_unattributable_server_request_is_refused_and_keeps_calls_alive(self) -> None:
+        """No chat gets the request, the server is answered at once, and the
+        co-tenants' in-flight calls keep running: killing the backend failed
+        them all and left the server waiting on a request nobody answered."""
+        backend = _make_backend()
+        inbox1 = await backend.attach_stub("s1")
+        inbox2 = await backend.attach_stub("s2")
+        backend._pending_requests["gw-1"] = _PendingRequest(
+            stub_uuid="s1", original_id=7, method="tools/call"
+        )
+        await backend._route_backend_line(_line({"id": "srv-1", "method": "elicitation/create"}))
+        assert backend._gone_broadcast is False
+        assert backend.dead_reason is None
+        assert "gw-1" in backend._pending_requests
+        assert inbox1.empty() and inbox2.empty()
+        assert _frames(backend)[-1] == {
+            "jsonrpc": "2.0",
+            "id": "srv-1",
+            "error": {"code": -32601, "message": ANY},
+        }
+        assert "cannot route without a cross-tenant leak" in backend.unshareable_reason
+
+    @pytest.mark.asyncio
+    async def test_every_settlement_entry_holds_the_backend_settling(self) -> None:
+        """A real response and a synthetic failure both settle with the backend
+        marked settling, so no session leaves it while a lease rider's answer
+        is still being written; the mark clears afterwards."""
         backend = _make_backend()
         await backend.attach_stub("s1")
-        await backend.attach_stub("s2")
-        await backend._route_backend_line(_line({"id": "srv-1", "method": "elicitation/create"}))
-        assert "cannot route without a cross-tenant leak" in (backend.dead_reason or "")
-        assert backend._gone_broadcast is True
+        seen: list[int] = []
+
+        async def _record(*_args: Any, **_kwargs: Any) -> None:
+            seen.append(backend._settling)
+
+        backend._settle = _record  # type: ignore[method-assign]
+        backend._pending_requests["gw-1"] = _PendingRequest(
+            stub_uuid="s1", original_id=7, method="resources/subscribe"
+        )
+        await backend._route_backend_line(_line({"id": "gw-1", "result": {}}))
+        pending = _PendingRequest(stub_uuid="s1", original_id=8, method="resources/subscribe")
+        await backend._fail_claimed_request(pending, "gw-2", "response too large")
+
+        assert seen == [1, 1]
+        assert backend._settling == 0
+
+    @pytest.mark.asyncio
+    async def test_unattributable_request_with_no_stub_is_refused_not_marked(self) -> None:
+        """A request that arrives before any stub attached (during a respawn's
+        handshake) is refused and does not mark the backend: nobody shares it."""
+        backend = _make_backend()
+        await backend._route_backend_line(_line({"id": "srv-2", "method": "roots/list"}))
+        assert backend._gone_broadcast is False
+        assert _frames(backend)[-1]["id"] == "srv-2"
+        assert backend.unshareable_reason == ""
 
     @pytest.mark.asyncio
     async def test_frame_with_neither_id_nor_method_dropped(self) -> None:

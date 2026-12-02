@@ -215,6 +215,7 @@ class TestLinkedThreadIntercept:
         slot = MagicMock()
         type(slot).running = PropertyMock(return_value=False)
         slot.key = "slot1"
+        slot.linked_session_key = ""
         slot._queue = []
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=slot)
@@ -295,7 +296,14 @@ class TestLinkedThreadIntercept:
         slot.key = "slot1"
         slot._queue = []
 
-        def queue_append(content, *, meta=None, directive_user_origin, directive_channel_origin):
+        def queue_append(
+            content,
+            *,
+            meta=None,
+            directive_user_origin,
+            directive_channel_origin,
+            source_channels=(),
+        ):
             assert directive_user_origin is True
             assert directive_channel_origin is True
             # The linked-thread enqueue stamps the admission-time containment
@@ -343,7 +351,14 @@ class TestLinkedThreadIntercept:
         slot.key = "slot1"
         slot._queue = []
 
-        def queue_append(content, *, meta=None, directive_user_origin, directive_channel_origin):
+        def queue_append(
+            content,
+            *,
+            meta=None,
+            directive_user_origin,
+            directive_channel_origin,
+            source_channels=(),
+        ):
             slot._queue.append({"id": "test", "content": content})
             return "test"
 
@@ -386,6 +401,7 @@ class TestLinkedThreadIntercept:
         # 1. The click imports the thread and links it (existing command path).
         slot = MagicMock()
         slot.key = "chat-7"
+        slot.linked_session_key = ""
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=None)
         ds.get_or_create_slot = MagicMock(return_value=slot)
@@ -436,6 +452,7 @@ class TestTransportLinkedThreadIntercept:
         slot = MagicMock()
         type(slot).running = PropertyMock(return_value=False)
         slot.key = "slot1"
+        slot.linked_session_key = ""
         slot._queue = []
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=slot)
@@ -528,6 +545,7 @@ class TestSessionsKeywordFallThrough:
         slot = MagicMock()
         type(slot).running = PropertyMock(return_value=False)
         slot.key = "slot1"
+        slot.linked_session_key = ""
         slot._queue = []
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=slot)

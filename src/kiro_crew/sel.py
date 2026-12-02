@@ -73,6 +73,7 @@ from kiro_crew.sel_trust_root import (
     _HMAC_KEY_FILE,
     _HMAC_KEY_MIN_BYTES,
     _TRUST_SUBDIR,
+    SelHmacKeyTooShort,
     _trust_root_key_loads,
 )
 
@@ -330,17 +331,20 @@ class SecurityEventLog:
         # sharing, EACCES) leaves the tip unknown, not genesis: construction
         # still succeeds, and the first append reads the tip again.
         self._tip_unknown: bool = False
+        # Identity of the live log as of our last observation, so a replacement
+        # by another process (its rotation) is detected before we chain off a tip
+        # that has moved into the closed segment. Read BEFORE the tip, with no lock
+        # between the two: a sibling append landing in between then leaves this
+        # identity older than the file, so the first append re-reads the tip.
+        # Read after the tip, it would already count that record while the tip
+        # does not, and the first append would chain off a stale hash.
+        self._live_seen: tuple[int, int, int] | None = self._live_identity()
         try:
             self._last_hash = self._read_last_hash()
         except OSError:
             logger.warning("SEL: failed to read chain tip from %s", self._path, exc_info=True)
             self._last_hash = ""
             self._tip_unknown = True
-        # Identity of the live log as of our last observation, so a replacement
-        # by another process (its rotation) is detected before we chain off a tip
-        # that has moved into the closed segment. Seeded here because
-        # _read_last_hash above just anchored us to THIS file.
-        self._live_seen: tuple[int, int, int] | None = self._live_identity()
         self._forward_callback: Callable[[dict], None] | None = None
         # Background writer: callers enqueue (non-blocking) and one daemon thread
         # maintains the HMAC chain + batches appends off the hot path. Lazily
@@ -1179,11 +1183,14 @@ class _UnavailableSecurityEventLog(SecurityEventLog):
     so a fail-closed caller still refuses.
     """
 
-    def __new__(cls, error: OSError) -> _UnavailableSecurityEventLog:
+    def __new__(cls, error: Exception) -> _UnavailableSecurityEventLog:
         return object.__new__(cls)
 
-    def __init__(self, error: OSError) -> None:
+    def __init__(self, error: Exception) -> None:
         self._error = error
+
+    def _reason(self) -> str:
+        return f"{type(self._error).__name__}: {self._error}"
 
     def _raise(self) -> NoReturn:
         try:
@@ -1202,10 +1209,9 @@ class _UnavailableSecurityEventLog(SecurityEventLog):
             _unavailable_warned = True
         if warn:
             logger.warning(
-                "security event log is unavailable in this process (%s: %s); "
+                "security event log is unavailable in this process (%s); "
                 "dropping non-critical events",
-                type(self._error).__name__,
-                self._error,
+                self._reason(),
             )
 
     def recent(self, *args: Any, **kwargs: Any) -> Any:
@@ -1224,18 +1230,61 @@ class _UnavailableSecurityEventLog(SecurityEventLog):
         self._raise()
 
 
+class _UnsignableSecurityEventLog(_UnavailableSecurityEventLog):
+    """What :func:`sel` returns when the trust-root key is too short to sign with.
+
+    Writes behave as in the parent, so nothing is ever signed with the weak key.
+    ``recent`` still reads the LIVE log, unverified, so the owner can see what was
+    already recorded; rotated segments are left out, because admitting one needs a
+    record that verifies under the key.
+    """
+
+    def __new__(cls, error: Exception, log_dir: Path | None = None) -> _UnsignableSecurityEventLog:
+        return object.__new__(cls)
+
+    def __init__(self, error: Exception, log_dir: Path | None = None) -> None:
+        super().__init__(error)
+        base = log_dir or _default_dir()
+        self._path = base / _SEL_FILE
+        self._segment_dir = base / _SEGMENT_SUBDIR
+
+    def _reason(self) -> str:
+        return getattr(self._error, "remedy", "") or super()._reason()
+
+    def recent(self, *args: Any, **kwargs: Any) -> list[dict]:
+        return SecurityEventLog.recent(self, *args, **kwargs)
+
+    def flush(self, *args: Any, **kwargs: Any) -> None:
+        return None  # nothing is ever queued here
+
+    # The base binds the owner's function with an explicit ``self: SecurityEventLog``,
+    # which mypy will not match against a method even of the same shape.
+    def _read_sources_newest_first(  # type: ignore[override]
+        self, *, pin: _sel_reader._SegmentDirPin | None
+    ) -> Iterator[Path]:
+        yield self._path
+
+
+def sel_key_problem(log: SecurityEventLog) -> str:
+    """The one-line repair notice when *log*'s key is too short to sign with, else ``""``."""
+    return log._reason() if isinstance(log, _UnsignableSecurityEventLog) else ""
+
+
 def sel() -> SecurityEventLog:
     """Module-level accessor for the singleton SEL instance.
 
     If this process cannot build the log (a sandbox that hides the trust
     directory), this returns :class:`_UnavailableSecurityEventLog` instead of
-    raising, and the next call tries to build it again.
+    raising, and the next call tries to build it again. A trust-root key too
+    short to sign with returns :class:`_UnsignableSecurityEventLog` the same way.
     """
     global _unavailable_warned, _unavailable_dropped
     try:
         inst = SecurityEventLog()
     except OSError as exc:
         return _UnavailableSecurityEventLog(exc)
+    except SelHmacKeyTooShort as exc:
+        return _UnsignableSecurityEventLog(exc, getattr(SecurityEventLog._instance, "_dir", None))
     if _unavailable_dropped or _unavailable_warned:
         with _unavailable_lock:
             inst.dropped_events += _unavailable_dropped

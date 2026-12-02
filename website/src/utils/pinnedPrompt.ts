@@ -1,8 +1,8 @@
 import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
-import { isSubagentCompletionMessage } from '../pages/chat/subagentCompletion'
+import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { mdImageDestToPath } from './fileTokens'
-import { pathBasename } from './pathBasename'
+import { displayBasename } from './pathBasename'
 import { type PasteBlock, expandAll } from './pasteTokens'
 import { withoutSessionSeed } from '../lib/crewSeed'
 
@@ -53,6 +53,19 @@ export const ROW_PAD_Y = 4
  * subsequent one uses the measured height.
  */
 export const DEFAULT_PINNED_CARD_H = 46.75
+
+/**
+ * Height of the sender's name above another person's card: the transcript
+ * byline's line (`leading-5`, 20px) plus the gap under it (`mb-0.5`, 2px), the
+ * values `SenderLine` in MessageByline draws with. The card measures its own
+ * byline and reports it inside its resting height; this is what the geometry
+ * uses where no card can be measured: the seed for a named card's resting
+ * height, and the hand-off of a row that shows no name of its own
+ * (`pinBylineLead` in usePinnedPrompt).
+ * shortcut: a fixed px value, off by the difference if the root font size is
+ * ever scaled; have the card report its byline height once that ships.
+ */
+export const PINNED_BYLINE_H = 22
 
 /**
  * Viewport Y of the hand-off line: the card's own resting TOP edge. A prompt pins
@@ -143,6 +156,13 @@ export function findPinnedPromptIdx(items: DisplayItem[], handoffIdx: number): n
   }
   return -1
 }
+
+/**
+ * The `idx` of a pinned prompt that is older than every loaded row: the
+ * slot-detail read's `prompt_above` (usePinnedPrompt). It names no row, so the
+ * transcript hides none for it and a jump to it pages older history in.
+ */
+export const PROMPT_ABOVE_IDX = -1
 
 /** Display index of the first prompt after `afterIdx`, or -1 if none. */
 export function findNextPromptIdx(items: DisplayItem[], afterIdx: number): number {
@@ -423,7 +443,7 @@ export function promptPreview(content: string): string {
     // A hair space anywhere else is the user's and falls to the whitespace
     // pass below like any other space (fork GPT review).
     .replace(/\u200a(?=\[attached_file \d+\])/g, '')
-    .replace(/\[attached_file \d+\]\s*(\S+)\u200a?/g, (_m, p: string) => pathBasename(p))
+    .replace(/\[attached_file \d+\]\s*(\S+)\u200a?/g, (_m, p: string) => displayBasename(p))
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -593,6 +613,8 @@ export interface PinnedPromptState {
   raw: string
   full: string
   images: string[]
+  /** The row's meta. Its author stamp decides which side the card is drawn on. */
+  meta?: Record<string, unknown> | null
   bodyBeyondPreview: boolean
   push: number
   bannerH: number
@@ -690,6 +712,7 @@ export function nextPinnedPromptState(
     raw,
     full,
     images,
+    meta,
     // By COMPARISON: a short multiline paste never clamps, so this flag is the
     // only thing that can reach its body.
     bodyBeyondPreview: full !== text,

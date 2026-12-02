@@ -64,7 +64,7 @@ async def test_a_session_in_the_old_project_is_still_torn_down(tmp_path):
 
     torn_down = await chat_runner._consume_pending_reset(state, slot, allow_discard=True)
 
-    state.sessions.reset.assert_awaited_once_with(KEY, skip_if_busy=True)
+    state.sessions.reset.assert_awaited_once_with(KEY, skip_if_busy=True, forget_unused_start=True)
     assert torn_down is True
     assert slot._pending_reset_history_key is None
 
@@ -85,7 +85,7 @@ async def test_a_model_change_owed_on_top_still_tears_the_session_down(tmp_path,
 
     torn_down = await chat_runner._consume_pending_reset(state, slot, allow_discard=True)
 
-    state.sessions.reset.assert_awaited_once_with(KEY, skip_if_busy=True)
+    state.sessions.reset.assert_awaited_once_with(KEY, skip_if_busy=True, forget_unused_start=True)
     assert torn_down is True
 
 
@@ -97,7 +97,7 @@ async def test_a_project_clear_still_tears_the_session_down(tmp_path):
 
     torn_down = await chat_runner._consume_pending_reset(state, slot, allow_discard=True)
 
-    state.sessions.reset.assert_awaited_once_with(KEY, skip_if_busy=True)
+    state.sessions.reset.assert_awaited_once_with(KEY, skip_if_busy=True, forget_unused_start=True)
     assert torn_down is True
 
 

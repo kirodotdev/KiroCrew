@@ -34,12 +34,12 @@
  * Both are pure functions over the transcript so they can be unit-tested and
  * reused by a reply-thread footer without dragging the pane along.
  */
-import { isSystemNoticeRow } from '../../pages/chat/CompactionCard'
-import { isWorkflowCompletionMessage } from '../../pages/chat/WorkflowCompletionCard'
-import { isSubagentCompletionMessage } from '../../pages/chat/subagentCompletion'
+import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
+import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { REASONING_ROLES } from '../../pages/chat/groupDisplayItems'
 import { isPendingTransientNotice } from '../../pages/chat/gatewayNotice'
 import type { ChatMessage } from '../../types'
+import { isStatusRow } from '../../app-sdk/protocol'
 import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 
 /** Where a message sits in a run of consecutive crewmate messages. */
@@ -91,22 +91,19 @@ function isRunTransparent(m: ChatMessage): boolean {
 
 /** The crewmate speaking: an assistant row with visible words, or the live
  *  streaming row. A say-nothing assistant row (the bare U+200B a quiet patrol
- *  ends on), a gateway system notice written under the assistant role
- *  (compaction, session reload), an injected workflow completion and a
- *  sub-agent completion envelope written under the assistant role are status,
- *  not speech. Together with the user's own rows this is the twin of the
+ *  ends on) is not speech, and neither is a row the gateway wrote under the
+ *  assistant role (`isStatusRow`: a system notice, an injected workflow
+ *  completion, a sub-agent completion envelope). Together with the user's own rows this is the twin of the
  *  backend's `is_speech_row` (`dashboard/system_notices.py`), which decides
  *  what the Crew Members roster quotes; the two are pinned to one verdict per
  *  row by `test/fixtures/crewmate_speech_rows.json`, read by both test suites. */
 export function isCrewmateSpeech(m: ChatMessage): boolean {
   if (m.role === 'streaming') return true
   if (m.role !== 'assistant') return false
-  // A sub-agent completion envelope also reaches the transcript under the
-  // assistant role (the Slack gateway's delivery-timeout and orphan variants).
   // This chat draws neither file chips nor the Steered chip, so a row whose
   // only content is one of those (a quiet turn that only wrote files, a reply
   // that is only a steering note) says nothing here.
-  return !isHiddenInvisibleAssistantRow(m, { fileChips: false, steerChip: false }) && !isSystemNoticeRow(m) && !isWorkflowCompletionMessage(m) && !isSubagentCompletionMessage(m)
+  return !isHiddenInvisibleAssistantRow(m, { fileChips: false, steerChip: false }) && !isStatusRow(m)
 }
 
 /** Whether a row is drawn in a crewmate's chat at all. */
@@ -306,7 +303,7 @@ const CORNERS: Record<CrewmateRunPosition, string> = {
   end: 'rounded-2xl rounded-tl-md',
 }
 
-/** Surface + padding + measure, every bubble alike. A FILLED neutral gray, no
+/** Surface + padding + width, every bubble alike. A FILLED neutral gray, no
  *  border: the iMessage pairing #17839 chose — the user's own bubble on the
  *  right is the filled accent one, the crewmate's on the left the gray one, so
  *  colour tells the two speakers apart before alignment does. The fill and its
@@ -322,9 +319,27 @@ const CORNERS: Record<CrewmateRunPosition, string> = {
  *  theme already keeps readable on `--bg-hover`. In forced-colors mode the fill
  *  is taken away, so a border is drawn there and only there. The markdown's
  *  outermost first/last block margins are zeroed so the bubble's own padding is
- *  the whole inset. */
+ *  the whole inset. The width follows the user's bubble: `w-fit max-w-full`, so
+ *  a short reply hugs its text and a long one, a wide table or a long code
+ *  block grows to the content column the transcript row clamps to
+ *  --mc-content-width and wraps or scrolls there, and Settings → Chat →
+ *  Content Width caps it as it caps the user's bubble. Some blocks size
+ *  themselves to the box around them and have no width of their own to fit
+ *  to: a `<mcwidget>` frame and its streaming placeholder, a mermaid diagram
+ *  (drawn `width="100%"`) and its streaming placeholder, and the `[GRILL:]`
+ *  card, whose fields grow with what is typed. Inside `w-fit` they collapse
+ *  or widen as they fill, so each carries `data-fills-bubble` and a bubble
+ *  that holds one spans the column (`has-[[data-fills-bubble]]:w-full`). The
+ *  markdown widget carries it too: every widget streams in as the placeholder,
+ *  so without it a markdown widget's bubble would shrink when the widget
+ *  completes. So do an excalidraw diagram, its failure box and its streaming
+ *  placeholder: the block is empty until its lazy renderer draws the scene,
+ *  so without it the bubble would collapse to a sliver, then jump to the
+ *  diagram. A change card is its own row, never inside a bubble, and spans
+ *  the column on its own. No `ch` cap: it would stop every reply short of the
+ *  column whatever the setting says. */
 const BUBBLE_BASE =
-  'crewmate-bubble forced-colors:border px-3.5 py-1.5 max-w-[72ch] [&>.group>:first-child]:mt-0 [&>.group>:last-child]:mb-0'
+  'crewmate-bubble forced-colors:border px-3.5 py-1.5 w-fit max-w-full has-[[data-fills-bubble]]:w-full [&>.group>:first-child]:mt-0 [&>.group>:last-child]:mb-0'
 
 /** Classes for the crewmate's message bubble at `pos`. */
 export function crewmateBubbleClass(pos: CrewmateRunPosition): string {

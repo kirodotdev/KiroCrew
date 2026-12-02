@@ -133,7 +133,6 @@ NOT_A_SEGMENT: "dict[str, dict[str, str]]" = {
         "_close_cut": "the .cuts counter",
     },
     "crew_log/store_paths.py": {"_open_lock": "the unit's .lock file"},
-    "crew_log/store_removal.py": {"_write_hold": "the trash hold file"},
     "eventlog/service.py": {"_remove_legacy_activity": "a directory fd (O_DIRECTORY)"},
     "session_ledger.py": {"purge_matching": "a session-ledger key file"},
 }

@@ -79,6 +79,9 @@ class _RewritePassNotes:
     # existed: caching would let the same file, restored with the same size and
     # mtime, match a fingerprint whose outputs lack its overlay.
     source_deleted_mid_pass: bool = False
+    # ``(server, placeholder)`` misses already logged, so a pass that expands one
+    # env twice (the launch-approval hash, then the sidecar) reports each once.
+    placeholder_misses_logged: set[tuple[str | None, str]] = field(default_factory=set)
 
 
 # Separator inside a stored which-probe key (bare command NUL search-path).
@@ -121,9 +124,10 @@ _STUB_MODULE = STUB_MODULE
 # carrying one of these characters can therefore be destroyed before the
 # child ever runs. The stub's own flags already cross cmd.exe safely inside
 # the ``STUB_FLAGS_FLAG`` base64url envelope; this set exists for the
-# elements that must stay plain text on the launch line. 8.3 short names are
-# uppercase alphanumerics plus ``~`` and ``.``, so they can never carry ``!``
-# or any other member of this set; successful short-form resolution converges.
+# elements that must stay plain text on the launch line. An 8.3 short name
+# drops spaces but may keep ``! % ^ & ( )``, which FAT short names allow, so
+# :func:`_cmd_safe_command` re-checks the short form against this same set and
+# keeps the original whenever the short form still carries a member of it.
 _CMD_UNSAFE = frozenset(' "^%|&<>()!')
 
 # Launch-argv elements already warned about as residual cmd.exe hazards, so
@@ -154,7 +158,8 @@ def _cmd_safe_command(path: str) -> str:
     quoted element anywhere on the line and the outer quotes are stripped,
     turning the interpreter into ``C:\\Program``. A ``%`` in the path is worse:
     cmd expands ``%NAME%`` spans even inside quotes. Resolving to the 8.3
-    short form (same file, no metacharacters) removes the hazard entirely.
+    short form (same file, no spaces) removes the hazard when that short form
+    carries no metacharacter of its own.
 
     POSIX paths and already-safe paths are returned unchanged, and a short
     form that still carries a metacharacter is discarded in favour of the

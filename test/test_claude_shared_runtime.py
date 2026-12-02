@@ -444,6 +444,31 @@ def test_a_resumed_session_sends_its_own_envelope(harness, tmp_path):
     assert not _seed(tmp_path).exists()
 
 
+def test_a_named_agents_built_ins_reach_the_shared_sessions_envelope(
+    harness, tmp_path, monkeypatch
+):
+    """The built-ins the mirror's projection keeps (a named agent's ``tools`` list) ride
+    session/new and session/load on a shared process, as on the per-session client."""
+    from kiro_crew.providers.mirrors import claude_code as mirror_mod
+
+    kept = ("Read", "Grep", "Glob", "ToolSearch")
+    monkeypatch.setattr(mirror_mod, "_session_builtin_tools", lambda *_args: kept)
+    plane = _Plane({"sessionId": "s-1", "modes": {"currentModeId": "default"}})
+    rt = _claude_runtime(plane)
+    asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
+    new = [p for m, p in plane.sent if m == "session/new"]
+    assert new[0]["_meta"]["claudeCode"]["options"]["tools"] == list(kept)
+    asyncio.run(rt.terminate_session("s-1"))
+
+    load_plane = _LoadPlane()
+    load_rt = _claude_runtime(load_plane)
+    load_rt._can_load_session = True
+    asyncio.run(load_rt.load_session("", "s-5", cwd=str(tmp_path), agent="kirocrew"))
+    loads = [p for m, p in load_plane.sent if m == "session/load"]
+    assert loads[0]["_meta"]["claudeCode"]["options"]["tools"] == list(kept)
+    asyncio.run(load_rt.terminate_session("s-5"))
+
+
 def test_a_session_seeds_its_own_model_over_the_runtimes(harness, tmp_path):
     """On a process a session tree shares, the runtime's model is the founder's."""
 
@@ -1599,7 +1624,15 @@ def test_an_inheriting_session_is_sent_the_model_its_adapter_reports(harness, tm
         )
         return req_id
 
+    async def send_request_for_answer(method: str, params: dict, **_: Any) -> asyncio.Future:
+        # A config-option write reads its answer off the queue, as this future.
+        plane.sent.append((method, params))
+        answer = asyncio.get_running_loop().create_future()
+        answer.set_result({})
+        return answer
+
     rt.send_request = send_request  # type: ignore[method-assign]
+    rt.send_request_for_answer = send_request_for_answer  # type: ignore[method-assign]
     if path == "load":
         handle = asyncio.run(_load(rt, tmp_path, "s-21"))
     else:
@@ -1754,6 +1787,9 @@ def _asks(options: dict) -> list[str]:
 
 
 _SERVERS = [{"name": "gh", "command": "x"}, {"name": "dot.probe", "command": "y"}]
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools, ahead of any held or bridged ask.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
 
 
 def test_a_shared_session_of_a_bot_with_a_held_read_limit_asks_for_reads(
@@ -1763,15 +1799,15 @@ def test_a_shared_session_of_a_bot_with_a_held_read_limit_asks_for_reads(
     Bot that holds a read limit asks for each, as the per-session client does."""
     held_ledger("fs_read")
     held = _shared_options(harness, tmp_path, _SERVERS)
-    assert _asks(held) == ["Read", "Grep", "Glob"]
+    assert _asks(held) == [*_SCHEDULER_ASKS, "Read", "Grep", "Glob"]
     assert held["allowDangerouslySkipPermissions"] is False
     assert "strictMcpConfig" not in held
 
-    # Controls: another member, and no ledger at all, get nothing.
+    # Controls: another member, and no ledger at all, get only the scheduler asks.
     held_ledger("fs_read", member="other")
-    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == []
+    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == _SCHEDULER_ASKS
     held_ledger(None)
-    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == []
+    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == _SCHEDULER_ASKS
 
 
 def test_a_shared_session_under_a_held_mcp_limit_asks_on_each_server_it_sends(
@@ -1780,12 +1816,12 @@ def test_a_shared_session_under_a_held_mcp_limit_asks_on_each_server_it_sends(
     held_ledger("mcp")
     held = _shared_options(harness, tmp_path, _SERVERS)
     # Claude spells a server's tools with `.` as `_`; the ask must match them.
-    assert _asks(held) == ["mcp__gh", "mcp__dot_probe"]
+    assert _asks(held) == [*_SCHEDULER_ASKS, "mcp__gh", "mcp__dot_probe"]
     assert held["strictMcpConfig"] is True
 
     held_ledger("mcp", member="other")
     other = _shared_options(harness, tmp_path, _SERVERS)
-    assert _asks(other) == []
+    assert _asks(other) == _SCHEDULER_ASKS
     assert "strictMcpConfig" not in other
 
 
@@ -1804,6 +1840,8 @@ def test_the_shared_envelope_asks_what_the_per_session_client_asks(
         memory_mode="persistent",
         _session_key=f"dashboard:{tmp_path.name}",
         _session_mcp_cache=list(_SERVERS),
+        _agent=None,
+        _work_dir=None,
     )
     asyncio.run(_prepare_claude_held_asks(client))
     per_session = _claude_session_meta(client)["claudeCode"]["options"]

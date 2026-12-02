@@ -44,13 +44,15 @@ describe('isStashChord', () => {
     expect(isStashChord(chord({ isComposing: true }))).toBe(false)
   })
 
-  it('matches the physical S key, not the glyph, so non-Latin layouts keep the chord', () => {
+  it('matches the S the layout types, and the physical S key where no Latin letter is typed', () => {
     // Cyrillic layout: Ctrl+physical-S reports the glyph on that key.
     expect(isStashChord(chord({ key: 'ы', code: 'KeyS' }))).toBe(true)
-    // The registry's `stash-prompt` entry is positional too; a glyph 's' on
-    // another physical key is not the chord.
-    expect(isStashChord(chord({ key: 's', code: 'KeyD' }))).toBe(false)
+    // The registry's `stash-prompt` entry reads letters the same way: the key
+    // that types 's' is the chord wherever it sits, and Dvorak's physical S
+    // key, which types 'o', is not.
+    expect(isStashChord(chord({ key: 's', code: 'KeyD' }))).toBe(true)
     expect(isStashChord(chord({ key: 's', code: 'KeyS' }))).toBe(true)
+    expect(isStashChord(chord({ key: 'o', code: 'KeyS', ctrlKey: false, metaKey: true }))).toBe(false)
   })
 })
 
@@ -203,6 +205,38 @@ describe('persistence', () => {
     await removePromptStashKeys(keys)
 
     expect(loadPromptStash(slot).map(entry => entry.text)).toEqual(['reopened session'])
+  })
+
+  it('round-trips an entry with staged files, and stores a text-only entry without the field', () => {
+    const withFiles = makeStashEntry('with files', [block], 1, ['/up/a.png', '/up/b.txt'])
+    const textOnly = makeStashEntry('text only', [], 2)
+    expect(addStashEntry('chat-1', withFiles)).toBe(true)
+    expect(addStashEntry('chat-1', textOnly)).toBe(true)
+    expect(loadPromptStash('chat-1').map(e => [e.text, e.files])).toEqual([
+      ['with files', ['/up/a.png', '/up/b.txt']],
+      ['text only', undefined],
+    ])
+    expect(JSON.parse(localStorage.getItem(`${promptStashKey('chat-1')}${textOnly.id}`) ?? '{}')).toEqual({ text: 'text only', blocks: [], t: 2 })
+  })
+
+  it('loads an entry stored without files as text only', () => {
+    localStorage.setItem(`${promptStashKey('chat-1')}old`, JSON.stringify({ text: 'older build', blocks: [], t: 1 }))
+    const [entry] = loadPromptStash('chat-1')
+    expect(entry.text).toBe('older build')
+    expect(entry.files).toBeUndefined()
+  })
+
+  it('keeps a draft of files alone, and still drops one with nothing in it', () => {
+    expect(isDraftEmpty('', [], ['/up/a.png'])).toBe(false)
+    expect(addStashEntry('chat-1', makeStashEntry('', [], 1, ['/up/a.png']))).toBe(true)
+    localStorage.setItem(`${promptStashKey('chat-1')}empty`, JSON.stringify({ text: ' ', blocks: [], files: [], t: 2 }))
+    expect(loadPromptStash('chat-1').map(e => [e.text, e.files])).toEqual([['', ['/up/a.png']]])
+  })
+
+  it('drops non-string members of a stored file list', () => {
+    localStorage.setItem(`${promptStashKey('chat-1')}mixed`, JSON.stringify({ text: 'mixed', blocks: [], files: ['/up/a.png', 7, null, { p: 1 }, '/up/b.txt'], t: 1 }))
+    localStorage.setItem(`${promptStashKey('chat-1')}junk`, JSON.stringify({ text: '', blocks: [], files: [3, false], t: 2 }))
+    expect(loadPromptStash('chat-1').map(e => [e.id, e.files])).toEqual([['mixed', ['/up/a.png', '/up/b.txt']]])
   })
 
   it('removes only the requested entry', () => {

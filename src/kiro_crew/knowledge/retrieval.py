@@ -547,21 +547,20 @@ class HybridRetriever:
 
         # Count item mentions.
         #
-        # ``item_id`` breaks count ties: without it the order of equal counts
-        # was whatever the query plan produced, so an index change reordered
-        # results that were not otherwise different.
+        # ``item_id`` breaks count ties: without it equal counts come back in
+        # whatever order the query plan produces, so an index change would
+        # reorder results that do not otherwise differ.
         #
         # A hub entity's two-hop neighbourhood can be larger than SQLite's
         # bound-variable limit (``SQLITE_MAX_VARIABLE_NUMBER`` -- 32766 on 3.32+,
-        # 999 before). One placeholder per id then raised ``too many SQL
+        # 999 before). One placeholder per id would raise ``too many SQL
         # variables`` out of the *whole* search, not just the graph leg. So the
-        # ids travel as ONE JSON parameter read back through ``json_each`` (two
-        # bound variables however many ids there are), with a chunked IN-list
-        # fallback where JSON1 is unavailable. Any ``OperationalError`` the leg
-        # still raises degrades to no graph results -- the keyword and vector
-        # legs ``_keyword_search`` / ``_attach_*`` already catch the same way --
-        # so the search answers rather than failing outright.
-        item_counts: dict[str, int] = defaultdict(int)
+        # ids travel as ONE JSON parameter read back through ``json_each`` (the
+        # same few bound variables however many ids there are), with a chunked
+        # IN-list fallback where JSON1 is unavailable. Any ``OperationalError``
+        # the leg still raises degrades to no graph results -- the keyword and
+        # vector legs ``_keyword_search`` / ``_attach_*`` already catch the same
+        # way -- so the search answers rather than failing outright.
         try:
             item_counts = self._count_item_mentions(all_entity_ids, limit, status)
         except sqlite3.OperationalError:

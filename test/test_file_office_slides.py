@@ -33,6 +33,7 @@ from kiro_crew.dashboard.handlers.office_slides import (
     api_file_office_slides,
 )
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.module_table import patched_sys_modules
 from kiro_crew.testing.wait import await_until
 
 _MOD = "kiro_crew.dashboard.handlers.office_slides"
@@ -164,7 +165,7 @@ async def test_without_soffice_the_manifest_says_unavailable_and_names_the_insta
         patch(f"{_MOD}.soffice_hint", return_value="sudo apt install libreoffice"),
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slides?path={f}")
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert resp.status == 200
             body = await resp.json()
     assert body["status"] == "unavailable"
@@ -197,10 +198,10 @@ async def test_renders_once_then_serves_every_later_request_from_the_cache(
         patch(f"{_MOD}._run_soffice", soffice),
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            first = await client.get(f"/api/file-office-slides?path={f}")
+            first = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert first.status == 200
             body = await first.json()
-            second = await client.get(f"/api/file-office-slides?path={f}")
+            second = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert second.status == 200
             again = await second.json()
     assert body["status"] == "ready"
@@ -261,7 +262,7 @@ async def test_a_pathological_tall_slide_is_capped_to_the_pixel_area_ceiling(
         patch(f"{_MOD}._run_soffice", AsyncMock(side_effect=_tall)),
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slides?path={f}")
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert resp.status == 200
             body = await resp.json()
     assert body["status"] == "ready"
@@ -291,7 +292,7 @@ async def test_a_conversion_failure_is_a_502_and_leaves_no_work_dir(tmp_path, mo
         patch(f"{_MOD}._run_soffice", _boom),
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slides?path={f}")
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert resp.status == 502
             body = await resp.json()
     assert body["code"] == "convert_failed"
@@ -323,7 +324,7 @@ async def test_the_staged_copy_is_what_the_child_converts(tmp_path, mock_sel, ca
         patch(f"{_MOD}._run_soffice", _capture),
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slides?path={f}")
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert resp.status == 200
     argv = seen["argv"]
     assert isinstance(argv, list)
@@ -456,29 +457,41 @@ async def test_slide_endpoint_serves_the_cached_png_for_the_authorized_path(
     _seed_cache(cache, digest, 2)
     with _validated(f):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slide?path={f}&n=2&digest={digest}")
+            resp = await client.get(
+                "/api/file-office-slide", params={"path": str(f), "n": "2", "digest": digest}
+            )
             assert resp.status == 200
             assert resp.headers["Content-Type"] == "image/png"
             assert resp.headers["X-Content-Type-Options"] == "nosniff"
             # Cacheable ONLY because the URL is pinned to the content digest.
             assert resp.headers["Cache-Control"] == "private, max-age=3600"
             data = await resp.read()
-            bare = await client.get(f"/api/file-office-slide?path={f}&n=2")
+            bare = await client.get("/api/file-office-slide", params={"path": str(f), "n": "2"})
             assert bare.status == 200
             assert bare.headers["Cache-Control"] == "no-store"
             # A digest from before an edit is refused rather than answered from
             # either version -- and never from the browser cache, since the URL
             # changed with it.
-            stale = await client.get(f"/api/file-office-slide?path={f}&n=2&digest={'0' * 64}")
+            stale = await client.get(
+                "/api/file-office-slide", params={"path": str(f), "n": "2", "digest": "0" * 64}
+            )
             assert stale.status == 409
             assert (await stale.json())["code"] == "stale_digest"
             assert (
-                await client.get(f"/api/file-office-slide?path={f}&n=2&digest=zz")
+                await client.get(
+                    "/api/file-office-slide", params={"path": str(f), "n": "2", "digest": "zz"}
+                )
             ).status == 400
             # Out of range and malformed slide numbers are refused, not clamped.
-            assert (await client.get(f"/api/file-office-slide?path={f}&n=3")).status == 404
-            assert (await client.get(f"/api/file-office-slide?path={f}&n=0")).status == 404
-            assert (await client.get(f"/api/file-office-slide?path={f}&n=two")).status == 400
+            assert (
+                await client.get("/api/file-office-slide", params={"path": str(f), "n": "3"})
+            ).status == 404
+            assert (
+                await client.get("/api/file-office-slide", params={"path": str(f), "n": "0"})
+            ).status == 404
+            assert (
+                await client.get("/api/file-office-slide", params={"path": str(f), "n": "two"})
+            ).status == 400
     assert data == b"\x89PNG-fake-\x02"
 
 
@@ -494,9 +507,9 @@ async def test_an_unsigned_or_forged_manifest_is_a_cache_miss(tmp_path, mock_sel
     _seed_cache(cache, digest, 1, signed=False)
     with _validated(f), patch(f"{_MOD}.soffice_path", return_value=None):
         async with TestClient(TestServer(_make_app())) as client:
-            manifest = await client.get(f"/api/file-office-slides?path={f}")
+            manifest = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert (await manifest.json())["status"] == "unavailable"  # a MISS, then no soffice
-            slide = await client.get(f"/api/file-office-slide?path={f}&n=1")
+            slide = await client.get("/api/file-office-slide", params={"path": str(f), "n": "1"})
             assert slide.status == 404
             assert (await slide.json())["code"] == "not_rendered"
     # Tampering with one signed field also breaks the signature.
@@ -524,9 +537,9 @@ async def test_a_slide_file_that_is_a_symlink_or_altered_is_refused_and_audited(
     (cache / digest / "slide-2.png").write_bytes(b"\x89PNG-replaced")
     with _validated(f):
         async with TestClient(TestServer(_make_app())) as client:
-            linked = await client.get(f"/api/file-office-slide?path={f}&n=1")
+            linked = await client.get("/api/file-office-slide", params={"path": str(f), "n": "1"})
             linked_body = await linked.read()
-            altered = await client.get(f"/api/file-office-slide?path={f}&n=2")
+            altered = await client.get("/api/file-office-slide", params={"path": str(f), "n": "2"})
     assert linked.status == 404 and altered.status == 404
     assert b"AKIA" not in linked_body
     integrity = [
@@ -549,10 +562,12 @@ async def test_without_a_trust_root_the_cache_is_inert(tmp_path, mock_sel, cache
         patch(f"{_MOD}._run_soffice", AsyncMock()) as soffice,
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slides?path={f}")
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert resp.status == 503
             assert (await resp.json())["code"] == "cache_unsigned"
-            assert (await client.get(f"/api/file-office-slide?path={f}&n=1")).status == 404
+            assert (
+                await client.get("/api/file-office-slide", params={"path": str(f), "n": "1"})
+            ).status == 404
     # Neither read from the seeded cache nor rendered into it.
     assert soffice.await_count == 0
 
@@ -604,11 +619,13 @@ async def test_a_deck_whose_slides_show_a_credential_is_not_rendered(tmp_path, m
         patch(f"{_MOD}._deck_text", return_value=(f"rotate me: {github_classic(seed=32)}", False)),
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slides?path={f}")
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert resp.status == 200
             body = await resp.json()
             assert body == {"status": "unavailable", "reason": "content_redacted"}
-            assert (await client.get(f"/api/file-office-slide?path={f}&n=1")).status == 404
+            assert (
+                await client.get("/api/file-office-slide", params={"path": str(f), "n": "1"})
+            ).status == 404
     assert not (cache / digest).exists(), "a refused deck publishes nothing"
     assert not list(cache.glob(".work-*")), "the staging dir is discarded"
     denied = [
@@ -626,7 +643,9 @@ async def test_a_served_slide_is_audited_as_a_successful_invocation(tmp_path, mo
     _seed_cache(cache, digest, 1)
     with _validated(f):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slide?path={f}&n=1&digest={digest}")
+            resp = await client.get(
+                "/api/file-office-slide", params={"path": str(f), "n": "1", "digest": digest}
+            )
             assert resp.status == 200
     successes = [
         c
@@ -654,7 +673,7 @@ async def test_without_descriptor_relative_operations_rendering_fails_closed(
         patch(f"{_MOD}._run_soffice", soffice),
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slides?path={f}")
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert resp.status == 200
             assert await resp.json() == {"status": "unavailable", "reason": "platform_unsupported"}
     assert soffice.await_count == 0
@@ -732,7 +751,7 @@ async def test_slide_endpoint_answers_404_for_a_deck_that_was_never_rendered(
     _write_pptx(f)
     with _validated(f):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slide?path={f}&n=1")
+            resp = await client.get("/api/file-office-slide", params={"path": str(f), "n": "1"})
             assert resp.status == 404
             body = await resp.json()
     assert body["code"] == "not_rendered"
@@ -746,12 +765,12 @@ async def test_an_edited_deck_misses_the_cache(tmp_path, mock_sel, cache):
     _seed_cache(cache, old_digest, 1)
     with _validated(f):
         async with TestClient(TestServer(_make_app())) as client:
-            hit = await client.get(f"/api/file-office-slides?path={f}")
+            hit = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert (await hit.json())["digest"] == old_digest
             new_digest = _write_pptx(f, slides=2)
             assert new_digest != old_digest
             with patch(f"{_MOD}.soffice_path", return_value=None):
-                miss = await client.get(f"/api/file-office-slides?path={f}")
+                miss = await client.get("/api/file-office-slides", params={"path": str(f)})
                 body = await miss.json()
     assert (
         body["status"] == "unavailable"
@@ -767,10 +786,10 @@ async def test_unsupported_extension_is_415(tmp_path, mock_sel, cache):
     f.write_bytes(b"PK\x03\x04 not a deck")
     with _validated(f):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slides?path={f}")
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert resp.status == 415
             assert (await resp.json())["code"] == "unsupported_slide_format"
-            resp2 = await client.get(f"/api/file-office-slide?path={f}&n=1")
+            resp2 = await client.get("/api/file-office-slide", params={"path": str(f), "n": "1"})
             assert resp2.status == 415
 
 
@@ -781,7 +800,7 @@ async def test_oversized_deck_is_413_before_hashing_or_converting(tmp_path, mock
     os.truncate(str(f), 51 * 1024 * 1024)  # sparse: st_size > cap, no disk cost
     with _validated(f), patch(f"{_MOD}._run_soffice", AsyncMock()) as soffice:
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slides?path={f}")
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert resp.status == 413
             assert (await resp.json())["code"] == "file_too_large"
     assert soffice.await_count == 0
@@ -796,7 +815,7 @@ async def test_sensitive_path_is_403(tmp_path, mock_sel, cache):
         patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True),
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slides?path={f}")
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert resp.status == 403
             assert (await resp.json())["code"] == "sensitive_path"
 
@@ -994,7 +1013,7 @@ async def test_a_deck_whose_text_is_too_large_to_fully_screen_is_not_rendered(
         patch(f"{_MOD}._deck_text", return_value=("x" * 10_000, True)),
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-office-slides?path={f}")
+            resp = await client.get("/api/file-office-slides", params={"path": str(f)})
             assert resp.status == 200
             assert (await resp.json()) == {"status": "unavailable", "reason": "content_redacted"}
     assert not list(cache.glob("*/slide-*.png")), "no slide was rasterized or served"
@@ -1062,7 +1081,7 @@ def test_soffice_discovery_needs_no_app(monkeypatch):
         "kiro_crew.apps.builtins.pptx_maker.backend": None,
     }
     with (
-        patch.dict("sys.modules", blocked),
+        patched_sys_modules(blocked),
         patch.object(mod.soffice_discovery.shutil, "which", return_value="/usr/bin/soffice"),
         patch(f"{_MOD}.validate_provider_executable", side_effect=lambda p: p),
         patch.object(

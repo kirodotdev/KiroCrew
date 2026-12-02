@@ -50,8 +50,8 @@ def _isolate_xdg_config_home(_xdg_config_root, _floor_monkeypatch):
     Redirecting the variable fixes the whole class rather than one call site,
     because the production code already honours it (its docstring notes a literal
     ``~/.config`` would be the wrong directory on a host that sets XDG). It is
-    also not dev-fleet-specific: ``pptx_maker/backend/paths.py`` resolves against
-    the same variable, so its tests stop touching the real config dir too.
+    also not dev-fleet-specific: any module that resolves against the same
+    variable stops touching the real config dir in its tests too.
 
     A test that wants its own value still wins — it sets XDG later, and reverts
     independently.
@@ -98,12 +98,12 @@ def _isolate_launchd_paths(_xdg_config_root, _floor_monkeypatch):
     ``test_install_writes_plist_and_loads`` does. Raised in review of the drop-in fix.
 
     Every binding is patched rather than just the canonical one, because both
-    consumers import by value: ``dev_fleet.gateway_service`` holds its own
+    consumers import by value: ``service.gateway_backends`` holds its own
     ``PLIST_PATH`` and its own ``launchd_live_program`` reference, and
     ``LaunchdBackend.live_program()`` calls that function fresh on each use instead
     of reading the constant.
 
-    ``gateway_service`` is patched only when it is already imported. It is a heavy
+    ``service.gateway_backends`` is patched only when it is already imported. It is a heavy
     module and forcing it in for all ~31k tests would cost more than it protects; a
     test that imports it later binds from the already-patched ``service.macos``, so
     it inherits the tmp paths anyway.
@@ -131,7 +131,7 @@ def _isolate_launchd_paths(_xdg_config_root, _floor_monkeypatch):
         "kiro_crew.service.common": {"launchd_live_program": lambda: launcher},
     }
     lazy: dict[str, dict[str, object]] = {
-        "kiro_crew.apps.builtins.dev_fleet.gateway_service": {
+        "kiro_crew.service.gateway_backends": {
             "PLIST_PATH": plist_path,
             "launchd_live_program": lambda: launcher,
         },

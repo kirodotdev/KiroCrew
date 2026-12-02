@@ -104,7 +104,7 @@ class TestApiCronToChat:
                     "Hello world",
                     history=ANY,
                     dismissed=ANY,
-                    stored_folder=ANY,
+                    stored_line=ANY,
                     include_prompt=False,
                 )
 

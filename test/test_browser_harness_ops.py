@@ -142,6 +142,34 @@ def test_every_page_side_call_goes_through_the_walker(fake: FakeBrowser) -> None
     assert page_expr == ops.WALKER_SOURCE + ".consoleMessages(0)"
 
 
+@pytest.mark.parametrize("frame_refs", [False, True])
+def test_page_frame_refs_are_optional(fake: FakeBrowser, frame_refs: bool) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    frames = SimpleNamespace(
+        url_for_ref=AsyncMock(return_value="https://example.com/"),
+        call=AsyncMock(return_value={"ok": True, "frame": True}),
+    )
+    fake.page["recipeTarget"] = lambda selector: {"ok": True, "selector": selector}
+    ctx = fake.ctx()
+    ctx.frames = lambda: frames
+    if frame_refs:
+        assert run(ops._page(ctx, "recipeTarget", "f1e1")) == {"ok": True, "frame": True}
+        frames.call.assert_awaited_once_with(1, "recipeTarget", "e1")
+        assert fake.calls == []
+    else:
+        assert run(ops._page(ctx, "recipeTarget", "f1e1", frame_refs=False)) == {
+            "ok": True,
+            "selector": "f1e1",
+        }
+        frames.call.assert_not_called()
+        frames.url_for_ref.assert_not_called()
+        assert fake.calls == [
+            ("js_isolated", {"expression": ops.WALKER_SOURCE + '.recipeTarget("f1e1")'})
+        ]
+
+
 # --- dispatch ------------------------------------------------------------------
 
 
@@ -511,6 +539,44 @@ def test_type_by_ref_focuses_then_inserts_and_submits(fake: FakeBrowser) -> None
     ]
 
 
+def test_type_clears_a_rich_editor_selection_before_inserting(fake: FakeBrowser) -> None:
+    # Word on the web keeps only as many inserted characters as the selection
+    # held, so the selection is deleted first and the text goes in at a caret.
+    fake.page["activeField"] = {
+        "focused": True,
+        "password": False,
+        "tag": "div",
+        "selected": True,
+    }
+    out = run(ops.run_op("type", {"text": "users \u00d7 spend"}, fake.ctx()))
+    assert out["ok"] is True
+    assert fake.calls[-2:] == [
+        ("press_key", {"key": "Delete", "modifiers": 0}),
+        ("type_text", {"text": "users \u00d7 spend"}),
+    ]
+
+
+def test_type_at_a_caret_sends_no_delete(fake: FakeBrowser) -> None:
+    for active in (
+        {"focused": True, "password": False, "tag": "div", "selected": False},
+        {"focused": True, "password": False, "tag": "input"},
+        {"focused": True, "password": False, "tag": "div", "selected": "yes"},
+    ):
+        fake.calls.clear()
+        fake.page["activeField"] = active
+        assert run(ops.run_op("type", {"text": "abc"}, fake.ctx()))["ok"] is True
+        assert "press_key" not in fake.helper_names()
+
+
+def test_type_on_a_selected_password_field_is_refused_before_any_delete(
+    fake: FakeBrowser,
+) -> None:
+    fake.page["activeField"] = {"focused": True, "password": True, "tag": "div", "selected": True}
+    assert run(ops.run_op("type", {"text": "x"}, fake.ctx()))["code"] == "password_field"
+    assert "press_key" not in fake.helper_names()
+    assert "type_text" not in fake.helper_names()
+
+
 def test_type_refuses_a_password_field_by_ref(fake: FakeBrowser) -> None:
     fake.page["focus"] = {"ok": False, "code": "password_field"}
     out = run(ops.run_op("type", {"ref": "e2", "text": "hunter2"}, fake.ctx()))
@@ -570,6 +636,22 @@ def test_type_steps_run_text_and_keys_in_order_and_stop_at_the_first_refusal(
         ("press_key", {"key": "Tab", "modifiers": 0}),
     ]
     assert "2,500" not in json.dumps(fake.calls)
+
+
+def test_type_steps_clear_a_rich_editor_selection_before_each_text_step(
+    fake: FakeBrowser,
+) -> None:
+    # A text step goes through the plain `type` path, so a selection held when the
+    # step runs is deleted first, exactly as for a single `type`.
+    fake.page["activeField"] = {"focused": True, "password": False, "tag": "div", "selected": True}
+    steps = [{"key": "Home"}, {"text": "users \u00d7 spend"}]
+    out = run(ops.run_op("type", {"steps": steps}, fake.ctx()))
+    assert out["ok"] is True
+    assert _inputs(fake) == [
+        ("press_key", {"key": "Home", "modifiers": 0}),
+        ("press_key", {"key": "Delete", "modifiers": 0}),
+        ("type_text", {"text": "users \u00d7 spend"}),
+    ]
 
 
 def test_type_steps_are_all_checked_before_anything_runs(fake: FakeBrowser) -> None:
@@ -704,6 +786,74 @@ def test_paste_is_refused_where_type_is(
     assert "type_text" not in fake.helper_names() and fake.steps == []
     if "paste" not in page:
         assert "paste" not in fake.page_methods(), "nothing reaches the page"
+
+
+_DAEMON_LINE_BYTES = 64 * 1024  # Harness's request line: asyncio's StreamReader limit
+#: About the size of the comment-stripped walker on the daemon's line, so the paste
+#: boundary below does not move with every walker change.
+_STRIPPED_WALKER = "(() => {" + "x" * 50_000 + "})()"
+
+
+def test_type_splits_a_long_text_so_each_daemon_line_fits(fake: FakeBrowser) -> None:
+    """20,000 non-ASCII characters JSON-escape to 120 KB: typed in several pieces."""
+    fake.page["activeField"] = {"focused": True, "password": False, "tag": "textarea"}
+    text = "漢" * ops.TEXT_CAP
+    out = run(ops.run_op("type", {"text": text}, fake.ctx()))
+    assert out["ok"] is True and out["chars"] == ops.TEXT_CAP
+    typed = [kw["text"] for h, kw in fake.calls if h == "type_text"]
+    assert len(typed) > 1 and "".join(typed) == text
+    for chunk in typed:
+        line = json.dumps({"method": "Input.insertText", "params": {"text": chunk}})
+        assert len(line) < _DAEMON_LINE_BYTES
+
+
+def _harness_line(expression: str) -> bytes:
+    """The request line Harness writes for one isolated-world evaluate of *expression*."""
+    params = {"expression": expression, "contextId": 2**31 - 1, "returnByValue": True}
+    request = {"id": 2**31 - 1, "method": "Runtime.evaluate", "params": params}
+    return (json.dumps({**request, "session_id": "S" * 64}) + "\n").encode()
+
+
+@pytest.mark.parametrize("unit", ["x", '"', "漢"], ids=["ascii", "quote", "cjk"])
+def test_paste_takes_what_fits_the_daemon_line_and_refuses_one_more(
+    fake: FakeBrowser, monkeypatch: pytest.MonkeyPatch, unit: str
+) -> None:
+    from kiro_crew.browser_harness import daemon_line
+
+    monkeypatch.setattr(ops, "WALKER_SOURCE", _STRIPPED_WALKER)
+    fake.page["activeField"] = {"focused": True, "password": False, "tag": "div"}
+    fake.page["paste"] = {"ok": True, "handled": True}
+
+    def walker_call(text: str) -> str:
+        return f'{_STRIPPED_WALKER}.paste(null, "", {json.dumps(text)})'
+
+    # The longest text of *unit* whose whole walker call fits, beside the envelope.
+    room = daemon_line.DAEMON_LINE_BYTES - daemon_line.ENVELOPE_BYTES
+    most = (room - daemon_line.wire_bytes(walker_call(""))) // daemon_line.wire_bytes(
+        json.dumps(unit)[1:-1]
+    )
+    assert daemon_line.expression_fits(walker_call(unit * most))
+    assert len(_harness_line(walker_call(unit * most))) <= _DAEMON_LINE_BYTES
+    assert run(ops.run_op("paste", {"text": unit * most}, fake.ctx()))["ok"] is True
+    fake.calls.clear()
+    out = run(ops.run_op("paste", {"text": unit * (most + 1)}, fake.ctx()))
+    assert out["ok"] is False and out["code"] == "bad_text"
+    assert "paste" not in fake.page_methods(), "nothing reaches the page"
+    assert "type_text" not in fake.helper_names()
+
+
+def test_type_judges_the_field_again_before_each_later_piece(fake: FakeBrowser) -> None:
+    """A page that moves focus to a password box while one piece lands gets no more text."""
+    field = {"focused": True, "password": False, "tag": "textarea"}
+    fake.page["activeField"] = lambda: dict(field)
+    fake.helpers["type_text"] = lambda **_kw: field.update(password=True)
+    text = "漢" * ops.TEXT_CAP
+    out = run(ops.run_op("type", {"text": text, "submit": True}, fake.ctx()))
+    assert out["ok"] is False and out["code"] == "password_field"
+    (typed,) = [kw["text"] for h, kw in fake.calls if h == "type_text"]
+    assert out["chars_typed"] == len(typed) < len(text)
+    assert f"the first {len(typed)} of {len(text)} characters were typed" in out["error"]
+    assert "press_key" not in fake.helper_names()
 
 
 def test_press_key_named_single_and_modifiers(fake: FakeBrowser) -> None:

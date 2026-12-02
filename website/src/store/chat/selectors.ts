@@ -11,6 +11,7 @@ import { isModelUnavailable } from '../../lib/modelUnavailable'
 import type { InjectKind } from '../../pages/chat/RecoveryCard'
 import type { SendAttempt, SlotState } from './state'
 import { safeKey } from './wire'
+import { rowSendIds } from '../../utils/rowSendIds'
 import { isPendingCoordinatorApproval } from './coordinatorApprovals'
 import { selectSlotSubagentsActive } from './subagents'
 import { slotRowByKey } from '../slotIndex'
@@ -46,14 +47,15 @@ const EMPTY_SEND_ATTEMPTS: SendAttempt[] = []
 /** The prompts this tab submitted in `slot`, oldest first (see `ChatState.sendAttempts`). */
 export const selectSendAttempts = (state: RootState, slot: string | null | undefined): SendAttempt[] =>
   (slot ? state.chat.sendAttempts?.[safeKey(slot)] : undefined) ?? EMPTY_SEND_ATTEMPTS
+const rowCarriesSend = (m: ChatMessage, sendId: string): boolean => rowSendIds(m.meta).includes(sendId)
 /** Only a server-confirmed row for THIS send proves delivery, even if the POST
  *  subsequently fails. An optimistic bubble or identical text proves nothing. */
 export const selectSendConfirmed = (state: RootState, slot: string, sendId: string): boolean =>
-  selectSlotMessages(state, slot).some(m => m.role === 'user' && m.meta?.sendId === sendId && !m.meta?.optimistic)
+  selectSlotMessages(state, slot).some(m => m.role === 'user' && rowCarriesSend(m, sendId) && !m.meta?.optimistic)
 /** Queue custody is confirmed acceptance, but does not prove a turn started. */
 export const selectSendAccepted = (state: RootState, slot: string, sendId: string): boolean =>
   selectSendConfirmed(state, slot, sendId) || selectSlotMessages(state, slot).some(m =>
-    m.role === 'queued' && m.meta?.sendId === sendId && !m.meta?.optimistic)
+    m.role === 'queued' && rowCarriesSend(m, sendId) && !m.meta?.optimistic)
 export const selectSlotStreamState = (state: RootState, slot: string): SlotState =>
   slot === state.chat.activeSlot ? state.chat.slotState : (state.chat.slotRun?.[slot]?.state ?? 'idle')
 /** The turn-start count for `slot` (see `ChatState.runEpoch`): the identity a
@@ -64,6 +66,13 @@ export const selectSlotRunEpoch = (state: RootState, slot: string): number =>
  *  screen (`pendingTurnSlot`) or not (its run entry's `pendingTurn`). */
 export const selectPendingTurn = (state: RootState, slot: string): boolean =>
   state.chat.pendingTurnSlot === slot || !!state.chat.slotRun?.[safeKey(slot)]?.pendingTurn
+/** Whether the chat page's transcript for `slot`, the active chat, is its
+ *  loaded page: no switch to it is in flight and its last open did not fail.
+ *  A failed open leaves an empty pane that a retry's page fills later, and
+ *  reads loaded once a live row reaches that pane first. */
+export const selectPageLoaded = (state: RootState, slot: string): boolean =>
+  !state.chat.slotLoading && state.chat.slotSwitchTarget !== slot &&
+  (state.chat.slotOpenFailed !== slot || state.chat.messages.length > 0)
 
 const EMPTY_TOOLLOG: ToolActivity[] = []
 /** Per-slot tool log, falling back to the global active mirror. */
@@ -90,6 +99,13 @@ export const selectSlotPendingApproval = (state: RootState, slot: string | null)
   return null
 }
 
+/** Whether `slot`'s own turn is running, sub-agents aside. A composer send
+ *  while only sub-agents run still starts a turn (the gateway exempts it from
+ *  their hold), so this, not `selectComposerBusy`, says whether Stop may cancel
+ *  it. */
+export const selectSlotTurnRunning = (state: RootState, slot: string): boolean =>
+  selectSlotStreamState(state, slot) !== 'idle' || (slot === state.chat.activeSlot && state.chat.slotRunning)
+
 /**
  * Single source of truth for "is this slot's composer busy" — the signal that
  * queues the next message (busy affordance) and skips the optimistic user
@@ -104,8 +120,7 @@ export const selectSlotPendingApproval = (state: RootState, slot: string | null)
  */
 export const selectComposerBusy = (state: RootState, slot: string | null): boolean => {
   if (!slot) return state.chat.slotRunning
-  if (selectSlotStreamState(state, slot) !== 'idle') return true
-  if (slot === state.chat.activeSlot && state.chat.slotRunning) return true
+  if (selectSlotTurnRunning(state, slot)) return true
   if (selectSlotSubagentsActive(state, slot)) return true
   const dashSlot = slotRowByKey(state.dashboard.slots, slot)
   return !!dashSlot?.subagents_running

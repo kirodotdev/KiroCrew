@@ -99,7 +99,9 @@ FIRST_WELCOME_WITH_CREW_NO_TOOLS = (
 
 #: A created crewmate's first message: a hello with its name, then one plain
 #: question about its goal. The user just picked its name and look on the
-#: card, so the hello stays short and the question carries the message. The
+#: card, so the hello stays short and the question carries the message. A name
+#: that points at work is read for two or three goal guesses the user may pick
+#: from or pass over for a goal of their own; a plain name gets none. The
 #: answer becomes a ``set_goal`` card, and the goal's follow-up comes from the
 #: check-ins proposed once it is saved (``dashboard/goal_setup.py``,
 #: ``set_check_ins``), so the kickoff offers no schedule of its own.
@@ -113,7 +115,8 @@ GOAL_WELCOME = _GOAL_HELLO + crewmate_prompts.text("welcome.goal_tools")
 GOAL_WELCOME_NO_TOOLS = _GOAL_HELLO + crewmate_prompts.text("welcome.goal_no_tools")
 
 #: Appended to :data:`GOAL_WELCOME` when the create carried a description, so
-#: the crewmate confirms that goal instead of asking blind.
+#: the crewmate confirms that goal instead of asking blind. The draft comes
+#: first: guesses from the name follow it and never replace it.
 _GOAL_DRAFT = crewmate_prompts.text("welcome.goal_draft")
 _GOAL_KNOWN = _GOAL_DRAFT + crewmate_prompts.text("welcome.goal_known_tools")
 _GOAL_KNOWN_NO_TOOLS = _GOAL_DRAFT + crewmate_prompts.text("welcome.goal_known_no_tools")
@@ -333,7 +336,7 @@ async def maybe_start_first_greeting(state: Any, slug: str, ui_lang: object = ""
         return NOT_OWED
     from kiro_crew.member_mate_tools import binding_has_mate_tools
 
-    has_tools = await asyncio.to_thread(binding_has_mate_tools, entry)
+    has_tools = await asyncio.to_thread(binding_has_mate_tools, entry, member)
     if kind == members_mod.WELCOME_KIND_GOAL:
         kickoff = await asyncio.to_thread(
             goal_kickoff, entry, member, slug, has_mate_tools=has_tools
@@ -370,7 +373,13 @@ def app_is_stopping(state: Any) -> bool:
 
 
 def dispatch_hidden_turn(
-    state: Any, slot: Any, prompt: str, *, human_seen: bool, actor: str = "gateway"
+    state: Any,
+    slot: Any,
+    prompt: str,
+    *,
+    human_seen: bool,
+    actor: str = "gateway",
+    mirror_reply_only: bool = False,
 ) -> bool:
     """Run *prompt* as one gateway-authored turn in *slot*, with no user row for it.
 
@@ -382,6 +391,9 @@ def dispatch_hidden_turn(
     may run (a guide, ``update_self``, most cards) refuse inside it; in a
     crewmate's own thread its goal, milestones and check-ins cards are still
     admitted (``handlers.guide.REQ_OWN_GOAL_TURN``).
+
+    With *mirror_reply_only* a linked thread or channel gets only the turn's
+    final reply (the goal check-ins' Heartbeat passes it).
 
     Returns False, starting nothing, while the app is stopping
     (:func:`app_is_stopping`). A restart cancels every running turn, and a
@@ -413,7 +425,11 @@ def dispatch_hidden_turn(
                 slot,
                 prompt,
                 _synthetic_payload=True,
+                # The gateway's prompt, not a message the person sent: it goes out as context,
+                # so a picture it names stays a path.
+                _text_injected=True,
                 _turn_actor=actor,
+                _mirror_reply_only=mirror_reply_only,
             ),
         ),
     )

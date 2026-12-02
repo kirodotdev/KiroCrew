@@ -72,6 +72,19 @@ compacts on its own.
   "typing…" indicator runs for the duration.
 - **Markdown is preserved** — iLink clients render it. Replies longer than 4000
   characters split at paragraph/code-fence boundaries.
+- **Pictures in a reply arrive as pictures.** A reply that embeds a local image
+  (`![chart](/abs/path.png)`) from the session's folder or its scratch folder
+  sends the text first, then each image (up to 10 per reply, 10 MB each and 64 MB
+  in total) as its own WeChat picture. A picture that cannot be sent is listed by
+  path instead. An incognito or temporary conversation keeps printing the path
+  and is not saved to the dashboard's chat history.
+- **`file_send` delivers into the chat.** An image up to 10 MB arrives as a
+  picture and any other file as a WeChat file under its name; a description
+  follows as a text message.
+- **Dashboard turns reach the chat too.** As on the other channels, a turn taken
+  from the dashboard on a WeChat conversation's session is sent to that chat:
+  the message typed in the dashboard and the reply. The session's **Pause
+  replies** row in the dashboard stops it.
 - **Tool calls and reasoning are not echoed** to the chat (they would each become
   a separate bubble).
 - **No approval buttons.** iLink has no interactive controls, so the channel runs
@@ -80,7 +93,9 @@ compacts on its own.
 - **Not an owner-DM target.** The peer list is learned from inbound traffic, so
   "the owner" cannot be resolved to a known person here. Rather than risk
   delivering to whoever last messaged the bot, this channel is excluded from
-  owner-DM routing: a `send_message` aimed at it will not arrive.
+  owner-DM routing: a `send_message` aimed at it will not arrive. The
+  conversation route (`channel_type`) from a WeChat conversation's own session
+  does reach that chat.
 
 ## Settings reference
 

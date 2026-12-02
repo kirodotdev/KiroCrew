@@ -24,6 +24,7 @@ from kiro_crew.messaging.queue_receipt import (
     ReceiptQueue,
     receipt_address_key,
     receipt_text,
+    short,
 )
 from kiro_crew.testing.wait import finished
 
@@ -88,6 +89,45 @@ class TestReceiptText:
     def test_the_three_states_are_distinguishable(self) -> None:
         assert "Now answering" in receipt_text(["a"], answering=True)
         assert "Cancelled" in receipt_text(["a"], cancelled=True)
+
+    @pytest.mark.parametrize(
+        ("text", "kept"),
+        [
+            pytest.param("x" * 38 + "\U0001f1fa\U0001f1f8 tail", 38, id="flag"),
+            pytest.param(
+                "x" * 37 + "\U0001f468\u200d\U0001f469\u200d\U0001f467 tail",
+                37,
+                id="zwj-family",
+            ),
+            pytest.param("x" * 38 + "\U0001f44d\U0001f3fd tail", 38, id="skin-tone"),
+            pytest.param("x" * 38 + "e\u0301 tail", 38, id="combining-accent"),
+            pytest.param("x" * 38 + "\u2764\ufe0f tail", 38, id="variation-selector"),
+            pytest.param("x" * 38 + "1\ufe0f\u20e3 tail", 38, id="keycap"),
+        ],
+    )
+    def test_a_cut_that_would_split_a_character_leaves_the_whole_character_out(
+        self, text: str, kept: int
+    ) -> None:
+        assert short(text) == "x" * kept + "…"
+
+    def test_a_receipt_has_no_lone_half_of_a_character_before_the_ellipsis(
+        self,
+    ) -> None:
+        out = receipt_text(["y" * 38 + "\U0001f1fa\U0001f1f8 more"])
+        assert out == "⏳ Queued (1): “" + "y" * 38 + "…”"
+
+    def test_text_that_fits_or_cuts_between_whole_characters_is_as_before(
+        self,
+    ) -> None:
+        assert short("  one \n two\t three  ") == "one two three"
+        assert short("a" * 40) == "a" * 40
+        assert short("a" * 100) == "a" * 39 + "…"
+        # Whole clusters on both sides of the cut: the same 39 characters as ever.
+        assert short("a" * 39 + "\U0001f1fa\U0001f1f8 tail") == "a" * 39 + "…"
+        assert short("a" * 39 + "e\u0301 tail") == "a" * 39 + "…"
+
+    def test_one_character_longer_than_the_limit_keeps_the_plain_cut(self) -> None:
+        assert short("a" + "\u0301" * 60) == "a" + "\u0301" * 38 + "…"
 
 
 class TestLifecycle:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,9 @@ from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _LAST_CLEANUP_PATHS, _SYNC_REPO, _run_sync, _sync_step_argvs
+from host_path_text import mentions, split_root_elements, use_split_root
 
+import kiro_crew
 import kiro_crew.apps.builtins.dev_fleet.server as mod
 from kiro_crew.apps.builtins.dev_fleet import npm_preflight
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
@@ -107,15 +110,209 @@ async def test_sync_never_runs_an_operator_supplied_command(monkeypatch):
 
     assert not any("repair" in s["label"] for s in steps), steps
     assert not hasattr(mod, "_npm_auth_repair_argv")
-    cmd_flat = " ".join(map(str, cmd))
-    for token in ("KIROCREW_DEVFLEET_NPM_AUTH_REPAIR", "npm_auth_repair"):
-        assert token not in cmd_flat, cmd
-    # Checked by absence, not an argv[0] allowlist: toolchain paths differ by
-    # host (/usr/bin/npm vs /opt/homebrew/bin/npm).
-    assert "/bin/sh" not in cmd_flat
+    _assert_no_operator_command(cmd, steps)
+
+
+#: Program names a declared repair command could resolve to. Checked by absence,
+#: not an argv[0] allowlist: toolchain paths differ by host (/usr/bin/npm vs
+#: /opt/homebrew/bin/npm).
+_SHELL_NAMES = frozenset(
+    {"sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "csh", "tcsh", "fish", "busybox"}
+    | {"cmd", "powershell", "pwsh"}
+)
+
+
+def _program_name(token: object) -> str:
+    words = Path(str(token)).name.split()
+    return Path(words[0]).stem.lower() if words else ""
+
+
+def _assert_no_operator_command(cmd, steps) -> None:
+    """Fail when the runner command or a step could run the declared repair command.
+
+    The substring checks read the argv ignoring only a word written wholly inside the test's temp or checkout path:
+    the temp and checkout paths in it can contain any word, "repair" and
+    "/bin/sh" included.
+    """
+    for argv in (cmd, *(s["argv"] for s in steps)):
+        for word in ("KIROCREW_DEVFLEET_NPM_AUTH_REPAIR", "npm_auth_repair", "/bin/sh"):
+            assert not mentions(argv, word), argv
+        assert not any(_program_name(arg) in _SHELL_NAMES for arg in argv), argv
     for s in steps:
-        assert "/bin/sh" not in " ".join(map(str, s["argv"])), s["argv"]
-        assert not any("repair" in str(v) for v in s.get("env", {}).values()), s
+        env = s.get("env", {})
+        assert not any("REPAIR" in key for key in env), s
+        assert not any(mentions([value], "repair") for value in env.values()), s
+
+
+def _runner_cmd() -> list[str]:
+    runner_dir = Path(tempfile.gettempdir()) / "kirocrew-sync-runner-x"
+    return [
+        sys.executable,
+        str(runner_dir / "sync_runner.py"),
+        str(runner_dir / "steps.json"),
+        _SYNC_REPO,
+    ]
+
+
+def _git_step(*, argv=None, env=None) -> dict:
+    return {
+        "label": "Pull",
+        "argv": argv or ["/usr/bin/git", "fetch", "origin"],
+        "env": env or {"LANG": "C.UTF-8"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("cmd_extra", "step"),
+    [
+        pytest.param(["/bin/sh"], _git_step(), id="cmd-bin-sh"),
+        pytest.param([], _git_step(argv=["/bin/sh", "-c", "true"]), id="step-bin-sh"),
+        pytest.param([], _git_step(argv=["/usr/bin/sh", "-c", "true"]), id="step-usr-bin-sh"),
+        pytest.param([], _git_step(argv=["/bin/sh -c true"]), id="step-one-token"),
+        pytest.param(
+            [], _git_step(argv=[str(Path(sys.executable).parent / "sh")]), id="step-venv-bin-sh"
+        ),
+        pytest.param([], _git_step(argv=["/usr/bin/bash", "-c", "true"]), id="step-bash"),
+        pytest.param([], _git_step(argv=["dash", "-c", "true"]), id="step-bare-dash"),
+        pytest.param(["--hook=npm_auth_repair"], _git_step(), id="cmd-repair-name"),
+        pytest.param(
+            ["KIROCREW_DEVFLEET_NPM_AUTH_REPAIR=/bin/sh -c true"], _git_step(), id="cmd-env-assign"
+        ),
+        pytest.param(
+            [], _git_step(env={"KIROCREW_DEVFLEET_NPM_AUTH_REPAIR": "x"}), id="env-repair-key"
+        ),
+        pytest.param([], _git_step(env={"HOOK": "/opt/fix/npm-repair.sh"}), id="env-repair-value"),
+    ],
+)
+def test_the_operator_command_check_still_rejects(cmd_extra, step):
+    """Every shape the joined-substring check rejected is still rejected."""
+    with pytest.raises(AssertionError):
+        _assert_no_operator_command([*_runner_cmd(), *cmd_extra], [step])
+
+
+@pytest.mark.parametrize("interpreter", ["/usr/bin/python3", "/bin/python3"])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["/usr/bin/sh -c /usr/bin/true"], id="two-paths-one-token"),
+        pytest.param(["/usr/bin/sh;true"], id="semicolon"),
+        pytest.param(["X=/usr/bin/sh:/opt"], id="path-list"),
+        pytest.param(["/bin/sh;true"], id="bin-semicolon"),
+    ],
+)
+def test_the_operator_command_check_rejects_a_shell_beside_a_system_python(
+    monkeypatch, interpreter, argv
+):
+    """A system interpreter's directory is not a host root the check may skip."""
+    monkeypatch.setattr(sys, "executable", interpreter)
+    monkeypatch.setattr(sys, "prefix", str(Path(interpreter).parent.parent))
+    with pytest.raises(AssertionError):
+        _assert_no_operator_command(_runner_cmd(), [_git_step(argv=argv)])
+
+
+@pytest.mark.parametrize("temp_root", ["/bin", "/usr/bin"])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["/usr/bin/sh -c /usr/bin/true"], id="two-paths-one-token"),
+        pytest.param(["/usr/bin/sh;true"], id="semicolon"),
+        pytest.param(["X=/usr/bin/sh:/opt"], id="path-list"),
+        pytest.param(["/bin/sh;true"], id="bin-semicolon"),
+    ],
+)
+def test_the_operator_command_check_rejects_a_shell_under_a_system_temp_dir(
+    monkeypatch, temp_root, argv
+):
+    """A temp directory that is a system directory is not a root the check may skip."""
+    monkeypatch.setattr(tempfile, "tempdir", temp_root)
+    with pytest.raises(AssertionError):
+        _assert_no_operator_command(_runner_cmd(), [_git_step(argv=argv)])
+
+
+#: Host layouts the superset tests run under: the interpreter and prefix, and the
+#: temp directory. All are fixed paths with no trap word in them, so the real
+#: host's temp and checkout names cannot decide the verdict.
+_HOST_LAYOUTS = [
+    pytest.param(exe, prefix, temp, id=f"{name}-temp-{temp}")
+    for name, exe, prefix in (
+        ("venv", "/opt/kc-venv/bin/python", "/opt/kc-venv"),
+        ("usr-bin-python", "/usr/bin/python3", "/usr"),
+        ("bin-python", "/bin/python3", "/usr"),
+    )
+    for temp in ("/opt/kc-temp", "/bin", "/usr/bin")
+]
+
+
+def _use_host_layout(monkeypatch, exe, prefix, temp) -> None:
+    monkeypatch.setattr(sys, "executable", exe)
+    monkeypatch.setattr(sys, "prefix", prefix)
+    monkeypatch.setattr(tempfile, "tempdir", temp)
+
+
+def _main_rejects_operator_command(cmd, steps) -> bool:
+    """The check as it is on main, kept here as the floor the rewritten one must meet."""
+    flat = " ".join(map(str, cmd))
+    if any(w in flat for w in ("KIROCREW_DEVFLEET_NPM_AUTH_REPAIR", "npm_auth_repair", "/bin/sh")):
+        return True
+    for s in steps:
+        if "/bin/sh" in " ".join(map(str, s["argv"])):
+            return True
+        if any("repair" in str(v) for v in s.get("env", {}).values()):
+            return True
+    return False
+
+
+def _shell_tokens() -> list[str]:
+    venv_sh = str(Path(sys.executable).parent / "sh")
+    return [
+        "/bin/sh",
+        "/usr/bin/sh",
+        "/usr/bin/sh -c /usr/bin/true",
+        "/usr/bin/sh;true",
+        "X=/usr/bin/sh:/opt",
+        "/bin/sh;true",
+        "/bin/sh -c true",
+        "/usr/local/bin/sh",
+        venv_sh,
+        venv_sh + ";x",
+        str(Path(tempfile.gettempdir()) / "bin" / "sh") + ";x",
+    ]
+
+
+def _operator_cases():
+    cases = [(_runner_cmd(), [_git_step()])]
+    for token in _shell_tokens():
+        cases.append((_runner_cmd(), [_git_step(argv=[token, "-c", "true"])]))
+        cases.append(([*_runner_cmd(), token], [_git_step()]))
+    for extra in ("--hook=npm_auth_repair", "KIROCREW_DEVFLEET_NPM_AUTH_REPAIR=/bin/sh -c true"):
+        cases.append(([*_runner_cmd(), extra], [_git_step()]))
+    for value in ("/opt/fix/npm-repair.sh", "/usr/repair/bin:/usr/bin", sys.prefix + "/repair"):
+        cases.append((_runner_cmd(), [_git_step(env={"HOOK": value})]))
+    return cases
+
+
+@pytest.mark.parametrize(("exe", "prefix", "temp"), _HOST_LAYOUTS)
+def test_the_operator_command_check_rejects_everything_main_rejects(monkeypatch, exe, prefix, temp):
+    """Every case main's check rejects, on every host layout, the rewritten one rejects too."""
+    _use_host_layout(monkeypatch, exe, prefix, temp)
+    looser = []
+    for cmd, steps in _operator_cases():
+        if not _main_rejects_operator_command(cmd, steps):
+            continue
+        try:
+            _assert_no_operator_command(cmd, steps)
+        except AssertionError:
+            continue
+        looser.append((cmd[len(_runner_cmd()) :], [s["argv"] for s in steps]))
+    assert not looser, looser
+
+
+def test_the_operator_command_check_ignores_words_in_host_paths(monkeypatch, tmp_path):
+    """A temp directory named after the words it looks for is not a repair command."""
+    trap = tmp_path / "npm_auth_repair-KIROCREW_DEVFLEET_NPM_AUTH_REPAIR" / "bin" / "sh"
+    trap.mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(trap))
+    _assert_no_operator_command(_runner_cmd(), [_git_step(env={"TMPDIR": str(trap)})])
 
 
 @pytest.mark.asyncio
@@ -538,24 +735,149 @@ async def test_preflight_runs_a_snapshot_not_the_editable_source(monkeypatch):
         if any("npm_preflight" in str(x) for x in a) and str(a[0]) == sys.executable
     ]
     assert probe, f"no preflight step in {argvs}"
-    argv = probe[0]
+    _assert_runs_a_snapshot(probe[0])
 
-    joined = " ".join(str(x) for x in argv)
-    assert "-c" not in argv, argv
-    assert "import" not in joined, (
+
+def _takes_code_or_module(option: str) -> bool:
+    """True for ``-c``/``-m`` alone or bundled after other short flags (``-Ic``)."""
+    return (
+        option.startswith("-") and not option.startswith("--") and bool(set(option[1:]) & set("cm"))
+    )
+
+
+def _assert_runs_a_snapshot(argv) -> None:
+    """Fail unless the probe runs the private snapshot by path, isolated.
+
+    The substring checks read the argv ignoring only a word written wholly inside the test's temp or checkout path:
+    the temp and checkout paths in it can contain any word, "import" included.
+    """
+    tokens = [str(x) for x in argv]
+    script = [token for token in tokens if token.endswith("npm_preflight.py")]
+    assert len(script) == 1, argv
+    interpreter_options = tokens[1 : tokens.index(script[0])]
+    assert "-c" not in tokens and "-m" not in tokens, argv
+    assert not any(_takes_code_or_module(option) for option in interpreter_options), argv
+    assert not mentions(tokens, "import") and not mentions(tokens, npm_preflight.__name__), (
         "the probe still imports the module; an editable install resolves that "
         "into the checkout being synced"
     )
-    # A script path, and NOT one inside the checkout.
-    script = [str(x) for x in argv if str(x).endswith("npm_preflight.py")]
-    assert len(script) == 1, argv
+    # The snapshot, and NOT the editable source or anything in the checkout.
+    path = Path(script[0]).resolve()
+    package_root = Path(kiro_crew.__file__).resolve().parent
+    assert not path.is_relative_to(package_root), f"{path} is the editable source itself"
+    assert not path.is_relative_to(Path(_SYNC_REPO).resolve()), f"{path} is in the synced checkout"
+    assert path.parent.name.startswith("kirocrew-npm-preflight-"), f"{path} is not the snapshot"
     assert (
-        "/src/kiro_crew/" not in script[0]
-    ), f"{script[0]} is the editable source itself, not a snapshot"
+        path.parent.parent == Path(tempfile.gettempdir()).resolve()
+    ), f"{path} is not the snapshot"
     # Isolated, with the flags ahead of the script path -- after it they would be
     # argv for the program and the protection would vanish silently.
-    assert argv.index("-I") < argv.index(script[0]), argv
-    assert argv.index("-X") < argv.index(script[0]), argv
+    assert tokens.index("-I") < tokens.index(script[0]), argv
+    assert tokens.index("-X") < tokens.index(script[0]), argv
+
+
+def _probe_argv(*, options=(), script=None, script_args=()) -> list[str]:
+    snapshot = Path(tempfile.gettempdir()) / "kirocrew-npm-preflight-x" / "npm_preflight.py"
+    return [
+        sys.executable,
+        "-I",
+        "-X",
+        "utf8",
+        *options,
+        str(script or snapshot),
+        "--repo",
+        _SYNC_REPO,
+        *script_args,
+    ]
+
+
+_DEV_FLEET_SOURCE = Path("src", "kiro_crew", "apps", "builtins", "dev_fleet", "npm_preflight.py")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "dash-c-snippet",
+        "bundled-Ic-import",
+        "dash-m-module",
+        "bundled-Im-module",
+        "import-in-a-script-arg",
+        "editable-source",
+        "synced-checkout",
+        "another-checkout",
+        "extra-old-preflight-arg",
+    ],
+)
+def test_the_snapshot_check_still_rejects(kind):
+    """Every shape the joined-substring check rejected is still rejected."""
+    module = npm_preflight.__name__
+    argv = {
+        "dash-c-snippet": lambda: _probe_argv(options=("-c", f"import {module}")),
+        "bundled-Ic-import": lambda: _probe_argv(options=("-Ic", f"import {module}")),
+        "dash-m-module": lambda: _probe_argv(options=("-m", module)),
+        "bundled-Im-module": lambda: _probe_argv(options=("-Im", module)),
+        "import-in-a-script-arg": lambda: _probe_argv(script_args=("--hook", "import os")),
+        "editable-source": lambda: _probe_argv(script=npm_preflight.__file__),
+        "synced-checkout": lambda: _probe_argv(script=Path(_SYNC_REPO) / _DEV_FLEET_SOURCE),
+        "another-checkout": lambda: _probe_argv(script=Path("/other/checkout") / _DEV_FLEET_SOURCE),
+        "extra-old-preflight-arg": lambda: _probe_argv(
+            script_args=("--with", "/opt/old_npm_preflight.py")
+        ),
+    }[kind]()
+    with pytest.raises(AssertionError):
+        _assert_runs_a_snapshot(argv)
+
+
+def _main_rejects_probe(argv) -> bool:
+    """The check as it is on main, kept here as the floor the rewritten one must meet."""
+    joined = " ".join(str(x) for x in argv)
+    if "-c" in argv or "import" in joined:
+        return True
+    script = [str(x) for x in argv if str(x).endswith("npm_preflight.py")]
+    if len(script) != 1 or "/src/kiro_crew/" in script[0]:
+        return True
+    return not (
+        argv.index("-I") < argv.index(script[0]) and argv.index("-X") < argv.index(script[0])
+    )
+
+
+def _probe_cases():
+    module = npm_preflight.__name__
+    return [
+        _probe_argv(),
+        _probe_argv(options=("-c", f"import {module}")),
+        _probe_argv(options=("-Ic", f"import {module}")),
+        _probe_argv(script_args=("--hook", "import os")),
+        _probe_argv(script_args=("--hook", "/usr/lib/import/x")),
+        _probe_argv(script_args=("--with", "/opt/old_npm_preflight.py")),
+        _probe_argv(script=npm_preflight.__file__),
+        _probe_argv(script=Path("/other/checkout") / _DEV_FLEET_SOURCE),
+        _probe_argv(script=Path(_SYNC_REPO) / _DEV_FLEET_SOURCE),
+    ]
+
+
+@pytest.mark.parametrize(("exe", "prefix", "temp"), _HOST_LAYOUTS)
+def test_the_snapshot_check_rejects_everything_main_rejects(monkeypatch, exe, prefix, temp):
+    """Every case main's check rejects, on every host layout, the rewritten one rejects too."""
+    _use_host_layout(monkeypatch, exe, prefix, temp)
+    looser = []
+    for argv in _probe_cases():
+        if not _main_rejects_probe(argv):
+            continue
+        try:
+            _assert_runs_a_snapshot(argv)
+        except AssertionError:
+            continue
+        looser.append(argv)
+    assert not looser, looser
+
+
+def test_the_snapshot_check_ignores_words_in_host_paths(monkeypatch, tmp_path):
+    """A temp directory holding "import" and "src/kiro_crew" is still the snapshot's."""
+    trap = tmp_path / "bootimport" / "src" / "kiro_crew"
+    trap.mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(trap))
+    _assert_runs_a_snapshot(_probe_argv())
 
 
 @pytest.mark.asyncio
@@ -695,3 +1017,33 @@ async def test_every_stash_presence_gate_uses_lexists(monkeypatch):
         "os.path.exists(backup)",
     ):
         assert bad not in src, f"{bad} follows symlinks; use lexists"
+
+
+@pytest.mark.parametrize("where", ["temp", "checkout"])
+def test_the_operator_command_check_rejects_a_root_split_across_two_elements(monkeypatch, where):
+    """A root spelled across two argv elements hides nothing main's check rejects."""
+    _use_host_layout(monkeypatch, "/opt/kc-venv/bin/python", "/opt/kc-venv", "/opt/kc-temp")
+    use_split_root(monkeypatch, where)
+    split = split_root_elements()
+    # Main reads the repair words in the runner command only, so the split goes there.
+    cases = [([*_runner_cmd(), *split], [_git_step()])]
+    looser = []
+    for cmd, steps in cases:
+        assert _main_rejects_operator_command(cmd, steps), cmd
+        try:
+            _assert_no_operator_command(cmd, steps)
+        except AssertionError:
+            continue
+        looser.append((cmd, steps))
+    assert not looser, looser
+
+
+@pytest.mark.parametrize("where", ["temp", "checkout"])
+def test_the_snapshot_check_rejects_a_root_split_across_two_elements(monkeypatch, where):
+    """A root spelled across two argv elements hides nothing main's check rejects."""
+    _use_host_layout(monkeypatch, "/opt/kc-venv/bin/python", "/opt/kc-venv", "/opt/kc-temp")
+    use_split_root(monkeypatch, where)
+    argv = _probe_argv(script_args=tuple(split_root_elements()))
+    assert _main_rejects_probe(argv), argv
+    with pytest.raises(AssertionError):
+        _assert_runs_a_snapshot(argv)

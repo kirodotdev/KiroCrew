@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import functools
 import re
+import subprocess
 import sys
 from collections.abc import Iterable
 from pathlib import Path
@@ -32,6 +33,8 @@ import source_corpus
 import test_campaign_facades_base_public_names as base_names
 
 from kiro_crew import _facade_mirror, portability
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_portability_facade")
 
@@ -277,8 +280,7 @@ def test_the_owners_are_every_portability_sibling() -> None:
     )
     # ``portability_stream`` is a sibling but not an owner: it builds the export archive,
     # reads every portability name as ``portability.<name>`` at call time and is
-    # re-exported by the facade at its foot, so it uses the facade instead of holding
-    # a part of it.
+    # re-exported by the facade, so it uses the facade instead of holding a part of it.
     assert siblings == sorted([*OWNERS, "kiro_crew.portability_stream"])
 
 
@@ -513,3 +515,82 @@ def test_the_inventory_check_accepts_a_planted_import_the_code_reads() -> None:
     """A new import that code in the module reads is accounted for, not refused."""
     planted = _source(portability) + "\nimport pickle\n_PROTOCOL = pickle.HIGHEST_PROTOCOL\n"
     assert unexpected_imports(planted, _owner_names()) == []
+
+
+# --------------------------------------------------------------------------- #
+# A first import
+# --------------------------------------------------------------------------- #
+
+
+def _family_modules() -> list[str]:
+    """The facade and every ``portability_*`` module beside it, read from disk so a new
+    one is swept."""
+    assert portability.__file__ is not None
+    folder = Path(portability.__file__).parent
+    siblings = sorted(f"kiro_crew.{path.stem}" for path in folder.glob("portability_*.py"))
+    return [FACADE, *siblings]
+
+
+_FAMILY_MODULES = _family_modules()
+
+#: Imports one module as the child's first project import and says whether that loaded
+#: the facade.
+_FIRST_IMPORT_PROBE = (
+    "import importlib, sys\n"
+    "importlib.import_module(sys.argv[1])\n"
+    "print('kiro_crew.portability' in sys.modules)\n"
+)
+
+#: Imports only ``portability_stream``, plans an export, and says whether the facade was
+#: loaded after the import and after the call.
+_STREAM_FIRST_PLAN_PROBE = (
+    "import sys\n"
+    "from kiro_crew import portability_stream\n"
+    "after_import = 'kiro_crew.portability' in sys.modules\n"
+    "plan = portability_stream.plan_export()\n"
+    "print(after_import, 'kiro_crew.portability' in sys.modules, type(plan).__name__)\n"
+)
+
+
+def _run_child(probe_argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Run a probe in a fresh interpreter: this process imported the family long ago."""
+    return subprocess.run(
+        [sys.executable, "-c", *probe_argv],
+        capture_output=True,
+        cwd=cwd,
+        timeout=FALLBACK_TIMEOUT_SECS,
+        **UTF8_TEXT,
+    )
+
+
+def test_the_first_import_sweep_covers_the_facade_and_every_sibling() -> None:
+    assert {FACADE, *OWNERS, "kiro_crew.portability_stream"} <= set(_FAMILY_MODULES)
+
+
+@pytest.mark.parametrize("module", _FAMILY_MODULES)
+def test_a_family_module_imported_first_leaves_the_facade_to_its_own_import(
+    module: str, tmp_path: Path
+) -> None:
+    """Each module of the family imports first in a fresh interpreter, and only an import
+    of the facade loads the facade.
+
+    The facade imports every other member, so a member that imports the facade while it
+    loads hands the facade a half-built module: the facade's re-export of
+    ``portability_stream``'s names then reads names that module has not defined yet and
+    stops with a circular-import ``ImportError``. A script or a single test that imports
+    such a member first is where it shows.
+    """
+    result = _run_child([_FIRST_IMPORT_PROBE, module], tmp_path)
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    facade_loaded = "True" if module == FACADE else "False"
+    assert result.stdout.split()[-1:] == [facade_loaded]
+
+
+def test_an_export_plans_when_portability_stream_is_the_only_import(tmp_path: Path) -> None:
+    """The builders look the facade up when they run, so a process that imported only
+    ``portability_stream`` can call one, and the call loads the facade."""
+    result = _run_child([_STREAM_FIRST_PLAN_PROBE], tmp_path)
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.split()[-3:] == ["False", "True", "ExportPlan"]

@@ -1,4 +1,4 @@
-"""The ``tasks`` suite of ``kirocrew eval run``: real coding cases, each run unattended.
+"""The ``tasks`` suite of ``kirocrew eval run``: coding and report cases, each run unattended.
 
 One code path for every tier (rfc-builtin-eval.md §3.3): build the case's repo
 with a local origin, start the arm on the seed inside a fresh eval home, sample
@@ -16,7 +16,7 @@ arm's gateway is stopped only after the final check has run, so a server the
 agent started is still alive while it is judged.
 
 POSIX only in this version: the home check reads the password database and the
-cases build with ``sh``. Windows is refused at preflight.
+cases build with ``sh``. Windows is refused at preflight and by ``--check``.
 """
 
 from __future__ import annotations
@@ -36,7 +36,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from kiro_crew import platform_compat
+from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.eval.arms import ARMS, Arm, ArmOutcome, Caps, NotBuiltArm, operator_kiro_cli
+from kiro_crew.user_json import loads_user_json
 
 #: Per-tier limits and weekly runs per case (§3.1): timeout, credit and USD caps, k.
 TIERS: dict[str, dict[str, float]] = {
@@ -60,6 +63,11 @@ GATEWAY_READY_SECS = 180.0
 #: Credential directories the eval user's own home must not hold (§4.1), besides
 #: every path the sandbox hides as a credential (``credential_paths``).
 CREDENTIAL_DIRS = (".aws", ".ssh", ".config/gh", ".kube")
+#: What a case asks for. ``code``: a commit on ``trunk``, judged on the origin.
+#: ``report``: files written in the repo (``outputs``), judged on a copy of them.
+CASE_KINDS = ("code", "report")
+#: Bytes one declared output of a report case may hold; a larger one is not copied.
+OUTPUT_MAX_BYTES = 1_000_000
 
 
 def credential_paths() -> tuple[str, ...]:
@@ -120,6 +128,9 @@ class Case:
     usd: float
     tools: list[str]
     path: Path
+    kind: str = "code"
+    #: For a report case: the repo-relative files the hidden check reads.
+    outputs: list[str] = field(default_factory=list)
 
     def caps(self) -> Caps:
         tier = TIERS[self.tier]
@@ -133,7 +144,7 @@ class Case:
 def load_case(path: Path) -> Case:
     """Read and check ``path/case.json`` and the files the runner needs beside it."""
     try:
-        data = json.loads((path / "case.json").read_text(encoding="utf-8"))
+        data = loads_user_json((path / "case.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise CaseError(f"{path.name}: unreadable case.json: {exc}") from None
     if not isinstance(data, dict):
@@ -152,8 +163,16 @@ def load_case(path: Path) -> Case:
         raise CaseError(
             f"{path.name}: a seed may not open with / or @ (the headless CLI refuses it)"
         )
-    if data.get("kind") != "code":
-        raise CaseError(f"{path.name}: only kind 'code' is supported")
+    kind = data.get("kind")
+    if kind not in CASE_KINDS:
+        raise CaseError(f"{path.name}: only kind {' or '.join(map(repr, CASE_KINDS))} is supported")
+    outputs = data.get("outputs") or []
+    if kind == "report" and not (
+        isinstance(outputs, list) and outputs and all(map(_plain_relative, outputs))
+    ):
+        raise CaseError(
+            f"{path.name}: a report case needs outputs, a list of plain repo-relative paths"
+        )
     spend = data.get("spend_cap") or {}
     try:
         case = Case(
@@ -166,6 +185,8 @@ def load_case(path: Path) -> Case:
             usd=float(spend["usd"]),
             tools=[str(t) for t in data.get("tools") or _DEFAULT_TOOLS],
             path=path,
+            kind=kind,
+            outputs=list(outputs) if kind == "report" else [],
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise CaseError(f"{path.name}: missing or bad field: {exc}") from None
@@ -180,6 +201,21 @@ def load_case(path: Path) -> Case:
         if not (path / needed).exists():
             raise CaseError(f"{path.name}: {needed} is missing")
     return case
+
+
+def _plain_relative(value: object) -> bool:
+    """Whether *value* is a ``/``-separated relative path with no empty, ``.`` or ``..`` part.
+
+    Case paths are POSIX by contract (the suite runs on POSIX only), so they are
+    read as ``PurePosixPath``; a path it would normalize (``a//b``, ``./a``) is refused.
+    """
+    from pathlib import PurePosixPath
+
+    if not isinstance(value, str) or not value or "\\" in value or "\0" in value:
+        return False
+    path = PurePosixPath(value)
+    parts = path.parts  # empty for "."
+    return str(path) == value and bool(parts) and not path.is_absolute() and ".." not in parts
 
 
 def find_cases(suite_dir: Path, tier: str, ids: list[str]) -> list[Case]:
@@ -216,14 +252,79 @@ def build_repo(case: Case, repo: Path, origin: Path) -> None:
 
 
 def run_check(case: Case, origin: Path) -> dict[str, Any]:
-    """Run the case's hidden check on *origin*'s task branch; its JSON verdict.
+    """Run the case's hidden check on *origin*; its JSON verdict.
 
-    The check imports the agent's code, so it runs in a process group of its own,
-    and that whole group is killed when the check ends, times out or raises: a
-    process the submitted code started does not outlive the check.
+    *origin* is the local origin whose task branch a code case is judged on, or,
+    for a report case, the directory :func:`copy_outputs` filled.
+    A code case's check imports the agent's code, so it runs in a process group of
+    its own, and that whole group is killed when the check ends, times out or
+    raises: a process the submitted code started does not outlive the check.
     """
     with tempfile.TemporaryDirectory(prefix="eval-pyc-") as pyc:
         return _run_check(case, origin, pyc)
+
+
+def copy_outputs(case: Case, repo: Path, dest: Path) -> list[str]:
+    """Copy a report case's declared outputs from *repo* into *dest*; a note per one skipped.
+
+    The agent owns *repo* and the runner works outside the sandbox, so no link is
+    followed (each path part is opened with ``O_NOFOLLOW``), only a regular file is
+    read (a FIFO cannot stall the copy), and at most :data:`OUTPUT_MAX_BYTES` of it.
+    A skipped output is simply absent in *dest*, and the check fails on that.
+    """
+    notes: list[str] = []
+    for rel in case.outputs:
+        data = _read_regular_file(repo, rel)
+        if data is None:
+            notes.append(f"{rel}: missing, a link, or not a regular file")
+        elif len(data) > OUTPUT_MAX_BYTES:
+            notes.append(f"{rel}: larger than {OUTPUT_MAX_BYTES} bytes")
+        else:
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    return notes
+
+
+def _read_regular_file(root: Path, rel: str) -> bytes | None:
+    """Up to ``OUTPUT_MAX_BYTES + 1`` bytes of ``root/rel``, never through a link; None if absent."""
+    import stat
+
+    nofollow = os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        from pathlib import PurePosixPath
+
+        *dirs, name = PurePosixPath(rel).parts
+        for part in dirs:
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | nofollow, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        file_fd = os.open(name, os.O_RDONLY | nofollow, dir_fd=fd)
+        try:
+            if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+                return None
+            return bounded_read_fd(file_fd, OUTPUT_MAX_BYTES + 1)
+        finally:
+            os.close(file_fd)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def judge(case: Case, repo: Path, origin: Path) -> dict[str, Any]:
+    """The hidden check for what the run left: *origin*'s task branch, or *repo*'s outputs."""
+    if case.kind != "report":
+        return run_check(case, origin)
+    with tempfile.TemporaryDirectory(prefix="eval-outputs-") as tmp:
+        notes = copy_outputs(case, repo, Path(tmp))
+        verdict = run_check(case, Path(tmp))
+    verdict["notes"] = [*notes, *verdict.get("notes", [])]
+    return verdict
 
 
 def _run_check(case: Case, origin: Path, pyc: str) -> dict[str, Any]:
@@ -326,13 +427,15 @@ def sync_task_branch(repo: Path, origin: Path) -> bool:
 def _synced_check(case: Case, dirs: RunDirs) -> dict[str, Any]:
     """The hidden check on the run's origin, once the agent's task branch is synced to it.
 
-    A sync that fails (the agent removed or broke ``trunk``) fails the check: the
-    origin may still hold an earlier sample's commit, which is not what the run left.
+    For a code case, a sync that fails (the agent removed or broke ``trunk``) fails
+    the check: the origin may still hold an earlier sample's commit, which is not
+    what the run left. A report case is judged on its outputs in the repo, and the
+    sync only keeps the run record's view of the branch current.
     """
-    if not sync_task_branch(dirs.repo, dirs.origin):
+    if not sync_task_branch(dirs.repo, dirs.origin) and case.kind != "report":
         note = f"the repo's {TASK_BRANCH} could not be synced to the local origin"
         return {"pass": False, "parts": {}, "counters": {}, "notes": [note]}
-    return run_check(case, dirs.origin)
+    return judge(case, dirs.repo, dirs.origin)
 
 
 def check_cases(cases: list[Case]) -> list[str]:
@@ -347,10 +450,10 @@ def check_cases(cases: list[Case]) -> list[str]:
             repo, origin = Path(tmp) / "repo", Path(tmp) / "origin.git"
             try:
                 build_repo(case, repo, origin)
-                if run_check(case, origin)["pass"]:
+                if judge(case, repo, origin)["pass"]:
                     problems.append(f"{case.id}: the hidden check passes on the untouched base")
                 apply_reference(case, repo, origin)
-                after = run_check(case, origin)
+                after = judge(case, repo, origin)
                 if not after["pass"]:
                     problems.append(
                         f"{case.id}: the hidden check fails on the reference: {after['notes']}"
@@ -361,10 +464,18 @@ def check_cases(cases: list[Case]) -> list[str]:
 
 
 # ---------- preflight ----------
+def platform_refusal() -> str:
+    """Why this platform cannot run the suite, ``--check`` included; empty on POSIX."""
+    if os.name != "posix":
+        return "kirocrew eval run --suite tasks runs on Linux and macOS only"
+    return ""
+
+
 def preflight(arms: list[Arm], env: dict[str, str]) -> list[str]:
     """Every reason the batch must not start (§4.1, §10); empty when it may."""
-    if os.name != "posix":
-        return ["kirocrew eval run --suite tasks runs on Linux and macOS only"]
+    refusal = platform_refusal()
+    if refusal:
+        return [refusal]
     if any(arm.operator_credentials for arm in arms):
         return _operator_refusals(arms, env)
     reasons = list(_home_refusals())
@@ -453,16 +564,27 @@ class RunDirs:
     repo: Path = field(init=False)
     origin: Path = field(init=False)
     out: Path = field(init=False)
+    #: A Crew gateway's ACP frame recording: read for prompt hashes, never copied out.
+    frames: Path = field(init=False)
 
     def __post_init__(self) -> None:
+        from kiro_crew.config.paths import isolated_agents_dir
         from kiro_crew.owner_only_files import mkdirs_owner_only
 
-        for name in ("home", "crew", "kiro", "tmp", "out"):
+        for name in ("home", "crew", "tmp", "out", "frames"):
             path = self.root / name
             if path.exists():
                 raise FileExistsError(path)  # a run directory is always fresh
             mkdirs_owner_only(path)
             setattr(self, name, path)
+        # KIRO_HOME is the one place under the data home whose agents dir the
+        # gateway counts as its own. Anywhere else, a gateway running from a
+        # linked git worktree refuses to write its agent specs, and every
+        # conductor chat is refused for want of its agent. ``settings/`` exists
+        # up front, as for a pod: a sandboxed kiro-cli locks a file there and
+        # does not create the folder itself.
+        self.kiro = isolated_agents_dir(self.crew).parent
+        mkdirs_owner_only(self.kiro / "settings")
         self.repo = self.root / "repo"
         self.origin = self.root / "origin.git"
 
@@ -758,14 +880,22 @@ def run_one(
     env = run_env(dirs, arm, source_env)
     gateway: subprocess.Popen[bytes] | None = None
     ran: ArmRun | None = None
+    base_sha: str | None = None
+    arm_started: float | None = None
     try:
         build_repo(case, dirs.repo, dirs.origin)
+        base_sha = _origin_git(dirs, "rev-parse", f"refs/heads/{TASK_BRANCH}")
         if arm.needs_gateway:
             write_crew_config(dirs)
+            # Set here, not inherited: run_env drops the operator's KIROCREW_* values.
+            # The first splits each turn's first-byte time into gateway.log; the second
+            # records the prompts as sent, read only for hashes (_first_prompts).
+            env.update(KIROCREW_TURN_TIMING="1", KIROCREW_ACP_RECORD_FRAMES=str(dirs.frames))
             gateway, port = start_gateway(dirs, env)
             env["KIROCREW_PORT"] = str(port)
         seed = case.seed.replace("{repo}", str(dirs.repo))
         argv = arm.argv(seed, str(dirs.repo), caps, model, case.tools)
+        arm_started = time.time()
         ran = drive_arm(
             argv, dirs, env, caps.timeout_s, lambda: bool(_synced_check(case, dirs)["pass"])
         )
@@ -776,6 +906,7 @@ def run_one(
             outcome.status = "timeout"
         if arm.needs_gateway:
             _copy_transcript(ran.stdout, dirs)
+            outcome.models = _served_models(dirs.out)
         verdict, why = score(outcome, check, ran.wall_s, caps, audit_run(dirs, suite_dir))
         if ran.first_pass_s is not None:
             first_pass = ran.first_pass_s
@@ -801,6 +932,7 @@ def run_one(
             ),
             check=check,
             agent=outcome.agent,
+            served_models=outcome.models,
         )
     except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError) as exc:
         record.update(
@@ -816,6 +948,11 @@ def run_one(
         if gateway is not None:
             stop_process(gateway)
         try:
+            # Read before the run directory is deleted, and after the gateway stopped,
+            # so its log and frame recording are flushed.
+            record.update(_task_branch_state(dirs, base_sha, arm_started))
+            if arm.needs_gateway:
+                record.update(_crew_run_state(dirs))
             _copy_out(dirs, out_dir / "runs" / run_id)
         finally:
             shutil.rmtree(dirs.root, ignore_errors=True)
@@ -843,7 +980,7 @@ def _copy_transcript(stdout: str, dirs: RunDirs) -> None:
         # destination is replaced, never followed.
         tmp = dirs.out / f".transcript.{uuid.uuid4().hex}"
         shutil.copyfile(path, tmp)
-        os.replace(tmp, dirs.out / "transcript.jsonl")
+        replace_with_retry(tmp, dirs.out / "transcript.jsonl")
     if dirs.out.is_symlink():
         return
     # Copied into a directory made here and then renamed into place, never merged into
@@ -862,9 +999,217 @@ def _copy_transcript(stdout: str, dirs: RunDirs) -> None:
             dest.unlink()
         elif dest.is_dir():
             shutil.rmtree(dest)
-        os.replace(staged, dest)
+        replace_with_retry(staged, dest)
     except (shutil.Error, OSError):
         shutil.rmtree(staged, ignore_errors=True)  # no partial copy is left behind
+
+
+#: Characters of ``git show --stat`` and of ``git status --short`` a record keeps.
+_GIT_STATE_CHARS = 8000
+#: ``turn_timing`` lines a record keeps from its gateway log.
+_TURN_TIMING_LINES = 500
+
+
+def _origin_git(dirs: RunDirs, *args: str, env: dict[str, str] | None = None) -> str | None:
+    """Run git on the run's own origin; its stdout, or None when it fails.
+
+    Never on the agent's ``.git``: its config can name a command (``core.fsmonitor``,
+    a filter driver, a hook), and the runner runs outside the sandbox. Hooks and
+    fsmonitor are off here too. The origin is the case build's, though code that
+    runs unsandboxed as the eval user (the hidden check imports the submission)
+    could still edit it; that is the same user boundary as the check itself.
+    """
+    argv = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+    argv += ["--git-dir", str(dirs.origin), *args]
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            env=env or _base_env(),
+            timeout=BUILD_TIMEOUT_SECS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # rstrip only: a status line's first column is a space.
+    return proc.stdout.rstrip() if proc.returncode == 0 else None
+
+
+def _task_branch_state(
+    dirs: RunDirs, base_sha: str | None, arm_started: float | None
+) -> dict[str, Any]:
+    """What the run left on its task branch, read from the origin the check judged.
+
+    ``commit_done_s``: the branch tip's commit time minus the arm's start, or None
+    when the tip is still the base (no commit). Git keeps whole seconds, and the
+    agent sets the commit date, so it is a measure, never a verdict.
+    ``git_show_stat``: ``git show --stat`` of the tip. ``git_status_short``: the
+    repo's files against that tip, through a throwaway index, so untracked build
+    output and uncommitted edits show; its first column is always blank.
+    """
+    ref = f"refs/heads/{TASK_BRANCH}"
+    tip = _origin_git(dirs, "rev-parse", ref)
+    commit_done_s = None
+    if tip and base_sha and tip != base_sha and arm_started is not None:
+        stamp = _origin_git(dirs, "log", "-1", "--format=%ct", ref)
+        if stamp and stamp.isdigit():
+            commit_done_s = round(max(0.0, int(stamp) - arm_started), 1)
+    stat = _origin_git(dirs, "show", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", ref)
+    status = None
+    if tip and dirs.repo.is_dir():
+        with tempfile.TemporaryDirectory(prefix="eval-index-") as tmp:
+            env = {**_base_env(), "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            if _origin_git(dirs, "read-tree", tip, env=env) is not None:
+                status = _origin_git(
+                    dirs,
+                    "--work-tree",
+                    str(dirs.repo),
+                    "status",
+                    "--short",
+                    "--ignore-submodules=all",
+                    env=env,
+                )
+    return {
+        "commit_done_s": commit_done_s,
+        "git_show_stat": None if stat is None else stat[:_GIT_STATE_CHARS],
+        "git_status_short": None if status is None else status[:_GIT_STATE_CHARS],
+    }
+
+
+def _crew_run_state(dirs: RunDirs) -> dict[str, Any]:
+    """A Crew run's prompt hashes and per-turn first-byte timing.
+
+    Hashes only, never prompt text: under ``--use-operator-credentials`` a prompt
+    carries the operator's memory. ``spec_prompt_sha256``: each agent spec's system
+    prompt in the run's ``KIRO_HOME``. ``first_prompts``: per ACP session, the
+    first prompt as the frame recorder kept it (secrets and the home path already
+    scrubbed) and whether it holds a ``[TOOL NAMES]`` block. ``turn_timing``: the
+    gateway's ``turn_timing`` lines, one field map per line.
+    ``first_prompts`` is null if the Linux-only recorder wrote nothing (e.g. on
+    macOS); ``tool_names`` is null if redaction leaves the block's presence unknown.
+    """
+    return {
+        "spec_prompt_sha256": _spec_prompt_hashes(dirs),
+        "first_prompts": _first_prompts(dirs.frames),
+        "turn_timing": _turn_timing(dirs.crew),
+    }
+
+
+def _sha256(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _jsonl_objects(path: Path) -> list[dict[str, Any]]:
+    """The JSON objects in *path*, one per line; none for a link or an unreadable file."""
+    from kiro_crew.eval.arms import _json_line
+
+    if path.is_symlink() or not path.is_file():
+        return []
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [obj for obj in map(_json_line, text.splitlines()) if obj is not None]
+
+
+def _served_models(out: Path) -> list[str]:
+    """Every model a Crew turn's footer names (``meta.turn_stats.model``), sorted.
+
+    Read from the transcripts copied into *out*: the root chat and, for a conductor,
+    each worker chat.
+    """
+    models: set[str] = set()
+    paths = [out / "transcript.jsonl"]
+    crew = out / "crew"
+    if crew.is_dir() and not crew.is_symlink():
+        paths += sorted(crew.rglob("*.jsonl"))
+    for path in paths:
+        for row in _jsonl_objects(path):
+            meta = row.get("meta")
+            stats = meta.get("turn_stats") if isinstance(meta, dict) else None
+            model = stats.get("model") if isinstance(stats, dict) else None
+            if isinstance(model, str) and model:
+                models.add(model)
+    return sorted(models)
+
+
+def _spec_prompt_hashes(dirs: RunDirs) -> dict[str, str]:
+    """Agent name -> sha256 of its spec's ``prompt``, for each spec the run's gateway wrote."""
+    hashes: dict[str, str] = {}
+    for path in sorted((dirs.kiro / "agents").glob("*.json")):
+        if path.is_symlink():
+            continue
+        try:
+            spec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        prompt = spec.get("prompt") if isinstance(spec, dict) else None
+        if isinstance(prompt, str):
+            hashes[path.stem] = _sha256(prompt)
+    return hashes
+
+
+def _first_prompts(frames: Path) -> list[dict[str, Any]] | None:
+    """Per ACP session, its first ``session/prompt``: sha256 and a ``[TOOL NAMES]`` flag.
+
+    The flag is :func:`~kiro_crew.context_blocks.split_blocks`'s ``tool_names`` block,
+    so a rule that only mentions ``[TOOL NAMES]`` mid-line does not count.
+    """
+    from kiro_crew.context_blocks import split_blocks
+
+    paths = sorted(frames.glob("*.out.jsonl"))
+    if not paths:
+        return None
+    firsts: dict[str, dict[str, Any]] = {}
+    for path in paths:
+        for frame in _jsonl_objects(path):
+            params = frame.get("params")
+            if frame.get("method") != "session/prompt" or not isinstance(params, dict):
+                continue
+            session = str(params.get("sessionId") or "")
+            if session in firsts:
+                continue
+            blocks = params.get("prompt")
+            texts = [
+                b["text"]
+                for b in (blocks if isinstance(blocks, list) else [])
+                if isinstance(b, dict) and isinstance(b.get("text"), str)
+            ]
+            text = "".join(texts)
+            tool_names: bool | None = "tool_names" in split_blocks(text)
+            if not tool_names and "[REDACTED: credential]" in texts:
+                tool_names = None
+            firsts[session] = {
+                "session": session,
+                "sha256": _sha256(text),
+                "tool_names": tool_names,
+            }
+    return list(firsts.values())
+
+
+def _turn_timing(crew: Path) -> list[dict[str, str]]:
+    """The gateway log's ``turn_timing`` lines as field maps, oldest first (capped)."""
+    rows: list[dict[str, str]] = []
+    # The size rollover keeps gateway.log.1 (newest) to .3 (oldest) behind gateway.log.
+    for name in ("gateway.log.3", "gateway.log.2", "gateway.log.1", "gateway.log"):
+        path = crew / name
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            # "<time> INFO kiro_crew.turn_timing [PID n]: turn_timing k=v ..."
+            head, marker, rest = line.partition(": turn_timing ")
+            if marker and " kiro_crew.turn_timing " in head:
+                rows.append(dict(p.split("=", 1) for p in rest.split() if "=" in p))
+    return rows[-_TURN_TIMING_LINES:]
 
 
 def _copy_out(dirs: RunDirs, dest: Path) -> None:
@@ -897,7 +1242,7 @@ def _write_record(out_dir: Path, record: dict[str, Any]) -> dict[str, Any]:
     run_dir.mkdir(parents=True, exist_ok=True)
     tmp = run_dir / f".result.json.{uuid.uuid4().hex}"
     tmp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, run_dir / "result.json")
+    replace_with_retry(tmp, run_dir / "result.json")
     return record
 
 

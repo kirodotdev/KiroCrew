@@ -20,14 +20,31 @@ import time
 import unittest
 import unittest.mock
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import web
-from backend import routes
 from sage_lib import learning, store
 
+from kiro_crew.apps.builtins.code_review_sage.tests.backend_routes_helpers import (
+    _load_routes_module,
+)
 from kiro_crew.apps.builtins.code_review_sage.tests.fixtures import OwnerRequest
+
+#: This test's own copy of ``backend/routes.py``, bound by ``_fresh_routes``.
+routes: Any
+
+
+@pytest.fixture(autouse=True)
+def _fresh_routes():
+    """Give each test its own copy of ``backend/routes.py``, named inside the package.
+
+    The handlers keep process state on the module, so a fresh copy per test starts that
+    state empty and nothing one test leaves there reaches the next.
+    """
+    global routes
+    routes = _load_routes_module()
 
 
 def _pattern(title: str) -> dict:
@@ -53,16 +70,6 @@ class _Base(unittest.IsolatedAsyncioTestCase):
         self._old = os.environ.get("KIROCREW_HOME")
         os.environ["KIROCREW_HOME"] = self.tmp
         store.ensure_layout()
-        routes._CONSOLIDATING.clear()
-        routes._CONSOLIDATE_STATE.clear()
-        # Several endpoint tests patch ``asyncio.create_task`` with mocks, which
-        # ``_handle_consolidate`` registers in the module-global ``routes._TASKS``.
-        # Those non-awaitable handles would otherwise outlive the test and break a
-        # later test that ``asyncio.gather``s the registry. Snapshot and restore it
-        # so each test leaves ``_TASKS`` exactly as it found it.
-        _tasks_snapshot = set(routes._TASKS)
-        self.addCleanup(
-            lambda: (routes._TASKS.clear(), routes._TASKS.update(_tasks_snapshot)))
 
     def tearDown(self):
         if self._old is None:

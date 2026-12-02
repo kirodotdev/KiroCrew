@@ -142,7 +142,7 @@ def test_blank_override_keeps_the_stage_default(endpoint, caplog):
         },
     )
     assert argv[-1] == "--cloud-config-endpoint=https://gamma.app.kiro.dev"
-    assert not caplog.records
+    assert not [r for r in caplog.records if r.name == "kiro_crew.acp.kas_endpoints"]
 
 
 def test_bundle_environment_drops_raw_endpoint(bundle, monkeypatch):

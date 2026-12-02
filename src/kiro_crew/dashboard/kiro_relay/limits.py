@@ -88,6 +88,7 @@ _LOCAL_CREDENTIAL_EXACT = frozenset(
         "/api/auth/refresh",
         # Authenticated by the local secret (X-Local-Secret) for the CLI.
         "/api/logout",
+        "/api/logout/link",
         "/api/update/revalidate",
         # The secrets vault.
         "/api/secrets",
@@ -97,9 +98,6 @@ _LOCAL_CREDENTIAL_EXACT = frozenset(
         # own, after the relay session ends.
         "/api/webhooks/tokens",
     }
-    # A shipped built-in app's own credential mints, declared in its host grants
-    # (``relay_credential_paths``): exact paths under that app's own namespace.
-    | builtin_host_grants.relay_credential_paths()
 )
 #: Under these, every route manages a stored credential: the vault's entries and
 #: each webhook bearer.
@@ -181,7 +179,13 @@ def is_local_credential_path(path: str) -> bool:
     keeps them the machine owner's on every path, since a credential a teammate took
     away would survive their access being revoked.
     """
-    if (path.rstrip("/") or "/") in _LOCAL_CREDENTIAL_EXACT:
+    trimmed = path.rstrip("/") or "/"
+    if trimmed in _LOCAL_CREDENTIAL_EXACT:
+        return True
+    # A built-in app's own credential mints, declared in its host grants
+    # (``relay_credential_paths``), its frozen pin row's among them: read on each call,
+    # never at import, and closed while the frozen read fails.
+    if builtin_host_grants.is_relay_credential_path(trimmed):
         return True
     if path.startswith(_LOCAL_CREDENTIAL_PREFIXES) or _APP_TOKEN_EXCHANGE_RE.match(path):
         return True

@@ -267,6 +267,9 @@ export function CustomSoundsSection({ customTones, customFiles, volume, enabled,
     setUndoHint(null)
     setFailure(undo ? null : 'delete')
     setRemoved(undo ? { name: n, undo } : null)
+    // A refusal that named the sound limit or a taken name may have just been
+    // cured by this delete; the next click on Save sound checks again.
+    if (undo) { setHints([]); setNameHints([]) }
   }
 
   const undoRemove = () => {
@@ -368,8 +371,10 @@ export function CustomSoundsSection({ customTones, customFiles, volume, enabled,
         onAddFile={onAddFile}
         onChooseWhereItPlays={onChooseWhereItPlays}
         onSaved={n => {
-          // As for a tone sound: a sound saved under the deleted name replaces
-          // it, so its Undo would only be refused.
+          // As for a tone sound: a refused Undo's line ends with the next save,
+          // and a sound saved under the deleted name replaces it, so its Undo
+          // would only be refused.
+          if (!removed) setUndoHint(null)
           if (removed && removed.name.toLowerCase() === n.toLowerCase()) {
             setRemoved(null)
             setUndoHint(null)

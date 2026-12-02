@@ -28,16 +28,18 @@ their own directory.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import logging
 import os
 import re
 import time
-from collections.abc import Callable
+import zlib
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from datetime import datetime, timezone
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 from uuid import uuid4
 
@@ -45,7 +47,7 @@ from kiro_crew import member_memory_backup
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import platform_compat
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.atomic_write import atomic_write, replace_with_retry
+from kiro_crew.atomic_write import atomic_write, fsync_dir, replace_with_retry
 from kiro_crew.memory_stores import (
     DEFAULT_MEMORY_STORE,
     MEMBER_BACKUPS_DIR_NAME,
@@ -96,6 +98,14 @@ _STAGE_SIDECARS = ("-wal", "-shm", "-journal")
 #: copy finishes in seconds, so no live stage is this old.
 STALE_STAGE_SECONDS = 6 * 60 * 60
 
+#: Appended to a V1 backup once a newer one exists. Only the newest copy is opened
+#: by anything but a restore, so the rest are kept as gzip streams, and restore
+#: decodes one first. Float vectors barely compress; text and zeroed pages do.
+COMPRESSED_SUFFIX = ".gz"
+_CHUNK = 1 << 20
+#: zlib's own default. On a synthetic store, level 9 saved 0.1% more for 10% more time.
+_GZIP_LEVEL = 6
+
 
 class MemoryBackupFailed(RuntimeError):
     """A store's copy was attempted and did not succeed.
@@ -120,8 +130,11 @@ def _stamp(now: datetime | None = None) -> str:
 
 
 def snapshot_time(backup: Path) -> datetime:
-    """Read current collision-safe and original second-resolution V1 names."""
-    token = backup.stem.rsplit(".", 1)[-1]
+    """Read current collision-safe and original second-resolution V1 names.
+
+    A compressed copy (``.db.gz``) carries the same stamp as the ``.db`` it was made from.
+    """
+    token = Path(backup.name.removesuffix(COMPRESSED_SUFFIX)).stem.rsplit(".", 1)[-1]
     if re.fullmatch(r"\d{8}T\d{6}Z", token):
         stamp = token
     else:
@@ -283,6 +296,7 @@ def list_backups(db_path: Path, *, stamped_only: bool = False) -> list[Path]:
     out_dir = backup_dir_for(db_path)
     if not out_dir.is_dir():
         return []
+    candidates: Iterable[Path]
     if member_memory_backup.is_member_store(db_path):
         parse: Callable[[Path], datetime] = member_memory_backup.snapshot_time
         candidates = out_dir.glob(f"{db_path.stem}.*.zip")
@@ -290,12 +304,20 @@ def list_backups(db_path: Path, *, stamped_only: bool = False) -> list[Path]:
         unparsed = 0.0
     else:
         parse = snapshot_time
-        candidates = out_dir.glob(f"{db_path.stem}.*.db")
+        candidates = chain(
+            out_dir.glob(f"{db_path.stem}.*.db"),
+            out_dir.glob(f"{db_path.stem}.*.db{COMPRESSED_SUFFIX}"),
+        )
         # An unfamiliar name sorts first, so a listing shows it at the top.
         unparsed = float("inf")
 
     keyed: list[tuple[float, str, Path]] = []
     for path in candidates:
+        if is_compressed(path) and _plain_form(path).exists():
+            # One recovery point, two files: a compress pass stopped between its
+            # rename and its unlink. The plain copy stands for both, so retention
+            # spends one slot on it and the next compress pass settles it.
+            continue
         try:
             stamp = parse(path).timestamp()
         except ValueError:
@@ -334,6 +356,12 @@ def prune_backups(db_path: Path, keep: int = DEFAULT_KEEP, *, now: datetime | No
         except OSError:
             logger.warning("could not remove old memory backup %s", old, exc_info=True)
             continue
+        if old.suffix == ".db" and not member_memory_backup.is_member_store(db_path):
+            # The expired recovery point's compressed form, if one was left beside it.
+            try:
+                _compressed_form(old).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("could not remove old memory backup %s", old, exc_info=True)
         # A WAL-header backup taken before rollback-journal publishing gains
         # `-wal`/`-shm` whenever it is read; they go with the file they belong to.
         for suffix in _V1_SIDECARS[1:]:
@@ -342,6 +370,139 @@ def prune_backups(db_path: Path, keep: int = DEFAULT_KEEP, *, now: datetime | No
             except OSError:
                 logger.debug("removing an old backup's sidecar failed", exc_info=True)
     return removed
+
+
+def is_compressed(backup: Path) -> bool:
+    """Whether *backup* is a V1 copy kept as a gzip stream."""
+    return backup.name.endswith(".db" + COMPRESSED_SUFFIX)
+
+
+def _compressed_form(backup: Path) -> Path:
+    return backup.with_name(backup.name + COMPRESSED_SUFFIX)
+
+
+def _plain_form(backup: Path) -> Path:
+    return backup.with_name(backup.name.removesuffix(COMPRESSED_SUFFIX))
+
+
+def compress_old_backups(
+    db_path: Path,
+    *,
+    now: datetime | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> int:
+    """Gzip every stamped V1 backup of *db_path* except the newest. Returns bytes saved.
+
+    The newest copy stays a plain database, because the update path and an operator's
+    ``sqlite3`` open it directly. Member V2 snapshots are already DEFLATE ZIPs. A copy
+    stamped after *now* is left as it is, as retention leaves it. One copy that cannot
+    be compressed is logged and kept; the rest still go.
+    """
+    if member_memory_backup.is_member_store(db_path):
+        return 0
+    now = now or datetime.now(timezone.utc)
+    current = [b for b in list_backups(db_path, stamped_only=True) if not _stamped_after(b, now)]
+    saved = 0
+    for backup in current[1:]:
+        if should_stop is not None and should_stop():
+            break
+        if is_compressed(backup):
+            continue
+        try:
+            saved += _compress_backup(backup)
+        except (OSError, MemoryBackupFailed):
+            logger.warning("could not compress memory backup %s; kept as is", backup, exc_info=True)
+    return saved
+
+
+def _compress_backup(backup: Path) -> int:
+    """Replace *backup* with a verified gzip copy of it. Returns bytes saved.
+
+    The original goes only after the compressed file has been read back and its bytes
+    hash to the original's, so the copy a person may restore from is never traded for
+    one that does not decode.
+    """
+    if Path(f"{backup}-wal").exists():
+        # A WAL-header copy that was read keeps rows in its -wal until a checkpoint;
+        # the main file alone is not the whole backup.
+        raise MemoryBackupFailed(f"{backup.name} has a -wal beside it")
+    target = _compressed_form(backup)
+    before = backup.stat().st_size
+    expected = _file_digest(backup)
+    if target.exists() and _gunzip_digest_or_none(target) == expected:
+        # A pass that stopped after its rename left both; the .gz is already verified.
+        backup.unlink()
+        Path(f"{backup}-shm").unlink(missing_ok=True)
+        return before - target.stat().st_size
+    partial = backup.with_name(f".{target.name}.{uuid4().hex}.partial")
+    try:
+        with open(partial, "xb", opener=owner_only_opener) as raw:
+            with (
+                backup.open("rb") as src,
+                gzip.GzipFile(
+                    filename="", mode="wb", fileobj=raw, compresslevel=_GZIP_LEVEL, mtime=0
+                ) as out,
+            ):
+                while chunk := src.read(_CHUNK):
+                    out.write(chunk)
+            raw.flush()
+            os.fsync(raw.fileno())
+        if _gunzip_digest_or_none(partial) != expected:
+            raise MemoryBackupFailed(f"the compressed copy of {backup.name} does not match it")
+        platform_compat.restrict_to_owner(partial)
+        replace_with_retry(partial, target)
+        # The original is the only other copy: its removal waits until the new name is
+        # on disk too, not only the bytes.
+        fsync_dir(target.parent)
+    finally:
+        partial.unlink(missing_ok=True)
+    backup.unlink()
+    Path(f"{backup}-shm").unlink(missing_ok=True)
+    return before - target.stat().st_size
+
+
+def _gunzip_digest_or_none(path: Path) -> str | None:
+    """SHA-256 of *path*'s decoded bytes, or ``None`` when it does not decode."""
+    digest = hashlib.sha256()
+    try:
+        with gzip.open(path, "rb") as src:
+            while chunk := src.read(_CHUNK):
+                digest.update(chunk)
+    except (gzip.BadGzipFile, EOFError, zlib.error):
+        return None
+    return digest.hexdigest()
+
+
+def _unpack_for_restore(backup: Path, target: Path) -> Path:
+    """Decode a compressed *backup* of *target* into a private file beside its backups.
+
+    Named like a backup stage, so a run killed mid-decode leaves a file the stale-stage
+    sweep removes. A stream that does not decode is the backup being bad, reported as
+    the restore path reports an unreadable database.
+    """
+    unpacked = backup_dir_for(target) / f".{target.stem}.unpack-{uuid4().hex}.partial"
+    try:
+        with (
+            gzip.open(backup, "rb") as src,
+            open(unpacked, "xb", opener=owner_only_opener) as dst,
+        ):
+            while chunk := src.read(_CHUNK):
+                dst.write(chunk)
+    except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        _remove_unpacked(unpacked)
+        raise ValueError("Backup is not a readable memory database; refusing to restore") from exc
+    except BaseException:
+        _remove_unpacked(unpacked)
+        raise
+    return unpacked
+
+
+def _remove_unpacked(unpacked: Path) -> None:
+    for suffix in _STAGE_SIDECARS + ("",):
+        try:
+            Path(f"{unpacked}{suffix}").unlink(missing_ok=True)
+        except OSError:
+            logger.debug("removing an unpacked restore source failed", exc_info=True)
 
 
 def _stores_to_back_up() -> list[Path]:
@@ -528,10 +689,13 @@ def restore_from_backup(backup: Path, store: str = DEFAULT_MEMORY_STORE) -> Path
             if (out / _V1_PENDING).exists():
                 raise ValueError("A restore is already pending; restart or cancel it first")
             stage = out / ("restore-" + uuid4().hex + ".db")
+            source = backup
             prepare_owner_only_sqlite(stage)  # 0600 before the copy lands in it
             try:
+                if is_compressed(backup):
+                    source = _unpack_for_restore(backup, target)
                 with (
-                    closing(sqlite3.connect(read_only_uri(backup), uri=True)) as src,
+                    closing(sqlite3.connect(read_only_uri(source), uri=True)) as src,
                     closing(sqlite3.connect(str(stage))) as dst,
                 ):
                     try:
@@ -575,6 +739,9 @@ def restore_from_backup(backup: Path, store: str = DEFAULT_MEMORY_STORE) -> Path
                 if not (out / _V1_PENDING).exists():
                     stage.unlink(missing_ok=True)
                 raise
+            finally:
+                if source != backup:
+                    _remove_unpacked(source)
     return target
 
 

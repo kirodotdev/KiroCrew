@@ -403,6 +403,19 @@ def _has_prebuilt_wheel() -> bool:
     return platform.machine().lower() in allowed
 
 
+def _voice_install_hint() -> str:
+    """The command that installs the voice extra where this process imports it.
+
+    The detail is pasted blind from doctor and the dashboard, so it names this
+    interpreter: a bare ``pip`` reaches whatever Python is first on the user's
+    PATH, not the venv a one-line install runs from. Where ``<python> -m pip``
+    cannot run (a bundled or externally-managed interpreter), the bare form stays.
+    """
+    if extras.pip_install_channel_available():
+        return extras.pip_install_command("voice")
+    return extras.install_hint("voice")
+
+
 def probe() -> Availability:
     """Report whether the recogniser is importable on this host.
 
@@ -426,18 +439,23 @@ def probe() -> Availability:
         # installed-but-unusable state, and the finder's own message names the cause.
         return Availability(False, CODE_IMPORT_FAILED, f"recogniser failed to load: {exc}")
     if not installed:
+        hint = _voice_install_hint()
         if not _has_prebuilt_wheel():
             return Availability(
                 False,
                 CODE_NO_WHEEL,
                 f"no prebuilt speech recogniser for {platform.system()} "
-                f"{platform.machine()}; install a C++ toolchain and CMake, "
-                f"then reinstall it with {extras.install_hint('voice')}",
+                f"{platform.machine()}. Pick Amazon Transcribe as the provider "
+                "(stt.provider), which sends the audio to AWS and bills your AWS "
+                "account, or turn speech-to-text off (stt.enabled). If Kiro Crew "
+                "was installed with pip rather than the desktop app, you can "
+                "instead install a C++ toolchain and CMake, then reinstall it "
+                f"with {hint}",
             )
         return Availability(
             False,
             CODE_EXTRA_MISSING,
-            f"speech recognition needs its voice dependencies: {extras.install_hint('voice')}",
+            f"speech recognition needs its voice dependencies: {hint}",
         )
     # BEFORE the in-process import: the import dlopens the extension and runs its
     # static initialisers, and on a build for another CPU a SIGILL there ends the
@@ -629,8 +647,8 @@ class WhisperEngine:
                 status_for = getattr(models.store(), "status_for", None)
                 status = status_for(model.name) if status_for else {}
                 if status.get("refused") and status.get("model") == model.name:
-                    # Not "not downloaded": the bytes are present and pinned, and a
-                    # download would not help. The detail names the file and the remedy.
+                    # Not "not downloaded": the file is present and a download would
+                    # not help. The detail names the file and the remedy.
                     return Availability(False, CODE_IMPORT_FAILED, str(status.get("error", "")))
                 return Availability(
                     False,

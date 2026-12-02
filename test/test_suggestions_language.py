@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
+from user_rate_limit_helpers import _start_rate_limit_minute
 
 from kiro_crew import suggestions
 from kiro_crew.config.loader import KiroCrewConfig
@@ -186,3 +187,45 @@ async def test_a_generation_that_yields_nothing_is_an_empty_list(monkeypatch, on
     monkeypatch.setattr(suggestions, "run_bg_oneliner", oneliner)
 
     assert await suggestions.generate_suggestions(_state(), ui_language="zh-CN") == []
+
+
+def _paused(monkeypatch: pytest.MonkeyPatch) -> tuple[SimpleNamespace, list[float]]:
+    """A state on KAS inside the minute after Kiro's per-user rate limit."""
+    now = _start_rate_limit_minute(monkeypatch)
+    state = SimpleNamespace(
+        sessions=SimpleNamespace(_configured_bg_backend_raw=lambda: "kas"),
+        _background_tasks=set(),
+    )
+    return state, now
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["first", "force", "stale"])
+async def test_no_generation_and_no_cache_write_under_the_rate_limit(monkeypatch, path) -> None:
+    _configure(monkeypatch, "en")
+    prompts = _capture_prompts(monkeypatch, json.dumps([{"text": "Fresh", "kind": "code"}]))
+    state, now = _paused(monkeypatch)
+    cache = suggestions.get_suggestions_cache(state)
+    if path == "stale":
+        cache.suggestions = [{"text": "Keep going", "kind": "code"}]
+        cache.generated_at = 1.0  # far past the interval
+        cache.language = "en"
+    before = (list(cache.suggestions), cache.generated_at)
+    query = "?force=1" if path == "force" else ""
+    request = make_mocked_request("GET", f"/api/suggestions{query}", app={"state": state})
+
+    body = json.loads((await suggestions.api_suggestions(request)).text)
+    if cache._task is not None:
+        await cache._task
+
+    assert prompts == []
+    assert (cache.suggestions, cache.generated_at) == before
+    assert body["suggestions"] == before[0]  # empty: the welcome screen shows its own cards
+
+    now[0] += 60.0  # the minute is over
+    request = make_mocked_request("GET", f"/api/suggestions{query}", app={"state": state})
+    await suggestions.api_suggestions(request)
+    if cache._task is not None:
+        await cache._task
+    assert len(prompts) == 1
+    assert cache.suggestions == [{"text": "Fresh", "kind": "code"}]

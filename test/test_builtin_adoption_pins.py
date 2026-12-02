@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+import wheel_copy_limit_sources as limits
 from builtin_adoption_helpers import NAME, REPOSITORY, install_pins, pin_row, requires_git
 
 import kiro_crew
@@ -65,6 +66,13 @@ def test_a_valid_row_loads_with_a_derived_archive_url():
         {"legacyNav": {"route": "/x", "icon": "lowercase"}},
         {"legacyNav": {"route": "/x"}},
         {"archiveUrl": "https://evil.example/archive.tar.gz"},
+        {"deletedCopy": {"permissions": {}}},
+        {"deletedCopy": {"permissions": {}, "grants": {}, "version": "1.0.0"}},
+        {"deletedCopy": {"permissions": [], "grants": {}}},
+        {"deletedCopy": {"permissions": {}, "grants": {"api": "/api/x"}}},
+        {"deletedCopy": {"permissions": {}, "grants": {"api": [""]}}},
+        {"deletedCopy": {"permissions": {}, "grants": {"": ["/api/x"]}}},
+        {"deletedCopy": None},
     ],
 )
 def test_a_malformed_row_is_dropped(overrides):
@@ -121,6 +129,13 @@ def test_the_harness_table_replaces_the_shipped_one(tmp_path, monkeypatch):
     assert load_adoption_pins()[NAME].harness_archive == ""
 
 
+def test_a_deleted_copy_loads_as_immutable_canonical_text():
+    frozen = {"grants": {"api": ["/api/x"]}, "permissions": {"api": ["/api/x"]}}
+    pin = _parse([_row(deletedCopy=frozen)])[NAME]
+    assert pin.deleted_copy == json.dumps(frozen, sort_keys=True)
+    assert _parse([_row()])[NAME].deleted_copy == ""
+
+
 def test_only_a_harness_table_row_may_name_a_local_archive(tmp_path, monkeypatch):
     archive = str(tmp_path / "fixture.tar.gz")
     assert _parse([_row(harnessArchive=archive)]) == {}
@@ -149,16 +164,37 @@ _SHIPPED_PINS = [
         "archiveSha256": "aaa144450e1cf6b4b3f882717aabfb1b7de6ce717d9de9636f5bc57a62884498",
         "minAppSdkLevel": 1,
         "legacyNav": {"route": "/personal-shopper", "icon": "ShoppingBag"},
+        # ``adoption_pin.py freeze personal-shopper``: the copy at the parent of
+        # fb1031b31ff79067cf80c029d0500fcd3fc53597, the commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/personal-shopper", "/api/apps/personal-shopper/*"],
+                "storage": True,
+                "network": True,
+            },
+            "grants": {"api": ["/api/apps/personal-shopper", "/api/apps/personal-shopper/*"]},
+        },
     },
     {
         "name": "papyrus",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-papyrus",
-        "commit": "36e0bc725796e37240fc854eaf905948ab1c4c7a",
-        "version": "0.2.2",
-        "treeSha256": "86a7e60af8e5b6947fe9d4cc062d35a61908feac17a0cebbbc9cea48d79917ba",
-        "archiveSha256": "022184b4062cf639f0380aa339322fdd7be90a4dfc7228bb6701c5958dd533a6",
-        "minAppSdkLevel": 1,
+        "commit": "ffc0d1c247452018009353b796a78ae0d95b757a",
+        "version": "0.2.3",
+        "treeSha256": "d206cd24769a3a259b8ae45795df11eda9468dd4aacd69897f451a4135a4c8f2",
+        "archiveSha256": "60764a84feec50d500a3365e53f9a05096a1a707ba1e5ffb971ab857e05ba7fd",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/papyrus", "icon": "ScrollText"},
+        # ``adoption_pin.py freeze papyrus``: the copy at the parent of the commit that
+        # deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/papyrus", "/api/apps/papyrus/*"],
+                "storage": True,
+                "network": True,
+                "cron": False,
+            },
+            "grants": {"api": ["/api/apps/papyrus", "/api/apps/papyrus/*"]},
+        },
     },
     {
         "name": "file-explorer",
@@ -173,22 +209,92 @@ _SHIPPED_PINS = [
     {
         "name": "design-critique",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-design-critique",
-        "commit": "092451a698caad5708379bca5437c58d5cf6f1d9",
-        "version": "1.0.3",
-        "treeSha256": "c1314f219392fe4c3d82a3ee48da44af82a7bf6665193621a06c564b17eb0bc7",
-        "archiveSha256": "a373e0137f23375fca5ad85cdbd8279b956696df9e66803c2f125220c9d20e98",
-        "minAppSdkLevel": 1,
+        "commit": "0f54434d28a2fb8515d9b39878eef29bbd07646b",
+        "version": "1.0.4",
+        "treeSha256": "88196fcdb89c719ea9e33a018e8ef00b46cf6c1614f3f3785724cb5efdfee4cc",
+        "archiveSha256": "6b9699f166e0ae1ab77859f902cb41afadeffed8911800594191a9fed4eaae75",
+        "minAppSdkLevel": 18,
         "legacyNav": {"route": "/design-critique", "icon": "PencilRuler"},
+        # ``adoption_pin.py freeze design-critique``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/chat",
+                    "/api/chat/slots",
+                    "/api/upload/file",
+                    "/api/file-raw",
+                    "/api/status",
+                    "/api/apps/design-critique",
+                    "/api/apps/design-critique/*",
+                ],
+                "events": ["chat_chunk", "chat_done", "chat_message", "chat_error", "slots"],
+                "storage": False,
+                "cron": False,
+                "network": False,
+            },
+            "grants": {
+                "api": [
+                    "/api/chat",
+                    "/api/chat/slots",
+                    "/api/upload/file",
+                    "/api/file-raw",
+                    "/api/status",
+                    "/api/apps/design-critique",
+                    "/api/apps/design-critique/*",
+                ],
+                "events": ["chat_chunk", "chat_done", "chat_message", "chat_error", "slots"],
+            },
+            "workerSlotModes": ["design-critique"],
+        },
     },
     {
         "name": "pptx-maker",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-pptx-maker",
-        "commit": "a622dc0eff74ffe2e927871f07400e7ab21ee5da",
-        "version": "0.3.3",
-        "treeSha256": "bcb5c102fb50df1541d5dab1fb59d186b291479e5b90a890edf681832d0fb976",
-        "archiveSha256": "c9c9525a76c7852613661f7e6016c137e0d7a548069f97abf841515ff56c4677",
-        "minAppSdkLevel": 1,
+        "commit": "1928fde9dd1b7008d1ed8656c0b8898d4b5a3bf0",
+        "version": "0.3.8",
+        "treeSha256": "1f4ef9f5eae637124092f2459587d312b8f0f9775161b70e2bff4b14ea460d2d",
+        "archiveSha256": "92f0d4b15e4ac461e0078f735e1c36c9d7ce5f7b83e81345b2070096cebdd0c6",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/pptx-maker", "icon": "Presentation"},
+        # ``adoption_pin.py freeze pptx-maker``: the copy at the parent of the commit
+        # that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/pptx-maker", "/api/apps/pptx-maker/*"],
+                "mcpTools": [
+                    "@sdpm/analyze_template",
+                    "@sdpm/apply_style",
+                    "@sdpm/code_to_slide",
+                    "@sdpm/generate_pptx",
+                    "@sdpm/grid",
+                    "@sdpm/import_attachment",
+                    "@sdpm/init_presentation",
+                    "@sdpm/list_asset_sources",
+                    "@sdpm/list_guides",
+                    "@sdpm/list_styles",
+                    "@sdpm/list_templates",
+                    "@sdpm/list_workflows",
+                    "@sdpm/measure_slides",
+                    "@sdpm/pptx_to_json",
+                    "@sdpm/read_examples",
+                    "@sdpm/read_guides",
+                    "@sdpm/read_workflows",
+                    "@sdpm/run_python",
+                    "@sdpm/run_style_python",
+                    "@sdpm/search_assets",
+                ],
+                "network": True,
+                "storage": True,
+            },
+            "grants": {"api": ["/api/apps/pptx-maker", "/api/apps/pptx-maker/*"]},
+            "placeholderSpellings": {
+                "{ENGINE_ROOT}": "{APP_DATA}/vendor/sdpm",
+                "{ENGINE_MCP_DIR}": "{APP_DATA}/vendor/sdpm/mcp-local",
+                "{APP_PROMPTS}": "{APP_ROOT}/prompts",
+                "{TOOLS_PATH}": "{HOST_PATH}{PATH_SEP}{APP_DATA}/vendor/preview-tools/bin",
+            },
+        },
     },
     {
         "name": "issue-radar",
@@ -213,32 +319,178 @@ _SHIPPED_PINS = [
     {
         "name": "design-tweak",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-design-tweak",
-        "commit": "deff125f4abf4657575f7c03f289bb25d3e37a8d",
-        "version": "0.10.1",
-        "treeSha256": "23affb46e3dc4db56aedd00f8b6338822507cd98b01eec10e0627da7d446f90c",
-        "archiveSha256": "b6093427ecfff4bea6811f7245567732e92f319baa62307dcf243c0023b16a5b",
-        "minAppSdkLevel": 8,
+        "commit": "03a79a52ab2e670b2e72d658408b15611acae2c2",
+        "version": "0.10.2",
+        "treeSha256": "a059ae1f5d9c478e774728262764f90d820828b56fc6a4ae4fced30b65b83a64",
+        "archiveSha256": "9a89fe334c4be9b84f30da4857d937cdc6e8272cb01a2725937d668bc1dff26e",
+        "minAppSdkLevel": 22,
         "legacyNav": {"route": "/design-tweak", "icon": "Paintbrush"},
+        # ``adoption_pin.py freeze design-tweak``: the copy at the parent of the
+        # commit that deleted it, its ``agentTools`` grant entry included.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/apps/design-tweak/api",
+                    "/apps/design-tweak/api/*",
+                    "=/api/chat",
+                    "/api/chat/slots",
+                ],
+                "storage": True,
+            },
+            "grants": {
+                "api": [
+                    "/apps/design-tweak/api",
+                    "/apps/design-tweak/api/*",
+                    "=/api/chat",
+                    "/api/chat/slots",
+                ],
+                "agentTools": ["design_tweak_update_thread@5a64bf635d64"],
+            },
+            "agentTools": {
+                "route": "agent-tools",
+                "tools": [
+                    {
+                        "name": "design_tweak_update_thread",
+                        "title": "Update design-tweak thread",
+                        "description": (
+                            "Report progress on one Design Tweak comment thread, so its dot in "
+                            "the live preview updates as you apply the batched edits. This is "
+                            "the ONLY way an agent session can update a thread: the raw `POST "
+                            "/thread` the skill once documented needs a dashboard credential the "
+                            "session does not hold (the credential-exfil safety floor blocks "
+                            "minting one), so it 403s and the dots never change. The MCP server "
+                            "process holds the credential and you never see one. Pass "
+                            "`request_id` (the request's id) and usually `comment_id` (the `cid` "
+                            "of the specific comment you are working) so the note lands on that "
+                            "comment's bubble; omit `comment_id` only for a note that spans the "
+                            "whole batch. Post a short `text` note when you start a comment and "
+                            "at each meaningful step; when that comment is finished, send "
+                            "`status='done'` so its dot turns green. `status` accepts only "
+                            "`done` — the tool reports forward progress and exposes no "
+                            "destructive thread action (it cannot clear or dismiss a request). "
+                            "`text` or `status` is required. Never write the request file "
+                            "yourself; progress is reported ONLY through this tool."
+                        ),
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "request_id": {
+                                    "type": "string",
+                                    "description": (
+                                        "The request's id (the `id` the request file is keyed "
+                                        "by). Matches `^[A-Za-z0-9._-]+$`."
+                                    ),
+                                    "maxLength": 200,
+                                },
+                                "comment_id": {
+                                    "type": "string",
+                                    "description": (
+                                        "The `cid` of the specific comment to report against, so "
+                                        "the note lands on that comment's bubble. Omit for a "
+                                        "request-level note that spans the whole batch (e.g. "
+                                        "'rebuilding, one moment'). Matches `^[A-Za-z0-9._-]+$`."
+                                    ),
+                                    "maxLength": 200,
+                                },
+                                "text": {
+                                    "type": "string",
+                                    "description": (
+                                        "A single short progress line, e.g. 'Editing styles.css "
+                                        "— uppercasing .section-title'. Required unless "
+                                        "`status` is given."
+                                    ),
+                                    "maxLength": 2048,
+                                },
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["done"],
+                                    "description": (
+                                        "Set `done` to mark the comment finished so its dot "
+                                        "turns green. Only `done` is accepted. Required unless "
+                                        "`text` is given."
+                                    ),
+                                },
+                            },
+                            "required": ["request_id"],
+                        },
+                        "maxResultChars": 20000,
+                    },
+                ],
+            },
+        },
     },
     {
         "name": "spec-builder",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-        "commit": "79de0b4e3581bcbde1a021d9a335c63f45a44f30",
-        "version": "0.1.1",
-        "treeSha256": "05024a394b6c8f43791248b5d6eef63f1d23a1e61b015dafe76bf585ea7fe75a",
-        "archiveSha256": "039f1143d69bf27bc126659c5625d0d2a123f6ea0b3a42a8143c0701b8b43711",
-        "minAppSdkLevel": 7,
+        "commit": "d23249373e9fedc8f4d5c3d828edb376a52f396a",
+        "version": "0.1.4",
+        "treeSha256": "0722f5c7a1259c49a37cacbf0288e5919d989b6192173a78cc5ffba7f5c916c9",
+        "archiveSha256": "97a0bfd48fb0d5fb00dc81338bfd5b6677efcf402b9d69bdb20ba0dc90e381f1",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/spec-builder", "icon": "ClipboardList"},
+        # ``adoption_pin.py freeze spec-builder``: the copy at the parent of the commit
+        # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/spec-builder",
+                    "/api/apps/spec-builder/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "=/api/models",
+                    "=/api/recent-projects",
+                ],
+                "storage": True,
+                "chatSlots": True,
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/spec-builder",
+                    "/api/apps/spec-builder/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "=/api/models",
+                    "=/api/recent-projects",
+                ]
+            },
+            "agentReadOnlyDirs": ["trust"],
+        },
     },
     {
         "name": "auto-research",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-research",
-        "commit": "a4688e7331d3a280d56e90eedfbd437601f9de52",
-        "version": "0.1.2",
-        "treeSha256": "0743a9946ee27b4a06292ee56512233f6b9750553cf62ba32f006a2c6f6eaf4a",
-        "archiveSha256": "67ca258c341add3653fc854caf353fcd07131ddb8c94c01343c89c55db47e2c7",
-        "minAppSdkLevel": 2,
+        "commit": "294c180516082b746dabd79f77007f854f103786",
+        "version": "0.1.3",
+        "treeSha256": "0e9c6aedcc89ffddfaed2325e7887d15a45bd8daecc25682d64a6df58898a667",
+        "archiveSha256": "5e0571cf64b8f5c7f8cba6fc0d5a31c9a7087557b17c5b26f584164dd4ec6601",
+        "minAppSdkLevel": 37,
         "legacyNav": {"route": "/auto-research", "icon": "FlaskConical"},
+        # ``adoption_pin.py freeze auto-research``: the copy at the parent of the commit
+        # that deleted it, with the worker declarations (``chatSlots``, ``workerAutoApprove``).
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/auto-research",
+                    "=/api/knowledge/ingest",
+                    "=/api/artifacts",
+                ],
+                "agentTurns": True,
+                "chatSlots": True,
+                "workerAutoApprove": True,
+                "workflows": ["research"],
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/auto-research",
+                    "=/api/knowledge/ingest",
+                    "=/api/artifacts",
+                ],
+                "workerAutoApprove": ["ownSlots"],
+                "workflows": ["research"],
+            },
+        },
+        # The campaign workers' ``research-<cid>`` slots the copy opened (§ 41, legacy keys).
+        "legacySlotKeyPrefixes": ["research-"],
     },
     {
         "name": "aws-control",
@@ -263,12 +515,26 @@ _SHIPPED_PINS = [
     {
         "name": "meetings",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-meetings",
-        "commit": "a1e710690930abc025f051a97e20fe9db502d7f7",
-        "version": "0.1.3",
-        "treeSha256": "3bb25cb8eb58fbc0373c5c5a61df768cdf43c0ebfef0c6f6444b181003b202e4",
-        "archiveSha256": "7514bb05c9924e2610cba97ac8b12bf46a7d85ec9b5534a15bc9421482fce30c",
-        "minAppSdkLevel": 7,
+        "commit": "8de3b7b631ce9221aa6b2e745029513425f818dd",
+        "version": "0.1.4",
+        "treeSha256": "8a0ed67bccc9624e874569c90f545189afc1ca83a9e6e9f7792c2ef766af5a9e",
+        "archiveSha256": "5082d2fcab5db742973aad3e8c5ecf27db8c69ac74a8e75f50048601a3246ab6",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/meetings", "icon": "CalendarClock"},
+        # ``adoption_pin.py freeze meetings``: the copy at the parent of the commit
+        # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/meetings", "/api/apps/meetings/*", "/api/ws/stt"],
+                "network": True,
+                "storage": True,
+                "agentTurns": True,
+            },
+            "grants": {
+                "api": ["/api/apps/meetings", "/api/apps/meetings/*", "/api/ws/stt"],
+            },
+            "agentReadOnlyDirs": ["notes"],
+        },
     },
     {
         "name": "project-scaffolder",
@@ -279,66 +545,219 @@ _SHIPPED_PINS = [
         "archiveSha256": "57b4ca60d07e073389b50b55d698091c0a3ea53d906e3c3870e0b18bc99d0f43",
         "minAppSdkLevel": 7,
         "legacyNav": {"route": "/project-scaffolder", "icon": "FolderPlus"},
+        # ``adoption_pin.py freeze project-scaffolder``: the copy at the parent of
+        # the commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/project-scaffold",
+                    "/api/browse-dirs",
+                    "/api/recent-projects",
+                    "/api/favorite-projects",
+                ],
+            },
+            "grants": {
+                "api": [
+                    "/api/project-scaffold",
+                    "/api/browse-dirs",
+                    "/api/recent-projects",
+                    "/api/favorite-projects",
+                ],
+            },
+        },
     },
     {
         "name": "md-notebook",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-md-notebook",
-        "commit": "ad86662fc977fa3c459a4477021d9076d000d650",
-        "version": "1.0.2",
-        "treeSha256": "6cfe9309f1a6fb880d48f583358d9463dadf5151d66a2ed946df2af699cca0a6",
-        "archiveSha256": "43aa5172339927ceb03c1db7e853528c7ee054231d3d015f8a4d08785aad0bb7",
-        "minAppSdkLevel": 10,
+        "commit": "c9bbf17202a15311111a68c6052e3852667d1246",
+        "version": "1.0.3",
+        "treeSha256": "58e9eaee3d25b7f07e5e3b679466c0632de05de9437c4eb4d2258aa3506a85c1",
+        "archiveSha256": "74bfe28fe9e44c1b10c4fa003d469670e25cdf8744caca87cc0d44827ee4acf2",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/md-notebook", "icon": "NotebookPen"},
+        # ``adoption_pin.py freeze md-notebook``: the copy at the parent of the commit
+        # that deleted it, its ``credentialMasks`` included (§ 33 row 9).
+        "deletedCopy": {
+            "permissions": {"api": ["/apps/md-notebook/api", "/api/knowledge"]},
+            "grants": {"api": ["/apps/md-notebook/api", "/api/knowledge"]},
+            "credentialMasks": ["state/"],
+        },
     },
     {
         "name": "code-review-sage",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-code-review-sage",
-        "commit": "711261d196f5ea4fa8027bbaa0e4991b11f3d402",
-        "version": "0.9.5",
-        "treeSha256": "f7ca3019c2768e8a1860a19c3b42f56b2772724611816606701dea06323103bd",
-        "archiveSha256": "10946e4f8263ae64f3a866b76e9fc045feaf2cfdc53c207c77937ee6910dcf32",
+        "commit": "a86efecafdb25e4af99eda28e5d3ba2c560f9a07",
+        "version": "0.9.6",
+        "treeSha256": "38903b6621bd127e6b7879a7234480950da740e016452b12d71f9aadfaec3081",
+        "archiveSha256": "e3c6b1ce46fcf018d5c8dbd400827a88922d7ca8030106d07d5a35d188c0f0c9",
         "minAppSdkLevel": 10,
         "legacyNav": {"route": "/code-review-sage", "icon": "ScanSearch"},
     },
     {
         "name": "agent-worlds",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-agent-worlds",
-        "commit": "433c1e48900b816aa7ff87f400adc6d5dec2eff4",
-        "version": "1.0.2",
-        "treeSha256": "a8302b3b1464d9e9d15390b49b5e559d891f3081766289df11dd7a8273ceef6f",
-        "archiveSha256": "3cbed22f55671500fabc09c07ca8327131992390b3a23dbe506c0fd6ae894150",
+        "commit": "9ba160acbb485894f9a8e7dfbe4cc8da5cd36951",
+        "version": "1.0.3",
+        "treeSha256": "185cf086cb1c53baec7b2675199da95654a3f489f99e0b5bf8a8c7da0f74b7f7",
+        "archiveSha256": "788f0d744fecda3cdbeeb10a4c0e605f31144616c3791d134d9d912152afdc48",
         "minAppSdkLevel": 8,
         "legacyNav": {"route": "/worlds", "icon": "Gamepad2"},
+        # ``adoption_pin.py freeze agent-worlds``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "=/api/chat",
+                    "/api/chat/slots",
+                    "/api/approvals",
+                    "=/api/crons",
+                    "=/api/spawn",
+                    "=/api/config/default-agent",
+                    "=/api/dashboard/config",
+                ],
+            },
+            "grants": {
+                "api": [
+                    "=/api/chat",
+                    "/api/chat/slots",
+                    "/api/approvals",
+                    "=/api/crons",
+                    "=/api/spawn",
+                    "=/api/config/default-agent",
+                    "=/api/dashboard/config",
+                ],
+            },
+        },
     },
     {
         "name": "ops-mission-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-        "commit": "92e26de80e09f5ce1cbb2051eab43bd5c919eb31",
+        "commit": "0872a9ddb9eb9d04ac9a0083eb54f14a7ede2e78",
         "version": "0.1.2",
-        "treeSha256": "d87d3c89a5473ccacade61b1ccf6d8d6d0d936dd7f666309eaae850584bf310e",
-        "archiveSha256": "7c509880e56284bc7788d19e6562f514a6884bfc1686989a9d7bc12cdd028474",
+        "treeSha256": "7f600663fda23d705c784347fd72e473c3bee535a78ca56b1a88bc9d68fdfc47",
+        "archiveSha256": "363a24f2f8300e16c1961e8dd8c279f46de725c28d9769dba4b60e8270428214",
         "minAppSdkLevel": 10,
         "legacyNav": {"route": "/ops-mission-control", "icon": "Radio"},
     },
     {
         "name": "crew-companion",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-crew-companion",
-        "commit": "2eb2e98469149ea740d7f82b6df701dbf872c9a3",
-        "version": "1.0.1",
-        "treeSha256": "adc679f0cbaabed51d978a660303cb050076eb4ebb277f50600e644d854c5808",
-        "archiveSha256": "abfbd1a0b2729b10d51edb7ef23d88b194b63cf93638fb4d1fcf735845626f44",
-        "minAppSdkLevel": 7,
+        "commit": "e84d68868399647b39fa837e935debe18041c9b4",
+        "version": "1.0.2",
+        "treeSha256": "841f09c95ba2aaa7abdcd14186a437b0e85344e09f888ae93e09dc03f8650232",
+        "archiveSha256": "31ca11767494f3906c482dd4053e3113928c5984022086932b6f11bec9f2e691",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/crew-companion", "icon": "Ghost"},
+        # ``adoption_pin.py freeze crew-companion``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/crew-companion",
+                    "/api/apps/crew-companion/*",
+                ],
+                "storage": True,
+                "cron": False,
+                "network": True,
+                "events": ["crew-companion:fire"],
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/crew-companion",
+                    "/api/apps/crew-companion/*",
+                ],
+                "events": ["crew-companion:fire"],
+            },
+        },
     },
     {
         "name": "mochi",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-mochi",
-        "commit": "5db17b967894c411621ea6dcfba294da262d4173",
-        "version": "0.1.1",
-        "treeSha256": "86986e6822b953c9fa77b0427f4e899b536233863d935474fcf2aff3881af76f",
-        "archiveSha256": "4e1fd8798ca469d02f698ecedf79c56d5352a4a2b96d95686e0847d5efa99b63",
-        "minAppSdkLevel": 7,
+        "commit": "692a8053cd06914ba5bb0266647e3d4a6945721e",
+        "version": "0.1.2",
+        "treeSha256": "9b928161b5c78f006a14caadcd01299fba3b6b96c17b1b8df51a26440c4b4f43",
+        "archiveSha256": "4077abff58161922013cedd3bd590d001edba4bdb35cca45cdf9b79c06412c00",
+        "minAppSdkLevel": 28,
         "legacyNav": {"route": "/mochi", "icon": "Cat"},
+        # ``adoption_pin.py freeze mochi``: the copy at the parent of the commit
+        # that deleted it, its stdio server and agent names included.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/mochi",
+                    "/api/apps/mochi/*",
+                ],
+                "storage": True,
+                "events": [
+                    "mochi:move",
+                    "mochi:mood",
+                    "mochi:notify",
+                    "mochi:chat-push",
+                    "mochi:quiet",
+                    "mochi:peeking",
+                    "mochi:idle",
+                    "mochi:force-replan",
+                    "mochi:watchlist-changed",
+                    "mochi:gallery-packs-changed",
+                    "mochi:color-map-changed",
+                    "pet:state-change",
+                    "pinned:files-changed",
+                    "pinned:file-updated",
+                    "pinned:file-deleted",
+                ],
+                "cron": True,
+                "spawn": True,
+                "mcpInventory": True,
+                "desktopCapabilities": [
+                    "screenCapture",
+                    "localFiles",
+                    "gatewayChoice",
+                ],
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/mochi",
+                    "/api/apps/mochi/*",
+                ],
+                "events": [
+                    "mochi:move",
+                    "mochi:mood",
+                    "mochi:notify",
+                    "mochi:chat-push",
+                    "mochi:quiet",
+                    "mochi:peeking",
+                    "mochi:idle",
+                    "mochi:force-replan",
+                    "mochi:watchlist-changed",
+                    "mochi:gallery-packs-changed",
+                    "mochi:color-map-changed",
+                    "pet:state-change",
+                    "pinned:files-changed",
+                    "pinned:file-updated",
+                    "pinned:file-deleted",
+                ],
+                "desktopCapabilities": [
+                    "screenCapture",
+                    "localFiles",
+                    "gatewayChoice",
+                ],
+            },
+            "mcpServers": {
+                "mochi": {
+                    "command": "kirocrew",
+                    "args": [
+                        "app",
+                        "mcp",
+                        "mochi",
+                    ],
+                    "disabled": False,
+                },
+            },
+            "agentNames": [
+                "mochi",
+                "mochi-bg",
+            ],
+        },
     },
 ]
 
@@ -351,16 +770,187 @@ def test_the_shipped_pin_file_validates_and_pins_exactly_the_shipped_table():
 
 
 def test_every_shipped_pin_matches_its_wheel_built_in_version():
-    """D12: a first-adoption pin carries the wheel built-in's version (downgrade-safe)."""
+    """D12: a first-adoption pin carries the wheel built-in's version (downgrade-safe).
+
+    A pin row can outlive its wheel copy (the copy is deleted, the row kept); such a
+    row has no wheel version to match, as the gateway's own check has none to ask.
+    Which copies may go is held by
+    ``test_no_wheel_copy_a_security_limit_reads_is_deleted``.
+    """
     from kiro_crew.apps.execution import _shipped_builtin_apps
 
     shipped = {}
     for root, name in _shipped_builtin_apps():
         shipped[name] = json.loads((root / "app.json").read_text(encoding="utf-8"))["version"]
     document = json.loads((_SRC / "apps" / "adoption-pins.json").read_text(encoding="utf-8"))
-    for pin in parse_adoption_pins(document).values():
-        assert pin.name in shipped
-        assert pin.version == shipped[pin.name]
+    mismatched = {
+        pin.name: (pin.version, shipped[pin.name])
+        for pin in parse_adoption_pins(document).values()
+        if pin.name in shipped and pin.version != shipped[pin.name]
+    }
+    assert mismatched == {}
+
+
+def test_a_shipped_row_carries_a_deleted_copy_exactly_when_its_wheel_copy_is_gone():
+    """One source of truth for E9's baseline: the shipped copy, else the row's frozen one.
+
+    While a copy ships, ``register_builtin_apps`` rewrites the record from it and a
+    frozen copy beside it would be a second, unread record. Once it is gone, a row
+    without one vouches for nothing and every never-adopted host is held back. What
+    the frozen copy must equal is ``adoption_pin.py verify``'s, which reads the git
+    history this suite does not have. The part of it the row's own ``permissions``
+    and ``agentTools`` decide is checked here: their families as ``grant_source``
+    reads them now, so a family registered after a row was frozen fails this suite
+    until the row is frozen again.
+    """
+    from kiro_crew.apps.execution import _shipped_builtin_apps
+    from kiro_crew.apps.point_grants import grant_source, point_grant_families
+
+    shipped = {name for _root, name in _shipped_builtin_apps()}
+    families = {"api", "events", *point_grant_families()}
+    document = json.loads((_SRC / "apps" / "adoption-pins.json").read_text(encoding="utf-8"))
+    wrong = {}
+    for row in document["pins"]:
+        frozen = row.get(pins_mod.DELETED_COPY_KEY)
+        if (frozen is None) != (row["name"] in shipped):
+            wrong[row["name"]] = "has a wheel copy" if frozen else "has neither"
+        elif frozen is not None and not (
+            set(frozen["grants"]) <= families and all(frozen["grants"].values())
+        ):
+            wrong[row["name"]] = "names an unknown or empty grant family"
+        elif frozen is not None:
+            parts = {key: frozen[key] for key in ("permissions", "agentTools") if key in frozen}
+            derived = {f: e for f, e in (grant_source(parts) or {}).items() if e}
+            stale = sorted(f for f, e in derived.items() if frozen["grants"].get(f) != e)
+            if stale:
+                wrong[row["name"]] = f"froze {stale} before its grant readers changed"
+    assert wrong == {}
+
+
+#: The pinned apps that supply the input of each core security limit only a wheel copy
+#: reads (app-kit-platform.md § 33, the table under "A pin row with no wheel copy"), one
+#: app per line. For a limit in ``limits.FROZEN`` an app keeps its line when its copy is
+#: deleted, because its pin row then carries the input (``adoption_pin.py freeze``). For
+#: any other limit, remove an app's line only in the PR that gives that limit a non-wheel
+#: source for the app whose copy it deletes. Add one when a copy starts supplying a limit.
+_LIMIT_INPUT_APPS = {
+    limits.MCP_SERVERS: {
+        "auto-improvement",
+        "mochi",
+    },
+    limits.AGENT_TOOLS: {
+        "design-tweak",
+        "dev-fleet",
+        "issue-radar",
+        "ops-mission-control",
+    },
+    limits.SEAMS: {
+        "aws-control",
+        "design-critique",
+    },
+    limits.HOST_GRANTS: {
+        "dev-fleet",
+    },
+    limits.DECLARED_DIRS: {
+        "md-notebook",
+        "meetings",
+        "spec-builder",
+    },
+}
+
+
+def test_no_wheel_copy_a_security_limit_reads_is_deleted():
+    """A pinned app may lose its wheel copy only if every limit reading it there keeps a source.
+
+    The tests above skip a pinned app with no wheel copy, so this is what stops a
+    deletion that drops a limit: without its frozen row the relay credential refusal
+    (§ 33 row 6) would fail open. A limit in ``limits.FROZEN`` keeps the app when its row
+    carries the frozen input, so
+    such a deletion passes only with ``adoption_pin.py freeze``'s ``deletedCopy`` in the
+    row. The apps are pinned by name, so deleting one copy while another starts
+    supplying the same limit still fails.
+    """
+    sources = limits.limit_sources()
+    assert set(sources) == set(_LIMIT_INPUT_APPS)
+    assert limits.FROZEN < set(sources)
+    changed = [
+        f"{limit}: dropped {sorted(pinned - sources[limit])},"
+        f" added {sorted(sources[limit] - pinned)}"
+        for limit, pinned in _LIMIT_INPUT_APPS.items()
+        if sources[limit] != pinned
+    ]
+    assert changed == [], (
+        "the pinned apps that supply the input of a core security limit only a wheel copy"
+        " reads changed. A dropped app lost that limit with its copy: for a limit a pin row"
+        " can carry, add the deletedCopy `adoption_pin.py freeze` prints to its row; for any"
+        " other, give the limit a non-wheel source for it first, then remove its line. An"
+        " added app supplies the limit from its copy: add its line. See"
+        " app-kit-platform.md § 33, 'A pin row with no wheel copy'"
+    )
+
+
+def test_the_seam_scan_holds_every_seam_but_the_tombstone(tmp_path):
+    tombstone = tmp_path / "tombstone.py"
+    tombstone.write_text(
+        "seams.register(seams.SEAM_STOPPED_LOOP_TOMBSTONE, APP, _P())\n", encoding="utf-8"
+    )
+    assert not limits._registers_a_limit(tombstone)
+    for body in (
+        "seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, APP, _P())\n",
+        "seams.register_worker_slot_mode(APP)\n",
+        "seams.register(SEAM, APP, _P())\n",
+    ):
+        tombstone.write_text(body, encoding="utf-8")
+        assert limits._registers_a_limit(tombstone), body
+
+
+#: A fixture copy's ``host_grants`` data module, as a shipped built-in writes one.
+_FIXTURE_HOST_GRANTS = (
+    "HOST_GRANTS = {\n"
+    f'    "app": "{NAME}",\n'
+    f'    "relay_credential_paths": ("/apps/{NAME}/api/mint",),\n'
+    "}\n"
+)
+
+
+def test_a_deleted_copy_keeps_its_limits_only_through_its_frozen_row(tmp_path, monkeypatch):
+    """The derivation behind the list above, on a fixture wheel and table.
+
+    A copy that supplies every frozen limit's input counts for each; deleted, it counts
+    for none until its row carries what ``adoption_pin.py freeze`` printed from it, and
+    then for each again. A limit outside ``limits.FROZEN`` is never satisfied by a row.
+    """
+    import shutil
+
+    from builtin_adoption_helpers import PACKAGE, shipped_manifest, write_tree
+
+    from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
+
+    builtins = tmp_path / "builtins"
+    copy = write_tree(
+        builtins / PACKAGE,
+        shipped_manifest(
+            mcpServers={"srv": {"command": "python3", "args": ["backend/srv.py"]}},
+            agentTools={"route": "agent-tools", "tools": [{"name": "fixture_former_x"}]},
+            credentialMasks=["secrets.json"],
+        ),
+        {"host_grants.py": _FIXTURE_HOST_GRANTS},
+    )
+    table = tmp_path / "adoption-pins.json"
+    monkeypatch.setattr(limits, "_BUILTINS", builtins)
+    monkeypatch.setattr(limits, "_PINS", table)
+
+    def supplied(row):
+        table.write_text(json.dumps({"schemaVersion": 1, "pins": [row]}), encoding="utf-8")
+        return {limit for limit, apps in limits.limit_sources().items() if NAME in apps}
+
+    assert supplied(_row()) == limits.FROZEN
+    frozen = freeze_deleted_copy(copy)
+    shutil.rmtree(copy)
+    assert supplied(_row()) == set()
+    assert supplied(_row(deletedCopy=frozen)) == limits.FROZEN
+    partial = {key: frozen[key] for key in ("permissions", "grants", "agentTools")}
+    assert supplied(_row(deletedCopy=partial)) == {limits.AGENT_TOOLS}
 
 
 def test_the_package_ships_the_pin_file():
@@ -371,6 +961,7 @@ def test_the_package_ships_the_pin_file():
 _ADOPTION_MODULES = (
     "apps/builtin_adoption.py",
     "apps/builtin_adoption_apply.py",
+    "apps/builtin_adoption_baseline.py",
     "apps/builtin_adoption_checks.py",
     "apps/builtin_adoption_fetch.py",
     "apps/builtin_adoption_markers.py",
@@ -389,17 +980,24 @@ _ADOPTION_MODULES = (
 #: (app-kit-platform.md § 33, "A legacy state move holds the swap"). A new row fails here
 #: until it is listed with the same reason.
 _STATED_NAME_EXCEPTIONS: dict[str, frozenset[str]] = {
-    "apps/legacy_state_moves.py": frozenset({"md-notebook"}),
+    "apps/legacy_state_moves.py": frozenset({"auto-research", "md-notebook"}),
 }
 
 
 def _builtin_identifiers() -> set[str]:
+    """Every built-in name and package dir, and every pinned name with its package spelling.
+
+    The pinned names keep the census whole once a wheel copy is deleted and its pin row kept.
+    """
     from kiro_crew.apps.builtins import BUILTIN_NAMES
     from kiro_crew.apps.execution import _shipped_builtin_apps
 
     names = set(BUILTIN_NAMES)
     for root, name in _shipped_builtin_apps():
         names |= {name, root.name}
+    document = json.loads((_SRC / "apps" / "adoption-pins.json").read_text(encoding="utf-8"))
+    for name in parse_adoption_pins(document):
+        names |= {name, name.replace("-", "_")}
     return names
 
 
@@ -430,6 +1028,109 @@ def test_the_legacy_state_move_rows_are_the_stated_exception():
 def test_the_literal_scan_finds_a_planted_name():
     some = sorted(_builtin_identifiers())[0]
     assert some in _string_literals(f"X = {some!r}\n")
+
+
+# --------------------------------------------------------------------------- #
+# The frozen copy: E9's whole input, derived by E9's own readers
+# --------------------------------------------------------------------------- #
+
+#: A copy declaring host paths, events, a permission family, an explicit-only family and
+#: the direct-check flags.
+_COPY_PERMISSIONS = {
+    "api": [f"/api/apps/{NAME}", "/api/browse-dirs"],
+    "events": ["chat.message"],
+    "workerAutoApprove": True,
+    "bots": ["read"],
+    "chatSlots": True,
+    "sessionApproval": True,
+    "storage": True,
+}
+
+
+def _copy(**permissions):
+    from builtin_adoption_helpers import shipped_manifest
+
+    return shipped_manifest(permissions={**_COPY_PERMISSIONS, **permissions})
+
+
+def test_a_frozen_copy_is_every_family_grant_source_reads_and_its_own_permissions():
+    from kiro_crew.apps.builtin_adoption_baseline import freeze_grant_inputs
+    from kiro_crew.apps.point_grants import grant_source
+
+    copy = _copy()
+    frozen = freeze_grant_inputs(copy)
+    assert frozen["permissions"] == copy["permissions"]
+    assert frozen["grants"] == {f: e for f, e in grant_source(copy).items() if e}
+    assert {"api", "events", "workerAutoApprove", "bots"} <= set(frozen["grants"])
+
+
+def test_a_grant_family_registered_later_is_frozen_with_no_change(monkeypatch):
+    from kiro_crew.apps import point_grants
+    from kiro_crew.apps.builtin_adoption_baseline import freeze_grant_inputs
+
+    def entries(permissions):
+        raw = permissions.get("laterGrant") if isinstance(permissions, dict) else None
+        return {"laterGrant": list(raw) if isinstance(raw, list) else []}
+
+    monkeypatch.setattr(
+        point_grants,
+        "_PERMISSION_REGISTRY",
+        [*point_grants._PERMISSION_REGISTRY, (("laterGrant",), entries)],
+    )
+    assert freeze_grant_inputs(_copy(laterGrant=["x"]))["grants"]["laterGrant"] == ["x"]
+
+
+def test_a_frozen_copy_stands_for_the_record_registering_that_copy_writes(tmp_path, monkeypatch):
+    """The baseline E9 reads is the record ``register_builtin_apps`` leaves for the copy."""
+    from kiro_crew.apps import manager
+    from kiro_crew.apps.builtin_adoption_baseline import deleted_copy_baseline, freeze_grant_inputs
+    from kiro_crew.apps.manifest import AppManifest
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    copy = _copy()
+    monkeypatch.setattr(manager, "_BUILTIN_APPS", [])
+    monkeypatch.setattr(manager, "discover_builtin_apps", lambda *a, **k: [copy])
+    monkeypatch.setattr(manager, "_edition_builtin_apps", lambda: [])
+    manager.register_builtin_apps()
+
+    document = {"schemaVersion": 1, "pins": [_row(deletedCopy=freeze_grant_inputs(copy))]}
+    baseline = deleted_copy_baseline(json.loads(parse_adoption_pins(document)[NAME].deleted_copy))
+    assert baseline.approved == manager._read_approved_grants(NAME)
+    assert baseline.permissions == AppManifest.from_dict(copy).permissions
+    assert baseline.permissions == manager.get_app_manifest(NAME).permissions
+
+
+def test_e9_against_a_frozen_copy_holds_back_what_the_copy_did_not_declare():
+    from builtin_adoption_helpers import repository_manifest
+
+    from kiro_crew.apps.builtin_adoption_baseline import deleted_copy_baseline, freeze_grant_inputs
+    from kiro_crew.apps.builtin_adoption_checks import widening_refusal
+    from kiro_crew.apps.manifest import AppManifest
+
+    baseline = deleted_copy_baseline(freeze_grant_inputs(_copy()))
+
+    def refusal(**permissions):
+        pinned = repository_manifest(permissions={**_COPY_PERMISSIONS, **permissions})
+        return widening_refusal(AppManifest.from_dict(pinned), baseline)
+
+    assert refusal() is None
+    assert refusal(bots=[]) is None, "declaring less is no widening"
+    for wider in (
+        {"api": [*_COPY_PERMISSIONS["api"], "/api/recent-projects"]},
+        {"bots": ["read", "wake"]},
+        {"desktopCapabilities": ["screenCapture"]},
+        {"chatLaunch": {"keyPrefix": "fixture-launch-", "agents": ["kirocrew"]}},
+    ):
+        assert refusal(**wider) == "permission_widening", wider
+    narrower = deleted_copy_baseline(freeze_grant_inputs(_copy(chatSlots=False)))
+    assert (
+        widening_refusal(
+            AppManifest.from_dict(repository_manifest(permissions=_COPY_PERMISSIONS)), narrower
+        )
+        == "permission_widening"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -546,6 +1247,16 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"app.json permissions.api exact entry": 7},
         ),
         ({"permissions": {"api": ["/api/apps/demo", "/api/a=b"]}}, {}, {}),
+        (
+            {"permissions": {"api": ["/api/crons/*", " /api/crons/*/enable "]}},
+            {},
+            {"app.json permissions.api one-segment wildcard": 23},
+        ),
+        (
+            {"permissions": {"api": ["=/api/crons/*/enable", "/api/crons/j*/run"]}},
+            {},
+            {"app.json permissions.api exact entry": 7},
+        ),
         ({"permissions": {"chatSlots": True}}, {}, {"app.json permissions.chatSlots": 7}),
         ({"permissions": {"chatSlots": "true"}}, {}, {}),
         (
@@ -589,11 +1300,100 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"app.json permissions.chatLaunch": 10},
         ),
         (
+            {
+                "ui": {
+                    "entry": "dist/index.mjs",
+                    "pages": [{"route": "/apps/x", "label": "F", "opensPathParam": "path"}],
+                }
+            },
+            {},
+            {"app.json ui.pages opensPathParam": 21},
+        ),
+        (
+            {"permissions": {"sandboxedChildren": True}},
+            {},
+            {"app.json permissions.sandboxedChildren": 29},
+        ),
+        ({"permissions": {"members": True}}, {}, {"app.json permissions.members": 36}),
+        ({"permissions": {"members": "true"}}, {}, {}),
+        (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},
             {"ctx.webhook_source": 7},
         ),
+        (
+            {},
+            {"backend/engine.py": "def f(ctx):\n    return ctx.verified_download\n"},
+            {"ctx.verified_download": 20},
+        ),
+        (
+            {},
+            {"backend/hooks.py": "def f(ctx):\n    return ctx.appearance_packs.list_packs()\n"},
+            {"ctx.appearance_packs": 21},
+        ),
+        (
+            {},
+            {"backend/_host.py": '_TRANSFER = "kiro_crew.appearance_packs.transfer"\n'},
+            {},
+        ),
+        (
+            {},
+            {"backend/agent.py": "def f(ctx):\n    return ctx.skills_dir / 'notes'\n"},
+            {"ctx.skills_dir": 22},
+        ),
+        (
+            {},
+            {"backend/routes.py": "def f(ctx, r):\n    return ctx.is_restricted_session(r)\n"},
+            {"ctx.is_restricted_session": 22},
+        ),
+        (
+            {},
+            {"backend/policy.py": "async def f(ctx):\n    return await ctx.refresh_agents()\n"},
+            {"ctx.refresh_agents": 22},
+        ),
+        (
+            {},
+            {
+                "backend/runner.py": "async def f(ctx):\n    return await ctx.start_sandboxed_child([])\n"
+            },
+            {"ctx.start_sandboxed_child": 29},
+        ),
+        (
+            {},
+            {"backend/routes.py": "def f(r, ctx):\n    return ctx.is_local_internal_caller(r)\n"},
+            {"ctx.is_local_internal_caller": 31},
+        ),
+        (
+            {},
+            {"backend/crew.py": "async def f(ctx):\n    return await ctx.members.list()\n"},
+            {"ctx.members": 36},
+        ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
+        (
+            {},
+            {"backend/review.py": "def f(ctx):\n    return ctx.turns.pool(max_concurrent=3)\n"},
+            {"ctx.turns": 2, "ctx.turns.pool": 38},
+        ),
+        (
+            {},
+            {"backend/review.py": "def f(ctx):\n    return getattr(ctx.turns, 'pool', None)\n"},
+            {"ctx.turns": 2, "ctx.turns.pool": 38},
+        ),
+        (
+            {},
+            {"backend/review.py": "def f(pool):\n    return pool.run\n"},
+            {},
+        ),
+        (
+            {},
+            {"backend/review.py": "def f(ctx):\n    return ctx.turns.pool(\n"},
+            {"ctx.turns.pool": 38},
+        ),
+        (
+            {},
+            {"backend/followup.py": "async def f(ctx):\n    await ctx.chat_launch.prepare('k')\n"},
+            {"ctx.chat_launch": 40},
+        ),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),
         (
             {},
@@ -652,6 +1452,59 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ),
         ({}, {"backend/_host.py": "import kiro_crew\nfrom . import my_backend_sdk\n"}, {}),
         ({}, {"tests/fakehost.py": "import kiro_crew.apps.backend_sdk\n"}, {}),
+        (
+            {},
+            {"backend/_host.py": "from kiro_crew.apps.backend_sdk import canonical_file_path\n"},
+            {
+                "kiro_crew.apps.backend_sdk": 7,
+                "kiro_crew.apps.backend_sdk.canonical_file_path": 14,
+            },
+        ),
+        (
+            {},
+            {
+                "backend/_host.py": "sdk = _host_module('kiro_crew.apps.backend_sdk')\n",
+                "backend/routes.py": "gate = getattr(sdk, 'canonical_file_path', None)\n",
+            },
+            {
+                "kiro_crew.apps.backend_sdk": 7,
+                "kiro_crew.apps.backend_sdk.canonical_file_path": 14,
+            },
+        ),
+        ({}, {"backend/routes.py": "def canonical_file_path(p):\n    return p\n"}, {}),
+        (
+            {},
+            {
+                "backend/_host.py": "from kiro_crew.apps import backend_sdk as sdk\n",
+                "backend/run.py": "out = await sdk.run_sandboxed_async(argv, max_output_bytes=9)\n",
+            },
+            {
+                "kiro_crew.apps.backend_sdk": 7,
+                "kiro_crew.apps.backend_sdk.max_output_bytes": 17,
+            },
+        ),
+        ({}, {"backend/runtime.py": "def run(cmd, max_output_bytes=None):\n    pass\n"}, {}),
+        (
+            {},
+            {
+                "backend/_host.py": (
+                    "def audit_or_refuse(ctx):\n"
+                    "    return getattr(ctx.audit, 'record_or_raise', None)\n"
+                )
+            },
+            {"ctx.audit.record_or_raise": 17},
+        ),
+        (
+            {},
+            {"backend/hooks.py": "def f(ctx):\n    ctx.audit.record_or_raise('git', 'invoked')\n"},
+            {"ctx.audit.record_or_raise": 17},
+        ),
+        ({}, {"tests/fakehost.py": "ctx.audit.record_or_raise('git', 'invoked')\n"}, {}),
+        (
+            {},
+            {"tests/fakehost.py": "from kiro_crew.apps.backend_sdk import canonical_file_path\n"},
+            {},
+        ),
         ({}, {"backend/manifest.py": "def f(manifest):\n    return manifest.lifecycle\n"}, {}),
         ({}, {"tests/fakehost.py": "ctx.turns = None\n"}, {}),
         ({}, {"backend/test_seams.py": "ctx.turns = None\n"}, {}),
@@ -680,14 +1533,67 @@ def test_the_pin_tool_never_lets_a_level_fall_below_what_the_tree_uses(monkeypat
     assert "ctx.turns" not in tool._sdk_level_refusal(NAME, 2, uses)
 
 
-def _measure_tree(monkeypatch, tmp_path, tool, files, level):
-    """``_measure`` end to end on a local tree, with the network and the E-checks stubbed."""
+def test_the_pin_tool_holds_a_later_backend_sdk_name_at_its_own_level(monkeypatch, tmp_path):
+    from builtin_adoption_helpers import repository_manifest, write_tree
+
+    from kiro_crew.apps import backend_sdk
+
+    tool = _pin_tool(monkeypatch)
+    for name, level in sorted(backend_sdk._EXPORT_LEVELS.items()):
+        source = f"from kiro_crew.apps.backend_sdk import {name}\n"
+        tree = write_tree(tmp_path / name, repository_manifest(), {"backend/_host.py": source})
+        uses = tool._seam_level_uses(tree)
+        seam = f"{backend_sdk.__name__}.{name}"
+        assert uses[seam] == level > backend_sdk.BACKEND_SDK_LEVEL
+        refusal = tool._sdk_level_refusal(NAME, level - 1, uses)
+        assert refusal is not None
+        assert f"--min-sdk-level {level}" in refusal and seam in refusal
+        assert tool._sdk_level_refusal(NAME, level, uses) is None
+
+
+def test_the_pin_tool_holds_a_later_keyword_and_audit_method_at_their_level(monkeypatch, tmp_path):
+    from builtin_adoption_helpers import repository_manifest, write_tree
+
+    from kiro_crew.apps import audit_sdk, backend_sdk
+
+    tool = _pin_tool(monkeypatch)
+    cases = [
+        (
+            f"kw-{keyword}",
+            "from kiro_crew.apps import backend_sdk\n"
+            f"backend_sdk.run_sandboxed_async(['x'], {keyword}=1)\n",
+            f"{backend_sdk.__name__}.{keyword}",
+            level,
+        )
+        for keyword, level in sorted(backend_sdk._KEYWORD_LEVELS.items())
+    ] + [
+        (
+            f"method-{method}",
+            f"def f(ctx):\n    ctx.audit.{method}('op', 'ok')\n",
+            f"ctx.audit.{method}",
+            level,
+        )
+        for method, level in sorted(audit_sdk.METHOD_LEVELS.items())
+    ]
+    assert cases
+    for label, source, seam, level in cases:
+        tree = write_tree(tmp_path / label, repository_manifest(), {"backend/_host.py": source})
+        uses = tool._seam_level_uses(tree)
+        assert uses[seam] == level > backend_sdk.BACKEND_SDK_LEVEL, label
+        assert level <= backend_sdk.SDK_LEVEL, label
+        refusal = tool._sdk_level_refusal(NAME, level - 1, uses)
+        assert refusal is not None and f"--min-sdk-level {level}" in refusal and seam in refusal
+        assert tool._sdk_level_refusal(NAME, level, uses) is None
+
+
+def _serve_tree(monkeypatch, tmp_path, tool, files=None, manifest=None):
+    """Stub the pin tool's network with a local tree; ``(tree, archive)``."""
     import hashlib
     import shutil
 
     from builtin_adoption_helpers import make_archive, repository_manifest, write_tree
 
-    tree = write_tree(tmp_path / "tree", repository_manifest(), files)
+    tree = write_tree(tmp_path / "tree", manifest or repository_manifest(), files)
     archive = make_archive(tree, COMMIT)
 
     def fake_download(_url, dest):
@@ -696,12 +1602,168 @@ def _measure_tree(monkeypatch, tmp_path, tool, files, level):
 
     monkeypatch.setattr(tool, "_clone", lambda _r, _c, dest: shutil.copytree(tree, dest))
     monkeypatch.setattr(tool, "_download", fake_download)
-    monkeypatch.setattr(tool, "_shipped", lambda _name: (tree, repository_manifest()))
-    monkeypatch.setattr(tool, "pinned_tree_refusal", lambda *_args, **_kwargs: None)
+    return tree, archive
+
+
+def _work(tmp_path):
     work = tmp_path / "work"
     work.mkdir()
+    return work
+
+
+def _measure_tree(monkeypatch, tmp_path, tool, files, level):
+    """``_measure`` end to end on a local tree, with the network and the E-checks stubbed."""
+    from builtin_adoption_helpers import repository_manifest
+
+    tree, _archive = _serve_tree(monkeypatch, tmp_path, tool, files)
+    monkeypatch.setattr(tool, "_shipped", lambda _name: (tree, repository_manifest()))
+    monkeypatch.setattr(tool, "pinned_tree_refusal", lambda *_args, **_kwargs: None)
     pin = _parse([_row(minAppSdkLevel=level)])[NAME]
-    return tool._measure(pin, work)
+    return tool._measure(pin, _work(tmp_path))
+
+
+def _copy_dir(base, manifest, files=None):
+    """A wheel copy's package directory under *base*, holding *manifest* and *files*."""
+    from builtin_adoption_helpers import PACKAGE, write_tree
+
+    return write_tree(base / PACKAGE, manifest, files)
+
+
+def _gone_copy_table(
+    monkeypatch, tmp_path, tool, *, frozen_from=None, deleted=None, pinned=None, **row
+):
+    """A table of one fixture row whose wheel copy is gone, served from a local tree.
+
+    The row freezes *frozen_from* (the repository copy by default), the commit that
+    deleted the copy held *deleted* (the same copy by default) and the pinned tree's
+    ``app.json`` is *pinned* (the repository copy by default). ``(table, row)``.
+    """
+    import hashlib
+
+    from builtin_adoption_helpers import repository_manifest
+
+    from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
+    from kiro_crew.apps.builtin_adoption_fetch import adoption_tree_digest
+
+    tree, archive = _serve_tree(monkeypatch, tmp_path, tool, manifest=pinned)
+    copy = repository_manifest()
+    deleted_root = _copy_dir(tmp_path / "deleted", deleted or copy)
+    monkeypatch.setattr(tool, "_shipped", lambda _name: None)
+    monkeypatch.setattr(tool, "_deleted_copy_root", lambda _name, _dest: deleted_root)
+    fields = {
+        "treeSha256": adoption_tree_digest(tree),
+        "archiveSha256": hashlib.sha256(archive).hexdigest(),
+        "deletedCopy": freeze_deleted_copy(_copy_dir(tmp_path / "frozen", frozen_from or copy)),
+        **row,
+    }
+    pin = _row(**fields)
+    table = tmp_path / "adoption-pins.json"
+    table.write_text(json.dumps({"schemaVersion": 1, "pins": [pin]}), encoding="utf-8")
+    monkeypatch.setattr(tool, "_PINS_PATH", table)
+    return table, pin
+
+
+def test_the_pin_tool_refuses_a_gone_copy_without_a_frozen_one(monkeypatch, tmp_path):
+    tool = _pin_tool(monkeypatch)
+    _gone_copy_table(monkeypatch, tmp_path, tool)
+    table = json.loads(tool._PINS_PATH.read_text(encoding="utf-8"))
+    del table["pins"][0]["deletedCopy"]
+    tool._PINS_PATH.write_text(json.dumps(table), encoding="utf-8")
+    with pytest.raises(SystemExit, match="carries no deletedCopy"):
+        tool._measure(_parse([_row()])[NAME], _work(tmp_path))
+
+
+@pytest.mark.parametrize("copy", ["shipped", "deleted"])
+def test_the_pin_tool_refuses_a_pinned_tree_wider_than_the_copy(monkeypatch, tmp_path, copy):
+    """E9 before the row ships: what every never-adopted host would refuse at each pass."""
+    from builtin_adoption_helpers import repository_manifest
+
+    tool = _pin_tool(monkeypatch)
+    narrower = repository_manifest(permissions={"api": [f"/api/apps/{NAME}"]})
+    _gone_copy_table(monkeypatch, tmp_path, tool, frozen_from=narrower)
+    if copy == "shipped":
+        monkeypatch.setattr(tool, "_shipped", lambda _name: (tmp_path / "tree", narrower))
+        monkeypatch.setattr(tool, "pinned_tree_refusal", lambda *_args, **_kwargs: None)
+    with pytest.raises(SystemExit, match=f"declares more than the {copy} copy"):
+        tool._measure(_parse([_row()])[NAME], _work(tmp_path))
+
+
+def test_the_pin_tool_freezes_the_copy_a_deletion_is_about_to_remove(monkeypatch, tmp_path, capsys):
+    from builtin_adoption_helpers import repository_manifest
+
+    from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
+
+    tool = _pin_tool(monkeypatch)
+    table = tmp_path / "adoption-pins.json"
+    table.write_text(json.dumps({"schemaVersion": 1, "pins": [_row()]}), encoding="utf-8")
+    monkeypatch.setattr(tool, "_PINS_PATH", table)
+    copy = repository_manifest()
+    root = _copy_dir(tmp_path, copy)
+    monkeypatch.setattr(tool, "_shipped", lambda _name: (root, copy))
+    monkeypatch.setattr(tool, "_deleted_copy", lambda _name: pytest.fail("history read"))
+    assert tool.main(["freeze", NAME]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        **_row(),
+        "deletedCopy": freeze_deleted_copy(root),
+    }
+
+
+@requires_git
+def test_the_pin_tool_reads_a_deleted_copy_from_the_commit_that_removed_it(monkeypatch, tmp_path):
+    """Found by its manifest name, newest deletion first; nothing spells a package directory."""
+    import shutil
+
+    from builtin_adoption_helpers import git, shipped_manifest
+
+    tool = _pin_tool(monkeypatch)
+    repo = tmp_path / "checkout"
+    builtins = repo / tool._BUILTINS_REL
+    git("init", "-q", "-b", "main", str(repo), cwd=tmp_path)
+
+    def commit(message, files):
+        for rel, manifest in files.items():
+            path = builtins / rel / "app.json"
+            if manifest is None:
+                shutil.rmtree(path.parent)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                agent = path.parent / "agents" / "helper.json"
+                agent.parent.mkdir(exist_ok=True)
+                agent.write_text(json.dumps({"name": f"{message}-agent"}), encoding="utf-8")
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", message, cwd=repo)
+        return git("rev-parse", "HEAD", cwd=repo)
+
+    older = shipped_manifest(permissions={"api": [f"/api/apps/{NAME}"]})
+    newest = shipped_manifest(agents=["agents/helper.json"])
+    commit("ship", {"pkg_a": older, "pkg_b": shipped_manifest(name="other-app")})
+    commit("widen", {"pkg_a": newest})
+    deletion = commit("delete", {"pkg_a": None})
+    commit("delete the other", {"pkg_b": None})
+    monkeypatch.setattr(tool, "_ROOT", repo)
+
+    assert tool._deleted_copy(NAME) == (f"{deletion}^", f"{tool._BUILTINS_REL}/pkg_a")
+    with pytest.raises(SystemExit, match="no commit that deletes"):
+        tool._deleted_copy("never-shipped")
+    # The whole package as that parent held it, under its own directory name: the agent
+    # files the freezer reads beside the manifest come with it.
+    root = tool._deleted_copy_root(NAME, tmp_path / "out")
+    assert root.name == "pkg_a"
+    assert json.loads((root / "app.json").read_text(encoding="utf-8")) == newest
+    helper = json.loads((root / "agents" / "helper.json").read_text(encoding="utf-8"))
+    assert helper == {"name": "widen-agent"}
+
+
+def test_the_pin_tool_refuses_a_name_neither_shipped_nor_pinned(monkeypatch, tmp_path):
+    tool = _pin_tool(monkeypatch)
+    _serve_tree(monkeypatch, tmp_path, tool)
+    monkeypatch.setattr(tool, "_shipped", lambda _name: None)
+    table = tmp_path / "adoption-pins.json"
+    table.write_text(json.dumps({"schemaVersion": 1, "pins": []}), encoding="utf-8")
+    monkeypatch.setattr(tool, "_PINS_PATH", table)
+    with pytest.raises(SystemExit, match="no shipped built-in and no pin row"):
+        tool._measure(_parse([_row()])[NAME], _work(tmp_path))
 
 
 def test_the_pin_tool_refuses_level_one_for_a_tree_that_uses_level_two(monkeypatch, tmp_path):
