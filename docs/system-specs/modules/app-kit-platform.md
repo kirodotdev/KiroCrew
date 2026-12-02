@@ -1803,9 +1803,11 @@ A session a palette command opens for its app's own agent (`app_agent_owner`) ru
 only on a backend whose routing is `Routing.AGENT_SPEC` (KAS and Kiro), the hosts that
 launch the agent from its spec. Any other backend would run the app-authored prompt
 without the app's spec, so `dashboard/chat_turn/turn_admission.py` (`_turn_admit`) refuses the turn before the
-claim (the selected backend) and again after it (the claimed provider's
-capabilities), with `apps.manager.app_agent_backend_refusal` as the message and the
-`app_agent_refused` row kind. The registration check `app_command_agent_refusal` runs
+claim (the selected backend, `apps.agent_launch.app_agent_turn_backend` and
+`app_agent_backend_allowed`) and again after it (the claimed provider's capabilities,
+`app_agent_host_allowed`), with
+`apps.manager.app_agent_backend_refusal` as the message and the `app_agent_refused` row
+kind. An app's agent turn asks the same functions (§32a). The registration check `app_command_agent_refusal` runs
 only on an allowed backend.
 
 On Kiro the turn does not hand kiro-cli the bare name, which kiro-cli resolves
@@ -8645,6 +8647,8 @@ Workflows it ships as itself and reading and cancelling only its own runs (§53)
 level 37 adds `update` on `ctx.chat_slots.nudges()`, the pause and the narrowed revival of
 an app's own AutoNudge loop (§41), and `ctx.auto_approve.holds`, the read of whether the
 app's worker grant is still live on its slot (§36).
+level 38 adds `ctx.turns.pool()`, the bounded one-session-per-task turn pool with a work
+dir, model, effort and tool feed (§32a).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -8815,8 +8819,8 @@ session map therefore records the app each conversation was opened under: the
 entry's `owning_app` field (`session_map_selection.OWNING_APP_FIELD`), stamped by
 `get_or_create` beside the session id when the allocation names its `owning_app` for
 one of that app's own keys, as `run` does (`SessionMap.stamp_app_owner`, written once,
-never over another app's). Before any session opens, `run` asks the live map whose the
-key is (`_require_key_owner`, through `SessionMap.app_owner`): no entry is a new
+never over another app's). Before any session opens, `run` and every pooled turn (both
+through `_gated_turn`) ask the live map whose the key is (`_require_key_owner`, through `SessionMap.app_owner`): no entry is a new
 conversation; this app's entry runs; another app's is refused ("refused by key
 ownership: session key ... belongs to another app"); and a map that cannot say
 refuses, including one whose file could not be read (`app_owner` raises while
@@ -8824,7 +8828,7 @@ refuses, including one whose file could not be read (`app_owner` raises while
 (`session_map_selection.require_app_conversation`), before it reads the key's saved
 session id and under its registration lock before it records one, so two apps racing
 for one fresh key cannot leave one app's session recorded under the other's owner;
-`run` turns that `AppConversationRefused` into the same refusal and denial row
+`_gated_turn` turns that `AppConversationRefused` into the same refusal and denial row
 ([session](session.md), "The app a conversation belongs to"). An entry with no `owning_app` was written before the field: it is resumed
 only when this app is the longest installed app whose `<name>-` prefix covers the
 key (`_legacy_owner_denial`: every covering name is probed for a regular
@@ -8838,8 +8842,8 @@ entry reads `<claim pending>`, so another call on the key, this app's included, 
 may fail; any other caller is refused. Each
 refusal writes one `agent_turn` SEL denial row. `run_oneshot` is not asked: its key
 ends in fresh random hex and the session is destroyed after the call. The live
-session of another app's key is refused already by the recorded-agent check, since
-it runs that app's agent. The checks are attribution, not a boundary against the
+session of another app's key is refused already by the session-agent check
+(`_require_session_agent`), since it runs that app's agent. The checks are attribution, not a boundary against the
 app's own in-gateway Python, which could reach the manager anyway. The managers are read off the
 Application on every call, so a context built before the gateway state exists
 works once it does. The agent a session starts as is the app's choice among its
@@ -8877,8 +8881,22 @@ manager's record (`get_agent(key)`) on every path, `run` and `run_oneshot` alike
 a reused session answers with the agent it started as, which is asked about again
 when it differs from the one just asked (by `run`, under the own-agent rule too),
 and a session whose record names no agent
-is refused; the lease is released on every refusal. So neither a changed default nor a different `agent` argument puts a reused
-session outside a narrowed scope or on an agent the app does not own. The hook gate is handed that recorded agent
+is refused; the lease is released on every refusal. For `run` and a pooled turn one
+that differs is then refused in any case (`_require_session_agent`, "refused by session
+agent: session key ... runs agent ..."), with one denial row, and the session is left as
+it is: its launch copy, KAS binding and skill pin are those of the agent it started as,
+so a turn asked as another would run under them as its own. A live session is asked
+this before anything is bound or reset (`_require_launch`), and the claimed one again;
+that refusal rebinds the key to the agent its session runs. The launch and the claim of
+one key run under one lock (`agent_turn_sdk._claim_lock`, as the palette path holds its
+slot's dispatch lock), so two turns racing for a key never interleave a binding and a
+session start: the session a claim starts is projected from its own agent's binding. A
+waiter waits no longer than the claim ahead of it, the wait its own claim of a busy key
+would make, and stops when its caller cancels; the locks sit in a weak map
+(`_CLAIM_LOCKS`), so a key's entry goes once no turn holds or waits on it and a pool's
+random keys never pile up. So neither a changed default nor a different `agent` argument
+puts a reused session outside a narrowed scope, on an agent the app does not own, or
+under another agent's spec. The hook gate is handed that recorded agent
 (`stream_and_collect`'s `agent=`), so `resolve_active_scope`'s task bind is the
 running agent's and a later call's `agent` argument cannot pick a looser profile.
 A refusal is
@@ -8901,7 +8919,8 @@ reply loses each line that only quotes a directive marker
 
 **The reply is redacted for the app.** The model can repeat a secret it read (a file,
 a tool result) in its reply, and the reply goes to the app's own code, which is never
-the owner alone. So `run` (once the refusals are joined and the markers stripped) and
+the owner alone. So `run` and every pooled task (in `_drive`, which both reach through
+`_gated_turn`, once the refusals are joined and the markers stripped) and
 `run_oneshot` pass the whole reply through `apps/app_redaction.redacted_for_app` before
 returning it, in a worker thread (`redacted_for_app_off_loop`): `platform.redact_via_context`
 (exfiltration URLs and credentials, a loaded companion's patterns too) under
@@ -8915,6 +8934,74 @@ model wrote it. A host that cannot compose its credential policy raises
 unredacted, and the lease is released as on every failure. This is the app-facing
 boundary only: the dashboard, CLI and channel replies have their own redaction and are
 unchanged.
+
+**The turn pool (level 38).** `ctx.turns.pool(max_concurrent=0)`
+(`apps/agent_turn_pool.AgentTurnPool`) is the public form of what a former built-in's
+review pool reached by private name (its own `AcpRuntime`, `build_acp_provider`, the
+effort overlay under `workspace_cli_settings_lock`, `register_protected_pid` and its own
+auto-approval). `pool.run(text, *, agent, label, work_dir, model, effort, on_event,
+timeout_secs, cancel_ack_secs)` runs one task on its own session
+`<app>-<label>-<uuid hex>` through `AgentTurnSDK._gated_turn`, the body `run()` now calls,
+so the spawn ceiling, the own-agents-only refusal (`_not_own_denial` through
+`_require_spawn_permit`, asked of the named agent before the session opens and of a reused
+session's recorded agent, so a pooled turn never runs a person's Bot, another app's agent
+or the host default), the template namespace (`crew_agent=""`), the recorded-agent check,
+the own-agent verdict, `HOOK_BASED` with the gateway's approver, admission as
+`OperationKind.BACKGROUND` and the person-only directive refuser are the level-2 turn's
+own; the only additions are session-open options handed to `get_or_create`: `cwd`,
+`model` and `reasoning_effort_override`. The session is opened by the agent's name and
+may work in a directory the app writes, so `_gated_turn` (under `run()` too) runs the
+registered spec through the launch copy, as a palette-opened app agent does (§ "The
+launch directory"): `agent_launch.app_agent_launch_plan` refuses an agent whose
+registered file is not the only user-level spec of its name
+(`app_command_agent_refusal`) and, when the backend the claim lands on runs the agent
+as its copy (`agent_launch.app_agent_turn_backend`, the palette path's read, and
+`app_agent_runs_as_copy`, kiro-cli only), publishes the copy, which reaches
+`get_or_create` as `app_launch_agent`. KAS takes the spec as written, `skill://`
+resources included, so it gets no copy and no Kiro skill view, which would refuse a
+spec that withholds `skill_search`; the session is bound to the registered file for KAS
+(`bind_session_app_agent`) before the claim, and its skill scope pinned to the registered
+file of the agent the claimed session runs (`skill_scope_pin`); a live session under the
+key that runs the asked agent but was not started as its copy is reset first, so the
+claim cold-starts under it; `agent_launch.claimed_launch_refusal` refuses and resets a
+claimed session on a backend that is not `Routing.AGENT_SPEC`, or a kiro-cli one not
+started as the copy alone. Those two checks are `agent_launch.app_agent_host_allowed`
+(over `app_agent_backend_allowed`) and `agent_launch.runs_app_agent_launch`, which the
+palette path's names in `dashboard/chat_turn/app_agent_binding.py` and
+`turn_admission.py` also call, so the two paths share one rule. A pooled session's
+binding and pin go with it when it is destroyed. The per-directory files of the work dir, for such a turn:
+
+| File | Read from | Under the launch copy |
+|---|---|---|
+| `.kiro/agents/*.json` | kiro-cli: its process directory; KAS: the session's, as engine sub-agent profiles | kiro-cli: never read for the copy's name. KAS: the projection reads the registered file by path; engine sub-agent targets keep their own deny list |
+| `.kiro/settings/mcp.json` | the session's folder (Crew's hold reader; KAS) | an unapproved server it names is held (`project_mcp_holds`), on both backends |
+| `.kiro/settings/cli.json` | the session's folder (Crew's overlays and readers) | content, model and timeouts only; no key widens tools |
+| `.kiro/steering`, `AGENTS.md` | the session's | instructions text only |
+| `.kiro/skills` | the session's | skills come from the registered file (`skill_scope_pin`); on KAS an out-of-scope skill is denied |
+| MCP servers kiro-cli starts | its process directory | the empty launch directory |
+
+Tools, `file://` resources, `AGENTS.md` and `agentSpawn` hooks still resolve in the
+work dir, as for a palette-opened app agent. The session is
+released and destroyed on every path, and its `_own_agent_by_session` entry dropped. The
+checks come first, before a place is taken or a session opens, each refusal writing one
+`agent_turn` denial row through `spawn_sdk._audit_spawn_denied`: `label` against the
+one-shot label grammar; `model` empty (the session's own default) or a
+`validation_parts.input_bounds._MODEL_NAME_RE` id, the shape the spawn surfaces accept, as
+the caller's explicit pick, never a value this module chooses; `effort` empty or
+`effort.is_valid_effort`; `work_dir` through `agent_turn_pool.work_dir_refusal`, off the
+loop: the app's `data_dir` itself, or a directory under it (relative is taken under it),
+with the data directory and every component below it tested root-first by
+`platform_compat.is_link_or_junction`, then resolved strictly and required inside the
+resolved data directory; any OS error refuses. `AgentTurnSDK` takes the context's
+`data_dir` for this (`for_http_app(..., data_dir=)`), and without one a work dir is
+refused. The bound is one `_AppBound` per app name in a module map, shared by every pool
+and every rebuilt context of the app: its width is `DEFAULT_MAX_CONCURRENT` (5) until the
+app sets one, never above `MAX_CONCURRENT_CEILING` (30); a task waits on a loop future for
+a place, and a waiter cancelled after its wake hands the place on. `on_event` receives one
+frozen `TurnEvent(kind="tool", title, step)` per new tool call id of `CONTEXT_EVENT_TOOL`,
+the title through `apps/app_redaction.redacted_for_app`, the reply's pass, and only then cut to 200
+characters (registered in `security_posture_sinks_gateway`); an awaitable result is
+awaited for at most five seconds, and any failure is logged and ignored.
 
 **Untrusted text** (`apps/untrusted_text_sdk.UntrustedTextSDK`, `ctx.untrusted`).
 Always present, built in `AppContext.__post_init__` from `name`, because it adds no
@@ -8945,15 +9032,17 @@ manifest-declared HIDDEN leaf under the app's own data directory is the credenti
 seam and the adopted Meetings does not declare one. Its `notes/` and Spec Builder's
 decision record under `trust/` are `agentReadOnlyDirs` declarations (§ 39).
 
-Writers: `apps/agent_turn_sdk.py`, `apps/app_redaction.py` (the reply's credential pass),
-`session_map_selection.py` (the `owning_app` field),
+Writers: `apps/agent_turn_sdk.py`, `apps/agent_turn_pool.py`, `apps/app_redaction.py` (the reply's
+credential pass), `session_map_selection.py` (the `owning_app` field),
 `apps/untrusted_text_sdk.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
 `test/test_app_agent_turn_approval.py`, `test/test_app_agent_turn_spec_gate.py`,
 `test/test_app_agent_turn_own_agents.py`, `test/test_app_agent_turn_key_owner.py`,
-`test/test_app_agent_turn_reply_redaction.py`, `test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_reply_redaction.py`, `test/test_app_agent_turn_pool.py`,
+`test/test_app_agent_turn_launch.py`,
+`test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 

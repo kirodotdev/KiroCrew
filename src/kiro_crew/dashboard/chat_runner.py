@@ -89,8 +89,6 @@ from kiro_crew.acp_backends import (
     ACP_BACKENDS_COMPACT,
     ACP_BACKENDS_LOCAL_CLEAR,
     ACP_BACKENDS_LOCAL_HARNESS_COMMANDS,
-    Routing,
-    routing_for,
 )
 from kiro_crew.agent_discovery import (
     agent_welcome_message,

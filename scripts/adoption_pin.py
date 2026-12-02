@@ -123,13 +123,28 @@ _HOST_ROUTE_LEVELS = {
     gateway_cutover.LEASE_PATH: 34,
 }
 
+#: Methods of a context seam published after the seam, with the level that publishes
+#: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a). They
+#: count where the method is read off that seam of a context (``ctx.turns.pool(...)``).
+_CONTEXT_SEAM_METHODS = {
+    "turns.pool": 38,
+}
+
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
 #: ``context``, ``app_ctx``). ``getattr``/``hasattr`` of a seam name counts on any
 #: receiver, since an app reaches its context through helpers (``getattr(bound(), ...)``).
 _CONTEXT_NAME = re.compile(r"ctx|context", re.IGNORECASE)
 
 #: The text form, for a source file this interpreter cannot parse.
-_SEAM_TEXT = re.compile(r"[.\"'](%s)\b" % "|".join(_CONTEXT_SEAMS))
+#: Longest name first, so ``turns.pool`` is matched whole before ``turns`` can stop at its
+#: dot.
+_SEAM_TEXT = re.compile(
+    r"[.\"'](%s)\b"
+    % "|".join(
+        re.escape(name)
+        for name in sorted((*_CONTEXT_SEAMS, *_CONTEXT_SEAM_METHODS), key=len, reverse=True)
+    )
+)
 
 #: The public backend SDK package and the level that publishes it (app-kit-platform.md
 #: §40). An app reaches it by a dotted import, a ``from kiro_crew.apps import
@@ -198,6 +213,13 @@ def _source_seams(source: str) -> set[str]:
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Attribute)
+            and f"{node.value.attr}.{node.attr}" in _CONTEXT_SEAM_METHODS
+            and _CONTEXT_NAME.search(_receiver_name(node.value.value))
+        ):
+            found.add(f"{node.value.attr}.{node.attr}")
+        if (
+            isinstance(node, ast.Attribute)
             and node.attr in _CONTEXT_SEAMS
             and _CONTEXT_NAME.search(_receiver_name(node.value))
         ):
@@ -211,6 +233,16 @@ def _source_seams(source: str) -> set[str]:
             and node.args[1].value in _CONTEXT_SEAMS
         ):
             found.add(node.args[1].value)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"getattr", "hasattr"}
+            and len(node.args) >= 2
+            and isinstance(node.args[0], ast.Attribute)
+            and isinstance(node.args[1], ast.Constant)
+            and f"{node.args[0].attr}.{node.args[1].value}" in _CONTEXT_SEAM_METHODS
+        ):
+            found.add(f"{node.args[0].attr}.{node.args[1].value}")
     return found
 
 
@@ -325,7 +357,7 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
                 continue
             source = path.read_text(encoding="utf-8", errors="replace")
             for seam in _source_seams(source):
-                uses.setdefault(f"ctx.{seam}", _CONTEXT_SEAMS[seam])
+                uses.setdefault(f"ctx.{seam}", {**_CONTEXT_SEAMS, **_CONTEXT_SEAM_METHODS}[seam])
             if _BACKEND_SDK_ROOT in source and _BACKEND_SDK_LEAF.search(source):
                 uses.setdefault(_BACKEND_SDK_MODULE, backend_sdk.BACKEND_SDK_LEVEL)
             if _BACKEND_SDK_LATER_NAME is not None:

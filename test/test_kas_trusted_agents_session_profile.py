@@ -349,6 +349,10 @@ class TestPlumbing:
             # ``a1`` stands for one of the app's own agents (the own-agent refusal
             # is pinned in test_app_agent_turn_own_agents.py).
             patch.object(agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None),
+            # The registered spec's launch is pinned in test_app_agent_turn_launch.py.
+            patch.object(agent_turn_sdk, "_launch_plan", lambda _app, _agent, _b: (None, "")),
+            patch.object(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=None)),
+            patch.object(agent_turn_sdk, "_claim_refusal", lambda _app, _p, _copy: None),
             patch.object(agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None),
         ):
             await turns.run("meetings-a1-m1", "a line", agent="a1", cancel_ack_secs=5.0)

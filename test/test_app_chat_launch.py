@@ -13,7 +13,8 @@ without declaring ``/api/chat/slots`` in ``permissions.api``. Pinned here:
   refusal is one uniform 403 that creates nothing and is audited under the app's name;
 - a key prefix is one installed app's: while another installed app declares an
   overlapping one, neither launches, so no app reaches a chat under another's prefix;
-- what is admitted is the ordinary create, field for field;
+- what is admitted is the ordinary create, field for field, and a ``resume`` field is
+  refused as an undeclared option, with no ``chat_launch`` seam on any app context;
 - adoption (E9) refuses a copy that declares more than the wheel copy does, and the
   trust disclosures name it.
 
@@ -587,3 +588,25 @@ async def test_a_disabled_or_undeclaring_app_launches_nothing(tmp_path, denials)
     state = _make_state(tmp_path)
     status, _ = await _post(state, _launch_body())
     assert status == 403 and state._slots == {}
+
+
+# --------------------------------------------------------------------------- no resume
+
+
+@pytest.mark.usefixtures("declared")
+@pytest.mark.asyncio
+async def test_a_resume_field_is_refused_as_an_undeclared_option(tmp_path, denials):
+    """A launch cannot start from a transcript: ``resume`` is not a launch field."""
+    state = _make_state(tmp_path)
+    status, row = await _post(state, _launch_body(resume="f" * 32))
+    assert status == 403 and row["code"] == "app_chat_launch_refused"
+    assert state._slots == {}
+    assert denials[-1][0] == APP and denials[-1][3] == "undeclared create options: resume"
+
+
+def test_no_app_context_offers_a_chat_launch_seam(tmp_path):
+    """``chatLaunch`` declares the page's create only; the backend gets no seam for it."""
+    from kiro_crew.apps.context import build_app_context
+
+    ctx = build_app_context(APP, tmp_path, permissions={"chatLaunch": DECLARED})
+    assert not hasattr(ctx, "chat_launch")

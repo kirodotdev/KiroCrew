@@ -192,9 +192,9 @@ ALWAYS_REDACTED: tuple[str, ...] = (
 ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
     {
         "apps/app_redaction.py": (
-            "redacted_for_app: the output of a gh command the gateway ran for an app, and the "
-            "reply an app's agent turn hands back, go to the app's own code, never the owner "
-            "alone"
+            "redacted_for_app: the output of a gh command the gateway ran for an app, the "
+            "reply an app's agent turn hands back and a pooled turn's tool title go to the "
+            "app's own code, never the owner alone"
         ),
         "apps/workflows_sdk.py": (
             "_redacted_snapshot and _redacted_text: a run an app started, and a refused "

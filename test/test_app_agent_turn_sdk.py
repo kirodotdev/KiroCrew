@@ -18,6 +18,7 @@ import inspect
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -92,6 +93,15 @@ def _every_agent_is_the_apps_own(_floor_monkeypatch: pytest.MonkeyPatch) -> None
     folder; these tests are about the ceiling, the gate and admission.
     """
     _floor_monkeypatch.setattr(agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None)
+    # The launch of the registered spec (the launch copy, the claimed-session check)
+    # has its own file, ``test_app_agent_turn_launch.py``.
+    _floor_monkeypatch.setattr(
+        agent_turn_sdk, "_launch_plan", lambda _app, _agent, _backend: (None, "")
+    )
+    _floor_monkeypatch.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=None))
+    _floor_monkeypatch.setattr(
+        agent_turn_sdk, "_claim_refusal", lambda _app, _provider, _copy: None
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -189,7 +199,14 @@ def test_a_turn_carries_the_contexts_identity_and_the_hook_gate(streamed, admitt
 
 
 def test_no_method_lets_the_app_choose_its_identity_or_approval():
-    for method in (AgentTurnSDK.run, AgentTurnSDK.run_oneshot):
+    from kiro_crew.apps.agent_turn_pool import AgentTurnPool
+
+    for method in (
+        AgentTurnSDK.run,
+        AgentTurnSDK.run_oneshot,
+        AgentTurnSDK.pool,
+        AgentTurnPool.run,
+    ):
         params = set(inspect.signature(method).parameters)
         assert not params & {"app", "approval_policy", "hooks", "automation", "operation"}
 
@@ -297,7 +314,8 @@ def test_no_session_open_names_a_start_priority_of_its_own():
     ``run`` and ``run_member_turn`` (``ctx.members.run``'s turn) open with none.
     ``run_oneshot`` spreads ``_charge_for``'s keywords, which carry
     ``owner_start_priority`` of the request it is made for and nothing without one
-    (``test_app_agent_turn_sdk_on_behalf_of.py`` pins both answers).
+    (``test_app_agent_turn_sdk_on_behalf_of.py`` pins both answers). The shared
+    turn spreads a pooled turn's options, which hold only ``_POOL_OPEN_KEYS``.
     """
     tree = ast.parse(Path(agent_turn_sdk.__file__).read_text(encoding="utf-8"))
     opens = [
@@ -315,7 +333,16 @@ def test_no_session_open_names_a_start_priority_of_its_own():
         for kw in call.keywords
         if kw.arg is None and isinstance(kw.value, ast.Name)
     ]
-    assert spread == ["open_kwargs"]
+    assert sorted(spread) == ["open_kwargs", "pool_options"]
+    # Each states the template namespace, so no turn, pooled or a Bot's worker, runs a Bot.
+    stated = [
+        kw.value.value
+        for call in opens
+        for kw in call.keywords
+        if kw.arg == "crew_agent" and isinstance(kw.value, ast.Constant)
+    ]
+    assert stated == ["", "", ""]
+    assert not {"start_priority", "crew_agent"} & agent_turn_sdk._POOL_OPEN_KEYS
     assert agent_turn_sdk._charge_for(None) == ("", {})
 
 
@@ -520,22 +547,27 @@ def test_a_reused_session_whose_agent_nothing_records_is_refused(monkeypatch, st
 # ── the hook gate judges the agent the session runs ────────────────────────
 
 
-def test_a_reused_session_hands_the_gate_its_own_agent_not_the_requested_one(
+def test_a_kept_session_asked_as_another_agent_is_refused_and_left_as_it_is(
     monkeypatch, streamed, admitted
 ):
+    """A session's launch copy, binding and pin are its own agent's, so a turn asked as
+    another is refused (``test_app_agent_turn_launch.py`` pins what each names)."""
     _ceiling(monkeypatch, set())
     manager = _LiveManager()
     sdk = _sdk(manager)
     asyncio.run(asyncio.wait_for(sdk.run(f"{APP}-k", "hi", agent="a1"), _BOUND))
-    # Both agents are permitted, so only the gate's agent can tell them apart.
-    asyncio.run(asyncio.wait_for(sdk.run(f"{APP}-k", "hi", agent="a2"), _BOUND))
+    # Both agents are permitted, so only the session's own agent tells them apart.
+    with pytest.raises(AgentTurnRefused, match="refused by session agent: .*runs agent 'a1'"):
+        asyncio.run(asyncio.wait_for(sdk.run(f"{APP}-k", "hi", agent="a2"), _BOUND))
 
-    assert [call["agent"] for call in streamed] == ["a1", "a1"]
+    assert [call["agent"] for call in streamed] == ["a1"]
+    assert manager.events[-1] == ("release", f"{APP}-k")
+    assert not {"reset", "destroy"} & {event[0] for event in manager.events}
 
 
-def test_a_default_session_hands_the_gate_the_default_it_started_as(
-    monkeypatch, streamed, admitted
-):
+def test_a_default_session_is_refused_once_the_default_moves(monkeypatch, streamed, admitted):
+    """A session opened as the default keeps the agent it started as; once the
+    default moves, a call asking for the default asks for another agent."""
     _ceiling(monkeypatch, set())
     default = {"name": "default-a"}
     monkeypatch.setattr(agent_turn_sdk, "_default_agent", lambda: default["name"])
@@ -543,9 +575,10 @@ def test_a_default_session_hands_the_gate_the_default_it_started_as(
     sdk = _sdk(manager)
     asyncio.run(asyncio.wait_for(sdk.run(f"{APP}-k", "hi"), _BOUND))
     default["name"] = "default-b"
-    asyncio.run(asyncio.wait_for(sdk.run(f"{APP}-k", "hi", agent="a2"), _BOUND))
+    with pytest.raises(AgentTurnRefused, match="runs agent 'default-a', not 'default-b'"):
+        asyncio.run(asyncio.wait_for(sdk.run(f"{APP}-k", "hi"), _BOUND))
 
-    assert [call["agent"] for call in streamed] == ["default-a", "default-a"]
+    assert [call["agent"] for call in streamed] == ["default-a"]
 
 
 def test_a_session_whose_record_names_no_agent_is_refused_on_every_path(
