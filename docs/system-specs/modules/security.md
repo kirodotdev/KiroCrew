@@ -6402,7 +6402,7 @@ Centralized validation for the registered MCP tool handlers (`MCP_CORE_SCHEMAS` 
 - **Regex patterns**: agent name, job ID format validation
 - **Range checks**: positive numbers for timeouts/intervals, valid timestamps
 - **Length limits**: tool names (`MAX_TOOL_NAME_LEN`, 256), short strings (500), medium (5K), long (50K)
-- **Unknown field rejection**: rejects unexpected fields in tool inputs
+- **Unknown field rejection**: rejects unexpected fields in tool inputs. The refusal (`<field>: unknown field for tool '<tool>'; accepted fields: ...`) lists the tool's own field names in declaration order (a `FieldSpec` with `advertised=False`, kept only so an old caller is not refused, is left out), capped at `field_engine._ACCEPTED_FIELDS_MAX_CHARS` characters and cut at a name with `and N more`, so the caller can fix the call in one try
 - **Response truncation**: 100K char limit prevents DoS from unbounded tool output
 - **JSON-RPC 2.0 envelope validation**: request + response structure
 
