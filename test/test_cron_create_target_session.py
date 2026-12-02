@@ -125,8 +125,8 @@ async def test_unusable_chat_is_refused_and_nothing_is_written(
 async def test_app_naming_a_target_chat_is_denied_and_audited(tmp_path, monkeypatch):
     from kiro_crew.dashboard.handlers import cron_jobs
 
-    audits: list[tuple] = []
-    monkeypatch.setattr(cron_jobs, "_audit_app_cron", lambda *a: audits.append(a))
+    recorder = MagicMock()
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: recorder)
     request = _request({}, CronService(base_dir=tmp_path), {"chat-1": _chat()})
     request.get = lambda name, default=None: "some-app" if name == "app" else default
     key, err = await cron_jobs._resolve_target_session(
@@ -134,7 +134,11 @@ async def test_app_naming_a_target_chat_is_denied_and_audited(tmp_path, monkeypa
     )
     assert key == ""
     assert err is not None and err.status == 403
-    assert audits == [("some-app", "crons.create", "denied", "an app cannot name a target chat")]
+    [call] = recorder.log_api_access.call_args_list
+    assert call.kwargs["caller"] == "app:some-app"
+    assert call.kwargs["operation"] == "crons.create"
+    assert call.kwargs["outcome"] == "denied"
+    assert call.kwargs["resources"] == "an app cannot name a target chat"
 
 
 @pytest.mark.asyncio
