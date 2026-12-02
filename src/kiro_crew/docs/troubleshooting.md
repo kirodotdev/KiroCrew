@@ -780,7 +780,7 @@ module, or launch from another directory. The `import path:` row of
 A browser step fails with `Kiro's Chromium exited with code <n>` followed by
 the browser's own last stderr lines (redacted). When the cause scrolled past
 those lines, the first `FATAL:` line is quoted ahead of them, after a `...`.
-Two causes are common on Linux:
+The common cause on Linux is a sandbox the kernel refuses:
 
 **`No usable sandbox!`** -- the kernel refuses Chromium an unprivileged user
 namespace. Ubuntu 23.10 and newer ship
@@ -799,19 +799,20 @@ sandbox's own profile
 gateway's launcher, not the browser; see
 [the sandbox section of the install guide](../../../docs/guides/install.md#linux-the-agent-sandbox-and-unprivileged-user-namespaces).
 
-**Exit 21 naming a profile locked by another host or process** -- Chromium
-refuses a profile whose `SingletonLock` (and its `SingletonSocket` and
-`SingletonCookie` siblings, under the profile directory) points at a hostname
-and PID it cannot see. That happens when the same data home is shared between
-hosts, or a previous browser on another host did not exit cleanly. On Linux
-and macOS Kiro Crew never removes those `Singleton*` links for you: a lock with
-another host's name can belong to a browser that is still running there, and
-removing it can corrupt the shared profile, since two browsers then write one
-profile. Confirm no other host uses the profile first, then remove only those
-`Singleton*` symlinks yourself; cookies and the rest of the profile are not
-involved. (Windows uses a different lock, `lockfile`, which only a running
-process can hold; there a start first asks a Kiro's Chromium that an earlier
-gateway run left on the profile to close, and fails naming it when it does not.)
+**Exit 21, the profile in use on another computer** -- Chromium refuses a profile
+whose `SingletonLock` symlink (under the profile directory, next to its
+`SingletonSocket` and `SingletonCookie` siblings) names another host, without
+checking that the process named is alive. A host whose name changes on restart
+(a cloud VM, a container) leaves such a lock behind. Before every Linux and
+macOS launch Kiro Crew reads that lock and removes it, with the two siblings,
+when it names another host or a process on this host that is gone, and logs one
+line naming the lock and the reason. A lock a live process on this host holds
+stays, as does one whose target is not Chromium's `<host>-<pid>`: those are
+Chromium's own to judge. So an exit 21 that remains means a browser on this
+host still holds the profile: close it, then retry. (Windows uses a different
+lock, `lockfile`, which only a running process can hold; there a start first
+asks a Kiro's Chromium that an earlier gateway run left on the profile to close,
+and fails naming it when it does not.)
 
 ### Voice input stays off after a crash
 

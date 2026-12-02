@@ -374,9 +374,11 @@ its last stderr lines
 follow, redacted, so a missing shared library is named by the loader's own
 report rather than by a 60 s `the Harness daemon did not start in time`. When
 the newest bytes had to drop the start of the stream, the first `FATAL:` lines
-(else the first `ERROR:` lines) from the oldest bytes are quoted ahead of the
-tail, after a `...`, since Chromium writes its cause first and a register and
-stack dump longer than the tail buffer after it; every kept line, both buffers,
+from the oldest bytes are quoted ahead of the tail, after a `...`, since
+Chromium writes its cause first and a register and stack dump longer than the
+tail buffer after it (its `ERROR:` lines are not quoted from there: every start
+writes a few, and the start failures it reports at that level write no dump, so
+they stay in the tail); every kept line, both buffers,
 is judged by the stderr publication policy (`acp/stderr_tail.py`) before any is
 quoted, so a credential anywhere in them withholds the whole excerpt. A quoted
 `No usable sandbox` (Chromium's zygote got no sandbox, typically on a host whose

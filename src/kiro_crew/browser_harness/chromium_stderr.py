@@ -5,11 +5,10 @@ own and drains it for the browser's whole life (:func:`keep_ends`), so a chatty
 browser never blocks on a full pipe. Two bounded buffers are kept in memory: the
 oldest bytes and the newest. When the browser exits before the start completes,
 :func:`exit_detail` quotes its last lines, the way a missing shared library is
-named by the loader's own report, and ahead of them the ``FATAL:`` (else
-``ERROR:``) lines from the oldest bytes when the tail buffer had to drop them,
-because Chromium writes its cause FIRST (``No usable sandbox!``) and then a
-register and stack dump longer than the tail buffer. The newest bytes alone then
-hold only registers.
+named by the loader's own report, and ahead of them the ``FATAL:`` lines from the
+oldest bytes when the tail buffer had to drop them, because Chromium writes its
+cause FIRST (``No usable sandbox!``) and then a register and stack dump longer
+than the tail buffer. The newest bytes alone then hold only registers.
 
 Every kept line, both buffers whole, is judged by the stderr publication policy
 (:func:`agent_sdk.published_stderr_tail`) before any is quoted, so a credential
@@ -33,10 +32,12 @@ STDERR_TAIL_LINES = 3
 #: a start failure quotes before the tail.
 STDERR_HEAD_BYTES = 4096
 STDERR_HEAD_LINES = 2
-#: The severity tokens Chromium's log prefix carries (``[pid:tid:date:FATAL:file]``);
-#: a head line is quoted only when it carries one, FATAL lines before ERROR lines,
-#: since every headless start writes a few ``ERROR:bus.cc`` lines that explain nothing.
-_HEAD_SEVERITIES = ("FATAL:", "ERROR:")
+#: The severity token in Chromium's log prefix (``[pid:tid:date:FATAL:file]``) that
+#: marks a head line worth quoting. ``ERROR:`` lines are not: every headless start
+#: writes a few ``ERROR:bus.cc`` lines that explain nothing, and the start failures
+#: Chromium reports at ``ERROR:`` (a profile in use, no display) write no dump after
+#: them, so they are still in the tail.
+_HEAD_SEVERITY = "FATAL:"
 #: Marks the bytes left out between the quoted head and the quoted tail.
 GAP = "..."
 #: Joins the quoted lines.
@@ -145,11 +146,6 @@ def _head_lines(head: bytearray) -> list[str]:
 
 def _head_excerpt(head_lines: list[str], tail_lines: list[str]) -> list[str]:
     """The lines worth quoting among *head_lines*: the first :data:`STDERR_HEAD_LINES`
-    carrying ``FATAL:``, or failing that ``ERROR:`` (:data:`_HEAD_SEVERITIES`, in
-    that order), minus any line the tail already quotes."""
-    lines = [line for line in head_lines if line not in tail_lines]
-    for severity in _HEAD_SEVERITIES:
-        found = [line for line in lines if severity in line]
-        if found:
-            return found[:STDERR_HEAD_LINES]
-    return []
+    carrying :data:`_HEAD_SEVERITY`, minus any line the tail already quotes."""
+    found = [line for line in head_lines if _HEAD_SEVERITY in line and line not in tail_lines]
+    return found[:STDERR_HEAD_LINES]

@@ -1050,7 +1050,7 @@ def test_the_head_is_quoted_only_once_the_tail_has_dropped_bytes(short_home: Pat
     assert sup._chromium_exit_detail(21) == "Kiro's Chromium exited with code 21"
 
 
-def test_the_head_excerpt_prefers_fatal_lines_and_skips_what_the_tail_quotes(
+def test_the_head_excerpt_quotes_fatal_lines_only_and_skips_what_the_tail_quotes(
     short_home: Path,
 ) -> None:
     sup = HarnessSupervisor(short_home, base_env={}, config_reader=lambda: {})
@@ -1064,11 +1064,12 @@ def test_the_head_excerpt_prefers_fatal_lines_and_skips_what_the_tail_quotes(
         f"Kiro's Chromium exited with code -6: {_NO_USABLE_SANDBOX} | {second_fatal} | ... |"
     )
     assert _BUS_ERROR not in detail
-    # With no FATAL line the first ERROR lines are quoted instead, capped.
+    # With no FATAL line the head quotes nothing: the ERROR lines every start writes
+    # would only mislead, and the detail is the tail's last lines, as before.
     third = _BUS_ERROR.replace("bus.cc(407)", "bus.cc(408)")
     _overflowed(sup, "\n".join([_BUS_ERROR, third, _BUS_ERROR, *dump]))
     detail = sup._chromium_exit_detail(-6)
-    assert detail.startswith(f"Kiro's Chromium exited with code -6: {_BUS_ERROR} | {third} | ... |")
+    assert detail == f"Kiro's Chromium exited with code -6: {' | '.join(dump[-3:])}"
     assert chromium_stderr.NO_SANDBOX_HINT not in detail
     # A head whose FATAL line is also among the tail's last three lines is not
     # quoted twice: a filler, the FATAL line, then two lines that together take
