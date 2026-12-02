@@ -72,6 +72,7 @@ from kiro_crew.dashboard.chat_utils import (
     effective_session_key,
     slot_history_key,
 )
+from kiro_crew.dashboard.dashboard_session_reopen import reopen_replied_dashboard_sessions
 from kiro_crew.dashboard.slack_session_list import auto_folder_id as slack_auto_folder_id
 from kiro_crew.dashboard.slot_persistence.message_entries import remember_unknown_row_fields
 from kiro_crew.dashboard.state import (
@@ -878,9 +879,7 @@ def _window_refresh_is_safe(slot: "_ChatSlot") -> bool:
     return bool(slot.linked_session_key) and not slot.turn_running and not slot._dirty
 
 
-#: Per-state reconcile lock. Keyed weakly so a discarded state is collectable —
-#: a WeakKeyDictionary lets the lock die with the state it guards rather than
-#: not pin its lock.
+#: Per-state reconcile lock, keyed weakly so it dies with the state it guards.
 _RECONCILE_LOCKS: "weakref.WeakKeyDictionary[Any, LoopBoundLock]" = weakref.WeakKeyDictionary()
 
 #: Per-state in-memory close tombstones: slot name -> epoch of the most recent
@@ -1165,6 +1164,7 @@ async def _reconcile_with_status(state: "DashboardState", window_minutes: int) -
             except _IncompleteChannelReconcile:
                 _hold_every_channel_key(state)
                 result = (0, False)
+            await reopen_replied_dashboard_sessions(state, window_minutes)
             # Checked after an incomplete pass too: a flip comes from the tabs'
             # turn leases, not from the session listing.
             if _linked_running_flipped(state):

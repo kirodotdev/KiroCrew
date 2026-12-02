@@ -621,6 +621,7 @@ async def resume_slot_from_history(
     containment: "Callable[[_ChatSlot], Awaitable[ResumeRefusal | None]] | None" = None,
     final_check: "Callable[[_ChatSlot], ResumeRefusal | None] | None" = None,
     rebind_manager: bool = True,
+    closed_before: float | None = None,
 ) -> ResumeOutcome:
     """:func:`_resume_slot_from_history_noted`, retracting its note when it is refused.
 
@@ -682,6 +683,7 @@ async def resume_slot_from_history(
             final_check=final_check,
             rebind_manager=rebind_manager,
             on_noted=_noted,
+            closed_before=closed_before,
         )
         # Read before the exit work's first await; the recheck's evidence.
         hydrated = outcome.refusal is None and not outcome.already_live
@@ -741,6 +743,7 @@ async def _resume_slot_from_history_noted(
     final_check: "Callable[[_ChatSlot], ResumeRefusal | None] | None" = None,
     rebind_manager: bool = True,
     on_noted: "Callable[[TakeoverNote], None] | None" = None,
+    closed_before: float | None = None,
 ) -> ResumeOutcome:
     """Load an archived (history) session back into a live slot.
 
@@ -754,7 +757,8 @@ async def _resume_slot_from_history_noted(
     session control), ``caller_label`` what SEL records as the caller,
     ``request_title`` the fallback title when the transcript stores none, and
     ``expected_created_at`` an optional transcript identity that must match before
-    an existing or hydrated slot is returned.
+    an existing or hydrated slot is returned, and ``closed_before`` an optional
+    tighter bound for the reopen's compare-and-clear: a close at or past it stands.
 
     ``containment`` is a caller's LAST gate before publish. It runs once the slot
     is hydrated -- so it reads the fields the slot actually carries, not a
@@ -869,6 +873,8 @@ async def _resume_slot_from_history_noted(
     # ``closed`` that landed inside it. Anchored to this read specifically, since
     # ``meta["closed"]`` is the snapshot the clear acts on.
     resume_started_at = time.time()
+    if closed_before is not None:
+        resume_started_at = min(resume_started_at, closed_before)
     # Read the history metadata BEFORE creating the slot: this endpoint RESUMES a
     # persisted conversation, so its origin is a property of that conversation,
     # not of whoever is resuming it. Deriving it from the request would label a
