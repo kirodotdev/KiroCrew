@@ -96,24 +96,54 @@ def test_the_database_moves_into_data_with_the_rows_still_in_its_wal(home):
         assert stat.S_IMODE(rls.data_db_path().stat().st_mode) == 0o600
 
 
-def test_a_database_already_in_data_is_kept_and_the_old_one_set_aside_not_deleted(home):
-    _seed_legacy(rls.legacy_db_path(), wal_rows=False)
-    target = rls.data_db_path()
-    target.parent.mkdir(parents=True)
+def _seed_in_use(target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(target))
     conn.execute("CREATE TABLE campaigns (id TEXT PRIMARY KEY, name TEXT)")
     conn.execute("INSERT INTO campaigns VALUES ('c9', 'the one in use')")
     conn.commit()
     conn.close()
-    assert rls.sealed_legacy_db() is True
-    assert _rows(target) == [("c9", "the one in use")], "the database in use is never replaced"
-    assert _beside(home) == []
-    kept = [
+
+
+def _superseded(target: Path) -> list[Path]:
+    return [
         p
         for p in target.parent.iterdir()
         if ".superseded-" in p.name and not p.name.endswith(("-wal", "-shm", "-journal"))
     ]
-    assert len(kept) == 1 and _rows(kept[0]) == ROWS, "the old database is kept, readable"
+
+
+def test_an_old_database_beside_the_one_in_use_is_kept_as_one_verified_copy(home):
+    """Its rows still in its -wal included: the kept copy needs no sidecar to be read."""
+    _seed_legacy(rls.legacy_db_path())
+    target = rls.data_db_path()
+    _seed_in_use(target)
+    assert rls.sealed_legacy_db() is True
+    assert _rows(target) == [("c9", "the one in use")], "the database in use is never replaced"
+    assert _beside(home) == []
+    kept = _superseded(target)
+    assert len(kept) == 1
+    assert not [p for p in target.parent.iterdir() if p.name.startswith(kept[0].name + "-")]
+    assert _rows(kept[0]) == ROWS
+
+
+def test_a_removal_stopped_partway_loses_no_row(home, monkeypatch):
+    """The copy is published before the old files go, so a stop after any unlink keeps it."""
+    _seed_legacy(rls.legacy_db_path())
+    target = rls.data_db_path()
+    _seed_in_use(target)
+    real = rls._remove_files
+
+    def _only_the_database(paths):
+        real(paths[:1])
+
+    monkeypatch.setattr(rls, "_remove_files", _only_the_database)
+    assert rls.sealed_legacy_db() is False, "the -wal is still beside app.json"
+    monkeypatch.setattr(rls, "_remove_files", real)
+    assert rls.sealed_legacy_db() is True
+    assert _beside(home) == []
+    kept = _superseded(target)
+    assert len(kept) == 1 and _rows(kept[0]) == ROWS
 
 
 def test_a_sidecar_left_without_its_database_is_set_aside_once_the_copy_is_published(home):

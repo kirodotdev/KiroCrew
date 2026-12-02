@@ -15,10 +15,13 @@ The copy is the built-in's own: SQLite's online backup, so rows still in the old
 ``PRAGMA quick_check`` and published with a hard link, which never replaces a database
 that is already there. Only once the copy is published are the old file and its
 sidecars removed. A database already in ``data/`` is the one the app reads, so an old one
-still beside ``app.json`` (a removal that did not finish, say) is set aside into ``data/``
-under a ``.superseded-<hex>`` name with its sidecars, never deleted. A link at the old
-name (an operator's redirection) or a copy that fails leaves everything in place, so the
-swap keeps holding and nothing is lost.
+still beside ``app.json`` (a removal that did not finish, say) is kept the same way: the
+same verified backup, published in ``data/`` under a ``.superseded-<hex>`` name, then the
+old file and its sidecars removed, so it stays one self-contained file and is never
+deleted unread. A sidecar left at the old name with no database of its own (a removal
+that stopped partway, after its database's copy was published) is moved into ``data/``
+under a superseded name. A link at the old name (an operator's redirection) or a copy that
+fails leaves everything in place, so the swap keeps holding and nothing is lost.
 
 This module imports no app code and no aiohttp.
 """
@@ -69,11 +72,11 @@ def _sidecars(path: Path) -> tuple[Path, ...]:
 def sealed_legacy_db() -> bool:
     """Run the move if it is owed; whether nothing is left beside ``app.json``. Never raises.
 
-    True when no database (and no sidecar of one) is left at the old name, after the copy
-    when one was owed, or after an old one is set aside because ``data/`` already holds
-    the database in use. False, with everything left in place and a warning, when the old
-    name is a link or not a regular file or when the copy failed; the caller holds the
-    swap and asks again at the next boot.
+    True when no database (and no sidecar of one) is left at the old name: after the copy
+    into ``data/``, or after a verified copy of an old one is kept under a superseded name
+    because ``data/`` already holds the database in use. False, with everything left in
+    place and a warning, when the old name is a link or not a regular file or when the
+    copy failed; the caller holds the swap and asks again at the next boot.
     """
     legacy = legacy_db_path()
     target = data_db_path()
@@ -92,11 +95,22 @@ def sealed_legacy_db() -> bool:
                 logger.info(
                     "Research Lab: copied the campaigns database into the app data directory"
                 )
-                _remove_files((legacy, *_sidecars(legacy)))
-        if os.path.lexists(target):
-            # The database in data/ is the one the app reads; whatever is still at the old
-            # name (a removal that did not finish) is kept, out of the swap's way.
-            _set_aside((legacy, *_sidecars(legacy)), target)
+            else:
+                # The database in data/ is the one the app reads. The old one is kept, as
+                # one verified file taken with its -wal rows, out of the swap's way.
+                kept = target.with_name(f"{target.name}.superseded-{secrets.token_hex(4)}")
+                _copy_database(legacy, kept)
+                logger.warning(
+                    "Research Lab: a campaigns database was still beside app.json while %s "
+                    "is in use; a copy of it is kept as %s",
+                    target,
+                    kept,
+                )
+            _remove_files((legacy, *_sidecars(legacy)))
+        elif os.path.lexists(target):
+            # Sidecars with no database of their own: the copy of that database is already
+            # published, and these bytes go into data/ rather than away.
+            _set_aside_orphans(_sidecars(legacy), target)
     except Exception:  # noqa: BLE001 - everything stays; the next boot retries
         logger.warning(
             "Research Lab: could not copy the campaigns database into the app data "
@@ -133,28 +147,23 @@ def _remove_files(paths: tuple[Path, ...]) -> None:
             )
 
 
-def _set_aside(paths: tuple[Path, ...], target: Path) -> None:
-    """Move each of *paths* that exists into *target*'s directory under one superseded name.
+def _set_aside_orphans(paths: tuple[Path, ...], target: Path) -> None:
+    """Move each sidecar of *paths* that exists into *target*'s directory, never replacing.
 
-    The names share a ``.superseded-<hex>`` stem, so a database and its ``-wal`` stay a
-    pair that SQLite can still open. A name that is taken is never replaced. Raises
-    ``OSError`` when a move fails, which leaves the rest in place.
+    Only for sidecars whose database is gone from the old name: a ``-wal`` cannot be
+    applied without its database, so nothing pairs it, and the move only keeps its bytes.
+    Raises ``OSError`` when a move fails, which leaves the rest in place.
     """
-    present = [p for p in paths if os.path.lexists(p)]
-    if not present:
-        return
-    stem = f"{target.name}.superseded-{secrets.token_hex(4)}"
-    for path in present:
-        dest = target.with_name(stem + path.name[len(DB_FILENAME) :])
+    for path in paths:
+        if not os.path.lexists(path):
+            continue
+        dest = target.with_name(
+            f"{target.name}.superseded-{secrets.token_hex(4)}{path.name[len(DB_FILENAME):]}"
+        )
         if os.path.lexists(dest):
             raise FileExistsError(dest)
         replace_with_retry(path, dest)
-    logger.warning(
-        "Research Lab: a campaigns database was still beside app.json while %s is in use; "
-        "it is kept as %s",
-        target,
-        target.with_name(stem),
-    )
+        logger.warning("Research Lab: %s had no database beside it; it is kept as %s", path, dest)
 
 
 def _copy_database(source: Path, target: Path) -> None:
