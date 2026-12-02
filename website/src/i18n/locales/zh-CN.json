@@ -4991,7 +4991,7 @@
         "host_data_heading": "此应用还能使用你的 AWS 配置文件和产物",
         "host_data_desc": "{{productName}} 会代应用完成下列每一项，因此应用从不打开它们的文件。",
         "host_data_aws_profiles_read": "查看你保存的 AWS 配置文件：只有名称和区域，绝不包含密钥。",
-        "host_data_aws_profiles_edit": "添加和移除你保存的 AWS 配置文件。不会更改你的 AWS 配置文件内容。移除一个配置文件时，也会取消它的付费服务确认。",
+        "host_data_aws_profiles_edit": "让此应用保留自己要使用的 AWS 配置文件列表。它从不编辑你的 AWS 设置文件。从该列表中移除某个配置文件时，你为它调用付费 AWS 服务所给出的批准也会一并撤回。",
         "host_data_artifacts_read": "列出并读取库中所有产物（智能体创建的文档和页面），不限于此应用创建的产物。它不能修改或删除它们。",
         "hidden_sessions_heading": "它的对话不显示在你的会话列表中",
         "hidden_sessions_desc": "它作为自身私有对话创建的对话不会出现在侧边栏和“较早的会话”中，请在应用页面里打开。它的其他对话仍显示在该应用下。隐藏对话中的审批和提问仍会通知你。",

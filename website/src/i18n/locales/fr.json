@@ -5297,7 +5297,7 @@
         "host_data_heading": "Cette app peut aussi utiliser tes profils AWS et tes artefacts",
         "host_data_desc": "{{productName}} fait chacune de ces actions pour l’app, qui n’ouvre donc jamais leurs fichiers.",
         "host_data_aws_profiles_read": "Voir tes profils AWS enregistrés : leurs noms et leurs régions, jamais leurs clés.",
-        "host_data_aws_profiles_edit": "Ajouter et retirer tes profils AWS enregistrés. Tes fichiers de configuration AWS ne sont pas modifiés. Retirer un profil annule aussi ses confirmations de services payants.",
+        "host_data_aws_profiles_edit": "Permet à cette app de tenir sa propre liste de profils AWS à utiliser. Elle ne modifie jamais tes fichiers de configuration AWS. Retirer un profil de cette liste retire aussi toute autorisation que tu lui avais donnée pour appeler des services AWS payants.",
         "host_data_artifacts_read": "Lister et lire tous les artefacts de ta bibliothèque (les documents et pages créés par tes agents), pas seulement ceux de cette app. Elle ne peut ni les modifier ni les supprimer.",
         "hidden_sessions_heading": "Ses chats n’apparaissent pas dans ta liste de sessions",
         "hidden_sessions_desc": "Les discussions qu'elle crée comme ses propres discussions privées n'apparaissent ni dans ta barre latérale ni dans Sessions plus anciennes ; ouvre-les depuis la page de l'application. Ses autres discussions restent listées sous l'application. Les approbations et questions des discussions masquées te parviennent toujours.",
