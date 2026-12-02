@@ -28,6 +28,11 @@ from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
 logger = logging.getLogger(__name__)
 
+# Marker phrase in the dashboard's "static files not found" fallback page. It lives in
+# this stdlib-only leaf so the CLI's stale-dashboard probe can read it without importing
+# the handler tree; ``handlers.core`` builds the page from it and re-exports the name.
+DASHBOARD_HTML_NOT_FOUND_MARKER = "Dashboard HTML not found"
+
 _DEFAULT_PORT = 5476
 
 _BIND_LOCAL = "127.0.0.1"

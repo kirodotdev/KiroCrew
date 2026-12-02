@@ -28,7 +28,6 @@ from kiro_crew.cli_server_peer import (
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.dashboard import tailnet_serve
-from kiro_crew.dashboard.handlers.core import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.dashboard.origin import dashboard_origin, resolve_dashboard_host
 from kiro_crew.dashboard.tailnet import (
     POLICY_OFF_DETAIL,
@@ -37,6 +36,7 @@ from kiro_crew.dashboard.tailnet import (
     tailnet_origin,
 )
 from kiro_crew.dashboard.token_auth import parse_duration
+from kiro_crew.dashboard.urls import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.port_resolution import resolve_client_port
 from kiro_crew.preflight import run_preflight_checks
