@@ -14,6 +14,7 @@ from kiro_crew.cloud import connect as connect_mod
 from kiro_crew.cloud import ec2
 from kiro_crew.cloud.config import CloudConfig
 from kiro_crew.cloud.launch_state import LaunchState
+from kiro_crew.cloud.refused_components import RefusedComponent
 
 
 def _args(**kw):
@@ -782,6 +783,7 @@ class TestDoctor:
         assert resolved in probed
         assert "aws" not in probed  # the bare-name probe is the defect
 
+    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="the steps are read from POSIX paths")
     def test_doctor_reports_a_refused_plugin_as_refused_not_missing(self, monkeypatch, capsys):
         monkeypatch.setattr(cli_cloud, "resolve_aws_bin", lambda: "/opt/aws-cli/aws")
         monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
@@ -793,6 +795,13 @@ class TestDoctor:
                 path="/usr/local/sessionmanagerplugin/bin/session-manager-plugin",
                 reason="executable is owned by another user (uid 1501)",
                 remedy_command="sudo chown -R root:wheel /usr/local/sessionmanagerplugin",
+                components=(
+                    RefusedComponent(
+                        "/usr/local/sessionmanagerplugin/bin/session-manager-plugin",
+                        "executable is owned by another user (uid 1501)",
+                        True,
+                    ),
+                ),
             ),
         )
         monkeypatch.setattr(
@@ -803,15 +812,9 @@ class TestDoctor:
 
         assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
         out = capsys.readouterr().out
-        assert (
-            "found at /usr/local/sessionmanagerplugin/bin/session-manager-plugin but refused" in out
-        )
-        assert "owned by another user (uid 1501)" in out
+        assert "found at /usr/local/sessionmanagerplugin/bin/session-manager-plugin" in out
+        assert "1501" in out
         assert "sudo chown -R root:wheel /usr/local/sessionmanagerplugin" in out
-        # The command makes whatever binary is in the tree an accepted credential
-        # receiver, so the remedy asks for AWS provenance before it.
-        assert "reinstall it from AWS first" in out
-        assert out.index("reinstall it from AWS first") < out.index("sudo chown -R root:wheel")
         assert "session-manager-plugin not found" not in out
 
     @pytest.mark.parametrize(

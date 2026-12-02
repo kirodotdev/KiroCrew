@@ -56,6 +56,7 @@ from kiro_crew.instances.token_mint import (
     PROXY_TOOL_MISSING_SIGNALS,
     RefusedAws,
     proxy_tool_missing_cause,
+    proxy_tool_missing_text,
     refused_aws_message,
     refused_plugin_folder,
     refused_plugin_message,
@@ -827,7 +828,7 @@ class _SshTunnel:
                 self._refused_aws,
                 self._refused_plugin_dir,
             )
-            return f"{cause}: {detail}"
+            return proxy_tool_missing_text(cause, detail, self._refused_plugin)
         # A ProxyCommand that says its machine is stopped. Checked before the
         # transport drops for the same reason: ssh's "Connection closed by ..."
         # follows it, and on a first connect that would add the ssh_host hint

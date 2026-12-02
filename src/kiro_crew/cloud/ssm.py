@@ -24,6 +24,7 @@ import logging
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -34,6 +35,7 @@ from typing import Callable, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.cloud import aws
+from kiro_crew.cloud.refused_components import RefusedComponent, refused_components
 from kiro_crew.deploy.engine import (
     aws_spawn_env,
     resolve_aws_bin,
@@ -288,6 +290,10 @@ class PluginRefusal:
     (see :data:`_REFUSAL_CODES`), "" for a reason no code covers. For an
     ``other_owner`` refusal, ``owner_uid`` is the owning account's uid and
     ``owner`` its login name on this host, "" when it has none.
+
+    ``components`` is every file and folder on the way to the candidate that the
+    check refuses, not only the first one ``reason`` names, so a message can say
+    all of what has to change. Empty where the check gives no such list.
     """
 
     path: str
@@ -296,6 +302,7 @@ class PluginRefusal:
     code: str = ""
     owner: str = ""
     owner_uid: Optional[int] = None
+    components: tuple[RefusedComponent, ...] = ()
 
 
 def session_manager_plugin_refusal() -> Optional[PluginRefusal]:
@@ -345,6 +352,7 @@ def _tool_refusal(name: str, remedy_for: Callable[[str, str], str]) -> Optional[
         code=code,
         owner=_account_name(owner_uid) if owner_uid is not None else "",
         owner_uid=owner_uid,
+        components=refused_components(first.path),
     )
 
 
@@ -403,49 +411,66 @@ def _account_name(uid: int) -> str:
 
 
 #: Where AWS's own macOS and Linux packages install the plugin. The macOS ``.pkg``
-#: stamps this tree with the packager's uid rather than root, which the
+#: payload carries its packager's uid, and an install that keeps it leaves this
+#: tree owned by an account that is neither root nor the gateway user, which the
 #: provenance check refuses as "owned by another user". Only meaningful on POSIX:
-#: :func:`_plugin_ownership_remedy` returns "" where there is no ``geteuid``.
+#: the check lists no component where there is no ``geteuid``.
 _AWS_PKG_PLUGIN_PREFIX = os.path.join(os.sep, "usr", "local", "sessionmanagerplugin")
 
 
+def _in_aws_plugin_tree(path: str) -> bool:
+    """True when *path*, already resolved, is :data:`_AWS_PKG_PLUGIN_PREFIX` or inside it."""
+    prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
+    return Path(path) == prefix or prefix in Path(path).parents
+
+
+#: The folder AWS's install steps link the plugin into (see
+#: :func:`_session_manager_plugin_install_plan`), and the last one the resolver looks in.
+_AWS_PKG_PLUGIN_LINK_DIR = os.path.join(os.sep, "usr", "local", "bin")
+
+
+def _leads_to_aws_plugin_link(path: str) -> bool:
+    """True when *path*, already resolved, is :data:`_AWS_PKG_PLUGIN_LINK_DIR` or above it."""
+    link_dir = Path(os.path.realpath(_AWS_PKG_PLUGIN_LINK_DIR))
+    return Path(path) == link_dir or Path(path) in link_dir.parents
+
+
+def _plugin_tree_chown() -> str:
+    """The command that makes AWS's plugin install tree root-owned on this host."""
+    group = "wheel" if platform.system() == "Darwin" else "root"
+    return f"sudo chown -R root:{group} {_AWS_PKG_PLUGIN_PREFIX}"
+
+
 def _plugin_ownership_remedy(candidate: str, reason: str) -> str:
-    """``sudo chown -R root:<group> <prefix>`` when a third account owns AWS's install tree.
+    """``sudo chown -R root:<group> <prefix>`` when that command alone clears the refusal.
 
     Offered only when *reason* is the provenance check's third-account ownership
     refusal (code ``other_owner`` in :data:`_REFUSAL_CODES`, the only refusal a
     root-owned tree clears: a root gateway, the strict policy and a world-writable
     component are refused for reasons ``chown`` does not touch), the candidate
-    resolves inside :data:`_AWS_PKG_PLUGIN_PREFIX`, and some
-    directory or file on the way from that prefix to the binary is owned by an
-    account that is neither root nor the gateway user: exactly the state a stock
-    AWS ``.pkg`` install leaves, and one that making the tree root-owned clears.
-    Anything else returns "" and the caller shows only the reason, rather than a
+    resolves inside :data:`_AWS_PKG_PLUGIN_PREFIX`, and every component the check
+    refuses on the way to it is a third-account one inside that prefix: the state
+    a package installed with its packager's uid leaves, and one that making the
+    tree root-owned clears. A refused folder outside the prefix (the one holding a
+    link to the plugin, say) stays refused after the command, so anything else
+    returns "" and the caller says what has to change instead of offering a
     command that would not fix it.
     """
     if _classify_refusal(reason)[0] != "other_owner":
         return ""
-    geteuid = getattr(os, "geteuid", None)
-    if geteuid is None:
-        return ""
     try:
-        prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
-        real = Path(os.path.realpath(candidate))
+        inside = _in_aws_plugin_tree(os.path.realpath(candidate))
     except OSError:
         return ""
-    if prefix not in real.parents:
+    refused = refused_components(candidate)
+    if not inside or not refused:
         return ""
-    allowed = {0, geteuid()}
-    chain = [prefix, *[p for p in reversed(real.parents) if prefix in p.parents], real]
-    for component in chain:
-        try:
-            owner = component.stat().st_uid
-        except OSError:
+    for component in refused:
+        if _classify_refusal(component.reason)[0] != "other_owner":
             return ""
-        if owner not in allowed:
-            group = "wheel" if platform.system() == "Darwin" else "root"
-            return f"sudo chown -R root:{group} {_AWS_PKG_PLUGIN_PREFIX}"
-    return ""
+        if not _in_aws_plugin_tree(component.path):
+            return ""
+    return _plugin_tree_chown()
 
 
 _CLI_CONNECT_RETRY = "rerun `kirocrew cloud connect`"
@@ -484,32 +509,102 @@ REFUSAL_NEXT_STEP = {
 }
 
 
+def plugin_refusal_lines(refusal: PluginRefusal) -> Optional[tuple[str, list[str]]]:
+    """What the check refuses about a plugin, and each step that clears it, or None.
+
+    Read from ``refusal.components``: the first element names every file and
+    folder another account owns or any account can change, and the second holds
+    one step per kind of change, so following them all leaves nothing refused.
+    None when the check listed no component, or listed one for a reason with no
+    code here; the caller then shows ``refusal.reason`` as written.
+    """
+    owned: list[tuple[RefusedComponent, int]] = []
+    writable: list[RefusedComponent] = []
+    for component in refusal.components:
+        code, uid = _classify_refusal(component.reason)
+        if code == "other_owner" and uid is not None:
+            owned.append((component, uid))
+        elif code == "world_writable":
+            writable.append(component)
+        else:
+            return None
+    if not owned and not writable:
+        return None
+    in_tree = [(c, uid) for c, uid in owned if _in_aws_plugin_tree(c.path)]
+    outside = [(c, uid) for c, uid in owned if not _in_aws_plugin_tree(c.path)]
+    why: list[str] = []
+    # One sentence covers AWS's tree when the tree's own folder is refused. When it
+    # is not, that sentence would call a trusted folder another account's, so each
+    # refused part of the tree is named like the parts outside it.
+    prefix = os.path.realpath(_AWS_PKG_PLUGIN_PREFIX)
+    whole_tree = any(c.path == prefix for c, _uid in in_tree)
+    named = outside if whole_tree else owned
+    if whole_tree:
+        subject = (
+            f"That file and its folder {_AWS_PKG_PLUGIN_PREFIX} belong"
+            if any(c.is_file for c, _uid in in_tree)
+            else f"Its folder {_AWS_PKG_PLUGIN_PREFIX} belongs"
+        )
+        uids = ", ".join(dict.fromkeys(str(uid) for _c, uid in in_tree))
+        why.append(f"{subject} to user ID {uids}.")
+    why += [f"That file belongs to user ID {uid}." for c, uid in named if c.is_file]
+    folders = ", ".join(f"{c.path} (user ID {uid})" for c, uid in named if not c.is_file)
+    if folders:
+        why.append(f"A folder above it belongs to another account: {folders}.")
+    if owned:
+        why.append(
+            "The gateway runs only files that root or its own account owns, in folders they own."
+        )
+    if writable:
+        why.append(f"Any account can change {', '.join(c.path for c in writable)}.")
+    # A copy from AWS lands in AWS's tree, behind a link in /usr/local/bin. What is
+    # refused on the way there stays in the way of a new copy, so it has to change.
+    # Anything refused elsewhere (a second account's Homebrew) does not: the new copy
+    # is found in the later folder, and that other account's file stays untrusted.
+    steps: list[str] = []
+    chown = [c.path for c, _uid in outside if _leads_to_aws_plugin_link(c.path)]
+    if chown:
+        steps.append(f"An administrator must make root the owner of {', '.join(chown)}.")
+    chmod = [c.path for c in writable if _leads_to_aws_plugin_link(c.path)]
+    chmod += [c.path for c in writable if _in_aws_plugin_tree(c.path)]
+    if chmod:
+        # Quoted one by one: these are names read from the disk, in a command a
+        # person copies into a shell.
+        paths = " ".join(shlex.quote(path) for path in dict.fromkeys(chmod))
+        steps.append(f"An administrator must remove that write access: `sudo chmod o-w {paths}`.")
+    if in_tree:
+        # Making the tree root-owned turns whatever binary is in it into an
+        # accepted credential receiver, so the user confirms it is AWS's first.
+        steps.append(
+            f"An administrator can make root the owner: "
+            f"`{refusal.remedy_command or _plugin_tree_chown()}`. "
+            "Do this only for a plugin you installed from AWS."
+        )
+    if len(chown) < len(outside) or len(chmod) < len(writable):
+        steps.append(f"Install a separate copy from AWS ({_SESSION_MANAGER_PLUGIN_DOC_URL}).")
+    return " ".join(why), steps
+
+
 def session_manager_plugin_unavailable_message(retry: str = _CLI_CONNECT_RETRY) -> str:
     """Why the plugin cannot be used: the refusal when one was found, else the install hint.
 
     A plugin that is installed but refused by the provenance check is not "not
     installed", and the install hint would hide the reason. The message then
-    names the file, the check's reason and, when one is known, the command that
-    clears it. Changes nothing about what is accepted. *retry* goes to the
-    install hint.
+    names the file, everything the check refuses on the way to it, and each step
+    that clears it. Changes nothing about what is accepted. *retry* is the step
+    after the fix, in the words of the surface that shows the message.
     """
     refusal = session_manager_plugin_refusal()
     if refusal is None:
         return session_manager_plugin_install_hint(retry)
-    message = (
-        f"session-manager-plugin is installed at {refusal.path} but was refused: "
-        f"{refusal.reason}."
-    )
-    if refusal.remedy_command:
-        # Making the tree root-owned turns whatever binary is in it into an
-        # accepted credential receiver, so the user confirms it is AWS's first.
+    lines = plugin_refusal_lines(refusal)
+    if lines is None:
         return (
-            f"{message} Reinstalling does not change its ownership. "
-            "If you did not install it from AWS yourself, or are not sure, "
-            "reinstall it from AWS first. Then make its install directory root-owned "
-            f"and rerun: {refusal.remedy_command}"
+            f"session-manager-plugin is installed at {refusal.path} but was refused: "
+            f"{refusal.reason}. {REFUSAL_NEXT_STEP.get(refusal.code, REFUSAL_NEXT_STEP[''])}"
         )
-    return f"{message} {REFUSAL_NEXT_STEP.get(refusal.code, REFUSAL_NEXT_STEP[''])}"
+    why, steps = lines
+    return f"The gateway did not run {refusal.path}. {why} {' '.join(steps)} Then {retry}."
 
 
 def refusal_next_step(reason: str) -> str:
@@ -519,15 +614,20 @@ def refusal_next_step(reason: str) -> str:
 
 
 def reinstall_cannot_clear_refusal() -> bool:
-    """True when the refused plugin sits in AWS's own install tree with a known fix.
+    """True when something the check refuses is inside AWS's own install tree.
 
     That is the one refusal reinstalling cannot clear: the installer rewrites the
-    same file and leaves its ownership as it was. A refused copy elsewhere (a
-    second account's Homebrew) can still be shadowed by a fresh AWS install, so
-    the install offer stays for it.
+    same file and leaves its ownership as it was. It holds with or without a fix
+    command, which is offered only when it alone clears the refusal. A refused
+    copy elsewhere (a second account's Homebrew) can still be shadowed by a fresh
+    AWS install, so the install offer stays for it.
     """
     refusal = session_manager_plugin_refusal()
-    return refusal is not None and bool(refusal.remedy_command)
+    if refusal is None:
+        return False
+    return bool(refusal.remedy_command) or any(
+        _in_aws_plugin_tree(component.path) for component in refusal.components
+    )
 
 
 def session_manager_plugin_install_command() -> str:

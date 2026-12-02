@@ -1684,8 +1684,17 @@ plugin's "not installed" wording, a POSIX shell's "not found", or Windows
 OpenSSH's `posix_spawnp: No such file or directory` (it starts a `ProxyCommand`
 without a shell). Its `CreateProcessW failed error:2` line is not used, because
 `error:2` also begins unrelated codes such as `error:225`. When that program is a refused
-`session-manager-plugin`, they name its file, the refusal and the fix instead
-(`cloud.ssm.session_manager_plugin_unavailable_message`). For any other
+`session-manager-plugin`, they name its file, every file and folder on the way to it
+that the check refuses, and each step that clears them
+(`cloud.ssm.session_manager_plugin_unavailable_message`, from
+`cloud.refused_components`, which asks the provider path policy about each
+component and changes nothing about what is accepted). The ownership command for
+AWS's install tree is offered only when it alone clears the refusal: with a refused
+folder on the way to `/usr/local/bin` the steps name that folder too, and a refused
+folder elsewhere (a second account's Homebrew) gets a separate copy from AWS as its
+step. ssh's own output is then logged and left out of the error
+(`token_mint.proxy_tool_missing_text`): it is the ProxyCommand saying it could not
+find the plugin, and its advice installs the same refused file again. For any other
 missing program, a refused plugin or `aws` is named when it is what hid that
 program: the program sits in the refused tool's dir (such as
 `/opt/homebrew/bin`) and that dir is not on the child's `PATH`. The diagnosis

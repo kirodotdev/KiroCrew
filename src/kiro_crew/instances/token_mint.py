@@ -842,6 +842,20 @@ def proxy_tool_missing_cause(
     return proxy_tool_missing_message(child_path)
 
 
+def proxy_tool_missing_text(cause: str, detail: str, refused_plugin: str) -> str:
+    """The failure text for a ProxyCommand whose program was not found.
+
+    *cause* (:func:`proxy_tool_missing_cause`), then *detail*, ssh's own output.
+    When the cause is *refused_plugin*, that output is the ProxyCommand saying it
+    could not find the plugin: a consequence of the refusal, whose own advice
+    installs the same refused file again. It is logged and left out of the text.
+    """
+    if refused_plugin and cause == refused_plugin:
+        logger.info("ssh output behind the refused session-manager-plugin: %s", detail)
+        return cause
+    return f"{cause}: {detail}"
+
+
 def _redacted_output_tail(stdout: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
     """Return a token-stripped, credential-redacted tail of *stdout*.
 
@@ -1006,7 +1020,7 @@ async def mint_remote_token(
             cause = proxy_tool_missing_cause(
                 low, env.get("PATH", ""), refused, refused_aws, plugin_dir
             )
-            detail = f"{cause}: {detail}"
+            detail = proxy_tool_missing_text(cause, detail, refused)
         raise TokenMintError(f"remote token mint on {ssh_host} exited {proc.returncode}: {detail}")
 
     token = parse_token_from_stdout(stdout)

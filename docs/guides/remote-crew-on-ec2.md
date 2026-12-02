@@ -249,9 +249,10 @@ gateway started from the Dock or Finder has a minimal `PATH`.
 - **"Found at `<path>`, but … will not run it: `<reason>`."** The Session Manager
   plugin is installed, but it failed the ownership check every program that
   receives your AWS credentials must pass, so reinstalling it the same way does not
-  help. AWS's macOS package installs `/usr/local/sessionmanagerplugin` owned by its
-  build account, and for that case the row offers the fix: `sudo chown -R root:wheel
-  /usr/local/sessionmanagerplugin`. Run it only for a plugin that came from AWS.
+  help. AWS's macOS package can leave `/usr/local/sessionmanagerplugin` owned by its
+  build account, and when nothing else on the way to the plugin is refused the row
+  offers the fix: `sudo chown -R root:wheel /usr/local/sessionmanagerplugin`. Run it
+  only for a plugin that came from AWS.
   Making the folder root-owned makes whatever binary is in it a trusted receiver
   of your AWS credentials, and the account named in the reason could have replaced
   that binary. If you did not install the plugin from AWS yourself, or are not

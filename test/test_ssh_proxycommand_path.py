@@ -30,6 +30,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from provider_ownership_helpers import owned_by_another_account
 
 from kiro_crew.cloud import ssm as cloud_ssm
 from kiro_crew.deploy import engine
@@ -420,26 +421,6 @@ def _refuse_the_plugin(monkeypatch) -> dict[str, bool]:
     return state
 
 
-_GATEWAY_UID = 1000
-_THIRD_PARTY_UID = 1001
-
-
-def _tree_owned_by(uid: int, prefix: Path) -> type[Path]:
-    """A ``Path`` whose ``stat`` reports *uid* as the owner of *prefix* and all below it."""
-    root = os.path.realpath(prefix)
-
-    class _OwnedPath(type(Path())):  # type: ignore[misc]
-        def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
-            real = super().stat(follow_symlinks=follow_symlinks)
-            if os.path.commonpath([root, os.path.realpath(self)]) != root:
-                return real
-            fields = list(real)
-            fields[4] = uid  # st_uid
-            return os.stat_result(fields)
-
-    return _OwnedPath
-
-
 def _refused_in_the_aws_package_tree(monkeypatch, tmp_path, install):
     """A stock AWS ``.pkg`` plugin the check refuses, read once as the cloud preflight does.
 
@@ -455,10 +436,9 @@ def _refused_in_the_aws_package_tree(monkeypatch, tmp_path, install):
     link = install / "session-manager-plugin"
     link.unlink()
     link.symlink_to(binary)
-    # The tree's owner and the gateway's uid are pinned, not read from the account
-    # running the suite: as root the real owner is 0, which the remedy always allows.
-    monkeypatch.setattr(cloud_ssm, "Path", _tree_owned_by(_THIRD_PARTY_UID, prefix))
-    monkeypatch.setattr(os, "geteuid", lambda: _GATEWAY_UID)
+    # The tree's owner is pinned, not read from the account running the suite: as
+    # root the real owner is 0, which the check always allows.
+    owned_by_another_account(monkeypatch, prefix)
     monkeypatch.setattr(cloud_ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
     monkeypatch.setattr(cloud_ssm.platform, "system", lambda: "Darwin")
     _refuse_the_plugin(monkeypatch)
@@ -534,9 +514,10 @@ async def test_mint_names_the_refused_plugin_and_its_fix(refused_spawn, monkeypa
 
     msg = str(ei.value)
     assert refusal.path in msg
-    assert refusal.reason in msg
     assert refusal.remedy_command in msg
     assert "make it reachable from that PATH" not in msg
+    # The ProxyCommand's own line advises a setup that installs the refused file again.
+    assert _NOT_INSTALLED not in msg
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
@@ -556,9 +537,9 @@ async def test_tunnel_exit_names_the_refused_plugin_and_its_fix(
 
     assert await t.start() is False
     assert refusal.path in t.status.error
-    assert refusal.reason in t.status.error
     assert refusal.remedy_command in t.status.error
     assert "make it reachable from that PATH" not in t.status.error
+    assert _NOT_INSTALLED not in t.status.error
 
 
 _CLOUDFLARED_MISSING = "bash: cloudflared: command not found"
@@ -700,6 +681,17 @@ def test_the_refusal_is_the_cause_only_when_stderr_names_the_plugin(stderr, name
     assert cause == (refused if names_the_refusal else path_cause)
 
 
+def test_ssh_output_is_logged_not_shown_when_the_refused_plugin_is_the_cause(caplog):
+    """The ProxyCommand's line is a consequence of the refusal; any other cause keeps it."""
+    refused = "the refusal"
+    caplog.set_level("INFO", logger=token_mint.logger.name)
+
+    assert token_mint.proxy_tool_missing_text(refused, _NOT_INSTALLED, refused) == refused
+    assert _NOT_INSTALLED in caplog.text
+    assert _NOT_INSTALLED in token_mint.proxy_tool_missing_text("the PATH", _NOT_INSTALLED, refused)
+    assert _NOT_INSTALLED in token_mint.proxy_tool_missing_text("the PATH", _NOT_INSTALLED, "")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
 @pytest.mark.asyncio
 async def test_diagnosis_names_the_refused_plugin_and_its_fix(refused_spawn, monkeypatch, tmp_path):
@@ -714,7 +706,6 @@ async def test_diagnosis_names_the_refused_plugin_and_its_fix(refused_spawn, mon
     assert result.code == diagnostics.SSH_UNREACHABLE
     assert result.probes == [{"name": "ssh", "ok": False}]
     assert refusal.path in result.reason
-    assert refusal.reason in result.reason
     assert refusal.remedy_command in result.reason
     assert "ProxyCommand" in result.reason
 

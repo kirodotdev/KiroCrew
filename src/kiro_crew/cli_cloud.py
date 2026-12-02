@@ -705,19 +705,16 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
         ui.ok("session-manager-plugin found")
     elif (refusal := ssm.session_manager_plugin_refusal()) is not None:
         failed = True
-        ui.fail(f"session-manager-plugin found at {refusal.path} but refused: {refusal.reason}")
-        if refusal.remedy_command:
-            # Making the tree root-owned turns whatever binary is in it into an
-            # accepted credential receiver, so the user confirms it is AWS's first.
-            ui.detail(
-                "If you did not install it from AWS yourself, or are not sure, reinstall "
-                "it from AWS first."
-            )
-            ui.detail(
-                f"Then make its install directory root-owned and rerun: {refusal.remedy_command}"
-            )
-        else:
+        lines = ssm.plugin_refusal_lines(refusal)
+        if lines is None:
+            ui.fail(f"session-manager-plugin found at {refusal.path} but refused: {refusal.reason}")
             ui.detail(ssm.REFUSAL_NEXT_STEP.get(refusal.code, ssm.REFUSAL_NEXT_STEP[""]))
+        else:
+            why, steps = lines
+            ui.fail(f"session-manager-plugin found at {refusal.path} but not run. {why}")
+            for step in steps:
+                ui.detail(step)
+            ui.detail("Then rerun `kirocrew cloud doctor`.")
     else:
         failed = True
         ui.fail("session-manager-plugin not found — `kirocrew cloud launch` needs it")
