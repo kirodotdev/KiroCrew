@@ -41,7 +41,9 @@ def _cron_job(expr: str) -> CronJob:
 
 @pytest.mark.parametrize("expr", [_NEVER, "0 0 30 2 *", "0 0 31 4 *", "0 0 31 2,4 *"])
 def test_never_fires_warning_names_an_expression_with_no_date(expr: str) -> None:
-    warning = schedule.never_fires_warning(CronSchedule(kind="cron", cron_expr=expr))
+    sched = CronSchedule(kind="cron", cron_expr=expr)
+    assert schedule.never_fires(sched) is True
+    warning = schedule.never_fires_warning(sched)
     assert expr in warning
     assert "never runs" in warning
 
@@ -57,6 +59,7 @@ def test_never_fires_warning_names_an_expression_with_no_date(expr: str) -> None
     ],
 )
 def test_never_fires_warning_is_empty_for_a_schedule_that_fires(sched: CronSchedule) -> None:
+    assert schedule.never_fires(sched) is False
     assert schedule.never_fires_warning(sched) == ""
 
 
@@ -273,6 +276,71 @@ def test_timer_log_line_for_a_dateless_cron_names_the_cause_not_the_exception(
     assert "CroniterBadDateError" not in message and "failed to find" not in message
     assert _NEVER in message and "matches no calendar date" in message
     assert "kirocrew cron update never-job --cron" in message
+
+
+# -- the job's state in the chat command and the agent's tool ----------------------
+
+
+def test_chat_cron_list_marks_a_job_that_never_runs(tmp_path) -> None:
+    from kiro_crew.messaging.commands import _cron_list
+
+    svc = CronService(base_dir=tmp_path)
+    never = svc.add_job("never", "m", cron_expr=_NEVER)
+    fine = svc.add_job("fine", "m", cron_expr="*/5 * * * *")
+    paused = svc.add_job("paused", "m", cron_expr=_NEVER)
+    assert svc.enable_job(paused.id, False)
+    lines = _cron_list(svc, {}).splitlines()
+    (never_row,) = [line for line in lines if never.id in line]
+    assert never_row.startswith("⚠ ")
+    assert "never runs" in never_row and "matches no calendar date" in never_row
+    assert "⏭" not in never_row
+    (fine_row,) = [line for line in lines if fine.id in line]
+    assert fine_row.startswith("✅ ") and "never runs" not in fine_row
+    assert "⏭ in" in fine_row
+    (paused_row,) = [line for line in lines if paused.id in line]
+    assert paused_row.startswith("⏸️ ") and "never runs" not in paused_row
+
+
+@pytest.fixture
+def _mcp_jobs(_mcp_store):
+    svc = CronService(base_dir=_mcp_store)
+    owner = "dashboard:never-fires-slot"
+    svc.add_job("feb31", "m", cron_expr=_NEVER, session_key=owner)
+    svc.add_job("fine", "m", cron_expr="*/5 * * * *", session_key=owner)
+
+
+@pytest.mark.usefixtures("_mcp_jobs")
+def test_mcp_cron_list_compact_marks_a_job_that_never_runs() -> None:
+    out = _call_tool_inner("cron_list", {})
+    assert out.startswith("2 cron job(s): 2 active, 0 paused\n")
+    never_block, fine_block = [b for b in out.split("\n• ")[1:]]
+    assert never_block.startswith("feb31 never runs [agent]\n")
+    assert "Next run:" not in never_block
+    (hint,) = [line for line in never_block.splitlines() if "never runs:" in line]
+    assert _NEVER in hint and "matches no calendar date" in hint
+    assert "cron_update(" in hint
+    assert fine_block.startswith("fine active [agent]\n")
+    assert "Next run:" in fine_block and "never runs" not in fine_block
+
+
+@pytest.mark.usefixtures("_mcp_jobs")
+def test_mcp_cron_list_json_carries_never_runs() -> None:
+    out = json.loads(_call_tool_inner("cron_list", {"json": True}))
+    by_name = {rec["name"]: rec for rec in out["jobs"]}
+    assert by_name["feb31"]["never_runs"] is True
+    assert by_name["feb31"]["enabled"] is True
+    assert by_name["fine"]["never_runs"] is False
+
+
+@pytest.mark.usefixtures("_mcp_jobs")
+def test_mcp_cron_list_verbose_shape_is_unchanged_for_a_job_that_never_runs() -> None:
+    """``verbose=true`` is documented byte-stable for callers that parse it, so the
+    marker lives in the compact and JSON shapes only."""
+    out = _call_tool_inner("cron_list", {"verbose": True})
+    never_block, fine_block = [b for b in out.split("\n• ")[1:]]
+    assert never_block.startswith("feb31 (active) [agent]\n")
+    assert "never runs" not in never_block
+    assert fine_block.startswith("fine (active) [agent]\n")
 
 
 # -- an interval raised to the store minimum --------------------------------------
