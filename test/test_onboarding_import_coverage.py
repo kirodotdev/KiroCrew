@@ -501,6 +501,17 @@ class TestDbDirectiveProjection:
         assert scan.items["instructions"] == []
         assert "identity_paragraph_excluded" in _reasons(scan)
 
+    def test_a_directive_over_the_lesson_cap_is_not_planned(self, tmp_path: Path) -> None:
+        from kiro_crew.constants import MAX_SHORT_STRING
+
+        assert len(("Always pin. " * 50).strip()) > MAX_SHORT_STRING
+        scan = _scan(tmp_path, "predecessor")
+
+        onboarding_plan._add_db_directive(scan, "lesson.a", "Always pin. " * 50)
+
+        assert scan.items["instructions"] == []
+        assert "rule_too_long" in _reasons(scan)
+
     def test_the_lesson_ceiling_stops_further_directives(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -254,7 +254,9 @@ Durable tiers only:
    per-import ceiling of `_MAX_IMPORTED_LESSONS` (50) at scan time (overflow emits
    `instruction_count_limit`; a directive whose item key is already in the plan
    is skipped before the ceiling is checked, so a duplicate that
-   `_deduplicate_items` would drop never takes a new directive's place), AND a
+   `_deduplicate_items` would drop never takes a new directive's place; so is a
+   directive over a new lesson's `MAX_SHORT_STRING` cap, which apply would refuse,
+   with diagnostic `rule_too_long`), AND a
    hard refusal at write time once the store
    already holds `_MAX_LESSONS_TOTAL` entries. The per-import cap alone is
    insufficient — 151 existing + 50 imported still evicts one — so the write-time
@@ -283,11 +285,13 @@ Durable tiers only:
    an explicit key/value pair whose key matches `_SEMANTIC_KEY_RE` and carries
    one of `_SEMANTIC_PREFIXES` (`pref.` / `project.` / `user.` / `lesson.`).
    Written with `set_semantic_if_absent` so a concurrent native write is never
-   overwritten.
+   overwritten. A `lesson.*` row is a new lesson in this store, so one whose rule
+   or NOT-clause is over the lesson length cap is not planned (`rule_too_long` /
+   `negative_too_long`), and apply refuses it with that reason too.
    **A row the source types as a `directive` is a rule, not a fact**, so it is
    routed to the lesson tier via `_add_db_directive` instead — it passes the same
-   identity guard (`_IDENTITY_PARAGRAPH_RE`) and the same `_MAX_IMPORTED_LESSONS`
-   ceiling as a file-sourced directive. It is NOT dropped: a lineage store keeps
+   identity guard (`_IDENTITY_PARAGRAPH_RE`), the same length cap and the same
+   `_MAX_IMPORTED_LESSONS` ceiling as a file-sourced directive. It is NOT dropped: a lineage store keeps
    every learned lesson this way, so discarding them lost exactly the least
    replaceable rows in the store.
    **Screen the DECODED value, never the raw JSON.** A DB value arrives as JSON
@@ -528,9 +532,11 @@ This vocabulary is the frontend contract — the UI MUST NOT invent a fifth stat
 
 A `rejected` item is also listed in `skipped` with reason `destination_rejected`,
 `write_failed` when the writer failed with an I/O, value or database error, or the
-writer's own reason when it has one: an instruction over a new lesson's
-`MAX_SHORT_STRING` cap is `rule_too_long`
-([memory-skills-hooks](memory-skills-hooks.md), "Lesson length cap").
+writer's own reason when it has one: an instruction or `lesson.*` row over a new
+lesson's `MAX_SHORT_STRING` cap is `rule_too_long` / `negative_too_long`
+([memory-skills-hooks](memory-skills-hooks.md), "Lesson length cap"). The planner
+already skips such an item with that diagnostic, so this apply check holds for a
+plan the planner did not build.
 
 Apply also returns `skipped` entries (source unavailable, scan diagnostics)
 which are **not** item outcomes — they describe things never attempted.

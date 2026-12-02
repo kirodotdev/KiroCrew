@@ -787,15 +787,10 @@ async def api_memory_semantic_write(request: web.Request) -> web.Response:
     # checked here and not in ``validate_semantic``, which the re-tier and edit
     # paths also run on stored lessons that may be longer.
     if key.startswith("lesson."):
-        from kiro_crew.lesson_validation import oversized_lesson_reason
+        from kiro_crew.lesson_validation import oversized_lesson_value_reason
 
-        # Read in one linear pass, before any store check: a mapping's two fields,
-        # or a string as one rule. The legacy-string decoder's separator search
-        # is not linear, and nothing has bounded this body's size at this point.
-        if isinstance(value, dict):
-            too_long = oversized_lesson_reason(value.get("rule"), value.get("negative"))
-        else:
-            too_long = oversized_lesson_reason(value)
+        # Before any store check; nothing has bounded this body's size yet.
+        too_long = oversized_lesson_value_reason(value)
         if too_long is not None:
             from kiro_crew.constants import MAX_SHORT_STRING
 

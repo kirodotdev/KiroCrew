@@ -799,16 +799,27 @@ class TestReviewFindings:
         codex.mkdir(parents=True)
         long_rule = "Always run the full test suite before a release. " * 12
         assert MAX_SHORT_STRING < len(long_rule.strip()) <= 2_000
-        (codex / "AGENTS.md").write_text(long_rule + "\n", encoding="utf-8")
+        # Long paragraphs first, then a full ceiling of short ones: a long one
+        # must not take a place a short one could fill.
+        short = [
+            f"Directive {index} long enough to be kept as a lesson."
+            for index in range(onboarding_plan._MAX_IMPORTED_LESSONS)
+        ]
+        (codex / "AGENTS.md").write_text(
+            "\n\n".join([long_rule.strip()] * 3 + short) + "\n", encoding="utf-8"
+        )
+
+        plan = api.preview_import(home=home, env={})
+        (codex_plan,) = [source for source in plan["sources"] if source["id"] == "codex"]
+        counts = {category["id"]: category["count"] for category in codex_plan["categories"]}
+        assert counts["instructions"] == onboarding_plan._MAX_IMPORTED_LESSONS
+        reasons = [item["reason"] for item in plan["skipped"]]
+        assert "rule_too_long" in reasons and "instruction_count_limit" not in reasons
+
         destination = tmp_path / "destination"
         destination.mkdir()
-
-        result = api.apply_import(api.preview_import(home=home, env={}), data_home=destination)
-
-        assert result["imported"]["instructions"] == 0
-        assert [
-            item["reason"] for item in result["skipped"] if item["category_id"] == "instructions"
-        ] == ["rule_too_long"]
+        result = api.apply_import(plan, data_home=destination)
+        assert result["imported"]["instructions"] == onboarding_plan._MAX_IMPORTED_LESSONS
 
     def test_vector_import_never_deletes_a_user_authored_lesson(self, tmp_path: Path) -> None:
         """Import is merge-only, including into the vector store.

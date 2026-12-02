@@ -299,6 +299,13 @@ def _write_memory(
             return _WriteOutcome("rejected")
         key = str(item.payload["key"])
         value = item.payload["value"]
+        if key.startswith("lesson."):
+            from kiro_crew.lesson_validation import oversized_lesson_value_reason
+
+            # The planner skips such a row; this holds for a plan it did not build.
+            too_long = oversized_lesson_value_reason(value)
+            if too_long is not None:
+                return _WriteOutcome("rejected", reason=too_long)
         outcome = vector_store.set_semantic_if_absent(
             key,
             value,

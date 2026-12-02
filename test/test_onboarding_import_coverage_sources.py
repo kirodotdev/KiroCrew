@@ -627,6 +627,44 @@ class TestLineageMemoryDatabase:
         )
         assert scan.items["memories"] == []
 
+    @pytest.mark.parametrize(
+        ("value", "reason"),
+        [
+            ("Always pin. " * 50, "rule_too_long"),
+            ({"rule": "Always pin.", "negative": "Not in a lockfile. " * 30}, "negative_too_long"),
+        ],
+        ids=["rule", "negative"],
+    )
+    def test_a_lesson_semantic_row_over_the_cap_is_not_planned(
+        self, tmp_path: Path, value: Any, reason: str
+    ) -> None:
+        from kiro_crew import onboarding_import
+        from kiro_crew.constants import MAX_SHORT_STRING
+
+        scan = _scan(tmp_path, "predecessor")
+        at_cap = "x" * MAX_SHORT_STRING
+        _lineage_db(
+            scan.root / "memory.db",
+            semantic=[
+                ("lesson.long", json.dumps(value), 1.0, 0, "default", None),
+                ("lesson.fits", json.dumps(at_cap), 1.0, 0, "default", None),
+            ],
+        )
+
+        lineage_source._scan_lineage_memory_db(scan)
+
+        assert [item.payload["key"] for item in scan.items["memories"]] == ["lesson.fits"]
+        assert reason in _reasons(scan)
+        # Apply refuses the same row with the same reason, for a plan it did not build.
+        item = onboarding_import._Item(
+            "predecessor",
+            "memories",
+            "f",
+            {"kind": "semantic", "key": "lesson.long", "value": value, "confidence": 1.0},
+        )
+        written = onboarding_import._write_memory(item, tmp_path, object())
+        assert (written.status, written.reason) == ("rejected", reason)
+
     def test_a_mistyped_episodic_text_is_an_invalid_record(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "predecessor")
         _lineage_db(scan.root / "memory.db", episodic=[("e1", b"raw bytes", 0.5, 0, "", None)])

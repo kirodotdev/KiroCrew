@@ -20,6 +20,7 @@ from typing import Any
 # live only in that module, so each is read off it at call time and a patch on
 # ``onboarding_import.<name>`` reaches this module too.
 from kiro_crew import onboarding_scan
+from kiro_crew.lesson_validation import oversized_lesson_value_reason
 from kiro_crew.onboarding_plan import (
     _MAX_WORKSPACES,
     _add_db_directive,
@@ -250,6 +251,16 @@ def _scan_lineage_memory_db(scan: _Scan) -> bool:
                         )
                         if is_directive:
                             _add_db_directive(scan, key, value)
+                            continue
+                        # A ``lesson.*`` row is a new lesson in this store, so it
+                        # meets the lesson length cap; apply would refuse it.
+                        too_long = (
+                            oversized_lesson_value_reason(value)
+                            if key.startswith("lesson.")
+                            else None
+                        )
+                        if too_long is not None:
+                            scan.diagnostic("memories", too_long)
                             continue
                         payload = {
                             "kind": "semantic",

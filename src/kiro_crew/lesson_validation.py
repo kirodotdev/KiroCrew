@@ -116,6 +116,18 @@ def oversized_lesson_reason(rule: object, negative: object = None) -> str | None
     return None
 
 
+def oversized_lesson_value_reason(value: object) -> str | None:
+    """:func:`oversized_lesson_reason` for a raw ``lesson.*`` semantic value.
+
+    A mapping is read for its ``rule`` and ``negative``; any other value is
+    measured whole as one rule. One linear pass and no legacy-separator
+    decoding, because callers run it on values no size bound has checked yet.
+    """
+    if isinstance(value, dict):
+        return oversized_lesson_reason(value.get("rule"), value.get("negative"))
+    return oversized_lesson_reason(value)
+
+
 #: A lesson whose author stated it is a standing rule: it applies to the session
 #: regardless of what the user's current message is about.
 LESSON_APPLIES_ALWAYS = "always"

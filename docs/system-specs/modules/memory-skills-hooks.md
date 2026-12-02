@@ -5694,8 +5694,10 @@ volatile-fact predicate below: `write_lesson()` returns `outcome="refused"` with
 `reason="rule_too_long"` or `"negative_too_long"`, the JSONL `LessonStore` insert
 answers `refused`, the member store's consolidation lesson branch skips the item
 (its receipt counts no lesson), the memory provider's `put_lesson` skips it, the
-onboarding import reports the directive `rejected` with skipped reason `rule_too_long`
-(into Crew's stores or into a provider), and `PUT /api/memory/semantic`
+onboarding import does not plan an over-cap directive or `lesson.*` memory row
+(diagnostic `rule_too_long` / `negative_too_long`) and its apply refuses one with that
+reason (a directive into Crew's stores or a provider; a `lesson.*` row into Crew's
+stores, since a provider keeps that row as a fact, not a lesson), and `PUT /api/memory/semantic`
 answers 422 for a `lesson.*` key. Writes through a memory provider meet it in the
 provider content screen (`memory_provider/migration.screen_refuses`): `POST
 /api/memory/provider/items` refuses an over-cap `rule` / `finding` as `content_screen`

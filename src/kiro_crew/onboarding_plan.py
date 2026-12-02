@@ -36,6 +36,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter  # type: ignore[import-untyped]
 
+from kiro_crew.lesson_validation import oversized_lesson_reason
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.onboarding_scan import (
     _MAX_TEXT_CHARS,
@@ -749,6 +750,12 @@ def _add_instruction_text(scan: _Scan, content: str, origin: str) -> bool:
         return True
     offered = {item.key for item in scan.items["instructions"]}
     for index, directive in enumerate(_instruction_paragraphs(cleaned, scan)):
+        # Apply refuses a lesson over the length cap, so it is never planned: it
+        # would take a place under the ceiling and be offered again every import.
+        too_long = oversized_lesson_reason(directive)
+        if too_long is not None:
+            scan.diagnostic("instructions", too_long)
+            continue
         digest = hashlib.sha256(directive.encode()).hexdigest()
         key = f"{origin}\0{index}\0{digest}"
         if key in offered:
@@ -805,6 +812,11 @@ def _add_db_directive(scan: _Scan, key: str, value: Any) -> None:
     lines = [line.strip() for line in rule.splitlines() if line.strip()]
     if any(_IDENTITY_PARAGRAPH_RE.match(_strip_markdown_prefix(line)) for line in lines):
         scan.diagnostic("instructions", "identity_paragraph_excluded")
+        return
+    # Not planned, as in _add_instruction_text: apply would refuse it.
+    too_long = oversized_lesson_reason(rule)
+    if too_long is not None:
+        scan.diagnostic("instructions", too_long)
         return
     if len(scan.items["instructions"]) >= _MAX_IMPORTED_LESSONS:
         scan.diagnostic("instructions", "instruction_count_limit")
