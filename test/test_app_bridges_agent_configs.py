@@ -292,8 +292,8 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
         register_builtin_apps()
         packaged = _get_builtins_dir()
         # Driven from the packaged DIRS, keyed by each manifest's own name. The
-        # registry keys by app name (`auto-research`) while the package dir uses
-        # underscores (`auto_research`), so reading names off `iterdir()`
+        # registry keys by app name (`dev-fleet`) while the package dir uses
+        # underscores (`dev_fleet`), so reading names off `iterdir()`
         # conflated the two: the assertion only held for a builtin needing no
         # normalising, and which one came first was filesystem order.
         checked = []

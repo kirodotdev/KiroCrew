@@ -1,7 +1,7 @@
 {
-  "name": "auto-research",
+  "name": "aws-control",
   "version": "0.1.2",
-  "displayName": "Research Lab",
+  "displayName": "AWS Control",
   "enabled": true,
   "installedAt": "2026-01-15T09:00:00Z",
   "source": "builtin",
