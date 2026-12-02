@@ -244,7 +244,7 @@ describe('private member memory lifecycle', () => {
     api.memoryStores.mockRejectedValue(Object.assign(new Error('The member catalog cannot be read'), { status: 409 }))
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     expect(await screen.findByText('The member catalog cannot be read')).toBeVisible()
-    expect(screen.getByRole('heading', { name: 'Can’t tell which bot this memory belongs to.' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: i18nT('memoryV2.identity_unavailable') })).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Copy from another memory…' })).toBeNull()
     expect(api.memberMemoryPage).not.toHaveBeenCalled()
     expect(api.memorySettings).not.toHaveBeenCalled()
@@ -262,7 +262,7 @@ describe('private member memory lifecycle', () => {
         : s)
     api.memoryStores.mockResolvedValue({ stores: catalog, active: 'default' })
     renderWithProviders(<><MemoryTab refreshTrigger={0} /><RouteLocation /></>)
-    await screen.findByRole('heading', { name: 'Can’t tell which bot this memory belongs to.' })
+    await screen.findByRole('heading', { name: i18nT('memoryV2.identity_unavailable') })
     expect(screen.queryByRole('tablist', { name: `Memory for ${MEMBER_STORE}` })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Copy from another memory…' })).toBeNull()
     expect(api.memberMemoryPage).not.toHaveBeenCalled()
@@ -295,7 +295,7 @@ describe('private member memory lifecycle', () => {
   it('keeps the standalone invalid-identity fallback navigable without exposing records', () => {
     const summary = { ...stores[2], memory_version: 3, owner_member: 'Review & QA' }
     renderWithProviders(<><MemberMemoryPanel store={MEMBER_STORE} summary={summary} /><RouteLocation /></>)
-    expect(screen.getByText(/This bot’s memory is unavailable/i)).toBeVisible()
+    expect(screen.getByText(i18nT('pages.kiroCrewAgentsPage.memory_binding_unavailable'))).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Open crew manager' }))
     expect(screen.getByTestId('route-location').textContent).toBe('/capabilities?tab=crews&crew=Review%20%26%20QA')
     expect(api.memberMemoryPage).not.toHaveBeenCalled()
@@ -927,7 +927,7 @@ describe('private member memory lifecycle', () => {
   it('filters experiences without mixing in facts and returns to all memories', async () => {
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     await loaded()
-    expect(screen.getByRole('radiogroup', { name: 'Memory type' })).toHaveAttribute('title', 'Facts save details. Lessons guide the bot’s work. Experiences are events the bot can recall.')
+    expect(screen.getByRole('radiogroup', { name: 'Memory type' })).toHaveAttribute('title', i18nT('memoryV2.memory_kinds_explanation'))
     fireEvent.click(screen.getByRole('radio', { name: /^Experiences/ }))
     expect(await screen.findByText(EPISODE.text)).toBeInTheDocument()
     expect(screen.queryByText(FACT.value_json)).toBeNull()
