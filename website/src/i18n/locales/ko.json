@@ -12834,6 +12834,7 @@
       "sign_in_then_resume": "로그인한 다음 ‘재개’",
       "needsMeCard": {
         "card_label": "{{title}}: 처리가 필요합니다",
+        "close": "닫기",
         "recap": "요약",
         "recap_none": "아직 요약이 없습니다.",
         "needs_you": "처리 필요",

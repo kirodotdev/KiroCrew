@@ -13448,6 +13448,7 @@
       "sign_in_then_resume": "Inicia sesión y luego pulsa Reanudar",
       "needsMeCard": {
         "card_label": "{{title}}: te necesita",
+        "close": "Cerrar",
         "recap": "Resumen",
         "recap_none": "Aún no hay resumen.",
         "needs_you": "Te necesita",

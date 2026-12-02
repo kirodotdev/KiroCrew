@@ -12834,6 +12834,7 @@
       "sign_in_then_resume": "サインインしてから「再開」",
       "needsMeCard": {
         "card_label": "{{title}}：対応が必要です",
+        "close": "閉じる",
         "recap": "要約",
         "recap_none": "要約はまだありません。",
         "needs_you": "対応が必要",

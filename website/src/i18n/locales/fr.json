@@ -13448,6 +13448,7 @@
       "sign_in_then_resume": "Connecte-toi, puis Reprendre",
       "needsMeCard": {
         "card_label": "{{title}} : a besoin de toi",
+        "close": "Fermer",
         "recap": "Résumé",
         "recap_none": "Pas encore de résumé.",
         "needs_you": "A besoin de toi",

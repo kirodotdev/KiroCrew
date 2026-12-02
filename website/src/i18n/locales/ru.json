@@ -13755,6 +13755,7 @@
       "sign_in_then_resume": "Войди, затем «Возобновить»",
       "needsMeCard": {
         "card_label": "{{title}}: нужно твоё участие",
+        "close": "Закрыть",
         "recap": "Сводка",
         "recap_none": "Сводки пока нет.",
         "needs_you": "Нужно тебе",
