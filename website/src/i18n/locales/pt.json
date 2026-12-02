@@ -7908,6 +7908,8 @@
       "comment_post_failed_closed": "O comentário sobre “{{quote}}” não foi salvo. Selecione esse texto de novo para recuperá-lo e tentar novamente.",
       "copy": "Copiar",
       "copy_failed": "Falha ao copiar — o navegador bloqueou o acesso à área de transferência. Selecione o texto e copie manualmente.",
+      "copy_markdown": "Copiar como Markdown",
+      "copy_markdown_hint": "Copia o código-fonte Markdown das linhas selecionadas",
       "copy_selection_hint": "Copia o texto selecionado (não o seu comentário) para a área de transferência",
       "more_actions": "Mais ações para a seleção",
       "press_enter_to_comment": "Pressione Enter ou clique para comentar…",

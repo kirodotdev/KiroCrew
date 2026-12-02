@@ -7908,6 +7908,8 @@
       "comment_post_failed_closed": "Il commento su “{{quote}}” non è stato salvato. Seleziona di nuovo quel testo per recuperarlo e riprovare.",
       "copy": "Copia",
       "copy_failed": "Copia non riuscita: il browser ha bloccato l’accesso agli appunti. Seleziona il testo e copialo manualmente.",
+      "copy_markdown": "Copia come Markdown",
+      "copy_markdown_hint": "Copia il sorgente Markdown delle righe selezionate",
       "copy_selection_hint": "Copia il testo selezionato (non il tuo commento) negli appunti",
       "more_actions": "Altre azioni per la selezione",
       "press_enter_to_comment": "Premi Invio o clicca per commentare…",

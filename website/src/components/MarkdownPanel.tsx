@@ -2,7 +2,7 @@ import { composerDraftStoreFor } from '../utils/composerDraftStore'
 import { clearAnnotationHighlight, paintAnnotationHighlight } from '../utils/annotationHighlight'
 import { memo, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useImperativeHandle, forwardRef } from 'react'
 import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
-import { RefreshCw, Hash, WrapText, Minimize2, Copy, X, FileText, FileDiff, Folders, TriangleAlert } from 'lucide-react'
+import { RefreshCw, Hash, WrapText, Minimize2, Copy, X, FileText, FileDiff, FileCode, Folders, TriangleAlert } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import DetailPanel from './DetailPanel'
 import ErrorNotice from './ErrorNotice'
@@ -33,7 +33,7 @@ import { useFileKnowledgeState, useFileArtifactState, type ReportError } from '.
 import { useCommentHint } from './useCommentHint'
 import { CommentHint, MissingFileBanner, ZeroDiffNotice, DiffViewBlock, CommentOverlayBlock, MarkdownPanelFindBar, partialReason } from './MarkdownPanelBody'
 import type { PartialCause } from '../utils/fileReadQuery'
-import { findCoords, findUniqueCoords, resolveSourcePos } from './markdownPanelSourcePos'
+import { findCoords, findUniqueCoords, resolveSourcePos, selectedMarkdownSource, selectionIn } from './markdownPanelSourcePos'
 import { FindHighlightCtor, cssHighlights, FIND_HL_SUPPORTED, useMarkdownPanelFind } from './useMarkdownPanelFind'
 import { useMarkdownPanelDisk, useMarkdownPanelDiff } from './useMarkdownPanelDisk'
 
@@ -556,7 +556,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     const root = previewRef.current ?? fullscreenPreviewRef.current
     if (!root) return undefined
     // Text selected inside a code block reads as collapsed on the document's selection
-    // (see `shadowSelectionRange`). The block's DOM carries no `data-sourcepos` and no
+    // (see `shadowSelectionRange`). The block's rows carry no `data-sourcepos` and no
     // offset in `root`'s text, so text that occurs twice in the file cannot be placed and
     // carries no line, rather than the line of its first occurrence.
     const inCode = sel ? shadowSelectionRange(sel, root) : null
@@ -663,9 +663,13 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     ? (path: string) => { void guardDraft(() => { setFullscreen(false); onFolderOpen(path) }) }
     : undefined, [onFolderOpen, guardDraft])
 
+  // The passage an open comment box was opened over: the box takes focus, so
+  // the document no longer holds it when Copy as Markdown is pressed.
+  const composerRangeRef = useRef<Range | null>(null)
   const handleComposerOpen = useCallback((text: string) => {
     composerOpenRef.current = true
     const info = resolveSelectionCoords(text)
+    composerRangeRef.current = info?.range ?? selectionIn(previewRef.current ?? fullscreenPreviewRef.current)
     if (info) {
       if (info.range) applyHighlightMarks(info.range)
       else clearHighlightMarks()
@@ -681,18 +685,25 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     composerOpenRef.current = false
     composerDraftRef.current = false
     pendingAnchorRef.current = null
+    composerRangeRef.current = null
     clearHighlightMarks()
   }, [clearHighlightMarks])
 
   // Returns the clipboard result so the toolbar's checkmark is truthful.
   const handleCopyAction = useCallback((text: string) => copyToClipboard(text), [])
+  // The source lines the selection covers; text no source line reaches (a code block alone) copies as shown.
+  const handleCopyMarkdownAction = useCallback((text: string) => {
+    const root = previewRef.current ?? fullscreenPreviewRef.current
+    return copyToClipboard((root && selectedMarkdownSource(root, displayContent, composerRangeRef.current)) || text)
+  }, [displayContent])
 
   const selectionActions: SelectionAction[] = useMemo(() => [
     // Icon-only beside the composer (14px), icon + label on the plain row (12px,
     // matching chat's toolbar). The hint says WHAT is copied — next to a comment
     // input, "Copy" alone reads as copying the draft.
     { id: 'copy', icon: <Copy size={onSubmitComments ? 14 : 12} />, label: i18nT('components.selectionToolbar.copy'), hint: onSubmitComments ? i18nT('components.selectionToolbar.copy_selection_hint') : undefined, onClick: handleCopyAction },
-  ], [onSubmitComments, handleCopyAction])
+    ...(isMarkdown && previewShown ? [{ id: 'copy-markdown', copies: true, icon: <FileCode size={onSubmitComments ? 14 : 12} />, label: i18nT('components.selectionToolbar.copy_markdown'), hint: i18nT('components.selectionToolbar.copy_markdown_hint'), onClick: handleCopyMarkdownAction }] : []),
+  ], [onSubmitComments, handleCopyAction, isMarkdown, previewShown, handleCopyMarkdownAction])
 
   const handleComposerSubmit = useCallback((comment: string, text: string) => {
     const info = pendingAnchorRef.current ?? { anchor: text }
@@ -701,6 +712,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     composerOpenRef.current = false
     composerDraftRef.current = false
     pendingAnchorRef.current = null
+    composerRangeRef.current = null
     clearHighlightMarks()
   }, [clearHighlightMarks])
 

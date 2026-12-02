@@ -745,13 +745,14 @@ const MD_COMPONENTS = {
     if (lang === 'mermaid') return <MermaidBlock code={codeStr} />
     if (lang === 'excalidraw') return <ExcalidrawBlock code={codeStr} />
 
-    // No `sourceStartLine` here: top-level fences never reach react-markdown
-    // (the block assembler extracts them first — see `renderBlock`'s 'code'
-    // case, which is the commentable path). A fence that DOES land here is
-    // nested (blockquote / list), where block-relative sourcepos does not map
-    // to a document line without the block-offset dance — so nested fences
-    // stay non-commentable rather than growing a gutter that can't anchor.
-    const block = <CodeBlock code={codeStr} lang={lang} complete={true} />
+    // No `sourceStartLine` here: a fence the block assembler extracts never
+    // reaches react-markdown (see `renderBlock`'s 'code' case, which is the
+    // commentable path). A fence that DOES land here is one it leaves in the
+    // text (e.g. `~~~`, indented, or nested in a blockquote / list), where
+    // block-relative sourcepos does not map to a document line without the
+    // block-offset dance — so these stay non-commentable rather than growing a
+    // gutter that can't anchor.
+    const block = <CodeBlock code={codeStr} lang={lang} complete={true} {...sp(props.node)} />
     return lang === 'plantuml' ? <PlantUmlBlock code={codeStr}>{block}</PlantUmlBlock> : block
   },
   pre({ children }) { return <>{children}</> },
@@ -1314,7 +1315,7 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
       // (artifact pages); chat renders without them and stays inert.
       const node = readOnlyCode || readOnlyCodeCtx
         ? <CodeBlock code={block.content} lang={block.language} complete={block.complete} />
-        : <RunnableCodeBlock code={block.content} lang={block.language} complete={block.complete} sourceStartLine={sourcePos ? block.startLine : undefined} runYourselfCard={runYourselfCards} info={block.info} unclosed={block.unclosed} />
+        : <RunnableCodeBlock code={block.content} lang={block.language} complete={block.complete} sourceStartLine={sourcePos ? block.startLine : undefined} sourceEndLine={sourcePos ? block.endLine : undefined} runYourselfCard={runYourselfCards} info={block.info} unclosed={block.unclosed} />
       // A closed ```plantuml fence becomes the host's PlantUML picture when it
       // can be drawn, and stays this code block when it cannot. A closed
       // approval command opens on the chat approval card's Formatted view when

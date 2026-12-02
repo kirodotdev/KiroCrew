@@ -852,6 +852,10 @@ export interface ContentBlock {
   complete: boolean
   /** 1-based line in the original raw source where this block starts. */
   startLine?: number
+  /** A fence's last 1-based source line: its closing delimiter, or, when it
+   *  never closed, its last line. Counted from the parsed lines, since
+   *  `content` cannot tell one empty line from none. */
+  endLine?: number
   /** Set on a finalized fence whose closing delimiter never appeared. Its
    * content may include the rest of the reply, so it must stay visible. */
   unclosed?: boolean

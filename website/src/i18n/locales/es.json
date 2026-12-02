@@ -7908,6 +7908,8 @@
       "comment_post_failed_closed": "El comentario sobre «{{quote}}» no se guardó. Selecciona ese texto otra vez para recuperarlo y volver a intentarlo.",
       "copy": "Copiar",
       "copy_failed": "Error al copiar: el navegador bloqueó el acceso al portapapeles. Selecciona el texto y cópialo manualmente.",
+      "copy_markdown": "Copiar como Markdown",
+      "copy_markdown_hint": "Copia el código Markdown de las líneas seleccionadas",
       "copy_selection_hint": "Copia el texto seleccionado (no tu comentario) al portapapeles",
       "more_actions": "Más acciones para la selección",
       "press_enter_to_comment": "Pulsa Intro o haz clic para comentar…",

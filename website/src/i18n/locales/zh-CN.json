@@ -7508,6 +7508,8 @@
       "comment_post_failed_closed": "关于“{{quote}}”的评论未保存。再次选中这段文字即可找回草稿并重试。",
       "copy": "复制",
       "copy_failed": "复制失败——浏览器阻止了访问剪贴板。请选中文字后手动复制。",
+      "copy_markdown": "复制为 Markdown",
+      "copy_markdown_hint": "复制选中各行的 Markdown 源码",
       "copy_selection_hint": "复制选中的文字（而不是你的评论）到剪贴板",
       "more_actions": "针对选中内容的更多操作",
       "press_enter_to_comment": "按 Enter 或点击以评论…",
