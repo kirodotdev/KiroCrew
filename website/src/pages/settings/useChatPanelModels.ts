@@ -5,6 +5,7 @@
  * rows. `ChatPanel` calls `useChatPanelFallbackModels` and `useChatPanelModelDefaults`
  * once per render, on either side of `useChatPanelTypedFields`.
  */
+import { useEffect } from 'react'
 import { useQuery, useMutation, type QueryClient } from '@tanstack/react-query'
 import type { DashboardConfig } from '../chat/ChatSettings'
 import { api } from '../../api/client'
@@ -342,6 +343,11 @@ export function useChatPanelModelDefaults({
     // No onError banner: the failure renders inline beside the button that
     // caused it (`clearAgentPinMut.error` below), not at the top of the panel.
   })
+  // A refused clear belongs to the notice it was shown in: once that notice is gone
+  // (the setting now matches the pin, or the pin changed), its line must not come
+  // back with the notice before the button is pressed again.
+  const resetClearPin = clearAgentPinMut.reset
+  useEffect(() => { if (!memberPinOverrides) resetClearPin() }, [memberPinOverrides, resetClearPin])
   const clearAgentPinError = clearAgentPinMut.isError
     ? (clearAgentPinMut.error instanceof Error && clearAgentPinMut.error.message
       ? i18nT('pages.settings.chatPanel.failed_to_clear_agent_model_pin', { error: clearAgentPinMut.error.message })
@@ -415,6 +421,8 @@ export function useChatPanelModelDefaults({
     },
     // Rendered inline beside the button, like the model clear above.
   })
+  const resetClearEffortPin = clearAgentEffortPinMut.reset
+  useEffect(() => { if (!memberEffortPinOverrides) resetClearEffortPin() }, [memberEffortPinOverrides, resetClearEffortPin])
   const clearAgentEffortPinError = clearAgentEffortPinMut.isError
     ? (clearAgentEffortPinMut.error instanceof Error && clearAgentEffortPinMut.error.message
       ? i18nT('pages.settings.chatPanel.failed_to_clear_agent_effort_pin', { error: clearAgentEffortPinMut.error.message })
