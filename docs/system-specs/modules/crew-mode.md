@@ -3182,7 +3182,31 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   whose `spender` aliases exist so no reader sees a session key); both sides are
   compared without the `dashboard_` / `dashboard:` layer prefix
   (`members._slot_part`), since a token row carries the bare slot key and a bind
-  may carry the prefixed one. Only rows inside the period AND at or after the
+  may carry the prefixed one. It also sums the rows of the Bot's scheduled jobs:
+  every job in the job store whose stored `member_id` is non-empty and equals
+  the Bot's roster `member_id`, read off the raw records by
+  `cron_service.readers.member_job_ids_from_disk` (read-only, off the event loop,
+  a record without a non-empty string `id` skipped). That id is the Bot a
+  schedule runs as, fixed when the schedule is made (`bind_cron_memory`, a Bot's
+  own `cron_add` and a Schedule-page pick alike; an update that changes it is
+  refused), never `owner_member_id`, which names who made the job and would
+  count one job under two Bots; a Bot with no roster `member_id` counts no job
+  rows. A job J's row is one whose bare `slot` is `cron:J` or starts with
+  `cron:J:` (a persistent run, a stateless run `cron:J:<run>`, a persistent
+  sequence step `cron:J:<agent>`; every step of a multi-agent job counts under
+  the job's Bot), or a reply typed in a tab linked to the job's session, whose
+  `transcript` (the tab's linked key) is `cron:J` or starts with `cron:J:`. A
+  tab merely NAMED like a job (`cron-J`, `cron_J_…`) is not matched, since a
+  person may name their own tab that way, and replies written before rows
+  carried `transcript` (2026-11-13) are not counted. A row matching a thread,
+  a worker and a job counts once. Not counted: the runs of a removed job (no
+  record names its Bot any more, and run history keeps no Bot; a one-time job
+  removes itself after a run that succeeds, while a failed one is kept paused,
+  so its runs count), and the workers a scheduled run starts, which are filed
+  under the job's own slot rather than the Bot's thread fold. Check-ins and
+  the heartbeat are already counted once, as hidden turns in the Bot's thread
+  that write no `cron:` row. Job ids and names never leave the server. Only
+  rows inside the period AND at or after the
   thread binding's `created_ts` count, and only while the binding names this
   Bot and this slot (otherwise the answer has no figures and the card is
   hidden), so a memory-store change (a new slot key, a rewritten binding)
@@ -3193,17 +3217,20 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   shown reads **Not reported**, never 0, and units are never converted or
   estimated. A fold that dropped units, boards or tasks (`omitted`,
   `units_omitted`, a board's `tasks_omitted`) reads **At least**, since a
-  worker may be missing; a fold that is not warm reads **Still counting** for
+  worker may be missing, and so does a job store that is present but unusable
+  (`_read_job_records`' `loadable` is False), since a job may be missing; a
+  missing store is no jobs; a fold that is not warm reads **Still counting** for
   the whole card and asks one background prime. A failed read keeps the
   period control and shows an `ErrorNotice` with the ask-an-agent hand-off in
   place of the figures, so another period can be tried; an answer with no
   figures (an unreadable fold, a binding that does not match) hides the card,
   as does the first read until it answers. While another period is read the
   card reads **Still counting**, never the last period's figures. The credits
-  row is labelled **Chat and task credits**, since unlike **Credits used** it
-  counts the Bot's own chat too. Worker session keys never leave the server.
-  Not counted yet: scheduled job runs (`cron:<job id>` slots), the Bot's
-  channel threads and sub-agent turns; a muted line under the figures says so.
+  row is labelled **Chat, task and schedule credits**, since unlike **Credits
+  used** it counts the Bot's own chat and its scheduled jobs too. Worker session
+  keys never leave the server. Not counted: a removed job's runs, the workers
+  its scheduled runs start, the Bot's channel threads and sub-agent turns; a
+  muted line under the figures says so.
   The card reads again on each open of the tab and each period change;
 - the tab has **two pages**. The first only shows state, in four sections
   (six with **Credits used** and **Usage**),

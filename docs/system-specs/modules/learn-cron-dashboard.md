@@ -2252,6 +2252,10 @@ unloadable store to `0`, because its caller is a status pusher that must always
 have a number to render; the telemetry probe
 (`metrics/inventory_gauges.read_active_crons`) needs `loadable` so it can report a
 present-but-unreadable store as a fault rather than as a plausible count.
+`member_job_ids_from_disk(member_id)` is a third sibling over the same read: the
+ids of the jobs whose raw `member_id` is the given Bot's, with the same `loadable`,
+for the Goals tab's Usage card (crew-mode), which reads **At least** when it is
+False.
 
 It exists specifically
 for the dashboard WS status pusher, which needs an enabled-job count off the
