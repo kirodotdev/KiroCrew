@@ -7,7 +7,8 @@ turn and delivers the result inside one ``try``; its ``except`` retries an ACP d
 or a transient backend error by re-entering the whole callback, attributes a runtime
 death, and alerts; its ``finally`` hands the post-compaction re-injection and the
 skill-body dedup back, releases the session and resets it unless sub-agent work is
-still pending.
+still pending. The attempt that fails the run for good stops the key's sub-agent runs
+before that release instead.
 
 These tests drive that callback through ``on_job`` with every collaborator replaced
 and pin what an extraction must keep: the order the ``finally`` runs in, which flags
@@ -31,6 +32,9 @@ from kiro_crew import execution_context, runtime_death
 from kiro_crew.acp.client import AcpProcessDied
 from kiro_crew.cron_service.model import _AUTO_PAUSE_THRESHOLD
 from kiro_crew.slack import gateway as gw_mod
+
+#: Bounds a wait that a hang would otherwise make endless; never a barrier.
+_HANG_CEILING_S = 30
 
 
 class _Transient(RuntimeError):
@@ -90,6 +94,20 @@ class _Fire:
         gw.sessions.release = MagicMock(side_effect=self._release)
         gw.sessions.reset = AsyncMock(side_effect=self._reset)
         gw.sessions.is_busy = MagicMock(side_effect=lambda _key: self.held)
+        # The run holds the key from its acquire to its release, as the claim's
+        # ``turn_owner`` records; an acquire registers a session under the key and
+        # a reset pops it. A run that fails for good stops the key's sub-agent runs
+        # in between, by ending the conversation it holds or, with no session left,
+        # by ``end_children_for``.
+        self.holding = False
+        self.registered: Any = None
+        self.ended_keys: list[str] = []
+        gw.sessions.turn_holder = MagicMock(
+            side_effect=lambda _key: asyncio.current_task() if self.holding else None
+        )
+        gw.sessions._sessions = MagicMock()
+        gw.sessions._sessions.get = MagicMock(side_effect=lambda _key: self.registered)
+        gw.sessions.end_children_for = AsyncMock(side_effect=self._end_children)
         gw._deliver_cron_to_channel = AsyncMock(return_value=False)
         gw._deliver_failure_alert = AsyncMock(side_effect=self._alert)
         gw.dashboard_state.conversation_log = None
@@ -130,13 +148,27 @@ class _Fire:
         monkeypatch.setattr(gw_mod.live, "snapshot", lambda: None)
         runtime_death._reset_for_tests()
 
+    def track_has_session(self) -> None:
+        """Answer ``has_session`` from the fake registry, as the real one reads it: a
+        failed attempt that holds no key retires it only when no session is left."""
+        self.gw.sessions.has_session = MagicMock(
+            side_effect=lambda _key: self.registered is not None
+        )
+
     def _release(self, _key: str) -> None:
         self.calls.append("release")
+        self.holding = False
         if self.tab_turn_after_release:
             self.held = True
 
     async def _reset(
-        self, key: str, *, skip_if_busy: bool = False, skip_if_injecting: bool = False
+        self,
+        key: str,
+        *,
+        skip_if_busy: bool = False,
+        skip_if_injecting: bool = False,
+        ends_conversation: bool = False,
+        expect_session: Any = None,
     ) -> bool:
         # The real ``reset`` declines under ``skip_if_busy`` while a turn
         # holds the session's semaphore, under ``skip_if_injecting`` while the
@@ -150,13 +182,25 @@ class _Fire:
         if skip_if_injecting and self.gw._cron_injecting.get(key, 0) > 0:
             self.calls.append("reset-declined")
             return False
-        self.calls.append("reset")
+        self.calls.append("end-reset" if ends_conversation else "reset")
+        self.registered = None
+        return True
+
+    async def _end_children(self, key: str, *, unless_registered: bool = False) -> bool:
+        # The real verb reads the registry in the same lock hold as its snapshot,
+        # and with ``unless_registered`` ends nothing while a session is there.
+        if unless_registered and self.registered is not None:
+            return False
+        self.ended_keys.append(key)
+        self.calls.append("end-children")
         return True
 
     async def _get_or_create(self, key: str, **_kw: Any) -> tuple[Any, bool, bool]:
         self.calls.append("acquire")
         if self.acquire_errors:
             raise self.acquire_errors.pop(0)
+        self.holding = True
+        self.registered = self.registered or SimpleNamespace()
         return self.client, True, False
 
     async def _stream(self, client: Any, msg: str, **kw: Any) -> str:
@@ -339,13 +383,14 @@ async def test_a_raise_after_the_reinjection_is_consumed_hands_it_back(
     assert raised.value is boom
     assert "stream" not in fire.names()
     assert fire.rearms() == [{"consumed": True, "landed": False, "compacted": False}]
-    assert fire.names()[-7:] == [
+    # A run that failed for good ends its conversation before it releases the key,
+    # and does not ask whether sub-agent work is pending: nothing is deferred to it.
+    assert fire.names()[-6:] == [
         "alert",
         "rearm",
         "rollback",
+        "end-reset",
         "release",
-        "pending?",
-        "reset",
         "clear",
     ]
     assert job.consecutive_failures == 1
@@ -865,15 +910,95 @@ async def test_a_failing_step_propagates_without_an_alert_or_a_charge(fire: _Fir
     assert raised.value is boom
     assert "alert" not in fire.names()
     assert job.consecutive_failures == 0
-    assert fire.names()[-7:] == [
+    assert fire.names()[-6:] == [
         "stream",
         "rearm",
         "rollback",
+        "end-reset",
         "release",
-        "pending?",
-        "reset",
         "clear",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_step_ends_its_conversation_even_with_sub_agent_work_pending(
+    fire: _Fire,
+) -> None:
+    fire.pending = True
+    fire.stream_hook = lambda _kw: (_ for _ in ()).throw(RuntimeError("step failed"))
+
+    with pytest.raises(RuntimeError):
+        await fire.fire(_sequence_job())
+
+    assert fire.names()[-4:] == ["rollback", "end-reset", "release", "clear"]
+    assert "pending?" not in fire.names()
+
+
+@pytest.mark.asyncio
+async def test_a_step_that_fails_before_it_gets_a_session_ends_its_keys_runs(
+    fire: _Fire,
+) -> None:
+    fire.track_has_session()
+    fire.acquire_errors = [RuntimeError("no runtime for the step")]
+
+    with pytest.raises(RuntimeError):
+        await fire.fire(_sequence_job())
+
+    names = fire.names()
+    assert names[-5:] == ["acquire", "rearm", "rollback", "end-children", "clear"]
+    assert "release" not in names
+
+
+@pytest.mark.asyncio
+async def test_a_step_that_lost_its_session_under_pending_work_ends_it_before_release(
+    fire: _Fire,
+) -> None:
+    """The backend lost the step's session while work another turn left on the same
+    key is still pending. The step gives up instead of retrying, and the give-up is
+    decided before the release, so the step still holds the key when it ends the
+    conversation."""
+    from kiro_crew.acp.client import AcpError
+
+    fire.pending = True
+    fire.stream_hook = lambda _kw: (_ for _ in ()).throw(AcpError("Session not found"))
+
+    with pytest.raises(AcpError) as raised:
+        await fire.fire(_sequence_job())
+
+    assert gw_mod.SESSION_NOT_FOUND_GIVE_UP_TEXT in str(raised.value)
+    assert fire.names()[-6:] == ["pending?", "rearm", "rollback", "end-reset", "release", "clear"]
+
+
+@pytest.mark.asyncio
+async def test_a_lost_step_session_that_gains_work_after_the_release_is_not_retried(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backend lost the step's session with no work pending, so the step chose to
+    re-load it and released the key. A turn that took the key in that gap spawned a
+    worker: the step's deferral holds, and it gives the re-load up without ending the
+    session that worker reports into or the worker itself."""
+    from kiro_crew.acp.client import AcpError
+
+    asked: list[str] = []
+
+    async def work_pending(_mgr: Any, _key: str) -> bool:
+        fire.calls.append("pending?")
+        asked.append(_key)
+        return len(asked) > 1  # the worker appears after the step's release
+
+    monkeypatch.setattr(gw_mod, "_subagent_work_pending", work_pending)
+    fire.stream_hook = lambda _kw: (_ for _ in ()).throw(AcpError("Session not found"))
+
+    with pytest.raises(AcpError) as raised:
+        await fire.fire(_sequence_job())
+
+    assert gw_mod.SESSION_NOT_FOUND_GIVE_UP_TEXT in str(raised.value)
+    names = fire.names()
+    assert names.count("stream") == 1
+    after_release = names[names.index("release") + 1 :]
+    assert "reset" not in after_release
+    assert "end-reset" not in after_release
+    assert "end-children" not in after_release
 
 
 # ── the carried previous-run result ───────────────────────────────────────────
