@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         _app_slot_acquisition_recheck,
         _birth_default_project,
         _birth_project,
+        _birth_spawn_backend,
         _bump_slot_tags_revision,
         _ChatSlot,
         _coerce_requested_mode,
@@ -482,6 +483,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             source_is_dir: bool = await asyncio.to_thread(os.path.isdir, source_project)
             if source_is_dir:
                 carried_project = source_project
+    # Resolve workspace from agent bindings
+    workspace = "default"
+    cfg = None
+    try:
+        cfg = KiroCrewConfig.load()
+    except Exception:
+        # Infra failure loading config must not block slot creation outright, so
+        # validation below is skipped rather than failing closed.
+        logger.warning("Failed to load config for slot create", exc_info=True)
     # A project the person's dashboard asks the new chat to start on, judged the way
     # the project route judges a pick and applied before the chat is first published,
     # so a refused directory leaves no session behind (an app's Sessions New row).
@@ -496,7 +506,9 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         and not carried_project
         and is_owner_dashboard_request(request)
     ):
-        birth_project, birth_refusal = await _birth_project(request, body.get("project"))
+        birth_project, birth_refusal = await _birth_project(
+            request, body.get("project"), backend=_birth_spawn_backend(cfg)
+        )
         if birth_refusal is not None:
             return birth_refusal
     # A New chat asking to open in the directory of the chat the person last had open
@@ -510,6 +522,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         previous_source,
         folder_project=folder_project,
         folder_from_default=folder_from_default,
+        backend=_birth_spawn_backend(cfg) if previous_source is not None else None,
     )
     if carry.drop_default_folder:
         folder_id, folder_project, folder_from_default, agent = "", "", False, requested_agent
@@ -522,15 +535,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         except MemoryStartupUnavailable as exc:
             return web.json_response({"error": str(exc), "code": "store_unavailable"}, status=503)
 
-    # Resolve workspace from agent bindings
-    workspace = "default"
-    cfg = None
-    try:
-        cfg = KiroCrewConfig.load()
-    except Exception:
-        # Infra failure loading config must not block slot creation outright, so
-        # validation below is skipped rather than failing closed.
-        logger.warning("Failed to load config for slot create", exc_info=True)
     # An agent-less create means "the default TEMPLATE": stamp it into the slot
     # in the template namespace instead of storing "", so the slot's metadata
     # records what will actually answer — otherwise the dashboard footer chip

@@ -10,8 +10,10 @@ export type InitialPromptSource = Pick<ChatSlot, 'agent' | 'agent_kind' | 'proje
  * source session's agent, project and sidebar folder, with `prompt` in its
  * composer, unsent. Resolves `true` once the new session took the view (the
  * host then closes its menu), `false` when the session was created but the
- * user had moved to another session meanwhile: it stays listed, and nothing is
- * put in any composer. Throws when no session was created.
+ * user had moved to another session meanwhile: it stays listed, nothing is put
+ * in the composer they are looking at, and the prompt staged on the create
+ * reaches the new session's composer only if they open it soon after (the
+ * staged prefill's own lifetime). Throws when no session was created.
  */
 export async function startFromInitialPrompt(
   dispatch: AppDispatch,

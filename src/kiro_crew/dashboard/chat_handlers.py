@@ -308,6 +308,7 @@ from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
     PreviousChatCarry,
     _birth_default_project,
     _birth_project,
+    _birth_spawn_backend,
     _previous_chat_carry,
     _previous_chat_lends_project,
     _previous_chat_source,

@@ -6791,10 +6791,13 @@ and dispatches the row; no app markup or code runs in the menu.
   host creates the session through `createSlot({ project, projectAtCreate: true,
   title })`, which sends `project` on `POST /api/chat/slots` itself. The server judges
   it as the project route judges a pick (`probe_project_dir`: real path, a directory,
-  not sensitive; then not inside the data home) and applies it before the session is
-  first published, so a refused directory never makes a session. On Windows a share
-  outside the gateway's own roots (`hooks.unc_probe_allowed`) is refused before any
-  probe, because the text can come from an app. The create runs with
+  not sensitive; then not inside the data home), the overlap judged for the backend
+  the new chat will launch on (`slot_birth_project._birth_spawn_backend`), so a
+  directory a Claude chat's launch accepts is not refused on the create, and applies
+  it before the session is first published, so a refused directory never makes a
+  session. On Windows a share outside the gateway's own roots
+  (`hooks.unc_probe_allowed`) is refused before any probe, because the text can come
+  from an app. The create runs with
   `activate: false`; once it settles the session opens (`switchSlot`) only if the
   person is still where they clicked, crew windows included.
 - **No session on failure.** An endpoint error, an unusable answer or a refused bind
