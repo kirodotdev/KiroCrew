@@ -36,7 +36,6 @@ import { embeddedTeamCrewsGroups } from './embeddedTeamCrewsGroups'
 import { tokenTtlTotalSeconds } from '../lib/tokenTtl'
 import { crewTransportLabel, hasDashboardPane } from '../utils/remoteCrew'
 import { useSelectInstance } from '../hooks/useSelectInstance'
-import { useIsMobile } from '../hooks/useIsMobile'
 import { CrewLetterBadge, crewBadgeLetters, stateDotCls, stateLabel, stateTextCls } from './crewStateMark'
 import { isRelayHostOffline } from '../utils/relayHostOffline'
 import { useOutageFailure } from '../hooks/useOutageFailure'
@@ -834,8 +833,8 @@ function SwitcherChip({
   entry: SwitcherEntry
   active: boolean
   onSelect: () => void
-  /** The phone form: icon-only, with `badge` in place of a remote crew's dot
-   *  (see `crewStateMark.tsx`). The name stays in `aria-label` and the hint. */
+  /** The Bots page phone bar's form: icon-only, with `badge` in place of a remote
+   *  crew's dot (see `crewStateMark.tsx`). The name stays in `aria-label` and the hint. */
   compact?: boolean
   /** The crew's initials from `crewBadgeLetters`; `''` keeps the dot. */
   badge?: string
@@ -935,8 +934,9 @@ function SwitcherChip({
           a `shrink-0` name overflows the 140px box and paints under the unread
           badge and past the chip's border; its full text is in the hint.
 
-          The phone form (`compact`) draws no name at all: its bar shares one row
-          with the page's controls, and the badge stands in for the name. */}
+          The Bots page phone bar's form (`compact`) draws no name at all: that bar
+          shares one row with the page's controls and the Bot's identity stack, and
+          the badge stands in for the name. */}
       {compact ? null : entry.pathParent ? (
         <span className="tb-drop-crew-name flex items-center gap-1 max-w-[140px] min-w-0">
           <span className="truncate min-w-0">{entry.pathParent}</span>
@@ -1166,7 +1166,10 @@ function Switcher({
   extraNew = false,
   onAction,
   onMenuOpen,
+  compact = false,
 }: {
+  /** Icon-only chips, for the Bots page phone bar (see `SwitcherChip`). */
+  compact?: boolean
   entries: SwitcherEntry[]
   activeId: string | null
   onSelect: (id: string | null) => void
@@ -1245,7 +1248,6 @@ function Switcher({
   )
   const activeIsChip = chips.some(e => (e.id ?? null) === activeId)
   const showLeadingActive = !stableOrder || !activeIsChip
-  const compact = useIsMobile()
   // Every remote crew the switcher lists, so a badge holds still when another connects.
   const badges = useMemo(() => {
     const remote = entries.filter(e => e.id !== null)
@@ -1399,8 +1401,12 @@ export default function InstanceTabBar({
   extraNotice,
   listedRelayCrews,
   onMenuOpen,
+  compact = false,
 }: {
   variant?: 'strip' | 'inline'
+  /** Icon-only chips. Only the Bots page phone bar sets it: that bar shares its
+   *  one row with the Bot's identity stack. Every other surface keeps the name. */
+  compact?: boolean
   style?: CSSProperties
   /** Set only while those groups have something to show, which also keeps the bar up. */
   extraGroups?: SwitcherExtraGroups
@@ -1576,7 +1582,7 @@ export default function InstanceTabBar({
       aria-label={i18nT('components.instanceTabBar.instances')}
     >
       <div className={`tb-crew-grow flex items-center gap-1 min-w-0 ${variant === 'strip' ? 'flex-1' : ''}`}>
-        <Switcher entries={entries} activeId={relayActive ? `${RELAY_PREFIX}${relayActive}` : activeId} onSelect={onPick} extraGroups={extraGroups} extraNew={extraNew} onMenuOpen={onMenuOpen} />
+        <Switcher entries={entries} activeId={relayActive ? `${RELAY_PREFIX}${relayActive}` : activeId} onSelect={onPick} extraGroups={extraGroups} extraNew={extraNew} onMenuOpen={onMenuOpen} compact={compact} />
         {/* Only a 403 (feature gated) used to be interpreted; every other
             listInstances failure was dropped and the bar simply showed no
             crews. askAgent on: the bar holds no draft. */}

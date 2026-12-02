@@ -2,8 +2,9 @@
  * How a crew chip marks a remote crew's tunnel state: the dot the desktop chip
  * draws beside the name, and the letter badge a phone chip draws in its place.
  *
- * The phone bar has no room for crew names (it shares one row with the page's
- * own controls and the Bot's identity stack), so there the chip is icon-only.
+ * The Bots page's phone bar has no room for crew names (it shares one row with
+ * the page's own controls and the Bot's identity stack), so there the chip is
+ * icon-only. Every other surface keeps the named chip.
  * A bare dot would then say only "a crew", so the badge carries the crew's
  * initial, and the dot's state colour with it. The full name stays in the
  * chip's accessible name, its hint and the switcher menu.

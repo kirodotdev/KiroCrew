@@ -1,5 +1,6 @@
-/* The crew switcher's chips in the phone form: icon-only, with a letter badge
- * in place of a remote crew's state dot. The desktop form keeps the name. */
+/* The crew switcher's chips on the Bots page phone bar (`compact`): icon-only,
+ * with a letter badge in place of a remote crew's state dot. Every other surface,
+ * on a phone or a desktop, keeps the name. */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -27,10 +28,10 @@ const crew = (id: string, name: string, state = 'connected'): InstanceView => ({
 const okSso: SsoStatus = { state: 'ok', seconds_remaining: 72000, expires_at: null, reason: 'valid' }
 const CREWS = [crew('stg', 'staging'), crew('sbx', 'sandbox', 'error'), crew('dev', 'devdesk')]
 
-function renderBar(activeId: string | null, crews: InstanceView[] = CREWS) {
+function renderBar(activeId: string | null, crews: InstanceView[] = CREWS, compact = true) {
   vi.mocked(api.listInstances).mockResolvedValue({ active: true, instances: crews, warm_set_cap: 5, sso: okSso })
   const store = createTestStore({ instances: { warm: {}, activeId, mru: activeId ? [activeId] : [], unread: {} } })
-  return renderWithProviders(<InstanceTabBar variant="inline" />, { store })
+  return renderWithProviders(<InstanceTabBar variant="inline" compact={compact} />, { store })
 }
 
 async function activeChip(container: HTMLElement) {
@@ -140,12 +141,26 @@ describe('InstanceTabBar on a phone', () => {
   })
 })
 
-describe('InstanceTabBar on a desktop', () => {
-  it('keeps the name and the state dot', async () => {
+describe('InstanceTabBar without compact', () => {
+  it('keeps the name and the state dot on a desktop', async () => {
     mobile = false
-    const { container } = renderBar('stg')
+    const { container } = renderBar('stg', CREWS, false)
     const chip = await activeChip(container)
     expect(chip).toHaveTextContent('staging')
     expect(within(chip).queryByTestId('crew-letter-badge')).toBeNull()
+  })
+
+  it('keeps the name and the state word on a phone surface other than the Bots page bar', async () => {
+    // A phone alone does not make the chip icon-only: the crew strips, the
+    // chat page's bar and an embedded switcher render without `compact`.
+    setCrewPins(['sbx'])
+    const { container } = renderBar('stg', CREWS, false)
+    const chip = await activeChip(container)
+    expect(chip).toHaveTextContent('staging')
+    expect(within(chip).queryByTestId('crew-letter-badge')).toBeNull()
+    const row = await screen.findByTestId('crew-chip-row')
+    expect(row).toHaveTextContent('sandbox')
+    expect(row).toHaveTextContent(/tunnel error/i)
+    expect(within(row).queryByTestId('crew-letter-badge')).toBeNull()
   })
 })

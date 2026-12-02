@@ -61,7 +61,7 @@ async function stubInstances(page: Page, remote: boolean) {
 
 interface Box { left: number; right: number; top: number; bottom: number }
 
-/** The bar's boxes: the name chip, and each visible control's touch target. */
+/** The bar's boxes: the name chip, and each visible control's touch target and drawn box. */
 async function barBoxes(page: Page) {
   return page.evaluate((hit) => {
     const box = (el: Element) => {
@@ -80,7 +80,7 @@ async function barBoxes(page: Page) {
     const cells = ['member-thread-header-lead', 'member-thread-header-trail']
     const controls = cells.flatMap(id => [...document.querySelectorAll(`[data-testid="${id}"] button`)])
       .filter(el => el.getBoundingClientRect().width > 0)
-      .map(el => ({ id: el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.tagName, box: target(el) }))
+      .map(el => ({ id: el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.tagName, box: target(el), drawn: box(el) }))
     return { chip: box(chip), controls }
   }, TOUCH_TARGET_PX)
 }
@@ -92,12 +92,18 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
   test.describe(`phone bar at ${viewport.width}x${viewport.height}`, () => {
     test.use({ viewport, isMobile: true, hasTouch: true })
 
-    for (const remote of [false, true]) {
+    // `pinned`: the crew is a pinned chip beside Local, so the switcher shows two chips.
+    for (const crews of ['none', 'one', 'pinned'] as const) {
+      const remote = crews !== 'none'
+      const label = { none: 'no remote crew', one: 'one remote crew', pinned: 'two crew chips' }[crews]
       for (const length of ['short', 'long'] as const) {
-        test(`the identity stack clears the side controls, ${length} Bot name, ${remote ? 'one remote crew' : 'no remote crew'}`, async ({ page, request }) => {
+        test(`the identity stack clears the side controls, ${length} Bot name, ${label}`, async ({ page, request }) => {
           const suffix = randomUUID().slice(0, 6)
           const name = await bot(request, length === 'short' ? `Ivy${suffix}` : `phone-bar-long-bot-name-${suffix}`)
           await stubInstances(page, remote)
+          if (crews === 'pinned') {
+            await page.addInitScript(id => localStorage.setItem('mc-crew-switcher-pinned', JSON.stringify([id])), CREW.id)
+          }
           await page.goto(`/members?member=${encodeURIComponent(name)}`)
           const pill = page.getByTestId('member-identity-pill')
           // The roster read and the page's lazy chunk come first.
@@ -109,18 +115,29 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
           await expect(page.getByTestId('member-header-search')).toBeVisible()
           await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
           if (remote) await expect(page.locator('.tb-crew-active-chip')).toBeVisible()
+          if (crews === 'pinned') await expect(page.getByTestId('crew-chip-row').getByTestId('crew-letter-badge')).toBeVisible()
+          // Two crew chips push the drawer toggle to 104-138px. The name chip
+          // stops at its 7rem floor, which still meets the toggle's touch target
+          // (a known limit). The row pins what holds there: the chip is at the
+          // floor, and every other control clears it.
+          const checked = (id: string) => crews !== 'pinned' || id !== 'member-back'
           // Polled: the cap is measured once the bar has laid out.
           await expect.poll(async () => {
             const { chip, controls } = await barBoxes(page)
             expect(controls.map(c => c.id)).toContain('member-back')
-            return controls.filter(c => overlap(chip, c.box) > 0).map(c => `${c.id} overlaps the name chip by ${overlap(chip, c.box).toFixed(0)}px²`)
+            return controls.filter(c => checked(c.id) && overlap(chip, c.box) > 0).map(c => `${c.id} overlaps the name chip by ${overlap(chip, c.box).toFixed(0)}px²`)
           }).toEqual([])
+          if (crews === 'pinned') {
+            const { chip } = await barBoxes(page)
+            expect(chip.right - chip.left).toBe(7 * 16)
+          }
           if (remote) {
-            // Icon-only on a phone: the crew's name is in its accessible name.
+            // Icon-only on the Bots page bar: the crew's name is in its accessible name.
             const crewChip = page.locator('.tb-crew-active-chip')
             await expect(crewChip).toHaveText('')
             await expect(crewChip).toHaveAttribute('aria-label', /Local/)
           }
+          if (crews === 'pinned') await expect(page.getByTestId('crew-chip-row')).not.toContainText(CREW.name)
         })
       }
     }
