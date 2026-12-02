@@ -72,6 +72,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # before its launch (_prepare_claude_side_read_denies). Empty until then,
         # and a side session whose envelope would carry none is not started.
         self._claude_side_read_denies: tuple[str, ...] = ()
+        # Credential-path ask rules (_prepare_claude_credential_asks); empty if unbuilt.
+        self._claude_credential_asks: tuple[str, ...] = ()
         # A Bot worker session's held-limit asks, read off the loop before each
         # envelope (_prepare_claude_held_asks).
         self._claude_held_asks: tuple[str, ...] = ()
