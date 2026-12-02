@@ -3,6 +3,10 @@ import { renderHook, act } from '@testing-library/react'
 import { useSidePanelHealth, SIDE_PANEL_HEALTH_DELAY_MS, SLIDE_WAITS, type SidePanelHeal } from './useSidePanelHealth'
 import { findSidePanelFaults } from '../utils/sidePanelHealth'
 
+// integration/setup.ts turns the check off for every file (nothing is laid
+// out); this spec is the one that runs it.
+vi.unmock('./useSidePanelHealth')
+
 /**
  * One case per injected fault: the panel the store calls open is put in a
  * broken DOM state, and the check must heal it once or close the panel so the
