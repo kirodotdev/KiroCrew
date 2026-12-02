@@ -1874,24 +1874,24 @@ function ChatInput({
           {/* App-contributed session controls live in their OWN group, not
               beside the agent/project chips. `max-two-buttons-per-row`
               (AUTOSDE.yaml, blocking) caps a horizontal group at 2 action
-              controls and forbids an already-exempt 3+ group from growing —
-              and the chip group next door already carries 5 on main. Its own
-              separated region is the rule's stated exemption ("the cap is
-              per visual group, not per component"), and keeps the per-app
-              status tint that one collapsed kebab would hide. Bounded at 2
-              by MAX_INLINE_SESSION_CONTROLS so this group sits AT the cap. */}
+              controls; a separated region is the rule's stated exemption
+              ("the cap is per visual group, not per component"), the same
+              way the project pill below stands apart from the agent chip,
+              and keeps the per-app status tint that one collapsed kebab
+              would hide. Bounded at 2 by MAX_INLINE_SESSION_CONTROLS so this
+              group sits AT the cap. */}
           {!!sessionControls?.length && (
             <SessionControlChips sessionControls={sessionControls} shelfCompact={shelfCompact} onSessionControlClick={onSessionControlClick} />
           )}
           {/* Floor: the chips' content once every label has truncated to nothing.
-              Compact: 2 x (px-2.5 + 13px icon) + gap-2 = 74, + the pill's gap-1.5
-              before the AWS segment = 80 -> min-w-21. Wide, each chip also keeps
-              its gap-1.5 beside the empty label: 86, + the branch separator
-              (gap-1.5 + '·' + gap-1.5) = 102, + the AWS segment's gap-1.5 = 108
-              -> min-w-28. The AWS segment clips itself past that. Past the floor
-              the right group gives way, its model name truncating, so it never
-              covers the chips. */}
-          <div className={`flex items-center gap-2 flex-1 ${shelfCompact ? 'min-w-21' : 'min-w-28'}`}>
+              Compact: 2 x (px-2.5 + 13px icon) + gap-2 = 74, + the pill's divider
+              (border-l + pl-2) = 83, + its gap-1.5 before the AWS segment = 89
+              -> min-w-23. Wide, each chip also keeps its gap-1.5 beside the empty
+              label: 95, + the branch separator (gap-1.5 + '·' + gap-1.5) = 111,
+              + the AWS segment's gap-1.5 = 117 -> min-w-30. The AWS segment clips
+              itself past that. Past the floor the right group gives way, its
+              model name truncating, so it never covers the chips. */}
+          <div className={`flex items-center gap-2 flex-1 ${shelfCompact ? 'min-w-23' : 'min-w-30'}`}>
           {agentBadge}
           {onAgentClick && agentName && (
             <AgentChip agentName={agentName} agentLabel={agentLabel} agentIsInheritedDefault={agentIsInheritedDefault} agentMemory={agentMemory} agentSource={agentSource} isRunning={isRunning} shelfCompact={shelfCompact} onAgentClick={onAgentClick} />
@@ -1906,12 +1906,12 @@ function ChatInput({
             </span>
           )}
           {onProjectClick && !remoteEnvironment && (
-          /* Two sibling buttons inside one visual pill, NOT a nested button:
-             the folder segment opens the project picker and the branch segment
-             copies. A <button> inside a <button> is invalid HTML and browsers
-             collapse it, so the pill is a plain container and each segment owns
-             its own click target and hover state. */
-          <div className="inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] text-muted">
+          /* Two sibling buttons in one visual pill, NOT a nested button (invalid
+             HTML, which browsers collapse): the folder opens the project picker
+             and the branch copies, each with its own click target and hover
+             state. The divider makes the pill its own group, as SessionControlChips
+             is, so it and the agent chip each stay within `max-two-buttons-per-row`. */
+          <div className="inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] text-muted pl-2 border-l border-border first:pl-0 first:border-l-0">
           <button
             className="inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] text-muted hover:text-text px-2.5 rounded-md bg-transparent hover:bg-[color-mix(in_srgb,var(--bg-elevated)_84%,var(--text))] transition-colors border-none cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted"
             {...bindProjectPress<HTMLButtonElement>(el => onProjectClick(el.getBoundingClientRect(), el), { keepFocusOffTrigger: true })}
