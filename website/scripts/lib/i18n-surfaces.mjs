@@ -108,7 +108,6 @@ export const SURFACES = [
   // that dominates sits at the front and a `--surface` probe reaches it first.
   { id: 'issue-radar', url: '/issue-radar', settle: 400 },
   { id: 'dev-fleet', url: '/dev-fleet' },
-  { id: 'auto-research', url: '/auto-research' },
   { id: 'channels', url: '/channels' },
   { id: 'file-explorer', url: '/file-explorer' },
   { id: 'workflows', url: '/workflows' },

@@ -61,10 +61,6 @@ apps/browser_sites.py::_granted
 apps/builtins/auto_improvement/backend/crew.py::_runtime
 apps/builtins/auto_improvement/backend/pr_watchers.py::_REGISTRY
 apps/builtins/auto_improvement/backend/runner.py::_SUPERVISOR
-apps/builtins/auto_research/campaign/agent_mode.py::_held_worker_trust
-apps/builtins/auto_research/campaign/publication.py::_brief_publish_locks
-apps/builtins/auto_research/campaign/publication.py::_report_export_locks
-apps/builtins/auto_research/handlers.py::_watchdog_task
 apps/builtins/aws_control/backend/accounts.py::_snapshot
 apps/builtins/aws_control/backend/backup_parts/state.py::_unpersisted_runs
 apps/builtins/aws_control/backend/backup_parts/state.py::_unpersisted_uploads

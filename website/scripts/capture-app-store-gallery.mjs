@@ -36,7 +36,6 @@ const SEEDED_CAPTURES = {
 
 const APPS = [
   ['auto-improvement', 'auto_improvement', 'auto-improvement', '/auto-improvement'],
-  ['auto-research', 'auto_research', 'auto-research', '/auto-research'],
   ['code-review-sage', 'code_review_sage', 'code-review-sage', '/code-review-sage'],
   ['command-bar', 'command_bar', 'command-bar', '/chat'],
   ['crew-companion', 'crew_companion', 'crew-companion', '/crew-companion'],
@@ -81,7 +80,6 @@ const installed = APPS.map(([name]) => {
 const FIXTURES = {
   '/api/apps/auto-improvement/config': { configured: false, target_url: '', branch: '' },
   '/api/apps/auto-improvement/status': { status: 'idle', findings: [], history: [] },
-  '/api/apps/auto-research/questions': { questions: [], sessions: [] },
   '/api/apps/code-review-sage/runs': { runs: [], pool: null, reviewer: null },
   '/api/apps/code-review-sage/repos': { repos: [] },
   '/api/apps/code-review-sage/settings': { settings: {}, models: [], efforts: [], namespaces: [] },
