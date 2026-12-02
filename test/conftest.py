@@ -316,7 +316,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_usage_account,
     _fresh_aws_bin_dir_trust,
     _fresh_config_load_debug_memories,
-    _fresh_dev_fleet_service_reads,
     _fresh_hardlink_spec_warnings,
     _fresh_harness_floor_warnings,
     _fresh_orphan_scan_skip_warning,
@@ -388,6 +387,10 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_live_requested_auto_clients,
     _reset_user_rate_limit_pause,
 )
+from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_agent_turn_pool_bounds,
+    _fresh_app_agent_bindings,
+)
 from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_third_party_agent_tools,
 )
@@ -438,6 +441,10 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
 from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stub_agent_bindings,
 )
+from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for pytest and importers
+    _cutover_spawns_through_dev_fleet_seam,
+    _fresh_dev_fleet_service_reads,
+)
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
 )
@@ -463,6 +470,10 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
 )
 from conftest_resets_memory_edit import (  # noqa: E402,F401 -- bound for pytest and importers
     _isolate_memory_edit_caches,
+)
+from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_memory_graph_redactions,
+    _forget_memory_graphs,
 )
 from conftest_resets_memory_index import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_memory_index_install,
@@ -802,6 +813,9 @@ def _cold_sessionless_log_window(_floor_monkeypatch):
     if module is not None:
         _floor_monkeypatch.setattr(module, "_SESSIONLESS_COUNTS", Counter())
         _floor_monkeypatch.setattr(module, "_sessionless_log_last", {})
+        _floor_monkeypatch.setattr(module, "_SESSIONLESS_UNCHECKED", Counter())
+        _floor_monkeypatch.setattr(module, "_sessionless_unchecked_last", {})
+        _floor_monkeypatch.setattr(module, "_log_lookups_in_flight", 0)
 
 
 @per_test_guard
@@ -1093,6 +1107,23 @@ def _windows_restrict_to_owner_stub(request, _floor_monkeypatch):
         return
     _floor_monkeypatch.setattr(platform_compat, "restrict_to_owner", lambda p: None)
     _floor_monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", lambda p: None)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _windows_harness_mask_absent(request, _floor_monkeypatch):
+    """On Windows, start every test on a host the Windows harness mask says nothing about.
+
+    The enforced-harness floor tests pin "no sandbox backend" and expect a refusal.
+    On a Windows runner the harness mask (``kiro_crew.sandbox_windows``) would answer
+    for the real machine and admit three of those harnesses, so their verdict would
+    depend on the runner. ``test_sandbox_windows_mask`` owns the mask's coverage and
+    sets the verdict itself. Inert off Windows, where the verdict is ``None`` already.
+    """
+    if platform_compat.IS_WINDOWS and request.module.__name__ != "test_sandbox_windows_mask":
+        from kiro_crew import sandbox_windows
+
+        _floor_monkeypatch.setattr(sandbox_windows, "mask_refusal", lambda mode: None)
     yield
 
 

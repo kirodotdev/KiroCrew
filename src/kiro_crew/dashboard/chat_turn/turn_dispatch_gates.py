@@ -365,6 +365,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     all_injected = spawn_injected + injected
     if all_injected:
         hook_ctx = "\n\n".join(all_injected)
+        if turn._sender_tags:
+            # A prompt hook can echo the message it was given.
+            from kiro_crew.context_assembly.markers import neutralize_sender_tag
+
+            hook_ctx = neutralize_sender_tag(hook_ctx)
         full_message = f"[Hook context]\n{hook_ctx}\n[End hook context]\n\n{full_message}"
         turn.full_message = full_message
 
@@ -382,7 +387,13 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         turn.full_message = full_message
 
     if _interrupted_turn_preamble:
-        full_message = f"{_interrupted_turn_preamble}\n\n{full_message}"
+        _restored_turn = _interrupted_turn_preamble
+        if turn._sender_tags:
+            # It replays the interrupted request as the person typed it.
+            from kiro_crew.context_assembly.markers import neutralize_sender_tag
+
+            _restored_turn = neutralize_sender_tag(_restored_turn)
+        full_message = f"{_restored_turn}\n\n{full_message}"
         turn.full_message = full_message
     if _steer_possibly_delivered and not is_slash:
         # Model input only: dispatch, the mirror legs and the row read the
@@ -998,6 +1009,12 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             # The thread is active again, a saved prompt's depth-1 turn included,
             # so a Stop's hold ends: this turn's end delivers what was held.
             mate_thread_wakes.release_stop_hold(turn.state, slot.key)
+            from kiro_crew.dashboard import stop_report_hold
+
+            # The sub-agent reports a Stop held follow this turn, as above. A /clear
+            # is not handed them: its confirmed clear drops them (``_run_chat``).
+            if not turn._this_turn_is_clear:
+                stop_report_hold.release(turn.state, slot)
         if _persons_message:
             # A person's message starts a new run, timed from this turn's own
             # start, so work an earlier run waited on that then ended with no turn

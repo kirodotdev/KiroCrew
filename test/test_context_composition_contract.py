@@ -755,11 +755,11 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "session_context_member_mode": (
-        "248922f057696c224054b43166e066739ca28b0bf6c38fbcd904fa230d140720",
+        "cd4cf53d39f217ee38bdca15f5ab07c3e27b8a77e36a11b430c0583c5ba90543",
         [
             ("unclassified", 64),
             ("agent_identity", 25),
-            ("surface", 1819),
+            ("surface", 2451),
             ("workspace_identity", 371),
             ("docs_pointer", 235),
             ("memory_tools", 425),

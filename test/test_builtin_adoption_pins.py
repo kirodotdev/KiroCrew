@@ -326,7 +326,7 @@ _SHIPPED_PINS = [
         "minAppSdkLevel": 22,
         "legacyNav": {"route": "/design-tweak", "icon": "Paintbrush"},
         # ``adoption_pin.py freeze design-tweak``: the copy at the parent of the
-        # commit that deleted it.
+        # commit that deleted it, its ``agentTools`` grant entry included.
         "deletedCopy": {
             "permissions": {
                 "api": [
@@ -344,6 +344,7 @@ _SHIPPED_PINS = [
                     "=/api/chat",
                     "/api/chat/slots",
                 ],
+                "agentTools": ["design_tweak_update_thread@5a64bf635d64"],
             },
             "agentTools": {
                 "route": "agent-tools",
@@ -458,12 +459,38 @@ _SHIPPED_PINS = [
     {
         "name": "auto-research",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-research",
-        "commit": "a4688e7331d3a280d56e90eedfbd437601f9de52",
-        "version": "0.1.2",
-        "treeSha256": "0743a9946ee27b4a06292ee56512233f6b9750553cf62ba32f006a2c6f6eaf4a",
-        "archiveSha256": "67ca258c341add3653fc854caf353fcd07131ddb8c94c01343c89c55db47e2c7",
-        "minAppSdkLevel": 2,
+        "commit": "294c180516082b746dabd79f77007f854f103786",
+        "version": "0.1.3",
+        "treeSha256": "0e9c6aedcc89ffddfaed2325e7887d15a45bd8daecc25682d64a6df58898a667",
+        "archiveSha256": "5e0571cf64b8f5c7f8cba6fc0d5a31c9a7087557b17c5b26f584164dd4ec6601",
+        "minAppSdkLevel": 37,
         "legacyNav": {"route": "/auto-research", "icon": "FlaskConical"},
+        # ``adoption_pin.py freeze auto-research``: the copy at the parent of the commit
+        # that deleted it, with the worker declarations (``chatSlots``, ``workerAutoApprove``).
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/auto-research",
+                    "=/api/knowledge/ingest",
+                    "=/api/artifacts",
+                ],
+                "agentTurns": True,
+                "chatSlots": True,
+                "workerAutoApprove": True,
+                "workflows": ["research"],
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/auto-research",
+                    "=/api/knowledge/ingest",
+                    "=/api/artifacts",
+                ],
+                "workerAutoApprove": ["ownSlots"],
+                "workflows": ["research"],
+            },
+        },
+        # The campaign workers' ``research-<cid>`` slots the copy opened (§ 41, legacy keys).
+        "legacySlotKeyPrefixes": ["research-"],
     },
     {
         "name": "aws-control",
@@ -750,10 +777,13 @@ def test_a_shipped_row_carries_a_deleted_copy_exactly_when_its_wheel_copy_is_gon
     frozen copy beside it would be a second, unread record. Once it is gone, a row
     without one vouches for nothing and every never-adopted host is held back. What
     the frozen copy must equal is ``adoption_pin.py verify``'s, which reads the git
-    history this suite does not have.
+    history this suite does not have. The part of it the row's own ``permissions``
+    and ``agentTools`` decide is checked here: their families as ``grant_source``
+    reads them now, so a family registered after a row was frozen fails this suite
+    until the row is frozen again.
     """
     from kiro_crew.apps.execution import _shipped_builtin_apps
-    from kiro_crew.apps.point_grants import point_grant_families
+    from kiro_crew.apps.point_grants import grant_source, point_grant_families
 
     shipped = {name for _root, name in _shipped_builtin_apps()}
     families = {"api", "events", *point_grant_families()}
@@ -767,6 +797,12 @@ def test_a_shipped_row_carries_a_deleted_copy_exactly_when_its_wheel_copy_is_gon
             set(frozen["grants"]) <= families and all(frozen["grants"].values())
         ):
             wrong[row["name"]] = "names an unknown or empty grant family"
+        elif frozen is not None:
+            parts = {key: frozen[key] for key in ("permissions", "agentTools") if key in frozen}
+            derived = {f: e for f, e in (grant_source(parts) or {}).items() if e}
+            stale = sorted(f for f, e in derived.items() if frozen["grants"].get(f) != e)
+            if stale:
+                wrong[row["name"]] = f"froze {stale} before its grant readers changed"
     assert wrong == {}
 
 
@@ -923,7 +959,7 @@ _ADOPTION_MODULES = (
 #: (app-kit-platform.md § 33, "A legacy state move holds the swap"). A new row fails here
 #: until it is listed with the same reason.
 _STATED_NAME_EXCEPTIONS: dict[str, frozenset[str]] = {
-    "apps/legacy_state_moves.py": frozenset({"md-notebook"}),
+    "apps/legacy_state_moves.py": frozenset({"auto-research", "md-notebook"}),
 }
 
 
@@ -1257,6 +1293,8 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {},
             {"app.json permissions.sandboxedChildren": 29},
         ),
+        ({"permissions": {"members": True}}, {}, {"app.json permissions.members": 36}),
+        ({"permissions": {"members": "true"}}, {}, {}),
         (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},
@@ -1304,7 +1342,32 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"backend/routes.py": "def f(r, ctx):\n    return ctx.is_local_internal_caller(r)\n"},
             {"ctx.is_local_internal_caller": 31},
         ),
+        (
+            {},
+            {"backend/crew.py": "async def f(ctx):\n    return await ctx.members.list()\n"},
+            {"ctx.members": 36},
+        ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
+        (
+            {},
+            {"backend/review.py": "def f(ctx):\n    return ctx.turns.pool(max_concurrent=3)\n"},
+            {"ctx.turns": 2, "ctx.turns.pool": 38},
+        ),
+        (
+            {},
+            {"backend/review.py": "def f(ctx):\n    return getattr(ctx.turns, 'pool', None)\n"},
+            {"ctx.turns": 2, "ctx.turns.pool": 38},
+        ),
+        (
+            {},
+            {"backend/review.py": "def f(pool):\n    return pool.run\n"},
+            {},
+        ),
+        (
+            {},
+            {"backend/review.py": "def f(ctx):\n    return ctx.turns.pool(\n"},
+            {"ctx.turns.pool": 38},
+        ),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),
         (
             {},

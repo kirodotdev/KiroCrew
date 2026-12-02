@@ -317,16 +317,17 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A slot a send has reserved is past the moment a read ahead of
                 # its first message could help.
                 ("skill_read_ahead.py", "read_ahead"),
+                # The row's `running` and `interrupted`: a send's reservation is
+                # a turn on its way, so its trailing user row is not a turn a
+                # restart cut off. Bulk Resume's candidate set
+                # (chat_resume_all.collect_interrupted_idle) reads this same
+                # predicate, so the banner's count and the server's total agree.
+                ("slot_projection.py", "turn_in_flight"),
             }
         },
         **{
             site: execution
             for site in {
-                # Bulk Resume's candidate set reads the fact the slots
-                # projection serializes as running, so the button's count and
-                # the server's total agree; continue_slot_turn still refuses a
-                # reserved slot, reported as skipped.
-                ("chat_resume_all.py", "collect_interrupted_idle"),
                 # A card send is refused while a turn executes. It also reads the
                 # reservation directly (`_turn_admission_reserved`), which this
                 # table does not enumerate.

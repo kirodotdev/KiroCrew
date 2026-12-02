@@ -647,6 +647,10 @@ async def _route_subagent_to_tab(
     body, _ = redact_credentials(body)
 
     if _injection_slot:
+        from kiro_crew.dashboard import stop_report_hold
+
+        # A hold the tab's binding overtook ends before this report arms anything.
+        stop_report_hold.end_if_rebound(self.dashboard_state, _injection_slot)
         # ── Fix 2 (B1): arm a one-shot post-fan-out synthesis turn ──
         # When this is the LAST outstanding sub-agent for the parent,
         # flag the slot so that once every completion has been
@@ -813,6 +817,8 @@ async def _route_subagent_to_tab(
                     self._defer_queued_delivery(
                         _injection_slot, announce, info, flush_only=_flush_only
                     )
+                    # After a person's Stop it waits aside for the tab's next turn.
+                    stop_report_hold.set_aside(self.dashboard_state, _injection_slot)
                     self.dashboard_state.push_slots_update()
                     logger.info("Subagent %s → queued in %s", info.id, _slot_name)
                     return
@@ -840,7 +846,10 @@ async def _route_subagent_to_tab(
             # closing, or was replaced, while this waited for it would drop a
             # queued completion with the slot (a kinded entry is not saved), so
             # such a tab gets the bell instead, as one already gone does.
+            from kiro_crew.dashboard.chat_runner import _STARTED_QUEUE_IDS
+
             _started = False
+            _started_ids: list[str] = []
             _queue_id = ""
             async with _injection_slot._lock:
                 if _injection_slot.is_closing or (
@@ -863,28 +872,33 @@ async def _route_subagent_to_tab(
                     self._defer_queued_delivery(
                         _injection_slot, announce, info, flush_only=_flush_only
                     )
+                    # After a person's Stop it waits aside for the tab's next turn.
+                    stop_report_hold.set_aside(self.dashboard_state, _injection_slot)
                     # A refusal leaves the card queued; the next drain (a
                     # turn's end, the memory-preparation drain, Run now)
                     # delivers it in order.
                     if idle_slot_admits_drain(self.dashboard_state, _injection_slot):
                         _injection_slot._turn_admission_reserved = True
+                        collecting = _STARTED_QUEUE_IDS.set(_started_ids)
                         try:
                             _started = await _start_next_queued_turn(
                                 self.dashboard_state, _injection_slot
                             )
                         finally:
                             _injection_slot._turn_admission_reserved = False
+                            # The slot list read the reservation as running; a
+                            # drain that started nothing has no task to publish
+                            # the idle slot.
+                            self.dashboard_state.push_slots_update()
+                            _STARTED_QUEUE_IDS.reset(collecting)
             if _tab_gone:
                 _notify_subagent_tab_gone(self, info, title, body, parent_key, _slot_name)
                 return
             _task = _injection_slot.task
-            if (
-                _started
-                and _task is not None
-                and not any(item.get("id") == _queue_id for item in _injection_slot._queue)
-            ):
-                # A completion drains alone, so once its entry has left the
-                # queue the turn just started is this completion's.
+            if _started and _task is not None and _queue_id in _started_ids:
+                # A completion drains alone, so the turn the drain started for its
+                # entry is this completion's; another entry's turn (a Stop set this
+                # one aside) is not.
 
                 def _on_inject_done(t: asyncio.Task) -> None:  # type: ignore[type-arg]
                     if not t.cancelled() and t.exception():

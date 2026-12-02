@@ -161,6 +161,9 @@ class _Log:
     def read_newest_first(self, session_key, consume, *, chained=False):
         return consume(reversed(self._rows))
 
+    def read_oldest_first(self, session_key, consume, *, chained=False):
+        return consume(iter(self._rows))
+
 
 class TestAcpPromptSeam:
     def _replay(self, text: str) -> str:

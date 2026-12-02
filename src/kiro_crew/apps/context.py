@@ -21,9 +21,11 @@ from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
 from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 from kiro_crew.apps.app_storage import AppStorage
 from kiro_crew.apps.appearance_packs_sdk import AppearancePacks
+from kiro_crew.apps.artifact_library_sdk import ArtifactLibrarySDK
 from kiro_crew.apps.audit_sdk import AuditSDK
 from kiro_crew.apps.aws_cli_operations import declared_aws_operations
 from kiro_crew.apps.aws_cli_sdk import AwsCliSDK
+from kiro_crew.apps.aws_profiles_sdk import AwsProfilesSDK
 from kiro_crew.apps.browser_sdk import BrowserSDK, browser_sdk_for
 from kiro_crew.apps.browser_sdk import preview_on as browser_preview_on
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
@@ -33,6 +35,12 @@ from kiro_crew.apps.embed_sdk import EmbedSDK
 from kiro_crew.apps.entry_point_admission_sdk import EntryPointAdmission
 from kiro_crew.apps.event_bus import EventBus
 from kiro_crew.apps.gateway_origin import loopback_gateway_origin
+from kiro_crew.apps.host_data_grants import (
+    ARTIFACTS_READ,
+    AWS_PROFILES_EDIT,
+    AWS_PROFILES_READ,
+    declared_host_data,
+)
 from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
@@ -43,8 +51,10 @@ from kiro_crew.apps.webhook_source_sdk import WebhookSourceSDK
 from kiro_crew.apps.worker_auto_approve import WorkerAutoApprove
 
 if TYPE_CHECKING:
+    from kiro_crew.apps.app_members_sdk import AppMembersSDK
     from kiro_crew.apps.backend_sdk.children import SandboxedChild
     from kiro_crew.apps.github_cli_sdk import GithubCliSDK
+    from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
 
 @dataclass
@@ -179,6 +189,23 @@ class AppContext:
     # manifest declares an operation in ``permissions.awsCli``; every call re-reads
     # that declaration and the owner's enable.
     aws_cli: AwsCliSDK | None = None
+    # The Dynamic Workflows this app ships, run as the app through the gateway's
+    # workflow service (seam level 35, ``workflows_sdk``). None unless the manifest
+    # has a ``permissions.workflows`` list and the gateway's Application was wired
+    # in; every start re-reads that declaration, the approved set and the owner's
+    # enable, and every read or cancel answers only for a run this app started.
+    workflows: AppWorkflowsSDK | None = None
+    # The Bots this app creates, runs and retires, only its own (seam level 36,
+    # ``app_members_sdk``). None unless the manifest declares ``permissions.members``
+    # and the gateway's Application was wired in; every call re-reads that declaration,
+    # the owner's approval and the owner's enable.
+    members: AppMembersSDK | None = None
+    # The deploy profile registry, read and edited under its own lock (``aws_profiles_sdk``),
+    # and the person's artifact library, read-only (``artifact_library_sdk``). Each is
+    # None unless the manifest declares its ``permissions.hostData`` entry; every call
+    # re-reads that declaration, the approved set and the owner's enable.
+    aws_profiles: AwsProfilesSDK | None = None
+    artifact_library: ArtifactLibrarySDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -534,7 +561,10 @@ def build_app_context(
         crewmate_host: The gateway's Application for ``ctx.crewmate``, built
             only when the manifest declares ``proposeCrewmate``.
         turn_host: The gateway's Application for ``ctx.turns``, built only
-            when the manifest declares ``agentTurns``.
+            when the manifest declares ``agentTurns``, and for ``ctx.workflows``,
+            built only when it declares ``workflows``.
+            when the manifest declares ``agentTurns``, and for ``ctx.members``,
+            built only when it declares ``members``.
 
     Returns:
         AppContext with services populated based on permissions.
@@ -595,7 +625,7 @@ def build_app_context(
 
     turns = None
     if perms.get("agentTurns") is True and turn_host is not None:
-        turns = AgentTurnSDK.for_http_app(app_name, turn_host)
+        turns = AgentTurnSDK.for_http_app(app_name, turn_host, data_dir=data_dir)
 
     chat_slots = (
         ChatSlotSDK(app_name, http_app=http_app) if perms.get("chatSlots") is True else None
@@ -619,6 +649,28 @@ def build_app_context(
         if declared_commands(perms.get("githubCli")):
             github_cli = GithubCliSDK(app_name)
     aws_cli = AwsCliSDK(app_name) if declared_aws_operations(perms.get("awsCli")) else None
+    workflows = None
+    # The hook contexts hand the approved list (``approved_manifest_permissions``), which
+    # is empty while every declared workflow waits for the owner: the seam stays, and
+    # each start reads the approval again.
+    if isinstance(perms.get("workflows"), list) and turn_host is not None:
+        from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
+
+        workflows = AppWorkflowsSDK(app_name, turn_host)
+    # The hook contexts hand ``permissions.hostData`` as declared
+    # (``approved_manifest_permissions`` keeps it), so an entry the owner approves after
+    # an update reaches this context; each call reads the approval again.
+    host_data = set(declared_host_data(perms.get("hostData")))
+    profile_entries = {AWS_PROFILES_READ, AWS_PROFILES_EDIT}
+    aws_profiles = AwsProfilesSDK(app_name) if host_data & profile_entries else None
+    artifact_library = ArtifactLibrarySDK(app_name) if ARTIFACTS_READ in host_data else None
+
+    members = None
+    if perms.get("members") is True and turn_host is not None:
+        # Deferred: only an app that declares the grant imports the members seam.
+        from kiro_crew.apps.app_members_sdk import AppMembersSDK
+
+        members = AppMembersSDK(app_name, turn_host)
 
     return AppContext(
         name=app_name,
@@ -644,4 +696,8 @@ def build_app_context(
         mcp_inventory=mcp_inventory,
         github_cli=github_cli,
         aws_cli=aws_cli,
+        workflows=workflows,
+        members=members,
+        aws_profiles=aws_profiles,
+        artifact_library=artifact_library,
     )

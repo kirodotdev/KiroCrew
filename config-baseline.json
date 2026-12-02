@@ -11278,6 +11278,7 @@
         "default_project": "",
         "session_folder_root": "",
         "default_session_folder": "",
+        "new_chat_previous_project": false,
         "theme_mode": "",
         "theme_schedule_light": "",
         "theme_schedule_dark": "",
@@ -11704,7 +11705,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Session-less internal calls",
-      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes); 'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
+      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes; an 'unchecked' row means the check was skipped while busy, so that caller is not yet shown clear); 'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": [
         "log",
@@ -12957,6 +12958,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
+    },
+    {
+      "path": "dashboard.new_chat_previous_project",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Use the Previous Chat's Working Directory for New Chats",
+      "help": "Open a New dashboard chat in the working directory of the chat you last had open. A folder you pick that is linked to a project keeps its project. A chat with a Bot, or one an agent, an app, a schedule or a messaging channel started, lends nothing. A directory that is gone or cannot be used falls back to where new chats start, with a notice.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "dashboard.theme_mode",

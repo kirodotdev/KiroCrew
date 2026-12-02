@@ -232,6 +232,8 @@ class _ChatSlot:
         "_synthesis_completion_turns",
         "_synthesis_final_turn_ran",
         "_subagent_deliveries_inflight",
+        "_reports_held",
+        "_held_reports",
         "_subagents_inline_collected",
         "_subagent_delivery_pending",
         "_prompt_busy_retries",
@@ -693,6 +695,8 @@ class _ChatSlot:
     _synthesis_completion_turns: int
     _synthesis_final_turn_ran: bool
     _subagent_deliveries_inflight: int
+    _reports_held: bool
+    _held_reports: list[dict[str, Any]]
     _subagents_inline_collected: set[str]
     _prompt_busy_retries: int
     _acp_pipe_death_retries: int

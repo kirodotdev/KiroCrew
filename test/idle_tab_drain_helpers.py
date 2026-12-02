@@ -52,6 +52,11 @@ async def drain_head_as_turn(state: Any, slot: Any, **_kw: Any) -> bool:
     if not slot._queue:
         return False
     head = slot._queue.pop(0)
+    # The drain names the entry it started (``_STARTED_QUEUE_IDS``): the tab route
+    # takes the turn as the completion's only then.
+    started = chat_runner._STARTED_QUEUE_IDS.get()
+    if started is not None:
+        started.append(head["id"])
     content = head["content"]
     consumed: list[bool] = [False]
 

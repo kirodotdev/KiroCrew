@@ -15,7 +15,6 @@
  1 appearance_packs/transfer.py
  4 apps/builtins/auto_improvement/backend/clone_setup.py
  1 apps/builtins/auto_improvement/profiles/github_repo/pr_recipe.py
- 1 apps/builtins/auto_research/campaign/storage.py
  2 apps/builtins/code_review_sage/sage_lib/learning.py
  1 apps/builtins/code_review_sage/sage_lib/report.py
  1 apps/builtins/crew_companion/tests/test_manifest.py

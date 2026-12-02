@@ -89,8 +89,6 @@ from kiro_crew.acp_backends import (
     ACP_BACKENDS_COMPACT,
     ACP_BACKENDS_LOCAL_CLEAR,
     ACP_BACKENDS_LOCAL_HARNESS_COMMANDS,
-    Routing,
-    routing_for,
 )
 from kiro_crew.agent_discovery import (
     agent_welcome_message,
@@ -218,6 +216,7 @@ from kiro_crew.dashboard.chat_turn.queue_cycle import (
     note_message_failed_before_start,
 )
 from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
+    _REPLAYS_COMPLETION_KEY,
     _RESTORED_DRAIN_IDS,
     _STARTED_QUEUE_IDS,
     _arm_queued_delivery_settlement,
@@ -226,6 +225,7 @@ from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     drain_idle_parent_queue_for_stall,
     idle_slot_admits_drain,
     read_tab_notices,
+    settle_drained_subagent_notices,
     subagents_hold_user_messages,
 )
 from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
@@ -376,6 +376,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     teardown_hold_active,
     variant_from_row,
 )
+from kiro_crew.dashboard.crew_api_app_turn import grant_of as _grant_of
 from kiro_crew.dashboard.handlers import (
     MAX_PROMPT_BYTES,
     _find_prompt,
@@ -804,7 +805,7 @@ def _hands_off_queue_on_exit(
 
         card_mark = (
             card_send.card_turn(effective_session_key(slot))
-            if kwargs.get("_card_origin") is True
+            if kwargs.get("_card_origin") is True or _grant_of(slot)
             else None
         )
         if card_mark is not None:
@@ -947,6 +948,10 @@ async def _run_chat(
     # completion (marked by ``_queue_recovery``), not runner-written text such as
     # a continuation or a retry prompt. Only the queue drain sets it.
     _replays_completion: bool = False,
+    # The drained recovery replays a person's request: the sender line its first
+    # attempt stamped, kept out of the requeued text. Only the queue drain sets
+    # it, from an entry key ``_queue_recovery`` wrote.
+    _recovery_sender: str = "",
     # The drained entry is a steer that may already have been delivered
     # (``STEER_POSSIBLY_DELIVERED_META``): the model input, and only it, is led
     # by ``STEER_POSSIBLY_DELIVERED_NOTE``.
@@ -1081,6 +1086,7 @@ async def _run_chat(
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
+        _recovery_sender=_recovery_sender,
         _steer_possibly_delivered=_steer_possibly_delivered,
         _responsive_human=_responsive_human,
         _responsive_protected=_responsive_protected,
@@ -1098,7 +1104,7 @@ async def _run_chat(
         _commands_off=_commands_off,
         _expansions_off=_expansions_off,
         _recovery_echo_owed=_recovery_echo_owed,
-        _card_origin=_card_origin,
+        _card_origin=_card_origin or bool(_grant_of(slot)),
         _prompt_on_channel=_prompt_on_channel,
         _mirror_reply_only=_mirror_reply_only,
         _slack_voice=_slack_voice,
@@ -1397,6 +1403,10 @@ async def _run_chat(
             elif event.kind == EVENT_CLEAR_STATUS:
                 _clear_is_ours = await _on_clear_status(turn, event)
                 if _clear_is_ours:
+                    from kiro_crew.dashboard import stop_report_hold
+
+                    # The sub-agent reports a Stop held go with the cleared conversation.
+                    stop_report_hold.drop(state, slot)
                     await _keep_cleared_turns(turn)
                 _replay_pending = turn._replay_pending
             elif event.kind == EVENT_AGENT_SWITCHED:

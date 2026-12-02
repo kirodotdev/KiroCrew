@@ -14,9 +14,11 @@ Four mechanisms clean up processes. They are complementary — not redundant.
 
 2. ``_cleanup_orphaned_mcp_servers()`` — **periodic** (every ~5 min).
    Reads ``kiro_pids.txt`` (child:parent[:start-id] entries). Kills children whose parent
-   is confirmed dead. PPid-based reuse guard prevents killing recycled PIDs.
+   is confirmed dead. PPid-based reuse guard prevents killing recycled PIDs on POSIX;
+   on Windows a child is ended only by an exact handle matching its recorded token.
    Also prunes dead bare PIDs. *Depends on (1)* — children are only orphaned
-   after their sandbox root is killed.
+   after their sandbox root is killed (on Windows ``cleanup_orphaned_sessions`` runs
+   it first, for the recorded children of a root that already exited).
 
 3. ``_expire_idle()`` — **periodic** (every ~5 min).
    Kills sessions idle for >``timeout_secs`` (default 60 min) via

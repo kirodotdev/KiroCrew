@@ -85,6 +85,8 @@ export { shouldAutoFillOlder } from './chat/page/transcriptPaging'
 import { claimAppAutoOpen } from '../hooks/usePanelTabs'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { usePinnedScrollOrigin } from '../hooks/usePinnedScrollOrigin'
+import { usePromptAbove } from '../api/promptAbove'
+import { PROMPT_ABOVE_IDX } from '../utils/pinnedPrompt'
 
 import ChatDropOverlay from '../components/ChatDropOverlay'
 import SessionGridView from '../components/SessionGridView'
@@ -536,6 +538,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     pinFoldRef,
     pinCardRef,
     pinEnabledRef,
+    promptAboveRef,
     pinned,
     setPinned,
     pinExpanded,
@@ -975,6 +978,13 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     if (!chatConfig.pinLastPrompt) setPinned(null)
   }, [chatConfig.pinLastPrompt, pinEnabledRef, setPinned])
   useEffect(() => { updatePinnedPrompt() }, [renderedDisplayItems, updatePinnedPrompt])
+  // The newest prompt above the loaded rows, which the page read carried
+  // (api/promptAbove): the banner's answer while no loaded prompt is above the fold.
+  const promptAbove = usePromptAbove(activeSlot, cursorIsForActiveSlot && slotHasMore ? slotOldestIndex : null)
+  useEffect(() => {
+    promptAboveRef.current = promptAbove?.message ?? null
+    updatePinnedPrompt()
+  }, [promptAbove, promptAboveRef, updatePinnedPrompt])
   // Expanded state PERSISTS as the pinned prompt is replaced by the next one
   // while scrolling — the user asked for a sticky "keep it open" behaviour, so we
   // do NOT collapse on `pinned.idx` change. It still resets on slot switch (useTranscriptPaging)
@@ -1066,6 +1076,15 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
     renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer: insertDashboardReply,
   })
+  // The banner's jump. A prompt older than the loaded rows (PROMPT_ABOVE_IDX)
+  // has no row to glide to, so the pinned-message jump pages older history in
+  // until it lands, with the "earlier messages" copy if the history is gone.
+  const jumpToBannerPrompt = useCallback((target: number) => {
+    if (target !== PROMPT_ABOVE_IDX) { scrollToPinnedPrompt(target); return }
+    const mid = pinned?.meta?.mid
+    // The jump resolves by `mid` when there is one, else by `ts`.
+    if (typeof mid === 'string' || pinned?.ts) handleJumpToPinnedMessage(pinned?.ts ?? '', typeof mid === 'string' ? mid : undefined, { origin: 'earlier' })
+  }, [scrollToPinnedPrompt, handleJumpToPinnedMessage, pinned?.ts, pinned?.meta])
   // The approval bar's "Show in chat", ?msg= deep links and Search all chats.
   useTranscriptJumps({
     messages,
@@ -1149,7 +1168,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     void dispatch(switchSlot({ key, announceOnMissing: true, gesture: true }))
   }, [dispatch])
   const {
-    flyoutNew, panelMaximized, panelFillWidth, mobileSessionsToggle, topbarSessionsToggle, mobileNewSessionItem, switchMemoryMode, showComposerMemoryChip, memorySwitching, composerOptimizing, handleOptimizingChange,
+    flyoutNew, panelMaximized, panelFillWidth, mobileSessionsToggle, topbarSessionsToggle, mobileNewSessionItem, switchMemoryMode, showComposerMemoryChip, memorySwitching, composerOptimizing, handleOptimizingChange, carryHostDraft,
   } = usePanelLayout({
     mode, dispatch, isMobile, filteredSlots, slotsLoaded, activeSlot, isWelcomeState, showActionError, currentSlot, chatFolders, chatFoldersError, chatFoldersLoaded, mobileNewSessionBusy,
     mobileNewSessionInFlightRef, setMobileNewSessionBusy, setSidebarPinned, sidebarPinned, railWidth, winW, effectiveSidebarWidth, mobileSessions, openSidebar, closeSidebar, previewExpanded,
@@ -1266,6 +1285,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             // would be rejected and blank that pane until reconnect.
             onFolderOpen={connected ? handleFolderOpen : undefined}
             onOpenCrewTab={handleOpenCrewTab}
+            carryHostDraft={carryHostDraft}
             // The single-chat surface's own sign-in rule (transcriptRendering).
             noSignIn={embedded || popout}
             onClose={() => setSplitMode(false)}
@@ -1293,7 +1313,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             <ChatTitleOverlay
               embedMode={embedMode} popout={popout} activeSlot={activeSlot} dispatch={dispatch} filteredSlots={filteredSlots} isMobile={isMobile} titleInTopbar={titleInTopbar}
               activityOpen={activityOpen} setActionError={setActionError} showActionError={showActionError} onPinCollapsedHeight={onPinCollapsedHeight} pinCardRef={pinCardRef}
-              pinExpanded={pinExpanded} pinFoldRef={pinFoldRef} pinned={pinned} scrollToPinnedPrompt={scrollToPinnedPrompt} scrollTranscriptBy={scrollTranscriptBy} setPinExpanded={setPinExpanded}
+              pinExpanded={pinExpanded} pinFoldRef={pinFoldRef} pinned={pinned} scrollToPinnedPrompt={jumpToBannerPrompt} scrollTranscriptBy={scrollTranscriptBy} setPinExpanded={setPinExpanded}
               activePoppedOut={activePoppedOut} focusActivePopout={focusActivePopout} openActivePopout={openActivePopout} returnSelfToMain={returnSelfToMain} splitFeatureEnabled={splitFeatureEnabled}
               currentSlot={currentSlot} headerColorStyle={headerColorStyle} effectiveMode={effectiveMode} title={title} activeIsSplitAnchor={activeIsSplitAnchor} editingTitle={editingTitle} enterSplit={enterSplit}
               setEditingTitleSlot={setEditingTitleSlot} setSidebarPinned={setSidebarPinned} sidebarAutoHidden={sidebarAutoHidden} sidebarPinned={sidebarPinned} sidePanelDock={sidePanelDock}
@@ -1327,7 +1347,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               defaultAgentFailed={defaultAgentFailed} effectiveAgents={effectiveAgents} filteredAgents={pickerAgents} installedAgents={installedAgents} setAgentDropdown={setAgentDropdown}
               setAgentFilter={setAgentFilter} toggleDefaultAgent={toggleDefaultAgent} codexPairModels={codexPairModels} filteredModels={filteredModels} hiddenModelsQ={hiddenModelsQ}
               ownModelsFailed={ownModelsFailed} ownModelsFetching={ownModelsQuery.isFetching} retryOwnModels={() => { void ownModelsQuery.refetch() }}
-              modelsBackend={selectionCapabilitiesQ.data?.models_backend} ultracode={selectionCapabilitiesQ.data?.ultracode} fastMode={selectionCapabilitiesQ.data?.fast} fastUnavailable={selectionCapabilitiesQ.data?.fast_unavailable} approveForMe={selectionCapabilitiesQ.data?.approve_for_me}
+              modelsBackend={selectionCapabilitiesQ.data?.models_backend} ultracode={selectionCapabilitiesQ.data?.ultracode} fastMode={selectionCapabilitiesQ.data?.fast} fastUnavailable={selectionCapabilitiesQ.data?.fast_unavailable} autoMode={selectionCapabilitiesQ.data?.auto_mode} approveForMe={selectionCapabilitiesQ.data?.approve_for_me}
               jevRouteOn={jevRouteOn} modelDropdown={modelDropdown} modelDropdownRef={modelDropdownRef} modelFilter={modelFilter} modelInputRef={modelInputRef}
               modelPickerConfigured={modelPickerConfigured} modelPickerReturnsFocusRef={modelPickerReturnsFocusRef} setModelDropdown={setModelDropdown} setModelFilter={setModelFilter}
               onAgentListKeyDown={onAgentListKeyDown} onModelListKeyDown={onModelListKeyDown} anchorModelBtn={anchorModelBtn} modelBtnRect={modelBtnRect} messageQuote={messageQuote} onJumpToQuote={handleJumpToQuote}

@@ -78,8 +78,13 @@ describe('quick ask contract: the gateway ask, read whole', () => {
 })
 
 describe('quick ask contract: the answer bodies the gateway takes', () => {
+  // The ask carries a vault part, so Save to Secrets store starts ticked: untick it
+  // to post the plain fill bodies (the save path is pinned in QuickAskVault.test.tsx).
+  const noSave = () => { fireEvent.click(screen.getByTestId('quick-ask-save-to-vault')) }
+
   it('credentials with both boxes', async () => {
     show(wire('credentials'))
+    noSave()
     type('quick-ask-username', 'octocat')
     type('quick-ask-password', 'hunter2-secret')
     fireEvent.click(screen.getByTestId('quick-ask-primary'))
@@ -88,6 +93,7 @@ describe('quick ask contract: the answer bodies the gateway takes', () => {
 
   it('credentials with the optional username left empty', async () => {
     show(wire('credentials'))
+    noSave()
     type('quick-ask-password', 'hunter2-secret')
     fireEvent.click(screen.getByTestId('quick-ask-primary'))
     await posted('credentials', 'credentials_password_only')

@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from test_gateway_subagent_wiring import (
@@ -353,7 +353,9 @@ async def test_an_idle_tab_queues_the_completion_and_drains_it_at_once(done: _Do
     assert slot._turn_admission_reserved is False
     assert slot._synthesis_completion_turns == 1
     assert slot._subagent_deliveries_inflight == 0
-    done.state.push_slots_update.assert_called_once_with()
+    # Two frames: the drain publishes the slot when its reservation ends, and
+    # the injection publishes the queued-or-started outcome. Both coalesce.
+    assert done.state.push_slots_update.call_args_list == [call(), call()]
 
 
 @pytest.mark.asyncio

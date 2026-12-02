@@ -55,6 +55,7 @@ from kiro_crew.autonudge_service.model import (
     _stopped_row_is_replaceable,
     budget_elapsed,
     cap_reached,
+    is_app_stop_marker,
     is_structured_monitor_loop,
     new_goal_token,
     reason_in,
@@ -1069,6 +1070,16 @@ async def _update_unserialized(
                     "AutoNudge: loop %s keeps its %s stop on reasonless inactive update",
                     loop.id,
                     loop.stopped_reason,
+                )
+            elif not active and not loop.active and is_app_stop_marker(loop.stopped_reason):
+                # An app's own marker (``app:<name>:<marker>``) is its durable verdict on
+                # why the loop stopped, and the app reads it back instead of reviving the
+                # loop. A later stop of the stopped loop, reasoned or not and whoever
+                # sends it, is not a new transition, so it never writes over the marker.
+                logger.info(
+                    "AutoNudge: loop %s keeps its app stop marker on a %s stop",
+                    loop.id,
+                    stopped_reason or MANUAL_STOP_REASON,
                 )
             elif reason_in(stopped_reason, _KEPT_STOP_REASONS) and not active and not loop.active:
                 # A bound or the stop file landing on a loop already inactive --

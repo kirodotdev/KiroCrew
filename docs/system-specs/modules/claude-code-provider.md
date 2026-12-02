@@ -216,6 +216,42 @@ request its sub-agent sends takes the gate (see "Native subagents" below). `Work
 carries none for the same reason (not run live here), and `SendMessage` and
 `TaskStop` only message or stop work that is already running.
 
+Claude's file tools ask before they touch a host credential path. Every seed carries a
+`permissions.ask` rule for `Read` and for `Edit` on each
+`security.sandbox_credential_targets()` entry, as itself and as everything under it
+(`_claude_credential_ask_rules` in `acp/client_claude_session.py`), after the scheduler
+rules, so such a call reaches Crew's sensitive-path floor in every permission mode,
+`auto` included, and is refused there. In `default`, `plan` and `acceptEdits` a
+credential-path read inside the work dir, or one an allow rule approves, which Claude
+Code would otherwise run unasked, is refused by the same floor; under `dontAsk` Claude
+Code refuses it itself. Claude Code applies the `Edit` rules to `Write` as well, and a
+`NotebookEdit` needs its file read first, which asks (measured on claude-agent-acp
+0.107.0 with Claude Code 2.1.323). The rules are built once per launch, off the loop,
+as the seed step starts (`_prepare_claude_credential_asks`). A build that raises or
+outlasts its bound leaves the session without them, with a warning, and the session
+still starts; its seed then differs from a sibling's that has them, so the two cannot
+share one file. The exclusion path's inline settings carry them with the rest of the
+payload, and the session envelope adds them to a session whose seed Crew does not
+govern (declined, refused or not shared) that mounts file tools; on an adapter below
+`CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`, which may ignore the envelope, such a session
+gets none, as with the scheduler rules. Both copies ride the command line: the SDK
+passes `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows
+caps, with the rest of the line, at 32,767 characters. Settings past
+`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without Crew's copy of these rules, with a
+warning, so the spawn does not fail with `E2BIG`. The budget counts the bytes the frame
+sends: a lone surrogate, such as a held project server name Kiro Crew cannot pass on,
+counts as the U+FFFD written in its place, so measuring it never stops a start before the
+bad-name refusal or the whole-file hold decides it. On Windows the rule set is larger
+than that budget, so there only a seed Crew governs carries them. Another open Crew
+session's seed that the exclusion leaves out, recorded in this data home, carries the
+same rules; those equal to the session's own count as Crew's copy, not the project's
+(`_project_settings_restrictions_for`), both for the budget and for the pre-prompt
+re-read. A session whose own build failed, or a seed another data home wrote, has its
+copy read as the project's: carried inline, so on Windows such a session can fail to
+start. A Side Chat's seed carries them, so its seed matches a sibling's, while its
+envelope and its inline settings carry its own deny rules for the same paths instead.
+Pinned by `test/test_claude_credential_ask_rules.py`.
+
 **What escapes is a call that was already pre-approved, because it never asks.** The
 SDK evaluates permissions in a fixed order and `allow` rules sit at step 5, ahead of
 the callback at step 6. Anthropic's documentation states the consequence in bold:
@@ -233,8 +269,8 @@ own `settings.local.json`, it loads the `user` source alone (see "A project-owne
 settings file" below). What Crew does write is a session-scoped
 `.claude/settings.local.json`, and only while it can prove the file still holds the
 bytes it wrote; that seed carries deny rules translated from the spec's
-`disabledTools` and the scheduler ask rules above, and never merges into a foreign
-project settings file.
+`disabledTools`, and the scheduler and credential-path ask rules above, and never
+merges into a foreign project settings file.
 
 A session can OPEN it further, and only on purpose. `KIROCREW_CC_PERMISSION_MODE=auto`
 resolves through `agent_sdk.backends.resolve_cc_permission_mode` and is seeded as
@@ -474,7 +510,7 @@ the first prompt, on an adapter at or above `CLAUDE_ACP_SETTING_SOURCES_MIN_VERS
 ("A project-owned settings file" below). Crew never seeds `bypassPermissions`:
 `resolve_cc_permission_mode` resolves only `auto` and warns on anything else. That mode
 can only arrive from settings Crew did not write or from a resumed transcript; the
-settings case is the disclosed inherited-settings gap below. The gate half of the `auto` trade (a host check before the call runs) is not implemented.
+settings case is the disclosed inherited-settings gap below. Apart from the file tools' credential-path floor ("What Crew gates on this harness" above), the gate half of the `auto` trade (a host check before every call runs) is not implemented.
 
 This is documented, intended Claude Code behaviour, not a defect introduced by making
 the harness selectable — the harness was already implemented and reachable by any
@@ -1977,6 +2013,42 @@ switch that reads on is never blocked.
 409s, the 502 of both switches and each description shape;
 `ModelEffortDropdown.fastMode.test.tsx`, `ChatPane.pickerMenus.test.tsx` and
 `ChatPage.composerDock.test.tsx` pin the disabled switch and its hint.
+
+### The Auto mode switch
+
+A claude session confirmed in `auto` (`_claude_confirmed_mode`: a requested `auto`
+Crew applied, or one the session started in from the user's own Claude settings; a
+session on the shared runtime keeps no confirmed mode and gets none) gets an Auto
+mode switch in the model picker, below the Fast mode switch, that reads on and only
+turns off. `AcpProvider.auto_mode_enabled` answers `True` for such a session,
+`False` once the user turned it off in this session
+(`ClaudeAcpClient.claude_auto_mode_turned_off`, the `_claude_auto_mode_turned_off`
+mark `leave_claude_auto_mode` sets after an answered move and every session start
+clears in `_track_claude_starting_mode`), and `None` otherwise (another harness, a
+session never in `auto`). So `selection-capabilities` carries `auto_mode: true` while
+it is on, `auto_mode: false` after the move, and nothing otherwise; the picker keeps
+the row in place after the move, off and disabled, its hint saying calls are now
+approved here and the switch cannot be turned back on in this chat, until the session
+restarts. `POST
+/api/chat/slots/{slot}/auto-mode` with `{"enabled": false}` is the ultracode route's
+writer (`slot_effort._write_session_switch`): it refuses with 409
+`auto_mode_not_offered` when the session is not in `auto` and `turn_in_flight` while a
+turn runs or another holder has the session's turn lease, which the move holds until
+`session/set_mode` is answered, so a message sent meanwhile waits for it, and answers
+`{"ok": true, "auto_mode": false}`; a repeat `{"enabled": false}` on a session already
+off sends nothing and answers the same. The move is
+`ClaudeAcpClient.leave_claude_auto_mode`, the model switch's move to `default`
+(`_set_claude_pinned_mode_or_stop`): a refused or unanswered move stops the session
+and the route answers 502 `auto_mode_refused`. It updates only the confirmed mode,
+never `_permission_mode` or the settings seed, so later unasked calls are recorded as
+`claude_unattributed`, not `claude_classifier`, and a restart or resume starts in the
+operator's mode again, which shows the switch on again. `{"enabled": true}` is refused
+with 400 `auto_mode_on_not_offered` before the session is read: the dashboard never moves
+a live session into `auto`, `acceptEdits`, `bypassPermissions`, `dontAsk` or `plan`
+([2026-11-12](../../decisions/2026-11-12-a-claude-code-chat-in-auto-mode-can-be-moved-to-default-between-replies.md)).
+`test_claude_auto_mode_switch.py` pins the read's three states, the move, the repeat,
+each refusal and the wait for the turn lease; `ModelEffortDropdown.autoMode.test.tsx`
+and `ChatPane.pickerMenus.test.tsx` pin the switch at both render sites.
 
 ## Model registry
 

@@ -167,11 +167,15 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: its same-line variable-assignment reader into the owner ``security.argv_floor_ssh_assign``,
 #: which the facade imports with the rest of its owners; the module count rose by that one
 #: file and nothing new loads.
+#: Raised by 1 for each server: ``security.shell_normalizer`` moved its
+#: local-assignment value helpers into the new sibling ``security.shell_normalizer_values``
+#: to stay under the 2,000-line cap, and imports them back; the module count rose by that
+#: one file and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 512,
-    "mcp-cron": 376,
-    "mcp-guide": 370,
-    "mcp-mate": 373,
+    "mcp-core": 513,
+    "mcp-cron": 377,
+    "mcp-guide": 371,
+    "mcp-mate": 374,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

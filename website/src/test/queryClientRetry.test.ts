@@ -10,7 +10,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { ApiError } from '../api/apiError'
-import { refetchWhileFailed, retryPolicy, retryThroughRestart } from '../api/queryClient'
+import { instancesQueryDefaults, refetchWhileFailed, retryPolicy, retryThroughRestart } from '../api/queryClient'
 
 /** The gateway's own lapse: `authRequired`, but NOT a proxy challenge. */
 const gatewayLapse = () => new ApiError(403, 'session expired', '', true, false)
@@ -42,6 +42,29 @@ describe('retryPolicy', () => {
     const boom = new ApiError(500, 'boom', 'boom', false, false)
     expect(retryPolicy(0, boom)).toBe(true)
     expect(retryPolicy(1, boom)).toBe(false)
+  })
+})
+
+describe('instancesQueryDefaults', () => {
+  const off = () => new ApiError(403, 'instances feature is disabled', '{"code":"instances_disabled"}', false, false)
+  // The route's Slack-origin refusal: a 403 with no code.
+  const slackOrigin = () => new ApiError(403, 'owner-only', '{"error":"instances control plane is owner-only (not reachable via Slack)"}', false, false)
+
+  it('does not retry the instances read while the feature is off', () => {
+    // Each ask writes a denied row to the security event log, and the answer
+    // only changes when the setting does.
+    expect(instancesQueryDefaults.retry(0, off())).toBe(false)
+    // Any other failure runs the dashboard's own ladder.
+    expect(instancesQueryDefaults.retry(0, slackOrigin())).toBe(true)
+    expect(instancesQueryDefaults.retry(1, slackOrigin())).toBe(false)
+    expect(instancesQueryDefaults.retry(3, throttled())).toBe(true)
+    expect(instancesQueryDefaults.retry(0, proxyChallenge())).toBe(false)
+  })
+
+  it('does not re-read it when the tab is shown again, as an errored read otherwise is', () => {
+    expect(instancesQueryDefaults.refetchOnWindowFocus({ state: { error: off() } })).toBe(false)
+    expect(instancesQueryDefaults.refetchOnWindowFocus({ state: { error: slackOrigin() } })).toBe(true)
+    expect(instancesQueryDefaults.refetchOnWindowFocus({ state: {} })).toBe(true)
   })
 })
 

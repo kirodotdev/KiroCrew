@@ -87,6 +87,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_member_wake,
         app_bot_goals,
         app_bot_list,
+        bot_goals_body,
         is_wake_ref,
     )
     from kiro_crew.dashboard.handlers.members_drawer import (  # noqa: F401

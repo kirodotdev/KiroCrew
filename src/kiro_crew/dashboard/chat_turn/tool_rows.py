@@ -23,7 +23,7 @@ from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.slack.step_labels import slack_step_label
 from kiro_crew.slack.stream_window import message_landed_since, messages_noted
-from kiro_crew.tool_call_title import derive_tool_call_title
+from kiro_crew.tool_call_title import derive_tool_call_title, format_raw_command
 from kiro_crew.tool_row_prefix import tool_row, tool_row_kind
 from kiro_crew.wakatime.heartbeats import is_coding_event
 
@@ -351,7 +351,11 @@ def _mirror_step_title(event: Any, call: Any = None, cwd: str = "") -> str:
     with redaction_seams.output_seam(redaction_seams.CHANNELS):
         title, _ = redact_exfiltration_urls(title)
         title, _ = redact_credentials(title)
-    return title[:75]
+    # Slack shows a collapsed step's title on one line: the same cut the channel
+    # renderer gives its card titles (first line, word boundary, ``…``), taken
+    # after redaction so the cut never leaves a partial key the redactor
+    # cannot match.
+    return format_raw_command(title)
 
 
 async def _refine_mirror_step(turn: _ChatTurn, event: Any) -> None:

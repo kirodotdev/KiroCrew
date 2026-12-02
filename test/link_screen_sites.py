@@ -83,9 +83,6 @@ DECLARED_SITES = frozenset(
         ("apps/builtins/auto_improvement/backend/clone_setup.py", "_setup_safe_clone"),
         ("apps/builtins/auto_improvement/backend/pr_watchers.py", "setup_isolated_clone"),
         ("apps/builtins/auto_improvement/spine/pollute.py", "_hash_path"),
-        ("apps/builtins/auto_research/campaign/agent_mode.py", "_clear_worker_done_marker"),
-        ("apps/builtins/auto_research/campaign/agent_mode.py", "_read_worker_done"),
-        ("apps/builtins/auto_research/campaign/watchdog.py", "_expire_trust._on_parked"),
         ("apps/builtins/aws_control/backend/backup_parts/archive_inputs.py", "_add_tree"),
         (
             "apps/builtins/aws_control/backend/backup_parts/conversations.py",

@@ -449,7 +449,10 @@ _PROGRAM_VALUED_PINS = frozenset(
 #: entries included, and re-creating the user's list from outside git kept
 #: missing a case. The repository's own value of these keys is REFUSED instead
 #: (:func:`repo_exec_config_reason` with ``human_transport=True``); the per-URL
-#: and arbitrary-named forms already are.
+#: and arbitrary-named forms already are. The click's scratch-dir fetch matches
+#: no include scoped to the checkout, so ``update_fetch._scratch_credential_pairs``
+#: hands it the global and system ``credential.*`` list git resolves for the
+#: checkout; a ``core.sshCommand`` such an include selects still misses there.
 _HUMAN_TRANSPORT_KEYS = frozenset({"credential.helper", "core.sshcommand"})
 
 

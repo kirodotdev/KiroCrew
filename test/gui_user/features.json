@@ -3,16 +3,16 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 159,
+    "nightly": 158,
     "native-only": 12,
     "needs-secret": 25,
     "excluded": 23,
-    "total": 261
+    "total": 260
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
-    "P2": 154,
+    "P2": 153,
     "P3": 60
   },
   "per_feature": {
@@ -123,7 +123,7 @@
     },
     "apps": {
       "smoke": 3,
-      "nightly": 6,
+      "nightly": 5,
       "native-only": 1,
       "needs-secret": 5,
       "excluded": 1
@@ -3376,33 +3376,6 @@
         "apps-library-installed-fixture-app"
       ],
       "component": "website/src/pages/apps/LibraryPage.tsx"
-    },
-    {
-      "id": "app-auto-research-campaign",
-      "feature": "apps",
-      "title": "Research Lab: create and start a research campaign",
-      "user_story": "As a researcher, I want to enter a broad question, expand it into sub-questions, and start a campaign, so that agents investigate while I am away and stream findings back.",
-      "start_url": "/auto-research",
-      "entry_path": "Enable Research Lab > Rail > Research Lab > New campaign > enter question > Expand > Start",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Campaign expansion and cycles drive agents through the ACP backend; the fake ACP backend must return plausible sub-question and finding text. Pause/resume controls are local."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 6,
-      "rationale": "All state is local to the gateway and agents run over the ACP backend, so it runs on Xvfb+Chromium with the fake backend; too many steps and too dependent on agent output for smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/auto_research/app.json",
-        "src/kiro_crew/apps/builtins/auto_research/handlers.py",
-        "website/src/apps/auto-research/ResearchLabPage.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-auto-research-campaign"
-      ],
-      "component": "website/src/apps/auto-research/ResearchLabPage.tsx"
     },
     {
       "id": "app-file-explorer-browse",

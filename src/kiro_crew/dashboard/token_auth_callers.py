@@ -545,7 +545,11 @@ async def _verify_unix_peer(
 
 
 def derive_caller_app(
-    slots: object, session_key: str, jobs: object = None, subagents: object = None
+    slots: object,
+    session_key: str,
+    jobs: object = None,
+    subagents: object = None,
+    workflow_runs: object = None,
 ) -> str:
     """The app that owns the CALLING session, or ``""`` for the dashboard user.
 
@@ -557,10 +561,11 @@ def derive_caller_app(
     indistinguishable from the dashboard user.
 
     The identity comes from the authenticated CALLING SESSION, resolved against
-    server-side registries in four steps -- one per way a session can be owned:
+    server-side registries in five steps -- one per way a session can be owned:
     the slot the key names, the slot RUNNING under that key
     (``linked_session_key``), for a cron key the job's ``created_by`` owner tag,
-    and for a subagent key the child record's spawning ``app``. The agent cannot
+    for a subagent key the child record's spawning ``app``, and for a workflow
+    step key the app its run's execution context names (``ctx.workflows``). The agent cannot
     forge the key — it does not build the request; the in-process MCP broker sets
     it from the calling session's own context and never from tool arguments
     (``mcp_core`` ``_resolve_session_key_strict``), and on an AF_UNIX transport
@@ -633,9 +638,28 @@ def derive_caller_app(
         owner = _subagent_owner(subagents, _key_segment(sk))
         if owner:
             return owner
+    # Fifth lookup, for a workflow step key, in the live RUN registry. A step of a
+    # run an app started through ``ctx.workflows`` names its run, not the app, and
+    # its agent can reach the gateway with that key from its own shell as well as
+    # through a tool; the run's execution context is where the app is recorded.
+    if workflow_runs is not None:
+        owner = _workflow_step_owner(workflow_runs, sk)
+        if owner:
+            return owner
     # Every registry asked, none names an owner: the person, or a Slack thread
     # or channel session that never had an app.
     return ""
+
+
+def _workflow_step_owner(workflow_runs: object, session_key: str) -> str:
+    """The app whose live run *session_key* is a step of, or ``""`` (none, or unknown).
+
+    An unknown owner answers ``""`` here and is refused by
+    :func:`caller_record_is_missing`, which asks the same registry.
+    """
+    from kiro_crew.apps.app_workflows import live_step_run_app
+
+    return live_step_run_app(workflow_runs, session_key) or ""
 
 
 def app_owner_of_session_key(
@@ -717,7 +741,10 @@ def _subagent_caller_record(subagents: object, agent_id: str) -> object | None:
 
 
 def caller_record_is_missing(
-    session_key: str, jobs: object = None, subagents: object = None
+    session_key: str,
+    jobs: object = None,
+    subagents: object = None,
+    workflow_runs: object = None,
 ) -> bool:
     """True when a DELEGATED key's own registry is present but holds no record.
 
@@ -732,11 +759,20 @@ def caller_record_is_missing(
     this gateway process. A cron job stays until it is removed, and its deleted
     record's app reach must not survive removal.
 
+    A workflow step key is delegated the same way: its run is recorded, and the
+    live run registry never evicts a running run, so a step whose run it does not
+    hold, or whose run's owner cannot be read, is refused rather than read as the
+    person.
+
     Requires the registry to be PRESENT. A surface wired without one (the
     ``--slack-only`` API server) must not have every delegated caller refused
     because of a missing dependency, so an absent registry answers False.
     """
     sk = (session_key or "").strip()
+    from kiro_crew.apps.app_workflows import is_step_session_key, live_step_run_app
+
+    if is_step_session_key(sk):
+        return workflow_runs is not None and live_step_run_app(workflow_runs, sk) is None
     if sk.startswith("cron:"):
         registry: object = jobs
     elif sk.startswith("subagent:"):
@@ -1106,7 +1142,13 @@ def _derive_internal_caller_app(request: web.Request) -> str:
         request.headers.get("X-Session-Key", ""),
         jobs,
         subagents,
+        _workflow_runs(state),
     )
+
+
+def _workflow_runs(state: object) -> object:
+    """The gateway's live workflow run registry, or ``None`` on a surface without one."""
+    return getattr(getattr(state, "workflow_service", None), "registry", None)
 
 
 def _internal_caller_record_missing(request: web.Request) -> bool:
@@ -1118,6 +1160,7 @@ def _internal_caller_record_missing(request: web.Request) -> bool:
         request.headers.get("X-Session-Key", ""),
         getattr(getattr(state, "crons", None), "_jobs", None),
         getattr(getattr(state, "subagents", None), "_agents", None),
+        _workflow_runs(state),
     )
 
 

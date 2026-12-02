@@ -2599,6 +2599,61 @@ processes.
 |--------|-----------------------|------------------|
 | Any Stop through `stop_slot_turn` (it opens the card) | yes, once its card settles as stopped | no |
 
+**After a person's Stop, the tab's sub-agent reports wait for its next turn.** A Stop
+on the stop route (`POST /api/chat/slots/{slot}/stop`) without an app token holds the
+tab (`dashboard/stop_report_hold.py`), on a running or an idle slot, the same press that
+holds a Bot thread (`mate_thread_wakes.hold_after_stop`). A Stop a compaction declined,
+or one that raised before it moved the slot's stop state, holds nothing and leaves the
+queue in its order. The Stop sets aside every report already queued, and tells open
+dashboards the queue changed; the tab route
+(`_route_subagent_to_tab`) sets aside each report that arrives while the tab is held,
+and takes a turn its drain starts as the report's only when the drain started that
+entry (`_STARTED_QUEUE_IDS`); the queue drain
+(`_start_next_queued_turn`) sets aside again at its top. A report is a
+`subagent_completion` entry or a recovery that replays one (`_replays_completion`),
+except a recovery the replay ledger tracks: a Stop that moves the stop count revokes
+that one at the drain. An armed fan-out synthesis stays armed but does not fire: the fire site, its
+outage re-check and a synthesis task already launched refuse while the tab is held (that
+task still drains a message queued meanwhile), and the activity list, the wake check and
+the idle-compaction check do not count it. The wake check (`background_wake_pending`)
+does not count the tab's running children either, so the stopped turn's `chat_done` does
+not read as `continuing`. So a finishing child starts no
+parent turn and cannot start the next wave. A message queued behind a held report runs,
+and the queue's readers (queue depth, session status, Resume, Fresh start) do not see a
+held report. A child the blocking spawn tool already returned inline is settled where it
+waits (`_settle_collected_on_slot`). The next turn that is not a re-run ends the hold at
+the dispatch gate, beside the Bot thread's own hold, and so does a Continue, whoever
+sends it. A turn the Stop landed on before its dispatch ends at the stop gate first, so
+it does not end the hold. The held reports go back to the head of the queue, and that
+turn's end delivers them, and fires the synthesis, as any turn end does. After that, a
+child still running reports as it would without a Stop, as a Bot thread's worker does
+once its hold ends. A `/clear` turn is not handed them. A conversation discard drops
+them and the synthesis they armed, and settles their delivery as a drained queue's
+(`settle_drained_subagent_notices`); the hold stays for the next turn, so a child of
+the dropped conversation that reports later starts no turn either: it is held, and the
+next turn's end delivers it into the fresh conversation. That holds whichever
+way the discard lands (the deferred discard of `/clear`, Fresh start and
+`reset_conversation`; a native clear the session confirms; the `reset-conversation`
+route without replay). A rewind takes the reports of the suffix it cuts, queued or held
+when it began, wherever they are by its commit. An app's `discard_queued` drops them
+with its queue. A tab bound to another session since the Stop (a channel, cron or
+workflow binding) ends its hold at the next drain, report or turn there
+(`end_if_rebound`): what was held is dropped, settled, since it was the dashboard
+session's, and the bound session's own reports run as they would without a Stop. A
+report ends it before it arms its batch's synthesis. Until then nothing the hold kept
+fires in either session. A hard kill's queue
+discard does not take them: they stay held for the next turn. They live in memory, so
+`quiescence` counts them, and a synthesis the hold keeps armed, as queued messages, as
+it counts a paused crew's send, until their delivery is settled (on a tab bound since
+the Stop too), and the idle sweep does not archive a tab that holds them. Past
+`MAX_LIVE_QUEUE_ENTRIES` held reports, or `MAX_DURABLE_QUEUE_BYTES` of them (each whole
+entry, measured as the saved queue measures one), the hold ends and they queue as
+before. The
+children keep running. A tab bound to another session (`linked_session_key`: a channel
+thread, a cron or workflow run) is not held, because that session's turns can start on
+its own path. An app token's Stop, `session_stop`, the Crew board's Stop, a code
+channel's Stop and a parent with no tab are not held either.
+
 **After the snapshot's ids, the store rows accepted before the snapshot.** A row held
 only by the store — a memory-deferred spawn, or one waiting past the window — is in
 neither the queue nor `_agents`, so no snapshot names it, and left alone it would stay
@@ -3152,17 +3207,20 @@ those concerns goes to its owner.
 5. Streams through ACP with context injection, tool approval cascade, and turn counting
 6. On completion (in `_run` finally block): spawn a shielded report that fires `subagent_done` with terminal `elapsed` and cumulative `credits`, then calls `on_done`. Session release/reset and concurrency-slot release proceed independently of the report; successful delivery waits for teardown before marking the result delivered and stores both usage values in that delivery tombstone.
 7. On timeout: `error = "Timed out after {N} minutes"`, where N is the run's captured deadline, unless the run already claimed its completed ending (the ending claim below), which the deadline only cuts short
-8. On turn limit: `error = "turn_limit:{turn_limit}"` (default 1000)
+8. On turn limit: `error = "turn_limit:{turn_limit}"` (default 1000). The run answers the request that crossed the limit and records this ending, then awaits the provider's `cancel(wait_ack_timeout=0)` once. When it answers `acked`, the run reads the same stream to its end (`subagent_manager/limit_bail.py`) and bails every permission request on the way with the limit's bail reason, before any count or grant; the run loop dispatches no other event then (a structured-status event still reaches the lane wait inside the stream, as on any prompt). It keeps the first terminal after the cancel, also when a later read fails. When that terminal is not the session handle's `cancel_unacked` and its usage carries billing (`usage_has_billing`), it is settled into the run's credits and written as the prompt's usage row. A cancel that is not `acked`, a read that raises (such as the per-session client's cancel-grace `AcpError`) or ends before the first terminal, `cancel_unacked`, and a terminal with no billing write no row, and the attempt settles from the provider's current prompt stats. The ending is final: whatever the attempt held back, no refusal resume, stop recovery or retry follows, even for an `end_turn` answer. When the provider stream ends, with or without a terminal, Stop hooks fire once for the prompt with that terminal, as for a stopped prompt, and cannot continue it; a cancel that is not `acked`, a read that raises and a cancellation of the run before the stream ends fire none. The run is `done` during the read: a user Stop then is answered as for any finished run (`cancel()` returns False) and the run ends when the read ends, while a deadline or another cancellation of the run task cuts the read and keeps the recorded ending. The read holds the run's tombstone and `subagent_done` until the backend answers the cancel: the transport bounds that read by its cancel grace from the cancel (`_CANCEL_GRACE_SECS`, 10 s) plus its poll or read interval, and the run then also waits for its refusals and the prompt's Stop hooks. The child-escalation limit (`error = "child_escalation_limit:{limit}"`, the limit being `max(turn_limit * 3, 60)`) ends the same way
 9. On `CancelledError`: by cancellation source (see **Terminal-State Contract** below) — user stop → neutral `user_stopped` record (NO error); shutdown / spent one-shot → `error = "cancelled"`; anything after the run claimed its completed ending (the ending claim below) → completed; any other unexpected cancel → one-shot auto-continue via `_schedule_cancel_recovery`
 
-**Early WS event firing**: `subagent_done` WS event is fired in the `_run` finally block BEFORE the slow `reset()` + `on_done()` path. This ensures the dashboard receives completion status within seconds, not 30-90s later when `stream_and_collect` finishes processing.
+**Early WS event firing**: `subagent_done` WS event is fired in the `_run` finally block BEFORE the slow `reset()` + `on_done()` path. This ensures the dashboard receives completion status within seconds of the run's end, not 30-90s later when `stream_and_collect` finishes processing. A run that stops at a limit ends after its read (step 8).
 
 Credit accounting is per attempted provider turn, not only per successful run.
 It uses the shared provider-billing snapshot, attempt-usage, and `TurnUsage`
 accumulation path from `llm_helpers`, preserving every billing dimension while
 exposing cumulative credits on `SubagentInfo`. Each `EVENT_COMPLETE` contributes
-its event usage; an attempt that exits through an exception, cancellation, or a
-run limit reads the provider's current prompt stats instead. This includes billed
+its event usage, except at a run limit, where only the terminal that step 8 records
+contributes;
+an attempt that exits through an exception or a cancellation, and a limit's prompt
+that records no terminal, read the provider's current prompt stats instead, unless a
+limit's prompt already holds its billed terminal. This includes billed
 transient retries without double-counting the final completion. A completion
 withheld for infrastructure retry or stop recovery settles before re-admission,
 so refusal or cancellation during that wait cannot discard its event usage.
@@ -3730,6 +3788,9 @@ per-sub-agent completion note. Dashboard chat only.
   When synthesis does not fire, a user message queued while the gate read the
   store is drained as at a normal turn end (`_start_next_queued_turn`, which
   keeps its own `hold_users` rule). `_synthesis_inflight` prevents duplicates.
+  After a person's Stop the fire site, its re-check and a synthesis task already
+  launched leave the arm in place until the tab's next turn (*Dashboard Stop and
+  subagent UI*).
   There is **no readiness wait**:
   readiness is latched at gateway boot and refreshed only on explicit user action,
   so parking the arm on it would strand the synthesis indefinitely. The task

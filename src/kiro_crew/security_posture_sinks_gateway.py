@@ -1180,6 +1180,33 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "`s3 presign`'s stdout, the signed share link the app asked for.",
     ),
     (
+        "An app's workflow runs",
+        "apps/workflows_sdk.py",
+        "The status, events and result of a Dynamic Workflow run an app started through "
+        "`ctx.workflows` (App Kit seam level 35), and a refused start's reason, on their "
+        "way to the app. Each is a detached copy passed through the workflow routes' own "
+        "`_redact_obj` (exfiltration URLs and credentials, mapping keys included) under "
+        "`always_scan`, so agent output a step returned is masked before the app reads it.",
+    ),
+    (
+        "An app's agent turn replies",
+        "apps/agent_turn_sdk.py",
+        "The reply text an app's agent turn hands back to the app, from `ctx.turns.run` and "
+        "`ctx.turns.run_oneshot` (App Kit seam level 2). The whole reply passes "
+        "`redacted_for_app` in a worker thread, the app pass the gh output takes too: the "
+        "active credential policy, both scanners, under `always_scan`, so a secret the model "
+        "repeats from a file or a tool result is masked before the app reads it.",
+    ),
+    (
+        "A pooled agent turn's tool titles",
+        "apps/agent_turn_pool.py",
+        "The title of each tool an app's pooled agent turn calls, on its way to the app's "
+        "event callback (App Kit seam level 38). The whole title passes `redacted_for_app`, the "
+        "app pass the replies take (`redact_via_context`, both scanners, under `always_scan`), and "
+        "only then is it cut to 200 characters, so a credential the cut would split is "
+        "still masked. The tool's input and output never reach the callback.",
+    ),
+    (
         "A Bot's held limits on its Profile tab",
         "mate_held_rules.py",
         "The stored text of each limit a Bot's move held for a person, on its way "

@@ -186,6 +186,50 @@ again right before the call, all shown at install. Level 33 also cuts that stagi
 directory under core's own root, which the MicroVM control calls use with no app, and
 loads the seam providers of a former built-in whose wheel copy is gone from its tree
 adopted under pin trust, in every process; neither adds a name.
+
+Level 34 adds the live-target routes under ``/api/gateway/live-target``: ``POST
+.../cutover``, the gateway's cutover onto another worktree of the repository it runs
+from, which the gateway checks itself and answers to the machine owner alone (an app's
+page calls it with the owner's session, through an exact ``permissions.api`` entry it
+declares); and ``GET /api/gateway/live-target`` and ``.../removal-lease``, the pointer
+state and the removal lease that holds a cutover off, answered only to an app token
+whose app holds that route's approved exact entry.
+
+Level 35 adds ``permissions.workflows`` and ``ctx.workflows``: an app runs the Dynamic
+Workflows it ships (``workflows/<id>.py``, the ids it declares, shown at install, an added
+one held for the owner) as itself, each start checked against the live declaration, the
+approved set and the owner's enable, through the workflow service's own validation,
+ceilings, Shared Crew admission and audit, with its steps judged under the app's profile
+and given none of Kiro Crew's own tools; and it reads and cancels only the runs it
+started. The ``/api/workflows/*`` routes keep refusing every app-owned caller.
+
+Level 36 adds ``permissions.members`` and ``ctx.members``: an app creates Bots of its own,
+made as the dashboard makes a Bot, runs their turns on a session of the app's own that
+starts no other session, and retires them through the dashboard's delete, never a Bot a
+person or another app made. A Bot is the app's while its roster record names the app as
+its source, the grant is read with the owner's approval and enable on every call, and it
+is shown at install and held on an update that adds it.
+
+Level 37 adds the controls an app needs to run an unattended worker loop of its own:
+``update`` on ``ctx.chat_slots.nudges()``, which pauses one of the app's own AutoNudge
+loops, optionally marked ``app:<name>:<marker>``, and revives one only from a plain
+pause or the host's app-disable stop, on the app's own live slot, never as a fresh run;
+and ``ctx.auto_approve.holds``, which reads whether the app's worker grant is still live
+on its slot, so a grant a person took away is not minted again.
+
+Level 38 adds ``ctx.turns.pool()``, an app's bounded pool of one-session-per-task
+turns: each task gated, admitted and asked of ``capabilities.spawn`` as ``ctx.turns.run``
+is, in a work dir inside the app's own data directory, at its own model and reasoning
+effort, with a redacted tool-event callback, under one per-app bound the app may lower
+but never raise past the host's ceiling; it runs only one of the app's own agents.
+
+Level 39 adds ``permissions.hostData``, the gateway's own records an app reads or edits
+through the gateway, each an entry of a frozen table shown at install, an added one held
+for the owner, and every call checked against the live declaration, the approved set and
+the owner's enable: ``ctx.aws_profiles``, the deploy profile registry read
+(``awsProfiles.read``) and edited under the registry's own lock (``awsProfiles.edit``);
+and ``ctx.artifact_library``, the person's artifact library listed and read, read-only,
+every read through a pinned, no-follow open (``artifacts.read``).
 """
 
-APP_SDK_LEVEL = 33
+APP_SDK_LEVEL = 39

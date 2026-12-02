@@ -245,6 +245,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.tool-calls-start-expanded': ['expand tool calls', 'tool call details', 'collapse tool calls'],
   'chat.topic-tags': ['auto tags', 'topic labels', 'tag sessions by topic'],
   'chat.turn-time-limit-seconds': ['turn timeout', 'stops after 4 hours', 'long running turn', 'max turn duration', 'agent stopped after a while', 'time limit'],
+  'chat.use-the-previous-chat-s-working-directory-for-new-chats': ['same folder as last chat', 'new chat in the same project', 'keep project for new chats', 'carry working directory', 'new chat opens in default workspace'],
   'chat.what-enter-does-while-the-agent-is-working': ['steer', 'queue message', 'interrupt the agent', 'send while running', 'steer or queue'],
   'chat.widget-density': ['compact widgets', 'dense layout', 'widget spacing'],
   'chat.your-role': ['my role', 'job title', 'developer or manager', 'who i am'],
@@ -359,7 +360,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Agent Harness. fuzzyMatch is literal, so the spaced, hyphenated and joined
   // spellings of "log out" are separate entries.
-  'kiro-account.kiro-sign-in': ['log out', 'logout', 'log-out', 'signout', 'sign-out', 'account', 'change account', 'another account', 'login', 'log in', 'credits', 'balance', 'usage', 'plan', 'not signed in to kiro'],
+  'kiro-account.kiro-sign-in': ['log out', 'logout', 'log-out', 'signout', 'sign-out', 'account', 'change account', 'another account', 'login', 'log in', 'credits', 'balance', 'usage', 'plan', 'not signed in to kiro', 'kiro sign-in', 'company sso', 'sign out', 'switch account', 'builder id', 'kiro login'],
 
   // Notifications
   'notifications.mark-sessions-unread-only-when-they-need-you': ['unread only when needed', 'fewer unread chats', 'unread badge rules'],

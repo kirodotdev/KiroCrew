@@ -34,6 +34,7 @@ from typing import Final
 from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_scopes, local_authorization
+from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
 from kiro_crew.dashboard.crew_api_errors import contract_error, is_crew_api_path, request_id_for
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
 from kiro_crew.dashboard.origin import is_direct_local_request, is_proxied_request
@@ -48,7 +49,7 @@ _SCHEME = "bearer"
 #: ``request["app"]``, each followed by the grant id. The ``:`` keeps either from
 #: being an installed app's name, which holds no ``:``.
 APP_CREDENTIAL_USER_PREFIX = "app:"
-APP_CREDENTIAL_APP_PREFIX = "local-grant:"
+APP_CREDENTIAL_APP_PREFIX = LOCAL_GRANT_APP_PREFIX
 APP_CREDENTIAL_OPERATION = "crew_api.app_credential"
 APP_CREDENTIAL_REFUSED = crew_api_scopes.APP_REFUSED
 #: The audit word for a route whose row admits the credential and which serves no app.
@@ -93,6 +94,10 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     # Not a ``.read``: the first call on a data home makes and keeps the instance id.
     "/v1/crew/info": "crew_api.info.resolve",
     "/v1/crew/bots": "crew_api.bots.list",
+    "/v1/crew/bots/{bot_id}/goals": "crew_api.bots.goals.read",
+    # Not a ``.read``: the handler opens a report through ``ArtifactStore.get``,
+    # which can write to the artifact's record.
+    "/v1/crew/bots/{bot_id}/reports": "crew_api.bots.reports.resolve",
 }
 
 #: The routes that serve an app credential, by their ``crew_api_scopes.ROUTES`` key.
@@ -104,6 +109,8 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("GET", "/v1/models"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
+        ("GET", "/v1/crew/bots/{bot_id}/goals"),
+        ("GET", "/v1/crew/bots/{bot_id}/reports"),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
     }

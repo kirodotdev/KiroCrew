@@ -49,11 +49,12 @@ const RemoteCrewsWindow = lazy(() => import('../../components/remoteCrewsWindow'
 const TeamCrewsSwitcher = lazy(() => import('../../components/TeamCrewsGroup'))
 
 /** The Crew switcher with Team Crews (the plain one until its code loads); an SSH
- *  pane's own bar lists the Remote Crews its window relays (lib/paneRelayCrews.ts). */
-function CrewSwitcher() {
+ *  pane's own bar lists the Remote Crews its window relays (lib/paneRelayCrews.ts).
+ *  `compact` makes its chips icon-only; an embedded pane's switcher keeps the full chip. */
+function CrewSwitcher({ compact = false }: { compact?: boolean }) {
   return !isEmbeddedPane() ? (
-    <Suspense fallback={<InstanceTabBar variant="inline" />}>
-      <TeamCrewsSwitcher variant="inline" />
+    <Suspense fallback={<InstanceTabBar variant="inline" compact={compact} />}>
+      <TeamCrewsSwitcher variant="inline" compact={compact} />
     </Suspense>
   ) : <InstanceTabBar variant="inline" />
 }
@@ -395,8 +396,10 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
         {mobileSingle && (
           <div data-testid="topbar-lead" className="relative h-full flex items-center gap-1.5 min-w-0">
             {/* The same switcher as the wide bar, so a note's Open on a Team Crew
-                (`?relay_crew=`) is read at every width. */}
-            {!paneForm && <CrewSwitcher />}
+                (`?relay_crew=`) is read at every width. On the Bots page its chips
+                are icon-only: that bar also holds the Bot's centred identity stack,
+                and a named chip pushes the drawer toggle under it. */}
+            {!paneForm && <CrewSwitcher compact={membersRoute} />}
             {!tabStripOnly && getTopBarWidgets().map(w => (
               <ErrorBoundary key={w.id} scope={`topbar-widget:${w.id}`} fallback={null}>
                 <w.component />

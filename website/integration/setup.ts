@@ -46,6 +46,17 @@ beforeEach(() => { __resetUploadQueueForTests() })
 // "page".
 beforeEach(() => { __resetReadGateForTests() })
 
+// The chat page's side panel health check (hooks/useSidePanelHealth) reads the
+// open panel's box SIDE_PANEL_HEALTH_DELAY_MS after it opens and closes a panel
+// with no size. happy-dom lays nothing out, so every open panel reads
+// `zero-size` and is closed about half a second in, and a test still waiting on
+// it (a lazy tab chunk on a loaded shard) finds it gone. The check is a no-op in
+// every file; its own spec unmocks it and gives each box its size by hand.
+vi.mock('../src/hooks/useSidePanelHealth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/hooks/useSidePanelHealth')>()),
+  useSidePanelHealth: () => {},
+}))
+
 // lottie-web registers a module-scoped `setInterval(checkReady, 100)` purely by
 // being IMPORTED (`readyStateCheckInterval` in the prebuilt player bundles). That
 // interval belongs to no AnimationItem, so neither `anim.destroy()` nor RTL

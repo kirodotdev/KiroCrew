@@ -102,6 +102,23 @@ def _bot_identities(cfg: KiroCrewConfig) -> dict[str, str | None]:
     return local_authorization.bot_identities(cfg)
 
 
+def _names(now_is: dict[str, str | None], grant_id: str | None) -> list[str]:
+    if grant_id is None:
+        return list(now_is)
+    # The grant's own order, so the order says nothing of any other Bot. A grant
+    # revoked or run out between token auth's check and this read has no Bot.
+    return local_authorization.gateway_local_authorization().bots_in_range(grant_id, now_is)
+
+
+def bot_names(cfg: KiroCrewConfig, grant_id: str | None) -> list[str]:
+    """The Bot names a caller may use: the ones this module's list gives that caller.
+
+    *grant_id* is the verified app credential's grant, or ``None`` for the machine
+    owner.
+    """
+    return _names(_bot_identities(cfg), grant_id)
+
+
 def _row(cfg: KiroCrewConfig, name: str, member_id: str | None) -> tuple[dict[str, Any], str, str]:
     """One ``Bot`` (status still idle), its thread key and its member id (empty when it
     has none). Reads that Bot's files.
@@ -134,12 +151,7 @@ def _read(
     """
     cfg = KiroCrewConfig.load()
     now_is = _bot_identities(cfg)
-    if grant_id is None:
-        ids = list(now_is)
-    else:
-        # The grant's own order, so the order says nothing of any other Bot. A grant
-        # revoked or run out between token auth's check and this read has no Bot.
-        ids = local_authorization.gateway_local_authorization().bots_in_range(grant_id, now_is)
+    ids = _names(now_is, grant_id)
     page, has_more = _page(ids, after, limit)
     return [_row(cfg, name, now_is.get(name)) for name in page], has_more
 

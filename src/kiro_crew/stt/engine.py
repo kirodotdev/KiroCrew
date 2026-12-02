@@ -445,8 +445,12 @@ def probe() -> Availability:
                 False,
                 CODE_NO_WHEEL,
                 f"no prebuilt speech recogniser for {platform.system()} "
-                f"{platform.machine()}; install a C++ toolchain and CMake, "
-                f"then reinstall it with {hint}",
+                f"{platform.machine()}. Pick Amazon Transcribe as the provider "
+                "(stt.provider), which sends the audio to AWS and bills your AWS "
+                "account, or turn speech-to-text off (stt.enabled). If Kiro Crew "
+                "was installed with pip rather than the desktop app, you can "
+                "instead install a C++ toolchain and CMake, then reinstall it "
+                f"with {hint}",
             )
         return Availability(
             False,

@@ -159,6 +159,7 @@ from kiro_crew.cron_service.schedule import (  # noqa: F401 -- re-exported
     is_valid_timezone,
     job_follows_host,
     job_zone_name,
+    never_fires,
     never_fires_warning,
     next_wake_secs,
     parse_time_string,
