@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Globe, RotateCw, ExternalLink, ArrowLeft, ArrowRight, Expand, Minimize, Smartphone, Monitor, Check, Crop, Info, Sparkles, ShieldCheck } from 'lucide-react'
+import { Globe, RotateCw, ExternalLink, ArrowLeft, ArrowRight, Expand, Minimize, Smartphone, Monitor, Check, Crop, Info, Sparkles, ShieldCheck, Lock } from 'lucide-react'
 
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
@@ -12,6 +12,10 @@ import { SettingRef } from './settingRef/SettingRef'
 import { api } from '../api/client'
 import { isScreenSnipSupported } from '../hooks/useScreenSnip'
 import { useIsMobile } from '../hooks/useIsMobile'
+import { useFoldCompanionShown } from '../lib/foldCompanion'
+import { useLockNote } from '../hooks/useLockNote'
+import { leadingEdge } from '../lib/layoutFormTransition'
+import { OverlayPortal } from './overlayRoot'
 import { useNativeBrowser } from '../hooks/useNativeBrowser'
 import { normalizeLocalOrigin, previewAllowsUrl, urlHostPort } from '../utils/localPreviewOrigins'
 import { sendErrorToChat } from '../utils/errorReport'
@@ -295,6 +299,27 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
   const device = DEVICE_PRESETS.find(d => d.id === deviceId) ?? DEVICE_PRESETS[0]
   const isDeviceSized = !!device.w
   const isMobile = useIsMobile()
+  // Beside a fold the panel's width is the segment's (lib/foldCompanion.ts),
+  // so expanding would change nothing: the toggle stays in its slot, locked and
+  // naming why (as the rail's toggle does), and still leaves a preview that was
+  // already expanded.
+  const foldHoldsWidth = useFoldCompanionShown()
+  const expandLocked = foldHoldsWidth && !expanded
+  // A tap on the locked toggle shows the reason below it (the rail's lock note).
+  const { note: expandLockNote, press: pressExpandLock, clear: clearExpandLock } = useLockNote(expandLocked)
+  const expandBtnRef = useRef<HTMLButtonElement>(null)
+  const [expandNoteAt, setExpandNoteAt] = useState<{ top: number; left?: number; right?: number } | null>(null)
+  useEffect(() => {
+    const el = expandBtnRef.current
+    if (!expandLockNote || !el) { setExpandNoteAt(null); return }
+    const b = el.getBoundingClientRect()
+    // Anchored to the button's trailing edge, so it opens toward the window's
+    // middle at full width: leftward from the right edge in a left-to-right
+    // document, rightward from the left edge in a right-to-left one.
+    setExpandNoteAt(leadingEdge() === 'left'
+      ? { top: b.bottom + 6, right: window.innerWidth - b.right }
+      : { top: b.bottom + 6, left: b.left })
+  }, [expandLockNote])
   // Gate the crop→chat snip on the actual capability it uses (getDisplayMedia)
   // and never on mobile. Gating on the real mechanism — rather than a macOS
   // guess — also avoids exposing a failing action on a Mac browser driving a
@@ -642,15 +667,35 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
         </div>
         {/* Expand toggle — a frequently used action, stays in the row. */}
         <button
+          ref={expandBtnRef}
           type="button"
-          onClick={toggleExpand}
-          className={`${iconBtn} ${expanded ? 'text-accent bg-accent-subtle hover:text-accent' : ''}`}
-          title={expanded ? i18nT('components.webPreviewPanel.exit_expanded_preview') : i18nT('components.webPreviewPanel.expand_preview_hide_nav_sessions')}
-          aria-label={expanded ? i18nT('components.webPreviewPanel.exit_expanded_preview') : i18nT('components.webPreviewPanel.expand_preview')}
-          aria-pressed={expanded}
+          onClick={expandLocked ? pressExpandLock : toggleExpand}
+          onBlur={clearExpandLock}
+          className={`${iconBtn} relative ${expanded ? 'text-accent bg-accent-subtle hover:text-accent' : ''} ${expandLocked ? 'text-muted cursor-not-allowed' : ''}`}
+          title={expandLocked ? i18nT('components.webPreviewPanel.unfold_to_expand_preview') : expanded ? i18nT('components.webPreviewPanel.exit_expanded_preview') : i18nT('components.webPreviewPanel.expand_preview_hide_nav_sessions')}
+          aria-label={expandLocked ? i18nT('components.webPreviewPanel.unfold_to_expand_preview') : expanded ? i18nT('components.webPreviewPanel.exit_expanded_preview') : i18nT('components.webPreviewPanel.expand_preview')}
+          aria-disabled={expandLocked || undefined}
+          aria-pressed={expandLocked ? undefined : expanded}
         >
           {expanded ? <Minimize size={14} /> : <Expand size={14} />}
+          {/* Locked: the rail's lock cue (railChrome), so the locked toggle does
+              not read as the idle one. The reason stays in the name and title. */}
+          {expandLocked && (
+            <span data-testid="preview-expand-locked-cue" aria-hidden="true" className="absolute -right-1 -bottom-1 flex items-center justify-center w-4 h-4 rounded-full bg-bg-elevated border border-border text-muted pointer-events-none">
+              <Lock size={9} />
+            </span>
+          )}
         </button>
+        {expandNoteAt && <OverlayPortal>
+          <div
+            data-testid="preview-expand-lock-note"
+            aria-hidden="true"
+            className="fixed w-max max-w-[16rem] px-3 py-1.5 rounded-md bg-card border border-border shadow-lg text-text text-sm font-medium whitespace-normal z-[9999] pointer-events-none"
+            style={expandNoteAt}
+          >
+            {i18nT('components.webPreviewPanel.unfold_to_expand_preview')}
+          </div>
+        </OverlayPortal>}
         {/* Divider */}
         <span aria-hidden="true" className="w-px h-5 bg-border shrink-0 mx-0.5" />
         {/* Device-size presets behind one trigger, so the row stays at 4 sibling

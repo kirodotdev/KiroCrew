@@ -234,6 +234,7 @@
     "resource_posture_tooltip_critical": "Memory is very low on this computer ({{gb}} GB free). Avoid heavy parallel work.",
     "resource_posture_tooltip_tight": "Memory is low on this computer ({{gb}} GB free). Heavy work may be slower.",
     "resource_tight": "Tight",
+    "sidebar_compact_while_folded": "Menu stays narrow while the screen is folded",
     "subagent_cap": "cap: {{cap}}",
     "show_fewer_apps": "Show fewer apps",
     "show_less": "Show less",
@@ -3761,6 +3762,7 @@
     "webPreviewPanel": {
       "exit_expanded_preview": "Collapse",
       "expand_preview": "Expand preview",
+      "unfold_to_expand_preview": "Unfold the screen to expand the preview",
       "expand_preview_hide_nav_sessions": "Expand (hide nav and sessions)",
       "responsive_desktop": "Responsive (desktop)",
       "can_t_preview_this_dashboard_here": "Can't preview this dashboard here",
