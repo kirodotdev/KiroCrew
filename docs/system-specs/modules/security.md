@@ -3849,8 +3849,9 @@ Security → Safety switches. While the setting is on,
 and the whole workspace folder) to the write tier, both for the file-edit gate and in
 `write_protected_home_paths()`. The gate reads the setting at each check (the live config
 snapshot, else a load), so no restart is needed; a config file that cannot be parsed keeps the
-fence on because the owner's choice cannot be established. A malformed `mcp` section is
-repaired to defaults as on main, so the other `mcp.*` settings behave exactly as before.
+fence on because the owner's choice cannot be established, and so does an `mcp` section that
+is not an object: it is kept and marked degraded until a restart
+(`validation._FAIL_CLOSED_PATHS`), and the other `mcp.*` settings read their defaults.
 The leaves stay in `_KIRO_CLI_WRITE_TIER_LEAVES`, which re-anchors a leaf under `KIRO_HOME`
 only when the leaf is in the list being built, so a `KIRO_HOME` move and a symlink below
 `$HOME` are covered while it is on, and nothing is added while it is off. Reads are unchanged (`kiro_cli_workspace_trust` reads the
