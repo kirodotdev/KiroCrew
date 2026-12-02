@@ -264,6 +264,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WindowsTreeOverflow,
         attributed_descendants,
         created_after,
+        pinned_descendants,
         process_descendant_identities,
         process_descendants,
     )
@@ -365,6 +366,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _raise_taskkill_error,
         _run_cleanup_shielded,
         _shares_own_process_group,
+        _signal_pinned_pid,
         kill_and_reap,
         kill_pid_async,
         kill_pid_pinned,
@@ -380,6 +382,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         terminate_and_reap,
         terminate_and_reap_sync,
         terminate_pids_pinned,
+        terminate_popen_tree_pinned,
     )
     from kiro_crew.platform_compat_links import (  # noqa: F401
         _FILE_ATTRIBUTE_REPARSE_POINT,
