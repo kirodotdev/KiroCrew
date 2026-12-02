@@ -6707,6 +6707,7 @@
       "pick_a_run_time": "Selecione a data e a hora de execução deste job",
       "days_of_week": "Dias da semana",
       "interval_count": "Quantidade do intervalo",
+      "interval_unrounded": "O intervalo salvo é {{interval}}. Aqui ele aparece arredondado, e salvar mantém {{interval}} a menos que você altere o intervalo.",
       "time_of_day": "Hora do dia",
       "days": "dias",
       "default": "Padrão",

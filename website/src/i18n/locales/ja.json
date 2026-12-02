@@ -6337,6 +6337,7 @@
       "pick_a_run_time": "このジョブを実行する日時を選択してください",
       "days_of_week": "曜日",
       "interval_count": "間隔の値",
+      "interval_unrounded": "保存されている間隔は {{interval}} です。ここでは丸めて表示されます。間隔を変更しない限り、保存しても {{interval}} のままです。",
       "time_of_day": "時刻",
       "days": "日",
       "default": "デフォルト",

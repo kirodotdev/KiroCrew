@@ -3903,6 +3903,7 @@
       "run_at": "Run date and time",
       "days_of_week": "Days of the week",
       "interval_count": "Interval amount",
+      "interval_unrounded": "The saved interval is {{interval}}. It is shown rounded here, and saving keeps {{interval}} unless you change the interval.",
       "time_of_day": "Time of day",
       "days": "days",
       "default": "Default",

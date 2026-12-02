@@ -6522,6 +6522,7 @@
       "pick_a_run_time": "Wähle Datum und Uhrzeit, zu der dieser Job ausgeführt wird",
       "days_of_week": "Wochentage",
       "interval_count": "Intervallwert",
+      "interval_unrounded": "Gespeichertes Intervall: {{interval}} (hier gerundet angezeigt). Beim Speichern bleibt es bei {{interval}}, solange du das Intervall nicht änderst.",
       "time_of_day": "Uhrzeit",
       "days": "Tage",
       "default": "Standard",

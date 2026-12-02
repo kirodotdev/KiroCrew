@@ -6707,6 +6707,7 @@
       "pick_a_run_time": "Selecciona la fecha y la hora en que se ejecutará este trabajo",
       "days_of_week": "Días de la semana",
       "interval_count": "Cantidad del intervalo",
+      "interval_unrounded": "El intervalo guardado es {{interval}}. Aquí se muestra redondeado, y al guardar se mantiene {{interval}} salvo que cambies el intervalo.",
       "time_of_day": "Hora del día",
       "days": "días",
       "default": "Predeterminado",
