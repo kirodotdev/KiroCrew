@@ -376,6 +376,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     teardown_hold_active,
     variant_from_row,
 )
+from kiro_crew.dashboard.crew_api_app_turn import grant_of as _grant_of
 from kiro_crew.dashboard.handlers import (
     MAX_PROMPT_BYTES,
     _find_prompt,
@@ -804,7 +805,7 @@ def _hands_off_queue_on_exit(
 
         card_mark = (
             card_send.card_turn(effective_session_key(slot))
-            if kwargs.get("_card_origin") is True
+            if kwargs.get("_card_origin") is True or _grant_of(slot)
             else None
         )
         if card_mark is not None:
@@ -1103,7 +1104,7 @@ async def _run_chat(
         _commands_off=_commands_off,
         _expansions_off=_expansions_off,
         _recovery_echo_owed=_recovery_echo_owed,
-        _card_origin=_card_origin,
+        _card_origin=_card_origin or bool(_grant_of(slot)),
         _prompt_on_channel=_prompt_on_channel,
         _mirror_reply_only=_mirror_reply_only,
         _slack_voice=_slack_voice,

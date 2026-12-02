@@ -2727,7 +2727,8 @@ once per live slot and before the provider is claimed
 the conductor) and each worker (a `template` record on `kirocrew-mate-worker`
 carrying the Bot's `member_id`), so a session restored, revived or resumed
 after a restart runs under the Bot's Permissions instead of asking for
-every tool. A worker opened by the conductor takes the record's mode at birth,
+every tool. A session that belongs to a local grant
+(`crew_api_app_turn.grant_of`) is not seeded. A worker opened by the conductor takes the record's mode at birth,
 not the thread's live grant, read once its own record is on disk
 (`crewmate_approval.seed_new_worker`), so a Profile change saved while the
 worker was being created still reaches it. The governance ceiling still decides each call

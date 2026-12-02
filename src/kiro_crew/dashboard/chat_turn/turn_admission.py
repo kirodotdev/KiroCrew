@@ -19,6 +19,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     tighten_live_slot_memory_mode,
 )
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
@@ -1725,10 +1726,15 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # after a grant went away clears any policy an earlier turn stored.
     state.sessions.set_approval_policy(
         session_key,
-        _persistable_session_policy(
-            slot,
-            state.is_yolo_active()
-            and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+        # A local grant's session stores none: its turn takes no auto-approval.
+        (
+            ""
+            if grant_of(slot)
+            else _persistable_session_policy(
+                slot,
+                state.is_yolo_active()
+                and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+            )
         ),
     )
 
