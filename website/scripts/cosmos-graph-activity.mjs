@@ -5,12 +5,26 @@
  * at its rank's moment and the best ten flash once, while the rest fade back
  * together. A hit is its own mark made bright: no size, shape or glow changes.
  * shortcut: the dev pre-bundle omits this transform; verify with a built preview
- * until Vite's pre-bundle supports the same hook.
+ * until Vite's pre-bundle supports the same hook. Without it kcInk is unread,
+ * so the tab passes the ink through cosmos.gl's own `pointOpacity` instead;
+ * cosmos.gl hands that to the ring shader too, so there the hover and focus
+ * ring follow the ink, and the links take their zoom's ink when it settles.
  */
 const MARKER = '// kiro-crew: graph activity'
-const UNIFORM_TYPES = '          kcClock: "vec4<f32>",\n          kcCentre: "vec4<f32>",\n          kcLight: "vec4<f32>",\n          kcSearch: "vec4<f32>"'
-const UNIFORM_DEFAULTS = '          kcClock: [0, 0, 0, 0],\n          kcCentre: [0, 0, 0, 0],\n          kcLight: [0, 0, 0, 0],\n          kcSearch: [0, 0, 0, -1]'
-const UNIFORM_READS = '      kcClock: t.kcActivity ? t.kcActivity.clock : [0, 0, 0, 0],\n      kcCentre: t.kcActivity ? t.kcActivity.centre : [0, 0, 0, 0],\n      kcLight: t.kcActivity ? t.kcActivity.light : [0, 0, 0, 0],\n      kcSearch: t.kcActivity ? t.kcActivity.search : [0, 0, 0, -1]'
+const UNIFORM_TYPES = '          kcClock: "vec4<f32>",\n          kcCentre: "vec4<f32>",\n          kcLight: "vec4<f32>",\n          kcSearch: "vec4<f32>",\n          kcInk: "f32"'
+const UNIFORM_DEFAULTS = '          kcClock: [0, 0, 0, 0],\n          kcCentre: [0, 0, 0, 0],\n          kcLight: [0, 0, 0, 0],\n          kcSearch: [0, 0, 0, -1],\n          kcInk: 1'
+const UNIFORM_READS = '      kcClock: t.kcActivity ? t.kcActivity.clock : [0, 0, 0, 0],\n      kcCentre: t.kcActivity ? t.kcActivity.centre : [0, 0, 0, 0],\n      kcLight: t.kcActivity ? t.kcActivity.light : [0, 0, 0, 0],\n      kcSearch: t.kcActivity ? t.kcActivity.search : [0, 0, 0, -1],\n      kcInk: t.kcActivity ? t.kcActivity.ink : 1'
+
+/**
+ * The memories view's ink (kcInk: one opacity for every dot at this zoom,
+ * graphView.ts `viewInk`), sent each frame with the camera. It scales the
+ * point's own alpha before the search and recall lights read that alpha, so
+ * a lit hit and a recall flash reach the same brightness at every zoom.
+ * cosmos.gl's `pointOpacity` would scale the lit result too.
+ */
+export const INK_GLSL = `
+  pointColor.a *= kcInk;
+`
 
 /** GLSL float literals. */
 const f = n => (Number.isInteger(n) ? n.toFixed(1) : String(n))
@@ -120,6 +134,18 @@ const REWRITES = [
   }
   setPointImageSizes(e) {
 `],
+  // A zoom recolours the links every frame: when the drawn links are the ones the colours
+  // are for, the one colour buffer goes to the GPU and a draw is asked for, without the
+  // whole data update `render()` runs. Otherwise the colours wait for the next `render()`.
+  ['  setLinkColors(e) {\n', `  setLinkColorsNow(colors) {
+    if (this._isDestroyed || !this.lines || this.isLinksUpdateNeeded || this.graph.linksNumber * 4 !== colors.length) { this.setLinkColors(colors); return false; }
+    this.graph.inputLinkColors = this.graph.linkColors = colors;
+    this.lines.updateColor();
+    this.requestRender();
+    return true;
+  }
+  setLinkColors(e) {
+`],
   // After each drawn frame (and each empty clear) the tab moves the names with the marks.
   ['x.end(), this.device.submit();', 'x.end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw();'],
   ['}).end(), this.device.submit()));', '}).end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw()));'],
@@ -130,10 +156,10 @@ const REWRITES = [
   // blocking pick serves nothing.
   ['this._longPressTimerId = void 0, !this._isDestroyed && (this.findHoveredItem(!0),', 'this._longPressTimerId = void 0, !this._isDestroyed && ((this.config.onContextMenu || this.config.onPointContextMenu || this.config.onLinkContextMenu || this.config.onBackgroundContextMenu) && this.findHoveredItem(!0),'],
   ['      return;\n    }\n    (o = (n = this.config).onClick) == null', '      return;\n    }\n    this._kcPickOnClick && (this._kcPickOnClick = !1, this.findHoveredItem(!0));\n    (o = (n = this.config).onClick) == null'],
-  ['  float animateStrokeWidths;\n} drawVertex;', '  float animateStrokeWidths;\n  vec4 kcClock;\n  vec4 kcCentre;\n  vec4 kcLight;\n  vec4 kcSearch;\n} drawVertex;'],
-  ['#define animateStrokeWidths drawVertex.animateStrokeWidths\n', '#define animateStrokeWidths drawVertex.animateStrokeWidths\n#define kcClock drawVertex.kcClock\n#define kcCentre drawVertex.kcCentre\n#define kcLight drawVertex.kcLight\n#define kcSearch drawVertex.kcSearch\n'],
-  ['uniform float animateStrokeWidths;\n', 'uniform float animateStrokeWidths;\nuniform vec4 kcClock;\nuniform vec4 kcCentre;\nuniform vec4 kcLight;\nuniform vec4 kcSearch;\n'],
-  ['    : resolveColor(targetColor, exit);\n', '    : resolveColor(targetColor, exit);\n' + SEARCH_GLSL + ACTIVITY_GLSL],
+  ['  float animateStrokeWidths;\n} drawVertex;', '  float animateStrokeWidths;\n  vec4 kcClock;\n  vec4 kcCentre;\n  vec4 kcLight;\n  vec4 kcSearch;\n  float kcInk;\n} drawVertex;'],
+  ['#define animateStrokeWidths drawVertex.animateStrokeWidths\n', '#define animateStrokeWidths drawVertex.animateStrokeWidths\n#define kcClock drawVertex.kcClock\n#define kcCentre drawVertex.kcCentre\n#define kcLight drawVertex.kcLight\n#define kcSearch drawVertex.kcSearch\n#define kcInk drawVertex.kcInk\n'],
+  ['uniform float animateStrokeWidths;\n', 'uniform float animateStrokeWidths;\nuniform vec4 kcClock;\nuniform vec4 kcCentre;\nuniform vec4 kcLight;\nuniform vec4 kcSearch;\nuniform float kcInk;\n'],
+  ['    : resolveColor(targetColor, exit);\n', '    : resolveColor(targetColor, exit);\n' + INK_GLSL + SEARCH_GLSL + ACTIVITY_GLSL],
   ['          animateStrokeWidths: "f32"\n', '          animateStrokeWidths: "f32",\n' + UNIFORM_TYPES + '\n'],
   ['          animateStrokeWidths: 0\n', '          animateStrokeWidths: 0,\n' + UNIFORM_DEFAULTS + '\n'],
   ['      animateStrokeWidths: this.shouldAnimateStrokeWidths ? 1 : 0\n', '      animateStrokeWidths: this.shouldAnimateStrokeWidths ? 1 : 0,\n' + UNIFORM_READS + '\n'],

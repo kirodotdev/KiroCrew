@@ -23,7 +23,7 @@ import { SearchModeSwitch } from './memoryPage/MemoryListParts'
 import type { KindTab, SearchMode } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
-  FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, NODE_BUDGET, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, inkAlpha, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, screenRectToBox, showsNodes, drawnInBox, DRAW_MARGIN, followOffset,
+  FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, NODE_BUDGET, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, viewInk, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, screenRectToBox, showsNodes, drawnInBox, DRAW_MARGIN, followOffset,
   morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, PAGE_ROWS, gridStep, tilesFor } from './memoryGraph/nodeCache'
@@ -60,8 +60,6 @@ const CLUSTER_MIN_PX = 7
 const CLUSTER_MAX_PX = 56
 /** Place replacement labels this long after the view stops moving. */
 const SETTLE_MS = 120
-/** A zoom resizes the marks at most this often; the settle sizes them exactly. */
-const PAINT_MS = 100
 /** Tiles that arrive within this long of each other join the drawing together. */
 const SWAP_MS = 250
 /** A re-read store moves its marks to their new places over this long. */
@@ -103,6 +101,8 @@ type Shown =
   | { mode: 'nodes'; items: GraphNodeRow[] }
 
 type Tile = { key: string; box: GraphBbox }
+/** cosmos.gl with this repo's patch (scripts/cosmos-graph-activity.mjs). */
+type PatchedGraph = CosmosGraph & { setLinkColorsNow: (colors: Float32Array) => boolean }
 
 /** A memory's dot size for the view: smallest with the whole store in view. */
 const dotPx = (view: View, size: Size, bounds: GraphBbox | undefined) => dotPxAt(zoomFromFit(view, size, bounds))
@@ -136,6 +136,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLDivElement>(null)
   const cosmosRef = useRef<CosmosGraph | null>(null)
+  /** cosmos.gl carries this repo's shader patch: false in the dev pre-bundle, which skips it. */
+  const patchedRef = useRef(false)
   const originRef = useRef<{ ox: number; oy: number } | null>(null)
   const viewRef = useRef<View>({ cx: 0, cy: 0, k: 1 })
   const sizeRef = useRef<Size>({ width: 800, height: MIN_CANVAS })
@@ -371,8 +373,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const allLinksRef = useRef<DrawnLink[]>([])
   /** The drawn links' colours: their cluster's colour, faint with the whole store
    *  in view and stronger zoomed in; a hovered or focused memory's own links lit
-   *  and the rest dimmed. */
-  const paintLinks = useCallback(() => {
+   *  and the rest dimmed. A zoom frame (`zoomFrame`) sends them with no
+   *  `render()`, which would run cosmos.gl's whole data update on every frame
+   *  and cut short a running motion; every other caller renders after. */
+  const paintLinks = useCallback((zoomFrame = false) => {
     const g = cosmosRef.current, colors = colorsRef.current
     if (!g || !colors) return
     const links = linksRef.current, shown = shownRef.current
@@ -396,7 +400,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // Written in place: a temporary array per link fed the garbage collector.
       rgba[i * 4] = rgb[0]; rgba[i * 4 + 1] = rgb[1]; rgba[i * 4 + 2] = rgb[2]; rgba[i * 4 + 3] = alpha
     })
-    g.setLinkColors(rgba)
+    // shortcut: the dev pre-bundle has no patched setLinkColorsNow, so a zoom frame
+    // there only stages the colours (cosmos.gl applies staged colours on its next
+    // render() alone) and the links take their new ink when the zoom settles
+    // (syncView's last settle step); a built page recolours them every frame.
+    if (zoomFrame && patchedRef.current) (g as unknown as PatchedGraph).setLinkColorsNow(rgba)
+    else g.setLinkColors(rgba)
   }, [])
 
   /** The box, zoom and level the drawn links were picked for, and from which links. */
@@ -430,13 +439,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     paintLinks()
   }, [paintLinks])
 
-  /** Each shown mark's size in CSS px at this zoom: a memory by its kind (and a
-   *  search match larger), a cluster about as wide on screen as it is. */
+  /** Each shown mark's size: a memory's factor for its kind, which the zoom's dot
+   *  size multiplies on the GPU (scaleMarks); a cluster in CSS px, about as wide
+   *  on screen as it is. */
   const sizesRef = useRef(new Float32Array())
-  const markSizes = useCallback((nodePx: number) => {
+  const markSizes = useCallback(() => {
     const shown = shownRef.current, k = viewRef.current.k
-    // One buffer per shown set: a zoom asks ten times a second, and a new array
-    // each time fed the garbage collector pauses of 100 ms and more.
+    // One buffer per shown set: a zoom over clusters asks every frame, and a new
+    // array each time fed the garbage collector.
     if (sizesRef.current.length !== shown.items.length) sizesRef.current = new Float32Array(shown.items.length)
     const sizes = sizesRef.current
     shown.items.forEach((item, i) => {
@@ -444,24 +454,43 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         // A soft disc about as wide on screen as the cluster, never a blob; larger while it holds a hit.
         const c = item as GraphCluster
         sizes[i] = Math.min(CLUSTER_MAX_PX, Math.max(CLUSTER_MIN_PX, Math.min(48, 2 * c.r * k)))
-      } else {
-        const node = item as GraphNodeRow
-        sizes[i] = nodePx * KIND_SIZE[node.kind]
-      }
+      } else sizes[i] = KIND_SIZE[(item as GraphNodeRow).kind]
     })
     return sizes
   }, [])
 
-  /** Colours and sizes of what is shown, for the current search and focus. */
+  /**
+   * Size and ink the marks for the camera, in the frame it moves. Memories take
+   * two uniforms: cosmos.gl's `pointSizeScale` (the zoom's dot size) and the
+   * patched shader's ink (viewInk), so a zoom sends no per-memory buffer. Each
+   * cluster's disc has its own clamped size, so the clusters view sends its
+   * sizes: one per topic, about sqrt(2n) for a store of n memories (some 1,400
+   * at a million). Without the shader patch (the dev pre-bundle) the stock
+   * `pointOpacity` carries the ink instead; with it `pointOpacity` stays 1, so
+   * the ink is never applied twice.
+   */
+  const scaleMarks = useCallback(() => {
+    const g = cosmosRef.current
+    if (!g) return
+    const nodes = shownRef.current.mode === 'nodes'
+    const nodePx = nodes ? dotPx(viewRef.current, sizeRef.current, boundsRef.current) : 1
+    // Each topic's dots ink a fixed share of its disc on screen: light where they pile up, solid once zoomed in.
+    const ink = nodes ? viewInk(clustersRef.current, nodePx, viewRef.current.k) : 1
+    if (activityRef.current) activityRef.current.uniforms.ink = ink
+    // In the dev pre-bundle the hover and focus ring follow this ink too: cosmos.gl
+    // hands `pointOpacity` to the ring shader as well.
+    const opacity = patchedRef.current ? 1 : ink
+    // cosmos.gl compares its whole config on each call: skip it when nothing changed.
+    if (g.config.pointSizeScale !== nodePx || g.config.pointOpacity !== opacity) g.setConfigPartial({ pointSizeScale: nodePx, pointOpacity: opacity })
+    if (!nodes) g.setPointSizes(markSizes())
+  }, [markSizes])
+
+  /** Colours, sizes and shapes of what is shown, for the theme, search and focus. */
   const paint = useCallback(() => {
     const g = cosmosRef.current, colors = colorsRef.current
     if (!g || !colors) return
     const shown = shownRef.current, n = shown.items.length
-    const nodePx = dotPx(viewRef.current, sizeRef.current, boundsRef.current), k = viewRef.current.k
     const topic = topicColors(clustersRef.current, boundsRef.current, colors.dark).dot
-    const byId = new Map(clustersRef.current.map(c => [c.id, c]))
-    // Each cluster's dots ink a fixed share of its disc on screen: light where they pile up, solid once zoomed in.
-    const ink = new Map(clustersRef.current.map(c => [c.id, inkAlpha(c.count, nodePx, c.r * k)]))
     const rgba = new Float32Array(n * 4), shapes = new Float32Array(n)
     shown.items.forEach((item, i) => {
       let mark: Mark
@@ -472,32 +501,35 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       } else {
         const node = item as GraphNodeRow
         shapes[i] = KIND_SHAPE[node.kind]
-        const share = byId.has(node.cluster) ? ink.get(node.cluster)! : 1
-        // An experience fades with recall's weight for it; facts and lessons do not.
+        // An experience fades with recall's weight for it; facts and lessons do
+        // not. The zoom's ink multiplies this in the shader (scaleMarks).
         mark = {
           rgb: topic.get(node.cluster) ?? colors.unclustered,
-          alpha: share * (node.kind === 'episode' ? Math.max(MIN_ALPHA, Math.min(1, node.weight)) : 1),
+          alpha: node.kind === 'episode' ? Math.max(MIN_ALPHA, Math.min(1, node.weight)) : 1,
           px: 0,
         }
       }
       rgba[i * 4] = mark.rgb[0]; rgba[i * 4 + 1] = mark.rgb[1]; rgba[i * 4 + 2] = mark.rgb[2]; rgba[i * 4 + 3] = mark.alpha
     })
     g.setPointColors(rgba)
-    g.setPointSizes(markSizes(nodePx))
+    // A cluster's size follows the zoom: scaleMarks sends it.
+    if (shown.mode === 'nodes') g.setPointSizes(markSizes())
+    scaleMarks()
     g.setPointShapes(shapes)
     const focusIndex = shown.mode === 'nodes' && focusRef.current ? shown.items.findIndex(x => (x as GraphNodeRow).id === focusRef.current) : -1
     g.setConfigPartial({ focusedPointIndex: focusIndex >= 0 ? focusIndex : undefined })
     paintLinks()
-  }, [markSizes, paintLinks])
+  }, [markSizes, paintLinks, scaleMarks])
 
   /**
    * Show clusters or nodes for the current view. Entering the node view opens
    * each cluster: its nodes start at the cluster's centre and move to their own
-   * places (instant with reduced motion).
+   * places (instant with reduced motion). True when it drew a new set: it then
+   * painted, sized and rendered it itself.
    */
-  const refreshShown = useCallback((reason: 'camera' | 'tiles' | 'reset' = 'reset') => {
+  const refreshShown = useCallback((reason: 'camera' | 'tiles' | 'reset' = 'reset'): boolean => {
     const g = cosmosRef.current
-    if (!g) return
+    if (!g) return false
     const before = shownRef.current
     // Clusters stay until the view's tiles are in, so a cold open never blanks the
     // canvas and the nodes open out of their cluster when they arrive. Zoomed in past
@@ -511,7 +543,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // picture stays until every tile in view is back, so the graph never shows
     // a few tiles of the whole; then each mark moves from where it was.
     const hold = holdRef.current
-    if (hold && performance.now() - hold.at < HOLD_MAX_MS && nodeLevel && before.mode === 'nodes' && !tiles.tiles.every(cached)) return
+    if (hold && performance.now() - hold.at < HOLD_MAX_MS && nodeLevel && before.mode === 'nodes' && !tiles.tiles.every(cached)) return false
     holdRef.current = null
     // Lights index the drawn memories of one build: another build's marks start dark.
     const newBuild = drawnLayoutRef.current !== undefined && drawnLayoutRef.current !== layoutRef.current
@@ -523,7 +555,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // decided once after the settle, so the picture never flips under the finger.
     const moving = handHeld.current || performance.now() - handMovedAt.current < SETTLE_MS
     if (moving && before.items.length > 0) {
-      if (before.mode === 'clusters' && wantNodes) return
+      if (before.mode === 'clusters' && wantNodes) return false
       if (before.mode === 'nodes') wantNodes = true
     }
     let next: Shown
@@ -545,8 +577,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // A released hold always redraws: the re-read rows may carry new labels under the same ids.
     if (reason === 'camera' && !hold && keepActivity && next.items.length === before.items.length && next.items.every((n, i) => n.id === before.items[i].id)) {
       // Keep the array, link tables and GPU positions for an unchanged camera pick.
-      if (lastK.current !== viewRef.current.k || zoomDirty.current) { paint(); g.render(0, 0) }
-      return
+      return false
     }
     shownRef.current = next
     if (!keepActivity && (newBuild || next.items !== before.items)) activityRef.current?.reset()
@@ -592,6 +623,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     }
     // The names are picked again at the settle; until then they ride the camera.
     if (!moving) placeOverlay()
+    return true
   }, [clusters, paint, pickLinks, placeOverlay])
 
   // ---- fetching nodes for the view -------------------------------------------
@@ -688,9 +720,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const settleRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const hoverShownRef = useRef(false)
   const lastK = useRef(0)
-  const paintedAt = useRef(0)
-  /** A zoom moved past the last repaint: the settle repaints. */
-  const zoomDirty = useRef(false)
   /** The canvas holds clusters far outside the view: all of them with the view
    *  zoomed in past the store's edge, or a set picked two zoom steps further out. */
   const drawsTooMuch = useCallback(() => {
@@ -710,16 +739,20 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const nodesShown = shownRef.current.mode === 'nodes'
     // A view that left the memories handed to the canvas picks them again at once.
     const outgrown = (nodesNow || (handMoving && nodesShown)) && drawnBox !== null && !contains(drawnBox.box, visibleBox(viewRef.current, sizeRef.current))
-    if ((!handMoving && nodesShown !== nodesNow) || outgrown) refreshShown('camera')
-    else if (lastK.current !== viewRef.current.k) {
-      // Dots and cluster discs are sized and inked by zoom, so a zoom repaints them; a
-      // pan does not. Repainting tens of thousands of marks every frame of a zoom
-      // costs the frame on a phone, so a zoom repaints at most every PAINT_MS and once
-      // more when it settles; between repaints the camera still moves every frame.
-      // Sizes and ink change together, so the look never jumps when the zoom stops.
-      const now = performance.now()
-      if (now - paintedAt.current >= PAINT_MS) { paintedAt.current = now; paint(); cosmosRef.current?.render(0, 0) }
-      zoomDirty.current = true
+    // A new set drawn here is painted, sized and rendered by refreshShown itself; painting
+    // or rendering it again would cut short the motion that opens clusters into memories.
+    const drew = ((!handMoving && nodesShown !== nodesNow) || outgrown) && refreshShown('camera')
+    if (!drew && lastK.current !== viewRef.current.k) {
+      // Dots, cluster discs and links are sized and inked by zoom, in the frame the
+      // camera moves; a pan changes none of them. In the memories view no zoom frame
+      // calls render(), on any build: memories take uniforms and the links one colour
+      // buffer (at most LINK_BUDGET plus the topic links, about 0.7 ms for 6,000 on a
+      // desktop). A repaint every 100 ms would step a link's alpha by up to 0.034 on a
+      // 1.6x press (8.6 levels at full contrast). The clusters view renders, for its
+      // disc sizes: one mark per topic.
+      scaleMarks()
+      if (shownRef.current.mode === 'clusters') cosmosRef.current?.render(0, 0)
+      else paintLinks(true)
     }
     lastK.current = viewRef.current.k
     if (hoverShownRef.current) { hoverShownRef.current = false; setHover(null) }
@@ -731,8 +764,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // The level a hand pan or zoom held is decided now: clusters open, or memories close.
       () => { if ((shownRef.current.mode === 'nodes') !== (wholeRef.current || showsNodes(viewRef.current, sizeRef.current, clusters))) refreshShown() },
       // Zoomed in well past the drawn set: hand the canvas fewer memories.
-      () => { if (shownRef.current.mode === 'nodes' && drawsTooMuch()) { refreshShown('camera'); zoomDirty.current = false } },
-      () => { if (zoomDirty.current) { zoomDirty.current = false; paint(); cosmosRef.current?.render(0, 0) } },
+      () => { if (shownRef.current.mode === 'nodes' && drawsTooMuch()) refreshShown('camera') },
       () => placeOverlay(true),
       () => { pickLinks(true); cosmosRef.current?.render(0, 0) },
     ]
@@ -740,7 +772,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // A hand still down holds the names where they are: lifting it settles the view.
     settleRef.current = setTimeout(() => { if (!handHeld.current) next() }, SETTLE_MS)
     fetchVisible()
-  }, [applyView, clusters, drawsTooMuch, fetchVisible, paint, pickLinks, placeOverlay, refreshShown])
+  }, [applyView, clusters, drawsTooMuch, fetchVisible, paintLinks, pickLinks, placeOverlay, refreshShown, scaleMarks])
   const viewChanged = useCallback(() => {
     if (frameRef.current !== null) return
     frameRef.current = requestAnimationFrame(() => { frameRef.current = null; syncView() })
@@ -941,6 +973,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       return
     }
     cosmosRef.current = g
+    patchedRef.current = typeof (g as Partial<PatchedGraph>).setLinkColorsNow === 'function'
     // The tab's gestures are the camera's only owner; cosmos.gl's own d3-zoom
     // would pan from a stale transform on a touch or a press over a point.
     silenceCosmosZoom(g)

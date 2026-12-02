@@ -83,6 +83,7 @@ const cosmos = vi.hoisted(() => {
     linkColors = new Float32Array()
     setLinks(l: Float32Array) { this.links = l }
     setLinkColors(c: Float32Array) { this.linkColors = c }
+    setLinkColorsNow(c: Float32Array) { this.linkColors = c; return true }
     setLinkWidths() {}
     imageIndices = new Float32Array()
     imageSizes = new Float32Array()
@@ -128,7 +129,8 @@ import { api } from '../api/client'
 import MemoryGraphTab, { MOTION_MS, SEARCH_DEBOUNCE_MS } from '../pages/overview/MemoryGraphTab'
 import { ActivityRunner } from '../pages/overview/memoryGraph/graphActivityRunner'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
-import { NODE_BUDGET } from '../pages/overview/memoryGraph/graphView'
+import { NODE_BUDGET, dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
+import { KIND_SIZE } from '../pages/overview/memoryGraph/graphColors'
 import { SEARCH_DIM_MS, SEARCH_EXIT_MS } from '../pages/overview/memoryGraph/graphSearchLight'
 import { NodeCache, PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 
@@ -156,7 +158,7 @@ const graph = () => cosmos.instances.at(-1)!
  * A loaded coverage worker can take longer than RTL's default second for that.
  */
 const LAZY_INIT = { timeout: 5000 }
-/** The canvas once the visible nodes are drawn. */
+/** The canvas once exactly `n` marks are drawn: overview query, dynamic graph import, tile read, timed swap. */
 async function drawn(n = NODES.length) {
   await waitFor(() => expect(graph().positions.length).toBe(n * 2), LAZY_INIT)
   return graph()
@@ -1470,21 +1472,6 @@ describe('the memory graph over every memory', () => {
     await waitFor(() => expect([...graph().positions]).toEqual([5, 5, 10, 8]))
   })
 
-  it('resizes and recolours the marks together during a zoom, and once more when it settles', async () => {
-    motion.reduced = true
-    renderTab()
-    const g = await drawn()
-    const clock = cameraClock()
-    const colours = g.colorUploads, sizes = g.sizeUploads, k0 = g.view.k
-    fireEvent.keyDown(screen.getByTestId('memory-graph-canvas'), { key: '-' })
-    await clock.frame(16)
-    expect(g.view.k).toBeLessThan(k0)
-    expect(g.sizeUploads).toBeGreaterThan(sizes)
-    expect(g.colorUploads).toBe(colours + 1)
-    await clock.settle()
-    expect(g.colorUploads).toBe(colours + 2)
-  })
-
   it('keeps every drawn memory on the canvas through a pan and a zoom, reading nothing again', async () => {
     renderTab()
     const g = await drawn()
@@ -1848,31 +1835,6 @@ describe('the memory graph over every memory', () => {
     }
   })
 
-  it('inks the marks as it sizes them through a zoom, so the look does not jump when it stops', async () => {
-    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), clusters: [{ id: 0, x: 0, y: 0, r: 0.3, count: 3, label: 'topic' }] } as never)
-    renderTab()
-    const g = await drawn()
-    const clock = cameraClock()
-    for (let i = 0; i < 10; i++) await clock.frame(16)
-    // The facts' ink share: the most solid mark drawn.
-    const ink = () => Math.max(...[...g.colors].filter((_, i) => i % 4 === 3))
-    const start = ink(), uploads = g.colorUploads, k = g.view.k
-    // Three button zooms, frames PAINT_MS apart, each past the camera's ease, and
-    // all shorter than a settle apart: one zoom that has not stopped.
-    for (let z = 0; z < 3; z++) {
-      fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-      for (let i = 0; i < 3; i++) await clock.frame(100)
-    }
-    expect(g.view.k).toBeCloseTo(k * 1.6 ** 3, 3)
-    // Mid-move the colours already follow the zoom, not only the sizes.
-    expect(g.colorUploads).toBeGreaterThan(uploads)
-    const during = ink()
-    expect(during).toBeGreaterThan(start)
-    await clock.settle()
-    for (let i = 0; i < 10; i++) await clock.frame(16)
-    expect(ink()).toBeCloseTo(during, 5)
-  })
-
   it('holds clusters or memories for a whole pinch, either way, and decides once it settles', async () => {
     // Above the node budget with the whole store in view, under it zoomed in.
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(75000) as never)
@@ -1913,15 +1875,95 @@ describe('the memory graph over every memory', () => {
     for (let i = 0; i < 20; i++) await clock.frame(16)
     expect(g.positions.length).toBe(2)
   })
+})
+
+describe('the dots and links follow the camera in the frame it moves', () => {
+  /** The memories view's ink, which the patched shader multiplies into each dot's alpha. */
+  const inkOf = (g: FakeGraph) => (g.config.kcActivity as { ink: number }).ink
+  /** A topic whose dots ink between the clamps from one zoom step out to one in. */
+  const INKED = { id: 0, x: 0, y: 0, r: Math.sqrt(0.75), count: 3, label: 'topic' }
+  /** The dot size and ink at camera scale `k`, on the test canvas (800 by 420) over overview()'s bounds. */
+  const scaleAt = (k: number) => {
+    const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, [-60, -60, 60, 60]))
+    return { px, ink: viewInk([INKED], px, k) }
+  }
+
+  it.each(['Zoom in', 'Zoom out'])('sizes and inks the dots for the new zoom in the frame one %s press jumps the camera, under reduced motion', async button => {
+    motion.reduced = true
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), clusters: [INKED] } as never)
+    renderTab()
+    const g = await drawn() // all three memories (six coordinates), not the cluster drawn before the tile read
+    const clock = cameraClock()
+    const k0 = g.view.k, colours = g.colorUploads, sizes = g.sizeUploads
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    await clock.frame(16)
+    expect(g.view.k).toBeCloseTo(button === 'Zoom in' ? k0 * 1.6 : k0 / 1.6, 5)
+    expect([g.config.pointSizeScale, inkOf(g)]).toEqual(Object.values(scaleAt(g.view.k)))
+    expect(inkOf(g)).not.toBe(scaleAt(k0).ink)
+    expect([g.colorUploads, g.sizeUploads]).toEqual([colours, sizes])
+  })
+
+  it('sizes and inks the dots and recolours the links with the camera on every frame of a zoom, sending no per-memory buffer', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), clusters: [INKED] } as never)
+    renderTab()
+    const g = await drawn() // all three memories (six coordinates), not the cluster drawn before the tile read
+    const clock = cameraClock()
+    for (let i = 0; i < 10; i++) await clock.frame(16)
+    const colours = g.colorUploads, sizes = g.sizeUploads, start = inkOf(g)
+    for (const button of ['Zoom in', 'Zoom out']) {
+      fireEvent.click(screen.getByRole('button', { name: button }))
+      for (let i = 0; i < 20; i++) {
+        const k = g.view.k, links = g.linkColors
+        await clock.frame(16)
+        // Each frame the camera moves, the dot size and ink are the ones for its zoom, and the links are recoloured.
+        expect([g.config.pointSizeScale, inkOf(g)]).toEqual(Object.values(scaleAt(g.view.k)))
+        if (g.view.k !== k) expect(g.linkColors).not.toBe(links)
+      }
+      if (button === 'Zoom in') expect(inkOf(g)).toBeGreaterThan(start)
+    }
+    expect([g.colorUploads, g.sizeUploads]).toEqual([colours, sizes])
+    // The buffers hold the per-kind size factor and the per-memory alpha only.
+    NODES.forEach((n, i) => expect(g.sizes[i]).toBeCloseTo(KIND_SIZE[n.kind], 6))
+    expect(alphaOf(g, 'aa')).toBe(1)
+  })
+
+  it('sizes each topic disc on every frame of a zoom over the clusters view, at full ink', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(75000), clusters: [{ id: 0, x: 0, y: 0, r: 5, count: 75000, label: 'topic' }] } as never)
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
+    renderTab()
+    const g = await drawn(1) // the one cluster (two coordinates): its tile read never answers
+    const clock = cameraClock()
+    for (let i = 0; i < 10; i++) await clock.frame(16)
+    const colours = g.colorUploads, disc = g.sizes[0]
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
+    for (let i = 0; i < 20; i++) {
+      const sizes = g.sizeUploads, k = g.view.k
+      await clock.frame(16)
+      if (g.view.k !== k) expect(g.sizeUploads).toBe(sizes + 1)
+    }
+    expect(g.sizes[0]).toBeLessThan(disc)
+    expect([g.config.pointSizeScale, inkOf(g), g.colorUploads]).toEqual([1, 1, colours])
+  })
+
+  it('repaints the marks for a theme switch and a kind filter', async () => {
+    renderTab()
+    const g = await drawn()
+    const colours = g.colorUploads
+    act(() => { document.documentElement.setAttribute('data-theme', 'dark') })
+    onTestFinished(() => document.documentElement.removeAttribute('data-theme'))
+    await waitFor(() => expect(g.colorUploads).toBe(colours + 1))
+    fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
+    await waitFor(() => expect(g.colorUploads).toBeGreaterThan(colours + 1), LAZY_INIT)
+  })
 
   it('draws a crowded cluster light with the whole store in view and more solid zoomed in', async () => {
     motion.reduced = true
     vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), clusters: [{ id: 0, x: 0, y: 0, r: 0.3, count: 3, label: 'topic' }] } as never)
     renderTab()
     const g = await drawn()
-    const crowded = alphaOf(g, 'aa')
+    const crowded = inkOf(g)
     expect(crowded).toBeLessThan(0.5)
     for (let i = 0; i < 5; i++) fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    await waitFor(() => expect(alphaOf(g, 'aa')).toBeGreaterThan(crowded))
+    await waitFor(() => expect(inkOf(g)).toBeGreaterThan(crowded))
   })
 })

@@ -7,7 +7,9 @@ import { SEARCH_DIM_MS, SEARCH_EXIT_MS, SEARCH_PULSE_MS, SEARCH_RISE_MS, SEARCH_
 export const LIT_GROWTH = 0.12
 export const LINK_BOW = 0.15
 export const MEMORY_ACTIVITY_EVENT = 'mc:memory-activity'
-export type ActivityUniforms = { clock: number[]; centre: number[]; light: number[]; search: number[] }
+/** Read by the patched point shader each draw (scripts/cosmos-graph-activity.mjs);
+ *  `ink` is the memories view's dot opacity, which the tab sets with the camera. */
+export type ActivityUniforms = { clock: number[]; centre: number[]; light: number[]; search: number[]; ink: number }
 export type ActivityFrame = { store: string; kind: string; ids: string[]; ts: number; layout?: string; clusters?: Record<string, number> }
 export type RunnerDeps = {
   graph: () => CosmosGraph | null
@@ -19,7 +21,7 @@ export type RunnerDeps = {
 const UPLOAD_TRIES = 3
 
 export class ActivityRunner {
-  readonly uniforms: ActivityUniforms = { clock: [0, 0, 0, 0], centre: [0, 0, LIT_GROWTH, 0], light: [0, 0, 0, 0], search: [0, 0, 0, -1] }
+  readonly uniforms: ActivityUniforms = { clock: [0, 0, 0, 0], centre: [0, 0, LIT_GROWTH, 0], light: [0, 0, 0, 0], search: [0, 0, 0, -1], ink: 1 }
   /** The lit search, and when clearing it began (null while it holds). */
   private search: SearchPlan | null = null
   private searchExit: number | null = null
