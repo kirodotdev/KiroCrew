@@ -236,6 +236,7 @@ _FLOOR_PARTS = (
     "conftest_floor_reporting",
     "conftest_floor_git",
     "conftest_floor_read_budget",
+    "conftest_floor_facades",
 )
 
 
@@ -473,6 +474,11 @@ from conftest_floor_read_budget import (  # noqa: E402,F401 -- bound for pytest 
 
 if _READ_BUDGET_RAISE:
     from conftest_floor_read_budget import _crew_log_read_budget_check  # noqa: E402,F401
+
+# Every mirrored facade imported once per worker, before any test can patch a source name.
+from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
+    _preimport_mirrored_facades,
+)
 
 
 @floor_guard

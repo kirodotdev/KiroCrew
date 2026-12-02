@@ -1190,3 +1190,179 @@ async def test_a_hand_picked_chrome_still_fails_with_the_reason(
         await sup.ensure()
     assert used == ["user_chrome"]
     assert sup.status()["browser"]["kind"] == "user_chrome"
+
+
+# ── "Automatic" on Windows tries Edge before Kiro's Chromium ──
+
+
+def _win_auto_sup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    edge: bool,
+    live: set[str],
+    choice: str = "auto",
+    chromium_present: bool = True,
+    key: str = "win32",
+    chrome: bool = True,
+) -> tuple[HarnessSupervisor, list[str], set[str]]:
+    """A display host with Chrome and Edge, each unless turned off.
+
+    *live* names the browsers with a live port. *key* is the platform the discovery
+    sees. Returns the supervisor, the browsers each start used, and *live* itself so a
+    test can turn a browser's debugging on later.
+    """
+    discover = supervisor.discover
+    chromium = supervisor.install.chromium
+    profiles = {"user_chrome": tmp_path / "chrome-profile", "edge": tmp_path / "edge-profile"}
+    for profile in profiles.values():
+        profile.mkdir()
+    facts = discover.HostFacts(
+        chrome=tmp_path / "chrome.exe" if chrome else None,
+        chrome_profile=profiles["user_chrome"] if chrome else None,
+        edge=tmp_path / "msedge.exe" if edge else None,
+        edge_profile=profiles["edge"] if edge else None,
+    )
+    monkeypatch.setattr(discover, "probe_host", lambda *a, **kw: facts)
+    real_key = discover.platform_key
+    monkeypatch.setattr(
+        discover, "platform_key", lambda system=None: key if system is None else real_key(system)
+    )
+    exe = tmp_path / "kiro-chrome" if chromium_present else None
+    monkeypatch.setattr(
+        supervisor.install,
+        "install_state",
+        lambda home: supervisor.install.InstallState(
+            prefix=home,
+            installed=True,
+            version=HARNESS_VERSION,
+            python=Path(sys.executable),
+            chromium=chromium.ChromiumState(
+                chromium.CHROMIUM_VERSION, "win64", exe is not None, exe, chromium.BUILD_FULL
+            ),
+        ),
+    )
+    sup = HarnessSupervisor(tmp_path / "h", config_reader=lambda: {"choice": choice})
+    monkeypatch.setattr(sup, "runtime_dir", lambda: tmp_path / "h" / "run")
+
+    async def devtools(profile: Path) -> str | None:
+        kind = next(k for k, p in profiles.items() if p == profile)
+        return f"ws://127.0.0.1:1/devtools/browser/{kind}" if kind in live else None
+
+    monkeypatch.setattr(supervisor, "_devtools_ws_url", devtools)
+    used: list[str] = []
+    real_launch = sup._launch_chromium
+    real_user_url = sup._user_browser_ws_url
+
+    async def launch(choice_: Any, state: Any) -> Any:
+        used.append(f"kiro_chromium headless={choice_.headless}")
+        if state.chromium.executable is None:
+            return await real_launch(choice_, state)
+        raise supervisor.BrowserUnavailable("stop after the launch was chosen")
+
+    async def user_url(choice_: Any) -> str:
+        used.append(choice_.kind)
+        await real_user_url(choice_)
+        raise supervisor.BrowserUnavailable("stop after the connect was chosen")
+
+    monkeypatch.setattr(sup, "_launch_chromium", launch)
+    monkeypatch.setattr(sup, "_user_browser_ws_url", user_url)
+    return sup, used, live
+
+
+@pytest.mark.asyncio
+async def test_automatic_on_windows_uses_edge_when_chrome_remote_debugging_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sup, used, live = _win_auto_sup(tmp_path, monkeypatch, edge=True, live={"edge"})
+    assert sup.status()["browser"]["kind"] == "user_chrome"
+    with pytest.raises(supervisor.BrowserUnavailable, match="connect was chosen"):
+        await sup.ensure()
+    assert used == ["edge"]
+    # No browser is held after the stub stops the start: status re-picks, and must
+    # name the browser the start used, not Chrome and not Kiro's Chromium.
+    assert sup.status()["browser"] == {"kind": "edge", "headless": False}
+    # Chrome's remote debugging turned on: the next start goes back to Chrome.
+    live.add("user_chrome")
+    with pytest.raises(supervisor.BrowserUnavailable, match="connect was chosen"):
+        await sup.ensure()
+    assert used[-1] == "user_chrome"
+    assert sup.status()["browser"]["kind"] == "user_chrome"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("edge", "chrome"),
+    [(True, True), (False, True), (True, False)],
+    ids=["edge-off", "no-edge", "edge-only-off"],
+)
+async def test_automatic_on_windows_uses_kiro_chromium_when_edge_cannot_connect_either(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edge: bool, chrome: bool
+) -> None:
+    sup, used, _ = _win_auto_sup(tmp_path, monkeypatch, edge=edge, live=set(), chrome=chrome)
+    with pytest.raises(supervisor.BrowserUnavailable, match="launch was chosen"):
+        await sup.ensure()
+    assert used == ["kiro_chromium headless=False"]
+    assert sup.status()["browser"] == {"kind": "kiro_chromium", "headless": False}
+
+
+@pytest.mark.asyncio
+async def test_automatic_on_windows_with_edge_off_still_offers_the_chromium_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sup, used, _ = _win_auto_sup(
+        tmp_path, monkeypatch, edge=True, live=set(), chromium_present=False
+    )
+    with pytest.raises(supervisor.BrowserUnavailable, match="switched to its own Chromium"):
+        await sup.ensure()
+    assert used == ["kiro_chromium headless=False"]
+    status = sup.status()
+    assert status["browser"]["kind"] == "kiro_chromium"
+    assert status["chromium"]["present"] is False
+    assert "Install" in status["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("choice", "live", "expected", "stop"),
+    [
+        ("user_chrome", {"edge"}, "user_chrome", "Chrome is not accepting"),
+        ("auto", {"user_chrome", "edge"}, "user_chrome", "connect was chosen"),
+    ],
+    ids=["hand-picked-chrome-fails", "chrome-live-wins"],
+)
+async def test_windows_chrome_rows_are_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    choice: str,
+    live: set[str],
+    expected: str,
+    stop: str,
+) -> None:
+    sup, used, _ = _win_auto_sup(tmp_path, monkeypatch, edge=True, live=live, choice=choice)
+    with pytest.raises(supervisor.BrowserUnavailable, match=stop):
+        await sup.ensure()
+    assert used == [expected]
+    assert sup.status()["browser"]["kind"] == expected
+
+
+@pytest.mark.asyncio
+async def test_windows_edge_only_still_picks_edge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sup, used, _ = _win_auto_sup(tmp_path, monkeypatch, edge=True, live={"edge"}, chrome=False)
+    with pytest.raises(supervisor.BrowserUnavailable, match="connect was chosen"):
+        await sup.ensure()
+    assert used == ["edge"]
+    assert sup.status()["browser"]["kind"] == "edge"
+
+
+@pytest.mark.asyncio
+async def test_automatic_off_windows_never_tries_edge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sup, used, _ = _win_auto_sup(tmp_path, monkeypatch, edge=True, live={"edge"}, key="linux")
+    with pytest.raises(supervisor.BrowserUnavailable, match="launch was chosen"):
+        await sup.ensure()
+    assert used == ["kiro_chromium headless=False"]
+    assert sup.status()["browser"]["kind"] == "kiro_chromium"

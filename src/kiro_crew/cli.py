@@ -771,6 +771,15 @@ def main() -> None:
     if args.command == "gateway":
         _refuse_unpersistable_data_home()
         live_target_exec = maybe_reexec(sys.argv[1:])
+        # numpy sizes its BLAS pool when it loads: one thread per core, each
+        # spinning after every product the gateway's vector scoring runs. Load
+        # it here with a one-thread pool, in the image that will serve, before
+        # the dispatch below imports it and before this process has a second
+        # thread or a child. Not an environment default like the mcp-* one
+        # above: the gateway's children would inherit it.
+        from kiro_crew.numpy_blas_pool import load_numpy_single_threaded
+
+        load_numpy_single_threaded()
 
     # ``gateway --seed <fixture>`` runs BEFORE ``KiroCrewConfig.load()`` and the
     # file-log handler: both call ``config_dir()``, which ``mkdir``s $KIROCREW_HOME
