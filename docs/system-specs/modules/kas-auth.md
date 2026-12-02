@@ -405,9 +405,9 @@ An Identity Center start URL is canonicalized before `StartDeviceAuthorization`
 `normalize_start_url`, so the vault and a cloud target record the same string): a
 missing `https://` is added and a `#/...` fragment is dropped, because SSO-OIDC
 answers `Invalid start url provided` to `<org>.awsapps.com/start`. A missing path
-becomes `/start` on an `<org>.awsapps.com` host only: SSO-OIDC gives that same
-answer to `https://<org>.awsapps.com`, and also to an instance-named portal
-(`https://ssoins-<id>.<region>.portal.amazonaws.com`,
+becomes `/start` on an `<org>.awsapps.com` or `<org>.awsapps.cn` host only:
+SSO-OIDC gives that same answer to `https://<org>.awsapps.com`, and also to an
+instance-named portal (`https://ssoins-<id>.<region>.portal.amazonaws.com`,
 `https://ssoins-<id>.portal.<region>.app.aws`) once `/start` is added, so those
 hosts are sent with no path. A path the user typed is kept. A URL it cannot
 canonicalize (`http://`, a port, shell characters, which include a query's `?`) is

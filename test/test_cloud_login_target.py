@@ -153,10 +153,14 @@ class TestLoginTargetValidation:
             ),
             ("https://sso.example.com", "https://sso.example.com"),
             ("https://awsapps.com.example.com", "https://awsapps.com.example.com"),
+            ("https://notawsapps.com", "https://notawsapps.com"),
             # SSO-OIDC refuses these hosts without /start.
             ("https://example.awsapps.com/", "https://example.awsapps.com/start"),
             ("EXAMPLE.awsapps.com", "https://example.awsapps.com/start"),
             ("https://d-0123456789.awsapps.com", "https://d-0123456789.awsapps.com/start"),
+            # A China-partition awsapps.cn host is sent with /start too.
+            ("https://example.awsapps.cn", "https://example.awsapps.cn/start"),
+            ("d-0123456789.awsapps.cn/", "https://d-0123456789.awsapps.cn/start"),
             # A path the user typed is sent as typed.
             (f"https://{PORTAL_HOST}/start", f"https://{PORTAL_HOST}/start"),
         ],

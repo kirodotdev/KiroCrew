@@ -134,8 +134,11 @@ def normalize_start_url(raw: str) -> str:
     # SSO-OIDC takes a classic ``<org>.awsapps.com`` portal only with ``/start``
     # and an instance-named one (``ssoins-<id>.<region>.portal.amazonaws.com``,
     # ``ssoins-<id>.portal.<region>.app.aws``) only with no path. So a missing
-    # path becomes ``/start`` on the classic host alone, and a typed path is kept.
-    path = parts.path.rstrip("/") or ("/start" if host.endswith(".awsapps.com") else "")
+    # path becomes ``/start`` on a classic ``.awsapps.com`` or China-partition
+    # ``.awsapps.cn`` host alone, and a typed path is kept.
+    path = parts.path.rstrip("/") or (
+        "/start" if host.endswith((".awsapps.com", ".awsapps.cn")) else ""
+    )
     return f"https://{host}{path}"
 
 
