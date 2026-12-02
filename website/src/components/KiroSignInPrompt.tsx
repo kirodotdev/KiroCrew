@@ -45,7 +45,7 @@ export default function KiroSignInPrompt() {
   // A sign-in that lands in the dialog re-reads this entry; a terminal one is
   // seen within a minute.
   const status = useKasLoginStatus({ enabled: needed, poll: 60_000 })
-  if (!needed || status.data?.authenticated === true) return null
+  if (!needed || status.data?.authenticated === true || bundleQuery.data?.api_key_in_use === true) return null
   return (
     // Its own layer, the same as the status stack's bars beside it
     // (ChatPage.statusStackLayering.test.tsx pins this wrapper's shape).

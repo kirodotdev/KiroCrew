@@ -193,6 +193,7 @@ async def _reply_payload(request: web.Request) -> dict[str, Any]:
     payload["sign_in_moves_to_engine"] = (
         owner
         and not payload["chat_needs_sign_in"]
+        and not payload["api_key_in_use"]
         and (await asyncio.to_thread(_sign_in_moves_to_engine))
     )
     return payload
