@@ -24,7 +24,7 @@ import time as _time
 import traceback
 from dataclasses import dataclass
 from datetime import datetime
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn
 from zoneinfo import ZoneInfo
 
 from kiro_crew import model_registry
@@ -51,6 +51,9 @@ from kiro_crew.port_resolution import resolve_client_port_ex
 from kiro_crew.security import redact
 from kiro_crew.sel import sel
 from kiro_crew.terminal_safe import safe_terminal_line
+
+if TYPE_CHECKING:
+    from kiro_crew.cron import CronJob
 from kiro_crew.validation import (
     _AGENT_NAME_RE,
     _MODEL_NAME_RE,
@@ -136,6 +139,39 @@ def _cron_list_clip(text: str, limit: int) -> str:
     if marker != -1 and cut[marker:] in ("\\", "\\x", "\\x0"):
         cut = cut[:marker]
     return cut
+
+
+#: How much of a failing job's ``last_error`` its ``cron list`` note shows.
+_CRON_LIST_ERROR_CHARS = 120
+
+
+def _cron_list_health_note(job: CronJob, health: str, cell_id: str) -> str:
+    """The line under a ❌ row: why the job needs attention, in the doctor's terms.
+
+    ``last_error`` is free text a run recorded, so it goes through the same
+    cell cleaning and escape-aware clip as every other field the list prints.
+    An auto-paused job reads differently from one the person paused, which
+    keeps its ⏸ and gets no note: the pause is the person's own choice.
+    """
+    failures = job.consecutive_failures
+    error = _cron_list_clip(_cron_list_cell(job.last_error or ""), _CRON_LIST_ERROR_CHARS)
+    tail = f": {error}" if error else ""
+    if health == "auto_paused":
+        # Not every auto-pause is the failure counter's: a gateway hard exit
+        # pauses a job without counting a failure, so the streak is named only
+        # when there is one and `last_error` carries the cause either way.
+        if failures > 1:
+            cause = f" after {failures} failures in a row"
+        elif failures == 1:
+            cause = " after a failed run"
+        else:
+            cause = ""
+        return (
+            f"auto-paused{cause}{tail}  "
+            f"Fix: `kirocrew cron resume {cell_id}` once the cause is fixed"
+        )
+    streak = f" ({failures} in a row)" if failures > 1 else ""
+    return f"last run failed{streak}{tail}"
 
 
 def _cron_add_bounds(field_name: str) -> tuple[int, int]:
@@ -792,7 +828,16 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         running = _running_since()
         for j in jobs:
             dateless = never_fires(j.schedule)
-            status = "⏸️" if not j.enabled else "⚠️" if dateless else "✅"
+            # The doctor's own test of a failing job, so the two commands agree.
+            health = j.health()
+            if health is not None:
+                status = "❌"
+            elif not j.enabled:
+                status = "⏸️"
+            elif dateless:
+                status = "⚠️"
+            else:
+                status = "✅"
             sched = _format_schedule(j.schedule, tz_name=job_zone_name(j))
             folder = _cron_folder_label(j.folder_id or "", folder_names)
             # Every field is written by another surface, like the folder name.
@@ -806,6 +851,8 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             print(
                 f"  {status} {cell_id}  {name}  ({sched})  [folder: {folder}]{run_note}  {message}"
             )
+            if health is not None:
+                print(f"      {_cron_list_health_note(j, health, cell_id)}")
             if dateless:
                 expr = safe_terminal_line(j.schedule.cron_expr or "")
                 print(

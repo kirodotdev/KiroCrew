@@ -309,31 +309,33 @@ def unhealthy_jobs_from_disk() -> tuple[list[tuple[str, str]], list[tuple[str, s
     unreadable or malformed store, or a malformed record, reports "nothing
     found", because a host with a corrupt store most needs the other diagnostics.
 
-    The buckets are disjoint. An auto-paused job almost always has
-    ``last_status="error"`` too; auto-pause wins, since re-triggering a paused job
-    does not un-pause it. A user-paused job is in NEITHER bucket: a deliberate
-    pause is not a health signal. Both pause flags can be set at once (enabling
-    is what clears ``auto_paused``), and the user pause wins. A one-shot its own
-    run parked is not a user pause (``_record_parked_by_run``) and is scanned.
+    The buckets are disjoint, and :meth:`CronJob.health` decides them: an
+    auto-paused job almost always has ``last_status="error"`` too; auto-pause
+    wins, since re-triggering a paused job does not un-pause it. A user-paused
+    job is in NEITHER bucket: a deliberate pause is not a health signal. Both
+    pause flags can be set at once (enabling is what clears ``auto_paused``), and
+    the user pause wins. A one-shot its own run parked is not a user pause
+    (:func:`~kiro_crew.cron_service.model.parked_by_its_run`) and is scanned.
     """
     auto_paused: list[tuple[str, str]] = []
     errored: list[tuple[str, str]] = []
     records, loadable = _read_job_records(config_dir() / _CRONS_FILE)
     for j in records:
-        if not _is_loadable_record(j):
+        try:
+            # The job as the scheduler would load it, so `kirocrew cron list`,
+            # which reads loaded jobs, asks the very same `CronJob.health` of the
+            # very same fields and the two commands name the same failing jobs.
+            job = _job_from_record(j, warn_on_coercion=False)
+        except Exception:
             # A record the scheduler cannot build would get a hint for a job that
             # never runs, and a non-empty bucket would hide the unloadable-store
             # report behind it. The predicate that clears `loadable` decides here.
             continue
         entry = (str(j.get("id") or "no-id"), str(j.get("name") or "(unnamed)"))
-        if _record_user_paused(j) and not _record_parked_by_run(j):
-            # A fired one-shot is parked with the user-pause flags, but its run
-            # stamped `last_run_ts`: that park is the run's, so its error counts.
-            continue
-        if j.get("auto_paused", False):
+        health = job.health()
+        if health == "auto_paused":
             auto_paused.append(entry)
-        elif j.get("last_status") == "error":
-            # Neither pause flag is set here: still-scheduled failures only.
+        elif health == "error":
             errored.append(entry)
     return (auto_paused, errored, loadable)
 
