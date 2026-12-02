@@ -429,7 +429,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.apps.worker_auto_approve import (  # noqa: F401
         worker_auto_approve_grant_row,
     )
-    from kiro_crew.atomic_write import atomic_write, replace_with_retry  # noqa: F401
+    from kiro_crew.atomic_write import (  # noqa: F401
+        atomic_write,
+        rename_with_retry,
+        replace_with_retry,
+    )
     from kiro_crew.config.loader import (  # noqa: F401
         ConfigReadError,
         config_dir,
