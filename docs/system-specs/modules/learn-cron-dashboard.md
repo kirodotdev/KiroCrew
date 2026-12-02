@@ -1072,6 +1072,22 @@ channel-first ladder above and keep Slack as the fallback:
   only the classes above get a next-run line, and a paused job or one with no
   readable row gets none (see [cli](cli.md)).
 
+A single-agent run that `_cron_run_single` retried once after a reset, for a process
+death or a lost session, and whose retry failed too, is alerted by how the retry
+ended, whatever the first attempt's error says. A retry that ran a tool had
+reconnected, so it opens with "The run was retried and failed again:" and its own
+error, whatever that error is. Before any tool, a retry whose agent could not load
+its cloud credentials opens with `credential_give_up_text`, the provider's remedy,
+and one that lost its session with `SESSION_NOT_FOUND_GIVE_UP_TEXT`; any other retry
+opens with "The run was retried and failed again:" too. "Retried" holds whether or
+not the retry's agent came up. The give-up sentence is followed by the first
+attempt's error. The other two put the retry's part first, its own fallback walk
+right after its error, then "The first attempt failed with" and the first attempt's
+error and walk, so the 500-character cap trims the first attempt's part. A lost
+session that was not retried opens its alert with
+`SESSION_NOT_FOUND_NOT_REPLAYED_TEXT` after a tool ran, else with the give-up
+sentence. The job's last error stays the first attempt's.
+
 A command run that exits non-zero says its exit code once, in the alert's header
 (`❌ Run failed with exit code N on <host>`), and the fenced body holds only what
 the command wrote: the stderr tail first, then `stdout:` and stdout when both are
