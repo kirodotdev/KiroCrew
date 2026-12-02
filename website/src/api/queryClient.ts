@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query'
-import { isEdgeChallengeError, isPermissionRefusal } from './apiError'
+import { isEdgeChallengeError, isPermissionRefusal, isRelayUnauthorized } from './apiError'
 import { edgeThrottleDelayMs } from './edgeThrottleRetry'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
 
@@ -40,9 +40,12 @@ export const retryPolicy = (failureCount: number, error: unknown): boolean =>
   // The gateway's session-expiry 403 is deliberately absent: there the one retry is
   // what makes a refreshed cookie recover invisibly. A permission refusal
   // (`owner_only`, `relay_apps_teammate`) is not that 403 and gives the same answer
-  // on every ask, so it is never retried.
+  // on every ask, so it is never retried. Nor is the relay's plain 401: only the
+  // app holding the relay token can renew it, and a retry a second later sends
+  // the same expired one.
   isEdgeChallengeError(error) ? false
     : isPermissionRefusal(error) ? false
+    : isRelayUnauthorized(error) ? false
     : isDeadlineError(error) ? false
       : isThrottleError(error) ? failureCount < 4 : failureCount < 1
 

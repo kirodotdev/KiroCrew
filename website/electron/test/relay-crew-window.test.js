@@ -466,6 +466,19 @@ test("window: a host that stays gone is reported unreachable once the cap runs o
   w.handle.close();
 });
 
+test("window: a 401 on the page's status probe is reported for renewal, other 401s are not", () => {
+  const w = openWithClock();
+  let reports = 0;
+  w.handle.onProbeUnauthorized(() => { reports += 1; });
+  w.completed("/api/ws", 401, "webSocket");
+  w.completed("/api/slots", 401);
+  w.completed("/api/status", 503);
+  assert.strictEqual(reports, 0);
+  w.completed("/api/status", 401);
+  assert.strictEqual(reports, 1);
+  w.handle.close();
+});
+
 test("window: a blip that recovers inside the cap stays quiet", () => {
   const w = openWithClock();
   outage(w, 60_000);
