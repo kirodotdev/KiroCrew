@@ -1,5 +1,6 @@
 import { type Dispatch, type RefObject, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react'
 
+import type { ChatMessage } from '../../types'
 import type { DisplayItem } from './types'
 import { leadMessage, rowOfMessage } from '../../chat-core/transcript/rowKeys'
 import { useStableMessageKey } from '../../chat-core/transcript/useStableMessageKey'
@@ -11,8 +12,10 @@ import {
   computeLiveCardH,
   computePinnedCardMaxH,
   computePinPush,
+  PROMPT_ABOVE_IDX,
   findNextPromptIdx,
   findPinnedPromptIdx,
+  isPromptMessage,
   jumpAnchorIdx,
   nextPinnedPromptState,
   pinHandoffY,
@@ -138,6 +141,11 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
   const pinFoldRef = useRef<HTMLDivElement | null>(null)
   const pinCardRef = useRef<HTMLDivElement | null>(null)
   const pinEnabledRef = useRef(true)
+  // The newest prompt ABOVE the rows the list holds: the slot-detail read's
+  // `prompt_above` (api/promptAbove), kept current by a host that pages its
+  // transcript. When no loaded prompt precedes the hand-off it is the answer,
+  // pinned at PROMPT_ABOVE_IDX, so a long session's banner needs no older page.
+  const promptAboveRef = useRef<ChatMessage | null>(null)
   const [pinned, setPinnedState] = useState<PinnedPromptState | null>(null)
   // Every writer goes through this setter, so the ref holds the newest value
   // React will commit. The recompute runs on every scroll and list change and
@@ -271,8 +279,17 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     }
 
     if (!pinEnabledRef.current || handoffIdx < 0) { setPinned(null); return }
-    const pinIdx = findPinnedPromptIdx(list, handoffIdx)
-    const pinItem = pinIdx >= 0 ? list[pinIdx] : undefined
+    let pinIdx = findPinnedPromptIdx(list, handoffIdx)
+    let pinItem = pinIdx >= 0 ? list[pinIdx] : undefined
+    // Every row above the hand-off is loaded and none is a prompt: the one the
+    // reader last typed is older than the list. It has no row, so it takes the
+    // path of a prompt whose row is unmounted (no stand-in, no fold), and the
+    // first loaded prompt still pushes it out.
+    const above = promptAboveRef.current
+    if (pinIdx < 0 && above && isPromptMessage(above)) {
+      pinIdx = PROMPT_ABOVE_IDX
+      pinItem = { kind: 'single', msg: above, idx: PROMPT_ABOVE_IDX }
+    }
     if (!pinItem || pinItem.kind !== 'single') { setPinned(null); return }
     // The measured collapsed height belongs to the card it was measured on, and
     // collapsed heights differ between prompts (an image-only card is two lines
@@ -655,6 +672,7 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     pinFoldRef,
     pinCardRef,
     pinEnabledRef,
+    promptAboveRef,
     pinned,
     setPinned,
     pinExpanded,

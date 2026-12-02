@@ -17,6 +17,7 @@ import { TAB_ID } from '../api/tabId'
 import { readSideChatDraft, writeSideChatDraft } from '../chat-core/composer/sideChatDrafts'
 import { mergeIntoDraft } from '../utils/chatDrafts'
 import { applyGuideUpdate } from '../api/guide'
+import { patchPromptAbove } from '../api/promptAbove'
 import { handleGuideObserveFrame } from '../guide/liveObservation'
 import { applyCardUpdate } from '../api/cards'
 import type { Notification, TodoList, McpSessionReport } from '../types'
@@ -632,7 +633,10 @@ export function useWebSocket() {
             if ((data as { tool_call_id?: string }).tool_call_id) {
               dispatch(sseChatMessageUpdate(data as { slot: string; tool_call_id: string; content?: string; meta?: Record<string, unknown> }))
             } else {
-              dispatch(sseChatMessagePatchByTs(data as { slot: string; ts: string; mid?: string; meta?: Record<string, unknown>; content?: string }))
+              const patch = data as { slot: string; ts: string; mid?: string; meta?: Record<string, unknown>; content?: string }
+              dispatch(sseChatMessagePatchByTs(patch))
+              // The prompt above a loaded page has no row in the store to patch.
+              patchPromptAbove(patch.slot, patch)
             }
             break
           case 'queue_pop':

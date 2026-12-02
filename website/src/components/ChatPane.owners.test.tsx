@@ -49,6 +49,7 @@ describe('ChatPane module boundary', () => {
       'useChatPaneContinue.ts',
       'useChatPaneDraft.ts',
       'useChatPanePickers.ts',
+      'useChatPanePromptAbove.ts',
       'useChatPaneSend.ts',
       'useChatPaneTurnControl.ts',
       'useChatPaneUploads.ts',
