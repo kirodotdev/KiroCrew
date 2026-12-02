@@ -121,7 +121,22 @@ Loopback origins (`http://127.0.0.1:*`, `http://localhost:*`, plus the https and
 panel needs them; only the `*.localhost` wildcard is instances-gated.
 
 With the flag off, `/api/instances/*` returns `403` with a `{code: "instances_disabled"}` body and the panel shows an
-opt-in card. The SPA keys its silent handling on that `code`, not on the `403` status: the route's other `403`s (`owner_only`, Slack-origin) share the status but are real authorization failures the UI still surfaces, so `isInstancesDisabledError` matches only the `instances_disabled` code. `GET /api/instances` also reports `active`, which is true only when
+opt-in card. The SPA keys its silent handling on that `code`, not on the `403` status: the route's other `403`s (`owner_only`, Slack-origin) share the status but are real authorization failures the UI still surfaces, so `isInstancesDisabledError` matches only the `instances_disabled` code.
+That `403` is an answer, not a failure, and an idle tab asks `GET /api/instances` once
+while it holds. The `['instances']` key's defaults (`instancesQueryDefaults`,
+`website/src/api/queryClient.ts`, set on the key prefix because it has many observers) do not
+retry that 403 and do not re-read it when the tab is shown again (React Query treats an
+errored read with no data as stale whatever `staleTime` says); the viewport's 60 s poll
+stops (`instancesPollInterval`, `website/src/utils/instancesDisabled.ts`); auto-connect's
+focus and visibility refresh (`useAutoConnectInstances`) is skipped. Each ask the gateway
+refuses writes a `denied` row to the security event log, so an idle tab used to add two
+rows a minute and two per return to the window (#45815). The answer is re-read where it
+can change: the Remote Crew panel's enable action and the socket reconnect in
+`hooks/websocket/serverState.ts` both invalidate `['instances']`, and a reader that
+mounts later (Settings opened) still asks, so an enable made from the CLI or another
+window shows here when Settings opens or after the restart it needs anyway. The code
+stays out of the transport's refusal cache (#33619) for the same reason.
+`GET /api/instances` also reports `active`, which is true only when
 the SSH manager actually exists: `enabled && !active` means the flag was set
 after startup and a restart is still pending.
 
@@ -1390,8 +1405,8 @@ stopping the wait does not undo it. When no save is pending, the button reads
 remount, enabled for another save. The server may still apply a request despite
 the client cancellation, even after that one refresh;
 the shared `['instances']` cache is re-read every 60 seconds by the instances
-viewport and on window focus, so the list shows the server's record within a
-minute. If the record changed meanwhile, the shared Rebase path reconciles the
+viewport and on window focus (while the feature is on, § 2), so the list shows the
+server's record within a minute. If the record changed meanwhile, the shared Rebase path reconciles the
 restored draft with the record that exists now.
 
 An unsaved edit is held by the PANEL, keyed by crew, not by the form component.
