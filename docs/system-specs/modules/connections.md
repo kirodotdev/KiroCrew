@@ -1402,7 +1402,11 @@ half), with the registry's own `client_id` as a last-resort default for the id
 only. `resolve_oauth_client` answers `None` when what is stored cannot attempt
 an authorization (no id, or a confidential client without a secret), and
 `oauth_client_view` is the dashboard shape, which by construction never carries
-a secret value.
+a secret value. Only the gateway reads the environment secret: each
+`KIROCREW_CONNECTIONS_<SLUG>_CLIENT_SECRET` of a pre-registered provider is in
+`sandbox_tiers._AGENT_DENIED_ENV_KEYS`, so agent processes and cron children
+start without it, and the cron vet's by-name scan leaves these names out
+because no cron child can read them.
 
 **How it reaches kiro-cli.** kiro-cli's remote-MCP `oauth` block accepts
 `clientId`, `clientSecret` (when both are set DCR is skipped and the secret is
