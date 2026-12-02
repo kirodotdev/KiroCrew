@@ -855,8 +855,9 @@ def render_tool_action(action: ToolAction) -> str:
 
 
 def format_raw_command(cmd: str) -> str:
-    """Raw-command fallback: first line, whitespace collapsed, <= 80 chars on a
-    word boundary."""
+    """One display line of *cmd*: its first line, whitespace collapsed, <= 80
+    chars on a word boundary, ``…`` when more followed. The raw-command fallback
+    title, and the cut every Slack task-card title takes."""
     lines = [ln for ln in (ln.strip() for ln in cmd.split("\n")) if ln]
     if not lines:
         return ""
