@@ -128,5 +128,7 @@
  * Level 36 adds `permissions.members` with the backend's `ctx.members` (Bots of the app's
  * own, created, run and retired, never anyone else's), shown at the trust prompt and held
  * on the app's page when an update adds it; a page gains nothing at that level.
+ * Level 37 adds the backend's pause and revival of its own AutoNudge loops and the read
+ * of its worker's auto-approve grant. The dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 36
+export const APP_SDK_LEVEL = 37

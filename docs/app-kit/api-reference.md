@@ -2915,8 +2915,9 @@ host without this seam has no `chat_slots` attribute at all, so read it with
 several seams that land separately, so a host reporting level 7 can still lack it:
 test for the attribute, never for the level alone. The level-24 methods (`slots`,
 `status`, `set_model`, `revoke_trust`, `set_close_hooks`, `clear_close_hooks`,
-`nudge_stop_reasons`) and the level-30 ones (`append_log_entry`, `read_log`) are absent on
-an older host, so test for each with `getattr(ctx.chat_slots, "<name>", None)`. It opens and drives dashboard chat slots your app
+`nudge_stop_reasons`), the level-30 ones (`append_log_entry`, `read_log`) and the level-37
+`update` on the `nudges()` view are absent on an older host, so test for each with
+`getattr(<object>, "<name>", None)`. It opens and drives dashboard chat slots your app
 owns: a visible conversation, listed under your app in the sidebar and shown by
 [`ChatEmbed`](#embedded-chat), whose turns run through the host's own chat runner.
 Every call takes the dashboard state the Gateway hands each route as
@@ -2955,7 +2956,8 @@ slots.send(state, slot, "Start with the README.")
 | `set_close_hooks(on_closed, on_undone)` | `None` | Be told, with the slot key, when one of your slots is closed (level 24): `on_closed` runs before a person's close of your tab, or your own `archive`, commits, and `on_undone` runs when a close that already told you fails after all, so take your stop back there. Either may be a coroutine function or a plain one. A hook that raises fails the close and the tab stays, so keep it to recording the stop. Only slots carrying your app's name reach them. Registering again replaces the pair; the Gateway forgets it on a restart and on uninstall, so register at startup |
 | `clear_close_hooks()` | `None` | Drop the pair (level 24) |
 | `track(state, task)` | `None` | Hold a follow-up task with the Gateway's background work, so shutdown cancels and awaits it |
-| `nudges(state=None)` | view or `None` | The AutoNudge loops on live slots you own (`get_by_slot`, `list_all`, `remove`, `remove_on_slot`, `deactivate_and_wait`); `None` when AutoNudge is not running. Non-blocking |
+| `nudges(state=None)` | view or `None` | The AutoNudge loops on live slots you own (`get_by_slot`, `list_all`, `remove`, `remove_on_slot`, `deactivate_and_wait`, `update`); `None` when AutoNudge is not running. Non-blocking |
+| `nudges().update(loop_id, *, active, stopped_reason=None)` | loop or `None` | Pause or revive your own loop (async, level 37). `active=False` pauses it, and only while it is still running, so pausing a stopped loop changes nothing; a `stopped_reason` of your own (1 to 48 of `a-z 0-9 _`, starting with a letter) is stored as `app:<your app>:<reason>`, so read it back with that prefix, and a later stop of that loop never writes over it. `active=True` revives only a loop paused with no reason of its own (`manual`) or stopped when your app was disabled (`app_disabled`), only while your own live slot holds its key, and never resets a spent cycle cap or time budget; any other stopped loop stays stopped, so remove it and arm a new one. Answers the updated loop, or `None` when nothing was applied; a structured monitor on your slot is never changed here (`None`), use the monitor API for it. Audited under your app before it is written; a loop that is not yours raises `ChatSlotRefused`, and so does a call inside `nudge_maintenance`; a malformed call raises `ValueError`. Refusals are recorded in the security event log |
 | `nudge_maintenance(state=None)` | async context manager | The same view over the AutoNudge store, serialized with startup, for recovery; it also lists loops whose slot is not live when the saved transcript records your app. A loop you pause there stays paused until you remove it or the block ends |
 | `nudge_stop_reasons()` | dict | The `stopped_reason` values the Gateway writes on a loop it stopped (level 24): `stop_directive` (the session asked its own loop to stop), `session_start_failures` and `consecutive_failures` (the loop stood down after its cycles kept failing). Compare a loop's `stopped_reason` with these instead of copying the strings |
 | `arm_nudge(state, slot, *, message, idle_secs, max_cycles, stop_sentinel_path="", caller="", max_runtime_secs=None)` | `(loop, error, status)` | Arm a loop through the same authorization `POST /api/autonudge` uses, with source `app:<your app>` (async). Armed only when `error` is `None`. `max_runtime_secs` is 1 up to the owner's `monitoring.max_runtime_secs` ceiling, and the ceiling when left out, so the loop always ends; out of range is `(None, <reason>, 400)`. `max_cycles=0` sets no cycle cap; the runtime bound still holds. The arm commits only while *slot* is still the live slot under its key, in its mode and not closing, so a slot replaced or closed meanwhile gets no loop and you need no check of your own. Disabling your app stops the loop |
@@ -3027,6 +3029,7 @@ else:
 | `release(name, slot=None)` | `bool` | End grant *name* and clear it from *slot*. Whether anything was live. |
 | `release_slot(slot)` | `bool` | Clear whatever grant your own *slot* carries. |
 | `scope(name)` | `str` | The grant's key, always inside your app's own namespace. |
+| `holds(slot, name)` | `bool` | Whether grant *name* is still live on your own *slot* (level 37; test for it with `getattr`). `False` once a person took the grant off the slot, your app was disabled, or the TTL or the 24h ceiling ran out, so a grant someone took away is not one you mint again. It only reads: nothing is granted, slid or recorded. |
 
 *name* is 1-128 letters, digits, `_`, `.` or `-` (first a letter or digit); a malformed
 name or TTL raises `ValueError`. The grant only skips the approval prompt: governance
@@ -3492,7 +3495,9 @@ the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`),
 34 adds the [live-target routes](#live-target-routes) under `/api/gateway/live-target`,
 level 35 adds `permissions.workflows` with your app's own
 [workflows](#workflows-ctxworkflows), and level 36 adds `permissions.members` with
-[Bots of your own](#bots-of-your-own-ctxmembers) (`ctx.members`); each level
+[Bots of your own](#bots-of-your-own-ctxmembers) (`ctx.members`), and level 37 adds the pause and revival of your own
+loops (`update` on the [chat slots'](#chat-slots-ctxchat_slots) `nudges()` view) and
+[`ctx.auto_approve.holds`](#worker-auto-approve-ctxauto_approve); each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one
