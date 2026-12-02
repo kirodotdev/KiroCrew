@@ -4533,10 +4533,11 @@ host can resolve neither. Prove it with a negative control: drop the `os.close` 
 test and the count must move.
 
 **A process-wide verdict cache decides whether the code under test runs at all.**
-`cron_script._shell_is_posix_strict` caches its answer per shell for the life of the
-process. Any earlier test on the same worker that ran the real probe leaves `/bin/sh`
-decided, so the cancel test's probe never ran, the blip it patched in never fired, and
-the cancel had nowhere to land (`assert [] == [True]`, two macOS runs out of two). A
+`cron_script._shell_is_posix_strict` caches a passing answer per shell for the life of
+the process, and a failing one for `_POSIX_STRICT_RETRY_SECS`. Any earlier test on the
+same worker that ran the real probe leaves `/bin/sh` decided, so the cancel test's probe
+never ran, the blip it patched in never fired, and the cancel had nowhere to land
+(`assert [] == [True]`, two macOS runs out of two). A
 test that patches a step behind such a cache rebinds the cache to a fresh dict with
 `monkeypatch.setattr` for its own duration, as `_probe_blip` in
 `test_sandbox_interpreter_enoent_retry.py` does. To prove the fix, pre-fill the cache
