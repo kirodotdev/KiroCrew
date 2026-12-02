@@ -77,6 +77,18 @@ removes:
 No key grants a capability, and voice stays off. `ChatEmbed.hide.test.tsx`
 checks each key both ways and compiles the union against an unknown key.
 
+`ChatPanel` takes `hide` too, as `ChatPanelHideKey` values: the subset of
+`CHAT_EMBED_HIDE_KEYS` the full chat honors (`followUps`). The panel provides them
+through `ChatPanelHideContext`, so only the chat it mounts reads them. Each composer
+that chat can mount, `ComposerDockView` for the single chat and `ChatPane` for a
+Split View cell, passes its options through `useShownFollowUps`, which returns none
+when `followUps` is hidden: `ChatInput` then mounts no `FollowUpBar` and shows no Tab
+suggestion. A side chat (`SideChat`) keeps its chips: it is its own conversation,
+and the app's option bar draws the panel's choices, not the side chat's. An app
+detects a host that honors `hide` by `APP_SDK_LEVEL` 42. `ChatPanel.hide.test.tsx`
+checks the chips and the suggestion both ways on the real chat page, and
+`ChatPane.followUpOptions.test.tsx` checks a Split View cell.
+
 ## Embedded chat `renderers`
 
 `ChatEmbed`'s `renderers` prop (`readonly MessageRenderer[]`) is handed
@@ -8690,7 +8702,8 @@ resume of a transcript the gateway recorded as the app's own pooled turn
 (`keep_transcript`), and the `resume` the page's create carries, which the create alone
 applies to the new chat it makes (§44);
 level 41 adds `ctx.host_exports`, redacted copies of the person's data the gateway makes into
-the app's own `exports` folder, behind three more `permissions.hostData` entries (§55).
+the app's own `exports` folder, behind three more `permissions.hostData` entries (§55);
+level 42 adds `ChatPanel`'s `hide` (Embedded chat `hide`).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
