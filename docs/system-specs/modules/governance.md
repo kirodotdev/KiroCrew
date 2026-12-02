@@ -481,12 +481,16 @@ cannot drift. It resolves the remote git would *actually* fetch from — reading
 `branch.<name>.remote` rather than assuming `origin`, via `ls-remote --get-url`
 so `url.<base>.insteadOf` rewriting is applied — and returns a blocking reason or
 `""`. Host git run through `git_command_env()` does not read the user's global
-or system config or attributes files (a sandboxed agent can write them), so a
-`~/.gitconfig` rewrite reaches some fetches and not others. Each path therefore
-judges the URL ITS OWN fetch will connect to: `resolve_remote_url(proj,
-fetch_env=...)` takes the environment that fetch runs with, and each caller passes
-one variable to both the pin check and the fetch, so the two cannot drift. The
-gateway auto-update (and the route check that decides it) passes its
+config or attributes files, or the system ones outside Windows (a sandboxed
+agent can write them), so a `~/.gitconfig` rewrite reaches some fetches and not
+others. Each path therefore judges the URL ITS OWN fetch will connect to:
+`resolve_remote_url(proj, fetch_env=...)` takes the environment that fetch runs
+with, and each caller passes one variable to both the pin check and the fetch,
+so the two cannot drift. On Windows the env also sets `core.longpaths=true` as
+command-scope config: a user who sets that key in global config would lose it
+here, and a checkout path past 260 characters fails without it. That config
+entry overrides a deliberate `false`. The gateway auto-update (and the route
+check that decides it) passes its
 `git_command_env()` result, so an agent-planted `url.<x>.insteadOf` can neither
 redirect that fetch nor dress up an unapproved origin for it. `kirocrew update`
 and the dashboard update pass `None`: their fetch inherits the process
