@@ -351,6 +351,12 @@ each capped at `notification`'s 2 seconds. `themeNotificationSound.test.ts`,
 `ThemeExperienceLayer.test.tsx` and `test_theme_install_declarations.py` pin the
 order, the skipped built-in tone and the validator's allowlist and cap.
 
+The pack's two app-event sounds, its notification sound and `message-received`,
+follow the Sound card's **Play sound on new notifications** switch as the
+built-in tone does: while it is off (`enabled === false`), neither listener in
+`ThemeExperienceLayer` plays anything, so the dashboard plays no sound of its
+own for a notification. `ThemeExperienceLayer.test.tsx` pins both listeners.
+
 ### Sound events
 
 Two sound kinds are synthesized by the websocket layer, and a third by the
