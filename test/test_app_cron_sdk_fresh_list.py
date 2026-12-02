@@ -23,7 +23,7 @@ from kiro_crew.apps import backend_sdk as sdk
 from kiro_crew.apps.cron_sdk import CronSDK
 from kiro_crew.cron import CronService
 from kiro_crew.cron import CronStoreUnreadable as FacadeCronStoreUnreadable
-from kiro_crew.cron_service.store import CronStoreUnreadable
+from kiro_crew.cron_service.store import _CRONS_FILE, CronStoreUnreadable
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 APP = "rotation-probe"
@@ -99,7 +99,8 @@ def test_control_a_readable_store_lists_and_probes_clean(tmp_path: Path) -> None
 
 
 def test_an_unreadable_store_lists_empty_and_the_probe_refuses(tmp_path: Path) -> None:
-    (tmp_path / "crons.json").write_bytes(_UNREADABLE)
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_bytes(_UNREADABLE)
     sdk_ = CronSDK(APP, CronService(base_dir=tmp_path))
 
     # The empty list alone cannot tell a corrupt store from an empty one...
@@ -108,4 +109,4 @@ def test_an_unreadable_store_lists_empty_and_the_probe_refuses(tmp_path: Path) -
     with pytest.raises(sdk.CronStoreUnreadable, match="Move the unreadable file aside"):
         sdk_.raise_if_store_unreadable()
     # Nothing was written over the record still on disk.
-    assert (tmp_path / "crons.json").read_bytes() == _UNREADABLE
+    assert (tmp_path / _CRONS_FILE).read_bytes() == _UNREADABLE

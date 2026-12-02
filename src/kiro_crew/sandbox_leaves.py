@@ -592,7 +592,10 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # (``mcp_cron._call_tool`` posts to ``/api/crons/tools``), which writes the
     # store outside the sandbox; an in-sandbox ``kirocrew cron`` write is refused
     # with a pointer to those tools (``cli_commands_cron``). Reads stay open.
-    "crons.json",
+    # Sealed as the DIRECTORY ``cron-store``, not as the file: the gateway saves by
+    # renaming a temp file over the store, which detaches a bind mount on the file
+    # itself, and a directory bind keeps every name under it sealed for the whole session.
+    "cron-store",
     # Recorded consent to send conversation state to the external decision
     # provider. Same class as ``aws_service_consent.json``: a writable grant lets
     # an auto-approved agent switch on, for itself, the egress of the messages it
@@ -1051,7 +1054,7 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     ".local_secret",
     # Capability-bearing job state: a cron entry carries the session key its run
     # executes under, so a readable store leaks that key and a writable one mints work.
-    "crons.json",
+    "cron-store",
     # Durable cross-session capability, and the reason this entry reads as a
     # surprise: the leaf name says "bindings", but a binding FILE carries the raw
     # session key it binds (``member_memory_auth.bind_private_session_store`` writes

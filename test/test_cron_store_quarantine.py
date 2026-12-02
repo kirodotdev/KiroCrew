@@ -27,7 +27,7 @@ import kiro_crew.apps.hooks_integration as hooks_mod
 from kiro_crew.apps.bridges import disarm_app_crons_for_execution
 from kiro_crew.apps.route_registry import RouteRegistry
 from kiro_crew.cron import CronService, CronStoreUnreadable
-from kiro_crew.cron_service.store import quarantine_copies, quarantine_unreadable_store
+from kiro_crew.cron_service.store import _CRONS_FILE, quarantine_copies, quarantine_unreadable_store
 
 # Invalid JSON part-way through a real-looking store, like a truncated or
 # hand-edited file: the job above the break is what a user wants back.
@@ -38,7 +38,8 @@ _MALFORMED = (
 
 def _write_malformed(base: Path) -> Path:
     base.mkdir(parents=True, exist_ok=True)
-    store = base / "crons.json"
+    store = base / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     store.write_bytes(_MALFORMED)
     return store
 
@@ -82,7 +83,8 @@ def test_the_copy_is_behind_the_same_fence_as_the_store(
 )
 def test_a_parseable_store_is_left_in_place(tmp_path: Path, raw: bytes) -> None:
     """A bad RECORD is salvage territory for the loader, not a reason to move the file."""
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     store.write_bytes(raw)
 
     assert quarantine_unreadable_store(store) is None
@@ -91,12 +93,13 @@ def test_a_parseable_store_is_left_in_place(tmp_path: Path, raw: bytes) -> None:
 
 
 def test_a_missing_store_moves_nothing(tmp_path: Path) -> None:
-    assert quarantine_unreadable_store(tmp_path / "crons.json") is None
+    assert quarantine_unreadable_store(tmp_path / _CRONS_FILE) is None
 
 
 def test_a_read_error_leaves_the_file_where_it_is(tmp_path: Path) -> None:
     """An OSError says nothing about the bytes, so the store is not moved."""
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     store.mkdir()
 
     assert quarantine_unreadable_store(store) is None
@@ -193,7 +196,7 @@ async def test_the_gateway_init_records_the_copy_and_the_dashboard_says_so(
 
     await gw._init_cron(arm=False)
 
-    copies = quarantine_copies(tmp_path / "crons.json")
+    copies = quarantine_copies(tmp_path / _CRONS_FILE)
     assert gw._cron_quarantine == copies[0]
     assert copies[0].read_bytes() == _MALFORMED
 
@@ -238,7 +241,7 @@ async def test_a_denied_app_over_an_unreadable_store_does_not_abort_startup(
 
     await hooks_mod.on_gateway_startup(cron_service=svc)
 
-    assert (tmp_path / "crons.json").read_bytes() == _MALFORMED
+    assert (tmp_path / _CRONS_FILE).read_bytes() == _MALFORMED
 
 
 @pytest.mark.asyncio
@@ -263,7 +266,7 @@ async def test_an_unopenable_store_lock_does_not_abort_the_startup_hook(
 
     await hooks_mod.on_gateway_startup(cron_service=svc)
 
-    assert (tmp_path / "crons.json").read_bytes() == _MALFORMED
+    assert (tmp_path / _CRONS_FILE).read_bytes() == _MALFORMED
 
 
 # ── kirocrew doctor ──────────────────────────────────────────────────────────
@@ -285,7 +288,7 @@ def test_doctor_names_the_copy_and_how_to_restore_it(
     assert out.count("Cron Jobs") == 1
     assert repr(str(moved)) in out  # printed inert, so a Windows path is escaped
     assert "kirocrew stop" in out
-    assert str(tmp_path / "crons.json") in out
+    assert str(tmp_path / _CRONS_FILE) in out
     assert any("set aside" in issue for issue in issues)
 
 

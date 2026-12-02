@@ -43,6 +43,7 @@ from kiro_crew.snapshot_components import (
     UnsafeComponentRoot,
     _facade,
     is_named_workspace_tree,
+    name_crons_for_archive,
     safe_tree_root,
 )
 from kiro_crew.snapshot_scratch import scratch_tree
@@ -350,6 +351,7 @@ def _build_snapshot(
         finally:
             if mc_fd is not None:
                 os.close(mc_fd)
+        name_crons_for_archive(stage)
 
         # Trees. Selections overlap (`memory` names workspace/memory, `workspace` the whole
         # tree), so a tree covered by an ANCESTOR in the selection is dropped: the staging

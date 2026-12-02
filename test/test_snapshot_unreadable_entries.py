@@ -28,6 +28,7 @@ from kiro_crew import pinned_fs
 from kiro_crew import snapshot as snap
 from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
 from kiro_crew.staging import STAGING_DIRNAME
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 # Unique enough that the interception below can key on the base name alone, which is
 # what makes it work for a bare name opened relative to a directory descriptor as
@@ -320,7 +321,8 @@ class TestTheEstimateIsScopedToTheSelectedComponents:
     def test_it_counts_only_what_the_selection_stages(self, home):
         big = b"x" * 4096
         (home / "workspace" / "big.bin").write_bytes(big)
-        (home / "crons.json").write_bytes(b"y" * 32)
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_bytes(b"y" * 32)
         crons_only, unreadable = snap._estimate_selected_bytes(home, ["crons"])
         assert crons_only == 32
         assert unreadable == 0

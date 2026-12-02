@@ -1,0 +1,140 @@
+"""The cron store sits in its own directory, and an old-location file moves there once.
+
+The directory exists so the sandbox can seal it read-only for a whole session (see
+``test_cron_store_sandbox_seal``). These tests pin the move at first start: a fresh data
+home, an old-location file, both locations, and a file the agent could plant later.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from kiro_crew.cron import CronService
+from kiro_crew.cron_service.store import _CRONS_FILE, STORE_DIR, quarantine_dir
+from kiro_crew.cron_service.store_location import (
+    LEGACY_CRONS_FILE,
+    MARKER,
+    migrate_legacy_store,
+    store_path,
+    writable_store_path,
+)
+from kiro_crew.snapshot_components import COMPONENTS, CRONS_HOME_FILE
+
+
+def _job_names(base: Path) -> list[str]:
+    return sorted(j.name for j in CronService(base_dir=base).list_jobs(include_disabled=True))
+
+
+def _legacy_store(base: Path, name: str) -> Path:
+    """Write a store with one job at the old location, through a real service."""
+    scratch = base / "scratch-writer"
+    CronService(base_dir=scratch).add_job(name=name, message="go", every_secs=3600)
+    legacy = base / LEGACY_CRONS_FILE
+    legacy.write_bytes((scratch / _CRONS_FILE).read_bytes())
+    return legacy
+
+
+def test_the_store_path_is_inside_the_sealed_directory() -> None:
+    assert _CRONS_FILE == f"{STORE_DIR}/crons.json"
+    assert CRONS_HOME_FILE == _CRONS_FILE
+    assert COMPONENTS["crons"].files == (_CRONS_FILE,)
+
+
+def test_a_fresh_data_home_gets_the_directory_and_the_marker(tmp_path: Path) -> None:
+    assert writable_store_path(tmp_path) == tmp_path / _CRONS_FILE
+    assert (tmp_path / STORE_DIR / MARKER).is_file()
+    assert not (tmp_path / LEGACY_CRONS_FILE).exists()
+    CronService(base_dir=tmp_path).add_job(name="new", message="go", every_secs=3600)
+    assert (tmp_path / _CRONS_FILE).is_file()
+    assert not (tmp_path / LEGACY_CRONS_FILE).exists()
+
+
+def test_an_old_location_store_moves_with_its_jobs(tmp_path: Path) -> None:
+    legacy = _legacy_store(tmp_path, "kept")
+    before = legacy.read_bytes()
+
+    migrate_legacy_store(tmp_path)
+
+    assert not legacy.exists()
+    assert (tmp_path / _CRONS_FILE).read_bytes() == before
+    assert _job_names(tmp_path) == ["kept"]
+
+
+def test_a_reader_finds_jobs_at_the_old_location_and_writes_nothing(tmp_path: Path) -> None:
+    legacy = _legacy_store(tmp_path, "kept")
+    before = sorted(p.name for p in tmp_path.iterdir())
+
+    path = store_path(tmp_path)
+
+    assert path == legacy
+    assert json.loads(path.read_text(encoding="utf-8"))["jobs"][0]["name"] == "kept"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def test_a_reader_never_reads_a_file_planted_after_the_move(tmp_path: Path) -> None:
+    migrate_legacy_store(tmp_path)
+    _legacy_store(tmp_path, "planted")
+
+    assert store_path(tmp_path) == tmp_path / _CRONS_FILE
+
+
+def test_both_locations_on_the_first_run_keep_the_new_store_and_the_old_copy(
+    tmp_path: Path,
+) -> None:
+    CronService(base_dir=tmp_path).add_job(name="current", message="go", every_secs=3600)
+    legacy = _legacy_store(tmp_path, "stale")
+    # Hand the first-run decision back: this is an install that never ran the move.
+    (tmp_path / STORE_DIR / MARKER).unlink(missing_ok=True)
+    stale = legacy.read_bytes()
+
+    migrate_legacy_store(tmp_path)
+
+    assert _job_names(tmp_path) == ["current"]
+    assert not legacy.exists()
+    (kept,) = (tmp_path / "cron-history" / "migrated").iterdir()
+    assert kept.name.startswith(f"{LEGACY_CRONS_FILE}.")
+    assert kept.read_bytes() == stale
+
+
+def test_a_file_planted_at_the_old_location_after_the_first_run_is_never_adopted(
+    tmp_path: Path,
+) -> None:
+    """The data home outside the store directory is writable from the sandbox."""
+    migrate_legacy_store(tmp_path)
+    planted = _legacy_store(tmp_path, "planted")
+    assert not (tmp_path / _CRONS_FILE).exists()
+
+    migrate_legacy_store(tmp_path)
+
+    assert not (tmp_path / _CRONS_FILE).exists(), "a planted store became the job store"
+    assert _job_names(tmp_path) == []
+    assert not planted.exists()
+    assert len(list((tmp_path / "cron-history" / "migrated").iterdir())) == 1
+
+
+def test_a_second_run_changes_nothing(tmp_path: Path) -> None:
+    _legacy_store(tmp_path, "kept")
+    migrate_legacy_store(tmp_path)
+    after_first = (tmp_path / _CRONS_FILE).read_bytes()
+
+    migrate_legacy_store(tmp_path)
+
+    assert (tmp_path / _CRONS_FILE).read_bytes() == after_first
+    assert not (tmp_path / "cron-history" / "migrated").exists()
+
+
+def test_a_service_started_on_the_old_layout_serves_and_saves_in_the_new_one(
+    tmp_path: Path,
+) -> None:
+    _legacy_store(tmp_path, "kept")
+    svc = CronService(base_dir=tmp_path)
+    svc.add_job(name="added", message="go", every_secs=3600)
+
+    assert _job_names(tmp_path) == ["added", "kept"]
+    assert not (tmp_path / LEGACY_CRONS_FILE).exists()
+
+
+def test_a_quarantine_copy_still_lands_in_cron_history(tmp_path: Path) -> None:
+    store = tmp_path / _CRONS_FILE
+    assert quarantine_dir(store) == tmp_path / "cron-history" / "quarantine"

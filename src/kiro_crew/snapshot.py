@@ -152,6 +152,8 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     COMPONENTS,
     CORE_FILES,
     CORE_FILES_FLAT,
+    CRONS_ARCHIVE_FILE,
+    CRONS_HOME_FILE,
     NAMED_WORKSPACES,
     NEVER_SNAPSHOT_FILES,
     PRODUCT_TREE_DATABASES,
@@ -169,9 +171,11 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _never_ships,
     _tree_roots_replace_clears,
     _want,
+    adopt_archive_crons_name,
     component_trees,
     is_named_workspace_tree,
     is_product_tree_database,
+    name_crons_for_archive,
     named_workspace_scope,
     resolve_components,
     safe_tree_root,
@@ -210,7 +214,6 @@ from kiro_crew.snapshot_merge_driver import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.snapshot_order import newest_first
 from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
-    _OWNER_ONLY_SETTINGS_FILES,
     NamedStoresInUse,
     RollbackIncomplete,
     SourceComponentUnsound,
@@ -224,10 +227,8 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _do_replace,
     _do_replace_mutations,
     _drop_derived_indexes_absent_from_bundle,
-    _endorse_restored,
     _install_locked_document,
     _lock_down_restored,
-    _read_at,
     _refuse_corrupt_source_databases,
     _refuse_dropped_entries,
     _refuse_unless_json_object,
@@ -241,6 +242,12 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _save_locked_document_to,
     _trees_absent_from_bundle,
     host_local_installable,
+)
+from kiro_crew.snapshot_restore_files import (  # noqa: F401 - facade re-exports
+    _OWNER_ONLY_SETTINGS_FILES,
+    _endorse_restored,
+    _read_at,
+    _restore_files_at,
 )
 
 if TYPE_CHECKING:
@@ -1089,12 +1096,12 @@ def _hold_back_executables(
         # The restore judges the store's shape itself (merge skips an unusable one,
         # replace validates it), so only the vet and the pause are applied here.
         held["dropped"], held["paused"], held["unrunnable"] = _sanitize_imported_crons(
-            snap / "crons.json", drop_malformed=False
+            snap / CRONS_HOME_FILE, drop_malformed=False
         )
         if mode == "merge":
             # A merge skips a bundle job whose name the home already has, so those
             # names are not the bundle's and must not be reported as restored.
-            held["kept_crons"] = sorted(_cron_names(mc / "crons.json"))
+            held["kept_crons"] = sorted(_cron_names(mc / CRONS_HOME_FILE))
     if _want(components, "config"):
         # Merge keeps an existing hooks.json, so the bundle's hooks only land where
         # there is none. Still switched off either way; only named when installed.
@@ -1130,7 +1137,7 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
     cron file, and neither installs anything to switch on.
     """
     if held["paused"] or held["unrunnable"]:
-        installed = _cron_names(mc / "crons.json") - set(held["kept_crons"])
+        installed = _cron_names(mc / CRONS_HOME_FILE) - set(held["kept_crons"])
         for key in ("paused", "unrunnable"):
             held[key] = [name for name in held[key] if name in installed]
     if held["dropped"]:
@@ -1434,6 +1441,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             _audit("state_restore_rejected", f"reason=multiple_roots from={snap_path.name}")
             return 1
         snap = snap_dirs[0]
+        adopt_archive_crons_name(snap)
         partial_root = snap.name.startswith("kirocrew-partial-")
 
         _print_manifest(snap)

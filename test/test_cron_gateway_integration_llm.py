@@ -23,6 +23,7 @@ from cron_gateway_integration_helpers import (
     _run_script_callback,
 )
 
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.testing.wait import finished
 
 
@@ -161,7 +162,8 @@ class TestLlmCronAdmission:
             "member_id": "alice",
             "memory_store": "member-alice",
         }
-        (store_dir / "crons.json").write_text(
+        (store_dir / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (store_dir / _CRONS_FILE).write_text(
             json.dumps({"version": 2, "jobs": [record]}), encoding="utf-8"
         )
         # Both session-record writes run on a worker thread, as the gateway's
@@ -175,7 +177,7 @@ class TestLlmCronAdmission:
         )
 
         assert await asyncio.to_thread(migrate_legacy_member_schedules, store_dir) == ["lj1"]
-        saved = json.loads((store_dir / "crons.json").read_text(encoding="utf-8"))["jobs"][0]
+        saved = json.loads((store_dir / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"][0]
         job = _job_from_record(saved)
         assert job.agent_id == "named-template"
         assert job.persistent_session is True

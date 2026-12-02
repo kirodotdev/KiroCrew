@@ -33,6 +33,7 @@ from kiro_crew.apps.bridges import _register_crons, register_app_crons_with_serv
 from kiro_crew.apps.cron_sdk import CronSDK
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.cron import CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 pytestmark = pytest.mark.usefixtures("command_crons_run_here")
 
@@ -609,7 +610,8 @@ def test_an_app_job_the_store_upgrade_keeps_on_utc_stays_there(home, monkeypatch
         await register_app_crons_with_service(APP, svc)
 
     _run(home, first)
-    store = home / "crons" / "crons.json"
+    store = home / "crons" / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     document = json.loads(store.read_text(encoding="utf-8"))
     document["version"] = 2
     store.write_text(json.dumps(document), encoding="utf-8")

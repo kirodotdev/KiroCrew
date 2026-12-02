@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from kiro_crew import mcp_core, mcp_cron, member_memory_auth, platform_compat
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.cron import CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.server import _register_mcp_routes
 from kiro_crew.history import ConversationLog
 from kiro_crew.mcp_caller import CallerContext, current_caller, set_current_caller
@@ -407,7 +408,7 @@ def test_no_gateway_with_cli_identity_inside_the_sandbox_does_not_write_the_stor
     monkeypatch.setattr(mcp_core, "_post", post)
     result = mcp_cron._call_tool("cron_add", {"name": "local", "message": "go", "every": 120})
     assert result == "Error: gateway not reachable", result
-    assert not (env.home / "crons.json").exists()
+    assert not (env.home / _CRONS_FILE).exists()
     post.assert_called_once()
 
 

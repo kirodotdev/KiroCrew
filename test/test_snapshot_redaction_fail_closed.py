@@ -21,6 +21,7 @@ from test_snapshot import unpinnable_argv
 
 from kiro_crew import snapshot as snap
 from kiro_crew import snapshot_redact as redact
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 # A Telegram bot token in its published form: an 8 to 10 digit bot id, ``:``, 35 characters.
 TOKEN = "8412345678:" + "AAH9xSECRETtokenvalue_here123456789"
@@ -857,25 +858,29 @@ class TestASavedCoreFileLinkIsPutBackAsALink:
     """
 
     def test_a_relative_symlink_survives_the_round_trip(self, home, tmp_path):
-        (home / "real-crons.json").write_text('{"jobs": [{"name": "mine"}]}', encoding="utf-8")
-        (home / "crons.json").symlink_to("real-crons.json")
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).with_name("real-crons.json").write_text(
+            '{"jobs": [{"name": "mine"}]}', encoding="utf-8"
+        )
+        (home / _CRONS_FILE).symlink_to("real-crons.json")
 
         backup = tmp_path / "pre-restore-probe"
-        backup.mkdir()
+        (backup / _CRONS_FILE).parent.mkdir(parents=True)
         # Exactly what the backup pass does with a symlinked core file: move the LINK.
-        shutil.move(str(home / "crons.json"), str(backup / "crons.json"))
-        saved = backup / "crons.json"
+        shutil.move(str(home / _CRONS_FILE), str(backup / _CRONS_FILE))
+        saved = backup / _CRONS_FILE
         # Both dereferencing branch tests are false here.
         assert saved.is_symlink() and not saved.is_file() and not saved.is_dir()
         # The restore wrote its own replacement before something later failed.
-        (home / "crons.json").write_text('{"jobs": [{"name": "from-archive"}]}', encoding="utf-8")
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_text('{"jobs": [{"name": "from-archive"}]}', encoding="utf-8")
 
         failed = snap._restore_everything_from_rollback(
-            backup, home, ["crons.json"], {"crons.json"}, allow_unpinned=bool(unpinnable_argv())
+            backup, home, [_CRONS_FILE], {_CRONS_FILE}, allow_unpinned=bool(unpinnable_argv())
         )
 
         assert failed == [], failed
-        live = home / "crons.json"
+        live = home / _CRONS_FILE
         assert live.is_symlink(), "the saved link was not put back as a link"
         assert str(live.readlink()) == "real-crons.json", "the link target changed"
         assert json.loads(live.read_text(encoding="utf-8"))["jobs"][0]["name"] == "mine"
@@ -884,15 +889,17 @@ class TestASavedCoreFileLinkIsPutBackAsALink:
         """The ordinary case must not be captured by the new link branch."""
         backup = tmp_path / "pre-restore-probe"
         backup.mkdir()
-        (backup / "crons.json").write_text('{"jobs": [{"name": "mine"}]}', encoding="utf-8")
-        (home / "crons.json").write_text('{"jobs": [{"name": "from-archive"}]}', encoding="utf-8")
+        (backup / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (backup / _CRONS_FILE).write_text('{"jobs": [{"name": "mine"}]}', encoding="utf-8")
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_text('{"jobs": [{"name": "from-archive"}]}', encoding="utf-8")
 
         failed = snap._restore_everything_from_rollback(
-            backup, home, ["crons.json"], {"crons.json"}, allow_unpinned=bool(unpinnable_argv())
+            backup, home, [_CRONS_FILE], {_CRONS_FILE}, allow_unpinned=bool(unpinnable_argv())
         )
 
         assert failed == [], failed
-        live = home / "crons.json"
+        live = home / _CRONS_FILE
         assert not live.is_symlink()
         assert json.loads(live.read_text(encoding="utf-8"))["jobs"][0]["name"] == "mine"
 
@@ -992,7 +999,7 @@ class TestCronValidationMatchesWhatTheReaderNeeds:
 
         parsed = _json.loads('{"jobs": ["x"]}')
         assert (
-            snap._usable_cron_shape(parsed, tmp_path / "crons.json") is False
+            snap._usable_cron_shape(parsed, tmp_path / _CRONS_FILE) is False
         ), "a job that is not an object must be rejected before the reader touches it"
 
     def test_a_jobs_value_that_is_not_a_list_is_rejected_by_the_shape_guard(
@@ -1002,31 +1009,33 @@ class TestCronValidationMatchesWhatTheReaderNeeds:
 
         parsed = _json.loads('{"jobs": {"a": 1}}')
         assert (
-            snap._usable_cron_shape(parsed, tmp_path / "crons.json") is False
+            snap._usable_cron_shape(parsed, tmp_path / _CRONS_FILE) is False
         ), "a jobs value that is not a list must be rejected"
 
     def test_a_well_formed_crons_shape_still_passes(self, home, tmp_path) -> None:
         import json as _json
 
         parsed = _json.loads('{"jobs": [{"name": "a"}, {"name": "b"}]}')
-        assert snap._usable_cron_shape(parsed, tmp_path / "crons.json") is True
+        assert snap._usable_cron_shape(parsed, tmp_path / _CRONS_FILE) is True
 
     def test_an_absent_jobs_key_is_not_invented(self, home, tmp_path) -> None:
         """A missing `jobs` key keeps its meaning of "no jobs" -- usable, not rejected."""
         import json as _json
 
         parsed = _json.loads('{"other": 1}')
-        assert snap._usable_cron_shape(parsed, tmp_path / "crons.json") is True
+        assert snap._usable_cron_shape(parsed, tmp_path / _CRONS_FILE) is True
 
     def test_the_merge_reader_never_sees_a_bad_entry(self, home, tmp_path, capsys):
         """End to end: a malformed jobs list is skipped and live crons are left intact.
 
         The merge skips the unusable file and reports the rest of the restore complete.
         """
-        (home / "crons.json").write_text('{"jobs": [{"name": "mine"}]}', encoding="utf-8")
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_text('{"jobs": [{"name": "mine"}]}', encoding="utf-8")
         payload = tmp_path / "kirocrew-snapshot-20260101T000000Z"
         payload.mkdir(parents=True)
-        (payload / "crons.json").write_text('{"jobs": ["x"]}', encoding="utf-8")
+        (payload / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (payload / _CRONS_FILE).write_text('{"jobs": ["x"]}', encoding="utf-8")
         (payload / "MANIFEST.json").write_text(
             json.dumps({"version": 3, "components": {"crons": "unresolved"}}),
             encoding="utf-8",
@@ -1042,7 +1051,7 @@ class TestCronValidationMatchesWhatTheReaderNeeds:
         # 0, not 1: one misshapen component must not fail the restore of every other one.
         assert rc == 0, out
         assert "Traceback" not in out, out
-        assert '{"jobs": [{"name": "mine"}]}' == (home / "crons.json").read_text(
+        assert '{"jobs": [{"name": "mine"}]}' == (home / _CRONS_FILE).read_text(
             encoding="utf-8"
         ), "live crons were modified despite the incoming file being unusable"
 

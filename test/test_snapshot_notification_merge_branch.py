@@ -21,6 +21,7 @@ from snapshot_helpers import unpinnable_argv
 
 from conftest import requires_o_nofollow, requires_symlinks
 from kiro_crew import snapshot as snapshot_mod
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.jsonl_util import OversizedRecord, UndecodableRecord, UnreadableRecord
 
 # Fixtures shared with the sibling modules, bound by assignment so pytest registers
@@ -487,8 +488,10 @@ class TestARefusedCronMergeIsVisibleInTheRestoreStatus:
         home = tmp_path / "home"
         snap.mkdir()
         home.mkdir()
-        (snap / "crons.json").write_text(json.dumps({"jobs": [self._job("imported")]}))
-        (home / "crons.json").write_text("{not json")
+        (snap / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (snap / _CRONS_FILE).write_text(json.dumps({"jobs": [self._job("imported")]}))
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_text("{not json")
 
         snapshot_mod._do_merge(snap, home, ["crons"], allow_unpinned=bool(unpinnable_argv()))
 
@@ -496,15 +499,17 @@ class TestARefusedCronMergeIsVisibleInTheRestoreStatus:
         assert "✅ crons" not in out, out
         assert "crons: merge skipped" in out, out
         # The refusal wrote nothing.
-        assert (home / "crons.json").read_text() == "{not json"
+        assert (home / _CRONS_FILE).read_text() == "{not json"
 
     def test_a_genuine_merge_still_prints_the_checkmark(self, tmp_path, capsys):
         snap = tmp_path / "snap"
         home = tmp_path / "home"
         snap.mkdir()
         home.mkdir()
-        (snap / "crons.json").write_text(json.dumps({"jobs": [self._job("imported")]}))
-        (home / "crons.json").write_text(json.dumps({"jobs": [self._job("existing")]}))
+        (snap / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (snap / _CRONS_FILE).write_text(json.dumps({"jobs": [self._job("imported")]}))
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_text(json.dumps({"jobs": [self._job("existing")]}))
 
         snapshot_mod._do_merge(snap, home, ["crons"], allow_unpinned=bool(unpinnable_argv()))
 

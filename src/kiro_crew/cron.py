@@ -203,6 +203,7 @@ from kiro_crew.cron_service.store import (  # noqa: F401 -- re-exported
     quarantine_unreadable_store,
     store_digest,
 )
+from kiro_crew.cron_service.store_location import store_path, writable_store_path
 from kiro_crew.executors import cron_gate_budget  # noqa: F401 -- re-exported
 from kiro_crew.executors import subprocess_executor  # noqa: F401 -- re-exported
 from kiro_crew.metrics.events import CRON_FIRES, emit_counter  # noqa: F401 -- re-exported
@@ -293,7 +294,7 @@ def _default_dir() -> Path:
 # behind the file-tool fence and the sandbox mask.
 def cron_store_quarantine_copies() -> tuple[Path, list[Path]]:
     """The cron store's path and every copy gateway startup moved aside, for doctor."""
-    store = config_dir() / _CRONS_FILE
+    store = store_path(config_dir())
     return store, quarantine_copies(store)
 
 
@@ -319,7 +320,7 @@ def unhealthy_jobs_from_disk() -> tuple[list[tuple[str, str]], list[tuple[str, s
     """
     auto_paused: list[tuple[str, str]] = []
     errored: list[tuple[str, str]] = []
-    records, loadable = _read_job_records(config_dir() / _CRONS_FILE)
+    records, loadable = _read_job_records(store_path(config_dir()))
     for j in records:
         try:
             # The job as the scheduler would load it, so `kirocrew cron list`,
@@ -350,7 +351,7 @@ def job_pause_state_from_disk(job_id: str) -> str | None:
     whether that job is still scheduled to run again, answered from the store
     directly so it holds when the gateway is down.
     """
-    records, _loadable = _read_job_records(config_dir() / _CRONS_FILE)
+    records, _loadable = _read_job_records(store_path(config_dir()))
     for j in records:
         if str(j.get("id") or "") != job_id:
             continue
@@ -572,7 +573,7 @@ class CronService:
         _defer_initial_load: bool = False,
     ):
         self._dir = base_dir if base_dir is not None else _default_dir()
-        self._path = self._dir / _CRONS_FILE
+        self._path = writable_store_path(self._dir)
         #: Where :meth:`create` moved an unparseable store, or None.
         self.quarantined_store: Path | None = None
         self._on_job = on_job

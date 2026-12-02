@@ -36,6 +36,7 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service.identity import split_cron_agent_member
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.handlers.cron import api_crons_create
 from kiro_crew.execution_context import (
     bind_session_execution,
@@ -419,7 +420,8 @@ def _template_capture(
         "daily", "task", every_secs=60, agent_id=agent, created_by=created_by
     )
     if store:
-        path = config_dir() / "crons.json"
+        path = config_dir() / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         data = json.loads(path.read_text(encoding="utf-8"))
         data["jobs"][0]["execution_context"]["store"]["store_id"] = store
         data["jobs"][0]["memory_store"] = store
@@ -430,7 +432,7 @@ def _template_capture(
 
 
 def _crons_bytes() -> bytes:
-    return (config_dir() / "crons.json").read_bytes()
+    return (config_dir() / _CRONS_FILE).read_bytes()
 
 
 def test_start_moves_a_member_named_template_schedule_onto_the_member(

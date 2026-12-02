@@ -1,0 +1,95 @@
+"""Where the cron store lives, and the one-time move from its old location.
+
+The store used to be ``<data home>/crons.json``. It now sits in its own directory,
+``<data home>/cron-store/crons.json``, because the sandbox can only keep a file
+read-only for a whole session when the seal is on the directory: the gateway saves
+by renaming a temp file over the store, and that rename detaches a bind mount on
+the file itself.
+
+:func:`writable_store_path` is how a writer gets the path; it moves an
+old-location file first. :func:`store_path` is for readers and writes nothing.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from pathlib import Path
+
+from kiro_crew.atomic_write import atomic_write, replace_with_retry
+from kiro_crew.cron_service.store import _CRONS_FILE, cron_store_lock
+
+logger = logging.getLogger("kiro_crew.cron")
+
+#: The old location, relative to the data home.
+LEGACY_CRONS_FILE = "crons.json"
+#: Written in the store directory by the first run of :func:`migrate_legacy_store`.
+MARKER = ".layout"
+
+
+def migrate_legacy_store(store_dir: Path) -> None:
+    """Move ``crons.json`` from the data home into the store directory. Never raises.
+
+    The first run adopts an old-location file as the store and writes ``MARKER`` in
+    the sealed directory. From then on an old-location file is never adopted: the
+    sandbox cannot write the marker, and the data home outside the store directory
+    is writable from it, so a file planted there must not become a job store. It is
+    moved to ``cron-history/migrated`` instead, with a warning naming the path. The
+    same happens when both locations hold a store on the first run: the new one wins.
+
+    Only the gateway or a user's own terminal can do this; inside the sandbox the
+    move fails quietly, because the gateway has already done it.
+
+    A build from before this move reads only the old location and finds no jobs.
+    To go back, copy ``cron-store/crons.json`` to ``crons.json``.
+    """
+    legacy = store_dir / LEGACY_CRONS_FILE
+    target = store_dir / _CRONS_FILE
+    marker = target.parent / MARKER
+    try:
+        has_legacy = os.path.lexists(legacy)
+        if not has_legacy and marker.exists():
+            return
+        with cron_store_lock(store_dir):
+            target.parent.mkdir(exist_ok=True)
+            has_legacy = os.path.lexists(legacy)
+            marked = marker.exists()
+            if has_legacy and not marked and not os.path.lexists(target):
+                replace_with_retry(legacy, target)
+                logger.info("Moved the cron store to %s", target)
+            elif has_legacy:
+                stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+                kept = store_dir / "cron-history" / "migrated" / f"{LEGACY_CRONS_FILE}.{stamp}"
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                replace_with_retry(legacy, kept)
+                logger.warning(
+                    "Ignored a cron store at the old location beside %s; kept it as %s",
+                    target,
+                    kept,
+                )
+            if not marked:
+                atomic_write(marker, "1\n")
+    except Exception:  # noqa: BLE001 -- a failed move leaves both files where they were
+        logger.debug("Could not move the cron store to its new location", exc_info=True)
+
+
+def store_path(store_dir: Path) -> Path:
+    """The file a READER of the cron store under *store_dir* opens. Writes nothing.
+
+    The old location only while the move has not run yet (no marker) and the new
+    one holds nothing, so ``kirocrew doctor`` and the other readers still see the
+    jobs of a home the gateway has not started on since the move.
+    """
+    target = store_dir / _CRONS_FILE
+    legacy = store_dir / LEGACY_CRONS_FILE
+    if not target.parent.joinpath(MARKER).exists() and not os.path.lexists(target):
+        if os.path.lexists(legacy):
+            return legacy
+    return target
+
+
+def writable_store_path(store_dir: Path) -> Path:
+    """The cron store file under *store_dir* for a WRITER, after the one-time move."""
+    migrate_legacy_store(store_dir)
+    return store_dir / _CRONS_FILE

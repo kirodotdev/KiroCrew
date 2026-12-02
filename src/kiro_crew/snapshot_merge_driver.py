@@ -29,6 +29,7 @@ from kiro_crew.snapshot_components import (
     _WHOLE_TREE_COMPONENTS,
     COMPONENTS,
     CORE_FILES,
+    CRONS_HOME_FILE,
     ComponentRefused,
     UnsafeComponentRoot,
     _facade,
@@ -172,9 +173,10 @@ def _do_merge(
                 _copy_tree_no_overwrite(sd, dd, allow_unpinned=allow_unpinned)
 
     if _want(components, "crons"):
-        sc, dc = snap / "crons.json", mc / "crons.json"
+        sc, dc = snap / CRONS_HOME_FILE, mc / CRONS_HOME_FILE
         crons_ok = True
         if sc.is_file():
+            dc.parent.mkdir(exist_ok=True)  # the store's own directory, on a fresh home
             if dc.is_file():
                 crons_ok = _merge_crons(sc, dc)
             elif _install_core_file_if_absent(sc, dc):

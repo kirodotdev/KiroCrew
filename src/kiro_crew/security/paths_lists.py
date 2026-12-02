@@ -479,12 +479,13 @@ _CREW_SECRET_LEAVES: list[str] = [
     # state lives in the file. The gateway's own writers open the store
     # directly, not through this gate, so the cron service is unaffected; the
     # cost is that a human hand-edit through an agent shell is refused, the
-    # same trade-off every other keystone leaf makes. The ``cron-history``
+    # same trade-off every other keystone leaf makes. The store is the DIRECTORY
+    # ``cron-store`` so its temp files are fenced too. The ``cron-history``
     # sidecar directory (per-job records plus the index) sits on the same floor:
     # it is a tamperable audit trail of those runs, and one directory rule
     # covers the records, the index, and the lock/temp files — the same
     # treatment ``webhooks`` and ``profiles`` already get.
-    "crons.json",
+    "cron-store",
     "cron-history",
     # The in-flight run markers (``cron_inflight``) belong on the same floor for
     # a sharper reason than the two above: the boot-time loop-stall breaker

@@ -26,6 +26,7 @@ from kiro_crew import agent_state
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.config.paths import config_dir
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.handlers import agent_templates
 from kiro_crew.dashboard.handlers.agent_templates import (
     api_agent_template_create,
@@ -120,8 +121,8 @@ def _EXECUTION_FOR(template_id: str) -> dict:
 
 
 def _seed_cron(agent_id: str, name: str = "nightly triage", **extra) -> None:
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text(
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text(
         json.dumps(
             {
                 "jobs": [
@@ -884,8 +885,8 @@ async def test_delete_fails_closed_when_the_cron_store_is_unreadable(agents_dir)
     (503) and unlinks nothing rather than reading the store as empty."""
     _write(agents_dir, "reviewer.json")
     _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text("{not json", encoding="utf-8")
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text("{not json", encoding="utf-8")
     resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
     assert resp.status == 503, resp.text
     assert (await _body(resp))["code"] == "schedule_store_unreadable"
@@ -981,8 +982,8 @@ async def test_delete_guard_ignores_a_cron_record_the_scheduler_cannot_load(agen
     """A record without a ``schedule`` never runs; it holds nothing."""
     _write(agents_dir, "reviewer.json")
     _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text(
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text(
         json.dumps(
             {"jobs": [{"id": "job-x", "name": "broken", "message": "go", "agent_id": "reviewer"}]}
         ),

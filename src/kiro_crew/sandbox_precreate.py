@@ -166,6 +166,11 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # seal skips the directory until that first write, and a sandboxed shell could
     # create it and plant the ``kirocrew`` every later PATH lookup finds first.
     "kirocrew-bin",
+    # The cron store directory. An empty directory reads as a store with no jobs,
+    # exactly as an absent one, and the bind is live, so every save the gateway
+    # makes is seen. Without pre-creation a sandbox could create the name and put
+    # a job in it before the gateway's first save.
+    "cron-store",
     # The redaction allow-list, on the same argument: no file means no host
     # allowed, which is what an empty directory means too, and the bind is live.
     "redaction-allow",
@@ -250,6 +255,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "models",
     "kirocrew-bin",
     "redaction-allow",
+    "cron-store",
     "host-exec-grants",
     "worktree-leftovers",
     "pi-gate",
@@ -341,6 +347,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
     "kirocrew-bin": (
         "sealed kirocrew link",
         "the agent could choose the kirocrew every later PATH lookup runs",
+    ),
+    "cron-store": (
+        "sealed cron store",
+        "the agent could schedule work of its own choosing, with its own approval mode",
     ),
     "redaction-allow": (
         "sealed redaction allow-list",
@@ -544,13 +554,6 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # for all sealed leaves at once is a read-only DIRECTORY bind, tracked separately.
     "config.json",
     "config.local.json",
-    # The cron job store, absent until the first job is saved: while absent a sandbox
-    # could create it holding a job. Criterion 1: ``CronService._load`` and
-    # ``_read_job_records`` read ``{}`` as a loadable store with no jobs, as they read an
-    # absent file. Criterion 2: a reader frozen at ``{}`` lists no jobs, fewer than are
-    # there. The gateway saves by rename, so this seal shares the ``config.json``
-    # residual above until that sandbox respawns.
-    "crons.json",
     # The cloud launcher's config, and the leaf where an ABSENT file is the more
     # dangerous case: with no file there is no seal, so an agent could CREATE the
     # whole ``fargate`` block -- its own image beside the owner's real secret ARNs --
