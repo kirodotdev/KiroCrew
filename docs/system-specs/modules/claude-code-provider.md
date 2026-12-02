@@ -169,10 +169,20 @@ whole. When every id is a `tool_use` in one of the session's subagent transcript
 `projects/<project>/<sid>/subagents/**/*.jsonl` under the config root named in *A
 disposable session's transcript*, the turn ends as `end_turn` on all three prompt
 APIs and the gateway logs the ids at INFO. An id found nowhere there, the parent's
-own unfinished call among them, keeps the error. The read runs off the event loop
-over the newest 64 transcripts and the last 1 MiB of each, so a call outside that
-window keeps the error too. The failed tool rows the adapter sends for those calls
-are shown as sent. Tests: `test_claude_background_incomplete_tool_calls.py`.
+own unfinished call among them, keeps the error. Any number of ids is read: a
+Workflow of a few long-running agents names hundreds. The read runs off the event
+loop over the 1,024 newest transcripts of the tree (the walk stops after the
+directory that takes it past 16,384 entries and follows no symlink: a linked
+session or `subagents` directory, or a linked transcript, is not read), each
+streamed from its first row, because a long
+agent's call can sit anywhere in its file. Only newline-ended rows are read, so a
+row still being written is not counted. The read stops as soon as every id is
+found, and after 256 MiB read across the session's transcripts
+(`_MAX_SCAN_BYTES`); a row over 16 MiB is passed over. A call outside those bounds
+keeps the error too, and an error naming the turn's own call, which is never found,
+reads up to that cap before it is raised.
+The failed tool rows the adapter sends for those calls are shown as sent. Tests:
+`test_claude_background_incomplete_tool_calls.py`.
 
 ### What Crew gates on this harness, and what a pre-approval skips
 
