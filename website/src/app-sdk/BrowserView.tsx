@@ -403,12 +403,7 @@ export default function BrowserView({
       </div>
       {!inControl && turn.steps.length > 0 && <BrowserViewActions steps={turn.steps} />}
       {inControl && interactive && (
-        <BrowserLiveHandbackBar
-          key={turn.turnId}
-          offered={turn.handbackOptions}
-          onHandBack={release}
-          draft={browserLiveStore.handBackDraft(slot, turn.turnId)}
-        />
+        <BrowserLiveHandbackBar key={turn.turnId} sessionKey={slot} turnId={turn.turnId} offered={turn.handbackOptions} onHandBack={release} />
       )}
     </div>
   )
