@@ -125,7 +125,8 @@ _LOADER_MEMBERS = {
         _exact_read_while_building _get_disabled_app_names _invalidate_iter_cache _is_user_authored
         _iter _iter_uncached _iter_visible _legacy_context _load_catalog_snapshot
         _max_triggered_now _on_config_change _owned_hint _owning_app _pending_root
-        _pending_scripts_verdict _pending_scripts_verdict_at _prune_versions _rank_key
+        _pending_scripts_verdict _pending_scripts_verdict_at _project_catalog_rows
+        _prune_versions _rank_key
         _read_candidate_pinned _read_enumerated_skill_bytes _read_exact_key
         _read_global_skill_text
         _read_pending_meta _readable_frontmatter _recency_boost _record_use _redact_deep
@@ -210,6 +211,7 @@ _LOADER_SIGNATURES = {
     "_pending_root": "(self) -> 'Path'",
     "_pending_scripts_verdict": "(self, pdir: 'Path') -> 'tuple[bool, dict] | None'",
     "_pending_scripts_verdict_at": "(self, root_fd: 'int') -> 'tuple[bool, dict] | None'",
+    "_project_catalog_rows": "(self, project_key: 'str') -> 'list[tuple[str, Path, str | None]]'",
     "_prune_versions": "(self, versions_dir: 'Path') -> 'None'",
     "_rank_key": "(self, s: 'dict') -> 'tuple[float, float]'",
     "_read_candidate_pinned": "(self, pdir: 'Path') -> 'tuple[str, dict, list[dict]] | None'",
