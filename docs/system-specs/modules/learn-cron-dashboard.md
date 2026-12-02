@@ -664,6 +664,14 @@ The downstream `_is_restricted_session` check can still reject the call with HTT
 
 The dashboard list route returns `{"jobs": [...]}`. `is_running` is true only while
 a run is in flight; `last_status` remains the outcome of the latest completed run. A
+Continue that finishes a run which ended without a result, pressed in the job's own
+`cron-<id>` tab with nothing typed in between and landing with `end_turn` and an answer
+(`dashboard/cron_run_ending.py`, `record_continue_finished_run`), records that run's
+outcome on the job: `CronService.record_continued_run_async` sets the turn's whole
+reply as the result, `ok` and a zero failure streak under the store lock, for a
+persistent single-agent job that is not auto-paused, whose `last_status` is `error`
+and whose newest history row did not start after that run's ending was written (the
+time on the ending row's `cron-run` marker), and adds no history row. A
 job with `is_running: true` remains visible even when it is paused (`enabled: false`).
 
 App-owned pause/resume uses `CronSDK.set_enabled` or its async sibling. The
