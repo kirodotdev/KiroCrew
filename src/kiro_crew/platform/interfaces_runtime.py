@@ -507,7 +507,9 @@ class BrowserCredentialTarget:
     changed since the last apply), ``"context"`` (a chat's new browser context),
     ``"navigate"`` (the optional ``sign_in_for_origin`` is asked because the agent's
     own navigate was sent to a sign-in host) or ``"renew"`` (the page sent itself
-    there, for example when the site's own sign-in ran out).
+    there, for example when the site's own sign-in ran out) or ``"page_request"``
+    (a page's own request named another origin, through the optional
+    ``page_request_origin``).
     """
 
     kind: str
@@ -570,6 +572,17 @@ class BrowserCredentialProvider(Protocol):
     ``device_check_failed``, ``signer_missing``, ``signer_timeout``, ``refused`` or
     ``other``. Refuse a sign-in whose last hop is not *origin*'s host. A raise or a
     timeout is a fixed code; never put a secret in an exception or the message.
+
+    OPTIONAL ``page_request_origin(sign_in_url) -> Optional[str]``, read with
+    ``getattr`` like the two above; absent, nothing changes. A page's own ``fetch``
+    or XHR to a sign-in host is always failed. With this method, the gateway hands
+    it that request's URL and expects the bare ``https://host`` origin the URL would
+    sign in (the API host a console calls), or ``None``. Parse it from memory; never
+    fetch it. The gateway then signs that origin only when it passes every check
+    above plus the caller's URL gate, whichever page named it. It then calls
+    ``sign_in_for_origin`` with ``target.reason == "page_request"`` and an EMPTY
+    *sign_in_url*: the page built that URL, so start the sign-in at *origin*
+    itself and never use the page's URL.
 
     The agent must not be able to read whatever this provider reads from. The
     provider runs in the gateway, so its own files need no sandbox access; the
