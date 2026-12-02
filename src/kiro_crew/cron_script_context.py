@@ -218,6 +218,8 @@ class ScriptContext:
         An omitted argument is left out of the request, so the gateway applies
         its own default for it. The name is redacted the way ``notify()``
         redacts its text, because it is rendered in the dashboard sidebar.
+        A name starting with ``cron-`` or ``workflow-`` is the gateway's own
+        for a scheduled run's tab and is refused with ``not_creator``.
         When ``agent.session_control`` is false the gateway refuses with
         ``session_control_disabled``, and this method raises RuntimeError
         carrying that code. Raises RuntimeError if the gateway refuses or
