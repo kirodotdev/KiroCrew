@@ -1062,16 +1062,16 @@ def _bare_kill_raw_bodies(source: str) -> "list[str]":
     return bodies
 
 
-def _is_self_kill(text_lower: str) -> bool:
+def _is_self_kill(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* terminates a Kiro Crew process.
 
     Boolean wrapper over :func:`_self_kill_span`, so the verdict and the span the
     diagnostic reports are derived from one walk and cannot disagree.
     """
-    return _self_kill_span(text_lower) is not None
+    return _self_kill_span(text_lower, raw_text=raw_text) is not None
 
 
-def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
+def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple[int, int] | None":
     """Where the self-kill was matched in *text_lower*, or ``None`` if none is.
 
     ``None`` means "not a self-kill"; a match ALWAYS yields ``(start, end)`` -- the
@@ -1089,6 +1089,22 @@ def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
     # holds, so a miss skips both descents.
     if not _self_floor_can_fire(text_lower):
         return None
+    # A here-document body no program runs is data, as it is to the ssh, mint and
+    # subcommand floors, so a ``*`` comment leader in it is not a globbed by-name kill.
+    # The view is taken on the command as written (bash matches a closing tag by case)
+    # and declined under the mint floor's guard: a ``\r`` or a ``<<`` line ending in a
+    # backslash can make a body look unclosed and blank a command bash runs after it.
+    # A view that blanked nothing stays ``text_lower`` itself, so ``_locate`` still
+    # places a span exactly as it did.
+    cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
+    guarded = "\r" in text_lower or any(
+        "<<" in line and line.endswith("\\") for line in text_lower.split("\n")
+    )
+    view = text_lower
+    if cased is not None and not guarded:
+        blanked = _heredoc_data_view(cased).lower()
+        if blanked != text_lower:
+            view = blanked
 
     whole = (0, len(text_lower))
     # A located span is honest only where the matched token sits in the command
@@ -1141,7 +1157,7 @@ def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
             return whole
         return (pos + name.start(), pos + name.end())
 
-    for source, tokens in _self_frames(text_lower):
+    for source, tokens in _self_frames(view):
         programs = _argv_programs(tokens)
         # Once per FRAME, not once per trigger token: see ``_is_credential_mint``.
         disqualified: "bool | None" = None
@@ -1185,8 +1201,9 @@ def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
                 if depth <= 0 and _ends_argv(arg):
                     break
                 depth = max(depth, 0)
-        # ``taskkill``, ``Stop-Process`` and ``wmic`` name their target in one place.
-        if _windows_self_kill(tokens):
+    # ``taskkill``, ``Stop-Process`` and ``wmic`` name their target in one place.
+    for _source, frame in _self_frames(text_lower):
+        if _windows_self_kill(frame):
             return whole
     # Bare ``kill`` whose PID comes out of a substitution naming the product.
     # The VERB is matched on tokens (so ``/usr/bin/kill``, ``$(which kill)`` and a
