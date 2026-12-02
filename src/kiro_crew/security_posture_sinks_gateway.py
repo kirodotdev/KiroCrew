@@ -1207,6 +1207,26 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "still masked. The tool's input and output never reach the callback.",
     ),
     (
+        "An app's host export archives",
+        "apps/host_exports_sdk.py",
+        "The archives the gateway builds for an app through `ctx.host_exports` (App Kit seam "
+        "level 40) and writes into the app's own `exports` folder. The data-home snapshot "
+        "goes through the snapshot format's own egress pass (`snapshot.redacted_bundle_copy`) "
+        "under the app's credential policy; each chat or kiro-cli session file is read as "
+        "UTF-8 and passed through `redacted_for_app` before it is archived, and a member name "
+        "that pass would change is left out. A pass that cannot complete refuses the export, "
+        "and a refusal's message is masked the same way before the app reads it.",
+    ),
+    (
+        "An app's copy of kiro-cli's conversation tables",
+        "apps/host_export_conversations.py",
+        "kiro-cli's conversation tables the gateway adds to an app's sessions export through "
+        "`ctx.host_exports` (App Kit seam level 40): two allowlisted tables read read-only "
+        "into a fresh database, every text cell passed through `redacted_for_app` and bounded "
+        "before it is written, under core's own credential-read audit row. A cell the pass "
+        "cannot redact, or an audit row that cannot be recorded, drops the tables.",
+    ),
+    (
         "A Bot's held limits on its Profile tab",
         "mate_held_rules.py",
         "The stored text of each limit a Bot's move held for a person, on its way "
