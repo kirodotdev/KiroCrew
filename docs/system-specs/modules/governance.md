@@ -2430,17 +2430,24 @@ working surface over a narrowing that was never in effect. Boot differs precisel
 because no prior state proves the fleet is within its ceiling, so boot aborts.
 
 Fingerprint + recovery: the dir fingerprint is `st_mtime_ns + st_size +
-st_ctime_ns` per file (ctime included so a `chmod` that fixes perms — which
+st_ctime_ns` per file (ctime included so a POSIX `chmod` that fixes perms — which
 changes ctime, not mtime/size — busts the cache). The store **always commits**
 the fingerprint after a reload, even one that produced a deny-all for an
 unreadable file, so a persistently-unreadable profile does NOT re-run
 `iterdir`+`read_text` on every synchronous `resolve_active_scope` (a slow-FS
 event-loop wedge). Recovery is the **normal hot-reload path**: because an
 unreadable/malformed profile fails CLOSED (a deny-all — there is nothing STALE
-being served), the only transition needed is "file fixed", and every realistic fix
-(edit, `chmod`, delete, atomic-rename) changes `mtime`/`size`/`ctime` and busts
-the fingerprint, so the next resolve reloads. There is **no** same-metadata bounded
-retry: with fail-closed there is no *preserved* (stale) entry to re-read.
+being served), the only transition needed is "file fixed". An edit, delete,
+atomic-rename or POSIX `chmod` changes `mtime`/`size`/`ctime` and busts the
+fingerprint, so the next resolve reloads. A Windows ACL fix changes none of them
+(`st_ctime_ns` is the creation time there), so the snapshot also records the files
+whose read raised `OSError` (`unreadable_files`), and once every
+`_UNREADABLE_PROBE_S` (5 s) a warm resolve tries to `open` each of them; one that
+opens forces the reload. That is the only same-metadata retry: a folder with no
+such file opens nothing, a file that still fails to open costs one failed `open`
+per interval, one that opens but still fails to read costs one reload per
+interval, and a file that failed only on its encoding (`UnicodeError`) is not
+recorded and not retried.
 
 Freshness picks its reload discipline from **one** condition — has this store ever
 loaded? — not from which thread is calling. `_Snapshot.loaded` records that
