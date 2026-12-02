@@ -195,7 +195,8 @@ export function TokenStackedAreaChart({ metric = 'credits' }: { metric?: UsageSe
   // message is held so the notice stays up beside the busy Try again.
   const [heldErr, setHeldErr] = useState('')
   if (liveErr && liveErr !== heldErr) setHeldErr(liveErr)
-  const err = liveErr || (failedWithNoData(seriesQuery) ? heldErr : '')
+  // A stand-in stack kept while a retry reads is not data this view loaded.
+  const err = liveErr || (failedWithNoData({ data: isPlaceholderData ? undefined : data, errorUpdatedAt: seriesQuery.errorUpdatedAt }) ? heldErr : '')
 
   const layers = useMemo(() => {
     if (!data) return []
@@ -290,7 +291,7 @@ export function TokenStackedAreaChart({ metric = 'credits' }: { metric?: UsageSe
 
   // With nothing drawn there are no "last values" to keep showing, so a failed
   // refresh over an empty window reads like a failed first load.
-  const nothingDrawn = !data || data.total <= 0 || days === 0
+  const nothingDrawn = !data || (isPlaceholderData && !!err) || data.total <= 0 || days === 0
   // `err` holds through a first-load retry (see heldErr), so this branch, and
   // the Try again the user just pressed, stay mounted instead of swapping for
   // the skeleton. The busy button is aria-disabled, not disabled, so it keeps
