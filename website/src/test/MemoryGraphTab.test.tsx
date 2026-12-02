@@ -658,7 +658,9 @@ describe('the memory graph over every memory', () => {
     vi.mocked(api.memoryGraphSearch).mockResolvedValue(hits(many.filter((_, i) => !left(i)), 0) as never)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'other' } })
     expect(await screen.findByText('alpha · 350', {}, { timeout: 3000 })).toBeTruthy()
-    expect(screen.queryByText(/^beta/)).toBeNull()
+    // beta's name fades out over its own exit (MOTION_MS of real time), which can
+    // still be running when alpha's new count lands: wait for it to leave.
+    await waitFor(() => expect(screen.queryByText(/^beta/)).toBeNull(), { timeout: 3000 })
   })
 
   it('fades into the lit set and back out when the search is cleared, in steps', async () => {
