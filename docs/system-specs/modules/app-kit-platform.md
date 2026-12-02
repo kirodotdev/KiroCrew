@@ -14212,8 +14212,10 @@ mapped outcome (`not_found` for a missing artifact) or `error` with the exceptio
 the entries its wheel copy declares (E9), so the AWS Control wheel copy declares all three.
 
 **The profile registry (`ctx.aws_profiles`, `apps/aws_profiles_sdk.py`).** `awsProfiles.read`
-gives `registry()` (a copy of the registry the registry's own reader returns, which reads an
-unreadable file as empty for display), `resolve(name)`, `discover()` (the names
+gives `registry()` (each entry's name, region and the AWS account id it was last verified
+against, and the default, exactly what the trust prompt names: an entry's free-text note and
+verification time are not handed over; read through the registry's own reader, which reads
+an unreadable file as empty for display), `resolve(name)`, `discover()` (the names
 `aws configure list-profiles` reports through the deploy engine's chokepoint, `None` when the
 gateway cannot ask: an AWS CLI v1 or Windows), `aws_cli_is_v1()` and `drive_policy()` (the
 drive-tier IAM policy text). `awsProfiles.edit` gives `add(names, regions)` and

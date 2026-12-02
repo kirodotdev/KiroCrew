@@ -4936,7 +4936,7 @@
         "members_desc": "크루에 Bot을 추가하고, 작업을 맡기고, 다시 제거할 수 있습니다. 사용자나 다른 앱이 만든 Bot은 절대 변경하거나 제거하지 않습니다.",
         "host_data_heading": "이 앱은 AWS 프로필과 아티팩트도 사용할 수 있습니다",
         "host_data_desc": "{{productName}}이(가) 앱을 대신해 각 작업을 직접 하므로 앱이 그 파일을 열지 않습니다.",
-        "host_data_aws_profiles_read": "저장된 AWS 프로필 보기: 이름과 리전만 보이며 키는 보이지 않습니다.",
+        "host_data_aws_profiles_read": "저장된 AWS 프로필 보기: 이름, 리전, AWS 계정 ID까지이며 키는 절대 보지 않습니다. AWS 설정 파일에 있는 프로필 이름도 봅니다.",
         "host_data_aws_profiles_edit": "등록된 AWS 프로필 추가 및 제거. AWS 설정 파일은 변경되지 않습니다. 프로필을 제거하면 그 프로필의 유료 서비스 승인도 철회됩니다. 어떤 프로필을 기본값으로 할지도 바꿀 수 있습니다.",
         "host_data_artifacts_read": "라이브러리의 모든 아티팩트(에이전트가 만든 문서와 페이지) 목록을 보고 읽기. 이 앱이 만든 것만이 아닙니다. 변경하거나 삭제할 수는 없습니다.",
         "hidden_sessions_heading": "이 앱의 채팅은 세션 목록에 표시되지 않습니다",

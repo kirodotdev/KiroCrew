@@ -34,7 +34,6 @@ names. Nothing here names an app id.
 
 from __future__ import annotations
 
-import copy
 import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -56,6 +55,10 @@ PROFILES_UNAVAILABLE = "profiles_unavailable"
 REGISTRY_UNREADABLE = "registry_unreadable"
 REGISTRY_UNWRITABLE = "registry_unwritable"
 CONSENT_UNWRITABLE = "consent_unwritable"
+
+#: The fields of each registry entry :meth:`AwsProfilesSDK.registry` hands over: the ones
+#: the trust prompt names for ``awsProfiles.read``.
+REGISTRY_ENTRY_FIELDS: tuple[str, ...] = ("name", "region", "account")
 
 
 def _profiles() -> Any:
@@ -110,16 +113,23 @@ class AwsProfilesSDK:
     # ── read ────────────────────────────────────────────────────────────────
 
     def registry(self) -> dict[str, Any]:
-        """A copy of the registry: ``{"version", "profiles": [...], "default"}``.
+        """The registry as the trust prompt discloses it, and nothing more.
 
-        The registry's own reader, which degrades an unreadable file to an empty
-        registry so one bad file does not fail every page; an edit never starts from
-        that answer (:meth:`add`, :meth:`remove`).
+        ``{"profiles": [{"name", "region", "account"}], "default"}``: each entry's name,
+        region and the AWS account id it was last verified against. A stored entry's
+        free-text note and its verification time are not handed over. Read through the
+        registry's own reader, which degrades an unreadable file to an empty registry
+        so one bad file does not fail every page; an edit never starts from that answer
+        (:meth:`add`, :meth:`remove`).
         """
         with admitted(self._app, AWS_PROFILES_READ, "aws_profiles_read") as call:
-            reg = copy.deepcopy(_profiles().load_registry())
-            call.resources = f"profiles={len(reg['profiles'])}"
-            return reg
+            reg = _profiles().load_registry()
+            entries = [
+                {field: str(entry.get(field, "")) for field in REGISTRY_ENTRY_FIELDS}
+                for entry in reg.get("profiles", [])
+            ]
+            call.resources = f"profiles={len(entries)}"
+            return {"profiles": entries, "default": str(reg.get("default", ""))}
 
     def resolve(self, name: str = "") -> tuple[str, str] | None:
         """``(name, region)`` of a registered profile, the default for ``""``, else None."""
@@ -268,6 +278,7 @@ __all__ = [
     "INVALID_NAMES",
     "INVALID_REGION",
     "PROFILES_UNAVAILABLE",
+    "REGISTRY_ENTRY_FIELDS",
     "REGISTRY_UNREADABLE",
     "REGISTRY_UNWRITABLE",
     "UNKNOWN_PROFILE",

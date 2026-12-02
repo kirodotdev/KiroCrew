@@ -4990,7 +4990,7 @@
         "members_desc": "它可以向你的团队添加 Bot，为它们分配工作，并再次移除它们。它绝不会更改或移除由你或其他应用创建的 Bot。",
         "host_data_heading": "此应用还能使用你的 AWS 配置文件和产物",
         "host_data_desc": "{{productName}} 会代应用完成下列每一项，因此应用从不打开它们的文件。",
-        "host_data_aws_profiles_read": "查看你保存的 AWS 配置文件：只有名称和区域，绝不包含密钥。",
+        "host_data_aws_profiles_read": "查看你保存的 AWS 配置文件：名称、区域和 AWS 账户 ID，绝不包括密钥。还能看到你的 AWS 设置文件中各配置文件的名称。",
         "host_data_aws_profiles_edit": "添加和移除你已注册的 AWS 配置文件。不会更改你的 AWS 设置文件。移除其中一个时，也会撤回它的付费服务批准。还可以更改哪一个是默认配置文件。",
         "host_data_artifacts_read": "列出并读取库中所有产物（智能体创建的文档和页面），不限于此应用创建的产物。它不能修改或删除它们。",
         "hidden_sessions_heading": "它的对话不显示在你的会话列表中",

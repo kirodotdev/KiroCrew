@@ -5296,7 +5296,7 @@
         "members_desc": "Può aggiungere Bot alla tua crew, assegnare loro del lavoro e rimuoverli di nuovo. Non modifica né rimuove mai un Bot creato da te o da un'altra app.",
         "host_data_heading": "Questa app può anche usare i tuoi profili AWS e i tuoi artefatti",
         "host_data_desc": "{{productName}} fa ciascuna di queste operazioni per l’app, quindi l’app non apre mai i loro file.",
-        "host_data_aws_profiles_read": "Vedere i tuoi profili AWS salvati: nomi e regioni, mai le loro chiavi.",
+        "host_data_aws_profiles_read": "Vedere i tuoi profili AWS salvati: nomi, regioni e ID account AWS, mai le chiavi. Vede anche i nomi dei profili nei tuoi file di configurazione AWS.",
         "host_data_aws_profiles_edit": "Aggiungere e rimuovere i tuoi profili AWS registrati. I tuoi file di configurazione AWS non vengono modificati. Rimuoverne uno ritira anche le sue approvazioni per i servizi a pagamento. Può anche cambiare quale profilo è quello predefinito.",
         "host_data_artifacts_read": "Elencare e leggere tutti gli artefatti della tua libreria (i documenti e le pagine creati dai tuoi agenti), non solo quelli di questa app. Non può modificarli né eliminarli.",
         "hidden_sessions_heading": "Le sue chat non compaiono nel tuo elenco delle sessioni",

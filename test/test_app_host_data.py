@@ -272,6 +272,29 @@ def test_the_reads_answer_the_registry_and_its_helpers(
     assert all("work" not in row.get("resources", "") for row in rows), "no name is logged"
 
 
+def test_the_registry_read_hands_over_exactly_the_disclosed_fields(
+    granted, rows, registry_home
+) -> None:
+    """Name, region and account id per entry, and the default: no note, no verify time."""
+    path = _registry_file(registry_home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = profiles.make_entry(
+        "work",
+        "eu-west-1",
+        account="123456789012",
+        verified_at="2026-12-01T00:00:00Z",
+        note="private note",
+    )
+    path.write_text(json.dumps({"version": 2, "profiles": [entry], "default": "work"}))
+    snapshot = reg.AwsProfilesSDK(APP).registry()
+    assert snapshot == {
+        "profiles": [{"name": "work", "region": "eu-west-1", "account": "123456789012"}],
+        "default": "work",
+    }
+    assert set(reg.REGISTRY_ENTRY_FIELDS) == {"name", "region", "account"}
+    assert "private note" not in json.dumps(snapshot)
+
+
 def test_add_registers_reported_names_under_the_lock(
     granted, rows, registry_home, monkeypatch
 ) -> None:

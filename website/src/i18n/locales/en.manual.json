@@ -1922,7 +1922,7 @@
         "members_desc": "It can add bots to your crew, give them work and remove them again. It never changes or removes a bot you made or one another app made.",
         "host_data_heading": "This app can also use your AWS profiles and artifacts",
         "host_data_desc": "{{productName}} does each of these for the app itself, so the app never opens their files.",
-        "host_data_aws_profiles_read": "See your saved AWS profiles: their names and regions, never their keys.",
+        "host_data_aws_profiles_read": "See your saved AWS profiles: their names, regions and AWS account IDs, never their keys. It also sees the names of the profiles in your AWS config files.",
         "host_data_aws_profiles_edit": "Add and remove your registered AWS profiles. Your AWS config files are not changed. Removing one also withdraws its paid-service approvals. It can also change which one is the default.",
         "host_data_artifacts_read": "List and read every artifact in your library (the documents and pages your agents made), not only ones this app made. It cannot change or delete them.",
         "hidden_sessions_heading": "Its chats stay out of your session list",

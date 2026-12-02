@@ -399,7 +399,10 @@ _DESKTOP_CAPABILITY_WORDS = {
 #: approves none of them: the owner approves each on the app's page.
 #: ``permissions.hostData`` entry -> what the install summary says the gateway does.
 _HOST_DATA_WORDS: dict[str, str] = {
-    host_data_grants.AWS_PROFILES_READ: "reads your registered AWS profiles (names, never keys)",
+    host_data_grants.AWS_PROFILES_READ: (
+        "reads your registered AWS profiles (names, regions and account ids, never keys)"
+        " and the profile names in your AWS config files"
+    ),
     host_data_grants.AWS_PROFILES_EDIT: "adds and removes registered AWS profiles (not ~/.aws)",
     host_data_grants.ARTIFACTS_READ: (
         "reads every artifact in your library, not just its own (read-only)"
