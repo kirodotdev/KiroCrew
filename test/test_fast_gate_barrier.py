@@ -832,14 +832,16 @@ class TestTheBarrierFailsClosed:
         # has to outlast the poll budget, or the step is killed before it can report
         # its own fail-closed verdict and the job reports a timeout instead.
         total = int(script.split("TOTAL_BUDGET:-", 1)[1].split("}", 1)[0].strip())
-        # A superseded push spends up to CANCEL_WAIT more after the poll, waiting
-        # for cancel-superseded-run to cancel the run.
+        # A cancelled gate that never started is re-listed for up to SUPERSEDE_SLACK,
+        # and a superseded push then spends up to CANCEL_WAIT more, waiting for
+        # cancel-superseded-run to cancel the run.
+        slack = int(script.split("\nSUPERSEDE_SLACK=", 1)[1].split("\n", 1)[0].strip())
         wait = int(script.split("\nCANCEL_WAIT=", 1)[1].split("\n", 1)[0].strip())
         cap_seconds = int(ci["jobs"]["await-fast-gate"]["timeout-minutes"]) * 60
-        assert cap_seconds > total + wait, (
+        assert cap_seconds > total + slack + wait, (
             f"timeout-minutes ({cap_seconds}s) must exceed TOTAL_BUDGET ({total}s) plus "
-            f"CANCEL_WAIT ({wait}s) so the step reports the verdict rather than "
-            "being killed mid-poll"
+            f"SUPERSEDE_SLACK ({slack}s) plus CANCEL_WAIT ({wait}s) so the step reports "
+            "the verdict rather than being killed mid-poll"
         )
 
     def test_reading_another_workflows_runs_is_granted_explicitly(self, ci: dict) -> None:
@@ -966,9 +968,10 @@ class TestOnlyThePushOnlyCancelJobCanWrite:
         self, ci: dict, barrier_script: str, cancel_script: str
     ) -> None:
         total = int(barrier_script.split("TOTAL_BUDGET:-", 1)[1].split("}", 1)[0].strip())
+        slack = int(barrier_script.split("\nSUPERSEDE_SLACK=", 1)[1].split("\n", 1)[0].strip())
         land = int(cancel_script.split("\nLAND_BUDGET=", 1)[1].split("\n", 1)[0].strip())
         cap_seconds = int(ci["jobs"][_CANCEL_JOB]["timeout-minutes"]) * 60
-        assert cap_seconds > total + land, (cap_seconds, total, land)
+        assert cap_seconds > total + slack + land, (cap_seconds, total, slack, land)
 
 
 class TestTheEdgeReachesEveryExpensiveJob:
