@@ -40,14 +40,14 @@ describe('CodeBlock: one sticky header carries every action', () => {
 
   it('draws each action once on a tall block, in the sticky header above the code', () => {
     const { container } = render(
-      <CodeBlock code="const x = 1" lang="ts" complete headerActions={<button aria-label="Edit code">edit</button>} />,
+      <CodeBlock code="const x = 1" lang="ts" complete headerActions={<button aria-label="Action">act</button>} />,
     )
     expect(screen.getAllByLabelText('Copy')).toHaveLength(1)
-    expect(screen.getAllByLabelText('Edit code')).toHaveLength(1)
+    expect(screen.getAllByLabelText('Action')).toHaveLength(1)
     const block = container.querySelector('.code-block')!
     const header = block.firstElementChild as HTMLElement
     expect(header).toContainElement(screen.getByLabelText('Copy'))
-    expect(header).toContainElement(screen.getByLabelText('Edit code'))
+    expect(header).toContainElement(screen.getByLabelText('Action'))
     expect(header.className).toContain('sticky')
     // `overflow-hidden` would make the block its own scroll container, and the
     // header would stick to the block instead of to the page's scroller.

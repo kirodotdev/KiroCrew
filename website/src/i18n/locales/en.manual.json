@@ -3038,8 +3038,7 @@
     },
     "monacoCodeBlock": {
       "copied": "Copied!",
-      "copy": "Copy",
-      "not_saved_hint": "Not saved back to the chat. Closing discards edits."
+      "copy": "Copy"
     },
     "notifications": {
       "notifMeta": {

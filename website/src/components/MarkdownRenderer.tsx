@@ -55,7 +55,7 @@ import {
   type RedactionMarkers,
 } from './RedactionCards'
 import FoldableDiffBlock from './FoldableDiffBlock'
-import EditableCodeBlock from './EditableCodeBlock'
+import RunnableCodeBlock from './RunnableCodeBlock'
 import FilePathMenu, { useRevealFailure } from './FilePathMenu'
 import { SmoothResize } from './SmoothResize'
 import type { ContentBlock } from '../types'
@@ -1187,17 +1187,15 @@ const MarkdownContentCard = memo(function MarkdownContentCard(
         />
       </div>
       {/* Both views stay MOUNTED; the inactive one is hidden with `hidden`
-          rather than unmounted. EditableCodeBlock's Raw scratch editor holds
-          unsaved local edits in its own state, so unmounting it on a toggle to
-          Formatted would silently discard them. Keeping it mounted preserves
-          that state across any number of view switches. */}
+          rather than unmounted, so switching back shows the view as it was
+          left instead of rendering and highlighting it again. */}
       <div className={view === 'formatted' ? undefined : 'hidden'}>
         {/* The reply's link decisions reach the formatted card too: a blocked link
             is its chip here, never a live anchor. */}
         <MarkdownBlock content={content} markers={markers} />
       </div>
       <div className={view === 'raw' ? undefined : 'hidden'}>
-        <EditableCodeBlock code={content} lang={lang} complete={true} />
+        <CodeBlock code={content} lang={lang} complete={true} />
       </div>
     </div>
   )
@@ -1295,10 +1293,10 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
     case 'code': {
       // A ```markdown / ```md / ```mdx fence (or an untagged one that is
       // clearly markdown, see isMarkdownBlock) is the "markdown content card":
-      // today it renders verbatim source with an edit affordance. In the chat
-      // transcript (`mdCardToggle`) give it a Formatted | Raw segmented control
-      // like tool detail cards carry, so long docs can be read rendered. Raw is
-      // the pre-toggle EditableCodeBlock, so the edit affordance stays Raw-only.
+      // elsewhere it renders as verbatim source. In the chat transcript
+      // (`mdCardToggle`) give it a Formatted | Raw segmented control like tool
+      // detail cards carry, so long docs can be read rendered. Raw is that same
+      // verbatim code block.
       // Only fenced content whose CLOSE has arrived is offered a rendered view:
       // a half-streamed markdown source would flip structure as delimiters land.
       if (mdCardToggle && block.complete && isMarkdownBlock(block.language, block.content)) {
@@ -1306,19 +1304,17 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
         return smooth ? <SmoothResize enabled={!block.complete}>{mdNode}</SmoothResize> : mdNode
       }
       // `readOnlyCode` / `ReadOnlyCodeCtx`: the content is a record the reader
-      // must not be able to touch -- an approval's command awaiting
-      // authorization, or a message the user already sent. EditableCodeBlock's
-      // Raw scratch editor edits a local copy that is never written back, so a
-      // pencil there lets someone edit the block and then Approve the ORIGINAL
-      // command while looking at their edit, or believe they edited their
-      // message. Plain CodeBlock keeps copy only.
+      // must not act on from here -- an approval's command awaiting
+      // authorization, or a message the user already sent. A Run in terminal
+      // on a shell fence there would act on the record outside its own
+      // controls (Approve, Edit & resend). Plain CodeBlock keeps copy only.
       // `sourceStartLine` (the block's first content line in the raw source)
       // is the handle line-anchored code commenting keys on — see
       // codeComments.ts. Only meaningful where source positions are on
       // (artifact pages); chat renders without them and stays inert.
       const node = readOnlyCode || readOnlyCodeCtx
         ? <CodeBlock code={block.content} lang={block.language} complete={block.complete} />
-        : <EditableCodeBlock code={block.content} lang={block.language} complete={block.complete} sourceStartLine={sourcePos ? block.startLine : undefined} runYourselfCard={runYourselfCards} info={block.info} unclosed={block.unclosed} />
+        : <RunnableCodeBlock code={block.content} lang={block.language} complete={block.complete} sourceStartLine={sourcePos ? block.startLine : undefined} runYourselfCard={runYourselfCards} info={block.info} unclosed={block.unclosed} />
       // A closed ```plantuml fence becomes the host's PlantUML picture when it
       // can be drawn, and stays this code block when it cannot. A closed
       // approval command opens on the chat approval card's Formatted view when
@@ -1354,7 +1350,7 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
   }
 }
 
-export default memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of EditableCodeBlock. For content the reader must not be able to alter in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string }) {
+export default memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of RunnableCodeBlock. For content the reader must not act on in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // One message = one config-rule scan pool. The blocks below each mount their
   // OWN remark tree, so the rearm cannot live at the plugin's tree entry — a

@@ -136,7 +136,7 @@ describe('CodeBlock: line-wrap toggle', () => {
     })
   })
 
-  describe('chat code blocks with caller actions (e.g. completed EditableCodeBlock)', () => {
+  describe('chat code blocks with caller actions (e.g. completed RunnableCodeBlock)', () => {
     it('shows wrap toggle in header left group alongside caller actions and copy button', () => {
       render(
         <CodeBlock
