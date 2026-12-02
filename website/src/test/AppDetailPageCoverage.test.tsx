@@ -849,7 +849,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
       manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], bots: ['read'] } },
       approvedGrants: { api: [], events: [], bots: ['read'] },
     }))
-    fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve these permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ bots: ['read'] })))
     await waitFor(() => expect(getAppBotGrants).toHaveBeenCalledTimes(2))
   })
@@ -992,8 +992,36 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.getByText(/the app's own agent can open, read, type and click on these pages/)).toBeInTheDocument()
     const staged = screen.getByTestId('staged-browser-sites')
     for (const site of sites) expect(staged).toHaveTextContent(site)
-    fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
+    // Nothing was approved before: a first approval, not an update asking for more.
+    expect(screen.getByText('Ledger Lens asks for these permissions. They stay off until you approve them.')).toBeInTheDocument()
+    expect(screen.queryByText(/asks for new permissions/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/permissions you already approved/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve these permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ browserSites: sites })))
+  })
+
+  it('names the first-approval button in the browser note when no verb was approved before', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], browser: ['view'] } },
+      approvedGrants: { api: [], events: [] },
+      browserGrant: { approved: [], staged: ['view'], preview: false },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByTestId('staged-browser-note')).toHaveTextContent('Approve these permissions lets the app do each thing below')
+    expect(screen.getByRole('button', { name: 'Approve these permissions' })).toBeInTheDocument()
+  })
+
+  it('keeps the update wording when a Bot scope arrives beside an approved browser verb', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], bots: ['read'], browser: ['view'] } },
+      approvedGrants: { api: [], events: [], bots: [] },
+      browserGrant: { approved: ['view'], staged: [], preview: false },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByText(/This version of Ledger Lens asks for new permissions/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Approve new permissions' })).toBeInTheDocument()
   })
 
   it('lists the browser verbs an install held back, says the preview is off, and approves them', async () => {

@@ -3452,7 +3452,13 @@ the one-time import first, so the import's lock is the only lock needed.
   declares; a manifest written into the app's folder meanwhile approves nothing.
 - **Approval.** The detail page lists the held-back entries under "API access"
   and "WebSocket events" (the Permissions card's labels) with a plain-words line
-  for each group, and tags them "not approved" on the Permissions card. Its
+  for each group, and tags them "not approved" on the Permissions card. When
+  only the families an install leaves empty wait (Bot scopes, `browserSites`,
+  `browser`, `kiroOperations`, `browserRecipes`) and none of them has an approved
+  entry, the page words it as a first approval (`stagedGrantsOf`'s
+  `firstOwnerApproval`): "asks for these permissions" and "Approve these
+  permissions", with no "This version" and no "keep … the permissions you already
+  approved" line. Anything else keeps the update wording. Its
   "Approve new permissions" button posts `/enable` with `grantsConsent:
   {"api": [...], "events": [...]}` naming the entries the owner was shown
   (owner-gated; any other value approves nothing). `enable_app` adds only those

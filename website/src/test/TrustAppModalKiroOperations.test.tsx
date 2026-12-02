@@ -97,6 +97,20 @@ describe('Kiro operations on the app page', () => {
     expect(stagedGrantsOf(mixed).firstKiroApproval).toBe(false)
   })
 
+  it('reads every family an install leaves empty, none approved yet, as a first approval', () => {
+    const first = {
+      name: 'widgets',
+      browserGrant: { approved: [], staged: ['view'], preview: false },
+      browserSitesGrant: { approved: [], staged: ['https://a.example/x'] },
+    } as unknown as AppInfo
+    expect(stagedGrantsOf(first).firstOwnerApproval).toBe(true)
+    const update = { ...first, browserSitesGrant: { approved: ['https://a.example/y'], staged: ['https://a.example/x'] } } as unknown as AppInfo
+    expect(stagedGrantsOf(update).firstOwnerApproval).toBe(false)
+    const widened = { ...first, approvedGrants: { api: [] }, manifest: { permissions: { api: ['/api/memory'] } } } as unknown as AppInfo
+    expect(stagedGrantsOf(widened).firstOwnerApproval).toBe(false)
+    expect(stagedGrantsOf({ name: 'widgets' } as unknown as AppInfo).firstOwnerApproval).toBe(false)
+  })
+
   it('holds nothing back once every name is approved', () => {
     const app = { name: 'widgets', kiroOperationsGrant: { approved: ['GetWidget'], staged: [] } } as unknown as AppInfo
     expect(stagedGrantsOf(app).hasStagedGrants).toBe(false)

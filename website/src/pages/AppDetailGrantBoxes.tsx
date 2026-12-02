@@ -253,11 +253,11 @@ export function BrowserVerbsBox({ declared, staged, preview }: { declared: Brows
 }
 
 /** The browser verbs waiting for the owner, one line each, for the approval notice. */
-export function BrowserVerbsStaged({ staged }: { staged: BrowserVerb[] }) {
+export function BrowserVerbsStaged({ staged, first = false }: { staged: BrowserVerb[]; first?: boolean }) {
   if (staged.length === 0) return null
   return (
     <>
-      <div className="text-[13px]" data-testid="staged-browser-note">{i18nT('pages.appDetailPage.grants_reconsent_browser')}</div>
+      <div className="text-[13px]" data-testid="staged-browser-note">{i18nT(first ? 'pages.appDetailPage.grants_first_browser' : 'pages.appDetailPage.grants_reconsent_browser')}</div>
       {staged.map(verb => (
         <div key={verb} className="text-[13px]" data-testid="staged-browser-verb">{browserVerbLine(verb)}</div>
       ))}
