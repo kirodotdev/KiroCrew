@@ -78,6 +78,8 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     AdoptionPin,
     parse_adoption_pins,
 )
+from kiro_crew.apps.core_route_grants import entry_grants_route  # noqa: E402
+from kiro_crew.dashboard.handlers import gateway_cutover  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
@@ -106,6 +108,17 @@ _CONTEXT_SEAMS = {
     "is_local_internal_caller": 31,
     "github_cli": 32,
     "aws_cli": 33,
+}
+
+#: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
+#: entry must start in to name them and the level that serves them (app-kit-platform.md
+#: §52). An entry in that namespace that admits one is a use of its level; a broad entry
+#: (``/api``, ``*``) names no such route and is not.
+_HOST_ROUTE_NAMESPACE = "/api/gateway"
+_HOST_ROUTE_LEVELS = {
+    gateway_cutover.POINTER_PATH: 34,
+    gateway_cutover.CUTOVER_PATH: 34,
+    gateway_cutover.LEASE_PATH: 34,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -213,7 +226,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     gate fences an installed app's masks as it fences the built-ins', a page's
     ``opensPathParam`` at level 21, ``permissions.mcpInventory`` at level 25,
     ``permissions.sandboxedChildren`` at level 29, ``permissions.githubCli`` at level
-    32 and ``permissions.awsCli`` at level 33), the context
+    32, ``permissions.awsCli`` at level 33 and a ``permissions.api`` entry that admits
+    a host route a later level serves, at that level), the context
     seams any non-test ``.py`` file reaches, the backend SDK package (level 7) any of
     them names, and, once one of them names the package, each backend SDK name or
     keyword published above level 7 that any of them mentions, at that name's level,
@@ -248,6 +262,12 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         for entry in api
     ):
         uses["app.json permissions.api one-segment wildcard"] = 23
+    for route, route_level in _HOST_ROUTE_LEVELS.items():
+        if isinstance(api, list) and any(
+            isinstance(entry, str) and entry_grants_route(entry, route, _HOST_ROUTE_NAMESPACE)
+            for entry in api
+        ):
+            uses[f"app.json permissions.api {route}"] = route_level
     if permissions.get("chatSlots") is True:
         uses["app.json permissions.chatSlots"] = 7
     if permissions.get("desktopCapabilities"):

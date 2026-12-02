@@ -1396,14 +1396,19 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "apps/builtins/dev_fleet/release_worktree.py",
         "apps/builtins/dev_fleet/fleet_state.py",
         "apps/builtins/dev_fleet/repository.py",
-        "apps/builtins/dev_fleet/live.py",
         "apps/builtins/dev_fleet/worktree_ops.py",
         "apps/builtins/dev_fleet/worktree_ops_pods.py",
         "apps/builtins/dev_fleet/worktree_ops_removal.py",
-        # Same Dev Fleet surface: redacts a failed systemd/launchd command's
-        # stderr at the point of capture, before its bounded tail becomes the
-        # cutover failure reason the app's own routes render.
-        "apps/builtins/dev_fleet/gateway_service.py",
+        # The gateway's live-target cutover, the same surface moved into core: the
+        # routes redact the target path and the refusal text bound for their SEL
+        # record and JSON reply; the engine and the target check redact the error
+        # text of a failed write, restart or git call in the refusals they return;
+        # the service backends redact a failed systemd/launchd command's stderr at
+        # the point of capture, before its bounded tail becomes the failure reason.
+        "dashboard/handlers/gateway_cutover.py",
+        "service/gateway_backends.py",
+        "gateway_cutover/cutover.py",
+        "gateway_cutover/target.py",
         # Same Dev Fleet surface: the pod tools' gateway route scrubs a refusal's
         # message and the status lines it renders, as the core tools it replaced
         # did. The egress is `mcp_tools/app_tools.py`, which redacts the answer

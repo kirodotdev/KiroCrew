@@ -301,6 +301,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _RUN_DIR_ARTIFACTS,
         _SANDBOX_ARTIFACT_PREFIX,
         _SEATBELT_PROFILE_SUFFIX,
+        _WINDOWS_MASK_PLAN_SUFFIX,
         _build_launcher_script,
         _build_seatbelt_profile,
         _carveout_probes,

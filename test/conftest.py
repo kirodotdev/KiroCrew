@@ -316,7 +316,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_usage_account,
     _fresh_aws_bin_dir_trust,
     _fresh_config_load_debug_memories,
-    _fresh_dev_fleet_service_reads,
     _fresh_hardlink_spec_warnings,
     _fresh_harness_floor_warnings,
     _fresh_orphan_scan_skip_warning,
@@ -437,6 +436,10 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
 # MCP-gateway per-test resets, split from conftest_resets for the file-line cap.
 from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stub_agent_bindings,
+)
+from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for pytest and importers
+    _cutover_spawns_through_dev_fleet_seam,
+    _fresh_dev_fleet_service_reads,
 )
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
@@ -1093,6 +1096,23 @@ def _windows_restrict_to_owner_stub(request, _floor_monkeypatch):
         return
     _floor_monkeypatch.setattr(platform_compat, "restrict_to_owner", lambda p: None)
     _floor_monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", lambda p: None)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _windows_harness_mask_absent(request, _floor_monkeypatch):
+    """On Windows, start every test on a host the Windows harness mask says nothing about.
+
+    The enforced-harness floor tests pin "no sandbox backend" and expect a refusal.
+    On a Windows runner the harness mask (``kiro_crew.sandbox_windows``) would answer
+    for the real machine and admit three of those harnesses, so their verdict would
+    depend on the runner. ``test_sandbox_windows_mask`` owns the mask's coverage and
+    sets the verdict itself. Inert off Windows, where the verdict is ``None`` already.
+    """
+    if platform_compat.IS_WINDOWS and request.module.__name__ != "test_sandbox_windows_mask":
+        from kiro_crew import sandbox_windows
+
+        _floor_monkeypatch.setattr(sandbox_windows, "mask_refusal", lambda mode: None)
     yield
 
 

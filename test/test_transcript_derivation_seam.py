@@ -56,6 +56,7 @@ PLAIN_READS = frozenset(
         "read_file_change_messages",
         "get_unconsolidated",
         "read_newest_first",
+        "read_oldest_first",
     }
 )
 
@@ -80,8 +81,8 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         # consolidate_now left, to report the skip; no rows leave.
         ("kiro_crew/cli_knowledge.py", "_read_messages"),
         # The live session's OWN rows into its OWN prompt / compaction.
-        ("kiro_crew/context.py", "read_messages_chained"),
         ("kiro_crew/context.py", "read_newest_first"),
+        ("kiro_crew/context.py", "read_oldest_first"),
         ("kiro_crew/context.py", "recent"),
         ("kiro_crew/context_assembly/turn_message.py", "recent"),
         ("kiro_crew/dashboard/channel_slots.py", "read_messages"),
@@ -147,6 +148,7 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/history.py", "read_messages_chained"),
         ("kiro_crew/history.py", "read_messages_chained_full"),
         ("kiro_crew/history.py", "read_newest_first"),
+        ("kiro_crew/history.py", "read_oldest_first"),
         ("kiro_crew/history.py", "recent"),
         ("kiro_crew/history.py", "recent_chained"),
         ("kiro_crew/history.py", "sliding_window"),

@@ -186,6 +186,14 @@ again right before the call, all shown at install. Level 33 also cuts that stagi
 directory under core's own root, which the MicroVM control calls use with no app, and
 loads the seam providers of a former built-in whose wheel copy is gone from its tree
 adopted under pin trust, in every process; neither adds a name.
+
+Level 34 adds the live-target routes under ``/api/gateway/live-target``: ``POST
+.../cutover``, the gateway's cutover onto another worktree of the repository it runs
+from, which the gateway checks itself and answers to the machine owner alone (an app's
+page calls it with the owner's session, through an exact ``permissions.api`` entry it
+declares); and ``GET /api/gateway/live-target`` and ``.../removal-lease``, the pointer
+state and the removal lease that holds a cutover off, answered only to an app token
+whose app holds that route's approved exact entry.
 """
 
-APP_SDK_LEVEL = 33
+APP_SDK_LEVEL = 34

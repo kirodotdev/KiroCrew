@@ -309,6 +309,7 @@ afterAll(() => {
 import ChatPage from '../pages/ChatPage'
 import { readSideChatDraft } from '../chat-core/composer/sideChatDrafts'
 import { ApiError } from '../api/apiError'
+import { pressMouse } from './mousePress'
 
 // --- Fixtures ---------------------------------------------------------------
 
@@ -1891,7 +1892,7 @@ describe('ChatPage welcome-state history suggestions', () => {
     const list = await screen.findByRole('listbox', { name: 'Previous chats' }, { timeout: 5_000 })
     const options = within(list).getAllByRole('option')
     expect(options).toHaveLength(1)
-    await act(async () => { fireEvent.mouseDown(options[0]) })
+    await act(async () => { pressMouse(options[0]) })
     await waitFor(() => expect(apiMocks.resumeChatSlot).toHaveBeenCalledWith('sess-a', 'rate limiter rollout'))
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('sess-a'))
   })

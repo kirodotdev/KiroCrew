@@ -71,6 +71,7 @@ import ChatPage from '../pages/ChatPage'
 import { api } from '../api/client'
 import { loadPromptStash } from '../utils/promptStash'
 import { stubFileKinds } from './fileKindsStub'
+import { pressMouse } from './mousePress'
 
 function makeStore(
   activeSlot: string,
@@ -123,7 +124,7 @@ async function pickFile() {
   const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
   fireEvent.change(ta, { target: { value: '@mai' } })
   const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-  fireEvent.mouseDown(row)
+  pressMouse(row)
   await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
   await screen.findByLabelText('Remove')
   return ta

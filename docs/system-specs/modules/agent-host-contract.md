@@ -435,8 +435,8 @@ Residuals, named rather than closed: on macOS the worker applies `PT_DENY_ATTACH
 closest a process can do for itself, and there is no `/proc`; another same-account
 process may still read its memory through the Mach task port where the OS allows it.
 Windows has no self-applied equivalent, and a same-account process with
-`PROCESS_VM_READ` can read the worker's memory (enforced harnesses are refused on
-native Windows today, so this is the shape for when a backend exists). A tool the
+`PROCESS_VM_READ` can read the worker's memory (this harness is refused on native
+Windows today, so this is the shape for when it is admitted there). A tool the
 operator's own project defines that starts a subprocess with the full `os.environ`
 hands that child the keys in its launch environment; the gate strips them only from
 the default local sandbox's shells and code. A non-dumpable worker's `/proc/<pid>/environ`
@@ -499,9 +499,19 @@ an unknown provider refuses the session by setting name.
 
 Every detection failure resolves toward Crew's own sandbox (`sandbox.py`).
 
-**Native Windows has no Crew OS sandbox backend**, so the credential mask an
-enforced harness depends on cannot be applied there. `enforce_sandbox_floor`
-still refuses the session when that mask would not land; on native Windows the
+**Native Windows has no Crew OS sandbox backend**, so `wrap_argv` cannot apply the
+credential mask an enforced harness depends on. Three harnesses are masked there
+another way, by the Windows harness mask (`sandbox_windows`, described in
+[security.md](security.md#windows-harness-mask)): Codex, OpenCode and Copilot CLI,
+the keys of `tool_gate.WINDOWS_MASK_STATE_FOLDERS`. A listed harness's adapter
+sends every child it starts through `launch.wrap_harness_child`, and its session
+host through its own plan (`SpawnPlan.wrap_child`); every other host's plan keeps
+the default, which calls the sandbox wrap as it is. `sandbox_floor_refusal` admits
+one of them when `sandbox_windows.mask_refusal` answers that the mask can be
+applied, and refuses it with that function's reason when it cannot (`agent.sandbox`
+is `off`, the gateway runs below Medium integrity, the profile's volume keeps no
+access lists). For every other enforced harness `enforce_sandbox_floor`
+still refuses the session; on native Windows that
 refusal is platform-aware: it names the harness, explains that changing
 `agent.sandbox` cannot enable a backend this host does not have, and directs
 the operator to select Kiro CLI in Settings → Agent Harness and start a new

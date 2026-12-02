@@ -24,7 +24,7 @@ So:
 * A fill is ``DOM.focus`` on the bound node, then one call on that node that
   proves it holds focus and inserts the text, in the gateway. Values are never
   logged, published or put in an exception, and are stored only when the person
-  ticked "Save to Secrets store" on the card
+  left "Save to Secrets store" ticked on the card
   (:mod:`kiro_crew.browser_harness.vault_fill`). A login the person picks from the vault
   there takes this same fill.
 
