@@ -116,8 +116,9 @@ job or subagent the app owns. A script cron an app registered that calls
 app-owned caller cannot use the workflow routes.
 
 An app can run only the workflows it ships, as itself. It lists their ids in
-`permissions.workflows` and starts them through `ctx.workflows` after you approve
-them on the app's page. Their steps run under the app's own limits and get none of
+`permissions.workflows` and starts them through `ctx.workflows`. The install trust
+prompt lists those ids, and accepting it approves them. An id that a later update
+adds waits for your approval on the app's page. Their steps run under the app's own limits and get none of
 Kiro Crew's own tools. The app can read and cancel only the runs it started. See the
 [App Kit API reference](https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/api-reference.md#workflows-ctxworkflows).
 
