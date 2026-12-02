@@ -226,6 +226,7 @@ from kiro_crew.dashboard.chat_api.project_lists import (  # noqa: F401
     _add_favorite_project,
     _favorite_projects_path,
     _favorites_unreadable_response,
+    _hidden_from_display,
     _load_favorite_projects,
     _load_recent_projects,
     _probe_favorite_candidate,
