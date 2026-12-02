@@ -23,9 +23,10 @@ edition ships are left to the log line, so the chat never asks for a step its us
 cannot take there. That line names no config term: the server, the Share switch
 and where it is.
 
-Names only: a server name passes through
-:func:`kiro_crew.acp.kas_env_literals._loggable_key_names`, so a credential-shaped
-NAME is never printed, and no value is ever read here.
+Names only: a server name is printed only when it is one plain word, or an app's
+``<app>:<server>`` pair of them, that the credential redactor leaves alone
+(:func:`kiro_crew.acp.kas_env_literals._printable_server_name`), so a
+credential-shaped NAME is never printed, and no value is ever read here.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from kiro_crew.acp.kas_agents import (
     NOT_RUN_SCOPE_MUTED,
     WithheldOut,
 )
-from kiro_crew.acp.kas_env_literals import _loggable_key_names
+from kiro_crew.acp.kas_env_literals import _printable_server_name
 
 
 def withheld_credentials_notice(withheld: WithheldOut, *, own_registry: bool = True) -> str:
@@ -68,7 +69,7 @@ def _share_notice(withheld: WithheldOut) -> str:
     )
     if not names:
         return ""
-    shown = [n for n in names if _loggable_key_names([n]) == n]
+    shown = [n for n in names if _printable_server_name(n)]
     hidden = len(names) - len(shown)
     label = ", ".join(shown + ([f"{hidden} more"] if hidden else []))
     return (
@@ -78,7 +79,7 @@ def _share_notice(withheld: WithheldOut) -> str:
 
 
 def _server_label(name: str) -> str:
-    return name if _loggable_key_names([name]) == name else "(unnamed)"
+    return name if _printable_server_name(name) else "(unnamed)"
 
 
 def _not_run_notice(withheld: WithheldOut, own_registry: bool = True) -> str:
