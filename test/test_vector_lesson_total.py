@@ -65,6 +65,17 @@ def _seed(store: VectorMemoryStore, tiers: list[str | None], start: int = 0) -> 
     return rules
 
 
+@pytest.fixture(autouse=True)
+def ticking_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every write a strictly later stamp than ``_seed``'s, never a tie or the host clock."""
+    from kiro_crew import vector_memory
+
+    ticks = iter(range(100_000))
+    monkeypatch.setattr(
+        vector_memory, "_now_iso", lambda: f"2026-01-02T00:00:00.{next(ticks):06d}+00:00"
+    )
+
+
 @pytest.fixture
 def store(tmp_path: Path):
     vector = VectorMemoryStore(db_path=tmp_path / "memory.db", embedding_dim=32)
@@ -121,15 +132,7 @@ def test_file_lesson_store_control_stops_at_the_lesson_total(tmp_path: Path) -> 
     assert len(lessons.load_all()) == _MAX_LESSONS_TOTAL
 
 
-def test_both_stores_evict_the_same_rows(
-    store: VectorMemoryStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from kiro_crew import vector_memory
-
-    ticks = iter(range(10_000))
-    monkeypatch.setattr(
-        vector_memory, "_now_iso", lambda: f"2026-01-01T00:00:00.{next(ticks):06d}+00:00"
-    )
+def test_both_stores_evict_the_same_rows(store: VectorMemoryStore, tmp_path: Path) -> None:
     cycle = [LESSON_APPLIES_ALWAYS, None, LESSON_APPLIES_ON_TOPIC]
     tiers = [cycle[index % 3] for index in range(_MAX_LESSONS_TOTAL + 70)]
     rules = _rules(len(tiers))
@@ -328,7 +331,10 @@ def test_overlapping_evictions_never_take_the_store_below_the_total(
 
 @pytest.mark.parametrize("bot", [False, True])
 def test_a_re_added_rule_ranks_as_the_newest_row(
-    store: VectorMemoryStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bot: bool
+    store: VectorMemoryStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bot: bool,
 ) -> None:
     target = store
     if bot:
