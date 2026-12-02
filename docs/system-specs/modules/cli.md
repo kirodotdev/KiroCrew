@@ -667,7 +667,12 @@ only the vet and the pause are applied. A hook in the staged `hooks.json` that h
 way the hook store does, keeps every other top-level key (webhook resume contexts) and
 leaves skill-only hooks alone; the dashboard import
 calls it too and lists the names in `disabled_hooks`. The restore prints the paused,
-disabled and dropped names, and where to switch each back on (Schedules, Hooks). A merge
+disabled and dropped names, and where to switch each back on (Schedules, Hooks). A paused
+`command` cron the platform can never run (native Windows,
+`mcp_cron_vet._command_cron_platform_refusal`) is kept and paused the same way, but the
+sanitizer returns it in a third list, `unrunnable`, audited with that refusal: the restore
+prints it in its own group with the advice to recreate it as a script or message cron, and
+the dashboard import lists it in `unrunnable_crons` instead of `paused_crons`. A merge
 into a home that already has a `hooks.json` keeps that file, so no bundle hook is named.
 Message-only crons are restored enabled, but never with a carried approval: the import drops
 each job's `owner_approval_mode`, `person_owner_key` and `approval_mode`, and keeps
