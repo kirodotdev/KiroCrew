@@ -199,9 +199,12 @@ class AwsProfilesSDK:
         """Drop *names* from the registry; nothing outside it changes.
 
         Every paid-service consent grant that names a registered one is withdrawn
-        first, so the profile stays registered (and this refuses) when the withdrawal
-        cannot be written, and a later registration under the name starts unconsented.
-        The default is re-pointed at the first kept profile when it named a removed one.
+        first, inside the registry's lock and from the registry that lock read, so the
+        profile stays registered (and this refuses) when the withdrawal cannot be
+        written, and a later registration under the name starts unconsented. A
+        registry that cannot be read refuses (``registry_unreadable``), never answers
+        empty. The default is re-pointed at the first kept profile when it named a
+        removed one.
         Answers ``{"removed": [...], "skipped": [...], "consentWithdrawn": [...]}``.
         """
         with admitted(self._app, AWS_PROFILES_EDIT, "aws_profiles_remove") as call:
@@ -211,19 +214,22 @@ class AwsProfilesSDK:
 
             targets = set(names)
             call.resources = f"names={len(targets)}"
-            registered = {
-                str(p.get("name", "")) for p in _profiles().load_registry().get("profiles", [])
-            }
             withdrawn: list[str] = []
-            for name in sorted(targets & registered):
-                try:
-                    withdrawn.extend(aws_consent.revoke_for_profile(name))
-                except (OSError, ValueError):
-                    logger.warning("app %s: a consent withdrawal failed; profile kept", self._app)
-                    raise HostDataRefused(CONSENT_UNWRITABLE) from None
             removed: list[str] = []
 
             def _mutate(reg: dict[str, Any]) -> None:
+                # Decided from the locked registry, the one this save writes: the
+                # grants withdrawn are those of the entries it removes, and a
+                # withdrawal that cannot be written refuses before any is removed.
+                registered = {str(p.get("name", "")) for p in reg["profiles"]}
+                for name in sorted(targets & registered):
+                    try:
+                        withdrawn.extend(aws_consent.revoke_for_profile(name))
+                    except (OSError, ValueError):
+                        logger.warning(
+                            "app %s: a consent withdrawal failed; profile kept", self._app
+                        )
+                        raise HostDataRefused(CONSENT_UNWRITABLE) from None
                 kept = []
                 for entry in reg["profiles"]:
                     if str(entry.get("name", "")) in targets:
@@ -248,6 +254,8 @@ def _locked(mutate: Any) -> None:
     try:
         with profiles.locked_registry() as reg:
             mutate(reg)
+    except HostDataRefused:
+        raise  # a PermissionError, so an OSError: the edit's own refusal, kept as it is
     except profiles.RegistryUnreadableError:
         raise HostDataRefused(REGISTRY_UNREADABLE) from None
     except OSError:

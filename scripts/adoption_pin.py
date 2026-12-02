@@ -111,8 +111,8 @@ _CONTEXT_SEAMS = {
     "aws_cli": 33,
     "workflows": 35,
     "members": 36,
-    "aws_profiles": 37,
-    "artifact_library": 37,
+    "aws_profiles": 38,
+    "artifact_library": 38,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -266,7 +266,7 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     32, ``permissions.awsCli`` at level 33, a ``permissions.api`` entry that admits a
     host route a later level serves, at that level, ``permissions.workflows`` at
     level 35, ``permissions.members`` at level 36 and ``permissions.hostData`` at level
-    37), the context seams any non-test
+    38), the context seams any non-test
     ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
     once one of them names the package,
     each backend SDK name or keyword published above level 7 that any of them
@@ -351,7 +351,7 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     if permissions.get("members") is True:
         uses["app.json permissions.members"] = 36
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
-        uses["app.json permissions.hostData"] = 37
+        uses["app.json permissions.hostData"] = 38
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)

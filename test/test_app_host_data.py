@@ -1,4 +1,4 @@
-"""``permissions.hostData`` (seam level 37): the profile registry and the artifact library.
+"""``permissions.hostData`` (seam level 38): the profile registry and the artifact library.
 
 What is pinned, per ruling D8 A ("align everything with the built-in version and go
 through the gateway"): each seam exists only for a manifest that declares its entry; every
@@ -395,6 +395,46 @@ def test_remove_withdraws_consent_first_and_repoints_the_default(
     _allowed(rows, "aws_profiles_remove")
 
 
+def test_a_removal_withdraws_consent_from_the_locked_registry_not_a_degraded_read(
+    granted, rows, registry_home, monkeypatch
+) -> None:
+    """A transient read failure degrades the readers' answer to empty; the removal never uses it."""
+    _seed(registry_home, ["work", "play"], "work")
+    withdrawn: list[str] = []
+
+    def _revoke(name):
+        withdrawn.append(name)
+        return ["s3"]
+
+    def _degraded():
+        return {"version": 2, "profiles": [], "default": ""}
+
+    monkeypatch.setattr(aws_consent, "revoke_for_profile", _revoke)
+    monkeypatch.setattr(profiles, "load_registry", _degraded)
+    answer = reg.AwsProfilesSDK(APP).remove(["work"])
+    assert answer["removed"] == ["work"] and answer["consentWithdrawn"] == ["s3"]
+    assert withdrawn == ["work"], "the removed entry's consent is withdrawn"
+
+
+def test_a_removal_from_a_registry_that_cannot_be_read_refuses(
+    granted, rows, registry_home, monkeypatch
+) -> None:
+    _seed(registry_home, ["work"], "work")
+    before = _registry_file(registry_home).read_bytes()
+    revoked: list[str] = []
+    monkeypatch.setattr(aws_consent, "revoke_for_profile", lambda name: revoked.append(name))
+
+    def _unreadable(*_args, **_kwargs):
+        raise PermissionError("transient")
+
+    monkeypatch.setattr(profiles, "read_bytes_with_retry", _unreadable)
+    with pytest.raises(grants.HostDataRefused) as raised:
+        reg.AwsProfilesSDK(APP).remove(["work"])
+    assert raised.value.reason == reg.REGISTRY_UNREADABLE
+    _refused(rows, reg.REGISTRY_UNREADABLE)
+    assert revoked == [] and _registry_file(registry_home).read_bytes() == before
+
+
 def test_a_consent_withdrawal_that_fails_keeps_the_profile(
     granted, rows, registry_home, monkeypatch
 ) -> None:
@@ -720,7 +760,7 @@ def test_the_wheel_copy_declares_every_entry() -> None:
     assert declared == list(grants.DECLARABLE)
 
 
-def test_the_pin_tool_holds_the_grant_and_the_seams_at_level_thirty_seven(
+def test_the_pin_tool_holds_the_grant_and_the_seams_at_level_thirty_eight(
     monkeypatch, tmp_path
 ) -> None:
     from builtin_adoption_helpers import repository_manifest, write_tree
@@ -731,10 +771,10 @@ def test_the_pin_tool_holds_the_grant_and_the_seams_at_level_thirty_seven(
         permissions={**repository_manifest()["permissions"], "hostData": ["artifacts.read"]}
     )
     tree = write_tree(tmp_path / "declared", declared)
-    assert tool._seam_level_uses(tree)["app.json permissions.hostData"] == 37
+    assert tool._seam_level_uses(tree)["app.json permissions.hostData"] == 38
     for seam, source in (
         ("aws_profiles", "def f(ctx):\n    return ctx.aws_profiles.registry()\n"),
         ("artifact_library", "def f(ctx):\n    return ctx.artifact_library.list()\n"),
     ):
         tree = write_tree(tmp_path / seam, repository_manifest(), {"backend/hooks.py": source})
-        assert tool._seam_level_uses(tree)[f"ctx.{seam}"] == 37
+        assert tool._seam_level_uses(tree)[f"ctx.{seam}"] == 38
