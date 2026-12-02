@@ -1383,10 +1383,18 @@ async def _finish_subagent_cron_or_notify(
                 # The blocking tool's return value carried it.
                 info._report_delivered = True
             elif parent_gone:
+                # The claim runs only when a session was registered, so a claimed parent
+                # that is gone came back as a new session: it ended while the claim
+                # waited out its cron turn, or its provider had already died.
                 logger.warning(
-                    "Subagent %s: cron parent %s has no live session; only the bell has it",
+                    "Subagent %s: cron parent %s %s; only the bell has it",
                     info.id,
                     parent_key,
+                    (
+                        "came back as a new session when this completion claimed it"
+                        if acquired
+                        else "has no live session"
+                    ),
                 )
                 info._report_undelivered = True
             else:
