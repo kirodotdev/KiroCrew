@@ -828,9 +828,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (was !== overview?.layout) clearSelection()
       const shown = shownRef.current
       if (shown.mode === 'nodes' && shown.items.length) {
-        holdRef.current = { at: performance.now(), from: new Map((shown.items as GraphNodeRow[]).map(n => [n.id, [n.x, n.y] as const])) }
-        // A tile that never comes back still ends the hold.
-        window.setTimeout(() => { if (cosmosRef.current) liveFns.current.refreshShown() }, HOLD_MAX_MS + 50)
+        const hold = { at: performance.now(), from: new Map((shown.items as GraphNodeRow[]).map(n => [n.id, [n.x, n.y] as const])) }
+        holdRef.current = hold
+        // A tile that never comes back still ends the hold: only this hold, as a tile
+        // swap would, so the lights of the memories it keeps stay on them.
+        window.setTimeout(() => { if (cosmosRef.current && holdRef.current === hold) liveFns.current.refreshShown('tiles') }, HOLD_MAX_MS + 50)
       }
       cacheRef.current.clear()
       if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }

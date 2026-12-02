@@ -678,6 +678,30 @@ describe('the memory graph over every memory', () => {
     }
   })
 
+  it('keeps a recall light when the timer of a hold already released runs out', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    const timers = vi.spyOn(window, 'setTimeout')
+    try {
+      const g = await drawn()
+      const moved = NODES.map(n => ({ ...n, x: n.x + 10, y: n.y - 5 }))
+      vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
+      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      // The re-read tiles came back, so the hold is already released.
+      await waitFor(() => expect([...g.positions]).toEqual(moved.flatMap(n => [n.x, n.y])), LAZY_INIT)
+      const holdEnd = timers.mock.calls.find(([, ms]) => ms === 15_050)?.[0] as (() => void) | undefined
+      expect(holdEnd).toBeDefined()
+      read({ store: 'member-a', kind: 'recall', ids: ['bb'], ts: 1 })
+      await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0))
+      act(() => { holdEnd!() })
+      expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0)
+    } finally {
+      timers.mockRestore()
+      tab.unmount()
+      client.clear()
+    }
+  })
+
   it('lights no read under reduced motion', async () => {
     motion.reduced = true
     renderTab()
