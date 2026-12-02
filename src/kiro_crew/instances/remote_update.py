@@ -27,14 +27,41 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from kiro_crew.instances.constants import MINT_TIMEOUT_CEILING_SECS
 from kiro_crew.work_holders import read_payload
 
 logger = logging.getLogger(__name__)
 
 #: Budget for the remote ``kirocrew update`` itself: a release-feed check, a
-#: wheel download and an install over a possibly slow link. Far above the 60s a
-#: restart gets, and still bounded, so a remote that hangs reports a timeout.
+#: wheel download and an install over a possibly slow link. Far above the
+#: restart budget, and still bounded, so a remote that hangs reports a timeout.
 REMOTE_UPDATE_TIMEOUT_SECS = 600.0
+
+#: The restart command's own ceilings, mirrored from ``kiro_crew.cli_server_restart``
+#: (a test pins each to its own): how long it waits for the old gateway to exit,
+#: and the clamp ceiling of its wait for the new one to serve
+#: (``KIROCREW_RESTART_READY_TIMEOUT``).
+_RESTART_STOP_TIMEOUT_SECS = 30.0
+_RESTART_READY_TIMEOUT_MAX_SECS = 180.0
+
+#: Budget for a remote command that restarts the gateway: the bare ``restart``
+#: and the idle-gated :data:`RESTART_WHEN_IDLE_SUBCOMMAND`, which is one command
+#: whether it answers busy or restarts. The transport connect at the operator's
+#: ceiling (:data:`MINT_TIMEOUT_CEILING_SECS`, the runner's ``connect_timeout_secs``
+#: at most; over ssh 30 s by default, so the rest of that term is margin), then
+#: the restart command's stop and boot waits, so the hub reads the command's
+#: own verdict instead of timing out first: the runners' defaults are sized for
+#: a token mint, cover the connect and a restart of about a minute with no
+#: margin, and their timeout reads as a failed restart of a crew that did come
+#: back. A busy answer returns at once whatever the budget. The margin absorbs
+#: the command's short loopback asks (the idle check, the in-place ask, the
+#: token print) and the service path, whose stop budget is shorter. The one
+#: boot the budget does not reach is a gateway applying an update the crew's
+#: own operator armed on it (``update_next_start.APPLY_BOUND_SECS``, 900 s):
+#: that restart reports failed as before, and the crew still comes back.
+REMOTE_RESTART_TIMEOUT_SECS = (
+    MINT_TIMEOUT_CEILING_SECS + _RESTART_STOP_TIMEOUT_SECS + _RESTART_READY_TIMEOUT_MAX_SECS
+)
 
 #: How long the job waits for the restarted crew to answer with its version,
 #: and how often it asks. The tunnel self-heals after the restart, which takes

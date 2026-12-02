@@ -407,7 +407,10 @@ class TestUpdateJob:
         _floor_monkeypatch.setattr(kiro_crew, "__version__", "0.15.0.dev3")
 
     async def test_runs_the_literal_update_then_restart(self, tmp_path, monkeypatch):
-        from kiro_crew.instances.remote_update import REMOTE_UPDATE_TIMEOUT_SECS
+        from kiro_crew.instances.remote_update import (
+            REMOTE_RESTART_TIMEOUT_SECS,
+            REMOTE_UPDATE_TIMEOUT_SECS,
+        )
 
         reg, mgr = _manager(tmp_path)
         reg.add(name="Box", ssh_host="box-alias", instance_id="box")
@@ -426,8 +429,8 @@ class TestUpdateJob:
         assert update_kwargs["timeout_secs"] == REMOTE_UPDATE_TIMEOUT_SECS
         assert update_kwargs["stdout_tail"] is True
         assert update_kwargs["marker_port"] == 5476
-        # The restart is the same call restart_remote makes: no update budget.
-        assert "timeout_secs" not in runner.calls[1][1]
+        # The restart is the same call restart_remote makes, on the restart budget.
+        assert runner.calls[1][1]["timeout_secs"] == REMOTE_RESTART_TIMEOUT_SECS
         assert job["code"] == "" and job["force"] is False
         await mgr.shutdown()
 
