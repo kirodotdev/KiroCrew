@@ -20,7 +20,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Callable, Mapping, NamedTuple, Optional
 
-from kiro_crew.platform_compat_identity import _windows_process_handle_identity, process_matches
+from kiro_crew.platform_compat_identity import process_matches
 from kiro_crew.platform_compat_liveness import process_thread_count
 from kiro_crew.platform_compat_native import (
     _PROCESS_QUERY_LIMITED_INFORMATION,
@@ -40,11 +40,7 @@ from kiro_crew.platform_compat_proctable import (
     _proc_cpu_jiffies,
     _proc_status_rss_kb,
 )
-from kiro_crew.platform_compat_winproc import (
-    _open_process_termination_handle,
-    close_process_handle,
-    descendant_termination_handles,
-)
+from kiro_crew.platform_compat_winproc import windows_lineage_tree_pids
 
 if IS_POSIX:
     import resource
@@ -884,33 +880,18 @@ def proc_subtree_sample(
     if IS_WINDOWS:
         if type(pid) is not int or pid <= 1 or not (rss or jiffies):
             return SubtreeSample(-1, 0, None, None)
-        root_handle = _open_process_termination_handle(pid)
-        descendants: dict[int, int] = {}
         rss_bytes: int | None = None
         cpu_nanos = 0
-        try:
-            identity = (
-                None if root_handle is None else _windows_process_handle_identity(root_handle)
-            )
-            # An unanchored root, or one whose identity shows a recycled PID, is
-            # measured alone rather than as an unvalidated tree.
-            if identity is not None and identity[0] == pid:
-                try:
-                    descendants = descendant_termination_handles(pid, root_handle=root_handle)
-                except Exception:
-                    # Enumeration failed (transient snapshot race): the root alone.
-                    descendants = {}
-            for member in (pid, *descendants):
+        # An unanchored root, one whose identity shows a recycled PID, or a failed
+        # enumeration (a transient snapshot race) is measured alone rather than
+        # as an unvalidated tree.
+        with windows_lineage_tree_pids(pid) as tree:
+            for member in tree or (pid,):
                 member_rss = proc_rss_bytes_for_pid(member) if rss else None
                 if member_rss is not None:
                     rss_bytes = (rss_bytes or 0) + member_rss
                 if jiffies:
                     cpu_nanos += proc_cpu_nanos_for_pid(member) or 0
-        finally:
-            for handle in descendants.values():
-                close_process_handle(handle)
-            if root_handle is not None:
-                close_process_handle(root_handle)
         # CPU in ticks of 100 Hz, the clock rate callers assume where
         # ``SC_CLK_TCK`` does not exist, so their CPU math holds.
         rss_kb = -1 if rss_bytes is None else rss_bytes // 1024

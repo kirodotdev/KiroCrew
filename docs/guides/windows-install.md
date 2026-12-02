@@ -929,7 +929,18 @@ validates every parent->child edge against exact creation/exit times across two
 snapshots, and treats an unreadable tree as `None` → 0 MiB so the ceiling never
 fires on a guess. The cost is one enumeration per candidate instead of the single
 shared `/proc` scan the POSIX sweep does per tick; `_build_child_map` therefore
-deliberately has no Windows branch. macOS sums each process's footprint over
+deliberately has no Windows branch.
+
+A process whose parent exited (a server a `cmd.exe` wrapper started, then left) is
+out of that walk's reach, but it is still in the runtime's Job object, which
+allows no breakaway. So the tick's reading adds the working sets of the job's
+members outside the tree: one job query (`JobObjectBasicProcessIdList`) per
+candidate on top of its one enumeration, still one enumeration per candidate. The
+same members are the session's leftovers: a turn over the ceiling because of them
+logs them with pid, size and name and posts one notice per turn, and ending the
+runtime ends them with its job. Nothing ends one during a turn on Windows. A
+runtime whose ceiling was not applied has no job, and is measured by its tree
+alone. macOS sums each process's footprint over
 libproc's live child lists (`platform_compat.darwin_footprint_tree_mb`).
 
 ## Directory links on Windows
