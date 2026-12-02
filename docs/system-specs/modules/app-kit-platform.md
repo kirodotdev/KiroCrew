@@ -2448,9 +2448,11 @@ ship main-process code; those stay renderer+backend. See
 The exception is closing, not open. An app that needs a desktop window or a global
 shortcut declares it in its manifest `desktop` block and the shell's generic window
 host serves it (§35); no new app code enters the main process.
-`website/electron/mochi/` and `website/electron/crew-companion/` remain until each app
-moves onto that seam, and `website/electron/test/app-window-host-independence.test.js`
-holds them to rows that only shrink.
+`website/electron/mochi/` remains until Mochi moves onto that seam, and
+`website/electron/crew-companion/` until no supported shell lacks a host that accepts
+the `desktop` block Crew Companion's repository declares (§35). Both outlive their apps'
+wheel copies, and `website/electron/test/app-window-host-independence.test.js` holds
+them to rows that only shrink.
 
 Relatedly, Mochi's vendored `ChatPanel`/`panelBridge` are a **deliberately owned
 fork**, not a convergence-pending copy of the dashboard's `ChatEmbed` — an
@@ -9543,7 +9545,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh and Research Lab the twelfth. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth and Crew Companion the thirteenth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can.
@@ -9593,7 +9595,7 @@ both paths and compares their grants, `test_a_pin_that_declares_more_than_the_fr
 `test_a_grant_family_registered_later_is_frozen_with_no_change`,
 `test_a_frozen_copy_stands_for_the_record_registering_that_copy_writes` and the
 `freeze` and `verify` tests). Personal Shopper's, Create Folders From Project's, Meetings',
-PPTX Maker's, Agent Worlds', Design Tweak's, Design Critique's, Notes', Papyrus', Spec Builder's, Mochi's and Research Lab's rows each carry the copy frozen from the parent of the commit that deleted it.
+PPTX Maker's, Agent Worlds', Design Tweak's, Design Critique's, Notes', Papyrus', Spec Builder's, Mochi's, Research Lab's and Crew Companion's rows each carry the copy frozen from the parent of the commit that deleted it.
 
 **The row freezes the limit inputs too.** Rows 1 to 4 and 9 of the table below are
 limits whose input only the wheel copy supplied, so with the copy deleted each failed
@@ -10724,29 +10726,34 @@ both are how this shell reads rows every gateway already sends.
 
 **Crew Companion is adopted onto its own repository.** The wheel pins Crew Companion
 (`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-crew-companion` with
-`minAppSdkLevel` 7, the level of the `displays`, `background` and `gutter` its
-`desktop.windows` declare ("Levelling" above). `scripts/adoption_pin.py` does not scan
-the window grammar and accepts a lower level, so 7 is set by hand. A host whose record
-is builtin-owned swaps it in place onto that tree at a restart, enabled or not, keeping
-`data/` (reminders, settings, stats, imported avatars and their colours), the approved
-grants and `enabled`; the rail keeps `/crew-companion` and the `Ghost` glyph, and the
-wheel copy's `version` is the pinned one (D12). The repository declares the same
-`permissions` as the wheel copy and no `credentialMasks` or `desktopCapabilities`, so
-E9 holds nothing back; its four windows are the ones the built-in's shell code draws
-(the avatar on every display, the background notification owner, the panel and the
-gallery). A newer gateway can meet an older shell: the desktop app's bundled gateway is
-never newer than the app, but one installed separately, run as a service or reached over
-a tunnel updates on its own. Over an adopted record, a shell without the window host
-(0.12 and earlier) draws the built-in windows from the pages the wheel still ships at
-`/app-windows/crew-companion/`, over the adopted routes. A 0.13.0-rc.1 shell's host
-refuses `displays`, `background` and `gutter`, so it drops the declaration whole and
-hosts nothing, and its built-in draws as before. From 0.13.0-rc.2 on, the built-in
-stands down on the record's non-`builtin` `origin`, and with this rule on its
-`desktop` block too, and the host draws the copy's windows. No shell draws both, and
-none draws anything while the app is off, so this pin does not wait for a later shell.
-The wheel's window pages are what the older shells draw, so they stay until no supported
-shell lacks a host that accepts the block. A fix to the app lands in that repository
-first; a change to the wheel copy needs its `App repo:` line.
+`minAppSdkLevel` 21: the pinned tree reaches the gateway only through the backend SDK
+(`read_bytes_with_retry`, `replace_with_retry`, `restrict_to_owner`) and the app context
+(`appearance_packs`, `require_owner`, `events`), and the highest of them is level 21,
+above the level 7 of the `displays`, `background` and `gutter` its `desktop.windows`
+declare ("Levelling" above), a grammar `scripts/adoption_pin.py` does not scan. The wheel
+ships no copy of the app's backend or dashboard page ("A pin row with no wheel copy",
+§ 33): the row's `deletedCopy` keeps the deleted copy's `permissions` and grants, so E9
+reads those. A host whose record is builtin-owned swaps it in place onto that tree at a
+restart, enabled or not, keeping `data/` (reminders, settings, stats, imported avatars
+and their colours), the approved grants and `enabled`; the rail keeps `/crew-companion`
+and the `Ghost` glyph. The repository declares the same `permissions` as the deleted
+copy and no `credentialMasks` or `desktopCapabilities`, so E9 holds nothing back; its
+four windows are the ones the built-in's shell code draws (the avatar on every display,
+the background notification owner, the panel and the gallery). A newer gateway can meet
+an older shell: the desktop app's bundled gateway is never newer than the app, but one
+installed separately, run as a service or reached over a tunnel updates on its own. Over
+an adopted record, a shell without the window host (0.12 and earlier) draws the built-in
+windows from the pages the wheel still ships at `/app-windows/crew-companion/`, over the
+adopted routes, which are the deleted copy's table. A 0.13.0-rc.1 shell's host refuses
+`displays`, `background` and `gutter`, so it drops the declaration whole and hosts
+nothing, and its built-in draws as before. From 0.13.0-rc.2 on, the built-in stands down
+on the record's non-`builtin` `origin`, and with this rule on its `desktop` block too,
+and the host draws the copy's windows. No shell draws both, and none draws anything while
+the app is off. The wheel's window pages, the window modules and catalog keys they read,
+and the built-in's shell code (`website/electron/crew-companion/`) are what the older
+shells draw, so they stay until no supported shell lacks a host that accepts the block;
+the dashboard page left with the copy. A fix to the app lands in that repository; a
+change to the window pages that needs one names its `App repo:` line.
 
 **Mochi is adopted onto its own repository, with no `desktop` block.** The wheel pins
 Mochi (`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-mochi` with

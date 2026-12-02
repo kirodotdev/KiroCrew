@@ -2,7 +2,7 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Nine apps ship inside the Kiro Crew package (Dev Fleet,
+backend process. Eight apps ship inside the Kiro Crew package (Dev Fleet,
 Files and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
@@ -85,14 +85,7 @@ Each line below is drawn from the app's own manifest description.
 | **Files** (`file-explorer`) | Browse and read files on the machine running Kiro Crew, in tabs, with git status and folder search. Read-only by design. |
 | **AWS Control** (`aws-control`) | Your cloud accounts in plain language, plus an S3-backed cloud drive with time-boxed share links. |
 
-### Company while you work
-
-| App | What it does |
-|---|---|
-| **Crew Companion** (`crew-companion`) | Paces your day: break nudges, plain-language reminders, a short breathing exercise, and session-finished alerts. Reminders are understood in English, Chinese and Korean (picked from the text's script, not the UI language); an unclear time gets a "when?" prompt instead of a guess. |
-
-Crew Companion needs the Kiro Crew **desktop app** for its own windows;
-enabling it from a browser works, but the window does not appear. Workflows is
+No app that ships in the package needs the Kiro Crew **desktop app**. Workflows is
 deliberately hidden from Discover and Library while disabled; reach it through the
 features that use it, or enable it from the CLI.
 
@@ -179,8 +172,9 @@ uninstalled it stays uninstalled.
 
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
 From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
-Notes, Papyrus, Spec Builder, Mochi and Research Lab no longer ship one. Mochi's
-desktop pet, chat panel and their windows are still drawn by the desktop app.
+Notes, Papyrus, Spec Builder, Mochi, Research Lab and Crew Companion no longer ship
+one. Mochi's desktop pet, chat panel and their windows, and Crew Companion's
+windows, are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro

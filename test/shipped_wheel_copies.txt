@@ -9,7 +9,6 @@
 auto-improvement
 aws-control
 code-review-sage
-crew-companion
 dev-fleet
 file-explorer
 issue-radar

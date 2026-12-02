@@ -1413,44 +1413,6 @@
         "useNamed": "{{name}} verwenden",
         "usePet": "Diesen Begleiter verwenden"
       },
-      "header": {
-        "browser_note": "Dies ist die Browser-Ansicht. Alles hier ist live, aber der Begleiter selbst erscheint in der {{productName}}-Desktop-App.",
-        "desktop_tip": "Klicke auf den Begleiter auf deinem Desktop, um sein Panel zu öffnen; per Rechtsklick änderst du seinen Avatar.",
-        "subtitle": "Lege deinen Pausenrhythmus fest, füge Erinnerungen hinzu, wähle aus, worüber dein Begleiter dir Bescheid gibt, und blicke auf eure gemeinsame Zeit zurück.",
-        "title": "Crew Companion"
-      },
-      "manifest": {
-        "description": "Ein Desktop-Begleiter für Kiro Crew, der dir hilft, dein Tempo zu halten: Er erinnert dich an Pausen, verwaltet die Erinnerungen, die du in normaler Sprache setzt, und führt eine kurze Atemübung durch, wenn du abschalten musst. Außerdem sagt er dir, wenn eine Sitzung endet, fehlschlägt oder deine Zustimmung braucht.",
-        "display_name": "Crew Companion",
-        "highlight_1": "Sanfte Pausenhinweise — trinken, strecken, wegschauen — in einem Intervall, das du wählst",
-        "highlight_2": "Erinnerungen, die du in normaler Sprache setzt, etwa „in 20 Minuten Wasser trinken“",
-        "highlight_3": "Eine kurze Atemübung zum Abschalten, wenn du sie brauchst",
-        "highlight_4": "Sagt dir, wenn eine Sitzung endet, fehlschlägt oder deine Zustimmung braucht",
-        "highlight_5": "Schwebt auf deinem Desktop, mit austauschbarem Avatar",
-        "page_label": "Crew Companion",
-        "use_case_1": "Nutze einen Desktop-Begleiter für Pausenhinweise, verständliche Erinnerungen, Atemübungen und Sitzungsbenachrichtigungen.",
-        "configuration_1": "Verwende Kiro Crew Desktop, aktiviere die App und stelle auf ihrer Seite Pausenintervall und Abschlussbenachrichtigungen ein; Avatare wählst du in der Gallery des Begleiters."
-      },
-      "memories": {
-        "days_together_one": "{{count}} Tag zusammen",
-        "days_together_other": "{{count}} Tage zusammen",
-        "dur_hm": "{{h}} Std {{m}} Min",
-        "dur_hours": "{{h}} Std",
-        "dur_min": "{{n}} Min",
-        "empty": "Noch nichts zum Zurückblicken.",
-        "from_last_session": "Von eurer letzten gemeinsamen Zeit",
-        "loading": "Schaue zurück…",
-        "offline": "Öffne die Desktop-App, um deine Momente zu sehen.",
-        "row_breathing_one": "{{count}}-mal mit {{name}} geatmet",
-        "row_breathing_other": "{{count}}-mal mit {{name}} geatmet",
-        "row_earliest": "Frühester Start: {{time}}",
-        "row_latest": "Am spätesten wart ihr beide wach: {{time}}",
-        "row_reminders_one": "{{count}} Erinnerung festgelegt",
-        "row_reminders_other": "{{count}} Erinnerungen festgelegt",
-        "row_streak": "{{streak}} Tage in Folge",
-        "row_time": "Dir {{time}} Gesellschaft geleistet",
-        "title": "Momente"
-      },
       "menu": {
         "change_avatar": "Avatar wechseln",
         "quit": "Begleiter ausschalten"
@@ -1461,13 +1423,6 @@
         "open_session": "Sitzung öffnen",
         "stoppedNamed": "Abgebrochen: {{name}}",
         "taskStopped": "Aufgabe abgebrochen"
-      },
-      "offline": {
-        "body": "Öffne es, um Pausenerinnerungen zu ändern und Erinnerungen festzulegen — die leben im Begleiter auf deinem Mac.",
-        "couldnt_open": "Der Begleiter konnte nicht geöffnet werden — {{error}}",
-        "couldnt_turn_off": "Der Begleiter konnte nicht ausgeschaltet werden — {{error}}",
-        "open": "Crew Companion öffnen",
-        "title": "Crew Companion läuft nicht"
       },
       "panel": {
         "add": {
@@ -1502,51 +1457,6 @@
         "sessionOff": "Aufgaben-Hinweise aus",
         "sessionOn": "Aufgaben-Hinweise an",
         "upNext": "ALS NÄCHSTES"
-      },
-      "reminders": {
-        "add_aria": "Woran soll ich dich erinnern?",
-        "add_button": "Hinzufügen",
-        "add_placeholder": "Sag mir, woran ich dich erinnern soll…",
-        "couldnt_add": "Diese Erinnerung konnte nicht hinzugefügt werden — {{error}}",
-        "couldnt_remove": "Diese Erinnerung konnte nicht entfernt werden — {{error}}",
-        "couldnt_reschedule": "Der Zeitplan konnte nicht geändert werden — {{error}}",
-        "couldnt_save": "Diese Einstellung konnte nicht gespeichert werden — {{error}}",
-        "couldnt_skip": "Diese konnte nicht übersprungen werden — {{error}}",
-        "default_text": "Erinnerung",
-        "edit_aria": "„{{text}}“ bearbeiten",
-        "empty": "Noch nichts geplant.",
-        "loading": "Deine Erinnerungen werden geladen…",
-        "needs_time": "Sag mir auch wann — versuch „in 20 Minuten Wasser trinken“ oder „jede Stunde aufstehen“.",
-        "offline": "Erinnerungen konnten nicht aktualisiert werden. Neuer Versuch…",
-        "remove_aria": "„{{text}}“ entfernen",
-        "remove_title": "Entfernen",
-        "schedule_daily": "Täglich",
-        "schedule_hourly": "Stündlich",
-        "schedule_minute_aria": "Minuten nach der vollen Stunde",
-        "schedule_once": "Einmal",
-        "schedule_repeat_aria": "Wiederholen",
-        "schedule_time_aria": "Uhrzeit",
-        "schedule_title": "Zeitplan ändern",
-        "schedule_weekday_aria": "Wochentag",
-        "schedule_weekly": "Wöchentlich",
-        "scheduled_count_one": "{{count}} geplant",
-        "scheduled_count_other": "{{count}} geplant",
-        "skip_title": "Nur die nächste überspringen",
-        "tag_done": "Fertig",
-        "title": "Erinnerungen"
-      },
-      "settings": {
-        "always_notify_note": "Fehler und alles, was auf dich wartet, melden sich immer, egal wie das hier eingestellt ist.",
-        "break_nudges": "Pausenerinnerungen",
-        "break_nudges_hint": "Trinken, dehnen, in die Ferne schauen — etwa alle {{mins}} Minuten.",
-        "custom_minutes": "Eigenes Intervall in Minuten",
-        "custom_placeholder": "Min",
-        "how_often": "Wie oft",
-        "offline_hint": "Öffne die Desktop-App, um das zu ändern.",
-        "preset_aria": "Erinnere mich alle {{mins}} Minuten",
-        "session_done": "Sag mir Bescheid, wenn Sitzungen fertig sind",
-        "session_done_hint": "Ein kurzer Hinweis, wenn eine Aufgabe fertig ist.",
-        "title": "Einstellungen"
       },
       "sprite": {
         "assignHint": "Weise diese unten Ruhe, Status und Zufall zu. Nicht zugewiesene werden ignoriert.",

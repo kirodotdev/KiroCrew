@@ -178,16 +178,6 @@
 0.797 src/kiro_crew/apps/builtins/code_review_sage/tests/test_store_selfheal.py
 0.016 src/kiro_crew/apps/builtins/code_review_sage/tests/test_store_windows_replace_retry.py
 0.815 src/kiro_crew/apps/builtins/code_review_sage/tests/test_user_repos.py
-0.131 src/kiro_crew/apps/builtins/crew_companion/tests/test_break_not_postponed.py
-0.117 src/kiro_crew/apps/builtins/crew_companion/tests/test_fire_at_validation.py
-0.111 src/kiro_crew/apps/builtins/crew_companion/tests/test_fire_doorbell.py
-0.396 src/kiro_crew/apps/builtins/crew_companion/tests/test_manifest.py
-0.012 src/kiro_crew/apps/builtins/crew_companion/tests/test_platform_declaration.py
-0.283 src/kiro_crew/apps/builtins/crew_companion/tests/test_reminders.py
-2.110 src/kiro_crew/apps/builtins/crew_companion/tests/test_routes.py
-1.042 src/kiro_crew/apps/builtins/crew_companion/tests/test_store.py
-1.632 src/kiro_crew/apps/builtins/crew_companion/tests/test_store_unreadable.py
-0.298 src/kiro_crew/apps/builtins/crew_companion/tests/test_write_failures.py
 0.095 src/kiro_crew/apps/builtins/file_explorer/tests/test_allowed_roots_platform.py
 0.012 src/kiro_crew/apps/builtins/file_explorer/tests/test_core_parity.py
 5.855 src/kiro_crew/apps/builtins/file_explorer/tests/test_server.py

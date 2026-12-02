@@ -60,15 +60,6 @@ src/kiro_crew/apps/builtins/code_review_sage/tests/test_run_endpoints.py
 src/kiro_crew/apps/builtins/code_review_sage/tests/test_run_scoping.py
 src/kiro_crew/apps/builtins/code_review_sage/tests/test_store_selfheal.py
 src/kiro_crew/apps/builtins/code_review_sage/tests/test_user_repos.py
-src/kiro_crew/apps/builtins/crew_companion/backend/routes.py
-src/kiro_crew/apps/builtins/crew_companion/reminders.py
-src/kiro_crew/apps/builtins/crew_companion/store.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_break_not_postponed.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_fire_at_validation.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_manifest.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_routes.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_store.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_write_failures.py
 src/kiro_crew/apps/builtins/dev_fleet/skills/pod-e2e/scripts/pod-playwright.py
 src/kiro_crew/apps/builtins/issue_radar/backend/crew_routes.py
 src/kiro_crew/apps/builtins/issue_radar/backend/gitlab_client.py

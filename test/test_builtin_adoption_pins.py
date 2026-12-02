@@ -642,12 +642,33 @@ _SHIPPED_PINS = [
     {
         "name": "crew-companion",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-crew-companion",
-        "commit": "2eb2e98469149ea740d7f82b6df701dbf872c9a3",
-        "version": "1.0.1",
-        "treeSha256": "adc679f0cbaabed51d978a660303cb050076eb4ebb277f50600e644d854c5808",
-        "archiveSha256": "abfbd1a0b2729b10d51edb7ef23d88b194b63cf93638fb4d1fcf735845626f44",
-        "minAppSdkLevel": 7,
+        "commit": "e84d68868399647b39fa837e935debe18041c9b4",
+        "version": "1.0.2",
+        "treeSha256": "841f09c95ba2aaa7abdcd14186a437b0e85344e09f888ae93e09dc03f8650232",
+        "archiveSha256": "31ca11767494f3906c482dd4053e3113928c5984022086932b6f11bec9f2e691",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/crew-companion", "icon": "Ghost"},
+        # ``adoption_pin.py freeze crew-companion``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/crew-companion",
+                    "/api/apps/crew-companion/*",
+                ],
+                "storage": True,
+                "cron": False,
+                "network": True,
+                "events": ["crew-companion:fire"],
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/crew-companion",
+                    "/api/apps/crew-companion/*",
+                ],
+                "events": ["crew-companion:fire"],
+            },
+        },
     },
     {
         "name": "mochi",

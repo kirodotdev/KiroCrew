@@ -1269,41 +1269,6 @@
         "useNamed": "使用 {{name}}",
         "usePet": "使用此伙伴"
       },
-      "header": {
-        "browser_note": "这是浏览器视图。这里的一切都是实时的，但伙伴本身出现在 {{productName}} 桌面应用中。",
-        "desktop_tip": "点击桌面上的伙伴来打开它的面板；右键点击可更换头像。",
-        "subtitle": "设定你的休息节奏、添加提醒、选择让伙伴告诉你哪些事，并回顾你们一起度过的时光。",
-        "title": "Crew Companion"
-      },
-      "manifest": {
-        "use_case_1": "使用桌面伙伴获取休息提醒、自然语言提醒、呼吸放松和会话通知。",
-        "configuration_1": "使用 Kiro Crew 桌面端并启用应用，然后在页面上设置休息间隔和完成通知；伙伴形象可在 Gallery 中选择。",
-        "description": "Kiro Crew 的桌面伙伴，帮你把一天过得有节奏。它会提醒你休息，记住你用自然语言设的提醒，在你需要放松时带你做一段简短呼吸练习。会话完成、失败或需要你确认时，它也会告诉你。",
-        "display_name": "Crew Companion",
-        "highlight_1": "轻声提醒你休息 — 喝水、伸展、远眺 — 间隔由你设定",
-        "highlight_2": "用自然语言设置提醒，比如“20 分钟后喝水”",
-        "highlight_3": "需要放松时做一段简短的呼吸练习",
-        "highlight_4": "会话完成、失败或需要你确认时会告诉你",
-        "highlight_5": "浮在桌面上，形象可随时更换",
-        "page_label": "Crew Companion"
-      },
-      "memories": {
-        "days_together_other": "一起度过了 {{count}} 天",
-        "dur_hm": "{{h}} 小时 {{m}} 分钟",
-        "dur_hours": "{{h}} 小时",
-        "dur_min": "{{n}} 分钟",
-        "empty": "还没有什么可以回顾的。",
-        "from_last_session": "来自你们上次的相处时光",
-        "loading": "正在回顾…",
-        "offline": "打开桌面应用来查看你的回忆。",
-        "row_breathing_other": "和 {{name}} 一起呼吸了 {{count}} 次",
-        "row_earliest": "最早的开始：{{time}}",
-        "row_latest": "你俩最晚的一次：{{time}}",
-        "row_reminders_other": "设定了 {{count}} 个提醒",
-        "row_streak": "连续 {{streak}} 天",
-        "row_time": "陪伴了你 {{time}}",
-        "title": "回忆"
-      },
       "menu": {
         "change_avatar": "更换头像",
         "quit": "关闭伙伴"
@@ -1314,13 +1279,6 @@
         "open_session": "打开会话",
         "stoppedNamed": "中断：{{name}}",
         "taskStopped": "任务中断了"
-      },
-      "offline": {
-        "body": "打开它就能修改休息提醒、设定提醒事项 — 这些都在你 Mac 上的伙伴里。",
-        "couldnt_open": "无法打开桌面伙伴 — {{error}}",
-        "couldnt_turn_off": "无法关闭桌面伙伴 — {{error}}",
-        "open": "打开 Crew Companion",
-        "title": "Crew Companion 尚未运行"
       },
       "panel": {
         "add": {
@@ -1355,50 +1313,6 @@
         "sessionOff": "任务提醒已关",
         "sessionOn": "任务提醒已开",
         "upNext": "接下来"
-      },
-      "reminders": {
-        "add_aria": "要我提醒你什么？",
-        "add_button": "添加",
-        "add_placeholder": "告诉我要记住什么…",
-        "couldnt_add": "无法添加这条提醒 — {{error}}",
-        "couldnt_remove": "无法移除这条提醒 — {{error}}",
-        "couldnt_reschedule": "无法更改这条提醒的时间安排 — {{error}}",
-        "couldnt_save": "无法保存这项设置 — {{error}}",
-        "couldnt_skip": "无法跳过这一条 — {{error}}",
-        "default_text": "提醒事项",
-        "edit_aria": "编辑“{{text}}”",
-        "empty": "还没有安排任何提醒。",
-        "loading": "正在加载你的提醒事项…",
-        "needs_time": "也告诉我什么时候 — 试试“20 分钟后喝水”或“每小时站起来一次”。",
-        "offline": "无法刷新提醒。正在重试…",
-        "remove_aria": "移除“{{text}}”",
-        "remove_title": "移除",
-        "schedule_daily": "每天",
-        "schedule_hourly": "每小时",
-        "schedule_minute_aria": "每小时第几分钟",
-        "schedule_once": "仅一次",
-        "schedule_repeat_aria": "重复",
-        "schedule_time_aria": "时间",
-        "schedule_title": "更改时间安排",
-        "schedule_weekday_aria": "星期几",
-        "schedule_weekly": "每周",
-        "scheduled_count_other": "已安排 {{count}} 个",
-        "skip_title": "只跳过下一次",
-        "tag_done": "已完成",
-        "title": "提醒事项"
-      },
-      "settings": {
-        "always_notify_note": "无论这些怎么设置，出错以及任何等你处理的事都会通知你。",
-        "break_nudges": "休息提醒",
-        "break_nudges_hint": "喝水、伸展、看看远处 — 大约每 {{mins}} 分钟一次。",
-        "custom_minutes": "自定义间隔（分钟）",
-        "custom_placeholder": "分钟",
-        "how_often": "频率",
-        "offline_hint": "打开桌面应用来修改这些设置。",
-        "preset_aria": "每 {{mins}} 分钟提醒我一次",
-        "session_done": "会话完成时告诉我",
-        "session_done_hint": "任务完成时给你一个小提醒。",
-        "title": "设置"
       },
       "sprite": {
         "assignHint": "把它们分配给下方的待机、状态和随机。未分配的会被忽略。",

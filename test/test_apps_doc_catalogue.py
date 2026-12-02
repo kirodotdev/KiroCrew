@@ -46,6 +46,7 @@ _ROW_RE = re.compile(r"\*\*(?P<display>[^*]+)\*\* \(`(?P<slug>[a-z0-9-]+)`\)")
 #: Crew accepts no new built-in app), so only the counts it can still reach are listed;
 #: a count outside them fails loudly rather than silently passing an unspelled number.
 _COUNT_WORDS = {
+    8: "Eight",
     9: "Nine",
     10: "Ten",
     11: "Eleven",
@@ -207,7 +208,7 @@ def test_the_page_names_the_apps_that_need_the_desktop_app(doc_text: str) -> Non
     desktop = sorted(
         str(m["displayName"]) for m in _manifests().values() if _requires_desktop_app(m)
     )
-    assert desktop == ["Crew Companion"], (
+    assert desktop == [], (
         f"the set of desktop-app-only shipped apps changed to {desktop}; update the "
         "desktop-app sentence in apps.md and this expectation"
     )
