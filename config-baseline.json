@@ -6705,6 +6705,7 @@
       "defaultValue": {
         "enabled": true,
         "crew_reads_enabled": false,
+        "pane_relay": false,
         "warm_set_cap": 0,
         "default_destination": "",
         "tunnel_base_port": 7778,
@@ -6751,6 +6752,20 @@
       "tags": [],
       "label": "Agent Crew Reads",
       "help": "Let the agent read another crew's sessions with the crew= scope of search_chat_history, list_sessions and get_chat_session. Default off: a peer's transcripts enter the agent's context as untrusted text, so this is a separate opt-in on top of Enabled. Read per call; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "instances.pane_relay",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remote Pane Relay",
+      "help": "Groundwork for serving a remote crew's pane through this hub's own origin, so a dashboard reached over an HTTPS tunnel or Tailscale Serve can open it (RFC rfc-remote-crew-pane-relay). This first slice is dark: with it on, the owner can mint a short-lived, pane-scoped capability for an instance whose forward is up, and every mint is audited. Nothing consumes a capability yet -- the relay that serves a pane under that capability arrives in a later phase -- so turning this on changes no pane the dashboard opens. Default off: no capability is minted.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

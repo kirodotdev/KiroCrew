@@ -1181,6 +1181,12 @@ async def start_dashboard(
         # with, for handlers the middleware bypasses (POST /api/auth/refresh must
         # re-bind a rotated access token to the same verified peer identity).
         app["tailnet_trust"] = _tailnet_trust
+        # The pane-relay capability store (RFC rfc-remote-crew-pane-relay). Set
+        # here, while the app is built, so its typed AppKey is never written
+        # after aiohttp freezes the application on startup.
+        from kiro_crew.dashboard import instance_pane_relay
+
+        instance_pane_relay.init_store(app)
         # The relay client's door into this app (dashboard/kiro_relay). Built off
         # unless tunnel.relay_enabled is set, and always off in an LTS build,
         # which ignores that local switch with the rest of the tunnel control. Either

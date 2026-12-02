@@ -90,6 +90,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     # Owner gate (handlers_instances_gate._guard); writes nothing.
     ("GET", "/api/instances/bots"): RouteAccess("instances.bots.read", UNSTABLE),
+    # Owner gate (handlers_instances_gate._guard); mints a pane-relay capability
+    # (instance_pane_relay), refused while instances.pane_relay is off and unless
+    # the forward is up. RFC rfc-remote-crew-pane-relay, Phase 1a (dark: the store
+    # and mint only; the relay route that consumes a capability is a later phase).
+    ("POST", "/api/instances/{id}/pane-relay"): RouteAccess("instances.pane_relay.mint", UNSTABLE),
     # Internal secret plus session_status's caller gates (handlers/worker_capabilities.py);
     # reads the server names of the worker that caller would dispatch, writes nothing.
     ("GET", "/api/session-control/worker-capabilities"): RouteAccess(

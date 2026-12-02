@@ -21,6 +21,7 @@ from kiro_crew.dashboard import (
     handlers_crew_turn,
     handlers_instances,
     handlers_project,
+    instance_pane_relay,
 )
 from kiro_crew.dashboard.handlers import external_terminal
 from kiro_crew.dashboard.handlers.auth_mobile import api_auth_mobile_link
@@ -128,6 +129,15 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/instances/{id}/connect", handlers_instances.api_instances_connect)
     app.router.add_post(
         "/api/instances/{id}/refresh-token", handlers_instances.api_instances_refresh_token
+    )
+    # Mint a pane-relay capability (RFC rfc-remote-crew-pane-relay, Phase 1a):
+    # owner-only, refused while instances.pane_relay is off and unless the
+    # forward is up. This is the dark first slice: the capability is minted and
+    # audited, but nothing consumes it yet -- the relay route that trades a
+    # capability for a forward is a later phase, because its route allowlist can
+    # only be written once the pane consumer defines the route set.
+    app.router.add_post(
+        "/api/instances/{id}/pane-relay", instance_pane_relay.api_instances_pane_relay
     )
     # Chained-crew mint: a hub that reaches this crew by riding one of OUR
     # forwards has no key for it, so it asks us to mint with its own dashboard

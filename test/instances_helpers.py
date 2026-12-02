@@ -96,11 +96,15 @@ class _FakeReq:
         query=None,
         user="owner",
         app_token="",
+        remote="127.0.0.1",
     ):
         self.app = {"state": state}
         self.headers = headers or {}
         self.match_info = match or {}
         self.query = query or {}
+        # aiohttp's ``Request.remote``: the peer address, loopback on the hub
+        # entry port. The pane-relay mint binds a capability to it.
+        self.remote = remote
         self._body = body
         # aiohttp's ``Request.can_read_body``: whether a body was sent.
         self.can_read_body = body is not None
@@ -200,12 +204,25 @@ class _ConnectedMgr:
         return None
 
 
-def _enable(tmp_path: Path, monkeypatch, *, enabled=True, warm_set_cap=None, crew_reads=True):
+def _enable(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    enabled=True,
+    warm_set_cap=None,
+    crew_reads=True,
+    pane_relay=False,
+):
     """Turn the Instances feature on for a test; ``crew_reads`` opts the agent's
     ``crew=`` reads in as well, since every crew-read test wants them unless it is
-    the one proving the default-off flag."""
+    the one proving the default-off flag. ``pane_relay`` stays off by default, the
+    production default, so only a pane-relay test turns it on."""
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    section: dict = {"enabled": enabled, "crew_reads_enabled": crew_reads}
+    section: dict = {
+        "enabled": enabled,
+        "crew_reads_enabled": crew_reads,
+        "pane_relay": pane_relay,
+    }
     if warm_set_cap is not None:
         section["warm_set_cap"] = warm_set_cap
     (tmp_path / "config.json").write_text(json.dumps({"instances": section}))

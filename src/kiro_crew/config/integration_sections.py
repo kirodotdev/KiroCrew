@@ -1053,6 +1053,20 @@ class InstancesConfig:
             "is a separate opt-in on top of Enabled. Read per call; no restart.",
         ),
     )
+    pane_relay: bool = field(
+        default=False,
+        metadata=_meta(
+            "Remote Pane Relay",
+            "Groundwork for serving a remote crew's pane through this hub's own "
+            "origin, so a dashboard reached over an HTTPS tunnel or Tailscale Serve "
+            "can open it (RFC rfc-remote-crew-pane-relay). This first slice is dark: "
+            "with it on, the owner can mint a short-lived, pane-scoped capability "
+            "for an instance whose forward is up, and every mint is audited. Nothing "
+            "consumes a capability yet -- the relay that serves a pane under that "
+            "capability arrives in a later phase -- so turning this on changes no "
+            "pane the dashboard opens. Default off: no capability is minted.",
+        ),
+    )
     warm_set_cap: int = field(
         default=_DEFAULT_WARM_SET_CAP,
         metadata=_meta(
