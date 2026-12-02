@@ -128,16 +128,23 @@ def test_an_old_database_beside_the_one_in_use_is_kept_as_one_verified_copy(home
 
 
 def test_a_removal_stopped_partway_loses_no_row(home, monkeypatch):
-    """The copy is published before the old files go, so a stop after any unlink keeps it."""
-    _seed_legacy(rls.legacy_db_path())
+    """The copy is published before the old files go, so a stop after any unlink keeps it.
+
+    Closing the copy's own connection, the last one on the old database, checkpoints its
+    ``-wal`` into it and removes the sidecars, so a ``-wal`` still there at the removal is
+    one another holder kept. The stand-in removes the database and leaves such a ``-wal``.
+    """
+    legacy = rls.legacy_db_path()
+    _seed_legacy(legacy)
     target = rls.data_db_path()
     _seed_in_use(target)
     real = rls._remove_files
 
-    def _only_the_database(paths):
+    def _stopped_after_the_database(paths):
         real(paths[:1])
+        Path(f"{legacy}-wal").write_bytes(b"a -wal another holder kept")
 
-    monkeypatch.setattr(rls, "_remove_files", _only_the_database)
+    monkeypatch.setattr(rls, "_remove_files", _stopped_after_the_database)
     assert rls.sealed_legacy_db() is False, "the -wal is still beside app.json"
     monkeypatch.setattr(rls, "_remove_files", real)
     assert rls.sealed_legacy_db() is True
@@ -229,11 +236,14 @@ async def _boot():
 @requires_git
 @pytest.mark.asyncio
 async def test_without_the_move_a_database_beside_app_json_holds_the_adoption(world):
-    _seed_legacy(manager.app_dir(NAME) / rls.DB_FILENAME)
+    """APPLY reports nothing for a record it skips; the record stays the built-in's."""
+    legacy = manager.app_dir(NAME) / rls.DB_FILENAME
+    _seed_legacy(legacy)
     assert await _stage() == {NAME: "staged"}
-    assert await _boot() == {NAME: "skipped"}
-    assert await _boot() == {NAME: "skipped"}, "nothing else would ever move it"
-    assert manager.builtin_owns_installed(NAME)
+    for _ in range(2):
+        assert await _boot() == {}, "skipped, which APPLY leaves out of its answer"
+        assert manager.builtin_owns_installed(NAME), "nothing else would ever move it"
+        assert legacy.is_file()
 
 
 @requires_git
