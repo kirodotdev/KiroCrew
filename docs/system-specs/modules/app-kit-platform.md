@@ -8896,6 +8896,23 @@ row on the turn's key), and the refusals lead the reply. Nothing is applied. The
 reply loses each line that only quotes a directive marker
 (`session_directive.strip_quoted_markers`), which the model read in a tool result.
 
+**The reply is redacted for the app.** The model can repeat a secret it read (a file,
+a tool result) in its reply, and the reply goes to the app's own code, which is never
+the owner alone. So `run` (once the refusals are joined and the markers stripped) and
+`run_oneshot` pass the whole reply through `apps/app_redaction.redacted_for_app` before
+returning it, in a worker thread (`redacted_for_app_off_loop`): `platform.redact_via_context`
+(exfiltration URLs and credentials, a loaded companion's patterns too) under
+`redaction_switch.always_scan`, whatever the owner's redaction setting. It is the one
+app-facing pass, the one the `gh` output of § 50 takes too
+(`redaction_seams.ALWAYS_REDACTED_SITES` lists the module; Settings -> Security lists the
+reply as "An app's agent turn replies"). Text the redactor
+recognises comes back as its `[REDACTED: ...]` placeholder and everything else as the
+model wrote it. A host that cannot compose its credential policy raises
+`PlatformCompositionError`, so the turn fails rather than hand the reply over
+unredacted, and the lease is released as on every failure. This is the app-facing
+boundary only: the dashboard, CLI and channel replies have their own redaction and are
+unchanged.
+
 **Untrusted text** (`apps/untrusted_text_sdk.UntrustedTextSDK`, `ctx.untrusted`).
 Always present, built in `AppContext.__post_init__` from `name`, because it adds no
 reach and an app refused it would ship its own patterns. `flagged` is
@@ -8925,14 +8942,15 @@ manifest-declared HIDDEN leaf under the app's own data directory is the credenti
 seam and the adopted Meetings does not declare one. Its `notes/` and Spec Builder's
 decision record under `trust/` are `agentReadOnlyDirs` declarations (§ 39).
 
-Writers: `apps/agent_turn_sdk.py`, `session_map_selection.py` (the `owning_app` field),
+Writers: `apps/agent_turn_sdk.py`, `apps/app_redaction.py` (the reply's credential pass),
+`session_map_selection.py` (the `owning_app` field),
 `apps/untrusted_text_sdk.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
 `test/test_app_agent_turn_approval.py`, `test/test_app_agent_turn_spec_gate.py`,
 `test/test_app_agent_turn_own_agents.py`, `test/test_app_agent_turn_key_owner.py`,
-`test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_reply_redaction.py`, `test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 
@@ -13390,8 +13408,9 @@ refuses the `invoked` row `audit_unavailable`, which runs nothing. Nothing raise
 
 **The token stays in the gateway.** The app passes no binary, environment or working
 directory, and gets back only the exit code, the command id and both pipes passed through
-`platform.redact_via_context` under `redaction_switch.always_scan`, the pass a sandboxed
-child's output takes, so a token `gh` printed is replaced before the app sees it
+`apps/app_redaction.redacted_for_app` (`platform.redact_via_context` under
+`redaction_switch.always_scan`, the pass a sandboxed child's output takes, shared with the
+agent turn reply of § 32a), so a token `gh` printed is replaced before the app sees it
 (`security_posture_sinks_gateway`, "An app's gh output"). No catalog command prints auth
 state: there is no `auth` word, no free `--jq` and no `-F` file read.
 
@@ -13413,7 +13432,8 @@ a recording runner and hold every argv to its manifest's list, and every listed 
 call. The pin tool counts `permissions.githubCli` and `ctx.github_cli` at level 32
 (`_seam_level_uses`, `_CONTEXT_SEAMS`).
 
-Writers: `apps/github_cli_commands.py`, `apps/github_cli_sdk.py`, `apps/context.py`,
+Writers: `apps/github_cli_commands.py`, `apps/github_cli_sdk.py`, `apps/app_redaction.py`,
+`apps/context.py`,
 `apps/manifest_sections.py` (`Permissions.githubCli`), `apps/point_grants.py`,
 `apps/manager_lookup.py`, `apps/permissions.py` (`format_permissions_summary`),
 `apps/official_catalog.py`, `github_runner.py` (`run_gh`'s `audit_source` and
