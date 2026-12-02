@@ -905,6 +905,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         MAX_PER_CREATOR_MAX,
         MAX_PER_CREATOR_MIN,
         MEMBER_APPROVAL_MODES,
+        TASK_KINDS,
         effective_pin_scope,
         normalize_agent_model,
     )
