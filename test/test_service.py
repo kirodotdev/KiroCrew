@@ -770,6 +770,8 @@ class TestLinuxInstallBesideAUserScopeUnit:
         ), run.calls
         assert not svc_linux.UNIT_PATH.exists()
         message = str(exc_info.value)
+        assert "service uninstall` removes our unit in BOTH scopes" in message
+        assert "uninstall` already" not in message
         if fragment is None:
             assert f"systemctl --user mask {SERVICE_NAME}.service" in message
             return
@@ -964,7 +966,7 @@ class TestLinuxInstallBesideAUserScopeUnit:
         assert note.startswith(
             f"{SERVICE_NAME}.service is installed in both systemd scopes"
         )
-        assert "`kirocrew service uninstall` removes the system unit" in note
+        assert "uninstall" not in note
         self._assert_cleanup_named(note)
         headline, *cleanup = note.splitlines()
         assert len(cleanup) == 4 and not any(

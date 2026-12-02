@@ -291,7 +291,8 @@ def user_unit_refusal(state: _UnitState) -> str:
     data home, and `service install` reporting success while the user unit still
     runs is what hides the contention until the next boot. Nothing is disabled
     here: the user unit may be the gateway the operator chose on a host where the
-    system unit cannot start, and `uninstall` is the verb that removes a unit.
+    system unit cannot start. The text never offers `kirocrew service uninstall`
+    as the way to keep the user unit: that verb removes our unit in both scopes.
     """
     state_words = f"{state.active} ({state.sub})" if state.sub else state.active
     enabled = "enabled" if state.enabled else "not enabled"
@@ -313,9 +314,10 @@ def user_unit_refusal(state: _UnitState) -> str:
         f"\n"
         f"{cleanup}"
         f"\n"
-        f"   To keep the user unit, leave the system service uninstalled: `kirocrew\n"
-        f"   service status|restart|uninstall` already manage the user unit as its\n"
-        f"   user scope."
+        f"   To keep the user unit instead, leave the system unit alone: `kirocrew\n"
+        f"   service status|restart` already reach the user unit as the user scope.\n"
+        f"   (`kirocrew service uninstall` removes our unit in BOTH scopes, so it is\n"
+        f"   not the way to keep one of them.)"
     )
 
 

@@ -518,7 +518,11 @@ def user_unit_cleanup(state: _UnitState) -> str:
     account-scoped step is ``systemctl --user mask``: it writes the mask under the
     account's own unit directory, needs no root, and keeps the manager from
     starting that name again; the file itself is left where its owner put it. A
-    masked unit is not ``loaded``, so the install then proceeds. Every line is a
+    masked unit is not ``loaded``, so the install then proceeds. The mask lies at
+    the installer's own user-unit path, so a later `kirocrew service uninstall`
+    run as the account unlinks it and a globally installed unit may start again at
+    the next login; that verb's job is to remove our units, not to keep a mask.
+    Every line is a
     command and nothing else, because the block is pasted verbatim; both paths go
     through :func:`shlex.quote`.
     """

@@ -527,8 +527,10 @@ def two_scope_unit_note() -> str | None:
     that runs a gateway now or will at the next boot
     (:attr:`_UnitState.starts_gateway` in each): the state `service install` now
     refuses to create, found on a host where an earlier install created it. The
-    first line names the condition and both ways out; the lines after it are the
-    cleanup of the per-user unit (:func:`user_unit_cleanup`), never run from here.
+    first line names the condition; the lines after it are the cleanup of the
+    per-user unit (:func:`user_unit_cleanup`), never run from here. No other way
+    out is named: `kirocrew service uninstall` removes our unit in BOTH scopes, so
+    it is not the command that keeps the user unit.
     ``None`` when either scope's unit is absent, disabled and stopped, an alias,
     or unreachable: a unit that waits to be started contends with nothing. Both
     scopes are read with an unprivileged ``show``.
@@ -545,8 +547,7 @@ def two_scope_unit_note() -> str | None:
         f"and this account's own unit{where}, which is {user_state.active} and "
         f"{'enabled' if user_state.enabled else 'not enabled'}. Both start a gateway "
         f"for the same data home and contend for the gateway lock {when}. To keep the "
-        f"system service, take the user unit out as this account (not under sudo); to "
-        f"keep the user unit, `kirocrew service uninstall` removes the system unit:\n"
+        f"system service, take the user unit out as this account (not under sudo):\n"
         f"{user_unit_cleanup(user_state)}"
     )
 
