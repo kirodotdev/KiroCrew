@@ -251,6 +251,33 @@ cannot reach the hardcoded shadow value.
    (the update path); a `409` is returned only when a slug collides with an
    editor-created custom record.
 
+### Install from a change card (`theme.install`)
+
+An agent cannot call `POST /api/themes/install`: the route needs the owner's dashboard
+session, and Kiro Crew does not mint that token for an agent shell. It proposes a
+`theme.install` change card instead (`propose_change`), with `source` set to
+`{type: "local", path}`, `{type: "github", url}` or `{type: "zip", path}` and an optional
+`select` (default `false`). The card's params use the installer's own rules: the GitHub
+URL goes through `theme_validate._theme_github_url_error`, the same check `_clone_github`
+runs, and a folder or archive path goes through the same screens as the dashboard's
+field (`_screen_local_path`, then `is_sensitive_canonical_path`).
+
+- **Preview**: the proposal stages the source into a private temp directory and runs
+  `_validate_theme_dir(installing=True)` on that snapshot (`preview_theme_install`),
+  so a pack the install would refuse never becomes a card. The card shows the pack name
+  and slug, source, level, variable counts, size, whether it replaces an installed pack
+  (with a short file diff), and the chat slot's selected theme. Nothing is written to the
+  themes directory.
+- **Apply**: the owner's press sends the plan's one step, `POST /api/themes/install`, with
+  the card headers. `change_card_middleware` requires the dashboard owner and an exact
+  match to the previewed body, then the real handler runs unchanged, including the
+  governance admission and the SEL audit. A `zip` source is read through
+  `safe_read_file_bytes_nolink` and unpacked by the same `_do_install_zip` an upload uses.
+- **Selection**: the install never changes the selected theme. With **Select it after
+  install** ticked, the browser selects `custom-<slug>` after the install route returns the
+  slug and the catalog refresh succeeds; the gateway has no part in that step.
+- **Undo**: none. The route keeps no copy of a pack it replaces.
+
 ## HTTP Routes
 
 Registered by `dashboard/routes/themes.py` (`register`), except `GET /api/theme/boot`, which `dashboard/routes/realtime.py` registers. The validation/parsing core lives in

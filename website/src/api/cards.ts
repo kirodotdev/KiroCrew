@@ -43,6 +43,7 @@ export const CARD_KINDS = [
   'folder.steering',
   'workflow.save',
   'workflow.update',
+  'theme.install',
 ] as const
 export type CardKind = typeof CARD_KINDS[number]
 

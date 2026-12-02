@@ -20,6 +20,7 @@ Endpoints
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -29,7 +30,6 @@ import stat
 import subprocess
 import tempfile
 import threading
-import urllib.parse
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,7 +46,6 @@ from kiro_crew.dashboard.theme_validate import (
     _THEME_DEFAULT_EMOJI,
     _THEME_EMOJI_MAX_LEN,
     _THEME_FILE_CAPS,
-    _THEME_GITHUB_HOSTS,
     _THEME_LEGACY_SLUG,
     _THEME_MANIFEST_NAME,
     _THEME_META_IGNORE,
@@ -59,6 +58,7 @@ from kiro_crew.dashboard.theme_validate import (
     _slugify_theme_name,
     _strip_to_allowed_vars,
     _theme_asset_descriptor,
+    _theme_github_url_error,
     _theme_identity_source,
     _theme_slug_ascii_part,
     _themes_dir,
@@ -257,14 +257,19 @@ async def api_themes_create(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "slug": slug, "theme": theme_data})
 
 
-def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
-    """Resolve a user-supplied local folder path to an existing directory."""
+def _screen_local_path(path_str: Any, *, kind: str) -> tuple[Path | None, str | None]:
+    """Lexical and link screens shared by the folder and ``.zip`` sources.
+
+    Returns ``(path, None)`` once the path may be stat-ed, ``(None, "")`` when
+    the caller gave nothing (each source words that case its own way), and
+    ``(None, error)`` for a path that must not be touched.
+    """
     if not isinstance(path_str, str) or not path_str.strip():
-        return None, "local 'path' is required"
+        return None, ""
     try:
         p = Path(path_str).expanduser()
     except ValueError:  # a NUL byte or a lone surrogate in the path
-        return None, f"not a directory: {path_str}"
+        return None, f"not a {kind}: {path_str}"
     # EVERY filesystem call below is too late for these two, so both are screened
     # first. `expanduser` only reads the environment and touches nothing.
     #
@@ -306,6 +311,16 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     # through -- the same predicate gap the copy walk closes for subdirectories.
     if is_link_or_junction(p):
         return None, "local path must not be a symlink"
+    return p, None
+
+
+def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
+    """Resolve a user-supplied local folder path to an existing directory."""
+    p, err = _screen_local_path(path_str, kind="directory")
+    if err == "":
+        return None, "local 'path' is required"
+    if err is not None or p is None:
+        return None, err
     if not p.is_dir():
         return None, f"not a directory: {path_str}"
     resolved = p.resolve()
@@ -320,21 +335,45 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     return resolved, None
 
 
+def _resolve_zip_source(path_str: Any) -> tuple[Path | None, str | None]:
+    """Resolve a user-supplied ``.zip`` path to a readable theme archive.
+
+    A card's zip source is a path on this host rather than bytes the browser
+    uploaded, so it passes the SAME path screens as a local folder (UNC, linked
+    ancestors, symlink, sensitive canonical path), then the archive suffix and
+    the upload size cap. The bytes are read separately, through the no-follow
+    reader, immediately before unpacking.
+    """
+    p, err = _screen_local_path(path_str, kind="file")
+    if err == "":
+        return None, "zip 'path' is required"
+    if err is not None or p is None:
+        return None, err
+    if not p.is_file():
+        return None, f"not a file: {path_str}"
+    if p.suffix.lower() != ".zip":
+        return None, "theme archive must be a .zip file"
+    resolved = p.resolve()
+    if is_sensitive_canonical_path(str(resolved)):
+        return None, "local path is not an allowed location"
+    try:
+        size = resolved.stat().st_size
+    except OSError:
+        return None, "theme archive is not accessible"
+    if size > THEME_ZIP_MAX_UPLOAD_BYTES:
+        return None, "the theme archive is too large"
+    return resolved, None
+
+
 def _clone_github(url: str, dest: Path) -> str | None:
     """Shallow-clone an https github.com repo into ``dest``. Error or None.
 
     https-only + host allowlist, argv (never shell) so the URL can't inject a
     command, and a bounded timeout.
     """
-    if not isinstance(url, str) or not url.strip():
-        return "github 'url' is required"
-    parsed = urllib.parse.urlparse(url)
-    # Reject credential-bearing / decorated URLs outright: userinfo could leak
-    # via git error output, and query/fragment have no meaning for a repo URL.
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        return "github URL must not contain credentials, query, or fragment"
-    if parsed.scheme != "https" or (parsed.hostname or "").lower() not in _THEME_GITHUB_HOSTS:
-        return "only https github.com URLs are allowed"
+    url_error = _theme_github_url_error(url)
+    if url_error is not None:
+        return url_error
     # The URL is agent/user-influenced and git clone runs arbitrary remote
     # content, so route through the sandbox chokepoint (OS filesystem isolation
     # + credential-scrubbed env) and apply the fork-bomb/resource ceiling via
@@ -888,8 +927,10 @@ def _install_response(
 async def api_themes_install(request: web.Request) -> web.Response:
     """POST /api/themes/install — install a Level-0 theme directory.
 
-    Body: ``{"source": {"type": "local", "path": "..."}}`` or
-    ``{"source": {"type": "github", "url": "https://github.com/..."}}``.
+    Body: ``{"source": {"type": "local", "path": "..."}}``,
+    ``{"source": {"type": "github", "url": "https://github.com/..."}}`` or
+    ``{"source": {"type": "zip", "path": "/path/pack.zip"}}`` (the change
+    card's archive source; a browser uploads bytes to ``/install-zip`` instead).
     Fetch/move -> validate (data + structure) -> register as
     ``_themes_dir()/<slug>/``.
     """
@@ -913,6 +954,13 @@ async def api_themes_install(request: web.Request) -> web.Response:
     # coroutine never runs subprocess/os.walk/copytree on the event loop —
     # same off-loop discipline as api_agents_installed. Only request parsing
     # and response construction stay on the loop.
+    if stype == "zip":
+        # The card's archive source: a path on this host, unpacked through the
+        # same ``_do_install_zip`` an uploaded archive uses.
+        theme, err, status, code = await asyncio.get_running_loop().run_in_executor(
+            discovery_executor(), _do_install_zip_path, source.get("path", "")
+        )
+        return _install_response(theme, err, status, code)
     theme, err, status = await asyncio.get_running_loop().run_in_executor(
         discovery_executor(), _do_install, stype, source
     )
@@ -938,6 +986,201 @@ def _do_install_zip(
         return theme, err, status, None
     finally:
         rmtree_force(tmp_root)
+
+
+def _read_zip_bytes(path: Path) -> bytes:
+    """Read a validated ``.zip`` path through the no-follow reader.
+
+    Raises ``ValueError`` with the caller-facing message when the archive cannot
+    be read or is over the upload cap.
+    """
+    try:
+        data = safe_read_file_bytes_nolink(
+            str(path),
+            max_bytes=THEME_ZIP_MAX_UPLOAD_BYTES,
+            canonical_gate=True,
+        )
+    except FileTooLargeError:
+        raise ValueError("the theme archive is too large") from None
+    except OSError:
+        raise ValueError("theme archive is not accessible") from None
+    if data is None:
+        raise ValueError("theme archive is not accessible")
+    return data
+
+
+def _do_install_zip_path(
+    path_str: Any,
+) -> tuple[dict[str, Any] | None, str | None, int, str | None]:
+    """Install from a ``.zip`` path: the card's zip source, same code as upload."""
+    src, err = _resolve_zip_source(path_str)
+    if err is not None or src is None:
+        code = (
+            "theme_zip_too_large"
+            if err == "the theme archive is too large"
+            else "theme_zip_invalid"
+        )
+        status = 413 if code == "theme_zip_too_large" else 400
+        return None, err or "invalid source", status, code
+    try:
+        data = _read_zip_bytes(src)
+    except ValueError as exc:
+        return None, str(exc), 400, "theme_zip_invalid"
+    return _do_install_zip(data)
+
+
+def _stage_theme_source(
+    stype: Any, source: dict[str, Any], tmp_root: Path
+) -> tuple[Path | None, str | None]:
+    """Resolve/clone/unpack a card's source into a private snapshot to validate.
+
+    Mirrors ``_do_install``'s source handling but only reads: the snapshot lives
+    in *tmp_root*, never in the themes directory, so a preview cannot install.
+    """
+    if stype == "local":
+        src, err = _resolve_local_source(source.get("path", ""))
+    elif stype == "github":
+        src = tmp_root / "clone"
+        err = _clone_github(source.get("url", ""), src)
+    elif stype == "zip":
+        archive, err = _resolve_zip_source(source.get("path", ""))
+        if err is not None or archive is None:
+            return None, err or "invalid source"
+        try:
+            data = _read_zip_bytes(archive)
+        except ValueError as exc:
+            return None, str(exc)
+        unpacked = tmp_root / "unpack"
+        unpacked.mkdir()
+        try:
+            src = extract_theme_zip(data, unpacked)
+        except ValueError as exc:
+            return None, str(exc)
+        err = None
+    else:
+        return None, "source.type must be 'local', 'github' or 'zip'"
+    if err is not None or src is None:
+        return None, err or "invalid source"
+    stage = tmp_root / "source"
+    try:
+        _copy_installed_theme(src, stage)
+    except ValueError as exc:
+        return None, str(exc)
+    return stage, None
+
+
+def _tree_file_stats(root: Path) -> tuple[int, int]:
+    """``(files, bytes)`` of the regular files under *root* (no links)."""
+    files = 0
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if not is_link_or_junction(Path(dirpath) / d)]
+        for name in filenames:
+            entry = Path(dirpath) / name
+            try:
+                if is_link_or_junction(entry) or not entry.is_file():
+                    continue
+                total += entry.stat().st_size
+                files += 1
+            except OSError:
+                continue
+    return files, total
+
+
+def _theme_tree_digests(root: Path) -> dict[str, str]:
+    """``{relative path: sha256}`` for the regular files under *root*."""
+    out: dict[str, str] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if not is_link_or_junction(Path(dirpath) / d)]
+        for name in filenames:
+            entry = Path(dirpath) / name
+            try:
+                if is_link_or_junction(entry) or not entry.is_file():
+                    continue
+                rel = entry.relative_to(root).as_posix()
+                out[rel] = hashlib.sha256(entry.read_bytes()).hexdigest()
+            except OSError:
+                continue
+    return out
+
+
+def _diff_theme_files(installed: Path, staged: Path) -> dict[str, Any]:
+    """A short added/changed/removed summary of a reinstall, for the card."""
+    old = _theme_tree_digests(installed)
+    new = _theme_tree_digests(staged)
+    added = sorted(new.keys() - old.keys())
+    removed = sorted(old.keys() - new.keys())
+    changed = sorted(k for k in old.keys() & new.keys() if old[k] != new[k])
+    return {
+        "added": added[:8],
+        "changed": changed[:8],
+        "removed": removed[:8],
+        "added_count": len(added),
+        "changed_count": len(changed),
+        "removed_count": len(removed),
+    }
+
+
+def preview_theme_install(source: Any) -> dict[str, Any]:
+    """Validate a card's source without installing it.
+
+    Returns the pack's identity, level, variable counts, size, whether it
+    replaces an installed pack, and a short file diff. ``{"error": ...}`` when
+    the source cannot be read or the pack is refused — the same verdict the
+    install itself would give, since both run ``_validate_theme_dir`` on a
+    staged snapshot.
+    """
+    tmp_root = Path(tempfile.mkdtemp(prefix="theme-preview-"))
+    try:
+        src = source if isinstance(source, dict) else {}
+        stage, err = _stage_theme_source(src.get("type"), src, tmp_root)
+        if err is not None or stage is None:
+            return {"error": err or "invalid source"}
+        summary, verr = _validate_theme_dir(stage, installing=True)
+        if verr is not None or summary is None:
+            return {"error": verr or "invalid theme"}
+        files, total = _tree_file_stats(stage)
+        installed = _installed_theme_dir(summary["slug"])
+        replaces = installed.is_dir()
+        out: dict[str, Any] = {
+            "name": summary["name"],
+            "slug": summary["slug"],
+            "emoji": summary["emoji"],
+            "level": summary["level"],
+            "variables": {
+                "dark": len(summary["dark"]),
+                "light": len(summary["light"]),
+            },
+            "files": files,
+            "bytes": total,
+            "replaces": replaces,
+        }
+        if replaces:
+            out["diff"] = _diff_theme_files(installed, stage)
+        return out
+    except ValueError as exc:
+        return {"error": str(exc)}
+    except OSError:
+        return {"error": "theme source is not accessible"}
+    finally:
+        rmtree_force(tmp_root)
+
+
+def selected_theme_label(theme_id: str) -> str:
+    """The display name of the theme a chat slot currently carries."""
+    if not theme_id:
+        return "built-in default"
+    if not theme_id.startswith("custom-"):
+        return theme_id
+    slug = theme_id[len("custom-") :]
+    data = _read_listed_theme(_installed_theme_dir(slug) / _THEME_MANIFEST_NAME, slug)
+    if not isinstance(data, dict):
+        data = _read_listed_theme(_themes_dir() / f"{slug}.json", slug)
+    if isinstance(data, dict):
+        name = data.get("name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return slug or theme_id
 
 
 async def api_themes_install_zip(request: web.Request) -> web.Response:

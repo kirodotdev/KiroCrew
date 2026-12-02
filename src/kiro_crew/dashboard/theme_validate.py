@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -281,6 +282,25 @@ _THEME_MAX_FILE_BYTES = 64 * 1024  # generic JSON cap (theme.json / variables.js
 # GitHub install: https-only, host allowlist, argv (no shell), bounded time.
 _THEME_GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
 _THEME_CLONE_TIMEOUT_SEC = 30
+
+
+def _theme_github_url_error(url: Any) -> str | None:
+    """The lexical refusal for a GitHub install URL, or ``None`` when acceptable.
+
+    The one shape both ``_clone_github`` and a change card's ``theme.install``
+    parameters accept, so a card can never name a URL the installer would refuse.
+    """
+    if not isinstance(url, str) or not url.strip():
+        return "github 'url' is required"
+    parsed = urllib.parse.urlparse(url)
+    # Reject credential-bearing / decorated URLs outright: userinfo could leak
+    # via git error output, and query/fragment have no meaning for a repo URL.
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return "github URL must not contain credentials, query, or fragment"
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() not in _THEME_GITHUB_HOSTS:
+        return "only https github.com URLs are allowed"
+    return None
+
 
 # Manifest schema version. A pack declares ``formatVersion`` (integer) in
 # theme.json; this is the newest major the installer understands. A pack

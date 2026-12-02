@@ -678,6 +678,10 @@ def _sync_read_state(
 ) -> dict[str, Any]:
     p = params
     ev0 = evidence[0] if evidence else {}
+    if kind == catalog.KIND_THEME_INSTALL:
+        # Nothing to snapshot: the install route re-validates the source at
+        # apply time, and the pack it replaces is named in the card's context.
+        return {}
     if kind == catalog.KIND_SETTING_CHANGE:
         target = resolve_setting(p)
         return {
@@ -1237,11 +1241,45 @@ def _crewmate_label(key: str) -> str:
     return member_label(key, KiroCrewConfig.load().agents.get(key))
 
 
+def _theme_install_context(params: dict[str, Any], state: Any, slot_key: str) -> dict[str, Any]:
+    """The dry-run facts a ``theme.install`` card shows.
+
+    Validation runs here so a bad pack is refused before a card exists; the
+    apply step re-runs the same validation in the real install route. The
+    selected theme is the chat slot's own ``color_theme``, the value the
+    dashboard sends with each message.
+    """
+    from kiro_crew.dashboard.handlers.themes import (
+        preview_theme_install,
+        selected_theme_label,
+    )
+
+    result = preview_theme_install(params.get("source"))
+    error = result.get("error")
+    if isinstance(error, str) and error:
+        raise catalog.CardCatalogError("invalid_theme", error)
+    selected = ""
+    if state is not None and slot_key:
+        slot = state.get_slot(slot_key)
+        selected = getattr(slot, "color_theme", "") or ""
+    result["selected_theme"] = selected
+    result["selected_theme_label"] = selected_theme_label(selected)
+    return result
+
+
 async def read_context(
-    kind: str, params: dict[str, Any], before: dict[str, Any], *, state: Any, app: Any
+    kind: str,
+    params: dict[str, Any],
+    before: dict[str, Any],
+    *,
+    state: Any,
+    app: Any,
+    slot_key: str = "",
 ) -> dict[str, Any]:
     """Display-only facts and up-front validation a preview needs."""
     p = params
+    if kind == catalog.KIND_THEME_INSTALL:
+        return await asyncio.to_thread(_theme_install_context, p, state, slot_key)
     if kind == catalog.KIND_CREWMATE_UPDATE:
         return {"label": await asyncio.to_thread(_crewmate_label, p["name"])}
     if kind == catalog.KIND_CREWMATE_DASHBOARD_PAGE:
@@ -1621,11 +1659,21 @@ async def resolve_params(kind: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def build(
-    kind: str, params: dict[str, Any], *, state: Any, app: Any
+    kind: str,
+    params: dict[str, Any],
+    *,
+    state: Any,
+    app: Any,
+    slot_key: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """``(preview, before, context)`` for a validated proposal."""
     before = await read_state(kind, params, [], state=state, app=app)
-    context = await read_context(kind, params, before, state=state, app=app)
+    if kind == catalog.KIND_THEME_INSTALL:
+        # Only this kind's preview reads the chat slot (its current theme); every
+        # other kind keeps the reader signature it has always had.
+        context = await read_context(kind, params, before, state=state, app=app, slot_key=slot_key)
+    else:
+        context = await read_context(kind, params, before, state=state, app=app)
     preview = catalog.build_preview(kind, params, before, context)
     check_preview_text(preview)
     return preview, before, context
