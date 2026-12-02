@@ -687,8 +687,11 @@ captive-portal login page cannot become your speech model. Weights live under
 again.
 
 Desktop users install nothing else by hand: the app already carries the
-recognizer, decoder, and AWS client. In a source environment the recognizer and
-AWS client are the optional `voice` extra, installed as its own dependencies
+recognizer, decoder, and AWS client (the Intel Mac app carries no recognizer
+or decoder: Settings names Transcribe or turning voice off instead, and
+compressed audio uses a system FFmpeg, as in a source environment). In a source
+environment the recognizer and AWS client are the optional `voice` extra,
+installed as its own dependencies
 (`pip install "boto3>=1.34,<2" "amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5,<2"`):
 
 - **Intel Macs have no prebuilt recognizer.** Every other platform Kiro Crew
