@@ -8429,6 +8429,11 @@
       "unavailable": "Claude 无法在此聊天中使用快速模式：{{reason}}。",
       "unavailable_no_reason": "Claude 目前无法在此聊天中使用快速模式。"
     },
+    "autoModeToggle": {
+      "hint": "开启：Claude Code 会自行批准工具调用。关闭后可在这里批准。在此聊天中无法再次开启。",
+      "hint_off": "关闭：由你在这里批准工具调用，除非你的 Claude Code 设置已允许或拒绝它们。在此聊天的会话重启前保持关闭。",
+      "label": "自动模式"
+    },
     "updateFoundModal": {
       "cancel_update": "取消更新",
       "cancel_update_failed": "无法取消更新，请重试。",

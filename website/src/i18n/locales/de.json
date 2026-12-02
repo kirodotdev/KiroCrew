@@ -8641,6 +8641,11 @@
       "unavailable": "Claude kann den Schnellmodus in diesem Chat nicht nutzen: {{reason}}.",
       "unavailable_no_reason": "Claude kann den Schnellmodus in diesem Chat gerade nicht nutzen."
     },
+    "autoModeToggle": {
+      "hint": "An: Claude Code genehmigt Tool-Aufrufe selbst. Schalte ihn aus, um sie hier zu genehmigen. In diesem Chat lässt er sich nicht wieder einschalten.",
+      "hint_off": "Aus: Du genehmigst Tool-Aufrufe hier, außer deine Einstellungen in Claude Code erlauben oder verbieten sie schon. Bleibt aus, bis die Sitzung dieses Chats neu startet.",
+      "label": "Auto-Modus"
+    },
     "updateFoundModal": {
       "cancel_update": "Update abbrechen",
       "cancel_update_failed": "Das Update konnte nicht abgebrochen werden. Versuche es erneut.",

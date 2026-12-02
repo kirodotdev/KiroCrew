@@ -8429,6 +8429,11 @@
       "unavailable": "このチャットでは Claude は高速モードを使えません：{{reason}}。",
       "unavailable_no_reason": "現在、このチャットでは Claude は高速モードを使えません。"
     },
+    "autoModeToggle": {
+      "hint": "オン：Claude Code がツールの呼び出しを自分で承認します。ここで承認するにはオフにしてください。このチャットでは再びオンにできません。",
+      "hint_off": "オフ：ツールの呼び出しはここであなたが承認します。ただし、Claude Code の設定ですでに許可または拒否されているものは除きます。このチャットのセッションが再起動するまでオフのままです。",
+      "label": "自動モード"
+    },
     "updateFoundModal": {
       "cancel_update": "アップデートを取り消す",
       "cancel_update_failed": "アップデートを取り消せませんでした。もう一度お試しください。",
