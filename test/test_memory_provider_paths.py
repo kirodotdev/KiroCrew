@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import urllib.error
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -151,6 +152,26 @@ def test_conformance_cli_asks_the_gateway(monkeypatch, capsys) -> None:
 
 def _execution(mode="persistent"):
     return SimpleNamespace(memory_mode=mode, member_id=None)
+
+
+def test_a_refused_task_lesson_is_logged_by_reason_not_text(served, caplog) -> None:
+    set_provider("replace", FIXTURE_ID)
+    rule = "Run the linter. " * 32
+    with caplog.at_level(logging.INFO, logger="kiro_crew.memory_provider"):
+        stored = asyncio.run(
+            chokepoints.put_lesson(
+                resolver.route_for("default"),
+                store="default",
+                session_key="task:1",
+                execution_context=_execution(),
+                rule=rule,
+                category="tool",
+                negative=None,
+            )
+        )
+    assert not stored
+    assert "task lesson refused for the memory provider: rule_too_long" in caplog.text
+    assert "Run the linter." not in caplog.text
 
 
 def test_a_task_lesson_reaches_a_replacing_provider_after_crews_screens(served) -> None:

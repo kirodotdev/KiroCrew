@@ -5709,7 +5709,9 @@ and the provider's `learn_add` route measure only the redacted item
 (`migration.published_lesson_reason`) right before `put`; consolidation's content
 screen runs with `new_lesson=False`. A provider-backed `learn_add` can therefore
 refuse a rule the schema accepted when a credential in it redacts longer. The lesson is refused whole, never cut, and the
-consolidation prompt states the cap so the model writes a shorter lesson instead.
+consolidation and task-runner extraction prompts state the cap so the model writes a
+shorter lesson instead; a refused task-runner lesson is logged by its reason (never
+the rule), by the task runner for Crew's stores and by `put_lesson` for a provider.
 A lesson already stored longer stays: the cap is not in
 `validate_semantic`, so `update_lesson_applies`, the memory editor and
 `delete_lesson` still reach it (re-submitting it to attach a NOT-clause is a new

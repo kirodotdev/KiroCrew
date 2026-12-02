@@ -322,7 +322,13 @@ async def put_lesson(
     # model's value is forwarded unchecked, and ``str()`` of it below would store
     # text no screen measured.
     negative = negative if isinstance(negative, str) else None
-    if contains_volatile_lesson_fact(rule, negative) or lesson_contains_injection(rule, negative):
+    # Each screen refusal is logged by its reason, never the rule text, as the
+    # task runner logs a refusal from Crew's own stores.
+    if contains_volatile_lesson_fact(rule, negative):
+        logger.info("task lesson refused for the memory provider: volatile_session_fact")
+        return False
+    if lesson_contains_injection(rule, negative):
+        logger.info("task lesson refused for the memory provider: injection_blocked")
         return False
     scope = render.scope_for(store, session_key=session_key, execution_context=execution_context)
     if route.provider is None or scope is None or scope.memory_mode != "persistent":
@@ -331,7 +337,9 @@ async def put_lesson(
     if negative:
         meta["negative"] = str(negative)
     item = redact_model_written(NewItem(kind="rule", text=rule.strip(), meta=meta))
-    if published_lesson_reason(item) is not None:
+    too_long = published_lesson_reason(item)
+    if too_long is not None:
+        logger.info("task lesson refused for the memory provider: %s", too_long)
         return False
     try:
         if not (await asyncio.to_thread(route.provider.capabilities)).supports_lessons:
