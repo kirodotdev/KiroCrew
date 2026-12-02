@@ -27,7 +27,6 @@ import {
   type EditorState,
   type ElementNode,
   type LexicalEditor,
-  type LexicalNode,
   type PointType,
   INSERT_LINE_BREAK_COMMAND,
   INSERT_PARAGRAPH_COMMAND,
@@ -58,15 +57,19 @@ import {
   hasPlainClipboardText,
   stripTrailingBlankLines,
 } from './composerPastePolicy'
+import { onOwnLines } from './composerCodePaste'
 import { listLineBreakEdit, listMarkerBackspaceEdit, type ListLineBreakEdit } from './composerListContinuation'
 import {
   $createPasteTokenNode,
   $isPasteTokenNode,
+  $nodeStartOffset,
   appendPlainText,
   PasteTokenNode,
 } from './PasteTokenNode'
 import {
   countLines,
+  expandAll,
+  fenceCodePasteInDraft,
   findTokenRanges,
   makePasteId,
   nextSeq,
@@ -186,20 +189,6 @@ function $composerSnapshot(): { value: string; blocks: PasteBlock[] } {
     value: $getRoot().getTextContent(),
     blocks: $nodesOfType(PasteTokenNode).map(node => node.getBlock()),
   }
-}
-
-function $nodeStartOffset(node: LexicalNode): number {
-  let offset = 0
-  let current: LexicalNode | null = node
-  while (current) {
-    let sibling = current.getPreviousSibling()
-    while (sibling) {
-      offset += sibling.getTextContentSize()
-      sibling = sibling.getPreviousSibling()
-    }
-    current = current.getParent()
-  }
-  return offset
 }
 
 function $pointOffset(point: PointType): number {
@@ -473,8 +462,9 @@ function expandedSelectionText(): string | null {
   const selection = $getSelection()
   if (!selection) return null
   const nodes = $isRangeSelection(selection) ? selection.extract() : selection.getNodes()
-  if (!nodes.some($isPasteTokenNode)) return null
-  return nodes.map(node => $isPasteTokenNode(node) ? node.getBlock().content : node.getTextContent()).join('')
+  const blocks = nodes.filter($isPasteTokenNode).map(node => node.getBlock())
+  if (!blocks.length) return null
+  return expandAll(nodes.map(node => node.getTextContent()).join(''), blocks)
 }
 
 function InteractionPlugin({
@@ -582,18 +572,30 @@ function InteractionPlugin({
         const selection = $getSelection()
         if (!$isRangeSelection(selection)) return false
         event.preventDefault()
+        const anchorOffset = $pointOffset(selection.anchor)
+        const focusOffset = $pointOffset(selection.focus)
+        const draft = $getRoot().getTextContent()
+        const before = draft.slice(0, Math.min(anchorOffset, focusOffset))
+        const after = draft.slice(Math.max(anchorOffset, focusOffset))
+        const fenced = forceRaw ? null : fenceCodePasteInDraft(
+          cleaned,
+          before,
+          blocksRef.current,
+          data.getData('vscode-editor-data'),
+        )
+        const content = fenced ?? cleaned
         if (onBlocksChange && !forceRaw && !showFullPastes && shouldCollapse(cleaned)) {
           const block: PasteBlock = {
             id: makePasteId(),
             seq: nextSeq(blocksRef.current),
             lines: countLines(cleaned),
-            content: cleaned,
+            content,
           }
           selection.insertNodes([$createPasteTokenNode(block)])
           blocksRef.current = [...blocksRef.current, block]
           return true
         }
-        selection.insertRawText(cleaned || pasted)
+        selection.insertRawText(fenced ? onOwnLines(fenced, before, after) : (cleaned || pasted))
         return true
       },
       COMMAND_PRIORITY_HIGH,

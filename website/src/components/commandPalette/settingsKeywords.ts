@@ -186,6 +186,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.optimize-before-sending': ['improve my prompt', 'rewrite prompt before sending', 'prompt optimizer', 'auto optimize prompt'],
   'chat.optimize-prompt-effort': ['prompt optimizer effort', 'optimize effort'],
   'chat.optimize-prompt-model': ['prompt optimizer model', 'model that rewrites prompts'],
+  'chat.paste-code-as-a-code-block': ['code block paste', 'fence pasted code', 'wrap pasted code in a code block', 'paste code as plain text', 'syntax highlight pasted code'],
   'chat.pin-forks-of-pinned-sessions': ['pinned forks', 'keep forks pinned', 'fork pin'],
   'chat.pin-summary-in-side-panel': ['session summary panel', 'pin summary', 'summary side panel'],
   'chat.pin-the-latest-turn': ['sticky last turn', 'keep last reply visible', 'pin last message'],

@@ -18264,6 +18264,8 @@
         "show_pasted_text_in_full": "붙여넣은 텍스트를 전체로 표시",
         "show_pasted_text_in_full_desc": "긴 붙여넣기를 붙여넣기 칩으로 접지 않고 메시지 입력란에서 편집할 수 있는 텍스트로 유지합니다. 꺼져 있어도 {{chord}} 로 한 번만 같게 붙여넣을 수 있습니다. 붙여넣기가 매우 크면 입력이 느려질 수 있습니다.",
         "show_pasted_text_in_full_desc_summary": "아주 큰 붙여넣기는 입력창을 느리게 할 수 있습니다.",
+        "paste_code_as_code_block": "코드를 코드 블록으로 붙여넣기",
+        "paste_code_as_code_block_desc": "붙여넣은 내용이 분명히 코드이면 언어 태그가 붙은 코드 블록에 넣어 코드로 보내고 표시합니다. 코드를 일반 텍스트로 붙여넣으려면 이 설정을 끄세요. 켜져 있는 동안 {{chord}} 를 누르면 한 번만 일반 텍스트로 붙여넣습니다.",
         "smooth": "부드럽게",
         "soft_stop_budget_seconds": "소프트 중지 예산(초)",
         "somewhat": "보통",

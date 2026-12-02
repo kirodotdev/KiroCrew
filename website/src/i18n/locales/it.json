@@ -19304,6 +19304,8 @@
         "show_pasted_text_in_full": "Mostra per intero il testo incollato",
         "show_pasted_text_in_full_desc": "Mantiene un incollaggio lungo come testo modificabile nel campo del messaggio, invece di ridurlo a un chip di incollaggio. Quando è disattivata, {{chord}} mantiene un singolo incollaggio come testo. Un incollaggio molto grande può rallentare la digitazione.",
         "show_pasted_text_in_full_desc_summary": "Un testo incollato molto lungo può rallentare l’inserimento.",
+        "paste_code_as_code_block": "Incolla il codice come blocco di codice",
+        "paste_code_as_code_block_desc": "Quando un incollaggio è chiaramente codice, lo inserisce in un blocco di codice contrassegnato con il suo linguaggio, così viene inviato e mostrato come codice. Disattivala per incollare il codice come testo semplice. Quando è attiva, {{chord}} incolla una volta come testo semplice.",
         "smooth": "Fluido",
         "soft_stop_budget_seconds": "Budget per l'arresto graduale (secondi)",
         "somewhat": "In parte",
