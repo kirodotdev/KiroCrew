@@ -131,9 +131,12 @@ nobody watches.
 - The active agent's `tools` allowlist filters KAS's own tools too, so the copy of
   the agent sent with that session gains `chat.WORKFLOW_CHAT_TOOLS`
   (`run_workflow`, `inspect_workflow`, `update_workflow`,
-  `save_workflow_definition`, `validate_workflow`; a `"*"` list is left alone).
-  KAS's `send_message` is left out, because Kiro Crew's own
-  `@kirocrew-core/send_message` means a dashboard notification.
+  `save_workflow_definition`, `validate_workflow`, `send_message`; a `"*"` list is
+  left alone). `send_message` is KAS's own tool, with which the chat reaches a
+  session of its own run, such as a step waiting on its question. Kiro Crew's own
+  `@kirocrew-core/send_message` notifies the person. KAS names an MCP tool
+  `mcp_<server>_<tool>` in front of the model, so the model sees the two as
+  `mcp_kirocrew_core_send_message` and `send_message`.
 - A switched-off `session/new` carries no workflow key. A switched-off
   `session/load` carries `enabled: false` only for a session Kiro Crew last started
   or loaded with the surface on (`chat.was_workflow_session`), since KAS falls back
