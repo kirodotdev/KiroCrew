@@ -9,6 +9,7 @@ from types import ModuleType
 
 import pytest
 import yaml
+from yaml_helpers import load_with
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "feed_release_notes.py"
 
@@ -94,7 +95,7 @@ def test_any_section_text_reads_back_from_the_channel_file(
     assert notes.main(["feed_release_notes.py", "0.4.0"]) == 0
     printed = capsys.readouterr().out
     assert printed.isascii() and printed.count("\n") == 1
-    feed = yaml.load(f"version: 0.4.0\nreleaseNotes: {printed}", Loader=loader)
+    feed = load_with(loader, f"version: 0.4.0\nreleaseNotes: {printed}")
     assert feed == {"version": "0.4.0", "releaseNotes": section}
 
 

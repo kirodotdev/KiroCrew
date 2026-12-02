@@ -17,16 +17,23 @@ from typing import IO, Any
 
 import yaml
 
+# libyaml's twin of SafeLoader shares its constructor but not its class.
+_SAFE_LOADERS: tuple[type, ...] = (yaml.SafeLoader,) + (
+    (yaml.CSafeLoader,) if yaml.__with_libyaml__ else ()
+)
+
 
 def load_with(loader_cls: type, stream: str | bytes | IO[Any]) -> Any:
     """Parse ONE YAML document from ``stream`` using ``loader_cls``.
 
-    ``loader_cls`` MUST derive from ``yaml.SafeLoader``. A loader that can
-    construct arbitrary Python objects is refused rather than run, so widening
-    the parse by swapping the class fails loudly instead of silently.
+    ``loader_cls`` MUST derive from ``yaml.SafeLoader`` or libyaml's
+    ``yaml.CSafeLoader``. A loader that can construct arbitrary Python objects
+    is refused rather than run, so widening the parse by swapping the class
+    fails loudly instead of silently.
     """
-    if not (isinstance(loader_cls, type) and issubclass(loader_cls, yaml.SafeLoader)):
-        raise TypeError(f"loader must subclass yaml.SafeLoader, got {loader_cls!r}")
+    if not (isinstance(loader_cls, type) and issubclass(loader_cls, _SAFE_LOADERS)):
+        names = " or ".join(f"yaml.{cls.__name__}" for cls in _SAFE_LOADERS)
+        raise TypeError(f"loader must subclass {names}, got {loader_cls!r}")
     loader = loader_cls(stream)
     try:
         return loader.get_single_data()
