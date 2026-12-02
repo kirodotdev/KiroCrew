@@ -4171,6 +4171,7 @@
       "primary_template_mcp_server": "Add server",
       "primary_theme_install": "Install theme",
       "theme_install_select": "Select it after install",
+      "risk_theme_install": "This pack ships overlay or top-bar HTML that runs script in a sandboxed frame inside the dashboard.",
       "primary_trust_app": "Trust app",
       "reason_label": "{{name}}'s reason",
       "refresh_preview": "Refresh preview",

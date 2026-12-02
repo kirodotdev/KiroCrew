@@ -7850,6 +7850,7 @@
       "primary_template_mcp_server": "Добавить сервер",
       "primary_theme_install": "Установить тему",
       "theme_install_select": "Выбрать после установки",
+      "risk_theme_install": "Этот пакет содержит HTML оверлея или верхней панели, который выполняет скрипты в изолированном фрейме внутри панели.",
       "primary_trust_app": "Доверять приложению",
       "reason_label": "Причина от {{name}}",
       "refresh_preview": "Обновить предпросмотр",

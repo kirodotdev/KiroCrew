@@ -7580,6 +7580,7 @@
       "primary_template_mcp_server": "Server hinzufügen",
       "primary_theme_install": "Theme installieren",
       "theme_install_select": "Nach der Installation auswählen",
+      "risk_theme_install": "Dieses Paket enthält Overlay- oder Top-Bar-HTML, das Skripte in einem Sandbox-Frame im Dashboard ausführt.",
       "primary_trust_app": "App vertrauen",
       "reason_label": "Begründung von {{name}}",
       "refresh_preview": "Vorschau aktualisieren",

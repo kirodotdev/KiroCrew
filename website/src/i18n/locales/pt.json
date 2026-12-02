@@ -7715,6 +7715,7 @@
       "primary_template_mcp_server": "Adicionar servidor",
       "primary_theme_install": "Instalar tema",
       "theme_install_select": "Selecioná-lo após a instalação",
+      "risk_theme_install": "Este pacote inclui HTML de sobreposição ou de barra superior que executa scripts em um quadro isolado no painel.",
       "primary_trust_app": "Confiar no app",
       "reason_label": "Motivo de {{name}}",
       "refresh_preview": "Atualizar prévia",

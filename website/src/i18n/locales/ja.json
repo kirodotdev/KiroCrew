@@ -7445,6 +7445,7 @@
       "primary_template_mcp_server": "サーバーを追加",
       "primary_theme_install": "テーマをインストール",
       "theme_install_select": "インストール後に選択する",
+      "risk_theme_install": "このパックには、ダッシュボード内のサンドボックス化されたフレームでスクリプトを実行するオーバーレイまたはトップバーの HTML が含まれます。",
       "primary_trust_app": "アプリを信頼",
       "reason_label": "{{name}}の理由",
       "refresh_preview": "プレビューを更新",

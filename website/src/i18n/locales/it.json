@@ -7715,6 +7715,7 @@
       "primary_template_mcp_server": "Aggiungi server",
       "primary_theme_install": "Installa tema",
       "theme_install_select": "Selezionalo dopo l'installazione",
+      "risk_theme_install": "Questo pacchetto include HTML di overlay o barra superiore che esegue script in un frame isolato nella dashboard.",
       "primary_trust_app": "Considera attendibile l'app",
       "reason_label": "Motivo di {{name}}",
       "refresh_preview": "Aggiorna anteprima",

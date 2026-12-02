@@ -200,6 +200,7 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   'theme.install': {
     icon: Palette, label: () => i18nT('components.changeCards.kind_theme_install'),
     primary: () => i18nT('components.changeCards.primary_theme_install'),
+    riskNote: () => i18nT('components.changeCards.risk_theme_install'),
     Body: NoBody, Option: ThemeInstallOption,
   },
   'workflow.update': {
