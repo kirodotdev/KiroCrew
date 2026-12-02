@@ -375,6 +375,7 @@ _EXPORTS: dict[str, str] = {
     "oauth_url_contains_credential": "exfil",
     "record_discovered_oauth_endpoint": "exfil",
     "redact_exfiltration_urls": "exfil",
+    "redact_exfiltration_urls_then_credentials": "exfil",
     "refuses": "exfil",
     "scan_exfiltration_urls": "exfil",
     # helpers
@@ -1045,6 +1046,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         oauth_url_contains_credential,
         record_discovered_oauth_endpoint,
         redact_exfiltration_urls,
+        redact_exfiltration_urls_then_credentials,
         refuses,
         scan_exfiltration_urls,
     )
