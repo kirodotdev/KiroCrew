@@ -7307,7 +7307,9 @@
         "crew_mode_chats_not_moved_body": "Estos chats siguen con su propio agente en lugar de {{target}}: {{names}}. {{productName}} lo vuelve a intentar tras el próximo cambio de configuración o reinicio.",
         "crew_mode_agent_unusable_title": "No se cambió el agente de Conductor mode",
         "crew_mode_agent_unusable_body": "agent.crew_mode_agent indica {{configured}}, que no es una plantilla de agente ({{why}}). Los chats en Conductor mode siguen con {{fallback}} hasta que se instale o cambie el ajuste.",
-        "heartbeat_result_title": "Heartbeat"
+        "heartbeat_result_title": "Heartbeat",
+        "knowledge_reset_title": "Se restableció la biblioteca de conocimiento",
+        "knowledge_reset_body": "El archivo de tu biblioteca de conocimiento estaba dañado, así que se creó una biblioteca nueva y vacía. El archivo anterior se guardó como {{file}}. Vuelve a añadir tus fuentes."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",

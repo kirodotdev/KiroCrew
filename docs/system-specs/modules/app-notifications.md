@@ -299,6 +299,9 @@ template (`crew_mode_agent_unusable`), in `dashboard/crew_mode_migration.py::NOT
 and a heartbeat result on `heartbeat` (`heartbeat_result`,
 `slack/gateway_runtime/result_egress.py::_deliver_result`), whose title is the copy
 and whose body, the task and its result, stays as written;
+and the note that a damaged knowledge library was moved aside and an empty one
+started (`knowledge_reset`, `dashboard/state_parts/dashboard_state.py::knowledge_store`,
+with the `file` param, the name the damaged file was kept as);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -308,6 +311,7 @@ producer, its English against the catalog and the meta refusal;
 `test_folder_agent_member_key.py` pins the folder Default agent notes (`folder_agent_label`, `folder_agent_key`) and their English;
 `test_slot_retention.py` pins both History ids, their params and their English;
 `test_crew_mode_migration_edges.py` pins both conductor mode ids, their params and their English;
+`test_notification_dashboard_copy.py` also pins the knowledge reset id, its param and its English;
 `test_heartbeat_deliver_default.py` pins the heartbeat id and its English title;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.

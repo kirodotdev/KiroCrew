@@ -7307,7 +7307,9 @@
         "crew_mode_chats_not_moved_body": "Queste chat restano sul proprio agente invece che su {{target}}: {{names}}. {{productName}} riprova dopo la prossima modifica della configurazione o il prossimo riavvio.",
         "crew_mode_agent_unusable_title": "Agente del Conductor mode non cambiato",
         "crew_mode_agent_unusable_body": "agent.crew_mode_agent indica {{configured}}, che non è un modello di agente ({{why}}). Le chat in Conductor mode restano su {{fallback}} finché non viene installato o l'impostazione cambia.",
-        "heartbeat_result_title": "Heartbeat"
+        "heartbeat_result_title": "Heartbeat",
+        "knowledge_reset_title": "La libreria delle conoscenze è stata reimpostata",
+        "knowledge_reset_body": "Il file della tua libreria delle conoscenze era danneggiato, quindi è stata creata una nuova libreria vuota. Il vecchio file è stato conservato come {{file}}. Aggiungi di nuovo le tue origini."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignora notifica",

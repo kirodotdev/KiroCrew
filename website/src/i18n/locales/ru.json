@@ -7491,7 +7491,9 @@
         "crew_mode_chats_not_moved_body": "Эти чаты остаются на своём агенте вместо {{target}}: {{names}}. {{productName}} попробует снова после следующего изменения конфигурации или перезапуска.",
         "crew_mode_agent_unusable_title": "Агент Conductor mode не изменён",
         "crew_mode_agent_unusable_body": "agent.crew_mode_agent указывает {{configured}}, но это не шаблон агента ({{why}}). Чаты в режиме Conductor mode остаются на {{fallback}}, пока его не установят или не изменят настройку.",
-        "heartbeat_result_title": "Heartbeat"
+        "heartbeat_result_title": "Heartbeat",
+        "knowledge_reset_title": "Библиотека знаний сброшена",
+        "knowledge_reset_body": "Файл библиотеки знаний был повреждён, поэтому создана новая пустая библиотека. Старый файл сохранён как {{file}}. Добавь свои источники заново."
       },
       "notificationBanner": {
         "dismiss_notification": "Скрыть уведомление",

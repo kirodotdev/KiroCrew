@@ -6939,7 +6939,9 @@
         "crew_mode_chats_not_moved_body": "次のチャットは {{target}} ではなく、それぞれのエージェントのままです: {{names}}。{{productName}} は次回の設定変更または再起動の後にもう一度試します。",
         "crew_mode_agent_unusable_title": "Conductor mode のエージェントは変更されていません",
         "crew_mode_agent_unusable_body": "agent.crew_mode_agent が指定している {{configured}} はエージェントテンプレートではありません（{{why}}）。インストールされるか設定が変わるまで、Conductor mode のチャットは {{fallback}} のままです。",
-        "heartbeat_result_title": "ハートビート"
+        "heartbeat_result_title": "ハートビート",
+        "knowledge_reset_title": "ナレッジライブラリがリセットされました",
+        "knowledge_reset_body": "ナレッジライブラリのファイルが破損していたため、新しい空のライブラリを作成しました。古いファイルは {{file}} として保存されています。ソースをもう一度追加してください。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",

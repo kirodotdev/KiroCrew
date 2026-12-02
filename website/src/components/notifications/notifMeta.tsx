@@ -131,6 +131,7 @@ const SYSTEM_NOTE_TITLE_KEY = {
   crew_mode_chats_not_moved: 'components.notifications.systemNote.crew_mode_chats_not_moved_title',
   crew_mode_agent_unusable: 'components.notifications.systemNote.crew_mode_agent_unusable_title',
   heartbeat_result: 'components.notifications.systemNote.heartbeat_result_title',
+  knowledge_reset: 'components.notifications.systemNote.knowledge_reset_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
@@ -158,6 +159,7 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   relay_crews_available: 'components.notifications.systemNote.relay_crews_available_body',
   crew_mode_chats_not_moved: 'components.notifications.systemNote.crew_mode_chats_not_moved_body',
   crew_mode_agent_unusable: 'components.notifications.systemNote.crew_mode_agent_unusable_body',
+  knowledge_reset: 'components.notifications.systemNote.knowledge_reset_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway
