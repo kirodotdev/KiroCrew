@@ -32,6 +32,7 @@ from kiro_crew.service.linux_unit import (
     START_LIMIT_INTERVAL_SECS,
     UNIT_PATH,
     _current_user,
+    _home_for_user,
 )
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -197,6 +198,11 @@ _STOPPED_STATES = frozenset({"inactive", "failed"})
 # the meaning the base gave it while reading both scopes.
 _UP_STATES = frozenset({"active", "reloading"})
 
+# ``UnitFileState`` values under which the manager starts the unit on its own at
+# the next boot or login (``systemctl enable``, with or without ``--runtime``).
+# ``static``, ``linked``, ``indirect`` and ``disabled`` all wait to be started.
+_ENABLED_UNIT_FILE_STATES = frozenset({"enabled", "enabled-runtime"})
+
 
 @dataclass(frozen=True)
 class _UnitState:
@@ -211,6 +217,8 @@ class _UnitState:
     :attr:`running` (a process ``stop``/``restart`` must reach, including a unit
     the manager is still retrying) and :attr:`up` (the gateway runs now) differ
     on purpose: a ``203/EXEC`` crash loop is ``running`` but not ``up``.
+    ``unit_file`` is the ``UnitFileState``, which says whether the manager will
+    start the unit again on its own (:attr:`enabled`).
     """
 
     scope: str
@@ -222,6 +230,7 @@ class _UnitState:
     error: str = ""
     result: str = ""
     started: str = ""
+    unit_file: str = ""
 
     @property
     def reachable(self) -> bool:
@@ -283,6 +292,21 @@ class _UnitState:
         unit is running (:attr:`running`) and it is ours (:attr:`ours`)."""
         return self.running and self.ours
 
+    @property
+    def enabled(self) -> bool:
+        """The manager starts the unit on its own at the next boot or login."""
+        return self.unit_file in _ENABLED_UNIT_FILE_STATES
+
+    @property
+    def starts_gateway(self) -> bool:
+        """A LOADED unit of ours that runs a gateway now (:attr:`running`) or will
+        at the next boot or login (:attr:`enabled`): the unit that would contend
+        for the gateway lock with a unit of ours in the other scope. A loaded unit
+        that is disabled and stopped waits to be started and contends with
+        nothing; a mask, an alias and an unreachable scope answer False.
+        """
+        return self.load == "loaded" and self.ours and (self.running or self.enabled)
+
     def headline(self) -> str:
         """One line naming the scope and its state — never a bare ``inactive``
         standing in for "no unit here"."""
@@ -302,6 +326,7 @@ _SHOW_PROPERTIES = (
     "FragmentPath",
     "Result",
     "ExecMainStartTimestampMonotonic",
+    "UnitFileState",
 )
 
 
@@ -352,6 +377,7 @@ def _unit_state(*, user: bool) -> _UnitState:
         unit_id=props.get("Id", ""),
         result=props.get("Result", ""),
         started=props.get("ExecMainStartTimestampMonotonic", ""),
+        unit_file=props.get("UnitFileState", ""),
     )
 
 
@@ -463,6 +489,37 @@ def _unit_remedy(state: _UnitState, what: str) -> str:
         )
     where = f" in {state.fragment}" if state.fragment else ""
     return f"add {what} under [Service]{where}, then run `systemctl --user daemon-reload`"
+
+
+def user_unit_cleanup(state: _UnitState) -> str:
+    """The commands that take the per-user unit *state* describes out of the
+    account's manager for good, one per line, for the operator to run as that
+    account: stop it, disable it, move its file aside, and reload the manager.
+
+    Never run here: `service install` and `kirocrew doctor` only report the unit
+    (:attr:`_UnitState.starts_gateway`), because it may be the gateway the operator
+    runs on purpose on a host where the system unit cannot start. ``stop`` and
+    ``disable`` are two commands, not ``disable --now``: systemd 219, which the
+    module docstring commits to, has no ``--now``, and a unit that is running but
+    not enabled has no link for ``disable`` to remove, so ``stop`` must be its own
+    step. The file moved is the one the manager LOADED (its ``FragmentPath``),
+    wherever it lies, not a guessed ``~/.config/systemd/user`` path, and it goes
+    to the account's home, outside every unit directory, spelled out rather than
+    as ``~`` (the same reason :func:`linux_install._user_scope_remedy` gives);
+    ``mv -i`` so an earlier backup is never overwritten unasked. Every line is a
+    command and nothing else, because the block is pasted verbatim: both paths go
+    through :func:`shlex.quote`, and a state with no ``FragmentPath`` (nothing to
+    move) gets no ``mv`` line rather than a placeholder the shell would run.
+    """
+    unit = f"{SERVICE_NAME}.service"
+    lines = [f"systemctl --user stop {unit}", f"systemctl --user disable {unit}"]
+    if state.fragment:
+        user = _current_user()
+        home = Path(_home_for_user(user) if user else str(Path.home()))
+        backup = shlex.quote(str(home / f"{unit}.user-unit.bak"))
+        lines.append(f"mv -i {shlex.quote(state.fragment)} {backup}")
+    lines.append("systemctl --user daemon-reload")
+    return "\n".join(lines)
 
 
 def _loaded_start_limit(*, user: bool) -> tuple[str, str] | None:

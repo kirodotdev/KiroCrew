@@ -870,10 +870,15 @@ class TestProfileLoadsBeforeTheServiceStarts:
             "install_apparmor_profile",
             lambda _uid: (order.append("load-profile"), aa.ProfileOutcome(True, "installed"))[1],
         )
+        # The one unprivileged `show` before the write asks the user scope about
+        # our unit; an empty answer reads as unreachable, so the install goes on.
         monkeypatch.setattr(
             svc_linux,
             "_systemctl",
-            lambda *args: (order.append(args[0]), MagicMock(returncode=0))[1],
+            lambda *args, **_kw: (
+                order.append(args[0]),
+                MagicMock(returncode=0, stdout="", stderr=""),
+            )[1],
         )
         # _seed_env_file calls _sudo_run("test", "-e", ...) which blocks for a
         # sudo password on non-Linux hosts (macOS). The function is best-effort
@@ -884,6 +889,7 @@ class TestProfileLoadsBeforeTheServiceStarts:
 
         assert outcome.ok is True
         assert order == [
+            "show",
             "write-unit",
             "load-profile",
             "daemon-reload",

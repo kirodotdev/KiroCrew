@@ -93,6 +93,7 @@ from kiro_crew.service.linux_systemctl import (
     _stale_unit_lines,
     _systemctl,
     _unit_state,
+    user_unit_cleanup,
 )
 from kiro_crew.service.linux_uninstall import _first_line
 
@@ -521,6 +522,34 @@ def restart_policy_notes() -> list[str]:
     return notes
 
 
+def two_scope_unit_note() -> str | None:
+    """One note, for ``kirocrew doctor``, when BOTH scopes hold our unit and the
+    per-user one is enabled or running (:attr:`_UnitState.starts_gateway`): the
+    state `service install` now refuses to create, found on a host where an
+    earlier install created it. The first line names the condition; the lines
+    after it are the cleanup (:func:`user_unit_cleanup`), never run from here.
+    ``None`` when either scope lacks a loaded unit of ours, when the user unit
+    is disabled and stopped, and when the user scope cannot be reached: the
+    system unit alone is the installed state, and a user unit that waits to be
+    started contends with nothing. Both scopes are read with an unprivileged
+    ``show``.
+    """
+    if not system_unit_is_ours():
+        return None
+    user_state = _unit_state(user=True)
+    if not user_state.starts_gateway:
+        return None
+    where = f" ({user_state.fragment})" if user_state.fragment else ""
+    return (
+        f"{SERVICE_NAME}.service is installed in both systemd scopes: the system unit "
+        f"and this account's own unit{where}, which is {user_state.active} and "
+        f"{'enabled' if user_state.enabled else 'not enabled'}. Both start a gateway "
+        f"for the same data home and contend for the gateway lock at every boot. To "
+        f"keep the system service, take the user unit out as this account (not under "
+        f"sudo):\n{user_unit_cleanup(user_state)}"
+    )
+
+
 # This module is the facade of the Linux service owners, and every name is reached through
 # it as ``kiro_crew.service.linux.<name>``: a read is served by the owner that binds the
 # name, and a write -- ``monkeypatch.setattr``, ``mock.patch`` -- reaches every owner holding
@@ -572,8 +601,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         remove_launcher_profile,
         selinux_refusal,
         selinux_start_failure_hint,
+        user_unit_refusal,
     )
     from kiro_crew.service.linux_systemctl import (  # noqa: F401
+        _ENABLED_UNIT_FILE_STATES,
         _SHOW_PROPERTIES,
         _STOPPED_STATES,
         _UNIT_INTERVAL_SHOWN,
