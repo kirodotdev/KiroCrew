@@ -68,7 +68,9 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # contained; these calls are the harness around it, not the agent's hands.
         "apps/builtins/auto_improvement/backend/clone_setup.py::_disable_push",
         "apps/builtins/auto_improvement/backend/clone_setup.py::_local_config_values",
-        "apps/builtins/auto_improvement/backend/clone_setup.py::_record_clone_identity",
+        # `git config --local` in the setup clone: the key is one of the module's own
+        # constants and the value is the computed clone identity or the literal "https".
+        "apps/builtins/auto_improvement/backend/clone_setup.py::_record_local_value",
         "apps/builtins/auto_improvement/backend/clone_setup.py::_repository_is_safe",
         "apps/builtins/auto_improvement/backend/clone_setup.py::_gh_prefers_ssh",
         "apps/builtins/auto_improvement/profiles/gitlab_repo/glab_cli.py::glab_prefers_ssh",
