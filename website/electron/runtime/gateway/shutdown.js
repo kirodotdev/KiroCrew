@@ -62,6 +62,9 @@ function createShutdown({
   psCommand,
   isTrustedWindowsGatewayCommand,
   windowsTaskkillTreeFn = windowsTaskkillTree,
+  // Boots the macOS gateway LaunchAgent out of launchd when it runs `pid`
+  // (launchd-service.js); resolves false where it does not apply.
+  stopServiceForUpdate = async () => false,
 }) {
   // The command a refused update names for stopping the adopted gateway by
   // hand. A service-managed gateway is stopped through its service (the CLI's
@@ -136,7 +139,9 @@ function createShutdown({
    * Linux falls back to the CLI's pid-pinned stop, exactly as the stuck-gateway
    * "Stop and restart" does, and only for the pid proven to hold this home's
    * gateway.lock. Elsewhere there is no pidfd to pin a signal to the checked
-   * process, so nothing is signalled.
+   * process, so nothing is signalled. On macOS a gateway the LaunchAgent runs is
+   * instead stopped by booting that job out of launchd, and the next gateway
+   * start bootstraps it again (launchd-service.js).
    *
    * Rejects with GATEWAY_STILL_RUNNING (gateway-stop.js) when a gateway from
    * this bundle is still running afterwards: still holding the port, released
@@ -154,9 +159,12 @@ function createShutdown({
     const incumbentPids = await snapshotGatewayPortPids(PORT);
     const pid = incumbentPids?.length === 1 ? incumbentPids[0] : 0;
     glog(`update: the adopted gateway on :${PORT} (pid ${pid || "?"}) runs from this app's bundle — stopping it before the update`);
+    // A LaunchAgent's KeepAlive restarts a gateway that merely exits, from the
+    // files about to be replaced, so the job itself is unloaded first.
+    const bootedOut = getGatewayOwnership() === "reused-service" && (await stopServiceForUpdate(pid));
     // postShutdown sends only the entry this gateway published for the
     // listener BACKEND_URL dials, never the home-wide `.local_secret`.
-    let accepted = await postShutdown({
+    let accepted = bootedOut || await postShutdown({
       backendUrl: BACKEND_URL,
       kirocrewHome: path.dirname(secretCandidates()[0]),
       httpMod: http,
@@ -186,7 +194,7 @@ function createShutdown({
         glog(`update: pid ${pid} released :${PORT} but is still running — refusing to replace its files`);
         throw gatewayStillRunningError(PORT, adoptedGatewayStopCommand());
       }
-      if (getGatewayOwnership() === "reused-service") {
+      if (getGatewayOwnership() === "reused-service" && !bootedOut) {
         // A service manager can start the gateway again from the same files.
         // Give it the same bounded rebind grace the launch paths do, so a
         // restarted gateway is seen before the swap rather than during it.

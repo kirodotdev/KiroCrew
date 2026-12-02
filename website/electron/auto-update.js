@@ -1087,6 +1087,10 @@ function initAutoUpdate(deps) {
     getAutoDownloadPreference = () => false,
     notifyUpdateFound = null,
     stopGateway,
+    // Host hook: loads the gateway service the pre-update stop booted out back
+    // before a quit that installs nothing. Returns a promise, or null when
+    // nothing was booted out. Optional (absent in tests).
+    restoreGatewayService = () => null,
     // On Windows, BaseWindow emits 'session-end' but App does not. Pass the window
     // provider so feed-lane can register the pending-update notice on the right object.
     getMainWindow = () => null,
@@ -1229,6 +1233,7 @@ function initAutoUpdate(deps) {
       getInfo,
       getAutoDownloadPreference,
       stopGateway,
+      restoreGatewayService,
       onInstallDispatched,
       onInstallFailed,
       classifyError,
@@ -1346,6 +1351,7 @@ function initAutoUpdate(deps) {
     getRequiredChannel,
     notifyUpdateFound,
     stopGateway,
+    restoreGatewayService,
     onInstallDispatched,
     onInstallFailed,
     osPlatform,

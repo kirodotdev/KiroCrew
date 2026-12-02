@@ -75,9 +75,9 @@ const OCCUPANCY_SITES = [
     times: 1,
   },
   {
-    what: "the boot, liveness, stuck-gateway and pre-update service-rebind waits, textually identical",
+    what: "the boot, liveness, stuck-gateway, pre-update and post-update service-rebind waits, textually identical",
     code: 'isPortBound: async () => (await probeGatewayPortBinding(PORT)) !== "free",',
-    times: 4,
+    times: 5,
   },
   {
     what: "drain completion; carries an identity comparison on the same line",

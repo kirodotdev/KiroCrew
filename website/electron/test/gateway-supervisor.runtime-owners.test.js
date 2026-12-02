@@ -870,6 +870,9 @@ function adoptedGatewayHarness({
   rebindPid = 0,
   cliStop = null,
   exitsOnStop = true,
+  // The LaunchAgent runs the gateway as pid 123 in gui/501: `print` names it,
+  // and `bootstrap` loads it again as pid 456.
+  launchd = false,
 } = {}) {
   const state = {
     listenPids: [123],
@@ -879,6 +882,9 @@ function adoptedGatewayHarness({
     signals: [],
     cliStops: [],
     dialogs: [],
+    launchctl: [],
+    loaded: launchd,
+    files: new Map(),
   };
   const releasePort = () => {
     if (exitsOnStop) state.alive.delete(123);
@@ -897,12 +903,13 @@ function adoptedGatewayHarness({
   };
   const baseFs = harness().fsMod;
   const instance = harness({
-    app: { isPackaged: true, getVersion: () => "0.7.1" },
+    app: { isPackaged: true, getVersion: () => "0.7.1", getPath: () => "/virtual/user-data" },
     processRef: {
       platform,
       arch: "arm64",
       env: {},
       resourcesPath: "/virtual/resources",
+      getuid: () => 501,
       kill(pid, signal) {
         if (signal === 0) {
           if (state.alive.has(pid)) return true;
@@ -916,7 +923,13 @@ function adoptedGatewayHarness({
     },
     fsMod: {
       ...baseFs,
+      mkdirSync() {},
+      writeFileSync(file, data) { state.files.set(String(file), String(data)); },
+      unlinkSync(file) {
+        if (!state.files.delete(String(file))) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      },
       readFileSync(file) {
+        if (state.files.has(String(file))) return state.files.get(String(file));
         // The gateway publishes one secret under every address it bound; the
         // home-wide slot holds a different value so a test proves it is never sent.
         if (/[\\/]run[\\/]gateway-5476-[^\\/]+\.secret$/.test(String(file))) return "boot-secret\n";
@@ -959,7 +972,20 @@ function adoptedGatewayHarness({
       },
     },
     execFileFn(file, args, _options, callback) {
-      if (args[0] === "stop") {
+      if (file === "/bin/launchctl" && String(args[1]).endsWith("/dev.kirocrew.gateway")) {
+        state.launchctl.push(args.join(" "));
+        const job = state.loaded && args[1] === "gui/501/dev.kirocrew.gateway";
+        // KeepAlive has no job left to restart once it is booted out.
+        if (args[0] === "bootout" && job) { releasePort(); state.rebindPending = 0; state.loaded = false; }
+        if (args[0] === "print" && job) callback(null, `gui/501/dev.kirocrew.gateway = {\n\tpid = ${state.listenPids[0] || 0}\n}\n`, "");
+        else callback(job ? null : new Error("Could not find service"), "", "");
+      } else if (file === "/bin/launchctl" && args[0] === "bootstrap") {
+        state.launchctl.push(args.join(" "));
+        state.loaded = true;
+        state.listenPids = [456];
+        state.alive.add(456);
+        callback(null, "", "");
+      } else if (args[0] === "stop") {
         state.cliStops.push(args);
         if (cliStop === "accept") releasePort();
         callback(cliStop === "accept" ? null : new Error("refused"), "", "");
@@ -1067,6 +1093,42 @@ test("an adopted bundled gateway its service manager starts again fails the upda
 
   assert.equal(state.shutdowns.length, 1);
   assert.deepStrictEqual(state.listenPids, [456], "the restarted gateway runs from the same files");
+});
+
+test("the update stop boots a LaunchAgent gateway out of launchd, and the next start loads it again", async () => {
+  const { supervisor, spawnCalls, state } = adoptedGatewayHarness({ parentPid: 1, rebindPid: 456, launchd: true });
+  assert.equal(await supervisor.start(), true);
+
+  await supervisor.stopForUpdate();
+
+  assert.deepStrictEqual(state.launchctl, [
+    "print gui/501/dev.kirocrew.gateway",
+    "bootout gui/501/dev.kirocrew.gateway",
+  ], "the job is unloaded, so KeepAlive cannot restart it from the files being replaced");
+  assert.deepStrictEqual(state.shutdowns, [], "the bootout is the stop");
+  assert.deepStrictEqual(state.listenPids, [], "nothing serves the port while the bundle is replaced");
+  assert.equal(state.files.get("/virtual/user-data/launchd-service-stopped-for-update"), "gui/501\n");
+
+  state.launchctl = [];
+  assert.equal(await supervisor.start(), true);
+
+  assert.deepStrictEqual(state.launchctl, [
+    "print gui/501/dev.kirocrew.gateway",
+    "bootstrap gui/501 /virtual/home/Library/LaunchAgents/dev.kirocrew.gateway.plist",
+  ], "the next start loads the agent back into the domain it left");
+  assert.equal(state.files.size, 0, "the marker is spent");
+  assert.equal(spawnCalls.length, 0, "the restarted service gateway is adopted, not raced");
+  assert.deepStrictEqual(state.listenPids, [456]);
+});
+
+test("without the LaunchAgent running the gateway, the update stop leaves launchd alone", async () => {
+  const { supervisor, state } = adoptedGatewayHarness({ parentPid: 1, rebindPid: 456 });
+  assert.equal(await supervisor.start(), true);
+
+  await assert.rejects(supervisor.stopForUpdate(), { code: "gateway-still-running" });
+
+  assert.ok(state.launchctl.every((call) => call.startsWith("print ")), "no job is booted out");
+  assert.equal(state.files.size, 0);
 });
 
 test("on Windows the update stop asks an adopted gateway from this app's bundle to stop, and refuses while it runs", async () => {

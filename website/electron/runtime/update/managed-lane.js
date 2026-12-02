@@ -28,6 +28,9 @@ function createManagedLane({
   getInfo,
   getAutoDownloadPreference,
   stopGateway,
+  // Loads a gateway service the pre-update stop booted out back into its
+  // service manager; a promise, or null when there is nothing to load.
+  restoreGatewayService = () => null,
   onInstallDispatched,
   onInstallFailed,
   classifyError,
@@ -196,6 +199,12 @@ function createManagedLane({
     event.preventDefault();
     managedInstalling = true;
     app.once("before-quit", managedInstallOnQuit);
+    // This quit never relaunches the app, so a gateway service the stop booted
+    // out is loaded again before it exits, whether or not the apply ran.
+    const exitAfterStop = async () => {
+      try { await restoreGatewayService(); } catch (err) { log.error("[update] gateway service restore errored", err); }
+      app.exit(0);
+    };
     (async () => {
       emit("installing", { version: appliedVersion });
       try { if (onInstallDispatched) onInstallDispatched(); } catch { /* advisory */ }
@@ -212,7 +221,7 @@ function createManagedLane({
           // The user asked to quit: honor that, without replacing files a live
           // gateway is still running from. The arm stays for the next start.
           log.error("[update] managed deferred install refused: a gateway from this app's bundle is still running - quitting without applying", err);
-          app.exit(0);
+          await exitAfterStop();
           return;
         }
         log.error("[update] managed stop on quit errored", err);
@@ -221,7 +230,7 @@ function createManagedLane({
       // marker's command is spent.
       if (governed()) {
         log.info("[update] policy governed (post-gateway-stop managed): quitting without applying");
-        app.exit(0);
+        await exitAfterStop();
         return;
       }
       const version = updateArm.read() ? updateArm.read().version : appliedVersion;
@@ -236,7 +245,7 @@ function createManagedLane({
         // gateway spawns, and shows the error if that fails too.
         log.error(`[update] managed apply on quit did not finish (${result.message}) - the arm stays, ${exitOutcome()}`);
       }
-      app.exit(0);
+      await exitAfterStop();
     })();
   };
 

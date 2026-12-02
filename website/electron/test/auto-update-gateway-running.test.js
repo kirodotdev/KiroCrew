@@ -132,3 +132,52 @@ test("the managed lane's quit-time apply exits without applying while a bundled 
   assert.strictEqual(calls.relaunch, 0, "nothing relaunches into an update that did not apply");
   assert.deepStrictEqual(calls.exit, [0], "the quit the user asked for still proceeds");
 });
+
+// The pre-update stop may have booted the gateway LaunchAgent out of launchd.
+// A quit that installs nothing must load it again before the app exits, or the
+// always-on service gateway stays down until the next app start or login.
+function withServiceRestore(deps, order) {
+  let release;
+  deps.restoreGatewayService = () => {
+    order.push("restore");
+    return new Promise((resolve) => { release = resolve; });
+  };
+  return () => release(true);
+}
+
+test("the feed lane loads a booted-out gateway service again before quitting without installing", async () => {
+  const { deps, calls, emit, quitHooks } = makeDeps();
+  const order = [];
+  const finishRestore = withServiceRestore(deps, order);
+  deps.app.quit = () => { order.push("quit"); calls.quit += 1; };
+  initAutoUpdate(deps);
+  emit("update-downloaded", { version: "1.1.0" });
+
+  quitHooks[0]({ preventDefault: () => {} });
+  await settle();
+  assert.deepStrictEqual(order, ["restore"], "the app waits for the service before it quits");
+
+  finishRestore();
+  await settle();
+  assert.deepStrictEqual(order, ["restore", "quit"]);
+  assert.strictEqual(calls.quitAndInstall, 0);
+});
+
+test("the managed lane loads a booted-out gateway service again before it exits", async (t) => {
+  stubSpawn(t);
+  const { deps, calls, quitHooks } = makeDeps({ externallyManaged: MANAGED });
+  const order = [];
+  const finishRestore = withServiceRestore(deps, order);
+  deps.app.exit = (code) => { order.push("exit"); calls.exit.push(code); };
+  const updater = initAutoUpdate(deps);
+  await updater.check();
+
+  quitHooks[0]({ preventDefault: () => {} });
+  await settle();
+  assert.deepStrictEqual(order, ["restore"], "the app waits for the service before it exits");
+
+  finishRestore();
+  await settle();
+  assert.deepStrictEqual(order, ["restore", "exit"]);
+  assert.deepStrictEqual(calls.exit, [0]);
+});
