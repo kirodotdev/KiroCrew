@@ -287,9 +287,14 @@ root (paths relative to the version directory). A package with no license file
 there (a `NOTICE` alone is not one) takes its license text from
 `packaging/kas-licenses/<package name>-<version>/`, which the notices file
 includes; any other fails the build. The engine's own package is listed with its
-`THIRD-PARTY-NOTICES` and is not held to that rule. The platform wheels'
-staging (`scripts/kas_platform_wheel.py`) runs the same step, and
-`test/test_kas_notices.py` pins the generator and both callers.
+`THIRD-PARTY-NOTICES` and is not held to that rule. Code from other projects
+compiled into a package's binaries keeps its license and notice texts in
+subfolders of that package's folder, one per project, and the notices file
+includes them under the package: onnxruntime's own `ThirdPartyNotices.txt`,
+DirectML and node-addon-api for `onnxruntime-node`, and each grammar
+`@unit-mesh/treesitter-artifacts` builds its WebAssembly files from. The
+platform wheels' staging (`scripts/kas_platform_wheel.py`) runs the same step,
+and `test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
 `BUNDLED-VERSION` and the install record beside it, and exports the root as
 `KIROCREW_BUNDLED_KAS_DIR` for either architecture. It runs nothing at boot: the route is off by default outside
