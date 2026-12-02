@@ -2498,7 +2498,10 @@ agent's `memory_recall`, the page's Test recall) and a session's first prompt se
 a `memory_activity` frame (`memory_graph_activity.announce`) to owner sockets only
 (`broadcast_ws_owners`, and only while one is open): the store, the kind
 (`recall` or `session_start`), at most 64 memory ids through the graph's own id
-redaction, and the time, never memory text. A bounded lookup of those ids in the
+redaction, and the time, never memory text. A recall names the stored ids of
+exactly the rows its bounded reply carries, by the positions
+`bound_recall_payload` reports in `kept`, never by matching redacted text, which
+two ids can share. A bounded lookup of those ids in the
 existing layout runs off the event loop and adds their cluster ids and the layout
 revision. It never builds a layout. The tab uses cluster identities only for its
 current revision, so reads light the cluster overview even before any node tiles
