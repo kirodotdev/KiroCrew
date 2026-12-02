@@ -923,7 +923,7 @@ order — earlier outranks later, with one stated exception:
 
 | Layer | Owner | Source | Writable by |
 |--:|---|---|---|
-| 1 `[MEMBER IDENTITY]` | product, derived | the crew's `description` + `triggers` in `config.json` | dashboard |
+| 1 `[MEMBER IDENTITY]` | product, derived | the crew's key (its short name), `display_name`, `description` + `triggers` in `config.json`. The head names both names: the display name is what the user sees and what a rename changes, the short name is a system identifier that stays | dashboard |
 | 2 `[HOW YOU WORK]` | product | `_MEMBER_HOW_YOU_WORK`, identical for every member except item 6 (below) | nobody |
 | 3 `[PERMANENT RULES]` | the user | `<data home>/member-records/member-rules/<slug>.json` | dashboard only |
 | 4 `[CURRENT ASSIGNMENT]` | the member, or the user when the member's spec mounts no file tool | `<data home>/members/<slug>/briefing.md` | the member's own file tools, when its spec mounts one; otherwise the user, by hand |
