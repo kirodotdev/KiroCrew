@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from kiro_crew.cron_service.schedule import _job_tz
 
@@ -41,6 +41,9 @@ _ALERT_AFTER_DEFAULT = 1
 # What the job's own ``cron-<id>`` tab shows when a run re-creates it after the
 # person closed it: its history (``resume``) or none of it (``fresh``).
 ON_TAB_CLOSE_VALUES = ("resume", "fresh")
+
+#: What :meth:`CronJob.health` reports for a job that needs attention.
+JobHealth = Literal["auto_paused", "error"]
 
 
 def validate_on_tab_close(value: object) -> str:
@@ -526,6 +529,30 @@ class CronJob:
             )
         except Exception:
             logger.debug("SEL logging failed in cron auto-pause transition", exc_info=True)
+
+    def health(self) -> JobHealth | None:
+        """``"auto_paused"``, ``"error"`` or ``None``: whether this job needs attention.
+
+        The ONE test of a job's health. ``kirocrew doctor`` asks it of the job it
+        builds from each stored record (:func:`~kiro_crew.cron.unhealthy_jobs_from_disk`)
+        and ``kirocrew cron list`` of each loaded job, so the two commands cannot
+        disagree about which jobs are failing.
+
+        A user's own pause is not a health signal and hides both states; a
+        one-shot its own run parked is not a user pause
+        (:func:`parked_by_its_run`), so its failure still counts. Auto-pause wins
+        over a recorded error: re-triggering a paused job does not un-pause it.
+        """
+        parked = parked_by_its_run(
+            self.schedule.kind, self.user_paused, self.user_pause_requested, self.last_run_ts
+        )
+        if self.user_paused and not parked:
+            return None
+        if self.auto_paused:
+            return "auto_paused"
+        if self.last_status == "error":
+            return "error"
+        return None
 
     def auto_pause_limit(self) -> int | None:
         """Consecutive failures that auto-pause this job, or ``None`` for never.

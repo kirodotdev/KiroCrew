@@ -962,6 +962,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.cli_commands_cron import (  # noqa: F401
         _CHANNEL_ID_HINT,
+        _CRON_LIST_ERROR_CHARS,
         _CRON_LIST_UNGROUPED,
         _cron,
         _cron_add,
@@ -972,6 +973,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _cron_folder_ref,
         _cron_list_cell,
         _cron_list_clip,
+        _cron_list_health_note,
         _cron_model,
         _cron_preview,
         _cron_update_not_found,
