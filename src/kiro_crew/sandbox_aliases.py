@@ -513,8 +513,15 @@ def _inode_aliases_under(root: str, target: str, info: os.stat_result) -> _Inode
     # backend's lift skips a file with a second name (``app_declared_mask_targets``), so
     # a declared name covers a multi-linked inode exactly as a core leaf does.
     masked_leaves = {os.path.join(root, leaf) for leaf in _hidden_leaves()}
+    # A declared directory is masked whole, at both of its spellings, so a second name
+    # inside it is hidden already; a file mask on it would be gone before the launcher
+    # verifies it, and the launch would refuse with both names hidden.
     masked_dirs = tuple(
-        os.path.join(root, leaf) + os.sep for leaf in _CREW_HIDDEN_LEAVES if "/" not in leaf
+        os.path.join(root, leaf) + os.sep
+        for leaf in (
+            *(leaf for leaf in _CREW_HIDDEN_LEAVES if "/" not in leaf),
+            *sorted(credential_masks.declared_crew_dir_leaves()),
+        )
     )
     found = _InodeAliases(unmasked=[], masked=[])
     visited = 0

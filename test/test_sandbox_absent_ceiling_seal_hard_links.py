@@ -113,6 +113,25 @@ class TestAMaskedCredentialLeafRefusesASecondHardLink:
         with pytest.raises(sandbox.SandboxCeilingUnsealable):
             sandbox._refuse_aliased_masked_leaves()
 
+    @pytest.mark.parametrize("leaf", _DECLARED_DIR_FILES)
+    def test_a_second_name_inside_the_same_declared_directory_needs_no_file_mask(
+        self, crew_home, leaf
+    ):
+        """The directory mask already hides both names, so neither becomes a file mask.
+
+        A file mask on a path inside a masked directory is gone by the time the launcher
+        verifies it, so the launch would be refused while both names are hidden.
+        """
+        target = crew_home / leaf
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"not-a-real-value")
+        sibling = target.with_name("backup-copy")
+        os.link(target, sibling)
+
+        to_hide = {m.path for m in sandbox._refuse_aliased_masked_leaves()}
+
+        assert not {str(target), str(sibling)} & to_hide
+
     def test_only_regular_files_in_a_declared_directory_are_judged(self, crew_home):
         """A subdirectory or a link in a declared directory joins no list here."""
         store = crew_home / "apps/ops-mission-control/data/secrets"
