@@ -51,6 +51,17 @@ def _no_shutdown():
     gateway.shutdown_event.clear()
 
 
+class _PosixGate:
+    """``platform_compat`` as the gate reads it: ``IS_POSIX`` is the test's, every other
+    name the host's own, so code outside the gate never runs half-emulated POSIX."""
+
+    def __init__(self, is_posix: bool) -> None:
+        self.IS_POSIX = is_posix
+
+    def __getattr__(self, name: str):
+        return getattr(platform_compat, name)
+
+
 class _Gate:
     """A wired gateway state whose restart is recorded, not run."""
 
@@ -75,7 +86,9 @@ class _Gate:
         # Through the facade: every owner of the update routes binds ``asyncio``.
         monkeypatch.setattr(updates, "asyncio", _NoFlushWait())
         # A POSIX gateway, whatever host runs the test: only POSIX restarts in place.
-        monkeypatch.setattr(platform_compat, "IS_POSIX", True)
+        # Only the gate's own check reads it.
+        self.platform = _PosixGate(True)
+        monkeypatch.setattr(restart_gate, "platform_compat", self.platform)
         # The host owner's CLI unless a test says otherwise; the real check reads
         # the peer's process, which a fake request has none of.
         self.provenance: object = member_memory_auth.LocalOwnerProvenance(
@@ -546,7 +559,7 @@ class TestHostOwner:
     async def test_a_gateway_off_posix_refuses_before_any_provenance_lookup(
         self, gate, monkeypatch
     ):
-        monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+        gate.platform.IS_POSIX = False
 
         def _no_lookup(request):
             raise AssertionError("no provenance lookup off POSIX")
