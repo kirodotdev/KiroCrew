@@ -331,6 +331,11 @@ class KasHarness(MembershipHarness):
 
     backend = ACP_BACKEND_KAS
 
+    #: Whether a spawn declares ``_meta.kiro.mcpApps`` (:mod:`kiro_crew.acp.kas_mcp_apps`),
+    #: so the engine names MCP Apps for the servers it connects itself and a view's
+    #: calls reach them through ``_kiro/mcp/callTool``.
+    renders_mcp_apps = True
+
     #: :func:`kas_agent_prompt_issue` for the process this harness last spawned:
     #: set at each spawn, so it describes the engine running, not the one on disk.
     agent_prompt_notice = ""

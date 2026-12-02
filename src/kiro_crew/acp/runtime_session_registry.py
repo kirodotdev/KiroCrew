@@ -29,6 +29,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import kas_registry_loopback
+from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime_start import _split_init_frames
 from kiro_crew.acp.session_frame_queue import set_parked
@@ -841,6 +842,7 @@ def _open_mcp_report(self: AcpRuntime, session_id: str, servers: Any) -> McpSess
     """
     report = McpSessionReport(folded_on_arrival=True)
     report.begin_session(servers)
+    report.gateway_stub_names = _kas_mcp_apps.gateway_stub_names(servers)
     self._mcp_reports()[session_id] = report
     return report
 

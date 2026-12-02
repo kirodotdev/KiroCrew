@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         directive_queue,
         effective_session_key,
         logger,
+        mcp_apps_kas,
         mcp_apps_render,
         redact_credentials,
         redact_exfiltration_urls,
@@ -280,11 +281,28 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # compared as a set rather than for order.
     _owned_row_ts: list[str] = [str(m.get("ts") or "") for m in _owned_rows]
     _owned_row_ids: list[str] = [str(m.get("meta", {}).get("mid") or "") for m in _owned_rows]
+    # An app the KAS engine names for a server it connects itself has no
+    # marker: its record is written here, and the seam below renders it by
+    # id exactly as it renders a gateway record (`mcp_apps_kas`).
+    _kas_app_spool = (
+        await mcp_apps_kas.spool_kas_app(
+            client,
+            mcp_app=event.mcp_app,
+            tool_input=event.mcp_app_input,
+            text=_out,
+            tool_call_id=event.tool_call_id,
+            producing_session_key=effective_session_key(slot),
+            agent=str(getattr(slot, "agent", "") or ""),
+        )
+        if event.mcp_app is not None and _tcid_identifies
+        else None
+    )
     _render = await mcp_apps_render.handle_tool_result(
         state,
         slot_key=slot.key,
         tool_call_id=_tcid,
         text=_out,
+        spool_id=_kas_app_spool,
         # WS routes on the bare slot.key, but the gateway recorded
         # the CANONICAL producing session on the spool. Pass it for
         # the binding check or every real render is refused as a
