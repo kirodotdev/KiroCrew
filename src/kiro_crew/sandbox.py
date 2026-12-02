@@ -678,6 +678,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _log_dropped_aws_keys,
         _namespace_launcher_child_is_confined,
         agent_env_scrub_prefixes,
+        applied_sandbox_state,
         cgroup_scope_bus_env,
         corroborate_launcher_refusal,
         credential_mask_applies,

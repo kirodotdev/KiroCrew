@@ -1593,6 +1593,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _exfil_heuristic_items,
         _own_namespace_prefixes,
         _redaction_sink_items,
+        _sandbox_payload,
         _sensitive_path_items,
         _suspicious_pattern_items,
         _token_auth_items,

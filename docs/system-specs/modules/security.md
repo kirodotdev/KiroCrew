@@ -7664,6 +7664,28 @@ sentence), and a literal added here goes stale the moment a control grows — as
 did while this very section was being written. Read the live counts from
 `GET /api/security/posture`, or from `security_posture.posture_counts()`.
 
+**The Process Sandbox row is the spawn path's verdict.** The payload's `sandbox`
+field is `sandbox.applied_sandbox_state(...)`, which lives beside
+`credential_mask_applies` in `sandbox_spawn.py` and walks `wrap_argv`'s branches in
+`wrap_argv`'s order with the predicates `wrap_argv` calls. Like `wrap_argv` it takes
+the mode as an argument, and the posture answer hands it
+`sandbox.configured_sandbox_mode()`, the tier a session starts at (`agent.sandbox`).
+It returns `state`, `tier` (the tier in force after the
+edition lock and the governed `sandbox.min_level` floor, or the outer sandbox's tier
+when the gateway is already inside one) and `raised_by_policy`. `state` is
+`enforced` (a sandbox confines the process), `off` (the tier in force is `off`),
+`unenforced` (a tier is set, the host has no backend, and unsandboxed execution is
+permitted, so the process runs with no sandbox) or `refused` (a tier is set, the host
+has no backend, and the spawn is refused). It reads; it decides nothing. It does not
+fold in what is decided per spawn: a harness's `agent.harness_sandbox` floor, a spawn
+handed to kiro-cli's internal sandbox, and the first-party fixed-argv carve-out. The
+panel shows the ok colour for `enforced` only, and derives no state from the stored
+setting: an absent or `null` field renders as unavailable. Because the field follows
+`agent.sandbox`, the dashboard re-reads the posture answer on the config refresh frame
+and after a reconnect (`['security-posture']` in `hooks/websocket/serverState.ts`). A `wrap_argv` branch
+added later that hands back an unwrapped child is a change to that function too.
+Pinned by `test_sandbox_applied_state.py` and `SecurityPanel.sandboxRow.test.tsx`.
+
 **Derivation invariant.** Every control's `count` is `len(items)` — the pill and the
 expanded list can never disagree — and `items` are produced by an `items_fn`
 callable resolved **per request** against the live control.

@@ -294,11 +294,29 @@ export interface PostureControl {
   unavailable: boolean
 }
 
+/** What the process sandbox does to a new session's process, as the gateway's
+ *  spawn path decides it (`sandbox.applied_sandbox_state`). The panel shows this
+ *  verdict and derives nothing from the stored setting. */
+export interface SandboxPosture {
+  /** `enforced`: a sandbox confines the process. `off`: the tier in force is off.
+   *  `unenforced`: a tier is set, the host cannot build a sandbox and the process
+   *  runs without one. `refused`: a tier is set, the host cannot build one and the
+   *  process does not start. */
+  state: 'enforced' | 'off' | 'unenforced' | 'refused'
+  /** The tier in force: `off`, `standard`, `cc` or `strict`. */
+  tier: string
+  /** A governance floor put the tier above the stored setting. */
+  raised_by_policy: boolean
+}
+
 /** GET /api/security/posture — expandable detail behind every posture count. */
 export interface SecurityPostureData {
   controls: PostureControl[]
   /** Flat `key → count` map for callers that only need the pill values. */
   counts: Record<string, number | null>
+  /** `null` when the gateway could not read it. OPTIONAL: a gateway that
+   *  predates the field sends none. Either way the row names no state. */
+  sandbox?: SandboxPosture | null
 }
 
 /**

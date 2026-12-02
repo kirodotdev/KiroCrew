@@ -3596,6 +3596,9 @@ sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
 `dashboard.unfiled_sessions_above_folders`) (→ a `config` refresh frame, since the shell,
 Settings → About and the sidebar read each from the shared config query, which never goes
 stale on its own),
+`agent.sandbox` and `agent.sandbox_allow_unsandboxed_exec` (→ a `config` refresh frame, since
+Settings → Security's Process Sandbox row reads the posture answer they decide from a query
+no config save invalidates),
 `voice_reply` (→ `slack/handler_runtime/voice.py::apply_voice_reply_change`, which reads
 config.json once, strictly, off the loop and applies it with config.local.json merged over it
 through `_adopt_voice_reply`, the step `load_voice_reply_config` also ends in;
