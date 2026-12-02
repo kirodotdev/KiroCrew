@@ -131,6 +131,9 @@ _AGENT_STARTED_REQUEST_ID = -1
 # `_meta["_claude/origin"].kind` values claude-agent-acp puts on the closing
 # usage_update of a cycle Claude Code ran on its own (its AUTONOMOUS_RESULT_ORIGINS).
 # A user turn's closing usage_update carries {"kind": "human"}, outside this set.
+# A scheduler fire (a ScheduleWakeup or cron prompt) has no origin, so its closing
+# usage_update has no `_claude/origin` key; it is still the only one in its cycle
+# that carries `cost`, which mid-turn usage_updates never do.
 _CLAUDE_AUTONOMOUS_ORIGIN_KINDS = frozenset(
     {"task-notification", "peer", "coordinator", "observer", "observer-activity"}
 )
@@ -186,7 +189,8 @@ def _starts_agent_turn(msg: JsonRpcMessage, backend: str) -> bool:
 def _ends_agent_started_turn(msg: JsonRpcMessage) -> bool:
     """True for a frame that closes the cycle an agent-started turn is reading.
 
-    The usage_update that closes a cycle Claude Code ran on its own, or a
+    The usage_update that closes a cycle Claude Code ran on its own (an
+    autonomous origin, or a scheduler fire's: ``cost`` and no origin), or a
     response. No request is sent under that turn's id, so a response to a
     request sent before the turn began answers a wait that already ended,
     usually a prompt whose turn ended here, and the frames read were that
@@ -199,7 +203,9 @@ def _ends_agent_started_turn(msg: JsonRpcMessage) -> bool:
     if kind != UPDATE_USAGE:
         return False
     meta = update.get("_meta")
-    origin = meta.get("_claude/origin") if isinstance(meta, dict) else None
+    if not isinstance(meta, dict) or "_claude/origin" not in meta:
+        return "cost" in update
+    origin = meta["_claude/origin"]
     return isinstance(origin, dict) and origin.get("kind") in _CLAUDE_AUTONOMOUS_ORIGIN_KINDS
 
 

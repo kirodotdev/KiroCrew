@@ -4289,7 +4289,10 @@ stdout while no request waits. Design record:
   first activity frame, the bound `_prompt_loop` ends it on the `usage_update`
   whose `_meta["_claude/origin"].kind` is `task-notification`, `peer`,
   `coordinator`, `observer` or `observer-activity` (a user turn's is `human`,
-  which ends nothing), or on a response to a request sent before the turn
+  which ends nothing), on a `usage_update` with `cost` and no
+  `_claude/origin` key (a scheduler fire, a `ScheduleWakeup` or cron prompt,
+  has no origin, and only a cycle's closing `usage_update` carries `cost`),
+  or on a response to a request sent before the turn
   began: no request is sent under `-1`, so such a response answers a wait that
   already ended, usually a prompt whose turn ended here, and the frames were
   that prompt's tail; it keeps its own `stopReason`. A response to a request
