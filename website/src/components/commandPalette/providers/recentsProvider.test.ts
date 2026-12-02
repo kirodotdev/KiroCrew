@@ -127,6 +127,20 @@ describe('slotRecency', () => {
       }).timestamp,
     ).toBe('2026-07-18T10:00:00Z')
   })
+
+  it("ranks an idle chat by its turn time, so a boot's Trust row (last_ts) does not lift it", () => {
+    const idle = {
+      last_activity_ts: '2026-07-19T10:00:00Z',
+      last_turn_ts: '2026-07-19T10:00:05Z',
+      last_ts: '2026-07-22T10:00:00Z',
+      running: false,
+    }
+    expect(slotRecency(idle).timestamp).toBe('2026-07-19T10:00:05Z')
+    // While it runs, the live message time counts as before.
+    expect(slotRecency({ ...idle, running: true }).timestamp).toBe('2026-07-22T10:00:00Z')
+    // A row with no turn time yet keeps the message time.
+    expect(slotRecency({ ...idle, last_turn_ts: '' }).timestamp).toBe('2026-07-22T10:00:00Z')
+  })
 })
 
 describe('prepareCurrentSlots — duplicate "+ New Session…" collapse', () => {
