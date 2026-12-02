@@ -2756,9 +2756,18 @@ Without `--expect-pid` the command is unchanged:
    filter named no incumbent, it resolves the answering pid BEFORE the stop
    (afterwards the identity is gone) and waits for it, since who must release the
    port before a replacement can bind is answered by who answered, not by argv.
-4. Terminate each verified PID: `os.kill(SIGTERM)` on POSIX; `taskkill /T /F`
-   (via `platform_compat.kill_process_tree`) on Windows so the gateway's detached
-   children are reaped too. That walk is bounded by `_STOP_TREE_TIMEOUT_SECS`
+4. Terminate each verified PID: `os.kill(SIGTERM)` on POSIX. Windows has no
+   SIGTERM, and `taskkill /T /F` ends the gateway before its own shutdown
+   sequence runs, so there `_stop` first makes the same authenticated
+   `POST /api/shutdown` request as the empty-lookup arm, through
+   `_report_authenticated_shutdown` with SEL `via=api reason=windows_found_listener`
+   and the `Requested graceful shutdown` line. When the gateway accepts it,
+   `_stop` waits up to `gateway_shutdown_budget.TOTAL_SHUTDOWN_BUDGET_SECS` for
+   the verified pids to exit (`_wait_for_pids_exit`, shared with `restart`).
+   A refused request, or a pid still alive after that wait and classified again as
+   a gateway (its number may have passed to another process), gets `taskkill /T /F`
+   (via `platform_compat.kill_process_tree`) so the gateway's detached
+   children are reaped too; its SEL row carries `via=tree_kill`. That walk is bounded by `_STOP_TREE_TIMEOUT_SECS`
    (600 s), not the helper's 5 s default: a tree of about 1,500 processes took
    11.9 s and one of about 2,300 took 158.8 s. A walk past the bound raises
    `TimeoutError` and the command says the stop did not finish (exit 1), never
@@ -2767,7 +2776,7 @@ Without `--expect-pid` the command is unchanged:
    just before the kill and answers 128 counts as stopped.
    Liveness is probed with `platform_compat.pid_exists`
    (a raw `os.kill(pid, 0)` would *terminate* the process on Windows).
-5. Waits up to 1s for exit.
+5. Waits up to 1s for a signalled or tree-killed pid to exit.
 6. SEL audit event logged. On Windows the permission-denied row
    (`pids=[...] port=...`, no `reason=`) also carries `taskkill_exit=[...]`: the
    code taskkill returned for each denied pid, in `pids` order, `None` when it
