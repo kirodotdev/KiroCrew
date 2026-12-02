@@ -107,13 +107,13 @@ def _refusal_text(exc: BaseException) -> str:
 
 def _add_file(tar: tarfile.TarFile, fd: int, arcname: str, counts: _Counts) -> None:
     from kiro_crew.apps.app_redaction import redacted_for_app  # noqa: PLC0415
+    from kiro_crew.bounded_read import bounded_read_fd  # noqa: PLC0415
 
     info = os.fstat(fd)
     if info.st_nlink != 1 or info.st_size > MAX_FILE_BYTES or not _redacted_name(arcname):
         counts.left_out += 1
         return
-    with os.fdopen(fd, "rb", closefd=False) as handle:
-        raw = handle.read(MAX_FILE_BYTES + 1)
+    raw = bounded_read_fd(fd, MAX_FILE_BYTES + 1)
     if len(raw) > MAX_FILE_BYTES:
         # It grew past the bound after it was inspected: a cut-off copy is no copy.
         counts.left_out += 1
