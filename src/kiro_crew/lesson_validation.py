@@ -125,13 +125,38 @@ LESSON_APPLIES_INSTRUCTION = (
     "treated as a standing rule."
 )
 
-#: Why a JSONL lesson write was refused when the store is full rather than
-#: because of the value's content. The JSONL store answers both cases with the
-#: bare ``refused`` outcome it shares with :class:`LessonWriteOutcome`, so a route
-#: that reported every refusal as ``volatile_session_fact`` told a user who hit
-#: the row cap to reword a rule that was never the problem. Only the JSONL store
-#: raises this: the vector store has no row cap and names its own reasons.
+#: Why a lesson write was refused when the store is full rather than because of
+#: the value's content. The JSONL store answers both cases with the bare
+#: ``refused`` outcome it shares with :class:`LessonWriteOutcome`, so a route that
+#: reported every refusal as ``volatile_session_fact`` told a user who hit the row
+#: cap to reword a rule that was never the problem. The vector store returns it as
+#: its refusal reason at the same cap.
 LESSON_REFUSED_AT_CAPACITY = "store_at_capacity"
+
+#: The most lessons one store keeps, in ``lessons.jsonl`` and in a vector store alike.
+MAX_LESSONS_TOTAL = 200
+
+
+def lessons_to_evict(tiers_oldest_first: Sequence[str | None], over: int) -> list[int]:
+    """The indices of the *over* lessons a full store evicts, in eviction order.
+
+    *tiers_oldest_first* holds each stored lesson's ``applies`` in insertion order.
+    Past findings go first, then unclassified rows, then authored standing rules,
+    each oldest first. Both stores rank with this one function, so they keep the
+    same rows.
+    """
+
+    def tier_class(tier: str | None) -> int:
+        if tier == LESSON_APPLIES_ON_TOPIC:
+            return 0
+        return 2 if tier == LESSON_APPLIES_ALWAYS else 1
+
+    ranked = sorted(
+        range(len(tiers_oldest_first)),
+        key=lambda index: (tier_class(tiers_oldest_first[index]), index),
+    )
+    return ranked[: max(0, over)]
+
 
 #: How every block of retained rules opens, up to its closing ``]``: the
 #: session-start rule tier from either store, and the block ``memory_recall``

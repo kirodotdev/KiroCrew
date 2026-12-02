@@ -26,7 +26,11 @@ from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_schema, memory_v2
 from kiro_crew.config.memory_sections import relevance_rule_mode_from
 from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_INTERACTIVE, stop_if_abandoned
-from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_relevance
+from kiro_crew.lesson_validation import (
+    LESSON_APPLIES_VALUES,
+    MAX_LESSONS_TOTAL,
+    order_by_request_relevance,
+)
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.user_json import strict_json_equal
 from kiro_crew.validation import ALLOWED_LESSON_CATEGORIES
@@ -720,6 +724,16 @@ def insert_if_absent(
         ).fetchone()
         if existing is not None:
             return "existing"
+        # A merge never evicts: a new lesson is refused once the store holds the total
+        # (``lesson_total``), counted under the same lock as the insert.
+        if key.startswith("lesson.") and (
+            store.db.execute(
+                "SELECT COUNT(*) FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+            ).fetchone()[0]
+            >= MAX_LESSONS_TOTAL
+        ):
+            logger.info("Refused %s: the store holds the lesson total", key)
+            return "rejected"
         now = vm._now_iso()
         try:
             store.db.execute(

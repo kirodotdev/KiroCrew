@@ -27,6 +27,7 @@ from kiro_crew import memory_schema
 from kiro_crew.lesson_validation import (
     LESSON_APPLIES_ON_TOPIC,
     LESSON_APPLIES_VALUES,
+    LESSON_REFUSED_AT_CAPACITY,
     contains_volatile_lesson_fact,
     normalize_lesson_applies,
     utf8_encodable,
@@ -38,6 +39,7 @@ from kiro_crew.project_scope import (
 )
 from kiro_crew.validation import normalize_lesson_category
 from kiro_crew.vector_memory_runtime import lesson_candidates as _lesson_candidates
+from kiro_crew.vector_memory_runtime import lesson_total as _lesson_total
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime.write_outcomes import LessonWriteOutcome, LessonWriteResult
 
@@ -118,6 +120,10 @@ def write_lesson(
     committed the submission. So a ``deduped`` verdict from any branch, and a
     ``refused`` from the store's own validation, each preserve every live lesson
     row and report an empty ``superseded``.
+
+    **The lesson total.** The store keeps at most ``MAX_LESSONS_TOTAL`` lessons, as
+    ``lessons.jsonl`` does (``lesson_total``). A new row the total would evict at once
+    is ``refused`` with ``store_at_capacity``; a write that lands evicts the excess.
 
     **Which rows it compares against.** Not every lesson: the rows that could trip a
     containment, keyword-overlap or cosine check, nominated by a resident index and
@@ -587,6 +593,13 @@ def write_lesson(
             facets if facets is not None else memory_schema.MemoryFacets()
         )
         facets = dataclasses.replace(prior, scope=repo_scope)
+    # A new row the lesson total would evict at once is refused before anything is
+    # written or superseded, as ``LessonStore`` refuses it.
+    if not matched and not _lesson_total.admits(
+        self, key, effective_applies, leaving={queued[0] for queued in deferred_supersedes}
+    ):
+        logger.info("Refused lesson %s: every retained row outranks it at the lesson total", key)
+        return LessonWriteResult(LessonWriteOutcome.REFUSED, LESSON_REFUSED_AT_CAPACITY)
     err = self.set_semantic(
         key,
         value,
@@ -660,6 +673,13 @@ def write_lesson(
         if d_key in queued_cosines:
             landed_cosines.append(queued_cosines[d_key])
     _lesson_dedup.record_default_merges(self, landed_cosines)
+    # After the drain, so a supersede or an enrichment at the total evicts nothing.
+    # The write has landed, so a failed eviction is logged rather than raised; the
+    # next write retries it.
+    try:
+        _lesson_total.hold(self, source, written=key, newest=not matched)
+    except vm.sqlite3.Error:
+        logger.warning("Lesson total: eviction after %s failed", key, exc_info=True)
 
     if rule_emb:
         emb_blob = struct.pack(f"{len(rule_emb)}f", *rule_emb)

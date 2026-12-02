@@ -131,6 +131,7 @@ from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import episodic_write as _episodic_write
 from kiro_crew.vector_memory_runtime import faiss_index as _faiss_index
 from kiro_crew.vector_memory_runtime import lesson_candidates as _lesson_candidates  # noqa: F401
+from kiro_crew.vector_memory_runtime import lesson_total as _lesson_total  # noqa: F401
 from kiro_crew.vector_memory_runtime import lesson_write as _lesson_write
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime import migration as _migration

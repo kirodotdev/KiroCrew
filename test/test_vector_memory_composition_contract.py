@@ -73,6 +73,7 @@ RUNTIME_MODULES = frozenset(
         "episodic_write",
         "faiss_index",
         "lesson_candidates",
+        "lesson_total",
         "lesson_write",
         "lessons",
         "migration",

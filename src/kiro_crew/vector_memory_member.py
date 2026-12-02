@@ -51,6 +51,7 @@ from kiro_crew.vector_memory_constants import (
 )
 from kiro_crew.vector_memory_runtime import bulk_ingest as _bulk_ingest
 from kiro_crew.vector_memory_runtime import embedding_repair as _embedding_repair
+from kiro_crew.vector_memory_runtime import lesson_total as _lesson_total
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -843,6 +844,14 @@ def apply_consolidation(
     self._invalidate_episodic_scoring()
     for kind, identities in fresh.items():
         _embedding_repair.queue_fresh_vectors(self, kind, identities)
+    if fresh["directive"]:
+        # The pass's own rows are the newest, so a full store evicts its oldest rows,
+        # or one of these when every older row outranks it.
+        try:
+            _lesson_total.hold(self, source, written=fresh["directive"][-1], newest=False)
+        except vm.sqlite3.Error:
+            # The pass has committed; the next write retries the eviction.
+            logger.warning("Lesson total: eviction after %s failed", source_id, exc_info=True)
     return receipt
 
 
