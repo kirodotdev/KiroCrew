@@ -3370,8 +3370,11 @@ session-level array when the session starts in the start agent
 (`kas_start_agent`), and each prompt waits for that server only for its own
 `timeout`. Every moved server would connect ahead of it, and with enough of them
 KAS refuses the first prompt with `Required MCP server <name> did not become
-ready in time`. Such an agent's servers start in the block's map order, the
-waited one where its author put it, and each classic one is started twice. The
+ready in time`. Such an agent's block is sent with its waited servers first and
+the rest in map order, because a session that starts in the agent itself (one
+that mounts the sub-agent tool, a full batch, a `session/load`) queues the block
+ahead of the array, in the order it is sent. Each classic server of such an
+agent is started twice. The
 session-level array reaches every agent of the batch, so
 each other entry gets `@<server>` in its `excludedTools` for every user server
 moved, as it never saw the server in the active agent's block. A sub-agent the
