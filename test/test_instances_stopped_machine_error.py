@@ -1,4 +1,4 @@
-"""A ProxyCommand that says its machine is stopped: what Connect reports."""
+"""A ProxyCommand that says its machine is stopped, or why it failed: what Connect reports."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import pytest
 
 from kiro_crew.instances.ssh_tunnel_manager import _SshTunnel
 from kiro_crew.instances.ssh_tunnel_manager_child_text import _SSH_TRANSPORT_DROP_SIGNALS
+from kiro_crew.managed_env import mint_and_attach
 
 _STOPPED = "the remote machine is stopped (start it, then Connect): "
 _PROXY_LINE = "Error: machine is not running (status: STOPPED)"
@@ -67,3 +68,29 @@ def test_an_auth_failure_outranks_a_stopped_line():
     error = _tunnel(stderr)._exit_error(255, first_connect=True)
 
     assert error.startswith("ssh auth failed")
+
+
+@pytest.mark.parametrize(
+    "ssh_tail", _SSH_TAILS, ids=("ssh_exchange", "kex_exchange", "closed_by_unknown")
+)
+@pytest.mark.parametrize(
+    "reason",
+    [
+        mint_and_attach.TEXT_STOPPED,
+        mint_and_attach.TEXT_SIGN_IN,
+        # What the proxy says for the dashboard route's 404: it holds ": not found".
+        "StartSshSession failed (HTTP 404: not found)",
+    ],
+)
+def test_the_managed_environment_proxy_line_shows_without_the_ssh_host_hint(
+    capsys, reason, ssh_tail
+):
+    with pytest.raises(SystemExit) as exited:
+        mint_and_attach._fail(reason)
+    proxy_line = capsys.readouterr().err
+
+    error = _tunnel(proxy_line + ssh_tail)._exit_error(exited.value.code, first_connect=True)
+
+    assert error.startswith(f"ssh exited 255: {proxy_line.strip()}")
+    assert "ssh_host" not in error
+    assert "transport drop" not in error

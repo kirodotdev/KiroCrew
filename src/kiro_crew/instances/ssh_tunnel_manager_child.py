@@ -62,6 +62,7 @@ from kiro_crew.instances.token_mint import (
     ssh_spawn_argv_env,
     under_group_leader,
 )
+from kiro_crew.managed_env.remote import _MINT_LINE
 from kiro_crew.sandbox import without_python_env
 
 #: The manager's own logger: this code logs under the facade module's name.
@@ -802,6 +803,13 @@ class _SshTunnel:
         hit = _first_hit(low, _SSH_AUTH_SIGNALS)
         if hit is not None:
             return f"ssh auth failed (check SSH access): {_sanitize_banner(tail, anchor=hit)}"
+        # Kiro Crew's own managed-environment ProxyCommand said why on its
+        # "mint-and-attach:" line. Checked before the proxy and transport phrases
+        # below, which its reason ("... 404: not found") or ssh's "Connection
+        # closed by ..." after it would match, naming a wrong cause or adding the
+        # ssh_host hint to a name that is right. Gated on 255 like the proxy checks.
+        if returncode == 255 and _MINT_LINE in low:
+            return f"ssh exited {returncode}: {_sanitize_banner(tail, anchor=_MINT_LINE)}"
         # A ProxyCommand that could not find its program. Checked before the
         # transport drops: ssh follows it with "Connection closed by ..." once the
         # proxy exits, which would otherwise read as a network drop, and the
