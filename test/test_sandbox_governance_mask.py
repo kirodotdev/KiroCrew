@@ -719,18 +719,20 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
         assert ".aws" in sandbox._STRICT_DIRS
 
     @pytest.mark.parametrize("mode", _MODES)
-    def test_the_macos_write_deny_does_not_reach_the_refreshable_dirs(self, mode: str) -> None:
-        """``.aws`` is masked but must stay WRITABLE where it is exposed.
+    def test_the_macos_write_deny_follows_the_read_mask(self, mode: str) -> None:
+        """A masked credential tree is write-denied; one the tier leaves readable is not.
 
-        A tool refreshing a cached token rewrites it, so the crew-home write deny is
-        scoped to the crew leaves rather than applied to every hidden entry. Without this
-        the scoping is free to erode into a blanket rule.
+        A hidden tree is write-denied as well as read-denied. ``.aws`` stays writable only
+        where the tier does not mask it
+        (``standard``), which is where a tool inside can refresh a cached token.
         """
         profile = sandbox._build_seatbelt_profile(mode)
+        masked = sandbox._STANDARD_DIRS if mode == "standard" else sandbox._STRICT_DIRS
 
         for leaf in (".aws", ".gnupg", ".docker"):
             target = os.path.join(_home(), leaf)
-            assert f'(deny file-write* (subpath "{target}"))' not in profile
+            denied = f'(deny file-write* (subpath "{target}"))' in profile
+            assert denied == (leaf in masked), (mode, leaf)
 
     def test_the_sso_cookie_store_is_masked_at_the_credential_tiers(self) -> None:
         """``.midway`` is a live bearer credential, the same class as ``.aws``."""
