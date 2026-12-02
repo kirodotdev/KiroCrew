@@ -32,7 +32,7 @@ import { type MembersPageDrawers } from './useMembersPageDrawers'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
-import { useBarStackCap } from './useBarStackCap'
+import { BAR_STACK_FLOOR_REM, useBarStackCap } from './useBarStackCap'
 
 interface MembersPageThreadHeaderProps {
   layout: MembersPageLayout
@@ -284,7 +284,7 @@ export function MembersPageThreadHeader({
         // input through: only the face and the chip catch a tap. The class cap
         // holds only until the first measurement.
         className={`group flex flex-col items-center min-w-0 justify-self-center cursor-pointer focus-ring bg-transparent border-none p-0 rounded-2xl ${headerInBar ? `fixed left-1/2 -translate-x-1/2 top-1 z-30 max-w-[calc(100vw-12rem)] pointer-events-none ${stackStepsOut ? 'opacity-0' : ''}` : 'relative max-w-full pointer-events-auto'}`}
-        style={headerInBar && stackCap !== null ? { maxWidth: `max(7rem, ${stackCap}px)` } : undefined}
+        style={headerInBar && stackCap !== null ? { maxWidth: `max(${BAR_STACK_FLOOR_REM}rem, ${stackCap}px)` } : undefined}
         title={t('pages.membersPage.profile_card')}
         aria-expanded={!!profile}
         data-testid="member-identity-pill"

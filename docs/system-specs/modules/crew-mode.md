@@ -2533,7 +2533,11 @@ of the viewport's centre (`useBarStackCap.ts`): the nearer side's innermost
 control, counted at its 44px touch target, sets the room on both sides, less
 4px. The side groups are not equal: a remote crew puts the crew switcher before
 the drawer toggle, and the trail holds the search and panel openers. The cap
-never goes below the chip's 7rem floor. It is measured again when the bar or a
+never goes below the chip's 7rem floor. The lead gives way to that floor
+instead: the same measurement publishes a budget for the crew switcher's pinned
+chips, which keep only the whole chips that leave the drawer toggle's touch
+target 4px short of the floor, and list the rest in the switcher menu as
+*no room* ([instances](instances.md), Pinned crew chips). The cap is measured again when the bar or a
 control in it changes size, when a control comes or goes, and on a resize, and
 `max-w-[calc(100vw-12rem)]` holds only until the first measurement. A long name
 or activity line truncates instead of reaching the side controls, and the button
