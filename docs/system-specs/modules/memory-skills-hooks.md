@@ -6627,9 +6627,19 @@ would re-create the very mention-as-use conflation that keeps the searches tally
 out of `score()`, and would let a skill-maintenance session push an unread skill
 up the ranking. The shell path attributes a verb **per command segment**
 (`_shell_segments_reading_content`), so `cat a.txt && rm x/SKILL.md` does not
-read as a `cat` of the skill; the structured path allowlists content-returning
-tools (`_CONTENT_READ_TOOLS`), so an edit or grep tool carrying a `path` is not
-mistaken for a delivery. kiro-cli's own `read` batches its targets as
+read as a `cat` of the skill. The segments and their words come from the shared
+shell reader (`security.shell_commands.read_commands`), so a quoted or escaped
+path holding a space is one word (`cat '/srv/shared files/skills/x/SKILL.md'` is
+credited), a quote inside a `#` comment opens nothing, and a here-document body
+is data. The target of a stdin redirection (`< file`, `<file`, `<> file`) counts
+as a word, because it hands the program the file; the target of a write
+(`> file`) or a here-string (`<<< text`) does not. Nor does a path named only
+inside a quoted `$(…)`, because the command reads what the substitution prints.
+`_SHELL_SKILL_PATH_RE` still matches the raw text of those same words too,
+because a shell word drops an unquoted backslash and a Windows path is made of
+them. The structured path allowlists
+content-returning tools (`_CONTENT_READ_TOOLS`), so an edit or grep tool carrying
+a `path` is not mistaken for a delivery. kiro-cli's own `read` batches its targets as
 `{"operations": [{"mode": "Line", "path": ...}]}`, and only a `Line` operation
 counts: `Directory` lists names and `Image` reads images. The cheap pre-filter
 that runs before any filesystem work, `names_skill_file` (`skill_usage.py`, shared
