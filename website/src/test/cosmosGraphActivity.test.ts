@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 
-import { ACTIVITY_GLSL, addGraphActivity, cosmosGraphActivityPlugin } from '../../scripts/cosmos-graph-activity.mjs'
+import { ACTIVITY_GLSL, SET_POINT_ACTIVITY, addGraphActivity, cosmosGraphActivityPlugin } from '../../scripts/cosmos-graph-activity.mjs'
 import { roundMarks } from '../../scripts/cosmos-rounded-marks.mjs'
 
 const COSMOS = path.resolve(__dirname, '../../node_modules/@cosmos.gl/graph/dist/index.js')
@@ -35,6 +35,42 @@ describe('lit marks in cosmos.gl point shader', () => {
 
   it('fails the build when the shader it rewrites moved', () => {
     expect(() => addGraphActivity('void main() {}')).toThrow(/cosmos-graph-activity/)
+  })
+
+  it('stages the lights with positions of a new count instead of dropping them', () => {
+    type Fake = {
+      _isDestroyed: boolean
+      graph: Record<string, unknown> & { pointsNumber: number }
+      points: { updateImageIndices: () => void; updateImageSizes: () => void }
+      uploads: number
+      requestRender: () => void
+      isPointImageIndicesUpdateNeeded?: boolean
+      isPointImageSizesUpdateNeeded?: boolean
+      setPointActivity: (at: Float32Array, strength: Float32Array) => void
+    }
+    const Graph = new Function(`return class { ${SET_POINT_ACTIVITY} }`)() as new () => Fake
+    const make = (pointsNumber: number) => {
+      const g = new Graph()
+      Object.assign(g, {
+        _isDestroyed: false, uploads: 0, graph: { pointsNumber },
+        points: { updateImageIndices: () => { g.uploads++ }, updateImageSizes: () => {} },
+        requestRender: () => {},
+      })
+      return g
+    }
+    const at = new Float32Array([0, -1, -1]), strength = new Float32Array([1.5, 0, 0])
+    // The positions for three marks wait for the next render; cosmos.gl still counts two.
+    const staged = make(2)
+    staged.setPointActivity(at, strength)
+    expect(staged.graph.inputPointImageIndices).toBe(at)
+    expect(staged.graph.inputPointImageSizes).toBe(strength)
+    expect(staged.isPointImageIndicesUpdateNeeded && staged.isPointImageSizesUpdateNeeded).toBe(true)
+    expect(staged.uploads).toBe(0)
+    // The same count uploads at once.
+    const now = make(3)
+    now.setPointActivity(at, strength)
+    expect(now.graph.pointImageIndices).toBe(at)
+    expect(now.uploads).toBe(1)
   })
 
   it('touches only cosmos.gl', () => {

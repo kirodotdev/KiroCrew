@@ -55,17 +55,28 @@ export const ACTIVITY_GLSL = `
   }
 `
 
-const REWRITES = [
-  ['  setPointImageSizes(e) {\n', `  setPointActivity(at, strength) {
-    if (this._isDestroyed || !this.points || this.graph.pointsNumber !== at.length) return;
+/** The upload the activity runner calls once per recall, added to cosmos.gl's Graph. */
+export const SET_POINT_ACTIVITY = `  setPointActivity(at, strength) {
+    if (this._isDestroyed || !this.points) return;
+    if (this.graph.pointsNumber !== at.length) {
+      // New positions are staged for the next render: stage these with them, as the
+      // stock setters do, so one render commits all three at the new count.
+      this.graph.inputPointImageIndices = at;
+      this.graph.inputPointImageSizes = strength;
+      this.isPointImageIndicesUpdateNeeded = !0;
+      this.isPointImageSizesUpdateNeeded = !0;
+      return;
+    }
     this.graph.inputPointImageIndices = this.graph.pointImageIndices = at;
     this.graph.inputPointImageSizes = this.graph.pointImageSizes = strength;
     this.points.updateImageIndices();
     this.points.updateImageSizes();
     this.requestRender();
   }
-  setPointImageSizes(e) {
-`],
+`
+
+const REWRITES = [
+  ['  setPointImageSizes(e) {\n', SET_POINT_ACTIVITY + '  setPointImageSizes(e) {\n'],
   // After each drawn frame (and each empty clear) the tab moves the names with the marks.
   ['x.end(), this.device.submit();', 'x.end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw();'],
   ['}).end(), this.device.submit()));', '}).end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw()));'],
