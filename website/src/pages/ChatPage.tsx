@@ -289,7 +289,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   })
   const {
     prefillHint, setPrefillHint, prefillEdited, setPrefillEdited, raisePrefillHint, autoSendRef, appLaunchSendRef, autoSendTick, setAutoSendTick, newSessionRef, tokenConsumingRef, widgetPrefillRef,
-    consumedPrefillRef,
+    consumedPrefillRef, tokenReleaseTick, setTokenReleaseTick,
   } = useComposerIntakeRefs()
 
   // Error hand-offs ("Ask the agent"): claimed into a FIFO, one fresh session at a time.
@@ -328,7 +328,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     dispatch, activeSlot, splitMode, drafts, saveDraftsDebounced, composerSlotRef, setInput, inputRef, mainComposerAppend, raisePrefillHint,
   })
   useSignedLinkAnchor({
-    embedded, mode, dispatch, composerSlotRef, setInput, autoSendRef, newSessionRef, raisePrefillHint, setAutoSendTick, tokenConsumingRef,
+    embedded, mode, dispatch, composerSlotRef, setInput, autoSendRef, newSessionRef, raisePrefillHint, setAutoSendTick, tokenConsumingRef, setTokenReleaseTick,
     getNoCarryCreateIdsRef: () => noCarryCreateIdsRef,
   })
 
@@ -588,6 +588,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     slots,
     splitMode,
     tokenConsumingRef,
+    tokenReleaseTick,
   })
   const {
     appSlotLaunch,

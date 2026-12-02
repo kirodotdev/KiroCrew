@@ -6906,7 +6906,11 @@ after it), and the layout skeleton that places the views. Every owner hook is ca
 ran, because React runs a component's effects in declaration order and several
 are ordered against each other. The signed-token flow reads the `?token=` that
 boot already took off the address bar before the first render
-(`lib/urlToken.ts`).
+(`lib/urlToken.ts`), and only once the gateway has answered that it accepted
+that exact token (`GET /api/auth/me?token=`, `token_accepted`), asked at boot
+for a token that carries a prompt, a Slack thread or a session. A page load
+alone does not prove it: the gateway also serves the page on the session
+cookie, or the signed-out shell, when the token fails.
 `website/src/test/ChatPage.pageOwners.test.ts` pins the owners' call sequence
 with `useSignedLinkAnchor`'s place in it
 (`pages/useChatPageSlotSwitches.ts`), the facade exports, that no owner imports
