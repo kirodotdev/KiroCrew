@@ -1135,14 +1135,14 @@ def _drop_aws_allow(
         "withheld",
         f"an allow for kiro-cli's AWS tool ({capability!r}), which KAS does not have",
     )
+    # The authored spelling stays in the audit row only: the log names the rule by index.
     logger.warning(
         "agent %r: not relaying %s of its `permissions` block -- an allow for "
-        "kiro-cli's AWS tool (%r), which KAS does not have: AWS calls run as `aws` "
+        "kiro-cli's AWS tool, which KAS does not have: AWS calls run as `aws` "
         "shell commands under the shell's own rules, so what that allow covered "
         "keeps prompting; the rest of the block still travels",
         agent_id,
         where,
-        capability,
     )
 
 
