@@ -62,13 +62,9 @@ def members_grant_row(name: str, manifest: Any) -> dict[str, Any]:
         return {}
     try:
         approved = members_approved(name)
-    except Exception as exc:  # noqa: BLE001 - an unreadable approval is not an approval
-        # The app's name rides a row that also carries its grants, so only the error's
-        # kind is logged.
-        logger.warning(
-            "an app's members grant could not be read (%s); it reads as not approved",
-            type(exc).__name__,
-        )
+    except Exception:  # noqa: BLE001 - an unreadable approval is not an approval
+        # A constant line: nothing read from the approval store reaches the plain log.
+        logger.warning("an app's members grant could not be read; it reads as not approved")
         approved = False
     return {"membersGrant": {"approved": approved, "staged": not approved}}
 

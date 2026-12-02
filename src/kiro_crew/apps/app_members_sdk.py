@@ -178,7 +178,8 @@ def grant_refusal(app_name: str) -> str:
             return NOT_APPROVED
         return "" if host_exec_grants.host_exec_granted(app_name) else NOT_ENABLED
     except Exception:  # noqa: BLE001 - an unreadable grant is no grant
-        logger.warning("app %s: the members grant could not be read", app_name)
+        # A constant line: the caller's denial row names the app and the refusal.
+        logger.warning("an app's members grant could not be read; every call is refused")
         return NOT_ENABLED
 
 
