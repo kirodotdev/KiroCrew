@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         data_home,
         effective_job_approval_mode,
         effective_wake_budget,
+        inject_cron_run_ending_to_dashboard,
         live,
         logger,
         provider_model_pin_refused,
@@ -120,6 +121,8 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     """Initialize the cron service, optionally arming it immediately."""
 
     async def _cron_callback(job: CronJob) -> str | None:
+        # A new run's ending is not written yet (inject_cron_run_ending_to_dashboard).
+        job._cron_ending_written = False  # type: ignore[attr-defined]
         # A crewmate's Daily Goal Reminder is not an ordinary cron turn: it
         # runs as one hidden turn in the crewmate's own thread, built from
         # its current goal record (dashboard.goal_reminder).
@@ -302,7 +305,8 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         # caller_unidentified, and sub-agent/widget/question/approval routing
         # finds no surface row. The tab must exist DURING the run. Eligibility
         # lives in the helper. After the fire-time gate, since a denied run
-        # needs no tab; a run that then fails leaves an empty tab, accepted.
+        # needs no tab; a run that then fails gets its ending row
+        # (inject_cron_run_ending_to_dashboard).
         # The guarded wrapper keeps a failed mint from killing or consuming a
         # one-shot run (see _pre_create_cron_slot).
         if self.dashboard_state:
@@ -468,6 +472,10 @@ async def _alert_cron_timeout(self: GatewayOrchestrator, job: CronJob, detail: s
     """
     if getattr(job, "script", None) and not getattr(job, "run_never_started", False):
         await self._record_bound_script_failure(job)
+    # Before the alert, which a ``silent`` job or a repeat skips: the tab still
+    # shows how the run ended.
+    if self.dashboard_state is not None:
+        inject_cron_run_ending_to_dashboard(self.dashboard_state, job, detail)
     await self._alert_cron_failure(job, detail)
 
 

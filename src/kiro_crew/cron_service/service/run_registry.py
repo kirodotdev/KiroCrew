@@ -200,6 +200,21 @@ def run_trigger(self: CronService, job_id: str) -> str | None:
     return claim.trigger if claim is not None else None
 
 
+def run_teardown(self: CronService, job_id: str) -> str:
+    """Which teardown has taken a job's running run: ``"cancelled"``, ``"reaped"`` or ``""``.
+
+    ``""`` for a job with no run and for a run no teardown has taken. Read by
+    the gateway's failure handler while the teardown's kill makes the turn
+    raise: the claim is still stored then, taken and flagged.
+    """
+    claim = self._runs.claims.get(job_id)
+    if claim is None or not claim.taken:
+        return ""
+    if claim.cancelled:
+        return "cancelled"
+    return "reaped" if claim.reaped else ""
+
+
 def set_refresh_callback(self: CronService, cb: Any) -> None:
     """Set the dashboard refresh callback."""
     self._push_refresh = cb

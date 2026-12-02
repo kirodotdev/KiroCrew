@@ -789,6 +789,7 @@ class CronService:
     running_since = _run_registry.running_since
     run_waiting_until = _run_registry.run_waiting_until
     run_trigger = _run_registry.run_trigger
+    run_teardown = _run_registry.run_teardown
     set_refresh_callback = _run_registry.set_refresh_callback
     set_timeout_alert = _run_registry.set_timeout_alert
     set_interrupt_alert = _run_registry.set_interrupt_alert

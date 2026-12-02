@@ -195,6 +195,7 @@ from kiro_crew.dashboard.cron_inject import (
     inject_cron_result_to_dashboard,
     prefetch_cron_history,
 )
+from kiro_crew.dashboard.cron_run_ending import inject_cron_run_ending_to_dashboard
 from kiro_crew.dashboard.handlers import MAX_PROMPT_BYTES
 from kiro_crew.dashboard.handlers.autonudge import (
     _redact_monitor_value,

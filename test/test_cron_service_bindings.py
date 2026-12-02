@@ -196,6 +196,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "retire_finished_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "run_job": ("function", False, "965a55e3568d", "run_registry"),
     "running_since": ("function", False, "987a386c5e2e", "run_registry"),
+    "run_teardown": ("function", False, "07c596b0a8f1", "run_registry"),
     "run_trigger": ("function", False, "7d3f7de35812", "run_registry"),
     # When a claimed run in its jitter wait starts executing; the Schedule page's
     # reader, beside ``running_since``.
