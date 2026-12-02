@@ -1978,6 +1978,11 @@ holds no approved launch for: the next gateway start refuses it as
 and a `secret://` reference in its env resolves only once the
 gateway runs it. A reserved `kirocrew-*` server, whose managed launch needs no
 approval, and a never-pooled one are not named.
+Under `agent.mcp_registry_mode` the gateway serves none of the user's own
+servers, so routing cannot resolve such a reference there: the rebuild still
+withholds the server, and its `Not starting MCP server` warning names no routing
+fix but says no `secret://` reference is resolved while the mode is on
+(`secret_uri.unresolved_reference_remedy`).
 
 On the page, the hero card (`id="mcp-sharing"`; `?view=sharing#mcp-sharing`
 opens the Sharing view and scrolls to it) holds the page-wide sharing switch,

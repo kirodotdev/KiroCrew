@@ -124,6 +124,28 @@ class TestRender:
         assert "turn on Share for it in MCP Servers, Sharing tab" in block
         assert "secret://" not in render({"disabled": ("off",)})
 
+    def test_under_registry_mode_the_secret_rule_does_not_point_at_share(self, monkeypatch):
+        monkeypatch.setattr(mcp_servers, "_registry_mode", lambda: True)
+
+        block = render({"secret_withheld": ("secsrv",)})
+
+        assert "on, but held back for a secret:// reference in its env: secsrv" in block
+        assert "MCP registry-governed" in block
+        assert "no secret:// reference is resolved for their own servers" in block
+        assert "Share" not in block
+
+    def test_registry_mode_reads_the_agent_plane_and_an_unreadable_one_is_off(self, monkeypatch):
+        import kiro_crew.agent as agent
+
+        monkeypatch.setattr(agent, "_mcp_registry_mode", lambda: True)
+        assert mcp_servers._registry_mode() is True
+
+        def _broken() -> bool:
+            raise RuntimeError("config unreadable")
+
+        monkeypatch.setattr(agent, "_mcp_registry_mode", _broken)
+        assert mcp_servers._registry_mode() is False
+
     def test_a_long_settled_row_names_twelve_and_counts_the_rest(self):
         row = render({"failed": tuple(f"s{i:02d}" for i in range(30))}).splitlines()[2]
 
