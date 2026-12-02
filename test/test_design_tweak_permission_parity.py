@@ -15,7 +15,9 @@ The wheel ships no copy of the app, so its pin row's ``deletedCopy`` is what E9
 compares the repository's list with (``no_copy_baseline``). These checks read
 that frozen copy from the shipped pin table: the repository's list adopts with no
 widening, one path more or a bare ``/api/chat`` is a widening, and the frozen
-entries reach the page's paths and nothing undeclared.
+entries reach the page's paths and nothing undeclared. Its frozen grants also carry
+the ``agentTools`` entry of the one agent tool the copy declared, as
+``point_grants.grant_source`` reads the frozen block.
 
 Owning spec: docs/system-specs/modules/app-kit-platform.md, "Permission parity of
 the wheel copies".
@@ -28,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew
+from kiro_crew.apps.agent_tool_grants import agent_tool_grant_entries
 from kiro_crew.apps.builtin_adoption_baseline import deleted_copy_baseline
 from kiro_crew.apps.builtin_adoption_checks import widening_refusal
 from kiro_crew.apps.builtin_adoption_pins import parse_adoption_pins
@@ -92,7 +95,11 @@ def _refusal(api: list[str]) -> str | None:
 def test_the_frozen_copy_declares_its_own_paths_and_the_host_paths():
     frozen = _frozen()
     assert frozen["permissions"] == {"api": OWN + HOST, "storage": True}
-    assert frozen["grants"] == {"api": OWN + HOST}
+    tools = agent_tool_grant_entries(frozen)
+    assert [entry.partition("@")[0] for entry in tools["agentTools"]] == [
+        "design_tweak_update_thread"
+    ]
+    assert frozen["grants"] == {"api": OWN + HOST, **tools}
 
 
 def test_the_repository_copy_adopts_without_widening():
