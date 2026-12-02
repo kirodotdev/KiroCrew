@@ -3106,17 +3106,33 @@ wrapped, so the seal costs it nothing. They ride the same read-only floor as the
 install-root seal: not liftable by `extra_visible_dirs`, and an operator write exception
 that holds the venv is refused for holding them.
 
-Sandboxed provisioning that must add a distribution (the `memory-index` (usearch) and
-FAISS installs, and a Python app's build step) installs into a separate writable prefix,
-`<data home>/sandbox-site` (`sandbox_site_prefix`), not the sealed `site-packages`. The
-gateway puts that prefix on its own `sys.path` at start, AFTER the main `site-packages`
-(so a shipped distribution always wins) and with a PLAIN append rather than
-`site.addsitedir`, so no `.pth` file in the prefix is processed: packages are imported from
-it on demand and nothing in it runs at interpreter start. The prefix is a plain writable
-directory with no sandbox disposition, so a sandboxed child can install into it while every
-`site-packages` stays read-only. Editable and from-source installs import from a source
-tree, which the gateway process (never wrapped) keeps writing, so developer workflows are
-unaffected.
+The `memory-index` (usearch) and FAISS accelerators are optional wheels the gateway
+imports in its own process, provisioned on demand in a download, verify and promote split
+that keeps the writer of every gateway-imported directory the gateway itself. A sandboxed
+child runs `pip download --only-binary=:all: --no-deps` into `<data home>/provisioning-staging`
+(`sandbox_site_prefix.provisioning_staging_dir`), a plain writable directory that is NEVER
+on the gateway's `sys.path`, so the network fetch stays confined and nothing in it is ever
+imported; no install runs in the sandbox. The gateway then verifies each staged wheel's
+sha256 against a table committed in the source (`provisioning_wheels.PINNED_WHEEL_SHA256`,
+refreshed by hand from the PyPI JSON API) and unpacks the verified bytes with `zipfile`
+into `<data home>/gateway-site` (`gateway_site_prefix`), which the gateway adds to its own
+`sys.path` at start, AFTER the main `site-packages` (so a shipped distribution always wins)
+and with a PLAIN append rather than `site.addsitedir`, so no `.pth` file there is processed.
+The trust anchor is the committed hash, not pip's `RECORD` or any file in the staging area,
+because a child that tampers with a wheel can rewrite a manifest beside it; the wheel's
+bytes are read once and unpacked from the same bytes, so a swap between the check and the
+unpack cannot land, and a wheel with no pinned hash, a hash mismatch, or any extra file is
+refused and nothing is promoted. `gateway-site` is sealed read-only to every sandboxed
+child exactly as the `site-packages` directories are (carried on
+`PlanHost.sealed_site_dir_targets` from `_resolved_gateway_site_targets` beside
+`_resolved_site_package_dir_targets`), so the only writer of a directory the gateway imports
+from is the gateway. "Provisioning runs sandboxed" still holds: the download is the
+sandboxed step, and when no sandbox backend exists it is skipped, not run unsandboxed.
+Editable and from-source installs import from a source tree, which the gateway process
+(never wrapped) keeps writing, so developer workflows are unaffected. A Python app's build
+step installs into `<data home>/app-build-site` (`app_build_prefix`), also never on the
+gateway's `sys.path`; where the gateway should import an app's build output is the app
+runtime's design, tracked separately.
 
 Hides credential paths from kiro-cli subprocess tree using platform-native isolation:
 

@@ -402,6 +402,40 @@ def _resolved_site_package_dir_targets() -> tuple[str, ...]:
     return tuple(dict.fromkeys(spellings))
 
 
+@functools.lru_cache(maxsize=1)
+def _resolved_gateway_site_targets() -> tuple[str, ...]:
+    """The gateway-owned provisioning prefix, sealed read-only for every sandboxed child.
+
+    ``<data home>/gateway-site`` (:func:`kiro_crew.sandbox_site_prefix.gateway_site_prefix`)
+    is where the gateway unpacks hash-verified wheels and imports from, so a sandboxed
+    child must not be able to write it. Sealed exactly like the ``site-packages``
+    directories, on the same read-only floor, at every tier. Both spellings, and only
+    when the directory exists (the start-of-process hook creates it, so it is present
+    before any spawn). Computed once: the data home does not move under a running
+    gateway. Never raises.
+    """
+    try:
+        from kiro_crew.sandbox_site_prefix import gateway_site_prefix
+
+        prefix = os.path.normpath(str(gateway_site_prefix()))
+    except Exception:
+        return ()
+    spellings: list[str] = []
+    try:
+        if not os.path.isdir(prefix):
+            return ()
+    except OSError:
+        return ()
+    spellings.append(prefix)
+    try:
+        real = os.path.realpath(prefix)
+    except (OSError, ValueError):
+        real = prefix
+    if real != prefix and os.path.isdir(real):
+        spellings.append(real)
+    return tuple(dict.fromkeys(spellings))
+
+
 #: Hidden crew-home leaves one app's OWN backend must read and write.
 #:
 #: These leaves sit in ``_CREW_HIDDEN_LEAVES`` to fence AGENT subprocesses (a

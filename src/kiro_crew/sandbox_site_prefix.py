@@ -1,20 +1,27 @@
-"""The separate writable prefix sandboxed provisioning installs into.
+"""The data-home directories that hold provisioned Python packages.
 
-The gateway's own ``site-packages`` is sealed read-only for every sandboxed
-child (``sandbox_tiers._resolved_site_package_dir_targets``), so the start-up
-files the interpreter reads or runs at the start of its next run stay owned by
-the installer and the gateway's own updater. Sandboxed provisioning that needs
-to add a distribution -- the ``memory-index`` (usearch) and FAISS installs, and a
-Python app's build step -- therefore installs into THIS prefix instead, a plain
-writable directory under the data home that no seal covers.
+Three directories under the data home, with different sandbox dispositions:
 
-The gateway puts the prefix on its own ``sys.path`` at start, AFTER the main
-``site-packages`` (so a distribution the gateway ships always wins over one
-provisioned here) and with a PLAIN append rather than :func:`site.addsitedir`, so
-no ``.pth`` file in the prefix is ever processed. A ``.pth`` file runs its
-``import`` lines at interpreter start; appending the directory as an ordinary
-path entry imports packages from it on demand and runs nothing at start, which is
-the whole point of keeping provisioning out of the sealed ``site-packages``.
+* :func:`gateway_site_prefix` -- ``<data home>/gateway-site``. The gateway unpacks
+  verified wheels here and imports from here, so it is **sealed read-only to every
+  sandboxed child** (``sandbox_tiers._resolved_gateway_site_targets``) and the gateway
+  adds it to its own ``sys.path`` with a plain append. Only the gateway writes it.
+
+* :func:`provisioning_staging_dir` -- ``<data home>/provisioning-staging``. A
+  sandboxed child downloads wheels here (the network fetch stays confined). It is
+  **writable to sandboxed children** and is **never** on the gateway's ``sys.path``,
+  so nothing in it is imported; the gateway verifies each wheel's hash and unpacks it
+  into ``gateway-site`` (:mod:`kiro_crew.provisioning_wheels`).
+
+* :func:`app_build_prefix` -- ``<data home>/app-build-site``. The in-process app build
+  step installs here. It is writable to sandboxed children and is **never** on the
+  gateway's ``sys.path``. Where the gateway should import an app's build output is the
+  app runtime's design and is tracked separately; the one rule this module enforces is
+  that the app build never writes a directory the gateway imports from.
+
+The gateway's own ``site-packages`` stay sealed read-only to children
+(``sandbox_tiers._resolved_site_package_dir_targets``); provisioning writes here, not
+there, so sealing ``site-packages`` whole costs no provisioning.
 """
 
 from __future__ import annotations
@@ -22,42 +29,57 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-#: The data-home leaf the prefix lives in. A plain directory, not a crew-home
-#: leaf with a sandbox disposition: it is deliberately left writable to sandboxed
-#: children (provisioning installs here) and it holds no secret, so it needs no
-#: mask and no read-only seal.
-SANDBOX_SITE_LEAF = "sandbox-site"
+#: The gateway-owned prefix: sealed read-only to sandboxed children, on the gateway's
+#: own ``sys.path``. The gateway is its only writer.
+GATEWAY_SITE_LEAF = "gateway-site"
+
+#: Where a sandboxed child downloads wheels. Writable to children, never imported.
+PROVISIONING_STAGING_LEAF = "provisioning-staging"
+
+#: Where the in-process app build installs. Writable to children, never imported.
+APP_BUILD_SITE_LEAF = "app-build-site"
 
 
-def sandbox_install_prefix() -> Path:
-    """Where sandboxed provisioning installs, under the resolved data home."""
+def gateway_site_prefix() -> Path:
+    """``<data home>/gateway-site``: the sealed prefix the gateway imports from."""
     from kiro_crew.config.paths import data_home
 
-    return data_home() / SANDBOX_SITE_LEAF
+    return data_home() / GATEWAY_SITE_LEAF
 
 
-def ensure_sandbox_site_on_path() -> Path:
-    """Create the prefix and put it on ``sys.path`` after the main site-packages.
+def provisioning_staging_dir() -> Path:
+    """``<data home>/provisioning-staging``: the child-writable wheel download area."""
+    from kiro_crew.config.paths import data_home
+
+    return data_home() / PROVISIONING_STAGING_LEAF
+
+
+def app_build_prefix() -> Path:
+    """``<data home>/app-build-site``: the child-writable app-build install target."""
+    from kiro_crew.config.paths import data_home
+
+    return data_home() / APP_BUILD_SITE_LEAF
+
+
+def ensure_gateway_site_on_path() -> Path:
+    """Create the gateway prefix and put it on ``sys.path`` after the main site-packages.
 
     Called once from the start-of-process hook (:func:`config.paths.ensure_data_home`).
     Idempotent: a second call neither re-creates the directory nor adds a second
-    ``sys.path`` entry. Appends plainly, so a ``.pth`` file written into the prefix
-    is never processed -- only packages are imported from it, and only on demand.
-    Best-effort on the ``mkdir``: a prefix that cannot be created means provisioning
-    will fail its own install later with a readable error, not that start-up should
-    abort.
+    ``sys.path`` entry. Appends plainly -- never :func:`site.addsitedir` -- so no ``.pth``
+    file is processed; the gateway imports packages the promote step unpacked here, and
+    only on demand. The main ``site-packages`` is earlier on the path, so a package the
+    gateway ships always wins over one provisioned here. Best-effort on the ``mkdir``:
+    a prefix that cannot be created means a later promote fails with a readable error,
+    not that start-up should abort.
     """
-    prefix = sandbox_install_prefix()
+    prefix = gateway_site_prefix()
     try:
         prefix.mkdir(parents=True, exist_ok=True)
     except OSError:
-        # Leave it off the path if it does not exist: appending a missing
-        # directory would be dead weight on every import miss.
         if not prefix.is_dir():
             return prefix
     entry = str(prefix)
     if entry not in sys.path:
-        # Append, never insert: the main site-packages must win, and a plain
-        # append (not site.addsitedir) runs no .pth file from the prefix.
         sys.path.append(entry)
     return prefix

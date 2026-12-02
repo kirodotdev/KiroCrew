@@ -307,13 +307,15 @@ async def _run_app_build(
             )
         else:
             pip_cmd = platform_compat.isolated_python_argv("-m", "pip")
-            # Install into the separate writable prefix the gateway adds to its own
+            # Install into a writable directory the gateway does NOT add to its own
             # sys.path, not the venv site-packages the gateway seals read-only to
-            # sandboxed children. The gateway interpreter's pip still runs it, so the
-            # package lands importable by the gateway with the right ABI.
-            from kiro_crew.sandbox_site_prefix import sandbox_install_prefix
+            # sandboxed children. Keeping the app build out of every gateway-imported
+            # directory is the one rule enforced here; where the gateway should import
+            # an app's build output is the app runtime's design (see the apps owner note
+            # in sandbox_site_prefix.app_build_prefix).
+            from kiro_crew.sandbox_site_prefix import app_build_prefix
 
-            _prefix = sandbox_install_prefix()
+            _prefix = app_build_prefix()
             await asyncio.to_thread(lambda: _prefix.mkdir(parents=True, exist_ok=True))
             _into_prefix = ["--target", str(_prefix), "--upgrade"]
             if await asyncio.to_thread((build_dir / "requirements.txt").is_file) and not (

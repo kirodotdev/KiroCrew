@@ -767,6 +767,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _readonly_layer_from,
         _relocated_crew_targets,
         _relocated_policy_cache_dirs,
+        _resolved_gateway_site_targets,
         _resolved_install_root_targets,
         _resolved_kiro_agents_targets,
         _resolved_mate_ledger_targets,

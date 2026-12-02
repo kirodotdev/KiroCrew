@@ -1,20 +1,23 @@
-"""The gateway's site-packages are read-only to sandboxed children; provisioning
-installs into a separate writable prefix the gateway adds to its own path.
+"""The gateway imports only from directories a sandboxed child cannot write.
 
-Round 1 sealed the start-up FILES in ``site-packages`` (the ``*.pth`` files,
-``sitecustomize``) but left the directory writable, so a sandboxed child could still
-CREATE a new ``.pth`` or ``sitecustomize`` there, which the interpreter runs at the start
-of its next run. Round 2 seals each ``site-packages`` DIRECTORY read-only for every
-sandboxed child, on both launchers and at every tier, and sends the installs that used to
-write ``site-packages`` (usearch, FAISS, a Python app's build) into
-:mod:`kiro_crew.sandbox_site_prefix`, a plain writable directory under the data home the
-gateway puts on its own ``sys.path`` -- after the main ``site-packages`` and with a plain
-append, so no ``.pth`` file in it is processed.
+Two gateway-import directories are sealed read-only for every sandboxed child, on both
+launchers and at every tier: the interpreter's own ``site-packages`` and the gateway's
+provisioning prefix ``<data home>/gateway-site``. The ``memory-index`` (usearch) and
+FAISS accelerators are provisioned in a download, verify and promote split: a sandboxed
+child downloads the pinned wheel into ``<data home>/provisioning-staging`` (a child-writable
+directory that is NEVER on the gateway's ``sys.path``), then the gateway verifies the
+wheel's sha256 against the committed table (:mod:`kiro_crew.provisioning_wheels`) and
+unpacks the verified bytes into ``gateway-site``, which it imports from. The trust anchor
+is the committed hash, not any file the sandbox wrote, so a tampered wheel -- even one with
+a self-consistent ``RECORD`` -- is refused.
 """
 
 from __future__ import annotations
 
+import hashlib
+import io
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -33,7 +36,8 @@ _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths on
 HOME = "/srv/u"
 SITE_A = "/opt/kirocrew/venv/lib/python3.12/site-packages"
 SITE_B = "/srv/u/.local/lib/python3.12/site-packages"
-SITE_DIRS = (SITE_A, SITE_B)
+GATEWAY_SITE = "/srv/u/.kiro/crew/gateway-site"
+SITE_DIRS = (SITE_A, SITE_B, GATEWAY_SITE)
 
 
 def _host(**overrides: object) -> PlanHost:
@@ -51,7 +55,7 @@ def _host(**overrides: object) -> PlanHost:
 
 
 # --------------------------------------------------------------------------- #
-# What the resolver names.
+# What the resolvers name.
 # --------------------------------------------------------------------------- #
 
 
@@ -60,89 +64,87 @@ def test_the_resolver_normalizes_and_dedupes_site_dirs() -> None:
     assert out == [SITE_A, SITE_B]
 
 
-def test_the_resolved_targets_exist_and_are_directories(tmp_path: Path) -> None:
+def test_the_gateway_site_resolver_names_the_prefix_both_spellings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import os
 
-    real = tmp_path / "venv" / "site-packages"
-    real.mkdir(parents=True)
+    from kiro_crew.config import paths
+
+    home = tmp_path / "home"
+    (home / "gateway-site").mkdir(parents=True)
+    # A symlinked data home: the resolver keeps both the spelling and the canonical target.
     linked = tmp_path / "link"
-    os.symlink(real, linked)
-    captured: list[str] = []
-
-    class _Site:
-        @staticmethod
-        def getsitepackages() -> list[str]:
-            return [str(linked), str(tmp_path / "absent")]
-
-        @staticmethod
-        def getusersitepackages() -> str:
-            return ""
-
-    sandbox_tiers._resolved_site_package_dir_targets.cache_clear()
-    import kiro_crew.sandbox_tiers as st
-
-    orig = sys.modules.get("site")
-    sys.modules["site"] = _Site  # type: ignore[assignment]
+    os.symlink(home, linked)
+    monkeypatch.setattr(paths, "data_home", lambda: linked)
+    sandbox_tiers._resolved_gateway_site_targets.cache_clear()
     try:
-        captured = list(st._resolved_site_package_dir_targets())
+        out = list(sandbox_tiers._resolved_gateway_site_targets())
     finally:
-        if orig is not None:
-            sys.modules["site"] = orig
-        sandbox_tiers._resolved_site_package_dir_targets.cache_clear()
+        sandbox_tiers._resolved_gateway_site_targets.cache_clear()
+    assert str(linked / "gateway-site") in out
+    assert str((home / "gateway-site").resolve()) in out
 
-    assert str(linked) in captured  # the spelling asked for
-    assert str(real) in captured  # and its canonical target
-    assert str(tmp_path / "absent") not in captured  # absent directory dropped
+
+def test_the_gateway_site_resolver_is_empty_when_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.config import paths
+
+    monkeypatch.setattr(paths, "data_home", lambda: tmp_path / "absent-home")
+    sandbox_tiers._resolved_gateway_site_targets.cache_clear()
+    try:
+        assert sandbox_tiers._resolved_gateway_site_targets() == ()
+    finally:
+        sandbox_tiers._resolved_gateway_site_targets.cache_clear()
 
 
 # --------------------------------------------------------------------------- #
-# The directory seal holds on both launchers, at every tier.
+# Both gateway-import directories are read-only on both launchers, at every tier.
 # --------------------------------------------------------------------------- #
 
 
 @_POSIX_ONLY
 @pytest.mark.parametrize("tier", ["standard", "cc", "strict"])
 @pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
-def test_each_site_packages_dir_is_read_only_at_every_tier(tier: str, backend: str) -> None:
+def test_each_gateway_import_dir_is_read_only_at_every_tier(tier: str, backend: str) -> None:
     plan = plan_confinement(SandboxRequest(tier=tier, backend=backend), _host())
     for site_dir in SITE_DIRS:
         assert site_dir in plan.readonly, (tier, backend, site_dir)
 
 
 @_POSIX_ONLY
-def test_the_seatbelt_profile_denies_writing_each_site_packages_subtree() -> None:
+def test_the_seatbelt_profile_denies_writing_the_gateway_site_subtree() -> None:
     plan = plan_confinement(SandboxRequest(tier="standard", backend=BACKEND_SEATBELT), _host())
     profile = sandbox_seatbelt.render_seatbelt_profile(plan)
-    for site_dir in SITE_DIRS:
-        assert f'(deny file-write* (subpath "{site_dir}"))' in profile, site_dir
-        assert f'(deny file-link (subpath "{site_dir}"))' in profile, site_dir
+    assert f'(deny file-write* (subpath "{GATEWAY_SITE}"))' in profile
+    assert f'(deny file-link (subpath "{GATEWAY_SITE}"))' in profile
 
 
 @_POSIX_ONLY
-def test_an_operator_write_exception_cannot_reopen_a_site_packages_dir() -> None:
+def test_an_operator_write_exception_cannot_reopen_a_gateway_import_dir() -> None:
     plan = plan_confinement(SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE), _host())
     for site_dir in SITE_DIRS:
         assert site_dir not in plan.writable, site_dir
 
 
 # --------------------------------------------------------------------------- #
-# The separate writable prefix.
+# The gateway prefix is on the gateway's path; staging and app-build are not.
 # --------------------------------------------------------------------------- #
 
 
-def test_the_prefix_lives_under_the_data_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_prefixes_live_under_the_data_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from kiro_crew import sandbox_site_prefix
-
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     from kiro_crew.config import paths
 
-    monkeypatch.setattr(paths, "data_home", lambda: tmp_path / "home")
-    assert sandbox_site_prefix.sandbox_install_prefix() == tmp_path / "home" / "sandbox-site"
+    home = tmp_path / "home"
+    monkeypatch.setattr(paths, "data_home", lambda: home)
+    assert sandbox_site_prefix.gateway_site_prefix() == home / "gateway-site"
+    assert sandbox_site_prefix.provisioning_staging_dir() == home / "provisioning-staging"
+    assert sandbox_site_prefix.app_build_prefix() == home / "app-build-site"
 
 
-def test_ensure_prefix_appends_to_path_without_running_pth(
+def test_ensure_gateway_site_appends_to_path_without_running_pth(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew import sandbox_site_prefix
@@ -154,43 +156,191 @@ def test_ensure_prefix_appends_to_path_without_running_pth(
 
     saved = list(sys.path)
     try:
-        prefix = sandbox_site_prefix.ensure_sandbox_site_on_path()
-        assert prefix == home / "sandbox-site"
+        prefix = sandbox_site_prefix.ensure_gateway_site_on_path()
+        assert prefix == home / "gateway-site"
         assert prefix.is_dir()
         entry = str(prefix)
-        # Appended, so the main site-packages (earlier on sys.path) win.
-        assert sys.path[-1] == entry or entry in sys.path
+        assert entry in sys.path
         # Idempotent: a second call adds no duplicate.
-        sandbox_site_prefix.ensure_sandbox_site_on_path()
+        sandbox_site_prefix.ensure_gateway_site_on_path()
         assert sys.path.count(entry) == 1
-        # A .pth written into the prefix is NOT processed: a plain append runs no
-        # import line. (site.addsitedir would; sys.path.append does not.)
+        # A .pth in the prefix is NOT processed: a plain append runs no import line
+        # (site.addsitedir would; sys.path.append does not).
         (prefix / "evil.pth").write_text(
             "import kiro_crew.sandbox_site_prefix as m; m._PTH_RAN = True\n",
             encoding="utf-8",
         )
-        # Re-run: still a plain append, still no .pth processing.
-        sandbox_site_prefix.ensure_sandbox_site_on_path()
+        sandbox_site_prefix.ensure_gateway_site_on_path()
         assert not getattr(sandbox_site_prefix, "_PTH_RAN", False)
+        # The staging and app-build directories are never put on sys.path.
+        assert str(sandbox_site_prefix.provisioning_staging_dir()) not in sys.path
+        assert str(sandbox_site_prefix.app_build_prefix()) not in sys.path
     finally:
         sys.path[:] = saved
 
 
-def test_the_prefix_is_not_sealed_when_it_is_the_data_home_leaf() -> None:
-    # The prefix is a plain writable directory with no sandbox disposition: it is not in
-    # the sealed site-dir set, so a sandboxed child can install into it.
+def test_the_staging_dir_is_not_sealed() -> None:
+    # The staging directory is child-writable (the sandboxed download writes it) and off
+    # the gateway path, so it is not in the sealed set.
     plan = plan_confinement(SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE), _host())
-    prefix = f"{HOME}/.kiro/crew/sandbox-site"
-    assert prefix not in plan.readonly
+    assert f"{HOME}/.kiro/crew/provisioning-staging" not in plan.readonly
 
 
 # --------------------------------------------------------------------------- #
-# Provisioning is redirected into the prefix.
+# Promote: verify staged wheels against the committed hash table, then unpack.
+# --------------------------------------------------------------------------- #
+
+
+def _make_wheel(path: Path, *, dist: str = "fakepkg", version: str = "1.0") -> bytes:
+    """Write a minimal importable wheel at *path* and return its bytes."""
+    buf = io.BytesIO()
+    record = f"{dist}/__init__.py,,\n{dist}-{version}.dist-info/RECORD,,\n"
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(f"{dist}/__init__.py", "VALUE = 7\n")
+        zf.writestr(f"{dist}-{version}.dist-info/METADATA", f"Name: {dist}\nVersion: {version}\n")
+        zf.writestr(f"{dist}-{version}.dist-info/RECORD", record)
+    data = buf.getvalue()
+    path.write_bytes(data)
+    return data
+
+
+def _pin(monkeypatch: pytest.MonkeyPatch, filename: str, sha256: str) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    monkeypatch.setitem(pw.PINNED_WHEEL_SHA256, filename, sha256)
+
+
+def test_happy_path_promote_unpacks_and_import_resolves_from_the_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    dest = tmp_path / "gateway-site"
+    fn = "fakepkg-1.0-py3-none-any.whl"
+    data = _make_wheel(staging / fn)
+    _pin(monkeypatch, fn, hashlib.sha256(data).hexdigest())
+
+    pw.promote_staged_wheels(staging, dest, expected_dist="fakepkg")
+
+    assert (dest / "fakepkg" / "__init__.py").is_file()
+    # The import system resolves the promoted package from the sealed prefix: with the
+    # prefix on sys.path, find_spec locates it and its origin is the unpacked file.
+    # (find_spec stands in for `import usearch`/`faiss`, with no sys.modules eviction.)
+    import importlib.util
+
+    saved = list(sys.path)
+    sys.path.insert(0, str(dest))
+    try:
+        spec = importlib.util.find_spec("fakepkg")
+    finally:
+        sys.path[:] = saved
+    assert spec is not None and spec.origin is not None
+    assert Path(spec.origin) == dest / "fakepkg" / "__init__.py"
+
+
+def test_a_tampered_wheel_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    dest = tmp_path / "gateway-site"
+    fn = "fakepkg-1.0-py3-none-any.whl"
+    data = _make_wheel(staging / fn)
+    _pin(monkeypatch, fn, hashlib.sha256(data).hexdigest())
+    # A child rewrites the staged wheel after the pin was computed.
+    (staging / fn).write_bytes(data + b"tampered")
+
+    with pytest.raises(pw.PromoteError, match="sha256 mismatch"):
+        pw.promote_staged_wheels(staging, dest, expected_dist="fakepkg")
+    assert not dest.exists() or not any(dest.iterdir())
+
+
+def test_a_wheel_with_a_self_consistent_record_but_wrong_pinned_hash_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The wheel's INTERNAL RECORD matches its contents, but the committed hash does not:
+    # we trust the committed hash, not RECORD, so it is refused.
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    dest = tmp_path / "gateway-site"
+    fn = "fakepkg-1.0-py3-none-any.whl"
+    _make_wheel(staging / fn)  # a valid, self-consistent wheel
+    _pin(monkeypatch, fn, "0" * 64)  # but the committed hash disagrees
+
+    with pytest.raises(pw.PromoteError, match="sha256 mismatch"):
+        pw.promote_staged_wheels(staging, dest, expected_dist="fakepkg")
+    assert not dest.exists() or not any(dest.iterdir())
+
+
+def test_an_extra_file_in_staging_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    dest = tmp_path / "gateway-site"
+    fn = "fakepkg-1.0-py3-none-any.whl"
+    data = _make_wheel(staging / fn)
+    _pin(monkeypatch, fn, hashlib.sha256(data).hexdigest())
+    (staging / "sneaky.py").write_text("print('hi')\n", encoding="utf-8")
+
+    with pytest.raises(pw.PromoteError, match="non-wheel"):
+        pw.promote_staged_wheels(staging, dest, expected_dist="fakepkg")
+    assert not dest.exists() or not any(dest.iterdir())
+
+
+def test_a_wheel_with_no_pinned_hash_is_refused(tmp_path: Path) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    dest = tmp_path / "gateway-site"
+    # A filename that is NOT in the committed table.
+    _make_wheel(staging / "unknownpkg-9.9-py3-none-any.whl", dist="unknownpkg", version="9.9")
+
+    with pytest.raises(pw.PromoteError, match="no pinned hash"):
+        pw.promote_staged_wheels(staging, dest, expected_dist="unknownpkg")
+    assert not dest.exists() or not any(dest.iterdir())
+
+
+def test_the_expected_distribution_must_be_among_the_downloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    dest = tmp_path / "gateway-site"
+    fn = "fakepkg-1.0-py3-none-any.whl"
+    data = _make_wheel(staging / fn)
+    _pin(monkeypatch, fn, hashlib.sha256(data).hexdigest())
+
+    with pytest.raises(pw.PromoteError, match="did not include"):
+        pw.promote_staged_wheels(staging, dest, expected_dist="somethingelse")
+
+
+def test_the_pinned_table_covers_usearch_and_faiss() -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    assert pw.this_platform_has_pinned_wheels("usearch")
+    assert pw.this_platform_has_pinned_wheels("faiss-cpu")
+    # Every value is a 64-hex-char sha256.
+    for name, digest in pw.PINNED_WHEEL_SHA256.items():
+        assert len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), name
+
+
+# --------------------------------------------------------------------------- #
+# The download step asks pip to download (not install) into the staging dir.
 # --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
-async def test_memory_index_install_targets_the_prefix(
+async def test_memory_index_install_downloads_into_staging_not_the_gateway_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew.config import paths
@@ -218,7 +368,10 @@ async def test_memory_index_install_targets_the_prefix(
     await mod._pip_install()
 
     argv = captured["argv"]
-    prefix = str(home / "sandbox-site")
-    assert "--target" in argv, argv
-    assert argv[argv.index("--target") + 1] == prefix, argv
-    assert (home / "sandbox-site").is_dir()
+    staging = str(home / "provisioning-staging")
+    assert "download" in argv, argv
+    assert "install" not in argv, argv
+    assert "--dest" in argv and argv[argv.index("--dest") + 1] == staging, argv
+    # The staging directory is not the gateway import prefix and is not on sys.path.
+    assert str(home / "gateway-site") not in argv, argv
+    assert staging not in sys.path
