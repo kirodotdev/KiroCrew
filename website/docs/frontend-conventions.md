@@ -488,7 +488,22 @@ Rules:
   rows, so `aria-live` on the scroller would announce old messages again. New
   messages are spoken through the one stable, offscreen polite live region in
   `TranscriptLiveRegion`, with `useTranscriptAnnouncement` deciding when its
-  text changes. Small status regions that update in place still use
+  text changes. It judges the newest row; a polling host (the app embed,
+  `app-sdk/embedPriorRows.ts`) also passes every row above it that the
+  transcript draws, each with its heading's speaker (`useUserRowSpeakers`). Each new message among them
+  (another sender's, a notice, an error) and each turn's last reply, after the
+  rows already seen, is spoken in order ahead of the newest; the reader's own
+  rows, older history a wider window adds, and a turn's other rows are recorded
+  silently. A turn is spoken by its last reply, as on the chat page: a reply
+  above the newest row is its turn's last when the next turn (`opensRunTurn`; a
+  steer opens none, and a send parked behind the turn opens one at the turn's
+  stamped reply, `isTurnEnd`, that no error or stop follows) follows it before
+  more of its own turn (text, a tool call, an approval, an error, a stop) does,
+  or when nothing more of its turn follows it and the turn has ended. The embed
+  passes those rows only from a page it read since it mounted or switched
+  session, and the first page it passes is
+  their baseline, so the first read after a return to a cached page speaks
+  only the newest row it adds, as before. Small status regions that update in place still use
   `aria-live="polite"`.
 - A navigation rail (a column of buttons that each open a section or page) gives the
   row of the open destination `aria-current="page"` and no other row. A class or an
