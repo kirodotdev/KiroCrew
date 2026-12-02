@@ -910,6 +910,51 @@ describe('the memory graph over every memory', () => {
     expect(api.memoryGraphNodes).not.toHaveBeenCalled()
   })
 
+  it('keeps a lit cluster lit through a re-read that brings the same clusters back', async () => {
+    const two = {
+      ...overview(250000),
+      clusters: [
+        { id: 7, x: -30, y: 0, r: 20, count: 125000, label: 'left' },
+        { id: 9, x: 30, y: 0, r: 20, count: 125000, label: 'right' },
+      ],
+    }
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(two as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    try {
+      const g = await drawn(2)
+      read({ store: 'member-a', kind: 'recall', ids: ['bb'], ts: 1, layout: 'L1', clusters: { bb: 9 } })
+      await waitFor(() => expect([...g.imageIndices].map(at => at >= 0)).toEqual([false, true]))
+      // A write elsewhere re-reads the overview: the same build, the same clusters.
+      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...two, clusters: two.clusters.map(c => ({ ...c })) } as never)
+      const reads = vi.mocked(api.memoryGraphOverview).mock.calls.length
+      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      await waitFor(() => expect(vi.mocked(api.memoryGraphOverview).mock.calls.length).toBeGreaterThan(reads))
+      await act(async () => {})
+      expect([...g.imageIndices].map(at => at >= 0)).toEqual([false, true])
+    } finally {
+      tab.unmount()
+      client.clear()
+    }
+  })
+
+  it('drops a lit cluster when the kind filter changes, even with the same clusters drawn', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({
+      ...overview(250000),
+      clusters: [
+        { id: 7, x: -30, y: 0, r: 20, count: 125000, label: 'left' },
+        { id: 9, x: 30, y: 0, r: 20, count: 125000, label: 'right' },
+      ],
+    } as never)
+    renderTab()
+    const g = await drawn(2)
+    read({ store: 'member-a', kind: 'recall', ids: ['bb'], ts: 1, layout: 'L1', clusters: { bb: 9 } })
+    await waitFor(() => expect([...g.imageIndices].map(at => at >= 0)).toEqual([false, true]))
+    fireEvent.click(screen.getByRole('radio', { name: /Facts/ }))
+    await act(async () => {})
+    expect([...g.imageIndices].some(at => at >= 0)).toBe(false)
+  })
+
   it('does not apply cluster identities from a different layout', async () => {
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(250000) as never)
     renderTab()

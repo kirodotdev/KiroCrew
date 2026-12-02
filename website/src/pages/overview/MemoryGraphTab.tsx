@@ -551,7 +551,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       return
     }
     shownRef.current = next
-    if (!keepActivity && (newBuild || next.items !== before.items)) activityRef.current?.reset()
+    // A re-read that brings back the same discs in the same order keeps their lights.
+    const sameDiscs = !newBuild && before.mode === 'clusters' && next.mode === 'clusters'
+      && next.items.length === before.items.length && next.items.every((c, i) => c.id === before.items[i].id)
+    if (!keepActivity && !sameDiscs && (newBuild || next.items !== before.items)) activityRef.current?.reset()
     // Links join the memories drawn now; clusters have none.
     allLinksRef.current = next.mode === 'nodes' ? drawnLinks(next.items as GraphNodeRow[]) : []
     topicLinksRef.current = next.mode === 'nodes' ? topicLinks(allLinksRef.current, next.items as GraphNodeRow[], clusters) : []
@@ -1032,8 +1035,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
 
   // A new kind filter fetches its own nodes; the cache is kept per kind set.
   useEffect(() => {
-    // Answers still in flight were asked for the old filter.
-    fetchGen.current++; clearSelection()
+    // Answers still in flight were asked for the old filter, and so were its lights,
+    // even where the same clusters stay drawn.
+    fetchGen.current++; clearSelection(); activityRef.current?.reset()
     if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
   }, [clearSelection, kinds])
 
