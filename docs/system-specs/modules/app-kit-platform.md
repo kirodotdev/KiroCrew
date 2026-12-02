@@ -9448,7 +9448,11 @@ printed by `adoption_pin.py freeze <name>` from the copy it is about to remove).
 half (`freeze_grant_inputs`) is `permissions`,
 the copy's own `permissions` object verbatim, and `grants`, every family
 `point_grants.grant_source` reads from the copy that declares an entry, so a family
-registered later is carried with no change to the freezer. With no wheel copy, E9
+registered later is carried with no change to the freezer. A row frozen before that
+family existed lacks it, and `verify` reports the row until `freeze` prints it again;
+the families the row's own `permissions` and `agentTools` derive are also checked
+offline (`test_a_shipped_row_carries_a_deleted_copy_exactly_when_its_wheel_copy_is_gone`).
+With no wheel copy, E9
 (`permission_refusal` through `widening_refusal`) and the swap's own re-check in
 `update_app` (`AdoptionProvenance.baseline`) both read `no_copy_baseline(pin)`
 instead of the record: the direct checks (`sessionApproval`, `memberThreads`,
@@ -9973,7 +9977,10 @@ is still builtin-owned swaps it in place onto that tree at a restart, keeping `d
 the `Paintbrush` glyph from the row's `legacyNav`. The row's `deletedCopy` freezes the
 last copy's `permissions`, `grants` and `agentTools` (§ 33), and the repository's
 `app.json` declares the same `permissions`, `agentTools` and `skills`, so E9 holds
-nothing back. A fix to the app lands in that repository.
+nothing back. Its `grants` carry the `agentTools` entry of `design_tweak_update_thread`
+as `grant_source` reads the frozen block; an adopted record lists that tool as a
+first-party one, held to the frozen block, so the entry adds no reach. A fix to the app
+lands in that repository.
 
 Research Lab (`auto-research`) declares the host services its backend reaches the same
 way, so its repository can drop the private objects its `_host.py` looks up for them

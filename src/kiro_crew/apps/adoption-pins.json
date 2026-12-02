@@ -241,6 +241,9 @@
             "/apps/design-tweak/api/*",
             "=/api/chat",
             "/api/chat/slots"
+          ],
+          "agentTools": [
+            "design_tweak_update_thread@5a64bf635d64"
           ]
         },
         "agentTools": {
