@@ -4108,7 +4108,15 @@ dedicated process it already had as its fallback. Where the harness marks
 pointers (`harness_marks_pointers`), the session-start notice leaves Crew's own
 servers out of its registry-mode part (`withheld_credentials_notice(...,
 own_registry=False)`), since they run wherever the catalog lists them or no
-registry governs. `AcpProvider.withheld_credentials_notice` then adds
+registry governs. A server Crew withholds in registry mode (`NOT_RUN_REGISTRY`)
+that the `mcp.json` files KAS reads itself declare as a switched-on
+`"type": "registry"` entry (`stamp_settings_mcp`'s `registry_out`, from the one read
+of the global file, the one under `KIRO_HOME` and the session folder's, the
+workspace entry winning a shared name)
+is moved out of the "will not run" list into an `ℹ` line saying KAS starts it from
+that file when the profile's registry lists it; an unreadable file names nothing,
+so its servers keep the "will not run" line. Withholding is unchanged.
+`AcpProvider.withheld_credentials_notice` then adds
 `started_without_own_notice` from the session report's failures: the servers the
 start recorded dropped (`GOVERNED_DROP_REASON`), or, where the host said its
 governance read failed before the drop (`GOVERNANCE_UNREAD_DROP_REASON`, a
