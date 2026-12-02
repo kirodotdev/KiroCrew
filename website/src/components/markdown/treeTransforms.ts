@@ -272,9 +272,10 @@ const SOFT_BREAK_RE = /[\t ]*(?:\r?\n|\r)/g
  * package, kept local to avoid adding a runtime dependency.
  *
  * Opt-in via MarkdownRenderer's `softBreaks` prop, for surfaces where a lone
- * source newline is meaningful: user messages (Shift+Enter in the composer)
- * and injected notes. Assistant/LLM markdown keeps standard CommonMark
- * soft-break-collapse.
+ * source newline is meaningful: user messages (Shift+Enter in the composer),
+ * injected notes and the agent's chat replies (a reply written one item per
+ * line). Other markdown (docs, skill bodies, issue text) keeps standard
+ * CommonMark soft-break-collapse.
  *
  * Operates on `text` nodes only, so fenced code, inline code, math, and raw
  * HTML (whose content lives in `.value`, not `.children`) are untouched, and
