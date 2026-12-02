@@ -622,7 +622,11 @@ plain `http`. Only the op's own re-open of its URL after a sign
 leaves the chain as it is, since it is failed and the navigation goes nowhere. A
 page that moves itself by script, a frame, a `tabs new`, any other op, and the next
 op add nothing.
-A page's own `fetch` or XHR to a sign-in host is failed and signs nothing. The sign is
+A page's own `fetch` or XHR to a sign-in host is failed and signs nothing. On the
+tab's main frame it is reported on the tab's next op as `not_signed` with reason
+`page_request_blocked` and the sign-in host (once per host until an op reads it,
+since such a page retries; no SEL row, since nothing is signed); a sign reported for
+the same op outranks it. A frame's request is not reported. The sign is
 registered before its request is answered, so the op that waits for it
 (`settle`) always sees it. One sign runs per context and host; a host
 signed under 30 s ago that bounces again is not signed again
@@ -667,9 +671,12 @@ op result carries `sign_in: {outcome, reason, provider, host, note}`: `outcome`
 is `signed_in`, `not_signed` or `held` (the person holds the tab or a tab it was
 opened from; nothing is asked); `reason` is a provider code (`not_signed_in`, `device_check_failed`,
 `signer_missing`, `signer_timeout`, `refused`, `other`; anything else reads as
-`other`) or a core one (`origin_not_requested`, `provider_timeout`,
-`provider_failed`, `provider_bad_shape`, `cross_host`, `readback_missing`,
-`still_redirected`, `nav_failed`, `moved_on`, `resubmit`: a bounced form post is
+`other`) or a core one (`origin_not_requested`, whose note tells the agent to open
+that host itself and then the page again only when the host was neither asked for
+nor signed in that context, while a refusal by the domain lists, the governance
+ceiling, the caller's URL gate or the switch keeps the plain note,
+`page_request_blocked`, `provider_timeout`, `provider_failed`, `provider_bad_shape`,
+`cross_host`, `readback_missing`, `still_redirected`, `nav_failed`, `moved_on`, `resubmit`: a bounced form post is
 never re-sent as a GET); `note` is a fixed sentence or the
 provider's
 `message`, through the exfiltration-URL and credential redactors whole, then cut
