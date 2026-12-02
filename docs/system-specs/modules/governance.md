@@ -409,7 +409,12 @@ every wheel apply checks the pin again under the update lock before downloading
     not apply from the backend; a container needs a newer image. The app's own
     updater does not act on the floor: with the app's update switch off, the
     floor only makes the update-found prompt undismissable, and with it on (the
-    default) the floor has no effect.
+    default) the app downloads the build itself. Either way, once a build that
+    reaches the floor is downloaded, the floor also makes the "Update ready"
+    dialog (`UpdateModal`) undismissable, on a shell that can set an install
+    on quit and only until the person sets it with "Install when I quit".
+    After that the dialog can be closed and the build installs on quit. The
+    app restarts only when the person presses the restart button.
   - No floor forces a restart, however long the update has been waiting.
 - **`check_command`** / **`apply_command`** — select the command update
   provider (`platform/update_provider.py` `CommandProvider`), which then owns
