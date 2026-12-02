@@ -2956,7 +2956,8 @@ with coverage unproven, so that pass reclaims no directory. The rest is carved i
 job: `sandbox_leaves` names the crew-home leaves and the data-home prefixes and holds each
 leaf's `HIDDEN` / `READONLY` / `VISIBLE` disposition, with the leaves a foreign child is
 withheld or may read (`crew_host_runtime_leaves`); `sandbox_tiers` each tier's mask lists
-and carve-outs (the install-root, kiro-agents and app-backend targets), the environment
+and carve-outs (the install-root, the gateway's start-up-surface files, kiro-agents and
+app-backend targets), the environment
 scrubs, and the configured mode with the governance-floor clamp; `sandbox_precreate` the
 leaves the launcher may create or no-follow pin before sealing, and what it creates them
 with; `sandbox_seals` the absent-ceiling seals, the refusal of a linked or aliased
@@ -3088,6 +3089,24 @@ one inside an existing app `data/`, so its seal is not vacuous. Only the app's o
 (`sandbox_tiers.app_declared_readonly_targets`, exact spelling, never a core leaf).
 Tightening only: no read+write row, mask or core disposition reads a declaration, so
 `test_sandbox_governance_mask.py`'s pin is unchanged.
+
+The gateway's own start-up files are read-only to every sandboxed child, in every tier,
+on both launchers (`sandbox_tiers._resolved_startup_surface_targets`, carried on
+`PlanHost.startup_surface_targets` beside `install_root_targets`). These are the files the
+gateway's interpreter reads or runs at the start of its next run: the venv `pyvenv.cfg`,
+the `*.pth` files and `sitecustomize`/`usercustomize` in its `site-packages`, the venv
+`bin` entry script, and the `~/.local/bin` launcher (and the launcher's target when it is
+a symlink). Each is sealed as a FILE, resolved per process and listed only where it exists
+now, so the `site-packages` directory around them stays writable and sandboxed
+provisioning that installs a new distribution keeps working. The legitimate writer of all
+of them is the installer or the gateway's own updater, which runs in the gateway process
+and is never wrapped, so the seal costs it nothing. They ride the same read-only floor as
+the install-root seal: not liftable by `extra_visible_dirs`, and an operator write
+exception that holds the venv is refused for holding them. Stated residual: a BRAND-NEW
+`.pth` or `sitecustomize` written into a `site-packages` that stays writable for
+provisioning is not covered by a per-file seal; closing that needs the installer to write
+new distributions into a separate prefix the gateway adds to its path so the live
+`site-packages` can be sealed whole.
 
 Hides credential paths from kiro-cli subprocess tree using platform-native isolation:
 

@@ -732,6 +732,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _CGROUP_AGENTS_SLICE,
         _IN_SANDBOX_LEVEL_VAR,
         _IN_SANDBOX_MARKER,
+        _LAUNCHER_NAME,
         _PACKAGED_INSTALL_DIR_NAMES,
         _POD_OS_HOME_GRANT_STORE_LEAVES,
         _POD_OS_HOME_MASKED_SUBLEAVES,
@@ -752,6 +753,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _clamp_sandbox_mode,
         _clamp_sandbox_mode_to_floor,
         _crew_home_alias_roots,
+        _existing_pth_files,
         _floor_mandates_sandbox,
         _gateway_package_dir,
         _governance_sandbox_floor,
@@ -768,6 +770,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _resolved_install_root_targets,
         _resolved_kiro_agents_targets,
         _resolved_mate_ledger_targets,
+        _resolved_startup_surface_targets,
         _resolves_to,
         _sandbox_policy,
         app_backend_secret_mask_targets,
@@ -782,6 +785,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         effective_sandbox_mode,
         enterprise_policy_cache_view,
         install_root_targets_for,
+        startup_surface_targets_for,
         warn_readonly_layer_unenforced,
     )
     from kiro_crew.sandbox_unavailable import (  # noqa: F401

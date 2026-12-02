@@ -95,9 +95,13 @@ def install_root_targets_for(package_dir: str) -> list[str]:
     the rest of the environment (its ``bin`` scripts, ``pyvenv.cfg``, other
     distributions, ``.pth`` files) stay writable to the child: sandboxed provisioning
     steps (an optional extra, an app's Python build) install into that same
-    ``site-packages``, so sealing it would break them. A child can therefore still
-    change what the interpreter loads at start-up through those paths; this seal covers
-    the package directory only.
+    ``site-packages``, so sealing it would break them. The individual start-up files in
+    that environment that the interpreter reads or runs at the start of its next run --
+    ``pyvenv.cfg``, the ``*.pth`` files, ``sitecustomize``/``usercustomize``, and the
+    ``bin`` entry script -- are sealed file-by-file by
+    :func:`startup_surface_targets_for` instead, so those paths are read-only to the
+    child while the directory around them stays writable for provisioning; this seal
+    covers the package directory only.
 
     An editable or from-source checkout (``pip install -e``, ``install.sh``, a Dev Fleet
     worktree) imports from a source tree, never directly from such a directory, and returns
@@ -215,6 +219,124 @@ def _resolved_install_root_targets() -> list[str]:
 def _gateway_package_dir() -> str:
     """The directory the running gateway imports ``kiro_crew`` from."""
     return os.path.dirname(os.path.abspath(_kiro_crew_pkg.__file__ or ""))
+
+
+#: The console-script name the gateway's launcher runs: the venv ``bin`` entry script
+#: and the ``~/.local/bin`` launcher share it.
+_LAUNCHER_NAME: str = "kirocrew"
+
+
+def startup_surface_targets_for(
+    prefix: str,
+    executable: str,
+    site_dirs: tuple[str, ...],
+    local_bin: str,
+) -> list[str]:
+    """The gateway's start-up files to seal read-only for every sandboxed child.
+
+    These are the files the gateway's own interpreter reads or runs at the start of its
+    next run, so the process that owns them is the gateway and its updater, never a
+    sandboxed child:
+
+    * ``<prefix>/pyvenv.cfg`` -- read at interpreter start to locate the base
+      interpreter and prefix;
+    * every ``*.pth`` already present in a ``site-packages`` on the path -- the ``site``
+      module runs any ``import`` line in them at start;
+    * ``sitecustomize.py`` / ``usercustomize.py`` already present there -- auto-imported
+      by ``site`` at start;
+    * the venv ``bin`` entry script ``<bin>/kirocrew`` -- the launcher the user and the
+      service run;
+    * ``~/.local/bin/kirocrew`` and, when it is a symlink, its target -- the launcher on
+      ``PATH``.
+
+    Adding a NEW distribution to ``site-packages`` stays writable: the seal lists the
+    start-up files themselves, not the directories that hold them, so sandboxed
+    provisioning that installs a package still works (see :func:`install_root_targets_for`
+    for the companion package-directory seal).
+
+    Only paths that EXIST now: an absent file cannot be bind-mounted read-only, and the
+    seal is a file-by-file floor. Lexical only, so it never stats here; the resolver
+    (:func:`_resolved_startup_surface_targets`) adds the canonical spelling and the
+    existence check. Returns the lexical spellings in a stable order.
+    """
+    bin_dir = os.path.dirname(os.path.abspath(executable))
+    targets: list[str] = [os.path.normpath(os.path.join(prefix, "pyvenv.cfg"))]
+    for site_dir in site_dirs:
+        if not site_dir:
+            continue
+        targets.append(os.path.normpath(os.path.join(site_dir, "sitecustomize.py")))
+        targets.append(os.path.normpath(os.path.join(site_dir, "usercustomize.py")))
+    targets.append(os.path.normpath(os.path.join(bin_dir, _LAUNCHER_NAME)))
+    if local_bin:
+        targets.append(os.path.normpath(os.path.join(local_bin, _LAUNCHER_NAME)))
+    return list(dict.fromkeys(targets))
+
+
+def _existing_pth_files(site_dirs: tuple[str, ...]) -> list[str]:
+    """Every ``*.pth`` file that exists now in *site_dirs*, both spellings."""
+    found: list[str] = []
+    for site_dir in site_dirs:
+        if not site_dir:
+            continue
+        try:
+            names = sorted(os.listdir(site_dir))
+        except OSError:
+            continue
+        for name in names:
+            if not name.endswith(".pth"):
+                continue
+            path = os.path.normpath(os.path.join(site_dir, name))
+            found.append(path)
+    return found
+
+
+@functools.lru_cache(maxsize=1)
+def _resolved_startup_surface_targets() -> tuple[str, ...]:
+    """The running gateway's start-up files, each sealed read-only for every sandboxed
+    child, in both spellings and only where the file exists now.
+
+    Computed once per process: the gateway's interpreter and launcher do not move under
+    a running gateway, and caching keeps the ``listdir`` and ``realpath`` calls off every
+    later spawn. Never raises.
+    """
+    import site
+    import sys
+
+    try:
+        prefix = sys.prefix
+        executable = sys.executable or ""
+        site_dirs: list[str] = []
+        try:
+            site_dirs.extend(site.getsitepackages())
+        except Exception:
+            pass
+        user_site = site.getusersitepackages() if hasattr(site, "getusersitepackages") else ""
+        if isinstance(user_site, str) and user_site:
+            site_dirs.append(user_site)
+        site_dirs = list(dict.fromkeys(os.path.normpath(d) for d in site_dirs if d))
+        local_bin = os.path.join(os.path.expanduser("~"), ".local", "bin")
+    except Exception:
+        return ()
+
+    lexical = startup_surface_targets_for(
+        prefix, executable, tuple(site_dirs), local_bin
+    ) + _existing_pth_files(tuple(site_dirs))
+
+    spellings: list[str] = []
+    for target in lexical:
+        try:
+            if not os.path.lexists(target):
+                continue
+        except OSError:
+            continue
+        spellings.append(target)
+        try:
+            real = os.path.realpath(target)
+        except (OSError, ValueError):
+            continue
+        if real != target:
+            spellings.append(real)
+    return tuple(dict.fromkeys(spellings))
 
 
 #: Hidden crew-home leaves one app's OWN backend must read and write.
