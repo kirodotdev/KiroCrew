@@ -537,6 +537,8 @@ def project_subagent_targets(
         return [], ""
     # A person's whole agents folder is counted, not listed.
     untried = () if every_agent else pattern_only[MAX_SUBAGENT_TARGETS:]
+    if refused_out is not None:
+        refused_out.update(pattern_only[MAX_SUBAGENT_TARGETS:], full)
     notice = _notice(parent, missed, overflow, untried, full, whole_folder=every_agent)
     return entries, "\n\n".join(n for n in (*notices, notice) if n)
 
