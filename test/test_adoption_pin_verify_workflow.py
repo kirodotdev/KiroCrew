@@ -13,7 +13,7 @@ properties are pinned:
   ``main`` closes it, a failed lookup files nothing, and a run on any other ref
   writes nothing and logs what it would have done.
 
-Skipped where the POSIX toolchain the step needs is unavailable.
+Skipped where there is no POSIX bash to run the step under.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -90,26 +91,54 @@ def test_every_path_filter_names_a_file_on_disk(pattern: str) -> None:
 # ── Tracking, executed for real ──────────────────────────────────────────────
 
 pytestmark_posix = pytest.mark.skipif(
-    os.name == "nt" or shutil.which("bash") is None or shutil.which("jq") is None,
-    reason="requires a POSIX bash and jq to execute the step script",
+    os.name == "nt" or shutil.which("bash") is None,
+    reason="requires a POSIX bash to execute the step script",
 )
 
-_GH_STUB = """#!/usr/bin/env bash
-printf '%s\\036' "$*" >> "$STUB_CALLS"
-if [ "$1" = "api" ]; then
-  if [ "${STUB_LOOKUP_EXIT:-0}" != "0" ]; then exit "$STUB_LOOKUP_EXIT"; fi
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--jq" ]; then filter="$2"; break; fi
-    shift
-  done
-  jq -r "$filter" < "$STUB_ISSUES"
-  exit $?
-fi
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = "--body-file" ]; then cat "$2" > "$STUB_BODY"; fi
-  shift
-done
-"""
+#: The open-issue selector the step hands ``gh api --jq``.
+_SELECTOR = ".[] | select(.pull_request == null and .title == env.TITLE) | .number"
+
+# A ``gh`` that records each call, answers the lookup from a canned issue list with
+# the step's own ``--jq`` selector, and keeps a copy of any ``--body-file``. The
+# selector runs through the host's ``jq``; a host with none gets a stand-in for
+# that one selector, so the tests run instead of skipping, and any other filter
+# exits 2.
+_GH_STUB = """
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+SELECTOR = {selector!r}
+args = sys.argv[1:]
+with open(os.environ["STUB_CALLS"], "a", encoding="utf-8") as calls:
+    calls.write(" ".join(args) + "\\x1e")
+if args[:1] == ["api"]:
+    code = int(os.environ["STUB_LOOKUP_EXIT"])
+    if code:
+        sys.exit(code)
+    selector = args[args.index("--jq") + 1]
+    with open(os.environ["STUB_ISSUES"], encoding="utf-8") as reply:
+        issues = reply.read()
+    jq = shutil.which("jq")
+    if jq:
+        out = subprocess.run(
+            [jq, "-r", selector], input=issues, capture_output=True, text=True, encoding="utf-8"
+        )
+        sys.stdout.write(out.stdout)
+        sys.stderr.write(out.stderr)
+        sys.exit(out.returncode)
+    if selector != SELECTOR:
+        sys.stderr.write("jq stand-in: unsupported filter: %r\\n" % selector)
+        sys.exit(2)
+    for issue in json.loads(issues):
+        if issue.get("pull_request") is None and issue.get("title") == os.environ["TITLE"]:
+            print(issue["number"])
+    sys.exit(0)
+if "--body-file" in args:
+    shutil.copyfile(args[args.index("--body-file") + 1], os.environ["STUB_BODY"])
+""".format(selector=_SELECTOR)
 
 _LOG = (
     "agent-worlds: ok\n"
@@ -139,8 +168,10 @@ def _run(
     """Run the step with a ``gh`` stub; return its result, every call, and the body posted."""
     stubs = tmp_path / "stubs"
     stubs.mkdir()
+    script = stubs / "gh_stub.py"
+    script.write_text(_GH_STUB, encoding="utf-8")
     gh = stubs / "gh"
-    gh.write_text(_GH_STUB, encoding="utf-8")
+    gh.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{script}" "$@"\n', encoding="utf-8")
     gh.chmod(0o755)
     runner_temp = tmp_path / "runner-temp"
     (runner_temp / "adoption-pin-verify").mkdir(parents=True)
@@ -178,6 +209,10 @@ def _run(
     calls = [record for record in raw.split(_RECORD_SEPARATOR) if record]
     body = body_file.read_text(encoding="utf-8") if body_file.exists() else ""
     return out, calls, body
+
+
+def test_the_jq_stand_in_implements_the_selector_the_step_uses() -> None:
+    assert f"--jq '{_SELECTOR}'" in _step_script()
 
 
 def _lookup_is_by_label(call: str) -> bool:
