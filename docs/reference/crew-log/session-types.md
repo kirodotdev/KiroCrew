@@ -1491,6 +1491,7 @@ the routes still read that cache.
 | `closed_at` | string | optional | The item's committed close stamp, carried by `close`. | |
 | `decided_at` | string | optional | The item's committed decide stamp, carried by `decide`. | |
 | `pending_since` | string | optional | When the item's run of `pending` verdicts began, carried by a `pending` `verdict`. Any other verdict, or an `accept`, clears it. | |
+| `pending_wake_at` | string | optional | When the patrol rechecks the item's acceptance, carried by a `pending` `verdict` that named one. A verdict without it, or an `accept`, clears it. | |
 | `ask` | object | optional | What the item needs from the person, set by `ask`: `{what, why, options: [{label, outcome}], pick, pick_why, written_at}`, `written_at` the store's stamp. `decide` and `close` clear it without logging the field. | |
 | `board_round` | int | optional | The board's committed round, carried by a baseline entry. | |
 | `board_created_at` | string | optional | The board's committed creation stamp, carried by a baseline entry. | |
