@@ -365,6 +365,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     all_injected = spawn_injected + injected
     if all_injected:
         hook_ctx = "\n\n".join(all_injected)
+        if turn._sender_tags:
+            # A prompt hook can echo the message it was given.
+            from kiro_crew.context_assembly.markers import neutralize_sender_tag
+
+            hook_ctx = neutralize_sender_tag(hook_ctx)
         full_message = f"[Hook context]\n{hook_ctx}\n[End hook context]\n\n{full_message}"
         turn.full_message = full_message
 
@@ -382,7 +387,13 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         turn.full_message = full_message
 
     if _interrupted_turn_preamble:
-        full_message = f"{_interrupted_turn_preamble}\n\n{full_message}"
+        _restored_turn = _interrupted_turn_preamble
+        if turn._sender_tags:
+            # It replays the interrupted request as the person typed it.
+            from kiro_crew.context_assembly.markers import neutralize_sender_tag
+
+            _restored_turn = neutralize_sender_tag(_restored_turn)
+        full_message = f"{_restored_turn}\n\n{full_message}"
         turn.full_message = full_message
     if _steer_possibly_delivered and not is_slash:
         # Model input only: dispatch, the mirror legs and the row read the
