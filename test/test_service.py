@@ -746,6 +746,20 @@ class TestLinuxInstallBesideAUserScopeUnit:
             user_fragment=self._FRAGMENT,
             user_unit_file_state=unit_file_state,
         )
+        self._assert_refused_without_sudo(monkeypatch, svc_linux, run)
+
+    @pytest.mark.parametrize("load", ["masked", "not-found"])
+    def test_a_user_unit_still_running_under_another_load_state_refuses(
+        self, monkeypatch, load
+    ):
+        """A gateway kept running after a runtime mask, or after its file was
+        removed and the manager reloaded, holds the lock all the same."""
+        from kiro_crew.service import linux as svc_linux
+
+        run = _fake_systemctl(system=None, user=_RUNNING, user_load=load, user_fragment="")
+        self._assert_refused_without_sudo(monkeypatch, svc_linux, run, fragment=None)
+
+    def _assert_refused_without_sudo(self, monkeypatch, svc_linux, run, fragment=_FRAGMENT):
 
         with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
             self._install(monkeypatch, run)
@@ -756,8 +770,11 @@ class TestLinuxInstallBesideAUserScopeUnit:
         ), run.calls
         assert not svc_linux.UNIT_PATH.exists()
         message = str(exc_info.value)
-        assert self._FRAGMENT in message
-        self._assert_cleanup_named(message)
+        if fragment is None:
+            assert f"systemctl --user mask {SERVICE_NAME}.service" in message
+            return
+        assert fragment in message
+        self._assert_cleanup_named(message, fragment)
 
     @pytest.mark.parametrize(
         "kwargs",
@@ -792,8 +809,13 @@ class TestLinuxInstallBesideAUserScopeUnit:
         [
             pytest.param(
                 "/etc/systemd/user/kirocrew.service",
-                "mv -i /etc/systemd/user/kirocrew.service /home/tester/kirocrew.service.user-unit.bak",
-                id="outside-the-home",
+                "systemctl --user mask kirocrew.service",
+                id="outside-the-home-is-masked-not-moved",
+            ),
+            pytest.param(
+                "/run/user/1000/systemd/transient/kirocrew.service",
+                "systemctl --user mask kirocrew.service",
+                id="transient-is-masked-not-moved",
             ),
             pytest.param(
                 "/home/tester/my units/kirocrew.service",
@@ -820,10 +842,13 @@ class TestLinuxInstallBesideAUserScopeUnit:
 
         lines = [line.strip() for line in str(exc_info.value).splitlines()]
         assert expected_move in lines, lines
+        assert not any(line.startswith("mv") for line in lines if line != expected_move), lines
+        assert not any(line.startswith("sudo") for line in lines), lines
 
-    def test_a_unit_with_no_fragment_path_gets_no_move_line(self, monkeypatch):
+    def test_a_unit_with_no_fragment_path_is_masked_not_moved(self, monkeypatch):
         """Every cleanup line is a command the shell can run as pasted: with
-        nothing to move, no placeholder stands in for the ``mv``."""
+        nothing to move, the account-scoped ``mask`` stands in for the ``mv``,
+        never a placeholder."""
         from kiro_crew.service import linux as svc_linux
 
         run = _fake_systemctl(system=None, user=_RUNNING, user_fragment="")
@@ -835,6 +860,7 @@ class TestLinuxInstallBesideAUserScopeUnit:
         unit = f"{SERVICE_NAME}.service"
         assert f"systemctl --user stop {unit}" in lines
         assert f"systemctl --user disable {unit}" in lines
+        assert f"systemctl --user mask {unit}" in lines
         assert "systemctl --user daemon-reload" in lines
         assert not any(line.startswith("mv") or "<" in line for line in lines), lines
 
@@ -874,9 +900,29 @@ class TestLinuxInstallBesideAUserScopeUnit:
                 id="both-scopes-user-enabled",
             ),
             pytest.param(
-                {"system": _DEAD, "user": _RUNNING, "user_unit_file_state": "disabled"},
+                {"system": _RUNNING, "user": _RUNNING, "user_unit_file_state": "disabled"},
                 True,
                 id="both-scopes-user-running",
+            ),
+            pytest.param(
+                {
+                    "system": _DEAD,
+                    "system_unit_file_state": "enabled",
+                    "user": _DEAD,
+                    "user_unit_file_state": "enabled",
+                },
+                True,
+                id="both-scopes-both-enabled-and-stopped",
+            ),
+            pytest.param(
+                {
+                    "system": _DEAD,
+                    "system_unit_file_state": "disabled",
+                    "user": _DEAD,
+                    "user_unit_file_state": "enabled",
+                },
+                False,
+                id="system-unit-disabled-and-stopped",
             ),
             pytest.param({"system": _RUNNING, "user": None}, False, id="system-only"),
             pytest.param(
@@ -897,10 +943,12 @@ class TestLinuxInstallBesideAUserScopeUnit:
         ],
     )
     def test_the_doctor_note_fires_only_when_both_scopes_hold_our_unit(
-        self, kwargs, fires
+        self, monkeypatch, kwargs, fires
     ):
         from kiro_crew.service import linux as svc_linux
 
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
         run = _fake_systemctl(user_fragment=self._FRAGMENT, **kwargs)
         with (
             patch("kiro_crew.service.linux.subprocess.run", side_effect=run),
@@ -916,6 +964,7 @@ class TestLinuxInstallBesideAUserScopeUnit:
         assert note.startswith(
             f"{SERVICE_NAME}.service is installed in both systemd scopes"
         )
+        assert "`kirocrew service uninstall` removes the system unit" in note
         self._assert_cleanup_named(note)
         headline, *cleanup = note.splitlines()
         assert len(cleanup) == 4 and not any(

@@ -222,6 +222,7 @@ def _fake_systemctl(
     user_id=_UNIT,
     user_load="loaded",
     user_unit_file_state="",
+    system_unit_file_state="",
     system_load="loaded",
     system_id=_UNIT,
     system_fragment=None,
@@ -242,7 +243,8 @@ def _fake_systemctl(
     ``user_load`` / ``system_load`` its ``LoadState`` (``masked`` for a mask, which
     a running unit keeps running under), and ``user_unit_file_state`` the user unit's
     ``UnitFileState`` (``enabled`` for a unit the manager starts at login; left out
-    of the answer when empty). ``system_fragment`` is the ``FragmentPath``
+    of the answer when empty), ``system_unit_file_state`` the system unit's.
+    ``system_fragment`` is the ``FragmentPath``
     reported for the system unit; ``None`` makes it the module's ``UNIT_PATH`` as
     the test left it (the installer's own path), so a test names another location
     only for a unit the installer did not write. ``overrides`` maps a verb to the
@@ -315,8 +317,9 @@ def _fake_systemctl(
                 )
                 if "Started" in props:
                     body += f"ExecMainStartTimestampMonotonic={props['Started']}\n"
-                if user_scope and user_unit_file_state:
-                    body += f"UnitFileState={user_unit_file_state}\n"
+                unit_file_state = user_unit_file_state if user_scope else system_unit_file_state
+                if unit_file_state:
+                    body += f"UnitFileState={unit_file_state}\n"
             return subprocess.CompletedProcess(tokens, 0, body, "")
         if verb == "is-active":
             state = (props or _DEAD)["ActiveState"]

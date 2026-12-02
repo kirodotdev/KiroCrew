@@ -523,30 +523,31 @@ def restart_policy_notes() -> list[str]:
 
 
 def two_scope_unit_note() -> str | None:
-    """One note, for ``kirocrew doctor``, when BOTH scopes hold our unit and the
-    per-user one is enabled or running (:attr:`_UnitState.starts_gateway`): the
-    state `service install` now refuses to create, found on a host where an
-    earlier install created it. The first line names the condition; the lines
-    after it are the cleanup (:func:`user_unit_cleanup`), never run from here.
-    ``None`` when either scope lacks a loaded unit of ours, when the user unit
-    is disabled and stopped, and when the user scope cannot be reached: the
-    system unit alone is the installed state, and a user unit that waits to be
-    started contends with nothing. Both scopes are read with an unprivileged
-    ``show``.
+    """One note, for ``kirocrew doctor``, when BOTH scopes hold a unit of ours
+    that runs a gateway now or will at the next boot
+    (:attr:`_UnitState.starts_gateway` in each): the state `service install` now
+    refuses to create, found on a host where an earlier install created it. The
+    first line names the condition and both ways out; the lines after it are the
+    cleanup of the per-user unit (:func:`user_unit_cleanup`), never run from here.
+    ``None`` when either scope's unit is absent, disabled and stopped, an alias,
+    or unreachable: a unit that waits to be started contends with nothing. Both
+    scopes are read with an unprivileged ``show``.
     """
-    if not system_unit_is_ours():
+    if not _unit_state(user=False).starts_gateway:
         return None
     user_state = _unit_state(user=True)
     if not user_state.starts_gateway:
         return None
     where = f" ({user_state.fragment})" if user_state.fragment else ""
+    when = "at every boot" if user_state.enabled else "now"
     return (
         f"{SERVICE_NAME}.service is installed in both systemd scopes: the system unit "
         f"and this account's own unit{where}, which is {user_state.active} and "
         f"{'enabled' if user_state.enabled else 'not enabled'}. Both start a gateway "
-        f"for the same data home and contend for the gateway lock at every boot. To "
-        f"keep the system service, take the user unit out as this account (not under "
-        f"sudo):\n{user_unit_cleanup(user_state)}"
+        f"for the same data home and contend for the gateway lock {when}. To keep the "
+        f"system service, take the user unit out as this account (not under sudo); to "
+        f"keep the user unit, `kirocrew service uninstall` removes the system unit:\n"
+        f"{user_unit_cleanup(user_state)}"
     )
 
 

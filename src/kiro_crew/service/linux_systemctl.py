@@ -218,7 +218,8 @@ class _UnitState:
     the manager is still retrying) and :attr:`up` (the gateway runs now) differ
     on purpose: a ``203/EXEC`` crash loop is ``running`` but not ``up``.
     ``unit_file`` is the ``UnitFileState``, which says whether the manager will
-    start the unit again on its own (:attr:`enabled`).
+    start the unit again on its own (:attr:`enabled`); empty when the scope did
+    not report the property.
     """
 
     scope: str
@@ -299,13 +300,15 @@ class _UnitState:
 
     @property
     def starts_gateway(self) -> bool:
-        """A LOADED unit of ours that runs a gateway now (:attr:`running`) or will
-        at the next boot or login (:attr:`enabled`): the unit that would contend
-        for the gateway lock with a unit of ours in the other scope. A loaded unit
-        that is disabled and stopped waits to be started and contends with
-        nothing; a mask, an alias and an unreachable scope answer False.
+        """A unit of ours that runs a gateway now (:attr:`running`, under any load
+        state: a unit kept running after a runtime mask or after its file was
+        removed holds the lock all the same) or that a LOADED definition will
+        start at the next boot or login (:attr:`enabled`): the unit that would
+        contend for the gateway lock with a unit of ours in the other scope. A
+        unit that is disabled and stopped waits to be started and contends with
+        nothing; a stopped mask, an alias and an unreachable scope answer False.
         """
-        return self.load == "loaded" and self.ours and (self.running or self.enabled)
+        return self.ours and (self.running or (self.load == "loaded" and self.enabled))
 
     def headline(self) -> str:
         """One line naming the scope and its state — never a bare ``inactive``
@@ -494,7 +497,8 @@ def _unit_remedy(state: _UnitState, what: str) -> str:
 def user_unit_cleanup(state: _UnitState) -> str:
     """The commands that take the per-user unit *state* describes out of the
     account's manager for good, one per line, for the operator to run as that
-    account: stop it, disable it, move its file aside, and reload the manager.
+    account: stop it, disable it, then either move its file aside or mask the
+    name, and reload the manager.
 
     Never run here: `service install` and `kirocrew doctor` only report the unit
     (:attr:`_UnitState.starts_gateway`), because it may be the gateway the operator
@@ -502,22 +506,31 @@ def user_unit_cleanup(state: _UnitState) -> str:
     ``disable`` are two commands, not ``disable --now``: systemd 219, which the
     module docstring commits to, has no ``--now``, and a unit that is running but
     not enabled has no link for ``disable`` to remove, so ``stop`` must be its own
-    step. The file moved is the one the manager LOADED (its ``FragmentPath``),
-    wherever it lies, not a guessed ``~/.config/systemd/user`` path, and it goes
-    to the account's home, outside every unit directory, spelled out rather than
-    as ``~`` (the same reason :func:`linux_install._user_scope_remedy` gives);
-    ``mv -i`` so an earlier backup is never overwritten unasked. Every line is a
-    command and nothing else, because the block is pasted verbatim: both paths go
-    through :func:`shlex.quote`, and a state with no ``FragmentPath`` (nothing to
-    move) gets no ``mv`` line rather than a placeholder the shell would run.
+    step. A unit file under the account's home (the only place Kiro Crew writes a
+    user unit, and where a hand install usually puts one) is moved: the one the
+    manager LOADED (its ``FragmentPath``), to the account's home, outside every
+    unit directory, spelled out rather than as ``~`` (the same reason
+    :func:`linux_install._user_scope_remedy` gives), with ``mv -i`` so an earlier
+    backup is never overwritten unasked. A unit file anywhere else
+    (``/etc/systemd/user``, ``/usr/lib/systemd/user``, a transient unit under
+    ``/run``), or a unit with no ``FragmentPath``, is one the account cannot move
+    and whose global enablement ``systemctl --user disable`` cannot undo, so the
+    account-scoped step is ``systemctl --user mask``: it writes the mask under the
+    account's own unit directory, needs no root, and keeps the manager from
+    starting that name again; the file itself is left where its owner put it. A
+    masked unit is not ``loaded``, so the install then proceeds. Every line is a
+    command and nothing else, because the block is pasted verbatim; both paths go
+    through :func:`shlex.quote`.
     """
     unit = f"{SERVICE_NAME}.service"
     lines = [f"systemctl --user stop {unit}", f"systemctl --user disable {unit}"]
-    if state.fragment:
-        user = _current_user()
-        home = Path(_home_for_user(user) if user else str(Path.home()))
+    user = _current_user()
+    home = Path(_home_for_user(user) if user else str(Path.home()))
+    if state.fragment and Path(state.fragment).is_relative_to(home):
         backup = shlex.quote(str(home / f"{unit}.user-unit.bak"))
         lines.append(f"mv -i {shlex.quote(state.fragment)} {backup}")
+    else:
+        lines.append(f"systemctl --user mask {unit}")
     lines.append("systemctl --user daemon-reload")
     return "\n".join(lines)
 
