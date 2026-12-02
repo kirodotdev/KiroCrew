@@ -3633,10 +3633,11 @@ app-owned slot. `/api/chat/mode` answers an app the same 404 for an unknown slot
 as for one it may not control.
 
 The cron and workflow binders never adopt an app-owned slot found under the key
-they mint (`app_holds_gateway_key`). Linking it would hand the app the job's or
-run's transcript, so the binder stands down and records the refusal under the
-actor that asked for the bind (the gateway, or the to-chat caller) with the
-holder app in its resources, since the holder made no request, and
+they mint (`app_holds_gateway_key`), nor one a script cron opened there (a
+`_created_by` of `cron:<job id>`, `gateway_key_holder`). Linking it would hand
+the holder the job's or run's transcript, so the binder stands down and records
+the refusal under the actor that asked for the bind (the gateway, or the to-chat
+caller) with the holder in its resources, since the holder made no request, and
 `POST /api/crons/{id}/to-chat` answers `409 cron_slot_unavailable`. The run-start
 pre-create (`ensure_cron_slot`) and the transcript prefetches skip such a slot
 before any read, so the one refusal per run is the result injection's. Request

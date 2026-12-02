@@ -1550,7 +1550,9 @@ Two rules give a member caller its shape:
   caller. That sentinel is never written over a claim the line holds (whichever
   path set it: this restore, a revive, a History reopen), so the next restore
   judges the claim again. A cron's `cron:<job id>` stamp names no session and is
-  kept as written.
+  kept as written, except on a slot under a name the gateway gives its own tabs
+  (`cron-`, `workflow-`): no cron's chat route opens one there, so that claim is
+  fenced the same way and the tab stays its job's or run's.
   `authorize_target` refuses a member caller whose key does not match the
   target's `created_by` (`not_creator`, 403) — and this ownership boundary binds
   **even when the global switch is enabled**, so a member never widens to the
