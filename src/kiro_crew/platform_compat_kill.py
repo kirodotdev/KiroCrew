@@ -395,8 +395,9 @@ def terminate_pids_pinned(
     is defense in depth for a shared runtime or another process the caller must
     never end. A call that delivered no SIGTERM returns 0 at once, with no grace
     wait and no SIGKILL. Otherwise it returns the number of distinct identities
-    that either disappeared after SIGTERM or accepted SIGKILL; a survivor for
-    which escalation is refused is not reported as terminated.
+    that either disappeared after SIGTERM (the SIGKILL attempt finding it gone
+    included) or accepted SIGKILL; a survivor for which escalation is refused
+    is not reported as terminated.
     """
     poll_secs = 0.05  # how often the grace re-reads the targets
     protected = {pid for pid in protected_pids if type(pid) is int and pid > 0}
@@ -419,7 +420,8 @@ def terminate_pids_pinned(
     term_sent: set[tuple[int, str]] = set()
     terminated: set[tuple[int, str]] = set()
 
-    def signal_matching(pid: int, start_id: str, sig: int) -> bool:
+    def signal_matching(pid: int, start_id: str, sig: int) -> bool | None:
+        """True when *sig* was delivered, None when the target is gone, False when refused."""
         if not IS_LINUX:
             return False
         # Imported here: a module-level binding would become a name the facade serves.
@@ -427,13 +429,17 @@ def terminate_pids_pinned(
 
         try:
             fd = _process_group_supervisor._pidfd_open(pid)
+        except ProcessLookupError:
+            return None
         except OSError:
             return False
         try:
             if get_process_start_id(pid) != start_id:
-                return False
+                return None
             try:
                 _process_group_supervisor._pidfd_send_signal(fd, sig)
+            except ProcessLookupError:
+                return None
             except OSError:
                 return False
             return True
@@ -442,7 +448,7 @@ def terminate_pids_pinned(
                 os.close(fd)
 
     for pid, start_id in ordered:
-        if signal_matching(pid, start_id, SIGTERM):
+        if signal_matching(pid, start_id, SIGTERM) is True:
             term_sent.add((pid, start_id))
     if not term_sent:
         return 0
@@ -459,7 +465,10 @@ def terminate_pids_pinned(
             if identity in term_sent:
                 terminated.add(identity)
             continue
-        if signal_matching(pid, start_id, SIGKILL):
+        # An exited target its parent has not reaped yet still reads as alive
+        # above; the SIGKILL then finds it gone, which counts as ended after a SIGTERM.
+        killed = signal_matching(pid, start_id, SIGKILL)
+        if killed or (killed is None and identity in term_sent):
             terminated.add(identity)
     return len(terminated)
 
