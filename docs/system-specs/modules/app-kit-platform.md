@@ -9256,9 +9256,12 @@ adopts. A user who never started the release carrying that hook loses nothing.
 moves out of a layout core used to own (outside the app's directory, masked and handed
 back by name) cannot move it from a startup hook: the old location is core's, and only
 the gateway may read it. Such a built-in has one data row in the core-owned table
-`apps/legacy_state_moves.LEGACY_STATE_MOVES` (today only Notes, whose
-`md_notebook_state` moves `md-notebook-staging/` into `apps/md-notebook/data/state/`;
-[md-notebook](md-notebook.md#state-layout)). A row is two callables of the core module
+`apps/legacy_state_moves.LEGACY_STATE_MOVES`: Notes, whose `md_notebook_state` moves
+`md-notebook-staging/` into `apps/md-notebook/data/state/`
+([md-notebook](md-notebook.md#state-layout)), and Research Lab, whose
+`research_lab_state` copies `campaigns.db`, which an earlier built-in kept beside the
+record's `app.json`, into `apps/auto-research/data/` once the built-in that copied it
+from a startup hook has left the wheel (below). A row is two callables of the core module
 that owns the move, `seal()` (run the move under its own safety checks; whether the
 state is now final in `data/`) and `start_refusal()`; no manifest field reads or adds
 one, so an app cannot declare, widen or name a move. The row key is the one place the
@@ -9266,9 +9269,23 @@ adoption machinery names an app, a stated exception rather than a seam: a row ex
 only for a layout core itself created, so the move's code is core's and so is the row
 that binds it to the app, and the built-in cannot declare it in its own package (§ 34),
 which leaves the wheel while an adopted host still needs the move. The key is a literal,
-so both name gates see it: `test_builtin_adoption_pins.py` lists it as its one exception
-and compares the live keys to that list, and `test_core_md_notebook_decoupling.py` lists
-the Notes key with the old layouts it goes with.
+so both name gates see it: `test_builtin_adoption_pins.py` lists the keys as its one
+exception and compares the live keys to that list, and `test_core_md_notebook_decoupling.py`
+and `test_core_auto_research_decoupling.py` list each key with the old layout it goes with.
+
+Research Lab's move is the built-in's own copy: SQLite's online backup (rows still in the
+old `-wal` come along) into an owner-only staging file beside the target, `PRAGMA
+quick_check`, published with a hard link that never replaces a database already there, and
+only then the old file and its sidecars removed. A database already in `data/` is the one
+the app reads, so an old one still beside `app.json` (a removal that did not finish) is
+set aside into `data/` under a `.superseded-<hex>` name with its sidecars, never deleted.
+A link at the old name (an operator's redirection) or a copy that fails (a locked file past
+five seconds, a file that is not a database) leaves everything in place and answers
+`state_move_pending`, so nothing is lost and the next boot tries again. Its
+`start_refusal` never refuses: the app's own backend reads a database left at the old
+name itself. Pinned by `test/test_research_lab_state.py`, through the real APPLY on a
+fixture app as well: without the row such a record stays `skipped` at every boot, and with
+it the database is carried into the adopted record.
 Three callers, each on the former built-in's provenance only, since the move writes
 the built-in's state into the record's `data/`:
 

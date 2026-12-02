@@ -19,8 +19,8 @@ Two properties are pinned:
    scope, and the probes below fail if any of those forms stops being caught.
 2. **No core string names the app.** A path built from ``"auto_research"``, or a
    lookup keyed on the app id ``"auto-research"``, reaches the app as surely as an
-   import does. Docstrings are prose and are not read. The list of strings kept on
-   purpose is empty, and a new one fails here.
+   import does. Docstrings are prose and are not read. The strings kept on purpose are
+   the one stated exception below, and a new one fails here.
 
 If this goes red because core reached for the app, add a generic, app-keyed seam
 the app fills instead. Do not add an exemption.
@@ -41,8 +41,19 @@ APP_PACKAGE = "kiro_crew.apps.builtins.auto_research"
 APP_NAMES = ("auto_research", "auto-research")
 
 #: (path relative to ``src/kiro_crew``, or to the repo root for a script, the
-#: literal): the strings core keeps on purpose. None.
-KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = frozenset()
+#: literal): the strings core keeps on purpose. One stated exception: core's own move of
+#: the campaigns database out of the place an earlier built-in kept it beside
+#: ``app.json`` (``research_lab_state``), and the row key binding that move to the app in
+#: the adoption machinery's table ``apps/legacy_state_moves``, so adoption runs it on the
+#: former built-in's provenance. A layout core itself created, not a capability the app
+#: asks for (app-kit-platform.md § 33, "A legacy state move holds the swap"); both go
+#: once no supported upgrade path can still hold that layout.
+KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("research_lab_state.py", "auto-research"),
+        ("apps/legacy_state_moves.py", "auto-research"),
+    }
+)
 
 
 @pytest.fixture(scope="module")

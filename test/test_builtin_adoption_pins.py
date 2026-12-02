@@ -959,7 +959,7 @@ _ADOPTION_MODULES = (
 #: (app-kit-platform.md § 33, "A legacy state move holds the swap"). A new row fails here
 #: until it is listed with the same reason.
 _STATED_NAME_EXCEPTIONS: dict[str, frozenset[str]] = {
-    "apps/legacy_state_moves.py": frozenset({"md-notebook"}),
+    "apps/legacy_state_moves.py": frozenset({"auto-research", "md-notebook"}),
 }
 
 
