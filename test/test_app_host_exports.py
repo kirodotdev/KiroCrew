@@ -377,6 +377,8 @@ def test_a_sessions_folder_that_cannot_be_opened_is_counted_left_out(
         return real_open(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", _denied)
+    # The stand-in keeps ``dir_fd``, so core's walk probe still counts it as that open.
+    monkeypatch.setattr(os, "supports_dir_fd", {*os.supports_dir_fd, _denied})
     result = _sdk(homes).sessions(cli=True)
     assert sorted(_members(result["path"])) == ["cli/x.json"]
     assert result["leftOut"] == 1
@@ -396,6 +398,8 @@ def test_a_folder_that_cannot_be_listed_is_counted_left_out(granted, homes, monk
         return real_listdir(target)
 
     monkeypatch.setattr(os, "listdir", _unlistable)
+    # The stand-in still lists a descriptor, so core's walk probe still counts it as that list.
+    monkeypatch.setattr(os, "supports_fd", {*os.supports_fd, _unlistable})
     result = _sdk(homes).sessions(cli=True)
     assert sorted(_members(result["path"])) == ["cli/x.json"]
     assert result["leftOut"] == 1 and refused
