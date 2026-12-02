@@ -6278,8 +6278,22 @@ then a count, listed whole or counted (`skills_unlisted`), never a description,
 a path or a body, and no skill is loaded into the caller
 (`mate_capability_catalog.lookup_skills`). A scope that cannot be resolved, or a
 catalog still building, answers `skills_unread` instead of a "no"
-(`test/test_worker_capabilities_skills.py`). No
-prompt names it; its description is deferred like every tool's. The gateway
+(`test/test_worker_capabilities_skills.py`). One
+rule names it, for a skill the user names that the conductor cannot load
+itself: the conductor asks with the skill's name as the `query`, then with one
+word of it when nothing matches. It passes the same `agent` and `backend` it
+will dispatch with: with no `agent` a caller that is not a Bot is answered
+about its own agent, and with no `backend` a Bot is answered for its own
+harness (`worker_capabilities._answer`). When the
+answer shows the worker can load that skill, it writes the name the answer
+lists in the brief (the user's wording when the answer shows no name), passes
+on unchanged what the user said about how to use the skill, and writes none
+of the skill's content. When the skills could not be
+read it asks again once. Otherwise it tells the user what the answer says. It
+never writes a substitute. A Bot's chat carries the rule in `conductor.operating_mode`
+and both conductors read it in goal-conductor's `references/dispatch.md`
+(`test/test_crewmate_prompts.py`). Its description is deferred like every
+tool's. The gateway
 adds nothing to a reply that says something is unavailable; the hand-off note
 above already shows the catalog. Once the catalog
 names the addition the work needs, the conductor raises the card straight away
