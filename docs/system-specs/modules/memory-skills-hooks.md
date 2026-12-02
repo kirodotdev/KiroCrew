@@ -4873,6 +4873,24 @@ next consolidates (`consolidation_env_released`), and its failure count is
 kept, so a session that fails again on its own resumes widening up to the
 ceiling. No span field changes, so nothing is marked consolidated.
 
+A refused start of the shared consolidation session is host-wide, so it also
+starts one wait for the whole process, one base backoff window (15 minutes)
+long (`_shared_session_wait_until`, set in `_call_llm`). Until it ends no pass,
+skill detection or judge tries to acquire that session: each call raises
+`_ConsolidationNotDispatched` at once, and a history pass records its own
+session's environment backoff exactly as a refused start would. Passes queued
+behind the refused start see the wait it began, because acquisition of the
+shared session is serialized. A host-wide refusal therefore costs about one
+background-session start per window, however many sessions wait. Any failure to
+acquire the shared session starts the wait, not only a refused spec: a start
+failure, a missing kiro-cli and a refusal while host memory is critical all
+mean nothing can run there, and the wait is short enough that a transient one
+costs at most one window. A turn the shared session runs to its end (an answer
+`_call_llm` parses or finds unusable) and a Summarize now press
+(`POST /api/memory/consolidate`) end the wait at once.
+A crew member store's pass runs on its own session: it neither starts the wait,
+waits on it, nor ends it with an answer.
+
 ### Cross-Platform
 
 macOS (Apple Silicon and Intel), Linux (x86_64, arm64/Graviton), and Windows supported. All paths use `pathlib.Path`. GGUF model downloaded over sha256-pinned HTTPS from the Kiro Crew CDN. No runtime install step — native llama.cpp libraries are vendored per platform in `_vendor/llama_cpp_libs/` and selected in-process through the `_LIB_PATH_SEAM` module the loader registers in `sys.modules` (`LLAMA_CPP_LIB_PATH` remains the operator's override, never written by the loader) (the old Docker fallback is gone).
