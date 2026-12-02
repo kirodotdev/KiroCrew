@@ -38,13 +38,13 @@ describe('the store switcher line that says who uses a store', () => {
     expect(screen.queryByTestId('memory-store-users-row')).toBeNull()
   })
 
-  it('draws Global memory\'s name and line in the pill as before, from their one merged key', async () => {
+  it('draws Global memory\'s name and line as two sibling spans in the desktop pill', async () => {
     const switcher = mount('')
     const users = await within(switcher).findByTestId('memory-store-users')
     const name = within(switcher).getByTestId('memory-store-name')
-    expect(name).toHaveTextContent(i18nT('memoryPage.global_memory'))
+    expect(name.textContent).toBe(i18nT('memoryPage.global_memory'))
     expect(name).toHaveClass('block', 'truncate', 'px-1')
-    expect(users).toHaveTextContent(i18nT('memoryPage.global_users'))
+    expect(users.textContent).toBe(i18nT('memoryPage.global_users'))
     expect(users).toHaveClass('text-muted', 'truncate')
     expect(name.parentElement).toBe(users.parentElement)
   })
