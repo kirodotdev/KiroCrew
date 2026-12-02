@@ -53,7 +53,7 @@ import { crewWakeQueryKey, wakesCrew } from '../../components/crew/wakesCrew'
 import { type MembersPageRosterView } from './MembersPageRoster'
 import { type MembersPageSidePanelState } from './MembersPageSidePanel'
 import { type MembersPageThreadState } from './MembersPageThread'
-import { memberMemoryDisplay, PROFILE_MEMORY_KEYS, type ProfileCardOpen, type TFn } from './membersPageModel'
+import { memberMemoryDisplay, profileMemoryLabel, type ProfileCardOpen, type TFn } from './membersPageModel'
 import { type MembersPageCrewEditing } from './useMembersPageCrewEditor'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
@@ -754,7 +754,7 @@ export function MembersPageProfileCard({
       descriptionError={profileRegistryQuery.isError}
       goal={profileGoalsQuery.data?.goals[0]?.text ?? ''}
       goalError={profileGoalsQuery.isError}
-      memoryLabel={t(PROFILE_MEMORY_KEYS[memberMemoryDisplay(activeView)])}
+      memoryLabel={profileMemoryLabel(activeView, t)}
       // Only a crewmate's OWN (V2) store has a page to manage; the shared
       // global store is not this crewmate's, so that tile stays a readout.
       onOpenMemory={memberMemoryDisplay(activeView) === 'private' && activeView.memory_store

@@ -72,7 +72,7 @@ describe('CrewWakeSection', () => {
     expect(await screen.findByText('gh-autofix-dispatcher')).toBeTruthy()
     expect(screen.getByText('every 15m')).toBeTruthy()
     expect(screen.getAllByTestId('wake-row')).toHaveLength(1)
-    expect(screen.queryByText('Uses Global Memory V1')).toBeNull()
+    expect(screen.queryByText('Uses Global memory')).toBeNull()
   })
 
   it('shows the empty state when nothing is bound to this crew', async () => {
@@ -86,7 +86,7 @@ describe('CrewWakeSection', () => {
     H.crons.mockResolvedValue({ jobs: [{ ...JOB, member_id: '', agent: 'kirocrew-autofix' }] })
     wrap(<CrewWakeSection crew="kirocrew-autofix" memberId="kirocrew-autofix" isDefaultCrew={false} />)
     expect(await screen.findByText('gh-autofix-dispatcher')).toBeTruthy()
-    expect(screen.getByText('Uses Global Memory V1')).toBeTruthy()
+    expect(screen.getByText('Uses Global memory')).toBeTruthy()
   })
 
   it('keeps legacy sequence attribution without granting private member identity', async () => {
@@ -95,14 +95,14 @@ describe('CrewWakeSection', () => {
     }] })
     wrap(<CrewWakeSection crew="ops-triage" memberId="ops-triage" isDefaultCrew={false} />)
     expect(await screen.findByText('gh-autofix-dispatcher')).toBeTruthy()
-    expect(screen.getByText('Uses Global Memory V1')).toBeTruthy()
+    expect(screen.getByText('Uses Global memory')).toBeTruthy()
   })
 
   it('keeps an unnamed legacy schedule on a configured non-reserved default crew', async () => {
     H.crons.mockResolvedValue({ jobs: [{ ...JOB, member_id: '', agent: '' }] })
     wrap(<CrewWakeSection crew="my-assistant" memberId="my-assistant" isDefaultCrew />)
     expect(await screen.findByText('gh-autofix-dispatcher')).toBeTruthy()
-    expect(screen.getByText('Uses Global Memory V1')).toBeTruthy()
+    expect(screen.getByText('Uses Global memory')).toBeTruthy()
   })
 
   it("claims an agent-less cron for the default crew only", async () => {
