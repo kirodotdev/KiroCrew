@@ -22,6 +22,11 @@ Steps, each a JSON object with an ``op``:
 * ``container`` ``{arrange, title?, children, place?, ...}``  a laid-out container
   (:mod:`kiro_crew.surfaces.canvas_layout`), expanded into ``add`` and ``connect``;
   ``add`` also takes ``place`` in place of ``x``/``y``.
+* ``pattern`` ``{name, place?, text?, id?}``              a copy of a pattern's shapes
+  (:mod:`kiro_crew.surfaces.canvas_patterns`), with ``text`` mapping a shape id in the
+  pattern to its new text.
+
+Shapes in a pattern section are the person's examples: no step may change them.
 
 A batch applies whole or not at all: the first step that cannot apply refuses the
 batch with its index and why, and nothing is written.
@@ -39,7 +44,7 @@ import re
 import secrets
 from typing import Any
 
-from kiro_crew.surfaces import canvas_layout
+from kiro_crew.surfaces import canvas_layout, canvas_patterns
 
 FORMAT_MARK = "kirocanvas"
 
@@ -85,6 +90,9 @@ COLORS = frozenset(
 )
 
 LINES = frozenset({"elbow", "straight", "curve"})
+
+#: The fields that make up a line's look, copied from the line one is ``like``.
+LINE_LOOK = ("color", "swatch", "line", "dashed", "fromEnd", "toEnd")
 
 SIDES = ("top", "right", "bottom", "left")
 
@@ -309,7 +317,10 @@ def _centre_in(box: tuple[float, float, float, float], sec: dict[str, Any]) -> b
 class _Access:
     """Which shapes agents may change, from the surface's access rules."""
 
-    def __init__(self, default: str, rules: list[dict[str, Any]]) -> None:
+    def __init__(
+        self, default: str, rules: list[dict[str, Any]], patterns: frozenset[str] = frozenset()
+    ) -> None:
+        self.patterns = patterns
         self.deny_all = default == "deny"
         wanted = "allow" if self.deny_all else "deny"
         self.sections = {
@@ -342,6 +353,14 @@ class _Access:
         node_id: str | None,
         nodes: list[dict[str, Any]],
     ) -> bool:
+        # A pattern is the person's example: agents read it and copy it, never change it.
+        if node_id is not None and node_id in self.patterns:
+            return False
+        if any(
+            isinstance(n, dict) and n.get("id") in self.patterns and _centre_in(box, n)
+            for n in nodes
+        ):
+            return False
         listed = self._listed(box, node_id, nodes)
         return listed if self.deny_all else not listed
 
@@ -439,14 +458,16 @@ STEP_FIELDS: dict[str, frozenset[str]] = {
             "bold",
             "role",
             "on",
+            "like",
         }
     ),
     "move": frozenset({"op", "id", "x", "y", "w", "h"}),
     "text": frozenset({"op", "id", "text"}),
     "style": frozenset({"op", "id", "color", "kind", "size", "bold"}),
     "delete": frozenset({"op", "id"}),
-    "connect": frozenset({"op", "id", "from", "to", "line", "from_side", "to_side", "aim"}),
+    "connect": frozenset({"op", "id", "from", "to", "line", "from_side", "to_side", "aim", "like"}),
     "unlink": frozenset({"op", "id"}),
+    "pattern": frozenset({"op", "name", "place", "text", "id", "x", "y"}),
 }
 
 
@@ -489,7 +510,11 @@ def apply(
     out = copy.deepcopy(doc)
     nodes: list[dict[str, Any]] = out["nodes"]
     edges: list[dict[str, Any]] = out["edges"]
-    access = _Access(access_default, access_rules or [])
+    access = _Access(
+        access_default,
+        access_rules or [],
+        frozenset(str(s.get("id")) for s in canvas_patterns.sections(nodes)),
+    )
     taken: set[str] = {
         o["id"] for o in [*nodes, *edges] if isinstance(o, dict) and isinstance(o.get("id"), str)
     }
@@ -516,6 +541,8 @@ def apply(
         op = step.get("op")
         if op == "add":
             step = _role(index, step)
+        if op == "add" and "like" in step:
+            step = liked(index, step)
         if op == "add" and "on" in step:
             # On a card's lower right corner, as a stamp sits on a sticky.
             tx, ty, tw, th = _box(node(index, {"id": step["on"]}))
@@ -530,6 +557,14 @@ def apply(
         if op == "add" and "place" in step:
             step = {**step, **_placed(index, step)}
         if op == "add":
+            # A size the step asks for wins over the look's own.
+            if "_look" in step and ("size" in step or "bold" in step):
+                step = {
+                    **step,
+                    "_look": {
+                        k: v for k, v in step["_look"].items() if k not in ("fontSize", "bold")
+                    },
+                }
             kind = step.get("kind", "sticky")
             if kind not in KINDS:
                 raise CanvasOpError(index, f"kind must be one of {', '.join(KINDS)}")
@@ -556,7 +591,9 @@ def apply(
                 **({"label": text} if section else {"text": text}),
                 "shape": kind,
                 "swatch": _color(index, step) or DEFAULT_COLOR.get(kind, "white"),
-                **_ink(kind, _color(index, step)),
+                # A shape drawn like another carries that one's ink, or none for the theme's.
+                **({} if "_look" in step else _ink(kind, _color(index, step))),
+                **(step.get("_look") or {}),
                 **(
                     {}
                     if section
@@ -670,6 +707,14 @@ def apply(
                     **({"layout": step["_layout"]} if "_layout" in step else {}),
                 }
             )
+            like = step.get("like", step.get("_like"))
+            if like is not None:
+                ref = next((e for e in edges if isinstance(e, dict) and e.get("id") == like), None)
+                if ref is None:
+                    raise CanvasOpError(index, f"like names {like!r}, which is not a line")
+                for key in LINE_LOOK:
+                    if key in ref and not (key == "line" and "line" in step):
+                        edges[-1][key] = copy.deepcopy(ref[key])
             taken.add(eid)
             made.append(eid)
         elif op == "unlink":
@@ -678,11 +723,128 @@ def apply(
             if found is None:
                 raise CanvasOpError(index, f"there is no line {line_id!r} on the canvas")
             edges.remove(found)
+        elif op == "pattern":
+            place_pattern(index, step)
         else:
             raise CanvasOpError(
                 index,
-                "op must be one of container, add, move, text, style, delete, connect, unlink",
+                "op must be one of container, pattern, add, move, text, style, delete, "
+                "connect, unlink",
             )
+
+    def liked(index: int, step: dict[str, Any]) -> dict[str, Any]:
+        """An ``add`` step drawn like a shape on the board: that shape's kind, size and
+        look, under whatever the step sets itself."""
+        ref = node(index, {"id": step["like"]})
+        kind = ref.get("shape")
+        if kind not in KINDS or _is_section(ref):
+            raise CanvasOpError(index, "like names a card, not a section")
+        look = {k: ref[k] for k in canvas_layout.LOOK_FIELDS if k in ref}
+        if kind == "text" and "color" in step:
+            look = {**look, **_ink(str(kind), _color(index, step))}
+            look.pop("inkHex", None)
+        out = {
+            "kind": kind,
+            "w": _num(ref.get("width"), 200),
+            "h": _num(ref.get("height"), 120),
+            **({"color": ref["swatch"]} if isinstance(ref.get("swatch"), str) else {}),
+            **{k: v for k, v in step.items() if k != "like"},
+            "_look": look,
+        }
+        return out
+
+    def place_pattern(index: int, step: dict[str, Any]) -> None:
+        """A copy of a pattern's shapes and lines, placed clear of the board, with new text."""
+        name = step.get("name")
+        sec = canvas_patterns.find(out, name) if isinstance(name, str) else None
+        if sec is None:
+            raise CanvasOpError(index, f"there is no pattern {name!r} on this board")
+        shapes = canvas_patterns.contents(out, sec)
+        if not shapes:
+            raise CanvasOpError(index, f"pattern {name!r} is empty")
+        texts = step.get("text", {})
+        if not isinstance(texts, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and len(v) <= MAX_TEXT
+            for k, v in texts.items()
+        ):
+            raise CanvasOpError(index, "text maps a shape id in the pattern to its new text")
+        unknown = sorted(set(texts) - {str(n.get("id")) for n in shapes})
+        if unknown:
+            raise CanvasOpError(
+                index, f"pattern {name!r} has no shape {', '.join(map(repr, unknown))}"
+            )
+        prefix = step.get("id", name)
+        if not isinstance(prefix, str) or not _ID_RE.match(prefix) or len(prefix) > 30:
+            raise CanvasOpError(index, "id is a prefix of 1-30 letters, digits, '-' or '_'")
+        boxes = [_box(n) for n in shapes]
+        x0 = min(b[0] for b in boxes)
+        y0 = min(b[1] for b in boxes)
+        w = max(b[0] + b[2] for b in boxes) - x0
+        h = max(b[1] + b[3] for b in boxes) - y0
+        at_x, at_y = _coord(index, step, "x"), _coord(index, step, "y")
+        if (at_x is None) != (at_y is None):
+            raise CanvasOpError(index, "a pattern takes both x and y, or place")
+        if at_x is not None and at_y is not None:
+            if "place" in step:
+                raise CanvasOpError(index, "a pattern takes x and y, or place, not both")
+            px, py = at_x, at_y
+        else:
+            try:
+                side, anchor = canvas_layout.parse_place(step.get("place"))
+                box = _anchor_box(nodes, anchor, registry()) if anchor else None
+                if anchor and box is None:
+                    raise canvas_layout.LayoutError(
+                        f"place names {anchor!r}, which is not on the canvas"
+                    )
+                px, py = canvas_layout.find_place(_occupied(nodes), w, h, side, box)
+            except canvas_layout.LayoutError as exc:
+                raise CanvasOpError(index, str(exc)) from exc
+        renamed: dict[str, str] = {}
+        k = 0
+        for n in shapes:
+            k += 1
+            made_id = f"{prefix}-{k}"
+            while made_id in taken:
+                k += 1
+                made_id = f"{prefix}-{k}"
+            renamed[str(n.get("id"))] = made_id
+            taken.add(made_id)
+        for n in shapes:
+            new = copy.deepcopy(n)
+            new.pop("layout", None)
+            new.pop("pattern", None)
+            new.pop("locked", None)
+            old = str(n.get("id"))
+            new["id"] = renamed[old]
+            new["x"] = _round(px + _num(n.get("x")) - x0)
+            new["y"] = _round(py + _num(n.get("y")) - y0)
+            if old in texts:
+                new["label" if _is_section(new) else "text"] = texts[old]
+            if not access.writable(_box(new), None, nodes):
+                raise CanvasOpError(
+                    index, "that spot is inside a protected section; agents may not add there"
+                )
+            if _is_section(new):
+                at = next(
+                    (i for i, m in enumerate(nodes) if isinstance(m, dict) and not _is_section(m)),
+                    len(nodes),
+                )
+                nodes.insert(at, new)
+            else:
+                nodes.append(new)
+            made.append(new["id"])
+        for e in list(edges):
+            if not isinstance(e, dict):
+                continue
+            a, b = e.get("fromNode"), e.get("toNode")
+            if a in renamed and b in renamed:
+                line = copy.deepcopy(e)
+                line.pop("layout", None)
+                line["fromNode"], line["toNode"] = renamed[str(a)], renamed[str(b)]
+                line["id"] = _new_id(index, {}, taken, "c")
+                taken.add(line["id"])
+                edges.append(line)
+                made.append(line["id"])
 
     def _placed(index: int, step: dict[str, Any]) -> dict[str, Any]:
         kind = step.get("kind", "sticky")
@@ -719,7 +881,12 @@ def apply(
                     f"container {cid!r} is already on the canvas; adding to an existing container "
                     "is not supported yet, so give the new content its own id"
                 )
-            cid, laid = canvas_layout.build(step, set(taken) | set(registry()), COLORS, KINDS)
+            looks = {
+                str(n["id"]): n for n in nodes if _drawable(n) and isinstance(n.get("id"), str)
+            }
+            cid, laid = canvas_layout.build(
+                step, set(taken) | set(registry()), COLORS, KINDS, looks
+            )
             x0, y0 = canvas_layout.find_place(_occupied(nodes), laid.w, laid.h, side, box)
         except canvas_layout.LayoutError as exc:
             raise CanvasOpError(index, str(exc)) from exc
@@ -746,11 +913,15 @@ def apply(
                         if it.size
                         else {}
                     ),
+                    **({"_look": it.look} if it.look else {}),
                     "_layout": it.layout,
                 },
             )
         placed = {it.id: (x0 + it.x, y0 + it.y, it.w, it.h) for it in laid.items}
         for a, b, lay, line in laid.edges:
+            lay = dict(lay)
+            like_line = lay.pop("like", None)
+            sides = lay.pop("sides", None)
             do(
                 index,
                 {
@@ -758,12 +929,17 @@ def apply(
                     "from": a,
                     "to": b,
                     "_layout": lay,
+                    **({"_like": like_line} if like_line else {}),
                     **(
                         {"line": "straight", "aim": "center"}
                         if line == "spoke"
                         else {
                             **({"line": line} if line else {}),
-                            **_facing(placed.get(a), placed.get(b)),
+                            **(
+                                {"from_side": sides[0], "to_side": sides[1]}
+                                if sides
+                                else _facing(placed.get(a), placed.get(b))
+                            ),
                         }
                     ),
                 },

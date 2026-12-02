@@ -43,6 +43,16 @@ def _text(n: dict[str, Any]) -> str:
     return raw if isinstance(raw, str) else ""
 
 
+def shown_color(n: dict[str, Any]) -> str:
+    """The colour a shape shows. A text box's text is drawn in its ink, the theme's own
+    ink when it has none, which a step writes as black; its swatch is not drawn."""
+    if _kind(n) == "text":
+        ink = n.get("ink")
+        return ink if isinstance(ink, str) else "black"
+    sw = n.get("swatch")
+    return sw if isinstance(sw, str) else "white"
+
+
 def _cut(s: str) -> str:
     s = " / ".join(part.strip() for part in s.splitlines() if part.strip())
     return s if len(s) <= TEXT_LIMIT else s[: TEXT_LIMIT - 1].rstrip() + "…"
@@ -123,6 +133,12 @@ class _Board:
             )
             if parent is not None and parent is not c:
                 parent.subs.append(c)
+        #: A card's caption, by the card's id: laid out as one part with it.
+        self.captions: dict[str, dict[str, Any]] = {}
+        for c in self.containers.values():
+            for n in c.labels:
+                if n["layout"].get("label") == "caption" and isinstance(n["layout"].get("on"), str):
+                    self.captions[n["layout"]["on"]] = n
         for c in self.containers.values():
             c.cards.sort(key=lambda n: n["layout"]["at"])
             c.subs.sort(key=lambda s: s.meta.get("parent_at", 0))
@@ -156,10 +172,15 @@ class _Board:
             c.frame is None and not c.cards and not c.labels and all(self.empty(s) for s in c.subs)
         )
 
+    def card_box(self, n: dict[str, Any]) -> Box:
+        """A card's box, with its caption when it has one."""
+        cap = self.captions.get(str(n.get("id")))
+        return _union([_box(n), _box(cap)]) if cap is not None else _box(n)  # type: ignore[return-value]
+
     def children(self, c: _Container) -> list[tuple[int, str, Box, Any]]:
         """``(at, anchor id, box, card node or sub-container)`` in arrangement order."""
         rows: list[tuple[int, str, Box, Any]] = [
-            (n["layout"]["at"], str(n.get("id")), _box(n), n) for n in c.cards
+            (n["layout"]["at"], str(n.get("id")), self.card_box(n), n) for n in c.cards
         ]
         rows += [(int(s.meta.get("parent_at", 0)), self.anchor(s), self.box(s), s) for s in c.subs]
         rows.sort(key=lambda r: r[0])
@@ -271,10 +292,16 @@ def summarize(
             or c.meta.get("parent") not in board.containers
         ):
             board.judge(c)
+    from kiro_crew.surfaces import canvas_patterns
+
     protected = _protected_sections(board.nodes, access_default, access_rules or [])
     tracked: set[str] = set()
     for c in board.containers.values():
         tracked |= board.members(c)
+    # Pattern sections are examples, listed by name at the end, not board content.
+    pattern_secs = canvas_patterns.sections(board.nodes)
+    in_patterns = {str(n.get("id")) for n in board.nodes if canvas_patterns.inside(n, pattern_secs)}
+    tracked |= in_patterns
 
     stamps: dict[str, list[str]] = {}
     for n in board.nodes:
@@ -287,7 +314,7 @@ def summarize(
         label = "" if kind == "sticky" else f"{kind} "
         marks = stamps.get(str(n.get("id")))
         stamp = f" stamped {' '.join(marks)}" if marks else ""
-        return f"{n.get('id')} {label}\"{_cut(_text(n))}\" ({n.get('swatch', 'white')}){stamp}"
+        return f"{n.get('id')} {label}\"{_cut(_text(n))}\" ({shown_color(n)}){stamp}"
 
     lines: list[str] = []
 
@@ -351,6 +378,8 @@ def summarize(
     for c in board.containers.values():
         parent = c.meta.get("parent")
         if (not isinstance(parent, str) or parent not in board.containers) and not board.empty(c):
+            if board.members(c) <= in_patterns:
+                continue
             tops.append((board.box(c), c.id, c))
     plain_sections = [
         n for n in board.nodes if _kind(n) == "section" and n.get("id") not in tracked
@@ -364,6 +393,7 @@ def summarize(
     every = _union([_box(n) for n in board.nodes])
     if every is None:
         return "board is empty\n"
+    patterns = canvas_patterns.listing(doc)
     lines.append(f"board {int(every[2])} x {int(every[3])}, {total} shapes")
     for i, (b, name, item) in enumerate(tops):
         where = ""
@@ -392,11 +422,16 @@ def summarize(
                 min(refs, key=lambda r: abs(r[0][0] - b[0]) + abs(r[0][1] - b[1])) if refs else None
             )
             lines.append(f"  {card_line(n)}" + (f" {_where(b, near[0], near[1])}" if near else ""))
-    drawn = [e for e in board.edges if not isinstance(e.get("layout"), dict)]
+    drawn = [
+        e
+        for e in board.edges
+        if not isinstance(e.get("layout"), dict) and str(e.get("fromNode")) not in in_patterns
+    ]
     if drawn:
         lines.append(
             "lines  " + "  ".join(f"{e.get('fromNode')}->{e.get('toNode')}" for e in drawn)
         )
+    lines.extend(patterns)
     return "\n".join(lines) + "\n"
 
 
@@ -416,7 +451,8 @@ def shapes_in_full(doc: dict[str, Any], ids: list[str]) -> list[dict[str, Any]]:
                     "w": w,
                     "h": h,
                     "text": _text(n),
-                    "color": n.get("swatch"),
+                    "color": shown_color(n),
+                    **{k: n[k] for k in ("fontSize", "bold") if k in n},
                     **({"layout": n["layout"]} if isinstance(n.get("layout"), dict) else {}),
                 }
             )

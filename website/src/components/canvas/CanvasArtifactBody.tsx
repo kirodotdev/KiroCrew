@@ -46,6 +46,7 @@ import { parseCanvas, serializeCanvas, type Canvas } from './canvasModel'
 import { registerCanvasPending } from './canvasPending'
 import { useCanvasPlayback, type CanvasCamera } from './playback/useCanvasPlayback'
 import { useCanvasSurfaceUi } from './surface/useCanvasSurfaceUi'
+import { usePatternMenu } from './usePatternMenu'
 
 /** How long after the last change a canvas saves. */
 const SAVE_DELAY_MS = 700
@@ -364,6 +365,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     if (timer.current) clearTimeout(timer.current)
     timer.current = setTimeout(() => { void save() }, SAVE_DELAY_MS)
   }, [save, setState])
+  const patterns = usePatternMenu(canvas, onChange)
 
   // Leaving the page saves what is waiting rather than dropping it; closing the
   // tab with a save outstanding asks first.
@@ -543,10 +545,11 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
   return (
     <div className="relative min-h-0 min-w-0 flex-1" data-testid="canvas-artifact-page">
       {confirmDialog}
+      {patterns.dialog}
       <div data-testid="canvas-artifact" className="absolute inset-0 overflow-hidden">
         <CanvasEditor canvas={playback.display ?? canvas} onChange={onChange} readOnly={!editable} epoch={epoch} camera={camera} documentId={artifact.slug}
           imageSrc={imageSrc} uploadImage={artifact.source_path && !artifact.source_copy_only ? undefined : uploadImage}
-          overlay={surface.overlay} extraMenuItems={editable ? surface.menuItems : undefined}
+          overlay={surface.overlay} extraMenuItems={editable ? (at, ids) => [...patterns.menuItems(at, ids), ...surface.menuItems(at, ids)] : undefined}
           hostTools={editable ? surface.hostTools : undefined} aboveDock={editable ? surface.aboveDock : undefined} />
         {playback.layer}
       </div>

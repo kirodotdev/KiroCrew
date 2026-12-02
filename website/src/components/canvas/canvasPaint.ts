@@ -35,6 +35,8 @@ export const STICKER_EDGE_W = 5
 export const stickerShadow = (color: string, width: number) =>
   `0 0 0 ${width}px ${color}, 0 1px 0 ${width}px rgba(31,35,40,.08), 0 7px 16px -2px rgba(31,35,40,.32)`
 export const STICKER_SHADOW = stickerShadow(STICKER_EDGE, STICKER_EDGE_W)
+/** A shape's white edge with no lift: shapes sit flat on the board, as in FigJam. */
+export const stickerRim = (color: string, width: number) => `0 0 0 ${width}px ${color}`
 /** The same edge and lift for an SVG shape (the diamond), which box-shadow cannot follow. */
 export const STICKER_DROP = 'drop-shadow(0 1px 0 rgba(31,35,40,.08)) drop-shadow(0 6px 8px rgba(31,35,40,.28))'
 /** A section's rim: thinner than a sticker's edge, with a hairline so it reads on a light ground. */

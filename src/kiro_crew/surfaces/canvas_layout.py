@@ -167,6 +167,30 @@ class Item:
     size: int | None = None
     bold: bool = False
     role: str | None = None
+    #: The look fields of the shape this card is ``like``, copied onto it as they are.
+    look: dict[str, Any] = field(default_factory=dict)
+
+
+#: The fields that make up a shape's look, copied from the shape a card is ``like``.
+LOOK_FIELDS = (
+    "hex",
+    "fill",
+    "weight",
+    "border",
+    "borderColor",
+    "borderHex",
+    "ink",
+    "inkHex",
+    "fontSize",
+    "bold",
+    "strike",
+    "align",
+)
+
+
+def _up(v: float) -> int:
+    """*v* rounded up to the grid, so a card the size of a hand-drawn one stays on it."""
+    return max(GRID, int(math.ceil(v / GRID) * GRID))
 
 
 @dataclass
@@ -409,7 +433,15 @@ def radial_slots(n: int) -> list[tuple[int, int]]:
 
 
 class _Builder:
-    def __init__(self, taken: set[str], colors: frozenset[str], kinds: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        taken: set[str],
+        colors: frozenset[str],
+        kinds: tuple[str, ...],
+        looks: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        #: Shapes on the board a card may look like, by id.
+        self.looks = looks or {}
         self.taken = taken
         self.colors = colors
         self.kinds = kinds
@@ -448,6 +480,8 @@ class _Builder:
         text = spec.get("text", "")
         if not isinstance(text, str) or len(text) > 4000:
             raise LayoutError("a card's text must be a string of at most 4000 characters")
+        if spec.get("like") is not None:
+            return self._like(spec, text, cid, at)
         role = spec.get("role")
         if role is not None and role not in ROLES:
             raise LayoutError(f"a card's role must be one of {', '.join(ROLES)}")
@@ -469,16 +503,60 @@ class _Builder:
             h=h,
             text=text,
             color=self.color(spec.get("color"), default),
-            layout={"in": cid, "at": at},
+            layout={"in": cid, "at": at, **({"role": role} if role else {})},
             size=ROLES[role][1] if role else None,
             bold=ROLES[role][2] if role else False,
             role=role,
         )
 
+    def _like(self, spec: dict[str, Any], text: str, cid: str, at: int) -> Item:
+        """A card drawn like a shape on the board: its kind, size and whole look, new text."""
+        ref = spec["like"]
+        node = self.looks.get(ref) if isinstance(ref, str) else None
+        if node is None:
+            raise LayoutError(f"like names {ref!r}, which is not a shape on the board")
+        kind = node.get("shape")
+        if kind not in self.kinds or kind == "section":
+            raise LayoutError(f"like names {ref!r}, a section; a card is like a card")
+        w = float(node.get("width") or 200)
+        h = float(node.get("height") or 120)
+        example = node.get("text") if isinstance(node.get("text"), str) else ""
+        if kind == "text" and example and len(text) > len(example):
+            # Longer text than the example's wraps onto more lines of the same width.
+            h *= len(text) / len(example)
+        color = spec.get("color", node.get("swatch") or "white")
+        return Item(
+            id=self.new_id(spec.get("id"), f"{cid}-{at + 1}"),
+            kind=str(kind),
+            x=0,
+            y=0,
+            w=_up(w),
+            h=_up(h),
+            text=text,
+            color=self.color(color, "white"),
+            layout={"in": cid, "at": at, "like": ref},
+            look={k: node[k] for k in LOOK_FIELDS if k in node},
+        )
+
     def card_laid(self, spec: Any, cid: str, at: int, card_color: str) -> Laid:
-        """A card as a laid-out part, with the stamp its step asks for on its corner."""
+        """A card as a laid-out part, with the stamp its step asks for on its corner and
+        the caption it asks for close under it."""
         it = self.card(spec, cid, at, card_color)
         part = Laid(it.w, it.h, [it], [], it.id)
+        caption = spec.get("caption") if isinstance(spec, dict) else None
+        if caption is not None:
+            cap_spec = {"text": caption} if isinstance(caption, str) else caption
+            if not isinstance(cap_spec, dict) or not isinstance(cap_spec.get("text"), str):
+                raise LayoutError("a caption is text, or {text, like}")
+            if "like" not in cap_spec:
+                cap_spec = {**cap_spec, "role": "note"}
+            cap = self.card(cap_spec, cid, at, card_color)
+            cap.id = self.new_id(None, f"{it.id}-caption")
+            cap.layout = {"in": cid, "label": "caption", "on": it.id}
+            cap.y = _up(it.h + GRID / 2)
+            part.items.append(cap)
+            part.w = max(part.w, cap.w)
+            part.h = cap.y + cap.h
         stamp = spec.get("stamp") if isinstance(spec, dict) else None
         if stamp is not None:
             if not isinstance(stamp, str) or not stamp or len(stamp) > 8:
@@ -550,6 +628,13 @@ class _Builder:
                 spec, arrange, children, cid, card_color, depth, meta, stack, inner, in_frame
             )
         laid.anchor = next((it.id for it in laid.items if "label" not in it.layout), cid)
+        line_like = spec.get("lines_like")
+        if line_like is not None:
+            if not isinstance(line_like, str):
+                raise LayoutError("lines_like names a line on the board")
+            for _a, _b, lay, _style in laid.edges:
+                if lay.get("in") == cid:
+                    lay["like"] = line_like
         if spec.get("heading") is not None:
             if title is not None:
                 raise LayoutError(
@@ -651,7 +736,8 @@ class _Builder:
                 for (_x, y), (_w, ch) in zip(offs, sizes):
                     tallest[y] = max(tallest.get(y, 0.0), ch)
                 for p, (_x, y) in zip(parts, offs):
-                    if p.items[0].kind == "sticky":
+                    captioned = any(i.layout.get("label") == "caption" for i in p.items)
+                    if p.items[0].kind == "sticky" and not captioned:
                         grow = tallest[y] - p.items[0].h
                         p.items[0].h = p.h = tallest[y]
                         for st in p.items[1:]:
@@ -773,11 +859,13 @@ class _Builder:
             out.edges.extend(n.edges)
             out.registry.update(n.registry)
             if under[i] >= 0:
+                # A tree's lines leave each node on the side the tree grows toward.
+                sides = {"right": ["right", "left"], "down": ["bottom", "top"]}.get(direction)
                 out.edges.append(
                     (
                         node_ids[under[i]],
                         n.anchor,
-                        {"in": cid},
+                        {"in": cid, **({"sides": sides} if sides else {})},
                         "spoke" if direction == "radial" else None,
                     )
                 )
@@ -898,10 +986,17 @@ def head_record(laid: Laid, cid: str) -> dict[str, Any]:
 
 
 def build(
-    spec: dict[str, Any], taken: set[str], colors: frozenset[str], kinds: tuple[str, ...]
+    spec: dict[str, Any],
+    taken: set[str],
+    colors: frozenset[str],
+    kinds: tuple[str, ...],
+    looks: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[str, Laid]:
-    """Lay out a top-level container step, at its own corner; *taken* gains its ids."""
-    b = _Builder(taken, colors, kinds)
+    """Lay out a top-level container step, at its own corner; *taken* gains its ids.
+
+    *looks* are the board's shapes by id, for cards that say ``like``.
+    """
+    b = _Builder(taken, colors, kinds, looks)
     cid = b.new_id(spec.get("id"), "c")
     laid = b.container(spec, cid, DEFAULT_CARD, 0)
     head_record(laid, cid)["parent"] = None
@@ -912,13 +1007,16 @@ def build(
 
 Box = tuple[float, float, float, float]
 
-SIDES = ("right-of", "left-of", "below", "above")
+SIDES = ("right-of", "left-of", "below", "above", "under")
 
 
 def placement_candidates(anchor: Box, w: float, h: float, side: str) -> list[tuple[float, float]]:
     """Positions along one side of *anchor*, nearest first, then further out."""
     ax, ay, aw, ah = anchor
     out: list[tuple[float, float]] = []
+    if side == "under":
+        # Close under the anchor, left edges lined up, as a caption sits under a box.
+        return [(ax, ay + ah + GRID * (1 + k)) for k in range(40)]
     for ring in range(12):
         step = CONTAINER_GAP + ring * CONTAINER_GAP
         for slide in range(0, 40):
@@ -957,7 +1055,8 @@ def find_place(
     for side in sides:
         for x, y in placement_candidates(anchor, w, h, side):
             box = (snap(x), snap(y), w, h)
-            if not any(_overlap(box, o, CONTAINER_GAP / 2 - 1) for o in occupied):
+            margin = GRID / 2 - 1 if side == "under" else CONTAINER_GAP / 2 - 1
+            if not any(_overlap(box, o, margin) for o in occupied):
                 return int(box[0]), int(box[1])
     raise LayoutError(f"no free space was found for {place!r}")
 
@@ -971,6 +1070,7 @@ def parse_place(place: Any) -> tuple[str, str | None]:
     parts = place.split()
     if len(parts) != 2 or parts[0] not in (*SIDES, "near"):
         raise LayoutError(
-            "place is 'right-of <id>', 'left-of <id>', 'below <id>', 'above <id>', 'near <id>' or 'free'"
+            "place is 'right-of <id>', 'left-of <id>', 'below <id>', 'above <id>', "
+            "'under <id>' (close under it), 'near <id>' or 'free'"
         )
     return parts[0], parts[1]

@@ -1146,6 +1146,21 @@ describe('the canvas', () => {
     expect([copy.from, copy.to]).toEqual([latest().shapes[3].id, latest().shapes[5].id])
   })
 
+  it('a section marked as a pattern keeps it through a save, shows a tag, and a pasted copy is plain', () => {
+    const sec: Shape = { id: 'p', kind: 'section', x: 0, y: 0, w: 300, h: 200, text: 'Standup', color: 'smoke', pattern: { name: 'standup', description: 'Yesterday, today, blocked' } }
+    const back = parseCanvas(serializeCanvas({ ...emptyCanvas(), shapes: [sec] }))
+    expect(back.ok && back.canvas.shapes[0].pattern).toEqual({ name: 'standup', description: 'Yesterday, today, blocked' })
+    const exact = parseCanvas(serializeCanvas({ ...emptyCanvas(), shapes: [{ ...sec, pattern: { name: 'form', description: '', mode: 'copy' } }] }))
+    expect(exact.ok && exact.canvas.shapes[0].pattern?.mode).toBe('copy')
+    const bad = parseCanvas(serializeCanvas({ ...emptyCanvas(), shapes: [{ ...sec, pattern: { name: 'Not OK', description: '' } }] }))
+    expect(bad.ok && bad.canvas.shapes[0].pattern).toBeUndefined()
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sec] }} />)
+    expect(screen.getByTestId('section-pattern-tag').textContent).toBe('Pattern')
+    const doc = { ...emptyCanvas(), shapes: [sec] }
+    const { canvas: pasted, ids } = pasteClip(doc, copyShapes(doc, new Set(['p']))!)
+    expect(pasted.shapes.find(s => s.id === ids[0])?.pattern).toBeUndefined()
+  })
+
   it('a section label keeps its on-screen size as you zoom out, and its grab area grows with it', () => {
     expect(labelScale(1)).toBe(1)
     expect(labelScale(2)).toBe(1)

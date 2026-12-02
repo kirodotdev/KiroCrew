@@ -33,7 +33,7 @@ import CanvasContextMenu, { type ExtraMenuItem, type MenuAction } from './Canvas
 import { newShapeStyle, sharedGroup, sharedStyle, withDefault, type StyleGroup } from './canvasDefaults'
 import type { CanvasCamera } from './playback/useCanvasPlayback'
 import {
-  ACTIVE_STICKER, FLOAT_SHADOW, NOTE_DROP, TAPE, TAPE_SHADOW, noteClip, noteFold, LABEL_ORIGIN, SECTION_RIM, STICKER_DROP, STICKER_EDGE, TAG_SHADOW, solidBorder, stickerShadow,
+  ACTIVE_STICKER, FLOAT_SHADOW, NOTE_DROP, TAPE, TAPE_SHADOW, noteClip, noteFold, LABEL_ORIGIN, SECTION_RIM, STICKER_EDGE, TAG_SHADOW, solidBorder, stickerRim,
 } from './canvasPaint'
 import { CANVAS_CLIPBOARD_TYPE, clipForCanvas, copyShapes, pasteClip, restack, setLocked, unlockAll, type CanvasClip } from './canvasEditing'
 import ConnectorLabel, { clearOfLabel, labelSize, routeMidpoint } from './ConnectorLabel'
@@ -171,7 +171,7 @@ export function noteTilt(id: string): number {
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0
   return Math.round(((((h % 61) + 61) % 61) / 10 - 3) * 10) / 10
 }
-const RECT_RADIUS = 16
+const RECT_RADIUS = 8
 /** A section's corner radius, in canvas units. */
 const SECTION_RADIUS = 14
 
@@ -1788,6 +1788,13 @@ function SectionView({ shape: s, editing, zoom, nested, onText, onEndEdit }: { s
         />
       ) : (
         <div style={{ ...title, textOverflow: 'ellipsis' }}>
+          {/* A pattern is the person's example for the board's agents to follow. */}
+          {s.pattern && (
+            <span data-testid="section-pattern-tag" title={s.pattern.description || s.pattern.name}
+              style={{ marginRight: 6, padding: '1px 6px', borderRadius: 6, fontSize: 11, fontWeight: 600, background: SWATCH_STYLE.violet.fill, color: SWATCH_STYLE.violet.ink }}>
+              {t('components.canvasSurface.pattern_tag')}
+            </span>
+          )}
           {s.text || <span style={{ opacity: 0.45 }}>{t('components.canvas.section_placeholder')}</span>}
         </div>
       )}
@@ -1825,7 +1832,7 @@ function ShapeView({ shape: s, editing, zoom, nested, onText, onEndEdit, onEmpha
   const box: CSSProperties = { position: 'absolute', left: s.x, top: s.y, width: s.w, height: s.h, display: 'flex', isolation: 'isolate' }
   // A sticker carries its white edge and lift as box-shadow; an outlined shape its border.
   const paint = (radius: number | string): CSSProperties => (look.sticker
-    ? { background: s.kind === 'sticky' ? sw.paper : look.fill, borderRadius: radius, boxShadow: stickerShadow(look.edge, look.edgeWidth) }
+    ? { background: s.kind === 'sticky' ? sw.paper : look.fill, borderRadius: radius, boxShadow: stickerRim(look.edge, look.edgeWidth) }
     : { background: look.fill, border: outline, borderRadius: radius })
   // A sticky's paper is drawn by its own layers below; its box only carries the
   // lift, which follows the folded outline, and the tilt, dropped while typing.
@@ -1857,7 +1864,7 @@ function ShapeView({ shape: s, editing, zoom, nested, onText, onEndEdit, onEmpha
         // A sticker diamond's white edge is a stroke twice the edge wide, painted
         // under the fill, so only its outer half shows.
         // Sized to the shape's own box, so its units are canvas units with no viewBox.
-        <svg width={s.w} height={s.h} style={{ position: 'absolute', inset: 0, overflow: 'visible', filter: look.sticker ? STICKER_DROP : undefined }} aria-hidden>
+        <svg width={s.w} height={s.h} style={{ position: 'absolute', inset: 0, overflow: 'visible', }} aria-hidden>
           <polygon
             points={`${s.w / 2},${look.width} ${s.w - look.width},${s.h / 2} ${s.w / 2},${s.h - look.width} ${look.width},${s.h / 2}`}
             fill={look.fill} strokeLinejoin="round"

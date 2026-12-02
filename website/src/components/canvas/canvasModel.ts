@@ -91,6 +91,28 @@ export interface Shape {
   file?: string
   /** An image only: its text description. */
   alt?: string
+  /** A section only: marks what is inside it as an example the board's agents follow. */
+  pattern?: SectionPattern
+}
+
+/** A section marked as a pattern: a name agents ask for it by, and what it is for. */
+/** How agents use a pattern: work its thinking into new content, or copy it as it is. */
+export type PatternMode = 'follow' | 'copy'
+export interface SectionPattern { name: string; description: string; mode?: PatternMode }
+
+/** Lowercase letters, digits and hyphens, as agents name a pattern. */
+export const PATTERN_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/
+
+/** A pattern name from free text: "Issue triage!" becomes "issue-triage". */
+export const patternName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
+
+/** A stored pattern, kept only on a section and only when its name is well formed. */
+export function patternOf(kind: ShapeKind, v: unknown): { pattern?: SectionPattern } {
+  if (kind !== 'section' || !v || typeof v !== 'object') return {}
+  const o = v as Record<string, unknown>
+  if (typeof o.name !== 'string' || !PATTERN_NAME.test(o.name)) return {}
+  const description = typeof o.description === 'string' ? o.description : ''
+  return { pattern: { name: o.name, description, ...(o.mode === 'copy' ? { mode: 'copy' as const } : {}) } }
 }
 
 /** Where a kind's text lines up when nothing says otherwise: shapes centre it, as in FigJam. */

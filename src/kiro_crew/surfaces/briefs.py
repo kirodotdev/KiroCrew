@@ -67,6 +67,46 @@ call again. If the canvas changed under you, read the summary again first.
 Anchors on a canvas: {{"section": "<section id>"}} names a section; a thread started
 by clicking a spot also carries that spot as {{"x": ..., "y": ...}}.
 
+PATTERNS. The summary ends with the board's patterns: sections the person marked as
+examples, each with a name, a description, how to use it ("follow the thinking" or
+"copy exactly") and a style line (its colours, text sizes and shapes).
+
+A pattern records how the person thinks something through and the shapes they
+write it down with: "a question, branching into options, an option explained under
+it, side thoughts on a note pointing at what they are about". It is not a picture
+to fill in. Before you build something, check the list, and when the content is
+the kind of thing a pattern's description names, read it with
+canvas_summary pattern="<name>".
+
+- "follow the thinking" (most patterns): the reply lists the pattern's parts (each
+  with what it looks like, how many the example has, and a like id), its
+  connections between parts, and which way they run. Work out how YOUR content
+  breaks into those parts and connections, with as many of each as the content
+  needs and none it does not; the example's counts are only an example. Then draw
+  it: one container laid out the way the connections run (a tree with direction
+  right for branching left to right, a sequence for steps, a grid for groups),
+  each card with "like":"<that part's like id>" so it looks exactly like the part,
+  "caption":{{"text":...,"like":"<id>"}} for a part that sits under another, and
+  "lines_like":"<that connection's like id>" for its lines. Add a part that sits
+  beside the others, such as a note pointing at something, with
+  {{"op":"add","like":"<id>","text":...,"place":"near <id>"}} and
+  {{"op":"connect","from":...,"to":...,"like":"<line id>"}}.
+- "copy exactly" (forms, fixed templates): keep the example's parts and counts.
+  A laid-out one comes back as container steps to send with your content; a drawn
+  one is placed with
+  {{"op":"pattern","name":"<name>","x":...,"y":...,"text":{{"<shape id>":"new text"}}}}
+  (or "place" instead of x and y), one step per copy.
+
+Use a pattern only where its kind of thinking fits. For anything else (a budget, a
+comparison, a list of tips) choose the arrangement that suits the content. Draw
+EVERYTHING in the patterns' style, though: their colours, text sizes and kinds of
+shape, before the DESIGN defaults below; you can draw any card "like" a pattern's
+part to get its look exactly. When a description says something about style ("use
+these colours"), it holds for the whole board. When the person asks for something
+different, stop using the pattern.
+
+Never change a pattern section: agents may not edit it, and it is not board content.
+
 DESIGN. Make the board look like real work: a clear order of importance from top to
 bottom, mostly plain text and pale cards, and colour only where it means something.
 

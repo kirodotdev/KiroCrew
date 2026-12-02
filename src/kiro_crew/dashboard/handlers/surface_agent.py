@@ -265,10 +265,13 @@ async def api_surface_agent_canvas(request: web.Request) -> web.Response:
 MAX_FULL_SHAPES = 50
 
 
-def _summarize_canvas(surface_id: str, ids: list[str]) -> dict[str, Any]:
-    """The surface's canvas as a summary, or the named shapes in full. Off the event loop."""
+def _summarize_canvas(surface_id: str, ids: list[str], pattern: str = "") -> dict[str, Any]:
+    """The surface's canvas as a summary, the named shapes in full, or one pattern.
+
+    Off the event loop.
+    """
     from kiro_crew.artifacts import ArtifactNotFoundError, get_default_store
-    from kiro_crew.surfaces import canvas_ops, canvas_summary
+    from kiro_crew.surfaces import canvas_ops, canvas_patterns, canvas_summary
 
     record = surfaces.read(surface_id)
     target = record.target or {}
@@ -283,6 +286,11 @@ def _summarize_canvas(surface_id: str, ids: list[str]) -> dict[str, Any]:
         doc = canvas_ops.parse(art.content)
     except ValueError as exc:
         raise _Refused(409, "unreadable_canvas", str(exc)) from exc
+    if pattern:
+        found = canvas_patterns.detail(doc, pattern)
+        if found is None:
+            raise _Refused(404, "no_pattern", f"there is no pattern {pattern!r} on this board")
+        return {"slug": slug, "pattern": found}
     if ids:
         return {"slug": slug, "shapes": canvas_summary.shapes_in_full(doc, ids)}
     text = canvas_summary.summarize(
@@ -299,7 +307,8 @@ async def api_surface_agent_canvas_summary(request: web.Request) -> web.Response
         _slot_key, surface_id, _thread_id = await _resolve(request)
         raw = request.query.get("ids", "")
         ids = [i for i in raw.split(",") if i][:MAX_FULL_SHAPES]
-        result = await asyncio.to_thread(_summarize_canvas, surface_id, ids)
+        pattern = request.query.get("pattern", "")[:40]
+        result = await asyncio.to_thread(_summarize_canvas, surface_id, ids, pattern)
     except _Refused as exc:
         return exc.response
     except surfaces.SurfaceError as exc:

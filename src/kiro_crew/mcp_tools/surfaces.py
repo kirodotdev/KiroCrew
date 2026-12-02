@@ -103,12 +103,17 @@ def canvas_summary(name: str, args: dict[str, Any]) -> str:
     if not sk:
         return _NO_IDENTITY
     ids = args.get("ids") or []
+    pattern = args.get("pattern") or ""
     path = "/api/surface/agent/canvas/summary"
-    if ids:
+    if pattern:
+        path += "?pattern=" + quote(pattern, safe="")
+    elif ids:
         path += "?ids=" + quote(",".join(ids), safe=",")
     d = mcp_core._get(path, session_key=sk)
     if d.get("error"):
         return _refusal(d)
+    if pattern:
+        return json.dumps(d.get("pattern", {}), ensure_ascii=False)
     if ids:
         return json.dumps(d.get("shapes", []), ensure_ascii=False)
     return str(d.get("summary", ""))

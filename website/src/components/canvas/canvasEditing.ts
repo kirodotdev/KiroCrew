@@ -79,8 +79,10 @@ export function pasteClip(b: Canvas, clip: CanvasClip, at?: Pt): { canvas: Canva
   const dy = at ? at.y - top : 24
   const idMap = new Map(clip.shapes.map(s => [s.id, newId()]))
   const shapes = clip.shapes.map(s => {
-    const { locked: _l, ...rest } = s
+    // A pasted copy of a pattern is plain content: a board's pattern names stay one each.
+    const { locked: _l, pattern: _p, ...rest } = s
     void _l
+    void _p
     return { ...rest, id: idMap.get(s.id)!, x: Math.round(s.x + dx), y: Math.round(s.y + dy) }
   })
   const connectors = clip.connectors.map(c => ({ ...c, id: newId('c'), from: idMap.get(c.from!)!, to: idMap.get(c.to!)!, route: c.route?.map(p => ({ x: p.x + dx, y: p.y + dy })) }))
