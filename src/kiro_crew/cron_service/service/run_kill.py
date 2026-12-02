@@ -302,8 +302,29 @@ def _spawn_in_flight(self: CronService, session_key: str, *, job_id: str, who: s
     """
     failure = spawn_in_flight(self._sessions, session_key)
     if failure is not None:
-        logger.error("%s: %s -- under %s for cron %s", who, failure, session_key, job_id)
+        # The fence's own refusal is the fence working, not an operator's error.
+        level = logging.WARNING if without_fenced_start(failure) is None else logging.ERROR
+        logger.log(level, "%s: %s -- under %s for cron %s", who, failure, session_key, job_id)
     return failure
+
+
+#: The start past its spawn door that the fence answers itself: refused at
+#: registration and its provider hard-killed there (``SessionAllocation.spawn_in_flight``).
+FENCED_START_REFUSED = (
+    "a cold start under the key was past its spawn door when the run was ended "
+    "(fenced: refused at registration, its provider hard-killed there); not signalled"
+)
+
+
+def without_fenced_start(failure: str | None) -> str | None:
+    """*failure* with every :data:`FENCED_START_REFUSED` part taken out, or None when nothing else is left.
+
+    What a user-facing record says the kill failed of. Every other part stays,
+    including a refusal the allocation path's kill could not confirm.
+    """
+    if failure is None:
+        return None
+    return join_failures(*(part.strip("; ") for part in failure.split(FENCED_START_REFUSED)))
 
 
 async def _reset_and_kill_once(
