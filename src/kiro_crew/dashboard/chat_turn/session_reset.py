@@ -48,6 +48,7 @@ if TYPE_CHECKING:
         cross_surface_withheld,
         slack_publication_withheld,
     )
+    from kiro_crew.dashboard.chat_turn.tool_rows import _note_turn_tool_rows
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 # Retry cadence for a deferred project-change reset or conversation discard
@@ -620,11 +621,14 @@ async def _turn_release_session(turn: _ChatTurn) -> None:
     # clears it. The nested try/finally makes the release unconditional
     # while preserving the reset-then-release ordering.
     try:
+        # Before any await, so no cancel can skip it: a call that returns in a
+        # later turn keeps its rows' session noted.
+        _note_turn_tool_rows(turn)
         if turn._code_channel_turn:
             # Exactly one end per start, on every exit path: the channel's
             # status goes back to ready and subscribers settle the turn.
-            # First in this block and shielded, so a cancel landing in the
-            # cleanup below still lets it finish.
+            # The first await in this block, and shielded, so a cancel landing
+            # in the cleanup below still lets it finish.
             turn._code_channel_turn = False
             try:
                 if turn._stop_reason == STOP_REASON_CANCELLED:
