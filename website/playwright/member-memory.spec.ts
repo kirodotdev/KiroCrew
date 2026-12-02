@@ -702,8 +702,13 @@ for (const lineage of ['V1', 'V2'] as const) {
     await selection.getByRole('button', { name: 'Select all 65 matching memories', exact: true }).click()
     await editor.getByText('1–50 of 65', { exact: true }).scrollIntoViewIfNeeded()
     await expect(editor.getByText('1–65 of 65', { exact: true })).toBeVisible()
-    await expect(editor.getByRole('checkbox', { name: /^Select memory: Contact \d+: / })).toHaveCount(65)
-    for (const box of await editor.getByRole('checkbox', { name: /^Select memory: Contact \d+: / }).all()) await expect(box).toBeChecked()
+    // The list is windowed: only the rows in and near the view are mounted, and each
+    // says it is one of the 65 loaded rows. Every mounted one is selected.
+    const rowBoxes = editor.getByRole('checkbox', { name: /^Select memory: Contact \d+: / })
+    await expect(rowBoxes.first()).toBeVisible()
+    await expect(editor.getByRole('list', { name: 'Memories', exact: true }).locator('li[aria-setsize="65"]').first()).toBeAttached()
+    // One DOM read per try, so a window that moves while measuring cannot strand a locator.
+    await expect.poll(() => rowBoxes.evaluateAll(boxes => boxes.length > 0 && boxes.every(box => (box as HTMLInputElement).checked))).toBe(true)
     const selectedCount = selection.getByText('Selected: 65', { exact: true })
     await expect(selectedCount).toBeVisible()
     await selectedCount.scrollIntoViewIfNeeded()
