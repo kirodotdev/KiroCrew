@@ -12432,7 +12432,10 @@ hand or stopped when the app was switched off, all through the service's
 *, active, stopped_reason=None)` is that call, held to less than the app's own
 `PATCH /api/autonudge/{id}` allows (`apps/chat_slot_nudge_update.py`). It acts only on a
 loop the live view finds the app's own (`_own`: a live slot it owns), never inside
-`nudge_maintenance()`, and raises `ChatSlotRefused` otherwise. `active=False` pauses, and
+`nudge_maintenance()`, and raises `ChatSlotRefused` otherwise. A structured monitor on the
+app's slot is refused with a denial row and left untouched (`None`), as
+`PATCH /api/autonudge/{id}` refuses it: the generic updater does not change one, so the seam
+never reports it paused. `active=False` pauses, and
 only a loop that is still running, marked or not, so a pause of a stopped loop never writes
 over why it stopped (`None`, nothing written): with no marker the service records `manual`;
 a marker of the app's own (1 to 48 of `a-z 0-9 _`, starting with a letter) is stored as
@@ -12452,7 +12455,8 @@ the service writes and refuses when that row cannot be written; the conditions a
 as the service's `precondition`, taken again on the live row under the store's lock, so a
 loop that changed in between is left alone and the chokepoint answers 409. The call
 answers the updated loop, or `None` when nothing was applied. A refused loop, a refusal
-inside `nudge_maintenance()` and a refused revival each write one app-isolation denial row
+inside `nudge_maintenance()`, a structured monitor and a refused revival each write one
+app-isolation denial row
 (`audit_app_slot_denial`, operation `autonudge_update`); a malformed call (`active` not a
 bool, a marker on a revival, a marker outside the grammar) raises `ValueError` and writes
 nothing. Pinned by `test/test_app_chat_slot_sdk_nudge_update.py`.

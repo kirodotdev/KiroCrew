@@ -7,8 +7,9 @@ and the revival of a loop paused by hand or stopped when the app was switched of
 service object is a private name, so this is its public spelling, held to the narrower
 half of what the app's own ``PATCH /api/autonudge/{id}`` allows:
 
-* only a loop on a live slot the app owns (``AppNudges._own``), and never inside
-  ``nudge_maintenance``;
+* only a loop on a live slot the app owns (``AppNudges._own``), never inside
+  ``nudge_maintenance``, and never a structured monitor, which the generic updater
+  leaves unchanged and ``PATCH /api/autonudge/{id}`` refuses the same way;
 * a pause applies only to a loop that is still running, so a pause of a stopped loop
   never writes over why it stopped. It may carry a marker of the app's own, stored as
   ``app:<name>:<marker>``, so it can never read as a stop the host recorded (a bound, a
@@ -43,6 +44,7 @@ _MARKER_RE = re.compile(r"[a-z][a-z0-9_]{0,47}")
 NOT_OWN_LOOP_DENIED = "app does not own this loop"
 NOT_REVIVABLE_DENIED = "app may revive only a loop paused by hand or by its own disable"
 NOT_LIVE_SLOT_DENIED = "app may revive a loop only on its own live slot"
+STRUCTURED_MONITOR_DENIED = "structured monitors must use the monitor update API"
 MAINTENANCE_DENIED = "update is not offered inside nudge_maintenance"
 
 #: The chokepoint's audit operation, which the denial rows name too.
@@ -98,9 +100,10 @@ async def update_own_loop(
     *sdk* is the app's ``ChatSlotSDK``, *service* the live AutoNudge service and
     *owns_loop* the ``AppNudges`` ownership test. Raises ``ChatSlotRefused`` for a loop
     that is not the app's and inside ``nudge_maintenance``, ``ValueError`` for a
-    malformed call. A pause of a loop that has already stopped, marked or not, and a
-    refused revival change nothing and answer ``None``; the refused revival writes one
-    denial row, and so does a refused loop.
+    malformed call. A pause of a loop that has already stopped, marked or not, a
+    structured monitor and a refused revival change nothing and answer ``None``; the
+    monitor and the refused revival each write one denial row, and so does a refused
+    loop.
     """
     from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused, _live
 
@@ -115,6 +118,11 @@ async def update_own_loop(
         sdk._audit_denial(_OPERATION, key, NOT_OWN_LOOP_DENIED)
         raise ChatSlotRefused(f"AutoNudge loop {loop_id!r} is not one of this app's")
 
+    is_monitor = _host("kiro_crew.autonudge_service.model", "is_structured_monitor_loop")
+    if is_monitor(loop):
+        sdk._audit_denial(_OPERATION, key, STRUCTURED_MONITOR_DENIED)
+        return None
+
     reasons = revivable_reasons()
     reason_in = _host("kiro_crew.autonudge_service.model", "reason_in")
 
@@ -125,10 +133,15 @@ async def update_own_loop(
         return bool(sdk.owns(_live(state, getattr(row, "slot_key", None))))
 
     def _still_revivable(row: Any) -> bool:
-        return row.active is not True and _revivable(row) and _on_own_live_slot(row)
+        return (
+            row.active is not True
+            and not is_monitor(row)
+            and _revivable(row)
+            and _on_own_live_slot(row)
+        )
 
     def _still_running(row: Any) -> bool:
-        return row.active is True
+        return row.active is True and not is_monitor(row)
 
     precondition: Callable[[Any], bool] | None = None
     stored: str | None = None
@@ -171,6 +184,7 @@ __all__ = [
     "NOT_LIVE_SLOT_DENIED",
     "NOT_OWN_LOOP_DENIED",
     "NOT_REVIVABLE_DENIED",
+    "STRUCTURED_MONITOR_DENIED",
     "revivable_reasons",
     "stored_marker",
     "update_own_loop",

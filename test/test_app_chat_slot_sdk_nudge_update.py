@@ -30,6 +30,7 @@ from kiro_crew.autonudge import (
     MANUAL_STOP_REASON,
     RUNTIME_BUDGET_REASON,
 )
+from kiro_crew.monitoring.models import MonitorBudgets
 
 APP = "slot-probe"
 OTHER = "slot-other"
@@ -287,6 +288,34 @@ async def test_an_unknown_loop_is_refused(svc, audit):
     with pytest.raises(ChatSlotRefused):
         await _bounded(world.nudges.update("no-such-loop", active=False))
     assert world.audit.denials == [(APP, "autonudge_update", "", update_mod.NOT_OWN_LOOP_DENIED)]
+
+
+@pytest.mark.parametrize("active", [False, True])
+@pytest.mark.asyncio
+async def test_a_structured_monitor_on_the_apps_slot_is_refused_untouched(svc, audit, active):
+    """The generic updater leaves a monitor row unchanged, so the seam never reports it paused."""
+    world = await _world(svc, audit)
+    monitor = await _bounded(
+        world.svc.add_monitor(
+            slot_key=KEY,
+            kind="github_pull_request",
+            target="owner/repo#123",
+            objective="review_ready",
+            cadence_secs=60,
+            budgets=MonitorBudgets(),
+        )
+    )
+    if active:
+        monitor.active = False
+        monitor.stopped_reason = MANUAL_STOP_REASON
+    before = (monitor.active, monitor.stopped_reason)
+    assert await _bounded(world.nudges.update(monitor.id, active=active)) is None
+    row = world.svc.get_by_id(monitor.id)
+    assert (row.active, row.stopped_reason) == before
+    assert world.audit.rows == []
+    assert world.audit.denials == [
+        (APP, "autonudge_update", KEY, update_mod.STRUCTURED_MONITOR_DENIED)
+    ]
 
 
 @pytest.mark.asyncio
