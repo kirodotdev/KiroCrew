@@ -436,8 +436,11 @@ Every channel file, on every platform, also carries `releaseNotes`: the version'
 `CHANGELOG.md` section, which the desktop app shows for a pending update before the
 user installs it. `scripts/feed_release_notes.py` picks the section the way the release
 notes in Settings > About do (`0.4.0-insider.14` reads `## [0.4.0]`) and prints it as
-one JSON string, which is also a YAML double-quoted scalar, so no changelog text can
-break the file. A version with no section, in practice a nightly, gets `""`.
+one ASCII YAML double-quoted scalar on one line, so no changelog text can break the
+file. It is the JSON string form, except that a character past U+FFFF (an emoji) is
+written `\UXXXXXXXX`: JSON's surrogate pair is refused by strict YAML parsers,
+libyaml (Homebrew's livecheck) and go-yaml (yq). A version with no section, in
+practice a nightly, gets `""`.
 
 Every public URL is exactly one of two classes, and the class decides the cache
 policy:
