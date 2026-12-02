@@ -218,6 +218,24 @@ class TestTheGitlinkReadIsGated:
         assert data["nestedRepoDirectories"] == ["clone"]
 
     @pytest.mark.asyncio
+    async def test_an_exhausted_discovery_walk_reads_the_gitlinks_once(
+        self, workspace, monkeypatch
+    ):
+        """An unknown repository top still needs the bounded gitlink read."""
+        from kiro_crew.dashboard import git_repo_touches
+
+        def exhausted(path):
+            raise git_repo_touches.RootWalkLimitReached
+
+        monkeypatch.setattr(git_repo_touches, "find_git_root", exhausted)
+        seen = _stage_reads(monkeypatch)
+        status, data = await _get(workspace)
+        assert status == 200
+        assert len(seen) == 1
+        assert "libs/sub" in data["nestedRepoDirectories"]
+        assert "libs/sub" not in data["paths"]
+
+    @pytest.mark.asyncio
     async def test_a_project_below_the_repository_top_still_finds_its_submodule(self, workspace):
         """``.gitmodules`` sits at the repository's top, above the project."""
         status, data = await _get(workspace / "libs")
