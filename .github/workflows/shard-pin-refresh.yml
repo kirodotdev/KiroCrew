@@ -85,6 +85,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          notice() { printf '::%s::%s\n' notice "$*"; }
           files=(scripts/ci_file_shard_pins.txt scripts/ci_file_shard_weights.txt scripts/ci_file_shard_pins_windows.txt scripts/ci_file_shard_weights_windows.txt)
           if git diff --quiet -- ${files[@]+"${files[@]}"}; then
             echo "No pin file was rewritten; nothing to refresh."
@@ -136,7 +137,7 @@ jobs:
           git commit -q -F "$RUNNER_TEMP/message.txt" -- ${files[@]+"${files[@]}"}
           git push --force origin "$BRANCH"
           if gh pr view "$BRANCH" --json state --jq .state 2>/dev/null | grep -q OPEN; then
-            echo "::notice::The open pull request for $BRANCH is updated. A push with this job's token starts no CI: close and reopen the pull request to test the new head."
+            notice "The open pull request for $BRANCH is updated. A push with this job's token starts no CI: close and reopen the pull request to test the new head."
             exit 0
           fi
           rc=0
@@ -168,4 +169,4 @@ jobs:
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE" --body-file "$note"
           fi
-          echo "::notice::$BRANCH is pushed; open it here: $compare"
+          notice "$BRANCH is pushed; open it here: $compare"

@@ -98,6 +98,7 @@ jobs:
           REGISTRY_REPOSITORY: ${{ secrets.KAS_REGISTRY_REPOSITORY }}
           REGISTRY_REGION: ${{ secrets.KAS_REGISTRY_REGION }}
         run: |
+          err() { printf '::%s::%s\n' error "$*"; }
           set -euo pipefail
           stage="$RUNNER_TEMP/kas"
           mkdir -p "$stage"
@@ -112,7 +113,7 @@ jobs:
           )
           node="${pin#*-node}"
           cdn="$(sed -n 's/^KAS_BUNDLE_DEFAULT_URL = "\(https:\/\/[^"]*\)"$/\1/p' src/kiro_crew/config/sections_agent_fields.py)"
-          [ -n "$cdn" ] || { echo "::error::cannot read KAS_BUNDLE_DEFAULT_URL"; exit 1; }
+          [ -n "$cdn" ] || { err "cannot read KAS_BUNDLE_DEFAULT_URL"; exit 1; }
           # A read token for the engine's package registry, valid for this run only.
           ca=(--domain "$REGISTRY_DOMAIN" --domain-owner "$REGISTRY_OWNER" --region "$REGISTRY_REGION")
           token="$(aws codeartifact get-authorization-token ${ca[@]+"${ca[@]}"} --duration-seconds 3600 \
@@ -127,7 +128,7 @@ jobs:
               "$endpoint" "$endpoint" "${endpoint#https://}" "$token" > "$stage/npmrc"
           )
           engine="${WANT:-$(npm view @kiro/agent version --userconfig "$stage/npmrc")}"
-          [[ "$engine" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected engine version: $engine"; exit 1; }
+          [[ "$engine" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { err "unexpected engine version: $engine"; exit 1; }
           version="$engine-node$node"
           # kas_bundle_publish.py puts manifest.json after every file it lists, so a
           # served manifest is a finished release; a half one is rebuilt (to the same
@@ -176,12 +177,13 @@ jobs:
           AL2_SHA: ${{ steps.plan.outputs.al2_sha }}
           NODE: ${{ steps.plan.outputs.node }}
         run: |
+          err() { printf '::%s::%s\n' error "$*"; }
           set -euo pipefail
           rc=0
           python3 scripts/kas_al2_reuse.py --cdn-base "$CDN" --from-version "$AL2_FROM" \
             --from-sha256 "$AL2_SHA" --node-version "$NODE" --kas-dir "$STAGE/drop" --out "$STAGE/al2" || rc=$?
           if [ "$rc" -eq 3 ]; then
-            echo "::error::This release changes the Node or onnxruntime-node: rebuild the AL2 pieces (KAS AL2 Build) and publish by hand."
+            err "This release changes the Node or onnxruntime-node: rebuild the AL2 pieces (KAS AL2 Build) and publish by hand."
           fi
           exit "$rc"
 
