@@ -1466,7 +1466,12 @@ session's, then any session's), never the turn that just ended; a running turn
 that alone cannot fit stops keeping frames and is marked `truncated`, and its
 action log continues while it fits (at most 5000 events). A write that fails
 (disk full) removes its JPEG and cuts the index back, so the next frame, which
-reuses the number, is kept once the disk recovers. The index is
+reuses the number, is kept once the disk recovers. An eviction does not wait for a
+held file (on Windows, one another program holds open): it skips that turn, which
+stays indexed and counted with `meta.json` removed last so a restart finds it, and a
+later eviction that reaches it removes it once the file is closed. A chat delete
+waits about 3 s for a holder, removes the rest of the turn, and otherwise leaves the
+held turn indexed (and listed under that chat's key) the same way. The index is
 read back from the `meta.json` files on first use; a turn that was running when
 the gateway went away reads as ended at its last frame or event. Deleting a chat
 (`slot_teardown._remove_browser_recordings`) removes the recordings of every

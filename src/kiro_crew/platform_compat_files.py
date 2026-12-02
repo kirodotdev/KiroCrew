@@ -771,7 +771,9 @@ _RMTREE_MAX_ATTEMPTS = 15
 _RMTREE_BACKOFF_SECONDS = 0.2
 
 
-def remove_with_retry(path: str | os.PathLike, *, retry_hint: str) -> None:
+def remove_with_retry(
+    path: str | os.PathLike, *, retry_hint: str, attempts: int | None = None
+) -> None:
     """Remove a file or a directory tree, retrying the Windows sharing-violation window.
 
     On Windows, deleting a file another process holds open raises
@@ -786,12 +788,14 @@ def remove_with_retry(path: str | os.PathLike, *, retry_hint: str) -> None:
     same gate :func:`kiro_crew.atomic_write.replace_with_retry` uses.
 
     When the budget runs out the raised error names the held file, followed by
-    *retry_hint* telling the user what to close before trying again.
+    *retry_hint* telling the user what to close before trying again. *attempts*
+    caps the tries (``None``: about three seconds); ``1`` tries once and never sleeps.
     """
     # atomic_write imports platform_compat, so this import cannot sit at module top.
     from kiro_crew.atomic_write import on_event_loop
 
-    for attempt in range(_RMTREE_MAX_ATTEMPTS):
+    budget = _RMTREE_MAX_ATTEMPTS if attempts is None else attempts
+    for attempt in range(budget):
         try:
             if is_link_or_junction(path):
                 unlink_link_or_junction(path)
@@ -804,7 +808,7 @@ def remove_with_retry(path: str | os.PathLike, *, retry_hint: str) -> None:
             if getattr(exc, "winerror", None) not in _SHARING_VIOLATION_WINERRORS:
                 raise
             held = exc.filename or str(path)
-            if attempt == _RMTREE_MAX_ATTEMPTS - 1 or on_event_loop():
+            if attempt == budget - 1 or on_event_loop():
                 raise PermissionError(
                     exc.errno, f"{held} is held open by another process. {retry_hint}"
                 ) from exc
@@ -812,7 +816,7 @@ def remove_with_retry(path: str | os.PathLike, *, retry_hint: str) -> None:
                 "delete contended at %s; retrying (attempt %d/%d)",
                 held,
                 attempt + 1,
-                _RMTREE_MAX_ATTEMPTS,
+                budget,
             )
             time.sleep(_RMTREE_BACKOFF_SECONDS)
 
