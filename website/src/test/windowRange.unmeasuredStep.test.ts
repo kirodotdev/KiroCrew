@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest'
 
 import type { HeightIndex } from '../hooks/virtualizer/HeightIndex'
-import { FOLLOW_UNMEASURED_STEP, unmeasuredStepStart } from '../hooks/virtualizer/windowRange'
+import { FOLLOW_UNMEASURED_STEP, entryFillSettled, unmeasuredStepStart } from '../hooks/virtualizer/windowRange'
 
 const index = (measured: Iterable<number>) => {
   const set = new Set(measured)
@@ -30,5 +30,31 @@ describe('unmeasuredStepStart', () => {
     expect(unmeasuredStepStart(index([]), 9, { start: 11, end: 21 })).toBe(9)
     expect(unmeasuredStepStart(index([]), 14, { start: 11, end: 21 })).toBe(14)
     expect(unmeasuredStepStart(index([]), 0, { start: 0, end: 0 })).toBe(0)
+  })
+})
+
+describe('entryFillSettled', () => {
+  const all = (a: number, b: number) => Array.from({ length: b - a }, (_, k) => a + k)
+  const laidOut = (h: number) => () => h
+  const notMounted = () => undefined
+
+  it('ends the fill once the window reaches the wanted start and every row in it is measured', () => {
+    expect(entryFillSettled(index(all(11, 21)), 11, { start: 11, end: 21 }, notMounted)).toBe(true)
+    expect(entryFillSettled(index(all(11, 21)), 14, { start: 11, end: 21 }, notMounted)).toBe(true)
+  })
+
+  it('keeps the fill on while rows above are still wanted', () => {
+    expect(entryFillSettled(index(all(0, 21)), 8, { start: 11, end: 21 }, notMounted)).toBe(false)
+  })
+
+  it('keeps the fill on while a row in the window has no real height yet', () => {
+    // Row 12 still has its estimated price, so the window it implies can move.
+    const measured = [11, 13, 14, 15, 16, 17, 18, 19, 20]
+    expect(entryFillSettled(index(measured), 11, { start: 11, end: 21 }, laidOut(80))).toBe(false)
+    expect(entryFillSettled(index(measured), 11, { start: 11, end: 21 }, notMounted)).toBe(false)
+  })
+
+  it('does not wait on an empty row, which is never measured', () => {
+    expect(entryFillSettled(index([11, 13, 14, 15, 16, 17, 18, 19, 20]), 11, { start: 11, end: 21 }, laidOut(0))).toBe(true)
   })
 })

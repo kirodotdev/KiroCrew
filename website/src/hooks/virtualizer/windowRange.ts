@@ -268,8 +268,8 @@ export const LANDING_LEADING_STEPS: readonly number[] = [1, 3]
  *  before the next frame paints, and the recompute that measurement triggers
  *  mounts the next step only while the viewport plus overscan is still short at
  *  the real heights. Rows already measured (a revisit's cached heights) are
- *  never held back, and the cap ends with the first recompute that mounts rows
- *  above without being limited, or when the view leaves the bottom. */
+ *  never held back. The cap ends once the fill settles (entryFillSettled), after
+ *  ENTRY_FILL_MAX_MS, or when the view leaves the bottom. */
 export const FOLLOW_UNMEASURED_STEP = 3
 
 /** The start a recompute that wants `start` may take above `current`: at most
@@ -281,6 +281,28 @@ export function unmeasuredStepStart(idx: HeightIndex, start: number, current: Wi
     if (idx.peekMeasured(i) === undefined && ++unmeasured > FOLLOW_UNMEASURED_STEP) return i + 1
   }
   return start
+}
+
+/** The entry fill ends at the latest this long after a staged entry, so a row
+ *  that never measures (a hidden one) cannot keep the step on. */
+export const ENTRY_FILL_MAX_MS = 3000
+
+/** Whether the fill is done: the committed window already reaches the `start`
+ *  a recompute wants, and every row in it has its real height. A row that is
+ *  mounted but not yet measured still has an estimated price, so the window
+ *  it implies is not final yet. `liveHeight` is a mounted row's laid-out
+ *  height: an empty row (0 px) is never measured, so it does not hold the
+ *  fill open, and a row not in the DOM yet does. */
+export function entryFillSettled(
+  idx: HeightIndex, start: number, committed: WindowRange, liveHeight: (index: number) => number | undefined,
+): boolean {
+  if (start < committed.start) return false
+  for (let i = committed.start; i < committed.end; i++) {
+    if (idx.peekMeasured(i) !== undefined) continue
+    const h = liveHeight(i)
+    if (h === undefined || h > 0) return false
+  }
+  return true
 }
 
 export interface WindowOperations {
@@ -339,10 +361,11 @@ export function useWindowOperations<T>(ctx: {
   const lastRecomputeAtRef = useRef<number>(Number.NEGATIVE_INFINITY)
   const leadingCapRef = useRef<number | null>(null)
   const stageRafRef = useRef<number | null>(null)
-  // True from a staged entry at the bottom until a followed recompute mounts
-  // rows above without being held back by FOLLOW_UNMEASURED_STEP, or a
-  // recompute runs away from the bottom.
+  // True from a staged entry at the bottom until the fill settles (see
+  // entryFillSettled), ENTRY_FILL_MAX_MS passes, or a recompute runs away
+  // from the bottom. Later resizes and width changes then mount at once.
   const entryFillRef = useRef(false)
+  const entryFillAtRef = useRef(0)
 
   // ---- Window recomputation (pure; never touches scrollTop) ----
   //
@@ -404,15 +427,21 @@ export function useWindowOperations<T>(ctx: {
           })
           return
         }
+        if (entryFillRef.current && performance.now() - entryFillAtRef.current > ENTRY_FILL_MAX_MS) entryFillRef.current = false
         if (entryFillRef.current) {
           // Opening at the bottom: mount the rows above a few unmeasured ones
-          // at a time (see FOLLOW_UNMEASURED_STEP). A recompute that adds rows
-          // without being held back ends the phase; one that adds nothing
-          // leaves it on.
-          const prevStart = windowRangeRef.current.start
-          const stepStart = unmeasuredStepStart(idx, next.start, windowRangeRef.current)
-          if (stepStart !== next.start) next = { start: stepStart, end: count }
-          else if (next.start < prevStart || next.start === 0) entryFillRef.current = false
+          // at a time (see FOLLOW_UNMEASURED_STEP), until the fill settles.
+          const committed = windowRangeRef.current
+          let nodes: Map<number, HTMLElement> | null = null
+          const liveHeight = (i: number) => {
+            if (!nodes) {
+              nodes = new Map()
+              for (const [node, index] of elIndexRef.current) nodes.set(index, node as HTMLElement)
+            }
+            return nodes.get(i)?.offsetHeight
+          }
+          if (entryFillSettled(idx, next.start, committed, liveHeight)) entryFillRef.current = false
+          else next = { start: unmeasuredStepStart(idx, next.start, committed), end: count }
         }
       } else {
         entryFillRef.current = false
@@ -493,6 +522,7 @@ export function useWindowOperations<T>(ctx: {
     let step = 0
     leadingCapRef.current = LANDING_LEADING_STEPS[0]
     entryFillRef.current = stickRef.current
+    entryFillAtRef.current = performance.now()
     const nextFrame = (fn: () => void) => {
       stageRafRef.current = requestAnimationFrame(() => {
         stageRafRef.current = requestAnimationFrame(() => { stageRafRef.current = null; fn() })
