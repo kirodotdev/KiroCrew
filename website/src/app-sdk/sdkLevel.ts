@@ -151,4 +151,4 @@
  * app's own folder, granted by three more `permissions.hostData` entries the trust prompt
  * lists; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 40
+export const APP_SDK_LEVEL = 41

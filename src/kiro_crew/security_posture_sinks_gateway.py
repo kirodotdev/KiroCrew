@@ -1210,7 +1210,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "An app's host export archives",
         "apps/host_exports_sdk.py",
         "The archives the gateway builds for an app through `ctx.host_exports` (App Kit seam "
-        "level 40) and writes into the app's own `exports` folder. The data-home snapshot "
+        "level 41) and writes into the app's own `exports` folder. The data-home snapshot "
         "goes through the snapshot format's own egress pass (`snapshot.redacted_bundle_copy`) "
         "under the app's credential policy; each chat or kiro-cli session file is read as "
         "UTF-8 and passed through `redacted_for_app` before it is archived, and a member name "
@@ -1221,7 +1221,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "An app's copy of kiro-cli's conversation tables",
         "apps/host_export_conversations.py",
         "kiro-cli's conversation tables the gateway adds to an app's sessions export through "
-        "`ctx.host_exports` (App Kit seam level 40): two allowlisted tables read read-only "
+        "`ctx.host_exports` (App Kit seam level 41): two allowlisted tables read read-only "
         "into a fresh database, every text cell passed through `redacted_for_app` and bounded "
         "before it is written, under core's own credential-read audit row. A cell the pass "
         "cannot redact, or an audit row that cannot be recorded, drops the tables.",

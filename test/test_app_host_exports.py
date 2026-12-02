@@ -1,4 +1,4 @@
-"""``ctx.host_exports`` (seam level 40): redacted copies the gateway makes into the app's folder.
+"""``ctx.host_exports`` (seam level 41): redacted copies the gateway makes into the app's folder.
 
 What is pinned, per ruling D8 A ("the snapshot is made by the gateway and redacted before it
 is written into the app's data folder"): each export needs its own declared, approved and
@@ -803,7 +803,7 @@ def test_the_install_surfaces_list_the_export_entries(monkeypatch, tmp_path) -> 
     tool = _pin_tool(monkeypatch)
     perms = {**repository_manifest()["permissions"], "hostData": ["export.snapshot"]}
     tree = write_tree(tmp_path / "declared", repository_manifest(permissions=perms))
-    assert tool._seam_level_uses(tree)["app.json permissions.hostData"] == 40
+    assert tool._seam_level_uses(tree)["app.json permissions.hostData"] == 41
     source = "def f(ctx):\n    return ctx.host_exports.snapshot()\n"
     tree = write_tree(tmp_path / "seam", repository_manifest(), {"backend/hooks.py": source})
-    assert tool._seam_level_uses(tree)["ctx.host_exports"] == 40
+    assert tool._seam_level_uses(tree)["ctx.host_exports"] == 41

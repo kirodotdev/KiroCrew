@@ -2715,7 +2715,7 @@ leaves the machine.
 
 ### Host exports (`ctx.host_exports`)
 
-Level 40. Redacted copies of the person's data, made by the Gateway and written into your
+Level 41. Redacted copies of the person's data, made by the Gateway and written into your
 app's own `exports` folder under `ctx.data_dir`. Declare `"export.snapshot"`,
 `"export.sessions"` and, for kiro-cli's conversations, `"export.conversations"` in
 [`permissions.hostData`](manifest-reference.md); `ctx.host_exports` is `None` without one.

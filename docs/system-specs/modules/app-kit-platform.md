@@ -14365,7 +14365,7 @@ a declared permission shown at install. `permissions.hostData` is that shape.
 
 **Declared, shown at install, checked on every call.** `permissions.hostData` is a list of
 entries from the frozen table in `apps/host_data_grants.py`: `awsProfiles.read`,
-`awsProfiles.edit`, `artifacts.read`, and at level 40 `export.snapshot`, `export.sessions` and
+`awsProfiles.edit`, `artifacts.read`, and at level 41 `export.snapshot`, `export.sessions` and
 `export.conversations`. An entry off the table, a repeat, or anything but a
 list of strings fails validation (`host_data_errors`). `ctx.aws_profiles` is `None` unless
 the manifest declares an `awsProfiles.*` entry, and `ctx.artifact_library` unless it
@@ -14433,7 +14433,7 @@ credential scan before an upload stays the app's. The grant reaches every artifa
 person's library, not only ones the app made, and the trust prompt, the store disclosure and
 the CLI summary each say so in those words.
 
-**The host-run exports (`ctx.host_exports`, `apps/host_exports_sdk.py`, level 40).** The
+**The host-run exports (`ctx.host_exports`, `apps/host_exports_sdk.py`, level 41).** The
 AWS Control app's backups archive the data-home snapshot, every chat session and kiro-cli's
 conversation store, which it built by private name (`snapshot.snapshot_main`,
 `snapshot.prepare_redacted_copy`, `config.paths.data_home`, `kiro_sessions_dir`,
@@ -14480,10 +14480,10 @@ or `error` for a call that fails before it is refused, such as staging that cann
 a refusal writes nothing into the app's folder. The snapshot leaves `apps/` out, so an
 export is never swept into the next one.
 
-**Levels 39 and 40.** `permissions.hostData`, `ctx.aws_profiles` and `ctx.artifact_library`
-are level 39's, and `ctx.host_exports` with the three `export.*` entries level 40's;
-`scripts/adoption_pin.py` counts the key at 39 (40 when it names an `export.*` entry), both
-level 39 context names at 39 and `ctx.host_exports` at 40. None has a backend SDK spelling:
+**Levels 39 and 41.** `permissions.hostData`, `ctx.aws_profiles` and `ctx.artifact_library`
+are level 39's, and `ctx.host_exports` with the three `export.*` entries level 41's;
+`scripts/adoption_pin.py` counts the key at 39 (41 when it names an `export.*` entry), both
+level 39 context names at 39 and `ctx.host_exports` at 41. None has a backend SDK spelling:
 the app that needs them runs its routes in the gateway.
 
 `test/test_app_host_data.py` pins the declaration (validation, the context attributes, the
@@ -14498,7 +14498,7 @@ profile when it cannot, and re-points the default), the library (the list and a 
 link at the slug, a hard-linked or linked `meta.json`, a linked `current.html`, a record
 under another slug; no store write on any read; a file-backed artifact's live content and
 its snapshot fallback), and the install surfaces (the CLI summary, the store disclosure, E9
-and the pin tool at 39 and 40). `test/test_app_host_exports.py` pins the exports: each entry's
+and the pin tool at 39 and 41). `test/test_app_host_exports.py` pins the exports: each entry's
 grant; the snapshot always redacted, a redaction that cannot complete refusing with nothing
 written; the sessions walk leaving out a link, a hard link, a non-UTF-8 file and a name the
 redactor changes, and redacting every file; the conversation tables carried redacted under

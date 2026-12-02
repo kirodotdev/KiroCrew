@@ -246,4 +246,4 @@ redacted; ``export.conversations`` adds kiro-cli's conversation tables, table-sc
 redacted, under core's own credential-read audit.
 """
 
-APP_SDK_LEVEL = 40
+APP_SDK_LEVEL = 41
