@@ -7,6 +7,7 @@ import math
 import re
 import sqlite3
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -804,22 +805,144 @@ def test_the_build_child_opens_no_console_window(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(gl.subprocess, "Popen", lambda argv, **kw: seen.update(kw) or "child")
     assert gl.spawn_rebuild(tmp_path / "memory.db", tmp_path / "out.sqlite") == "child"
     assert seen["creationflags"] == _child_creationflags()
+    # Its output goes nowhere: no pipe that a chatty child could fill.
+    assert seen["stdout"] is gl.subprocess.DEVNULL
 
 
-def test_build_in_a_child_process_writes_the_file(tmp_path: Path, two_topics) -> None:
+def _tied(monkeypatch, tied: bool) -> None:
+    """Make this platform tie the build child to the gateway, or not (Windows)."""
+    from kiro_crew import memory_graph_files
+
+    monkeypatch.setattr(memory_graph_files, "child_tied_to_gateway", lambda: tied)
+
+
+def test_on_windows_the_spawn_is_mains_plain_child_field_by_field(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from kiro_crew.embeddings_child import _child_creationflags
+    from kiro_crew.platform_compat import isolated_python_argv
+
+    _tied(monkeypatch, False)
+    seen: dict = {}
+    monkeypatch.setattr(
+        gl.subprocess, "Popen", lambda argv, **kw: seen.update(argv=argv, **kw) or "child"
+    )
+    db, out = tmp_path / "memory.db", tmp_path / "out.sqlite"
+    assert gl.spawn_rebuild(db, out) == "child"
+
+    # The plain child's command line and Popen arguments, field by field.
+    mains = {
+        "argv": isolated_python_argv(
+            "-P", "-m", "kiro_crew.memory_graph_layout", "build", str(db), str(out)
+        ),
+        "env": {**gl.os.environ, **gl.ONE_THREAD_ENV},
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "creationflags": _child_creationflags(),
+    }
+    assert sorted(seen) == sorted(mains)
+    for field, value in mains.items():
+        assert seen[field] == value, field
+    assert "kiro_crew.memory_graph_build_child" not in seen["argv"]
+
+
+@pytest.mark.parametrize("platform, tied", [("win32", False), ("linux", True), ("darwin", True)])
+def test_only_windows_keeps_the_plain_child(monkeypatch, platform, tied) -> None:
+    from kiro_crew import memory_graph_files
+
+    monkeypatch.setattr(memory_graph_files.sys, "platform", platform)
+    assert memory_graph_files.child_tied_to_gateway() is tied
+
+
+def test_elsewhere_the_spawn_is_the_child_tied_to_the_gateway(tmp_path: Path, monkeypatch) -> None:
+    from kiro_crew.platform_compat import isolated_python_argv
+
+    _tied(monkeypatch, True)
+    seen: dict = {}
+    monkeypatch.setattr(
+        gl.subprocess, "Popen", lambda argv, **kw: seen.update(argv=argv, **kw) or "child"
+    )
+    db, out = tmp_path / "memory.db", tmp_path / "out.sqlite"
+    assert gl.spawn_rebuild(db, out) == "child"
+
+    assert seen["argv"] == isolated_python_argv(
+        "-P",
+        "-m",
+        "kiro_crew.memory_graph_build_child",
+        "build",
+        str(db),
+        str(out),
+        str(gl.os.getpid()),
+    )
+    assert seen["stdin"] is subprocess.PIPE
+
+
+def _output_state(out: Path) -> str:
+    """What a stalled build left in *out*, for the failure message. Best effort:
+    it opens the file read-only once, waits for no lock, and reports whatever
+    goes wrong reading it, so it never replaces the timeout with another error."""
+    from kiro_crew.sqlite_uri import read_only_uri
+
+    try:
+        if not out.exists():
+            return "its output does not exist"
+        size = out.stat().st_size
+        db = sqlite3.connect(read_only_uri(out), uri=True, timeout=0)
+        try:
+            tables = sorted(
+                r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
+            )
+            seconds = None
+            if "meta" in tables:
+                row = db.execute(
+                    "SELECT value FROM meta WHERE key = ?", (gl.BUILD_SECONDS,)
+                ).fetchone()
+                seconds = row[0] if row else None
+        finally:
+            db.close()
+    except Exception as exc:
+        return f"its output could not be read ({exc!r})"
+    # The child's CPU time is not read: psutil is not a dependency.
+    return f"its output has {size} bytes, tables {tables}, build_seconds {seconds}"
+
+
+@pytest.mark.parametrize("child", ["plain", "this platform's"])
+def test_build_in_a_child_process_writes_the_file(
+    tmp_path: Path, two_topics, monkeypatch, child
+) -> None:
+    from kiro_crew import memory_graph_files
+
+    if child == "plain":
+        # The plain child, which Windows always starts.
+        _tied(monkeypatch, False)
+    tied = memory_graph_files.child_tied_to_gateway()
     _, _, store = two_topics
     out = tmp_path / "child.sqlite"
     proc = gl.spawn_rebuild(store, out)
     try:
         # Half the per-test timeout, so a stalled child fails here, not by pytest-timeout.
-        assert proc.wait(timeout=60) == 0
+        try:
+            rc = proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            # Read before the kill: the tied child's time is its last write, so
+            # this tells "finished, then did not exit" from "never finished".
+            pytest.fail(f"the build child did not exit in 60 s; {_output_state(out)}")
+        assert rc == 0
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=10)
+        if proc.stdin is not None:
+            proc.stdin.close()
     meta = LayoutSidecar(out).meta()
     assert meta is not None
     assert meta["n"] == 120
+    if tied:
+        # Its own time, for the gateway's log line on adoption.
+        assert meta[gl.BUILD_SECONDS] > 0
+    else:
+        assert gl.BUILD_SECONDS not in meta
 
 
 def test_a_topic_is_named_by_words_not_numbers_and_never_twice() -> None:

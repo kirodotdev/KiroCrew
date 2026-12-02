@@ -33,8 +33,9 @@ from kiro_crew.dashboard.handlers._shared import (
     vector_memory_for_store,
 )
 
-# The graph service imports numpy, so it loads on the first graph request, not
-# with the dashboard (no-new-work-on-gateway-boot-path).
+# The graph service imports numpy, so it loads on the first graph request or in
+# the memory loop's build pass after boot, not with the dashboard
+# (no-new-work-on-gateway-boot-path).
 from kiro_crew.memory_graph_files import LABEL_CHARS, PAGE_CAP, STATUS_READY
 from kiro_crew.memory_record_facets import BOX_KINDS, FacetError, parse_box, record_ref
 
