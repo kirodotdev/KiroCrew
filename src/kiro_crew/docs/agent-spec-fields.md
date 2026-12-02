@@ -895,6 +895,11 @@ not run either, and the notice names it. With
 `agent.mcp_registry_mode` on, Crew withholds every server it did not author, and the
 notice names them; it also names Crew's own servers, which KAS drops when the Kiro
 profile is registry-governed, since KAS then runs only the admin's registry servers.
+A withheld server that `~/.kiro/settings/mcp.json` (or the one under `KIRO_HOME`)
+or the session folder's `.kiro/settings/mcp.json` declares as `"type": "registry"`
+(and does not switch off)
+is not called one that will not run: KAS reads those files itself, so the notice
+says KAS starts it from there when your profile's registry lists it.
 When the engine announces that it accepts registry pointers, Crew instead sends a
 `"type": "registry"` entry of yours as a pointer that keeps its `command` and `args` but
 not its `env` (Crew's own servers are sent as before), with nothing to set.

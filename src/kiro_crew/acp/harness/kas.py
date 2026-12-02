@@ -1249,6 +1249,7 @@ class KasHarness(MembershipHarness):
             # mcp.json servers the stamp adds): its server still runs, so say so.
             unmatched = {pair for pair in switched_off if kas_globs(pair[1]) is None}
             unmatched.update(unmatched_disabled_globs(projected.get("mcpServers")))
+            registry_files: set[str] = set()
             # The mcp.json / cli.json reads the wire envelope finishes the block
             # from, read here off the loop and beside the session's own directory.
             custom_agents = stamp_settings_mcp(
@@ -1265,6 +1266,7 @@ class KasHarness(MembershipHarness):
                 unmatched=unmatched,
                 # From the spec: the projected entry never carries a ``true``.
                 opted_in=include_mcp_json(spec) is True,
+                registry_out=registry_files,
             )
             # A server KAS does not start at all (muted in the spec, so never
             # declared, or an mcp.json server the agent does not load) needs no
@@ -1340,7 +1342,9 @@ class KasHarness(MembershipHarness):
                     # Marked as registry pointers, Crew's own servers run wherever the
                     # catalog lists them or no registry governs: the session names the
                     # ones its start found dropped (``AcpProvider.withheld_credentials_notice``).
-                    withheld_credentials_notice(withheld, own_registry=not marks_pointers),
+                    withheld_credentials_notice(
+                        withheld, own_registry=not marks_pointers, from_file=registry_files
+                    ),
                 )
                 if n
             )
