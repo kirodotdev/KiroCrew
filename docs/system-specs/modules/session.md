@@ -777,6 +777,29 @@ crewmate's conductor chat or worker is skipped when its Profile
 recorded mode back at its next turn (`crewmate_approval.seed_for_turn`); a Profile that
 seeds less still gets the notice.
 Both notices name the live chat's own title, never text from the record.
+Neither row is activity to the readers that place or badge a chat: a boot wrote it while
+nobody wrote in the chat, so the slot
+row's `last_turn_ts` (what the session list orders an idle chat by), `last_activity_ts`
+and `unread_ts` skip both kinds (`system_notices.is_restart_notice`, read by
+`slot_row_memo.summarize_rows`); a chat whose only rows are a boot's (Trust picked before
+its first message) is ordered by its creation (`created`), since an empty `last_turn_ts`
+would send the dashboard on to `last_ts`, which is that row; the
+live `chat_message` badges neither (`chatMessageMarksUnread`, whose
+`RESTART_NOTICE_KINDS` is the twin of `system_notices.RESTART_NOTICE_KINDS`), and the
+chat keeps its place in the list and its read state across the restart. A kept row an
+earlier release wrote (`meta.approval_mode` and no `meta.kind`) counts as one too, so
+a chat that restarted on such a release does not stay ranked by that restart; a sidebar
+row restored without its window keeps that row's `approval_mode` in its tail
+(`restore_drivers._TAIL_META_KEYS`), so the lazy and the loaded summary classify it alike. A
+crewmate DM thread's row is likewise not recorded as a `member/message`, and the roster's
+cold read (`last_speech_info`) skips it, so the Crewmates roster's recency stays
+([member-event-log](member-event-log.md)). The command palette's Recents and the other
+`slotRecency` readers rank an idle chat by `last_turn_ts` and a running one by its live
+`last_ts`, so they stay put too. `last_ts` still counts the row, so a read covers it. The
+lifecycle readers of the newest durable row (`is_interruption_stale`, the idle expiry and
+window release in `slot_retention` / `slot_window_release`, `session_status`'s activity
+age) still count it; a chat restarted more often than their windows is kept by them. The kept system row carries
+`meta.kind = "trust_kept_notice"` and `meta.approval_mode`; no card reads that kind.
 The turned-off system row carries `meta.kind = "trust_reset_notice"` and `meta.approval_mode`;
 the dashboard draws it as a localized card (`pages/chat/TrustResetNoticeCard.tsx`)
 with one **Turn Trust back on** (or **Turn Reads back on**) button, gone once the chat holds
@@ -786,7 +809,8 @@ every caller check, and the inherited-posture walk re-raises the chat's workers 
 creation edge the crew log records, exactly as a picker pick does. A conductor mode lead
 is an ordinary owner chat here, so it gets the card. A crew window's peer rows leave
 it out (`PEER_SAFE_ROWS`), because the pick would go to this gateway.
-`test_chat_trust_restart_notice.py`, `test_kept_grants.py` and
+`test_chat_trust_restart_notice.py`, `test_kept_grants.py`,
+`test_to_dict_board_fields.py` (the row times and the kind-set twin) and
 `TrustResetNoticeCard.test.tsx` pin it.
 
 **A person's steer is a ledger event.** The work ledger accepts a `steer` event
