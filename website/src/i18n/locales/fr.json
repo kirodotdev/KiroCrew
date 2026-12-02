@@ -6711,6 +6711,7 @@
       "pick_a_run_time": "Choisis la date et l'heure d'exécution de cette tâche",
       "days_of_week": "Jours de la semaine",
       "interval_count": "Valeur de l’intervalle",
+      "interval_unrounded": "L’intervalle enregistré est de {{interval}}. Il est affiché arrondi ici, et l’enregistrement conserve {{interval}} tant que tu ne modifies pas l’intervalle.",
       "time_of_day": "Heure de la journée",
       "days": "jours",
       "default": "Par défaut",

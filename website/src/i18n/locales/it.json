@@ -6711,6 +6711,7 @@
       "pick_a_run_time": "Seleziona la data e l'ora di esecuzione di questo job",
       "days_of_week": "Giorni della settimana",
       "interval_count": "Valore dell’intervallo",
+      "interval_unrounded": "L’intervallo salvato è {{interval}}. Qui è mostrato arrotondato, e il salvataggio mantiene {{interval}} se non modifichi l’intervallo.",
       "time_of_day": "Ora del giorno",
       "days": "giorni",
       "default": "Predefinito",

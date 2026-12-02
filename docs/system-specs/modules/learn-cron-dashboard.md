@@ -858,7 +858,7 @@ date ends; a skipped day never causes zero-delay store rescans.
 
 Interval descriptions preserve the exact duration, using whole hours, whole minutes, or seconds (`5400s` displays as `every 90m`).
 
-The editor and week grid prefer `every_secs`; their fallback schedule parsers accept `s`, `m`, and `h` suffixes when the numeric interval is unavailable.
+The editor and week grid prefer `every_secs`; their fallback schedule parsers accept `s`, `m`, and `h` suffixes when the numeric interval is unavailable. The editor's interval fields open on the largest unit that divides the interval evenly; an interval that is not a whole number of minutes (`kirocrew cron add --every 90` stores 90 s) has none, so the fields show it rounded to the nearest unit (2 minutes). While they still show that rounding, a note beside them names the stored interval as written (`1m 30s`, through `fmtDuration`), the count field's `aria-describedby` points at it, and a save sends the stored `every` back unchanged, so an unrelated edit such as a rename keeps how often the job runs. Changing the count or the unit removes the note and sends the new interval. `website/src/test/JobForm.interval.test.ts` and `website/src/test/JobForm.intervalNote.test.tsx` pin it.
 
 The Schedule table defaults to Next Run ascending, ordering upcoming jobs by timestamp before jobs without a next run.
 

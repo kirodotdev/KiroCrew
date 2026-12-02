@@ -6341,6 +6341,7 @@
       "pick_a_run_time": "请选择此任务的运行日期和时间",
       "days_of_week": "星期",
       "interval_count": "间隔数值",
+      "interval_unrounded": "已保存的间隔为 {{interval}}。此处按取整后的值显示；只要不修改间隔，保存时仍保留 {{interval}}。",
       "time_of_day": "时间",
       "days": "天",
       "default": "默认",

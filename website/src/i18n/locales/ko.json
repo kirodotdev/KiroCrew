@@ -6341,6 +6341,7 @@
       "pick_a_run_time": "이 작업을 실행할 날짜와 시간을 선택하세요",
       "days_of_week": "요일",
       "interval_count": "간격 값",
+      "interval_unrounded": "저장된 간격은 {{interval}}입니다. 여기에는 반올림되어 표시되며, 간격을 바꾸지 않으면 저장해도 {{interval}}이(가) 유지됩니다.",
       "time_of_day": "시각",
       "days": "일",
       "default": "기본값",
