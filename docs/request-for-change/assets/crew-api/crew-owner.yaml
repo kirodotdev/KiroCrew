@@ -268,7 +268,7 @@ paths:
       x-crew-coverage: done
       description: Takes effect locally first (status=revoked), then the issuer of the grant is told over the control
         channel. Open streams receive grant.revoked and are closed. For a grant made through local authorization
-        (amendment, proposed), the host owner's credential is required and Shared Crew teammates and app tokens receive
+        (amendment, accepted by a maintainer on 2026-12-02), the host owner's credential is required and Shared Crew teammates and app tokens receive
         403 owner_only; every access and refresh token under the grant is refused from the next request; a second call
         answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell.
   /v1/crew/owner/grants/{grant_id}/resume:
@@ -470,7 +470,7 @@ paths:
       - none, new
       x-crew-coverage: done
       description: Returns one grant request by its id, answered or not, so the owner can see how it was answered and
-        which grant it led to (amendment, proposed). The request stays readable until it and its authorization code
+        which grant it led to (amendment, accepted by a maintainer on 2026-12-02). The request stays readable until it and its authorization code
         have expired, or for as long as the grant it led to exists; after that it is 404. The host owner's credential
         is required; Shared Crew teammates and app tokens receive 403 owner_only.
   /v1/crew/owner/grant-requests/{request_id}/decision:
@@ -1236,12 +1236,12 @@ components:
           type:
           - integer
           - 'null'
-          description: When the owner answered (amendment, proposed)
+          description: When the owner answered (amendment, accepted by a maintainer on 2026-12-02)
         decided_by:
           type:
           - object
           - 'null'
-          description: 'Who answered: the kind of caller, never a token (amendment, proposed)'
+          description: 'Who answered: the kind of caller, never a token (amendment, accepted by a maintainer on 2026-12-02)'
           properties:
             kind:
               type: string
@@ -1253,7 +1253,7 @@ components:
           type: array
           items:
             type: string
-          description: Only when approved; what the owner gave, which may be fewer than requested (amendment, proposed)
+          description: Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
         granted_bots:
           type: array
           items:
@@ -1273,7 +1273,7 @@ components:
           - string
           - 'null'
           pattern: ^grt_
-          description: The grant this request led to, set once the app redeemed its code (amendment, proposed)
+          description: The grant this request led to, set once the app redeemed its code (amendment, accepted by a maintainer on 2026-12-02)
     GrantRequestList:
       allOf:
       - $ref: ./components.yaml#/components/schemas/ListEnvelope

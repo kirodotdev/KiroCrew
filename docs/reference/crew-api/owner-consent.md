@@ -63,7 +63,7 @@ Read one grant request.
 | Stability | stable |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Returns one grant request by its id, answered or not, so the owner can see how it was answered and which grant it led to (amendment, proposed). The request stays readable until it and its authorization code have expired, or for as long as the grant it led to exists; after that it is 404. The host owner's credential is required; Shared Crew teammates and app tokens receive 403 owner_only.
+Returns one grant request by its id, answered or not, so the owner can see how it was answered and which grant it led to (amendment, accepted by a maintainer on 2026-12-02). The request stays readable until it and its authorization code have expired, or for as long as the grant it led to exists; after that it is 404. The host owner's credential is required; Shared Crew teammates and app tokens receive 403 owner_only.
 
 Path parameters:
 
@@ -104,11 +104,11 @@ Response body fields (`application/json`), [GrantRequest](schemas.md#grantreques
 | `requested_bots` | array of string | no | The Bot names the app sends as the repeated bots query parameter of GET /oauth/authorize, one Bot per occurrence, without splitting; empty when omitted. The app is expected to send the exact model id from GET /v1/models. Names follow kiro_crew.members.is_dispatchable_member_name with the MEMBER_NAME_MAX_CHARS length limit; duplicates are refused. Asking checks format, never existence. Malformed bots gives 400 invalid_request even with an invalid scope. Asking again requires the same bots values in the same order. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The request must fit aiohttp's 8190-byte request line. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `expires_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
-| `decided_at` | integer or null | no | When the owner answered (amendment, proposed) |
-| `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, proposed) |
-| `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, proposed) |
+| `decided_at` | integer or null | no | When the owner answered (amendment, accepted by a maintainer on 2026-12-02) |
+| `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, accepted by a maintainer on 2026-12-02) |
+| `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02) |
 | `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection, and GET /v1/crew/bots lists the app only Bots from it. |
-| `grant_id` | string or null | no | The grant this request led to, set once the app redeemed its code (amendment, proposed) |
+| `grant_id` | string or null | no | The grant this request led to, set once the app redeemed its code (amendment, accepted by a maintainer on 2026-12-02) |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
 
@@ -180,11 +180,11 @@ Response body fields (`application/json`), [GrantRequest](schemas.md#grantreques
 | `requested_bots` | array of string | no | The Bot names the app sends as the repeated bots query parameter of GET /oauth/authorize, one Bot per occurrence, without splitting; empty when omitted. The app is expected to send the exact model id from GET /v1/models. Names follow kiro_crew.members.is_dispatchable_member_name with the MEMBER_NAME_MAX_CHARS length limit; duplicates are refused. Asking checks format, never existence. Malformed bots gives 400 invalid_request even with an invalid scope. Asking again requires the same bots values in the same order. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The request must fit aiohttp's 8190-byte request line. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `expires_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
-| `decided_at` | integer or null | no | When the owner answered (amendment, proposed) |
-| `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, proposed) |
-| `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, proposed) |
+| `decided_at` | integer or null | no | When the owner answered (amendment, accepted by a maintainer on 2026-12-02) |
+| `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, accepted by a maintainer on 2026-12-02) |
+| `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02) |
 | `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection, and GET /v1/crew/bots lists the app only Bots from it. |
-| `grant_id` | string or null | no | The grant this request led to, set once the app redeemed its code (amendment, proposed) |
+| `grant_id` | string or null | no | The grant this request led to, set once the app redeemed its code (amendment, accepted by a maintainer on 2026-12-02) |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
 

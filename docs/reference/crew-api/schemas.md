@@ -659,11 +659,11 @@ The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bo
 | `requested_bots` | array of string | no | The Bot names the app sends as the repeated bots query parameter of GET /oauth/authorize, one Bot per occurrence, without splitting; empty when omitted. The app is expected to send the exact model id from GET /v1/models. Names follow kiro_crew.members.is_dispatchable_member_name with the MEMBER_NAME_MAX_CHARS length limit; duplicates are refused. Asking checks format, never existence. Malformed bots gives 400 invalid_request even with an invalid scope. Asking again requires the same bots values in the same order. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The request must fit aiohttp's 8190-byte request line. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `expires_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
-| `decided_at` | integer or null | no | When the owner answered (amendment, proposed) |
-| `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, proposed) |
-| `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, proposed) |
+| `decided_at` | integer or null | no | When the owner answered (amendment, accepted by a maintainer on 2026-12-02) |
+| `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, accepted by a maintainer on 2026-12-02) |
+| `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02) |
 | `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection, and GET /v1/crew/bots lists the app only Bots from it. |
-| `grant_id` | string or null | no | The grant this request led to, set once the app redeemed its code (amendment, proposed) |
+| `grant_id` | string or null | no | The grant this request led to, set once the app redeemed its code (amendment, accepted by a maintainer on 2026-12-02) |
 
 ## GrantRequestDecision
 
@@ -872,7 +872,7 @@ Content is a string, or a list of content parts: `input_text` (phase 1), `input_
 |---|---|---|---|
 | `type` | `message` | yes |  |
 | `id` | string | yes |  |
-| `role` | `user`, `assistant`, `developer`, `system` | yes | Proposed amendment, 2026-11-25, waiting for a maintainer's sign-off: `developer` and `system`, the roles an input item can be sent with, so that GET /v1/responses/{response_id}/input_items can list such an item. |
+| `role` | `user`, `assistant`, `developer`, `system` | yes | Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: `developer` and `system`, the roles an input item can be sent with, so that GET /v1/responses/{response_id}/input_items can list such an item. |
 | `status` | `in_progress`, `completed`, `incomplete` | yes |  |
 | `content` | array of [OutputText](schemas.md#outputtext) or [InputText](schemas.md#inputtext) | yes |  |
 
@@ -1021,7 +1021,7 @@ Reasoning summary (phase 2). Present only when the request carries reasoning.sum
 
 ## Response
 
-Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found. Proposed amendment, 2026-11-25, waiting for a maintainer's sign-off: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.
+Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found. Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
