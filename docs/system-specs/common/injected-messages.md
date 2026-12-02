@@ -1012,6 +1012,9 @@ is the page's words behind a fixed tag:
   user row is a card's, and Regenerate.
   Each withheld auto-approve is a SEL `auto_approve_declined` record with
   `metadata.reason: card_origin_turn`.
+  A turn on a session that belongs to a local grant (`crew_api_app_turn.grant_of`, an
+  app credential's `local-grant:<grant id>` claim as the session's owner) is run with
+  the same mark, whatever its caller passed: an app wrote its prompt.
 - It is also refused when the crewmate's Profile switch `dashboard_card_send` is
   off, when the caller is not the owner's own dashboard, and when another card
   send went through on the thread in the last 3 seconds. The host then falls back
