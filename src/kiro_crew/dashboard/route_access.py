@@ -332,7 +332,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("DELETE", "/api/gateway/live-target/removal-lease"): RouteAccess(
         "gateway.live_target.removal_lease.release", UNSTABLE
     ),
-    # Owner dashboard session like the install routes beside it (no internal-path
-    # entry); the same governance admission, with `api_themes_refresh` in its audit row.
+    # The owner or a teammate, like the install routes (the theme write gate, no
+    # internal-path entry); the same governance admission, audited as `api_themes_refresh`.
     ("POST", "/api/themes/{slug}/refresh"): RouteAccess("themes.refresh", UNSTABLE),
 }

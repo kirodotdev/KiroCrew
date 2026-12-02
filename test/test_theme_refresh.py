@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from git_maintenance_helpers import git_maintenance_off_entries
 from theme_install_helpers import _VALID_VARS, _write
 
 import kiro_crew.platform.governance_profiles as gov_mod
@@ -416,6 +417,7 @@ def _git(*args: str, cwd: Path) -> str:
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
+    env.update(git_maintenance_off_entries(env))
     out = subprocess.run(
         ["git", *args],
         cwd=cwd,
@@ -448,6 +450,7 @@ def bare_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[
     def _spawn(argv: list[str], *a: object, **k: object) -> tuple[list[str], dict[str, str], None]:
         rewritten = [url if arg.startswith("https://github.com/") else arg for arg in argv]
         env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        env.update(git_maintenance_off_entries(env))
         return rewritten, env, None
 
     monkeypatch.setattr(th, "sandboxed_spawn_argv", _spawn)

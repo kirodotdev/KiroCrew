@@ -278,9 +278,10 @@ its record: the Display panel's **Refresh** button on an installed row whose
 list entry says `refreshable` (a `github` or `local` record). It is the same
 install, not a second path:
 
-- It passes the same governance admission (`capabilities.theme_install`,
-  fail-closed), audited with `tool_name: "api_themes_refresh"`, and is in no
-  internal-path list, so only the owner's dashboard session reaches it.
+- It asks the same owner gate as the other theme writes first (the owner or a
+  teammate; another dashboard session gets `403 owner_only`), then the same
+  governance admission (`capabilities.theme_install`, fail-closed), audited
+  with `tool_name: "api_themes_refresh"`. It is in no internal-path list.
 - It accepts no body (an empty object at most): the locator comes only from the
   server-side record, which only a successful install writes. The URL re-enters
   `_clone_github` and the path `_resolve_local_source`, so a record edited by

@@ -1192,8 +1192,11 @@ async def api_themes_refresh(request: web.Request) -> web.Response:
 
     Takes no body: a refresh fetches only what the pack's own install recorded,
     so it can never be used as a second install route with a caller-chosen
-    source. Admitted, audited and validated exactly as an install is.
+    source. Gated, admitted, audited and validated exactly as an install is.
     """
+    denied = await _theme_write_refusal(request, "themes.refresh")
+    if denied is not None:
+        return denied
     refused = _theme_install_admission(tool_name="api_themes_refresh")
     if refused is not None:
         return refused
