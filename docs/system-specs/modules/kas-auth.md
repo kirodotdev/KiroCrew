@@ -1224,6 +1224,11 @@ engine instead ([aws-control.md](aws-control.md)).
     notice. A relay pinned to kiro-cli's launcher that Crew's vault does not answer
     runs on kiro-cli's sign-in alone, so its row leaves `crew_sign_in` out.
   - The bundle route keeps `auth_required` and Crew's Sign in button alone.
+  - Any other harness that reports itself signed out
+    (`llm_helpers.acp_error_needs_sign_in`) gets the row kind `sign_in_required`
+    (`chat_utils_injected_rows.SIGN_IN_REQUIRED_KIND`), so a consumer can tell a
+    sign-in stop from other errors without matching the prose. The dashboard draws
+    it as a plain error row with the harness's own remedy, as before.
 
   The dashboard draws the `kiro_cli_sign_in` row as one line and the welcome
   screen's two labelled commands with copy buttons
