@@ -258,6 +258,31 @@ export function useTailAppendMount<T>(ctx: {
  *  pixel the reader sees; the visible rows are never capped. */
 export const LANDING_LEADING_STEPS: readonly number[] = [1, 3]
 
+/** While a session that opened at the bottom fills its viewport, how many
+ *  not-yet-measured rows one recompute may mount above the current window.
+ *  Unmeasured rows are priced at the estimate, which on entry is the average of
+ *  the few tail rows measured so far. When those are short status lines, a page
+ *  of long turns looks as if it fits in the viewport: every row counted as
+ *  visible and all of them mounted in one task, the longest of the page load.
+ *  This holds the "visible" rows as well as the overscan. Each step's rows measure
+ *  before the next frame paints, and the recompute that measurement triggers
+ *  mounts the next step only while the viewport plus overscan is still short at
+ *  the real heights. Rows already measured (a revisit's cached heights) are
+ *  never held back, and the cap ends with the first recompute that mounts rows
+ *  above without being limited, or when the view leaves the bottom. */
+export const FOLLOW_UNMEASURED_STEP = 3
+
+/** The start a recompute that wants `start` may take above `current`: at most
+ *  FOLLOW_UNMEASURED_STEP unmeasured rows further up. Measured rows are free. */
+export function unmeasuredStepStart(idx: HeightIndex, start: number, current: WindowRange): number {
+  if (start >= current.start || current.end <= current.start) return start
+  let unmeasured = 0
+  for (let i = current.start - 1; i >= start; i--) {
+    if (idx.peekMeasured(i) === undefined && ++unmeasured > FOLLOW_UNMEASURED_STEP) return i + 1
+  }
+  return start
+}
+
 export interface WindowOperations {
   recomputeWindow: (expandOnly?: boolean) => void
   lastRecomputeAtRef: Ref<number>
@@ -314,6 +339,10 @@ export function useWindowOperations<T>(ctx: {
   const lastRecomputeAtRef = useRef<number>(Number.NEGATIVE_INFINITY)
   const leadingCapRef = useRef<number | null>(null)
   const stageRafRef = useRef<number | null>(null)
+  // True from a staged entry at the bottom until a followed recompute mounts
+  // rows above without being held back by FOLLOW_UNMEASURED_STEP, or a
+  // recompute runs away from the bottom.
+  const entryFillRef = useRef(false)
 
   // ---- Window recomputation (pure; never touches scrollTop) ----
   //
@@ -366,13 +395,27 @@ export function useWindowOperations<T>(ctx: {
           // below, so opening a session mounts its overscan over a few frames.
           const cappedStart = Math.max(0, firstVisible - cap)
           const fullStart = next.start
-          setWindowRange((prev) => mergeWindowRange(prev, {
-            start: Math.min(cappedStart, Math.max(fullStart, prev.start)),
-            end: count,
-          }, grow))
+          // Held against the COMMITTED window: several recomputes can run in
+          // one task before any of their rows render and measure.
+          const committed = entryFillRef.current ? windowRangeRef.current : null
+          setWindowRange((prev) => {
+            const start = Math.min(cappedStart, Math.max(fullStart, prev.start))
+            return mergeWindowRange(prev, { start: committed ? unmeasuredStepStart(idx, start, committed) : start, end: count }, grow)
+          })
           return
         }
+        if (entryFillRef.current) {
+          // Opening at the bottom: mount the rows above a few unmeasured ones
+          // at a time (see FOLLOW_UNMEASURED_STEP). A recompute that adds rows
+          // without being held back ends the phase; one that adds nothing
+          // leaves it on.
+          const prevStart = windowRangeRef.current.start
+          const stepStart = unmeasuredStepStart(idx, next.start, windowRangeRef.current)
+          if (stepStart !== next.start) next = { start: stepStart, end: count }
+          else if (next.start < prevStart || next.start === 0) entryFillRef.current = false
+        }
       } else {
+        entryFillRef.current = false
         // Convert the scroller's scrollTop into LIST content coordinates before
         // asking the offset tree: content above the list (page header, toolbars
         // — see leadingOffset) is not the tree's to know about.
@@ -435,7 +478,7 @@ export function useWindowOperations<T>(ctx: {
     // which cannot strand an anchor when this recompute's own update is merged
     // away to a no-op.
     setWindowRange((prev) => mergeWindowRange(prev, next, grow))
-  }, [getH, overscan, scrollerRef, leadingOffset, itemsRef, heightIndexRef, elIndexRef, paintedHeightsRef, firedAnchorRef, stickRef, setWindowRange])
+  }, [getH, overscan, scrollerRef, leadingOffset, itemsRef, heightIndexRef, elIndexRef, paintedHeightsRef, firedAnchorRef, stickRef, setWindowRange, windowRangeRef])
 
   // Each step lands on a LATER frame: a frame callback requested from this
   // task runs before this frame paints, so the step waits for the callback
@@ -449,6 +492,7 @@ export function useWindowOperations<T>(ctx: {
     if (stageRafRef.current !== null) cancelAnimationFrame(stageRafRef.current)
     let step = 0
     leadingCapRef.current = LANDING_LEADING_STEPS[0]
+    entryFillRef.current = stickRef.current
     const nextFrame = (fn: () => void) => {
       stageRafRef.current = requestAnimationFrame(() => {
         stageRafRef.current = requestAnimationFrame(() => { stageRafRef.current = null; fn() })
@@ -461,7 +505,7 @@ export function useWindowOperations<T>(ctx: {
       if (leadingCapRef.current !== null) nextFrame(advance)
     }
     nextFrame(advance)
-  }, [])
+  }, [stickRef])
   useEffect(() => () => {
     if (stageRafRef.current !== null) cancelAnimationFrame(stageRafRef.current)
     stageRafRef.current = null
