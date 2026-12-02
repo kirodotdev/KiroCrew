@@ -29,7 +29,7 @@ from aiohttp import web
 from kiro_crew.dashboard import token_auth_sessionless as _sessionless
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.session_control_parts.caller_access import _created_by_other
-from kiro_crew.executors import local_auth_executor
+from kiro_crew.internal_caller_pool import internal_caller_executor
 from kiro_crew.sel import sel
 
 #: The per-slot routes a sandboxed internal caller may use only on its own slot,
@@ -66,7 +66,7 @@ async def is_sandboxed_internal_caller(request: web.Request) -> bool:
         return False
     loop = asyncio.get_running_loop()
     on_host = await loop.run_in_executor(
-        local_auth_executor(), _sessionless._caller_on_host, request
+        internal_caller_executor(), _sessionless._caller_on_host, request
     )
     return not on_host
 

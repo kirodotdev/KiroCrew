@@ -325,7 +325,9 @@ class DashboardConfig:
             "Session-less internal calls",
             "What the gateway does with an internal call that names no session and comes "
             "from a process it cannot place outside the agent sandbox. 'log' admits it and "
-            "writes a security log row (one per caller and path every 10 minutes); "
+            "writes a security log row (one per caller and path every 10 minutes; an "
+            "'unchecked' row means the check was skipped while busy, so that caller is "
+            "not yet shown clear); "
             "'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of "
             "this shape. Takes effect on the next call; no restart.",
             enum=["log", "enforce"],

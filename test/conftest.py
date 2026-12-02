@@ -809,6 +809,9 @@ def _cold_sessionless_log_window(_floor_monkeypatch):
     if module is not None:
         _floor_monkeypatch.setattr(module, "_SESSIONLESS_COUNTS", Counter())
         _floor_monkeypatch.setattr(module, "_sessionless_log_last", {})
+        _floor_monkeypatch.setattr(module, "_SESSIONLESS_UNCHECKED", Counter())
+        _floor_monkeypatch.setattr(module, "_sessionless_unchecked_last", {})
+        _floor_monkeypatch.setattr(module, "_log_lookups_in_flight", 0)
 
 
 @per_test_guard
