@@ -2004,6 +2004,31 @@ non-glibc libc, failed current-RSS probes, and rejected trim calls are
 best-effort no-ops: reclamation must never stop the liveness heartbeat or make
 the gateway unavailable. macOS and Windows are unchanged.
 
+### The gateway runs numpy on one BLAS thread
+
+numpy's bundled OpenBLAS starts its worker pool when the library loads, one
+thread per core, and every worker spins for a while after each product. The
+gateway's vector scoring is small matrix-vector products run many times, so a
+per-core pool keeps one core per worker busy and makes each product slower on
+a loaded host. The `gateway` command therefore loads numpy itself
+(`numpy_blas_pool.load_numpy_single_threaded`), right after the live-target
+re-exec, with `OPENBLAS_NUM_THREADS=1` set for the duration of that import
+only. The pool is sized at load, so every later `import numpy` in the process
+gets the one-thread pool.
+
+The variable is removed again before anything else runs, so it is not an
+environment default: agents, MCP servers and shells the gateway starts do not
+inherit it, and a numpy workload a person runs through an agent keeps its own
+pool size. The call sits where the process still has one thread and no child,
+and before the dispatch imports `cli_server`, whose imports reach numpy
+through `dashboard.state`. An operator who sets `OPENBLAS_NUM_THREADS`, `GOTO_NUM_THREADS`
+or `OMP_NUM_THREADS` (the three names OpenBLAS reads) keeps that value: the
+loader sets nothing, and children inherit the operator's variable as before.
+`OMP_NUM_THREADS` is never set here, because the vendored llama.cpp runtime
+runs its embedding threads through OpenMP (`libgomp`). The `mcp-*` servers keep
+their environment default of one thread. `test/test_gateway_blas_pool.py` runs
+the real entry point and pins the thread count, the order and the environment.
+
 ### Live-target bootstrap
 
 On the `gateway` command path only, right after the persistence preflight
