@@ -2293,7 +2293,12 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   failure the app records and shows says the same (a timeout reads `timed out
   after 30 minutes`): a timeout is never reported as `exited 1`. The output text itself is not logged, because an update tool can
   print credential URLs or tokens. `checkCommand` runs log no such lines, so
-  the 30 second poll stays quiet. Pinned by
+  the 30 second poll stays quiet. On Windows a timeout ends the command's
+  process tree with `taskkill /T /F`; when taskkill fails or cannot start,
+  `[update] managed command tree kill failed: <code>; single kill used` is
+  written first, for a check run too, and the single kill that follows ends
+  `cmd.exe` alone. `<code>` is taskkill's exit code, its spawn error code or
+  the signal its own 10 second bound sent, never its message or output. Pinned by
   `test/managed-apply-log.test.js`.
 
 Windows shutdown, restart and sign-out end the app without a quit, so on Windows
