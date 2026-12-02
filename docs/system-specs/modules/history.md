@@ -3681,6 +3681,14 @@ idle sweep's throttle, `maybe_consolidate`'s preference offset and the CLI's
 success flag must all stay where they are. Testing against a single instance is
 how a new refusal reason silently reads as a completed pass.
 
+When `consolidate_now` returns `False`, `kirocrew consolidate` checks the
+session's lease: while a live peer holds it, the command says another Kiro Crew
+process is consolidating the session and waits (`_lease_holder_is_live` bounds
+the wait). Then it counts the tail again. An empty tail means the peer did the
+work, so the key exits 0 with `consolidated by another Kiro Crew process`; a
+remainder after a peer gets another `consolidate_now`, and a refusal of that
+retry is handled the same way, until a refusal comes with no peer.
+
 **Loop safety:** the task body runs on the event loop thread, so any blocking
 work inside it must be offloaded. `_write_structured_memory` and `_save_lessons`
 both embed items via blocking in-process llama.cpp inference calls

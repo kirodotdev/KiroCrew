@@ -1487,7 +1487,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_argv,
         _refuse_unjailed,
     )
-    from kiro_crew.cli_knowledge import _knowledge_stats  # noqa: F401
+    from kiro_crew.cli_knowledge import _PEER_LEASE_POLL_SECS, _knowledge_stats  # noqa: F401
     from kiro_crew.cli_logging import (  # noqa: F401
         _CONSOLE_DRAIN_TIMEOUT,
         _CONSOLE_OFF_LOOP_COMMANDS,
@@ -1521,4 +1521,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         drain_log_queue_before_hard_exit,
     )
     from kiro_crew.config.paths import peek_data_home  # noqa: F401
+    from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401
     from kiro_crew.messaging.tables import display_width  # noqa: F401
