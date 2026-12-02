@@ -4468,7 +4468,10 @@ Contract:
   `unknown` for a name no report holds and for a session that keeps no report.
   `secret_withheld` is a `disabled` server whose mute is the spec rebuild's, held
   back for a `secret://` env reference nothing would resolve; its switches read
-  on, so the answer names that cause and Share as the fix, never switching it on. `unknown` may carry
+  on, so the answer names that cause and Share as the fix, never switching it on.
+  Under `agent.mcp_registry_mode` it names no fix: the gateway serves none of the
+  user's own servers there, so the answer says no `secret://` reference is
+  resolved for them while the mode is on. `unknown` may carry
   `mcp_server_names`, at most 32 names the caller may have meant, with
   `mcp_server_names_more` counting the rest, and `mcp_reports_left_out` when
   the session's report left server reports out at its bound (the server asked

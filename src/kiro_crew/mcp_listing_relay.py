@@ -98,6 +98,7 @@ _LISTING_BUILDER_DIRS = ("mcp_tools/catalog", "mcp_tools/control_parts", "mcp_to
 #: upgrade rewrites every file) and misses a hand edit, under a running gateway, to a
 #: module only these import; stamp deeper if that ever matters.
 _LISTING_IMPORTS = (
+    "agent.py",
     "agent_discovery.py",
     "agent_ipc_client.py",
     "agent_sdk/mcp_problems.py",
