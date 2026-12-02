@@ -423,10 +423,13 @@ Rules:
   Quietly treating a typo'd `overwrite` as `skip` would report success while
   replacing nothing. `_normalize_strategy` in the backend is a second,
   fail-safe layer for non-HTTP callers.
-- A writer returns `_WriteOutcome(status, renamed_to, restored_to)`. The two
-  detail fields are populated ONLY when a strategy actually took effect, so a
-  plain `skip` apply produces exactly the payload it did before strategies
-  existed.
+- A writer returns `_WriteOutcome(status, renamed_to, restored_to,
+  destination_key, reason)`. The two strategy detail fields are populated ONLY
+  when a strategy actually took effect, so a plain `skip` apply produces exactly
+  the payload it did before strategies existed. `destination_key` names the
+  single-occupancy destination an item occupies, for the ledger. `reason` is set
+  only on a `rejected` write that can say why, and becomes that item's
+  `skipped[].reason`.
 - `renamed_to` / `restored_to` are **backend-only**. They are filesystem
   details and MUST NOT cross into the browser; the HTTP response carries
   `conflict_strategy` plus `conflicts` / `resolvable_conflicts` **counts** only.
@@ -522,6 +525,12 @@ This vocabulary is the frontend contract — the UI MUST NOT invent a fifth stat
 | `existing` | `deduplicated` | Already present, identical; nothing written |
 | `conflict` | `rejected` | Destination holds a different item; resolvable via strategy |
 | `rejected` | `rejected` | Refused by a safety or validity gate; not resolvable via strategy |
+
+A `rejected` item is also listed in `skipped` with reason `destination_rejected`,
+`write_failed` when the writer failed with an I/O, value or database error, or the
+writer's own reason when it has one: an instruction over a new lesson's
+`MAX_SHORT_STRING` cap is `rule_too_long`
+([memory-skills-hooks](memory-skills-hooks.md), "Lesson length cap").
 
 Apply also returns `skipped` entries (source unavailable, scan diagnostics)
 which are **not** item outcomes — they describe things never attempted.

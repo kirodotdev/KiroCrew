@@ -778,6 +778,23 @@ def test_an_onboarding_import_runs_crews_screens_before_put() -> None:
     assert outcome.status == "rejected" and puts == []
 
 
+def test_an_onboarding_import_into_a_provider_names_an_over_cap_instruction() -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import onboarding_import
+    from kiro_crew.constants import MAX_SHORT_STRING
+
+    puts: list = []
+    provider = SimpleNamespace(blocking_put=lambda *a: puts.append(a))
+    item = SimpleNamespace(
+        payload={"rule": "x" * (MAX_SHORT_STRING + 1)}, source_id="s", fingerprint="f"
+    )
+    outcome = onboarding_import._write_to_provider(
+        item, "instructions", SimpleNamespace(provider=provider)
+    )
+    assert (outcome.status, outcome.reason, puts) == ("rejected", "rule_too_long", [])
+
+
 def test_an_onboarding_import_into_a_provider_keeps_value_types_and_importance() -> None:
     from types import SimpleNamespace
 
@@ -886,6 +903,36 @@ async def test_changing_a_lessons_tier_keeps_its_origin_and_meta(served) -> None
     (stored,) = served.items("default")
     assert stored["kind"] == "finding" and stored["origin"]["id"] == "lesson:abc"
     assert stored["meta"]["crew.source"] == "user_explicit" and stored["source"] == "user_explicit"
+
+
+@pytest.mark.asyncio
+async def test_learn_add_measures_the_lesson_after_redaction(served) -> None:
+    from kiro_crew.constants import MAX_SHORT_STRING
+    from kiro_crew.memory_provider import lesson_routes
+
+    set_provider("replace", FIXTURE_ID)
+
+    async def create(rule: str) -> dict:
+        response = await lesson_routes.create(
+            served.env.state,
+            resolver.route_for("default"),
+            store="",
+            session_key="dashboard:ui",
+            rule=rule,
+            category="tool",
+            negative=None,
+            repo_scope=None,
+            applies=None,
+        )
+        return json.loads(response.text)
+
+    # At the cap as sent; the redaction marker is longer than the password.
+    head = "Fetch from https://user:abcdefghijk@example.com/x before the build. "
+    body = await create(head + "x" * (MAX_SHORT_STRING - len(head)))
+    assert (body["outcome"], body["reason"]) == ("refused", "rule_too_long")
+    assert served.items("default") == []
+    assert (await create("x" * MAX_SHORT_STRING))["ok"] is True
+    assert len(served.items("default")) == 1
 
 
 @pytest.mark.asyncio

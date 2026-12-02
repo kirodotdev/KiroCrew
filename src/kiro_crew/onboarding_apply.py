@@ -107,6 +107,9 @@ class _WriteOutcome:
     # server name). Lets the ledger keep one record per single-occupancy
     # destination instead of one per source.
     destination_key: str = ""
+    # Why a ``rejected`` item was refused, when the writer can say more than
+    # ``destination_rejected`` (a lesson over the length cap: ``rule_too_long``).
+    reason: str = ""
 
 
 def _load_json_dict(path: Path, *, fail_closed: bool = False) -> dict[str, Any]:

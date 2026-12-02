@@ -788,6 +788,28 @@ class TestReviewFindings:
         # The imported directive is where the agent will actually read it.
         assert "Always squash before opening a pull request" in rules
 
+    def test_an_instruction_over_the_lesson_cap_is_skipped_with_its_reason(
+        self, tmp_path: Path
+    ) -> None:
+        from kiro_crew.constants import MAX_SHORT_STRING
+
+        api = _api()
+        home = tmp_path / "home"
+        codex = home / ".codex"
+        codex.mkdir(parents=True)
+        long_rule = "Always run the full test suite before a release. " * 12
+        assert MAX_SHORT_STRING < len(long_rule.strip()) <= 2_000
+        (codex / "AGENTS.md").write_text(long_rule + "\n", encoding="utf-8")
+        destination = tmp_path / "destination"
+        destination.mkdir()
+
+        result = api.apply_import(api.preview_import(home=home, env={}), data_home=destination)
+
+        assert result["imported"]["instructions"] == 0
+        assert [
+            item["reason"] for item in result["skipped"] if item["category_id"] == "instructions"
+        ] == ["rule_too_long"]
+
     def test_vector_import_never_deletes_a_user_authored_lesson(self, tmp_path: Path) -> None:
         """Import is merge-only, including into the vector store.
 

@@ -222,9 +222,12 @@ def _write_instruction(
     # Local, so the facade's import surface stays as its contract test pins it.
     from kiro_crew.lesson_validation import oversized_lesson_reason
 
-    # Both branches below, as the JSONL store's own screen already refuses it.
-    if contains_volatile_lesson_fact(rule) or oversized_lesson_reason(rule):
+    if contains_volatile_lesson_fact(rule):
         return _WriteOutcome("rejected")
+    # Both branches below, as the JSONL store's own screen already refuses it.
+    too_long = oversized_lesson_reason(rule)
+    if too_long is not None:
+        return _WriteOutcome("rejected", reason=too_long)
 
     # ContextBuilder reads lesson.* from the VECTOR store when it holds any, and
     # then never reads lessons.jsonl (context.py: `if memory.vector_store and
@@ -359,6 +362,13 @@ def _write_to_provider(item: _Item, category: str, route: Any) -> _WriteOutcome:
         rule = str(payload.get("rule", "")).strip()
         if not rule or contains_volatile_lesson_fact(rule):
             return _WriteOutcome("rejected")
+        from kiro_crew.lesson_validation import oversized_lesson_reason
+
+        # Named here so the apply result's skipped row says why;
+        # ``screen_refuses`` would refuse it as well, with no reason.
+        too_long = oversized_lesson_reason(rule)
+        if too_long is not None:
+            return _WriteOutcome("rejected", reason=too_long)
         new = NewItem(kind="rule", text=truncate_text(rule), source=item.source_id)
     elif payload.get("kind") == "semantic":
         key = str(payload.get("key", ""))
@@ -692,7 +702,7 @@ def apply_import(
                         {
                             "source_id": source_id,
                             "category_id": category,
-                            "reason": "destination_rejected",
+                            "reason": written.reason or "destination_rejected",
                         }
                     )
                     item_outcomes.append({**outcome, "outcome": "rejected"})
