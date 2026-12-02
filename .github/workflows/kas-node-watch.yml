@@ -66,13 +66,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
+          warn() { printf '::%s::%s\n' warning "$*"; }
+          notice() { printf '::%s::%s\n' notice "$*"; }
           set -euo pipefail
           watch=.github/scripts/kas_node_watch.py
           gh label create kas-node-watch --repo "$REPO" --force \
             --color 0E8A16 \
             --description "The KAS pin's Node fell behind nodejs.org; filed by kas-node-watch.yml" \
             >/dev/null \
-            || echo "::notice::Could not ensure the kas-node-watch label (continuing); it may already exist or label writes may be refused."
+            || notice "Could not ensure the kas-node-watch label (continuing); it may already exist or label writes may be refused."
           python3 "$watch" --rows > "$RUNNER_TEMP/watch-rows.tsv"
           # A row that cannot be read or filed is skipped and reds the run at the
           # end, so one release list being down does not hide the other rows.
@@ -103,7 +105,7 @@ jobs:
                 > "$dir/issues.jsonl" \
               || ! DUE="$(python3 "$watch" --row "$row" ${lists[@]+"${lists[@]}"} --issues "$dir/issues.jsonl" \
                 --repo "$REPO" --body-out "$dir/body.md" --close-out "$dir/close.txt")"; then
-              echo "::warning::$row: its pin, a release list or its issues could not be read; row skipped."
+              warn "$row: its pin, a release list or its issues could not be read; row skipped."
               failed=1
               continue
             fi

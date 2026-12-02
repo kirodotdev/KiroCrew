@@ -44,6 +44,7 @@ from pathlib import Path
 import pytest
 import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
+from workflow_annotation_helpers import annotation_helpers
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "add-contributor.yml"
 
@@ -331,7 +332,8 @@ def test_sweep_retries_and_truncates_a_partial_attempt(tmp_path):
         'echo "partial-$n"; [ "$n" -ge 2 ]'
     )
     script = (
-        fn.group(1)
+        annotation_helpers(SCRIPT)
+        + fn.group(1)
         + f"\nsleep() {{ :; }}\nsweep {shlex.quote(str(out))} bash -c {shlex.quote(flaky)}\n"
     )
     subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], check=True, capture_output=True)
