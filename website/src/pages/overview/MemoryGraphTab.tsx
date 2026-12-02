@@ -63,7 +63,11 @@ const PAINT_MS = 100
 /** Tiles that arrive within this long of each other join the drawing together. */
 const SWAP_MS = 250
 /** A re-read store moves its marks to their new places over this long. */
-const MORPH_MS = 900
+export const MORPH_MS = 900
+/** A motion whose end cosmos.gl has not reported this long after its own length is ended by the tab. */
+export const MOTION_GRACE_MS = 250
+/** Which change of the shown set wins while one waits for a motion. */
+const REFRESH_RANK = { camera: 0, tiles: 1, reset: 2 } as const
 /** Longest the last picture is kept while a re-read's tiles come in. */
 const HOLD_MAX_MS = 15_000
 /** Tile reads in flight at once. */
@@ -265,6 +269,32 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const layoutRef = useRef(overview?.layout)
 
   // ---- drawing -------------------------------------------------------------
+
+  /** The position motion the current graph runs (an opening or a relayout morph):
+   *  whether one runs, the draw and the change of the shown set that wait for its
+   *  end, the places it moves to and how long it takes, and its two timers. Set
+   *  from cosmos.gl's onTransitionStart/End; reset with the graph (resetMotion). */
+  const motionRef = useRef<{ running: boolean; waiting: boolean; refresh: 'camera' | 'tiles' | 'reset' | null; final: Float32Array | null; ms: number; deadline: number | null; release: number | null }>(
+    { running: false, waiting: false, refresh: null, final: null, ms: 0, deadline: null, release: null })
+  const resetMotion = useCallback(() => {
+    const m = motionRef.current
+    if (m.deadline !== null) clearTimeout(m.deadline)
+    if (m.release !== null) clearTimeout(m.release)
+    motionRef.current = { running: false, waiting: false, refresh: null, final: null, ms: 0, deadline: null, release: null }
+  }, [])
+  /**
+   * Draw what the setters staged. cosmos.gl's render() starts the staged
+   * transitions and so ends a running position motion where it is, which leaves
+   * the memories part way, a clump at their topic's centre. During a motion the
+   * draw waits for its end; the motion's frames keep drawing meanwhile.
+   */
+  const draw = useCallback(() => {
+    const g = cosmosRef.current, motion = motionRef.current
+    if (!g) return
+    if (motion.running) { motion.waiting = true; return }
+    motion.waiting = false
+    g.render(0, 0)
+  }, [])
 
   /** Push the view to cosmos.gl: its transform puts layout point (cx, cy) mid-screen. */
   const applyView = useCallback(() => {
@@ -496,12 +526,22 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /**
    * Show clusters or nodes for the current view. Entering the node view opens
    * each cluster: its nodes start at the cluster's centre and move to their own
-   * places (instant with reduced motion).
+   * places (instant with reduced motion). False when a running motion made it wait:
+   * it then runs at the motion's end, and its caller must not act as if it had run.
    */
-  const refreshShown = useCallback((reason: 'camera' | 'tiles' | 'reset' = 'reset') => {
+  const refreshShown = useCallback((reason: 'camera' | 'tiles' | 'reset' = 'reset'): boolean => {
     const g = cosmosRef.current
-    if (!g) return
+    if (!g) return true
     const before = shownRef.current
+    // While a motion runs the canvas holds its points, so the shown set stays the one it
+    // holds: hover, click, the lights and the names read it by index. A change of the set
+    // is made whole when the motion ends; only a change that starts a motion of its own
+    // (a re-read's morph) goes at once.
+    const motion = motionRef.current
+    // The strongest change waits: a reset redraws all, a tile swap redraws, a camera pick may keep the set.
+    const defer = () => { if (!motion.refresh || REFRESH_RANK[reason] > REFRESH_RANK[motion.refresh]) motion.refresh = reason }
+    if (motion.running && !holdRef.current) { defer(); return false }
+    const wasDrawn = { layout: drawnLayoutRef.current, box: drawnBoxRef.current }
     // Clusters stay until the view's tiles are in, so a cold open never blanks the
     // canvas and the nodes open out of their cluster when they arrive. Zoomed in past
     // the clusters, the first tile in view is enough: the rest join as they come, so
@@ -514,7 +554,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // picture stays until every tile in view is back, so the graph never shows
     // a few tiles of the whole; then each mark moves from where it was.
     const hold = holdRef.current
-    if (hold && performance.now() - hold.at < HOLD_MAX_MS && nodeLevel && before.mode === 'nodes' && !tiles.tiles.every(cached)) return
+    if (hold && performance.now() - hold.at < HOLD_MAX_MS && nodeLevel && before.mode === 'nodes' && !tiles.tiles.every(cached)) return true
     holdRef.current = null
     // Lights index the drawn memories of one build: another build's marks start dark.
     const newBuild = drawnLayoutRef.current !== undefined && drawnLayoutRef.current !== layoutRef.current
@@ -526,7 +566,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // decided once after the settle, so the picture never flips under the finger.
     const moving = handHeld.current || performance.now() - handMovedAt.current < SETTLE_MS
     if (moving && before.items.length > 0) {
-      if (before.mode === 'clusters' && wantNodes) return
+      if (before.mode === 'clusters' && wantNodes) return true
       if (before.mode === 'nodes') wantNodes = true
     }
     let next: Shown
@@ -548,8 +588,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // A released hold always redraws: the re-read rows may carry new labels under the same ids.
     if (reason === 'camera' && !hold && keepActivity && next.items.length === before.items.length && next.items.every((n, i) => n.id === before.items[i].id)) {
       // Keep the array, link tables and GPU positions for an unchanged camera pick.
-      if (lastK.current !== viewRef.current.k || zoomDirty.current) { paint(); g.render(0, 0) }
-      return
+      if (lastK.current !== viewRef.current.k || zoomDirty.current) { paint(); draw() }
+      return true
+    }
+    const pos = new Float32Array(next.items.length * 2)
+    next.items.forEach((it, i) => { pos[i * 2] = it.x; pos[i * 2 + 1] = it.y })
+    const opening = before.mode === 'clusters' && next.mode === 'nodes' && next.items.length > 0
+    const from = hold && next.mode === 'nodes' ? hold.from : null
+    const start = from ? morphStart(next.items as GraphNodeRow[], from, pos) : null
+    if (motion.running && (reducedRef.current || (!start && !opening))) {
+      holdRef.current = hold; drawnLayoutRef.current = wasDrawn.layout; drawnBoxRef.current = wasDrawn.box
+      defer(); return false
     }
     shownRef.current = next
     // A re-read that brings back the same discs in the same order keeps their lights.
@@ -560,11 +609,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     allLinksRef.current = next.mode === 'nodes' ? drawnLinks(next.items as GraphNodeRow[]) : []
     topicLinksRef.current = next.mode === 'nodes' ? topicLinks(allLinksRef.current, next.items as GraphNodeRow[], clusters) : []
     pickLinks()
-    const pos = new Float32Array(next.items.length * 2)
-    next.items.forEach((it, i) => { pos[i * 2] = it.x; pos[i * 2 + 1] = it.y })
-    const opening = before.mode === 'clusters' && next.mode === 'nodes' && next.items.length > 0
-    const from = hold && next.mode === 'nodes' ? hold.from : null
-    const start = from ? morphStart(next.items as GraphNodeRow[], from, pos) : null
     if (start && !reducedRef.current) {
       g.setPointPositions(start, true)
       // Lights kept through the move follow their memories to the new indices.
@@ -572,6 +616,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       paint()
       g.render(0, 0)
       g.setPointPositions(pos, true)
+      // The places it moves to are the array cosmos.gl holds: kept for the deadline, not copied.
+      motionRef.current.final = pos; motionRef.current.ms = MORPH_MS
       g.render(0, MORPH_MS)
     } else if (opening && !reducedRef.current) {
       const at = new Map(clusters.map(c => [c.id, c]))
@@ -584,17 +630,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       paint()
       g.render(0, 0)
       g.setPointPositions(pos, true)
+      motionRef.current.final = pos; motionRef.current.ms = MOTION_MS
       g.render(0, MOTION_MS)
     } else {
       // Nodes that arrived since the last draw join at their places, with no motion.
       g.setPointPositions(pos, true)
       if (keepActivity) activityRef.current?.remap(before.items as GraphNodeRow[])
       paint()
-      g.render(0, 0)
+      draw()
     }
     // The names are picked again at the settle; until then they ride the camera.
     if (!moving) placeOverlay()
-  }, [clusters, paint, pickLinks, placeOverlay])
+    return true
+  }, [clusters, draw, paint, pickLinks, placeOverlay])
 
   // ---- fetching nodes for the view -------------------------------------------
 
@@ -712,15 +760,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const nodesShown = shownRef.current.mode === 'nodes'
     // A view that left the memories handed to the canvas picks them again at once.
     const outgrown = (nodesNow || (handMoving && nodesShown)) && drawnBox !== null && !contains(drawnBox.box, visibleBox(viewRef.current, sizeRef.current))
-    if ((!handMoving && nodesShown !== nodesNow) || outgrown) refreshShown('camera')
-    else if (lastK.current !== viewRef.current.k) {
+    // A pick that waits for a motion leaves this zoom frame to the repaint below.
+    const picked = ((!handMoving && nodesShown !== nodesNow) || outgrown) && refreshShown('camera')
+    if (!picked && lastK.current !== viewRef.current.k) {
       // Dots and cluster discs are sized and inked by zoom, so a zoom repaints them; a
       // pan does not. Repainting tens of thousands of marks every frame of a zoom
       // costs the frame on a phone, so a zoom repaints at most every PAINT_MS and once
       // more when it settles; between repaints the camera still moves every frame.
       // Sizes and ink change together, so the look never jumps when the zoom stops.
       const now = performance.now()
-      if (now - paintedAt.current >= PAINT_MS) { paintedAt.current = now; paint(); cosmosRef.current?.render(0, 0) }
+      if (now - paintedAt.current >= PAINT_MS) { paintedAt.current = now; paint(); draw() }
       zoomDirty.current = true
     }
     lastK.current = viewRef.current.k
@@ -733,16 +782,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // The level a hand pan or zoom held is decided now: clusters open, or memories close.
       () => { if ((shownRef.current.mode === 'nodes') !== (wholeRef.current || showsNodes(viewRef.current, sizeRef.current, clusters))) refreshShown() },
       // Zoomed in well past the drawn set: hand the canvas fewer memories.
-      () => { if (shownRef.current.mode === 'nodes' && drawsTooMuch()) { refreshShown('camera'); zoomDirty.current = false } },
-      () => { if (zoomDirty.current) { zoomDirty.current = false; paint(); cosmosRef.current?.render(0, 0) } },
+      () => { if (shownRef.current.mode === 'nodes' && drawsTooMuch() && refreshShown('camera')) zoomDirty.current = false },
+      () => { if (zoomDirty.current) { zoomDirty.current = false; paint(); draw() } },
       () => placeOverlay(true),
-      () => { pickLinks(true); cosmosRef.current?.render(0, 0) },
+      () => { pickLinks(true); draw() },
     ]
     const next = () => { const step = steps.shift(); if (!step) return; step(); settleRef.current = setTimeout(next, 0) }
     // A hand still down holds the names where they are: lifting it settles the view.
     settleRef.current = setTimeout(() => { if (!handHeld.current) next() }, SETTLE_MS)
     fetchVisible()
-  }, [applyView, clusters, drawsTooMuch, fetchVisible, paint, pickLinks, placeOverlay, refreshShown])
+  }, [applyView, clusters, draw, drawsTooMuch, fetchVisible, paint, pickLinks, placeOverlay, refreshShown])
   const viewChanged = useCallback(() => {
     if (frameRef.current !== null) return
     frameRef.current = requestAnimationFrame(() => { frameRef.current = null; syncView() })
@@ -870,6 +919,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       layout: () => layoutRef.current,
       dark: () => colorsRef.current?.dark ?? false,
       movedAt: () => movedAt.current,
+      draw,
     })
     try {
     // `kcActivity` is this repo's own key: only the patched shader reads it.
@@ -924,9 +974,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         hoverShownRef.current = !!placed
         setHover(placed ?? null)
         // Its own links light up and the rest dim.
-        liveFns.current.paintLinks(); g.render(0, 0)
+        liveFns.current.paintLinks(); draw()
       },
-      onPointMouseOut: () => { hoveredRef.current = null; hoverShownRef.current = false; setHover(null); liveFns.current.paintLinks(); g.render(0, 0) },
+      onTransitionStart: () => {
+        const m = motionRef.current
+        m.running = true
+        // cosmos.gl ends a motion silently when it aborts one: past its length the tab ends it.
+        if (m.deadline !== null) clearTimeout(m.deadline)
+        m.deadline = window.setTimeout(() => endMotion(m.final), m.ms + MOTION_GRACE_MS)
+      },
+      onTransitionEnd: () => endMotion(null),
+      onPointMouseOut: () => { hoveredRef.current = null; hoverShownRef.current = false; setHover(null); liveFns.current.paintLinks(); draw() },
       onPointClick: (index) => {
         const shown = shownRef.current
         const item = shown.items[index]
@@ -948,6 +1006,26 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       return
     }
     cosmosRef.current = g
+    /** The motion ended: by cosmos.gl's signal, or at its deadline with `final`, its own
+     *  places, put first so the memories end there. What waited runs in a task of its own,
+     *  after any motion started in the same call, and waits again for that one. */
+    const endMotion = (final: Float32Array | null) => {
+      const m = motionRef.current
+      // A callback of an older graph never touches the current graph's record.
+      if (cosmosRef.current !== g) return
+      if (m.deadline !== null) { clearTimeout(m.deadline); m.deadline = null }
+      if (!m.running) return
+      m.running = false
+      if (final) { g.setPointPositions(final, true); m.waiting = false; g.render(0, 0) }
+      if ((m.waiting || m.refresh) && m.release === null) m.release = window.setTimeout(() => {
+        m.release = null
+        if (m.running || cosmosRef.current !== g) return
+        const refresh = m.refresh
+        m.refresh = null
+        if (refresh) liveFns.current.refreshShown(refresh)
+        if (m.waiting) draw()
+      }, 0)
+    }
     // The tab's gestures are the camera's only owner; cosmos.gl's own d3-zoom
     // would pan from a stale transform on a touch or a press over a point.
     silenceCosmosZoom(g)
@@ -1011,7 +1089,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const themeObserver = new MutationObserver(() => {
       colorsRef.current = readGraphColors()
       g.setConfigPartial({ backgroundColor: colorsRef.current.background, focusedPointRingColor: colorsRef.current.ring, hoveredPointRingColor: colorsRef.current.ring })
-      liveFns.current.paint(); g.render(0, 0); liveFns.current.placeOverlay()
+      liveFns.current.paint(); draw(); liveFns.current.placeOverlay()
     })
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     teardown = () => {
@@ -1019,6 +1097,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       detach(); cancelGesture.current = null; themeObserver.disconnect()
       el.removeEventListener('pointerdown', notePointer, true); el.removeEventListener('pointermove', notePointer, true)
       g.destroy(); cosmosRef.current = null
+      // destroy() ends a running motion with no signal: nothing waits on this graph.
+      resetMotion()
     }
     }).catch(err => { if (!disposed) setCanvasError(err) })
     return () => {
@@ -1099,19 +1179,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // shortcut: a set that lands mid-fade starts from the one it was fading to;
     // blend from the drawn colours if that step ever shows.
     fadeRef.current = { from: fadeRef.current.to, to: next, t: reducedRef.current || !cosmosRef.current ? 1 : 0 }
-    const draw = () => { liveFns.current.paint(); cosmosRef.current?.render(0, 0) }
-    if (fadeRef.current.t >= 1) { draw(); liveFns.current.placeOverlay(); return }
+    const repaint = () => { liveFns.current.paint(); draw() }
+    if (fadeRef.current.t >= 1) { repaint(); liveFns.current.placeOverlay(); return }
     setLabels([])
     const t0 = performance.now()
     const step = (now: number) => {
       const t = Math.min(1, (now - t0) / MOTION_MS)
       fadeRef.current = { ...fadeRef.current, t }
-      draw()
+      repaint()
       if (t < 1) fadeFrame.current = requestAnimationFrame(step)
       else { fadeFrame.current = null; liveFns.current.placeOverlay() }
     }
     fadeFrame.current = requestAnimationFrame(step)
-  }, [lit, setLabels])
+  }, [draw, lit, setLabels])
   useEffect(() => () => { if (fadeFrame.current !== null) cancelAnimationFrame(fadeFrame.current) }, [])
   // A face the page loads only once a label uses it (the semibold topic names)
   // measures as its fallback until then, which cuts those names short: measure
@@ -1160,7 +1240,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     else if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBy(ZOOM_STEP) }
     else if (e.key === '0') { e.preventDefault(); fitAll() }
   }
-  useEffect(() => { focusRef.current = focusId; if (cosmosRef.current) { paint(); cosmosRef.current.render(0, 0) } }, [focusId, paint])
+  useEffect(() => { focusRef.current = focusId; if (cosmosRef.current) { paint(); draw() } }, [draw, focusId, paint])
   const focusedText = useMemo(() => {
     if (!focusId) return ''
     const shown = shownRef.current
