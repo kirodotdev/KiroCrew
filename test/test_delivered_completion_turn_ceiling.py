@@ -36,6 +36,11 @@ def done(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Done]:
     yield from harness(monkeypatch)
 
 
+@pytest.fixture(autouse=True)
+def _close_subagent_managers(close_subagent_managers: Any) -> None:
+    """Every manager built here is closed at teardown; the body is in ``conftest``."""
+
+
 def _turn(
     done: _Done,
     *,
@@ -194,11 +199,12 @@ async def test_a_drain_that_hands_no_cell_keeps_reporting_every_failure(
     drain_with_cell = done._drain_queue
 
     async def _drain_without_cell(state: Any, tab: Any) -> bool:
-        collecting = _STARTED_TURN_CONSUMPTION.set(None)
+        previous = _STARTED_TURN_CONSUMPTION.get()
+        _STARTED_TURN_CONSUMPTION.set(None)
         try:
             return await drain_with_cell(state, tab)
         finally:
-            _STARTED_TURN_CONSUMPTION.reset(collecting)
+            _STARTED_TURN_CONSUMPTION.set(previous)
 
     monkeypatch.setattr(gw_mod, "_start_next_queued_turn", _drain_without_cell)
     info = make_info()
@@ -239,14 +245,16 @@ async def _drain_one(tmp_path: Any, *, owes: bool) -> tuple[dict[str, list[bool]
         slot.note_pending_subagent_delivery(_ANNOUNCE, [SubagentDelivery("a1", 1.0, 0.0)])
     cells: dict[str, list[bool]] = {}
     started: list[str] = []
-    collecting = _STARTED_QUEUE_IDS.set(started)
-    watching = _STARTED_TURN_CONSUMPTION.set(cells)
+    previous_ids = _STARTED_QUEUE_IDS.get()
+    previous_cells = _STARTED_TURN_CONSUMPTION.get()
+    _STARTED_QUEUE_IDS.set(started)
+    _STARTED_TURN_CONSUMPTION.set(cells)
     try:
         with patch("kiro_crew.dashboard.chat_runner.spawn_guarded_turn", _spawn):
             assert await _start_next_queued_turn(state, slot) is True
     finally:
-        _STARTED_TURN_CONSUMPTION.reset(watching)
-        _STARTED_QUEUE_IDS.reset(collecting)
+        _STARTED_TURN_CONSUMPTION.set(previous_cells)
+        _STARTED_QUEUE_IDS.set(previous_ids)
     assert started == [queue_id]
     return cells, hooks, queue_id
 
