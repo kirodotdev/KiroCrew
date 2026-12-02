@@ -13963,13 +13963,15 @@ and update (§ 33, "The trust prompt names the host paths").
 app's: (a) a worktree that `git worktree list` lists for the repository of the
 checkout the gateway runs from, with the trusted git run by the gateway through the
 spawn path and the repository's config-defined hooks off; a gateway running from a
-packaged install has no such repository and refuses `no_live_checkout`; (b) a real
-directory the operator owns, opened with no link followed at its name
+packaged install has no checkout of its own, so its cutover onto a source checkout (how
+such an install starts running one, which Dev Fleet's own route accepts today) is judged
+against the repository the path itself belongs to, by the same git and the same match;
+(b) a real directory the operator owns, opened with no link followed at its name
 (`platform_compat.pin_directory`), whose device and inode match the directory git
 lists; on Windows the owner is read from its security descriptor under
 `windows_acl.owner_is_trusted_allocator`; (c) `src/kiro_crew/__init__.py` inside it, no
-part a link. Codes: `invalid_path`, `unsafe_path`, `missing_package`,
-`no_live_checkout`, `git_failed`, `unknown_path`. The cutover then validates as it
+part a link. Codes: `invalid_path`, `unsafe_path`, `missing_package`, `git_failed`,
+`unknown_path`. The cutover then validates as it
 always has: in a pod or with pod status unknown it refuses, then `already_live`, the
 venv entry point `live_target.target_bin` names (`.venv/Scripts/kirocrew.exe` on
 Windows; the built-in had looked for `.venv/bin/kirocrew` there and refused every
@@ -14009,9 +14011,9 @@ it, and every caller without an app token; each exact entry admits no other
 `/api/gateway/` path; `POST /api/restart` refuses an app token holding `=/api/restart`
 server-side and a teammate keeps it; and the pin tool counts the entries at level 34.
 `test/test_gateway_cutover_target.py` pins the target check against stubbed and real
-repositories, `test/test_gateway_cutover_host_tools.py` the spawn path, and
-`test/test_gateway_cutover_engine.py` the entry point's own refusals. Dev Fleet's cutover
-tests run through its facade onto the same code.
+repositories, a packaged gateway's included, `test/test_gateway_cutover_host_tools.py`
+the spawn path, and `test/test_gateway_cutover_engine.py` the entry point's own refusals.
+Dev Fleet's cutover tests run through its facade onto the same code.
 
 Writers: `gateway_cutover/`, `service/gateway_backends.py`, `dashboard/handlers/gateway_cutover.py`,
 `dashboard/route_access.py`, `shared_crew/teammate_access.py`,

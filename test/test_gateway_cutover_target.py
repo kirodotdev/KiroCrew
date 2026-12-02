@@ -1,8 +1,9 @@
 """The cutover's target check (``gateway_cutover.target.verify_cutover_target``).
 
 A cutover target is a path the gateway verifies itself: (a) a worktree that ``git
-worktree list`` names for the repository of the checkout the gateway runs from, with
-git run by the gateway; (b) a real directory the operator owns, opened with no link
+worktree list`` names for the repository of the checkout the gateway runs from (for a
+gateway on a packaged install, which has none, the path's own repository), with git
+run by the gateway; (b) a real directory the operator owns, opened with no link
 followed at its name; (c) holding ``src/kiro_crew/__init__.py`` with no link on the
 way. Each refusal has its own code, the cheap local checks run before git, and every
 state that cannot be read refuses.
@@ -146,15 +147,20 @@ async def test_a_package_reached_through_a_link_is_refused(tmp_path, running, li
 
 
 @pytest.mark.asyncio
-async def test_a_gateway_running_from_no_checkout_has_no_target(
+async def test_a_packaged_gateway_asks_the_paths_own_repository(
     tmp_path, listed, monkeypatch
 ) -> None:
+    """A gateway on a packaged install runs from no checkout, so its cutover onto one,
+    which is how such an install starts running a source checkout, lists the worktrees
+    of the repository the path belongs to, with the same git and the same match."""
     wt = _checkout(tmp_path / "wt-feat")
-    listed.append(str(wt))
     monkeypatch.setattr(service, "_running_checkout", lambda: None)
-    found, code, _error = await target.verify_cutover_target(str(wt))
-    assert (found, code) == (None, "no_live_checkout")
-    target._listed_worktrees.assert_not_awaited()
+    found, code, error = await target.verify_cutover_target(str(wt))
+    assert (found, code) == (None, "unknown_path")
+    assert "its repository" in error
+    listed.append(str(wt))
+    assert await target.verify_cutover_target(str(wt)) == (wt.resolve(), "", "")
+    target._listed_worktrees.assert_awaited_with(wt)
 
 
 @pytest.mark.asyncio
@@ -280,4 +286,12 @@ async def test_a_real_worktree_of_the_running_repository_is_accepted_and_another
     wt = (tmp_path / "wt-feat").resolve()
     assert await target.verify_cutover_target(str(tmp_path / "wt-feat")) == (wt, "", "")
     found, code, _error = await target.verify_cutover_target(str(tmp_path / "wt-other"))
+    assert (found, code) == (None, "unknown_path")
+
+    # A packaged gateway: any worktree of the path's own repository, and nothing else.
+    monkeypatch.setattr(service, "_running_checkout", lambda: None)
+    other_wt = (tmp_path / "wt-other").resolve()
+    assert await target.verify_cutover_target(str(tmp_path / "wt-other")) == (other_wt, "", "")
+    inside = _checkout(tmp_path / "wt-other" / "nested")
+    found, code, _error = await target.verify_cutover_target(str(inside))
     assert (found, code) == (None, "unknown_path")

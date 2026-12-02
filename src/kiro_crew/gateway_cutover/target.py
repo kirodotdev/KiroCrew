@@ -7,7 +7,9 @@ gateway accepts it only when it verifies all three itself:
     checkout the gateway is running from, with that git run by the gateway (the
     trusted ``git``, through the sandboxed spawn path, the repository's
     config-defined hooks turned off). A gateway running from a packaged install has
-    no such repository, so nothing is a target there;
+    no checkout of its own, so its cutover onto a source checkout (how such an install
+    starts running one) is judged against the repository the path itself belongs to,
+    the same way: the gateway's own git lists it and (b) matches the directory;
 (b) it is a real directory the operator owns, opened without following a link at
     its name (``platform_compat.pin_directory``), and that very directory, by its
     device and inode, is the one git lists;
@@ -17,8 +19,8 @@ gateway accepts it only when it verifies all three itself:
 Every check fails closed: a path that cannot be opened, an owner that cannot be read,
 a git that does not answer and a listing that cannot be read are all refusals. The
 answer is ``(target, code, error)``: the checkout, or ``None`` with a refusal code
-(``invalid_path``, ``unsafe_path``, ``missing_package``, ``no_live_checkout``,
-``git_failed``, ``unknown_path``) and its words.
+(``invalid_path``, ``unsafe_path``, ``missing_package``, ``git_failed``,
+``unknown_path``) and its words.
 """
 
 from __future__ import annotations
@@ -224,21 +226,15 @@ async def verify_cutover_target(raw: str) -> tuple[Path | None, str, str]:
     if missing is not None:
         return _refuse("missing_package", f"refusing {raw!r} as a cutover target: {missing}")
     running = await loop.run_in_executor(subprocess_executor(), service._running_checkout)
-    if running is None:
-        return _refuse(
-            "no_live_checkout",
-            "the gateway is not running from a source checkout, so there is no repository "
-            "whose worktrees it could run",
-        )
-    listed, failure = await _listed_worktrees(running)
+    # A packaged gateway has no repository of its own: the path's own repository is
+    # asked instead, by the same git, and must list the very directory opened above.
+    listed, failure = await _listed_worktrees(running if running is not None else Path(raw))
     if listed is None:
         return _refuse("git_failed", failure)
     found = await loop.run_in_executor(subprocess_executor(), _match, raw, identity, listed)
     if found is None:
-        return _refuse(
-            "unknown_path",
-            f"{raw!r} is not a worktree of the repository the gateway runs from",
-        )
+        whose = "the repository the gateway runs from" if running is not None else "its repository"
+        return _refuse("unknown_path", f"{raw!r} is not a worktree of {whose}")
     return found, "", ""
 
 

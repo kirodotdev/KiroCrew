@@ -26,7 +26,7 @@ def _clean(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def core_check(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    check = AsyncMock(return_value=(None, "no_live_checkout", "no repository"))
+    check = AsyncMock(return_value=(None, "unknown_path", "not a worktree"))
     monkeypatch.setattr(target, "verify_cutover_target", check)
     return check
 
@@ -35,7 +35,7 @@ def core_check(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 @pytest.mark.parametrize("dry_run", [True, False])
 async def test_the_gateways_own_check_decides_the_target(dry_run: bool, core_check) -> None:
     result = await cutover.make_live("/wt/feat", dry_run)
-    assert result == {"ok": False, "code": "no_live_checkout", "error": "no repository"}
+    assert result == {"ok": False, "code": "unknown_path", "error": "not a worktree"}
     core_check.assert_awaited_once_with("/wt/feat")
 
 
@@ -68,7 +68,7 @@ async def test_a_live_lease_refuses_the_cutover_but_not_its_preview(core_check) 
     assert token is not None
     assert (await cutover.make_live("/wt/feat"))["code"] == "busy"
     core_check.assert_not_awaited()
-    assert (await cutover.make_live("/wt/feat", True))["code"] == "no_live_checkout"
+    assert (await cutover.make_live("/wt/feat", True))["code"] == "unknown_path"
     leases.release_removal_lease(token)
 
 
