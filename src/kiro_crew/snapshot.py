@@ -956,8 +956,8 @@ def _hold_back_executables(
     command or script cron is restored paused (a command failing the ``cron_add``
     vet is dropped), and a script hook is restored disabled. Message-only crons and
     skill-only hooks run nothing and are left as they are. Returns the names, for
-    :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``hooks``, plus
-    ``kept_crons``: the names a merge's destination already has.
+    :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
+    ``hooks``, plus ``kept_crons``: the names a merge's destination already has.
     """
     # Imported here: the portability family imports this module at load time.
     from kiro_crew import portability
@@ -965,11 +965,17 @@ def _hold_back_executables(
     _disable_imported_script_hooks = portability._disable_imported_script_hooks
     _sanitize_imported_crons = portability._sanitize_imported_crons
 
-    held: dict[str, list[str]] = {"dropped": [], "paused": [], "hooks": [], "kept_crons": []}
+    held: dict[str, list[str]] = {
+        "dropped": [],
+        "paused": [],
+        "unrunnable": [],
+        "hooks": [],
+        "kept_crons": [],
+    }
     if _want(components, "crons"):
         # The restore judges the store's shape itself (merge skips an unusable one,
         # replace validates it), so only the vet and the pause are applied here.
-        held["dropped"], held["paused"] = _sanitize_imported_crons(
+        held["dropped"], held["paused"], held["unrunnable"] = _sanitize_imported_crons(
             snap / "crons.json", drop_malformed=False
         )
         if mode == "merge":
@@ -1010,9 +1016,10 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
     was not there before: a merge skips a same-named job and can refuse the whole
     cron file, and neither installs anything to switch on.
     """
-    if held["paused"]:
+    if held["paused"] or held["unrunnable"]:
         installed = _cron_names(mc / "crons.json") - set(held["kept_crons"])
-        held["paused"] = [name for name in held["paused"] if name in installed]
+        for key in ("paused", "unrunnable"):
+            held[key] = [name for name in held[key] if name in installed]
     if held["dropped"]:
         print(
             "⚠️  Not restored: these cron jobs have a command that fails the check "
@@ -1025,6 +1032,11 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
         for name in held["paused"]:
             print(f"     {_safe_name(_terminal_safe(name))}")
         print("   Check each one, then resume it on the dashboard's Schedules page.")
+    if held["unrunnable"]:
+        print("⏸  Restored PAUSED, cannot run on Windows: these cron jobs run a shell command:")
+        for name in held["unrunnable"]:
+            print(f"     {_safe_name(_terminal_safe(name))}")
+        print("   Recreate each one as a script cron or a message cron.")
     if held["hooks"]:
         print("⏸  Restored DISABLED: these hooks run a shell command:")
         for name in held["hooks"]:
