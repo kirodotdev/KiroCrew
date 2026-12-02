@@ -34,6 +34,7 @@ from kiro_crew.dashboard.chat_utils import (
     history_corpus_unreadable,
     slot_history_key,
 )
+from kiro_crew.dashboard.handlers._shared import cron_slot_creator
 from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.mate_folders import inherited_folder
@@ -402,6 +403,22 @@ def _inherit_pin(parent: "_ChatSlot") -> "Callable[[_ChatSlot], None]":
     return _stamp
 
 
+def _with_cron_creator(
+    stamp: "Callable[[_ChatSlot], None] | None", cron_creator: str
+) -> "Callable[[_ChatSlot], None] | None":
+    """Add the creator a cron's fork of a slot it opened carries, so the cron keeps
+    reaching the child the way ``slot_create`` stamps a slot a cron opens."""
+    if not cron_creator:
+        return stamp
+
+    def _stamp(child: "_ChatSlot") -> None:
+        if stamp is not None:
+            stamp(child)
+        child._created_by = cron_creator
+
+    return _stamp
+
+
 async def api_chat_slot_fork(
     request: web.Request, *, _promote_from_ephemeral: bool = False
 ) -> web.Response:
@@ -581,37 +598,56 @@ async def api_chat_slot_fork(
             status=400,
         )
 
-    result = await fork_slot(
-        state,
-        source,
-        at_index=at_index,
-        at_message_id=at_message_id,
-        direction=direction,
-        prompt=prompt,
-        mode_override=mode_override,
-        memory_mode=body.get("memory_mode"),
-        request_app=request_app,
-        origin=request_slot_origin(request_app),
-        # Human request-layer path: a person forking a conversation. The
-        # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
-        count_user_session=True,
-        # Inheriting is arming a SECOND routed session, so it answers to the
-        # same owner predicate as the arm itself: this route is gated on app
-        # ownership, which an allow-listed non-owner passes for a slot the
-        # owner armed.
-        jev_route_allowed=is_owner_dashboard_request(request),
-        folder_principal=folder_principal(state, request),
-        audit_caller=request_app or "dashboard",
-        # A person forking a pinned session gets a pinned fork, so it stays
-        # beside its parent in the pinned group, unless
-        # ``dashboard.fork_inherits_pin`` is off. Set through ``stamp`` so the
-        # pin rides the child's birth save. Agent ``session_fork`` children
-        # never get it: pinned marks a session as human-owned.
-        stamp=_inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None,
-        audit_operation=_operation,
-        to_template=await conductor_root_fork_template(source.slot, source.execution),
-        _promote_from_ephemeral=_promote_from_ephemeral,
-    )
+    from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
+
+    def _still_own_session(_child: object) -> None:
+        # A sandboxed caller admitted on its own session: re-checked at the act.
+        if _sandboxed.rebound_refusal(request, effective_session_key(slot), slot) is not None:
+            raise _sandboxed.SessionRebound
+
+    # A cron forking a slot it opened gets a cron's child, as ``slot_create`` makes it.
+    cron_creator = await cron_slot_creator(request)
+    if getattr(source.slot, "_created_by", "") != cron_creator:
+        cron_creator = ""
+    to_template = await conductor_root_fork_template(source.slot, source.execution)
+    try:
+        result = await fork_slot(
+            state,
+            source,
+            recheck=_still_own_session if request.get(_sandboxed.OWN_SESSION_KEY) else None,
+            at_index=at_index,
+            at_message_id=at_message_id,
+            direction=direction,
+            prompt=prompt,
+            mode_override=mode_override,
+            memory_mode=body.get("memory_mode"),
+            request_app=request_app,
+            origin=request_slot_origin(request_app, cron_creator=cron_creator),
+            # Human request-layer path: a person forking a conversation. The
+            # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
+            count_user_session=not cron_creator,
+            # Inheriting is arming a SECOND routed session, so it answers to the
+            # same owner predicate as the arm itself: this route is gated on app
+            # ownership, which an allow-listed non-owner passes for a slot the
+            # owner armed.
+            jev_route_allowed=is_owner_dashboard_request(request),
+            folder_principal=folder_principal(state, request),
+            audit_caller=request_app or "dashboard",
+            # A person forking a pinned session gets a pinned fork, so it stays
+            # beside its parent in the pinned group, unless
+            # ``dashboard.fork_inherits_pin`` is off. Set through ``stamp`` so the
+            # pin rides the child's birth save. Agent ``session_fork`` children
+            # never get it: pinned marks a session as human-owned.
+            stamp=_with_cron_creator(
+                _inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None,
+                cron_creator,
+            ),
+            audit_operation=_operation,
+            to_template=to_template,
+            _promote_from_ephemeral=_promote_from_ephemeral,
+        )
+    except _sandboxed.SessionRebound:
+        return _sandboxed.not_own_session()
     if isinstance(result, web.Response):
         return result
     return web.json_response(

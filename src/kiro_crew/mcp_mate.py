@@ -22,8 +22,8 @@ tiers that follow who owns the field:
   ``[CURRENT ASSIGNMENT]`` section it keeps for itself
   (:mod:`kiro_crew.member_notes`). Its chat runs on the conductor, which has no
   file tool, so this is how it keeps them. Admitted like the goal tools.
-* **Memory** -- ``memory_list`` reads one page of the crewmate's own facts or
-  experiences (:mod:`kiro_crew.dashboard.handlers.member_memory_self`), admitted
+* **Memory** -- ``memory_list`` reads one page of the crewmate's own facts,
+  experiences or lessons (:mod:`kiro_crew.dashboard.handlers.member_memory_self`), admitted
   like the goal tools; ``propose_memory_changes`` is card-backed, below.
 * **Card-backed** -- ``set_model``, ``set_approval_mode``,
   ``request_capabilities``, ``set_goal`` (add or change one goal), ``set_key_results``
@@ -72,7 +72,8 @@ from kiro_crew.mcp_mate_tool_list import (  # noqa: F401
 )
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation import MCP_MATE_SCHEMAS, validate_tool_args
+from kiro_crew.validation_parts.field_engine import validate_tool_args
+from kiro_crew.validation_parts.opt_in_server_schemas import MCP_MATE_SCHEMAS
 
 logger = logging.getLogger(__name__)
 

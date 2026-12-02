@@ -266,7 +266,11 @@ class TestEmitAnswersWhetherTheEventLanded:
             landed = eventlog_hooks.emit("alice", "Alice", "member/message", {"text": "hi"})
 
         assert landed is False
-        reported = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        reported = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
         assert reported, "a dropped event was not reported above debug"
         assert "DROPPED" in reported[0] and "alice" in reported[0]
 
@@ -284,7 +288,11 @@ class TestEmitAnswersWhetherTheEventLanded:
             landed = eventlog_hooks.emit("alice", "Alice", MEMBER_MESSAGE, {"text": "hi"})
 
         assert landed is True
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
         assert get_service().last_seq("alice") >= 0
 
 
@@ -320,7 +328,11 @@ class TestThePendingQueueIsBounded:
             eventlog_hooks.drain_for_shutdown()
 
         assert pending <= 4
-        reported = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        reported = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
         assert reported, "an overflowing append queue was not reported"
         assert "DROPPED" in reported[0]
         # ONE line per episode, not one per dropped append: a deep burst would
@@ -341,7 +353,11 @@ class TestThePendingQueueIsBounded:
             eventlog_hooks.drain_for_shutdown()
 
         assert len(ran) == 5
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
 
 
 class TestThisProcessDoesNotRetainAMemberLogsWriteLease:

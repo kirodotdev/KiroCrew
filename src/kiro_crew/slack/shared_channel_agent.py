@@ -34,9 +34,12 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: The command router sends only ``!channel agent ...`` here and answers the other
-#: words itself, with this same reply.
-OTHER_WORD_TEXT = "⛔ Owner-only command."
+#: The command router sends only ``!channel agent ...`` here and answers every other
+#: owner-only ``!`` word itself, with this same reply: what a shared user may type.
+OTHER_WORD_TEXT = (
+    "⛔ Only the owner can use that. You can use `!bot`, `!trust`, `!title`, `!compact`, "
+    "`!stop`, `!conductor` and `!channel agent <Bot>`."
+)
 USAGE_TEXT = "Usage: `!channel agent <Bot>` or `!channel agent off`"
 DM_TEXT = "⛔ Only the bot owner can set an agent in a DM."
 CODE_CHANNEL_TEXT = "⛔ Only the bot owner can set a code channel's agent."
@@ -342,7 +345,9 @@ async def _handle(cmd_text: str, channel: str, user: str) -> str:
     _audit(user, "allowed", f"{channel}:{key or 'default'}")
     if not key:
         return CLEARED_TEXT
+    # The setting holds the key; the Bot goes by the name the Bots page gives it.
+    shown = await asyncio.to_thread(handler.bot_label, key)
     return (
-        f"Agent for this channel: *{key}*. Bot *{key}* now answers new threads here, "
+        f"Agent for this channel: *{key}*. Bot *{shown}* now answers new threads here, "
         "for everyone. `!channel agent off` takes it back."
     )

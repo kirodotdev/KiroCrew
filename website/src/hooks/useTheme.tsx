@@ -231,19 +231,25 @@ function applyTheme(colorTheme: ColorTheme, mode: ResolvedMode, pref: ModePrefer
   el.dataset.modePref = pref
 }
 
+/** Put `css` in the document head as `<style id>`. A sheet that already holds
+ *  exactly this text is left alone: swapping in an identical sheet still makes
+ *  the browser restyle and lay out the whole page. */
+function setHeadStyle(id: string, css: string) {
+  const held = document.getElementById(id)
+  if (held instanceof HTMLStyleElement && held.textContent === css) return
+  held?.remove()
+  const style = document.createElement('style')
+  style.id = id
+  style.textContent = css
+  document.head.appendChild(style)
+}
+
 /** Inject a custom theme's CSS variables as a <style> tag in the document head. */
 function injectCustomThemeCSS(theme: CustomThemeData) {
   // Validate slug is safe for use in CSS selector
   const slug = safeSlug(theme.slug)
   if (!slug) return
-
-  const id = `mc-custom-theme-${slug}`
-  document.getElementById(id)?.remove()
-
-  const style = document.createElement('style')
-  style.id = id
-  style.textContent = buildCustomThemeCss(slug, theme)
-  document.head.appendChild(style)
+  setHeadStyle(`mc-custom-theme-${slug}`, buildCustomThemeCss(slug, theme))
 }
 
 /** Remove injected CSS for a custom theme. */
@@ -255,9 +261,9 @@ function removeCustomThemeCSS(slug: string) {
 
 // ── Level 1 (branded) asset application ──
 //
-// Fonts are injected once per installed theme, scoped to that theme's
-// data-theme selectors, so they only take effect when the theme is active
-// (the browser lazy-loads a @font-face only when a matching element uses it).
+// Fonts are injected for the selected installed theme, scoped to that theme's
+// data-theme selectors, and stay in the page after a switch away (the browser
+// lazy-loads a @font-face only when a matching element uses it).
 // Branding (favicon / logo / bot-name) and overrides.css are *lifecycle*
 // scoped: applied only while the theme is the active selection and reverted on
 // switch-away. On top of the install-time denylist, overrides.css is also
@@ -273,13 +279,21 @@ function injectThemeFonts(theme: CustomThemeData) {
   const slug = safeSlug(theme.slug)
   if (!slug) return
   const id = `mc-theme-fonts-${slug}`
-  document.getElementById(id)?.remove()
   const css = buildThemeFontCss(slug, theme)
-  if (!css) return
-  const style = document.createElement('style')
-  style.id = id
-  style.textContent = css
-  document.head.appendChild(style)
+  if (!css) {
+    document.getElementById(id)?.remove()
+    return
+  }
+  setHeadStyle(id, css)
+}
+
+/** Build a pack's two stylesheets without putting them in the page: throws
+ *  where `injectCustomThemeCSS` / `injectThemeFonts` would. */
+function checkThemeSheets(theme: CustomThemeData) {
+  const slug = safeSlug(theme.slug)
+  if (!slug) return
+  buildCustomThemeCss(slug, theme)
+  buildThemeFontCss(slug, theme)
 }
 
 const _OVERRIDES_ID = 'mc-theme-overrides'
@@ -535,6 +549,8 @@ export interface ThemeContextValue {
   /** The times Scheduled mode switches at, in the device's time zone. */
   schedule: ThemeSchedule
   setSchedule: (schedule: ThemeSchedule) => void
+  /** The sunrise and sunset method and its location, kept in this browser only. */
+  setSunSchedule: (sun: Pick<ThemeSchedule, 'method' | 'latitude' | 'longitude'>) => void
   /** The last `setSchedule` save was refused; this device still uses those times. */
   scheduleSaveFailed: boolean
   colorTheme: ColorTheme
@@ -826,13 +842,21 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
     await awaitRefreshOrThrow(denied.reason)
     return fetchCatalog(hooks, true)
   }
+  // Only the selected pack's sheets go into the page; the apply effect adds a
+  // pack's sheets when it is selected. Each new sheet restyles the whole page,
+  // and the other packs' rules match nothing until then.
+  const activeSlug = hooks.activeSlug()
   for (const r of results) {
     if (r.status !== 'rejected') {
       // A throw while building one pack's CSS leaves only that pack unstyled
       // (and out of the map, so it is reported), never the whole catalog.
       try {
-        injectCustomThemeCSS(r.value)
-        injectThemeFonts(r.value)
+        if (r.value.slug === activeSlug) {
+          injectCustomThemeCSS(r.value)
+          injectThemeFonts(r.value)
+        } else {
+          checkThemeSheets(r.value)
+        }
         dataMap.set(r.value.slug, r.value)
       } catch {
         // Left out of the map on purpose; see above.
@@ -1127,7 +1151,7 @@ function useThemeState(): ThemeContextValue {
   const { mutate: persistSchedule } = useMutation({
     mutationFn: (body: { schedule_light: string; schedule_dark: string }) => api.updateThemeConfig(body),
   })
-  const { schedule, setSchedule, adoptSchedule, saveFailed: scheduleSaveFailed } = useThemeSchedule(mode, setResolved, persistSchedule)
+  const { schedule, setSchedule, setSunSchedule, adoptSchedule, saveFailed: scheduleSaveFailed } = useThemeSchedule(mode, setResolved, persistSchedule)
 
   // Fetch workspace theme config from server on boot.
   // Server is the source of truth; localStorage is a render cache.
@@ -1181,8 +1205,9 @@ function useThemeState(): ThemeContextValue {
       ? 'keep'
       : needsLegacyMigration ? 'migrate' : 'adopt'
     // Saved as a pair; a workspace that never saved one keeps this browser's.
+    // Merged, so this browser keeps its own sunrise and sunset method and location.
     const servedSchedule = bootData.schedule_light || bootData.schedule_dark
-      ? normalizeThemeSchedule(bootData.schedule_light, bootData.schedule_dark)
+      ? { ...schedule, ...normalizeThemeSchedule(bootData.schedule_light, bootData.schedule_dark) }
       : null
     if (servedSchedule) adoptSchedule(servedSchedule)
     if (modeChanged) {
@@ -1412,7 +1437,7 @@ function useThemeState(): ThemeContextValue {
   }, [persistTheme, queryClient])
 
   // Apply the active installed theme's branding + scoped overrides.css; revert
-  // for built-ins / L0. (Fonts are injected at load, scoped by data-theme.)
+  // for built-ins / L0. The pack's own CSS and fonts are injected here too.
   // When a switch flipped `themeSwitching` on, clear it once the async
   // overrides fetch settles — held for a ~150ms minimum so it doesn't flicker.
   // The active pack's detail as last applied, serialized. A re-run that carries
@@ -1439,6 +1464,17 @@ function useThemeState(): ThemeContextValue {
     if (active) writeCachedThemeData(active)
     else if (!colorTheme.startsWith('custom-')) clearCachedThemeData()
     appliedActiveRef.current = serialized
+    // The catalog puts only the pack selected at load into the page, so a pack
+    // selected later gets its sheets here. Unchanged sheets are left as they are.
+    if (active) {
+      try {
+        injectCustomThemeCSS(active)
+        injectThemeFonts(active)
+      } catch {
+        // The catalog already built these sheets, so this does not throw for a
+        // listed pack; a throw keeps the page on the sheets it has.
+      }
+    }
     const generation = ++applyGenerationRef.current
     const superseded = () => applyGenerationRef.current !== generation
     try {
@@ -1617,6 +1653,7 @@ function useThemeState(): ThemeContextValue {
     setTheme: setMode_,
     schedule,
     setSchedule,
+    setSunSchedule,
     scheduleSaveFailed,
     colorTheme,
     setColorTheme,

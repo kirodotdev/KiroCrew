@@ -198,16 +198,16 @@ async def _answer_permission_request(
     _agent = turn._agent
     answer = turn.answer
     task = turn.task
-    from kiro_crew import mate_held_rules, web_ask_rule
+    from kiro_crew import mate_held_rules, person_ask
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
-    # or an organisation's ``ask`` on a KAS web call (``web_ask_rule``): no rung
+    # or a call only a person may approve (``person_ask``): no rung
     # below approves a call it covers on its own; it reaches the prompt.
     _held = list(
         await asyncio.to_thread(
             mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
         )
-    ) + web_ask_rule.held_phrases(event)
+    ) + await person_ask.held_phrases(event)
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
@@ -759,8 +759,8 @@ async def handle_interaction(
             from kiro_crew.slack.turn_requester import live_card_requester
 
             _asker = live_card_requester(_linked)
-            # A code channel's or Conductor thread's session is reached as a
-            # requester only by its opener, in its own channel: a session relinked
+            # A code channel's session is reached as a requester only by its opener,
+            # a Conductor thread's by a shared user, in its own channel: a session relinked
             # to another thread keeps its requester, so the card it posts there is
             # not theirs.
             _cc_slots = tuple(s for s in (_linked.slot_key, _linked.session_key) if s)
@@ -776,8 +776,8 @@ async def handle_interaction(
             if not is_shared_user(user_id)
             else (
                 "code channel is owner-only"
-                # The opener of the Conductor thread or code channel this card is
-                # in still reaches its own session (requester rule below). Trust
+                # The opener of the code channel this card is in, or a shared user
+                # in a Conductor thread, still reaches its session (requester rule below). Trust
                 # there stays the owner's: no sender, so no opener is admitted.
                 if any(
                     shared_user_refused_for_slot(

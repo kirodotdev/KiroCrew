@@ -150,7 +150,8 @@ describe('query-string builders', () => {
     await api.chatSlotDetail('chat 1')
     expect(call().url).toBe('/api/chat/slots/chat%201?')
     await api.chatSlotDetail('chat-1', 50, 0)
-    expect(call(1).url).toBe('/api/chat/slots/chat-1?limit=50&before=0')
+    // A bounded page also asks for the prompt above it (api/promptAbove).
+    expect(call(1).url).toBe('/api/chat/slots/chat-1?limit=50&before=0&prompt_above=1')
   })
 
   it('suggestions can force regeneration', async () => {
@@ -565,6 +566,10 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call(1).body).toEqual({ name: 'fs', stub: true, expected_launch: 'command-hash:env-hash' })
     await api.mcpGatewaySetStubMany(['fs', 'git'], false)
     expect(call(2).body).toEqual({ names: ['fs', 'git'], stub: false })
+    await api.mcpGatewaySetStub('fs', true, 'command-hash:env-hash', true, undefined, false, true)
+    expect(call(3).body).toEqual({ name: 'fs', stub: true, expected_launch: 'command-hash:env-hash', resolve_eligibility: true, defer_apply: true })
+    await api.mcpGatewayApplyStubs()
+    expect(call(4).body).toEqual({ apply: true })
   })
 
   it('createTagColumn/updateTagColumn pass the filter mode straight through', async () => {

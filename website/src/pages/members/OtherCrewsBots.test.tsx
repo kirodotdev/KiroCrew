@@ -2,8 +2,9 @@
 // group per remote crew the switcher has a tab for, under the crew's name; a
 // notice for a crew that could not be read or whose tunnel failed, and its tab's
 // state for one otherwise not connected; a count of the bots past the row cap;
-// the page's search box narrows the rows; a click opens that crew's window; the
-// local read failing is one notice for the section.
+// the page's search box narrows the rows; a click opens that crew's window and
+// queues that bot's page for its pane; the local read failing is one notice for
+// the section.
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { createTestStore, renderWithProviders } from '../../test/helpers'
 import OtherCrewsBots from './OtherCrewsBots'
@@ -65,7 +66,7 @@ function setup(search = '', botsFail = false, omitted = 0) {
 describe('OtherCrewsBots', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('lists each crew under its name, says which could not be read, and opens the crew on a click', async () => {
+  it('lists each crew under its name, says which could not be read, and opens the bot in its crew on a click', async () => {
     const { store } = setup()
 
     await screen.findByText('Scout', undefined, BOTS_CHAIN())
@@ -91,6 +92,8 @@ describe('OtherCrewsBots', () => {
     expect(within(row).getByTestId('other-crew-bot-open')).toHaveTextContent(i18nT('pages.membersPage.other_crews_open', { crew: 'Lab box' }))
     fireEvent.click(row)
     expect(store.getState().instances.activeId).toBe('a')
+    // By its roster name, not its label; the warm, connected pane reloads for nothing.
+    expect(store.getState().instances.pendingPaneSlot).toEqual({ id: 'a', member: 'scout', staleToken: undefined })
   })
 
   it('narrows the rows by the page search', async () => {

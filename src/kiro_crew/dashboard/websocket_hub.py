@@ -9,12 +9,13 @@ import time
 from collections.abc import Callable, Collection, Mapping
 from typing import Any, Protocol
 
-from aiohttp import web
+from aiohttp import WSCloseCode, web
 
 from kiro_crew.dashboard import redaction_audience
 from kiro_crew.dashboard import ws_chunk_scope as chunk_scope
 from kiro_crew.dashboard import ws_snapshot_hold as snapshot_hold
 from kiro_crew.dashboard.turn_heartbeat import TurnHeartbeat
+from kiro_crew.dashboard.ws_close_log import CLOSE_SIDE_KEY, close_from_server
 from kiro_crew.write_buffer_level import level_is_progress_signal
 
 #: Capability a dashboard tab declares in the ``caps`` query parameter of
@@ -396,6 +397,7 @@ class WebSocketHub:
         """
         remove = self._owner_method("_remove_ws", self._remove_ws)
         remove(ws)
+        ws[CLOSE_SIDE_KEY] = "server"
         transport = getattr(getattr(ws, "_req", None), "transport", None)
         abort = getattr(transport, "abort", None)
         if callable(abort):
@@ -1401,7 +1403,8 @@ class WebSocketHub:
             self._owner._flush_task = None
         for ws in list(self._owner._ws_clients):
             try:
-                await ws.close()
+                if not ws.closed:
+                    await close_from_server(ws, WSCloseCode.OK, b"")
             except Exception:
                 # A socket that fails to close is still dropped with the rest below.
                 pass

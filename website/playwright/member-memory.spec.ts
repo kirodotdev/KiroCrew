@@ -303,6 +303,12 @@ test('private backup staging can be cancelled and a replaced experience can be r
   const analysisEditor = await editorMemory(page, owner.name)
   await analysisEditor.getByTestId('next-memory-tab-recovery').click()
   await expect(analysisEditor.getByText('Explore memory', { exact: true })).toBeVisible()
+  // The backups and retired cards sit above the analysis card and load on their
+  // own. A scroll taken while either still says "Loading…" is undone when its
+  // list arrives and pushes the analysis card down, so wait for both first.
+  const recoveryPanel = analysisEditor.getByTestId('next-memory-recovery')
+  await expect(recoveryPanel.getByRole('button', { name: 'Restore backup', exact: true })).toHaveCount(1)
+  await expect(recoveryPanel.getByRole('status').filter({ hasText: 'Loading…' })).toHaveCount(0)
   const countBy = analysisEditor.getByRole('combobox', { name: 'Count by', exact: true })
   await expect(countBy).toBeVisible()
   await countBy.scrollIntoViewIfNeeded()
@@ -342,10 +348,12 @@ test('private backup staging can be cancelled and a replaced experience can be r
   const peerBeforeRestore = { facts: await rows(request, peer.store), episodes: await episodes(peer.store) }
   await page.reload()
   await page.getByRole('tab', { name: 'Recovery', exact: true }).click()
-  // The Recovery card is narrower than 900px here, so it reads as a list, not a table.
-  const replacedRow = page.getByRole('listitem').filter({ hasText: episodeText })
+  // The Recovery card spans the tab bar, wider than 900px here, so it reads as a
+  // table; a bot's store records the superseding key, so Replaced by is shown.
+  await expect(page.getByRole('columnheader', { name: 'Replaced by', exact: true })).toBeVisible()
+  const replacedRow = page.getByRole('row').filter({ hasText: episodeText })
   await expect(replacedRow).toBeVisible()
-  await expect(replacedRow).toContainText(`Replaced by: ${episodeKey}`)
+  await expect(replacedRow.getByRole('cell', { name: episodeKey, exact: true })).toBeVisible()
   const restoreExperience = replacedRow.getByRole('button', { name: 'Restore experience', exact: true })
   // Centred, not edge-aligned: the settings scroll area can leave an edge-aligned
   // button a fraction of a pixel past the viewport.
@@ -694,8 +702,13 @@ for (const lineage of ['V1', 'V2'] as const) {
     await selection.getByRole('button', { name: 'Select all 65 matching memories', exact: true }).click()
     await editor.getByText('1–50 of 65', { exact: true }).scrollIntoViewIfNeeded()
     await expect(editor.getByText('1–65 of 65', { exact: true })).toBeVisible()
-    await expect(editor.getByRole('checkbox', { name: /^Select memory: Contact \d+: / })).toHaveCount(65)
-    for (const box of await editor.getByRole('checkbox', { name: /^Select memory: Contact \d+: / }).all()) await expect(box).toBeChecked()
+    // The list is windowed: only the rows in and near the view are mounted, and each
+    // says it is one of the 65 loaded rows. Every mounted one is selected.
+    const rowBoxes = editor.getByRole('checkbox', { name: /^Select memory: Contact \d+: / })
+    await expect(rowBoxes.first()).toBeVisible()
+    await expect(editor.getByRole('list', { name: 'Memories', exact: true }).locator('li[aria-setsize="65"]').first()).toBeAttached()
+    // One DOM read per try, so a window that moves while measuring cannot strand a locator.
+    await expect.poll(() => rowBoxes.evaluateAll(boxes => boxes.length > 0 && boxes.every(box => (box as HTMLInputElement).checked))).toBe(true)
     const selectedCount = selection.getByText('Selected: 65', { exact: true })
     await expect(selectedCount).toBeVisible()
     await selectedCount.scrollIntoViewIfNeeded()

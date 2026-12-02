@@ -25,23 +25,44 @@ import { InstantTip, useInstantTip } from '../InstantTip'
 import {
   CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, labelScale, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
   type Canvas, type Connector, type Pt, type Shape, type ShapeKind, type Swatch, type TextAlign,
+  type EmphasisStyle, emphasisChord, isPlaceholder,
 } from './canvasModel'
 import CanvasContextMenu, { type MenuAction } from './CanvasContextMenu'
+import { newShapeStyle, sharedGroup, sharedStyle, withDefault, type StyleGroup } from './canvasDefaults'
 import {
   ACTIVE_STICKER, FLOAT_SHADOW, NOTE_DROP, TAPE, TAPE_SHADOW, noteClip, noteFold, LABEL_ORIGIN, SECTION_RIM, STICKER_DROP, STICKER_EDGE, TAG_SHADOW, solidBorder, stickerShadow,
 } from './canvasPaint'
 import { copyShapes, pasteClip, restack, setLocked, unlockAll, type CanvasClip } from './canvasEditing'
 import ConnectorToolbar from './ConnectorToolbar'
 import DashedOutline from './DashedOutline'
-import { shapeLook, swatchStyle, textInk } from './shapeLook'
+import { emphasisStyle, shapeLook, swatchStyle, textInk } from './shapeLook'
 import TextToolbar from './TextToolbar'
 import ShapeToolbar from './ShapeToolbar'
 import { textBoxType, useFittedCanvas } from './textFit'
 import {
   SIDES, connectorRoute, movedSegment, pointBox, segmentDrag, sideAnchor, sideNear, type SegmentDrag, type Side,
 } from './connectorGeometry'
+import { attach, collapsed, detach, endBox, freePoints, isFree, routeBetween, sameLine, shifted, touches, type End } from './connectorEnds'
 
 type Tool = 'select' | 'hand' | 'connector' | ShapeKind
+
+type Box = { x: number; y: number; w: number; h: number }
+
+/**
+ * *box* widened, where needed, to the width the text-size menu gives a text box of
+ * *fontSize*; its height follows its text on its own (`textFit.ts`).
+ */
+function fitBox(kind: ShapeKind, fontSize: number | undefined, box: Box): Box {
+  if (kind !== 'text' || fontSize === undefined) return box
+  return { ...box, w: Math.max(box.w, Math.ceil(fontSize * 4)) }
+}
+
+/** A new shape in *box*, styled by *canvas*'s default for its group. */
+function newShape(canvas: Canvas, kind: ShapeKind, box: Box): Omit<Shape, 'id'> {
+  const style = newShapeStyle(canvas.defaults, kind)
+  return { kind, ...fitBox(kind, style.fontSize, box), text: '', ...style }
+}
+
 interface View { x: number; y: number; zoom: number }
 /** A resize handle: a corner moves two sides, an edge one. */
 type Corner = 'nw' | 'ne' | 'sw' | 'se' | 'n' | 'e' | 's' | 'w'
@@ -52,10 +73,14 @@ type Drag =
   | { kind: 'move'; start: Pt; origin: Map<string, Pt>; snapshot: Canvas; moved: boolean; copy: boolean; sel: Set<string> }
   | { kind: 'resize'; id: string; corner: Corner; start: Pt; box0: Shape; snapshot: Canvas }
   | { kind: 'marquee'; sx: number; sy: number; cx: number; cy: number; base: Set<string> }
-  // A new connector from a shape; `fromSide` is the connect dot it was dragged from.
-  | { kind: 'connect'; from: string; fromSide?: Side; at: Pt }
-  // One end of the selected connector, dragged to another side or shape.
-  | { kind: 'reattach'; id: string; end: 'from' | 'to'; at: Pt }
+  // A new connector from a shape (`fromSide` is the connect dot it was dragged
+  // from), or, with no `from`, a free line from the point `start`.
+  // `free` is Ctrl held, which places a free end off the grid.
+  | { kind: 'connect'; from?: string; fromSide?: Side; start: Pt; at: Pt; free?: boolean }
+  // One end of the selected connector, dragged to another side or shape, or off onto the canvas.
+  | { kind: 'reattach'; id: string; end: End; start: Pt; at: Pt; free?: boolean }
+  // The selected line by its body, when both its ends are free: the whole line moves.
+  | { kind: 'line'; id: string; start: Pt; snapshot: Canvas; moved: boolean }
   // One segment of the selected elbow, slid sideways to reshape its route.
   | { kind: 'segment'; id: string; seg: SegmentDrag; start: Pt; snapshot: Canvas }
   // A press with a shape tool: a click drops a default-sized shape, a drag sizes
@@ -72,6 +97,8 @@ const HISTORY_CAP = 100
 const HOVER_MARGIN = 24
 /** Screen px within which a dragged connector end snaps onto a side's midpoint. */
 const SIDE_REACH = 28
+/** Screen px a line end must travel before a release on empty canvas leaves it there: shorter is a slip. */
+const FREE_REACH = 8
 const DOT_OFFSET = 18
 /** How long the pointer rests on a dock tool before its tooltip shows. */
 const TIP_DELAY_MS = 500
@@ -105,6 +132,9 @@ function dropOn(shapes: Shape[], p: Pt, zoom: number, not?: string): { shape: Sh
   const hit = shapeAt(shapes, p, { zoom })
   return hit && hit.id !== not && hit.kind !== 'section' ? { shape: hit } : null
 }
+
+/** Whether *p* is on shape *id*, the shape `dropOn` leaves out as a target, locked or not. */
+const releasedOn = (shapes: Shape[], p: Pt, zoom: number, id: string) => shapeAt(shapes, p, { zoom, locked: true })?.id === id
 
 const connColor = (c: Pick<Connector, 'color'>) => (c.color ? SWATCH_STYLE[c.color].stroke : CONN_INK)
 /** Connector width in canvas units, so it scales with zoom like FigJam's. */
@@ -152,6 +182,8 @@ export function dotSpacing(zoom: number): number {
 
 /** Snap a world coordinate to the snap grid; Ctrl held during a drag turns it off. */
 const snap = (v: number, on: boolean) => (on ? Math.round(v / SNAP) * SNAP : Math.round(v))
+/** A free line end on the grid, as a moved shape lands; off it while Ctrl is held. */
+const snapPt = (p: Pt, on: boolean): Pt => ({ x: snap(p.x, on), y: snap(p.y, on) })
 
 const TOOL_KEYS: { tool: Tool; key: string }[] = [
   { tool: 'select', key: 'V' },
@@ -299,7 +331,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   }, [zoomAt])
 
   const fit = () => {
-    const b = boundsOf(canvas.shapes)
+    // Free line ends count too, so a line drawn away from every shape stays in view.
+    const b = pointBounds([...canvas.shapes.flatMap(s => [{ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h }]), ...freePoints(canvas.connectors)])
     const r = root.current?.getBoundingClientRect()
     if (!b || !r) { setView({ x: 120, y: 100, zoom: 1 }); return }
     const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min((r.width - 160) / b.w, (r.height - 200) / b.h, 1.4)))
@@ -313,15 +346,16 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   }
 
   // A phone's canvas is narrower than a selection toolbar and its panels, so there
-  // the toolbar sits across the top of the canvas (under zoom) instead of over the
-  // selection, and its panels open beneath it, as wide as the canvas.
+  // the toolbar sits across the top of the canvas (under zoom, or under what the host
+  // floats over that edge: `--canvas-top-inset`) instead of over the selection, and its
+  // panels open beneath it, as wide as the canvas.
   //
   // On a desktop the toolbar sits above what it acts on, and goes below it when
   // the canvas has no room above for the toolbar, or less room above than below
   // for the panels it opens (`below` turns them downwards, see `TOOLBAR_PANEL`).
   const narrow = useIsMobile()
   const toolbarAt = (x: number, top: number, bottom: number): { style: CSSProperties; below: boolean } => {
-    if (narrow) return { style: { left: 12, right: 12, top: 56, display: 'flex', justifyContent: 'center', zIndex: 8 }, below: true }
+    if (narrow) return { style: { left: 12, right: 12, top: 'var(--canvas-top-inset, 56px)', display: 'flex', justifyContent: 'center', zIndex: 8 }, below: true }
     // Unmeasured (not laid out yet), the canvas counts as unbounded below.
     const height = root.current?.clientHeight || Infinity
     const roomAbove = top - TOOLBAR_GAP
@@ -334,8 +368,6 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
 
   // ---- creating and editing ------------------------------------------------------
 
-  const defaultColor = (kind: ShapeKind): Swatch => (kind === 'sticky' ? 'yellow' : kind === 'text' || kind === 'section' ? 'smoke' : 'sky')
-
   // A new shape is selected and ready to type into, as in FigJam.
   const finishCreate = (id: string) => {
     setSelected(new Set([id]))
@@ -346,10 +378,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
 
   const create = (kind: ShapeKind, at: Pt) => {
     const size = DEFAULT_SIZE[kind]
-    const shape: Shape = {
-      id: newId(), kind, x: snap(at.x - size.w / 2, true), y: snap(at.y - size.h / 2, true), w: size.w, h: size.h,
-      text: '', color: defaultColor(kind),
-    }
+    const shape: Shape = { id: newId(), ...newShape(canvasRef.current, kind, { x: snap(at.x - size.w / 2, true), y: snap(at.y - size.h / 2, true), ...size }) }
     commit({ ...canvasRef.current, shapes: [...canvasRef.current.shapes, shape] })
     finishCreate(shape.id)
   }
@@ -385,16 +414,20 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     const b = canvasRef.current
     if (!id) return b
     const shape = b.shapes.find(s => s.id === id)
-    // An empty text box is nothing: it goes, the way it does in FigJam.
-    const removed = !!shape && shape.kind === 'text' && !shape.text.trim()
+    // An empty text box or sticky is nothing: it goes when its edit ends.
+    const removed = !!shape && isPlaceholder(shape)
     const shown = removed ? removeShapes(b, new Set([id])) : b
     // Compared as the file says it: a box fitted on screen but not edited is no change.
     const next = toFile(shown)
     const top = undo.current[undo.current.length - 1]
-    if (removed && top && JSON.stringify(top.before) === JSON.stringify(next)) {
-      // A new text box left empty: the canvas is back where it was before the box
+    // Only a shape that was already empty when its edit began is a placeholder.
+    // One that had text (a paste, a duplicate) is a real deletion, so it gets its
+    // own undo step even when that leaves the canvas as it was before the paste.
+    const wasEmpty = !editStart.current?.shapes.find(s => s.id === id)?.text.trim()
+    if (removed && wasEmpty && top && JSON.stringify(top.before) === JSON.stringify(next)) {
+      // A new shape left empty: the canvas is back where it was before the shape
       // was made, so the step that made it goes rather than a second step being
-      // added, and one undo never brings back an empty placeholder box.
+      // added, and one undo never brings back an empty placeholder.
       undo.current.pop()
       save(next)
     } else if (editStart.current && JSON.stringify(editStart.current) !== JSON.stringify(next)) commit(next, editStart.current)
@@ -406,7 +439,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const removeShapes = (b: Canvas, ids: Set<string>): Canvas => ({
     ...b,
     shapes: b.shapes.filter(s => !ids.has(s.id)),
-    connectors: b.connectors.filter(c => !ids.has(c.from) && !ids.has(c.to)),
+    connectors: b.connectors.filter(c => !touches(c, ids)),
   })
 
   const deleteSelection = () => {
@@ -419,17 +452,17 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
 
   /** A connector's route; the end being dragged follows the pointer and snaps to sides. */
   const routeOf = (c: Connector) => {
-    const from = byId.get(c.from)
-    const to = byId.get(c.to)
-    if (!from || !to) return null
     if (drag?.kind === 'reattach' && drag.id === c.id) {
+      const from = endBox(c, 'from', byId)
+      const to = endBox(c, 'to', byId)
+      if (!from || !to) return null
       const drop = dropOn(canvas.shapes, drag.at, view.zoom, drag.end === 'from' ? c.to : c.from)
-      const box = drop?.shape ?? pointBox(drag.at)
+      const box = drop?.shape ?? pointBox(snapPt(drag.at, !drag.free))
       return drag.end === 'from'
         ? connectorRoute(box, to, { ...c, fromSide: drop?.side, route: undefined })
         : connectorRoute(from, box, { ...c, toSide: drop?.side, route: undefined })
     }
-    return connectorRoute(from, to, c)
+    return routeBetween(c, byId)
   }
 
   const updateConn = (id: string, patch: Partial<Connector>) => {
@@ -445,13 +478,65 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     setSelected(new Set(copies.map(c => c.id)))
   }
 
+  // ---- default styles ---------------------------------------------------------------
+
+  /** *b* with *group*'s default set to *shapes*' shared look, or reset when *shapes* is null. */
+  const withGroupDefault = (b: Canvas, group: StyleGroup, shapes: Shape[] | null): Canvas => {
+    const style = shapes ? sharedStyle(shapes)?.style ?? null : null
+    const { defaults: _old, ...rest } = b
+    void _old
+    const defaults = withDefault(b.defaults, group, style)
+    return defaults ? { ...rest, defaults } : rest
+  }
+
+  /** What *shapes* can do with their group's default; null when they share no group. */
+  const defaultActions = (shapes: Shape[]): { canSet: boolean; canReset: boolean; onSet: () => void; onReset: () => void } | null => {
+    const group = sharedGroup(shapes)
+    if (!group) return null
+    const b = canvasRef.current
+    const shared = sharedStyle(shapes)
+    const current = JSON.stringify(b.defaults?.[group] ?? {})
+    return {
+      canSet: !!shared && JSON.stringify(shared.style) !== current,
+      canReset: !!b.defaults?.[group],
+      onSet: () => { if (sharedStyle(shapes)) commit(withGroupDefault(canvasRef.current, group, shapes)) },
+      onReset: () => { if (canvasRef.current.defaults?.[group]) commit(withGroupDefault(canvasRef.current, group, null)) },
+    }
+  }
+
   // Picking a swatch swaps a custom colour out.
   const recolor = (color: Swatch) => restyle({ color, hex: undefined })
 
   /** A change to every selected shape's look, as one undo step. */
-  const restyle = (patch: Partial<Pick<Shape, 'color' | 'fill' | 'weight' | 'border' | 'borderColor' | 'hex' | 'borderHex' | 'ink' | 'inkHex' | 'bold' | 'strike' | 'align'>>) => {
+  const restyle = (patch: Partial<Pick<Shape, 'color' | 'fill' | 'weight' | 'border' | 'borderColor' | 'hex' | 'borderHex' | 'ink' | 'inkHex' | 'bold' | 'italic' | 'underline' | 'strike' | 'align'>>) => {
     const b = canvasRef.current
     commit({ ...b, shapes: b.shapes.map(s => (selected.has(s.id) ? { ...s, ...patch } : s)) })
+  }
+
+  /** Switches one text style on or off for every selected shape; off is stored as unset. */
+  const restyleEmphasis = (style: EmphasisStyle, on: boolean) => restyle({ [style]: on || undefined })
+
+  /**
+   * A style chord on *ids*, sections aside: on for all of them unless every one
+   * already has it, then off. One undo step.
+   */
+  const toggleEmphasis = (ids: Set<string>, style: EmphasisStyle) => {
+    const b = canvasRef.current
+    const hit = b.shapes.filter(s => ids.has(s.id) && s.kind !== 'section')
+    if (hit.length === 0) return
+    const on = !hit.every(s => s[style])
+    const next = { ...b, shapes: b.shapes.map(s => (hit.includes(s) ? { ...s, [style]: on || undefined } : s)) }
+    // A placeholder being typed in goes when the edit ends, taking its creation
+    // step with it, so styling it records no step of its own.
+    const typing = editing ? b.shapes.find(s => s.id === editing) : undefined
+    if (typing && isPlaceholder(typing)) { onChange(next); return }
+    // Mid-edit, the text typed so far is its own undo step, and the edit restarts
+    // from the styled canvas so ending it does not record a step from the old text.
+    // Both sides are compared as the file says them, so a fitted height is no change.
+    const start = editing ? editStart.current : null
+    if (start && JSON.stringify(start) !== JSON.stringify(toFile(b))) commit(b, start)
+    commit(next, b)
+    if (editing) editStart.current = toFile(next)
   }
 
   /** Live colours replace one history entry, retaining the gesture's first state. */
@@ -548,7 +633,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     if (target.closest('[data-canvas-ui]') || (editing && target.closest('textarea'))) return
     // The right button opens the menu (onContextMenu); it never starts a drag.
     if (e.button === 2) return
-    // Ending an edit can remove an empty text box, so the press reads the
+    // Ending an edit can remove an empty text box or sticky, so the press reads the
     // document that leaves rather than the one this render was given.
     const doc = editing ? endEdit() : canvas
     root.current?.focus({ preventScroll: true })
@@ -564,9 +649,9 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       return
     }
     const dot = target.closest('[data-connect]') as HTMLElement | null
-    if (dot) { setDrag({ kind: 'connect', from: dot.dataset.connect!, fromSide: dot.dataset.side as Side, at: world }); return }
+    if (dot) { setDrag({ kind: 'connect', from: dot.dataset.connect!, fromSide: dot.dataset.side as Side, start: world, at: world }); return }
     const connEnd = target.closest('[data-conn-end]') as HTMLElement | null
-    if (connEnd && selectedConn) { setDrag({ kind: 'reattach', id: selectedConn, end: connEnd.dataset.connEnd as 'from' | 'to', at: world }); return }
+    if (connEnd && selectedConn) { setDrag({ kind: 'reattach', id: selectedConn, end: connEnd.dataset.connEnd as End, start: world, at: world }); return }
     const segEl = target.closest('[data-conn-seg]') as HTMLElement | null
     const segConn = segEl && doc.connectors.find(c => c.id === selectedConn)
     const segRoute = segConn && routeOf(segConn)
@@ -576,19 +661,28 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       return
     }
     const conn = target.closest('[data-conn-id]') as HTMLElement | null
-    if (conn && tool === 'select') { setSelected(new Set()); setSelectedConn(conn.dataset.connId!); return }
+    if (conn && tool === 'select') {
+      const id = conn.dataset.connId!
+      setSelected(new Set())
+      setSelectedConn(id)
+      // A free line is carried by its body; a line on a shape moves with that shape instead.
+      const c = doc.connectors.find(k => k.id === id)
+      if (c && isFree(c, 'from') && isFree(c, 'to')) setDrag({ kind: 'line', id, start: world, snapshot: doc, moved: false })
+      return
+    }
 
     if (tool !== 'select' && tool !== 'connector') {
       // The press creates a shape and focuses its text editor. Left to its
       // default, the same press then moves focus to the canvas, which ends the
-      // edit at once (and an empty text box is deleted when its edit ends).
+      // edit at once (and an empty text box or sticky is deleted when its edit ends).
       e.preventDefault()
       setDrag({ kind: 'create', shape: tool, start: world, snapshot: doc, id: null })
       return
     }
     const hit = shapeAt(doc.shapes, world, { zoom: view.zoom })
     if (tool === 'connector') {
-      if (hit && hit.kind !== 'section') setDrag({ kind: 'connect', from: hit.id, at: world })
+      // From a shape, a connector; from anywhere else, a free line from that point.
+      setDrag(hit && hit.kind !== 'section' ? { kind: 'connect', from: hit.id, start: world, at: world } : { kind: 'connect', start: world, at: world })
       return
     }
     setSelectedConn(null)
@@ -678,7 +772,20 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
           : s.x < x1 && s.x + s.w > x0 && s.y < y1 && s.y + s.h > y0)).map(s => s.id)
         setSelected(new Set([...drag.base, ...hit]))
       } else if (drag.kind === 'connect' || drag.kind === 'reattach') {
-        setDrag({ ...drag, at: world })
+        setDrag({ ...drag, at: world, free: e.ctrlKey })
+      } else if (drag.kind === 'line') {
+        const dx = world.x - drag.start.x
+        const dy = world.y - drag.start.y
+        if (!drag.moved && Math.hypot(dx, dy) * viewRef.current.zoom < 3) return
+        drag.moved = true
+        const c0 = drag.snapshot.connectors.find(c => c.id === drag.id)
+        // The start point lands on the grid and the line keeps its shape, as a moved group does.
+        const lead = c0?.fromPt
+        if (c0 && lead) {
+          const sdx = snap(lead.x + dx, !e.ctrlKey) - lead.x
+          const sdy = snap(lead.y + dy, !e.ctrlKey) - lead.y
+          onChange({ ...b, connectors: b.connectors.map(c => (c.id === drag.id ? shifted(c0, sdx, sdy) : c)) })
+        }
       } else if (drag.kind === 'segment') {
         const { seg } = drag
         const value = snap(seg.points[seg.seg][seg.axis] + world[seg.axis] - drag.start[seg.axis], !e.ctrlKey)
@@ -690,11 +797,11 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         const box = dragBox(drag.shape, drag.start, world, e.ctrlKey)
         if (!drag.id) {
           drag.id = newId()
-          const shape: Shape = { id: drag.id, kind: drag.shape, ...box, text: '', color: defaultColor(drag.shape) }
+          const shape: Shape = { id: drag.id, ...newShape(b, drag.shape, box) }
           onChange({ ...b, shapes: [...b.shapes, shape] })
           setSelected(new Set([drag.id]))
         } else {
-          onChange({ ...b, shapes: b.shapes.map(s => (s.id === drag.id ? { ...s, ...box } : s)) })
+          onChange({ ...b, shapes: b.shapes.map(s => (s.id === drag.id ? { ...s, ...fitBox(s.kind, s.fontSize, box) } : s)) })
         }
       }
     }
@@ -706,28 +813,41 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       else if (drag.kind === 'create') {
         if (drag.id) { commit(b, drag.snapshot); finishCreate(drag.id) } else createRef.current(drag.shape, drag.start)
       }
+      else if (drag.kind === 'line' && drag.moved) commit(b, drag.snapshot)
       else if (drag.kind === 'connect') {
-        const drop = dropOn(b.shapes, toWorld(e.clientX, e.clientY), viewRef.current.zoom, drag.from)
-        if (drop && !b.connectors.some(c => c.from === drag.from && c.to === drop.shape.id)) {
-          const conn: Connector = { id: newId('c'), from: drag.from, to: drop.shape.id }
-          if (drag.fromSide) conn.fromSide = drag.fromSide
-          if (drop.side) conn.toSide = drop.side
-          commit({ ...b, connectors: [...b.connectors, conn] })
+        const at = toWorld(e.clientX, e.clientY)
+        const drop = dropOn(b.shapes, at, viewRef.current.zoom, drag.from)
+        const travelled = Math.hypot(at.x - drag.start.x, at.y - drag.start.y) * viewRef.current.zoom >= FREE_REACH
+        const repeat = drop && drag.from !== undefined && b.connectors.some(c => c.from === drag.from && c.to === drop.shape.id)
+        // From a shape's dot, landing on another shape is the gesture. From a free point,
+        // only travel is: a click beside a shape would otherwise snap a line onto it.
+        // A release back inside the starting shape is no target at all, not a free end in it.
+        const inOwn = drag.from !== undefined && releasedOn(b.shapes, at, viewRef.current.zoom, drag.from)
+        if ((drag.from !== undefined && drop ? true : travelled) && !repeat && !inOwn) {
+          const base: Connector = { id: newId('c') }
+          const grid = !e.ctrlKey
+          const started = drag.from !== undefined ? attach(base, 'from', drag.from, drag.fromSide) : detach(base, 'from', snapPt(drag.start, grid))
+          const conn = drop ? attach(started, 'to', drop.shape.id, drop.side) : detach(started, 'to', snapPt(at, grid))
+          // An elbow suits two shapes' sides; between two loose points a straight line is what was drawn.
+          if (!drop && drag.from === undefined) conn.line = 'straight'
+          // Two ends snapped onto one point leave nothing to draw or grab.
+          if (!collapsed(conn, new Map(b.shapes.map(s => [s.id, s])))) commit({ ...b, connectors: [...b.connectors, conn] })
         }
         if (tool === 'connector') setTool('select')
       }
       else if (drag.kind === 'reattach') {
         const c = b.connectors.find(k => k.id === drag.id)
-        const drop = c && dropOn(b.shapes, toWorld(e.clientX, e.clientY), viewRef.current.zoom, drag.end === 'from' ? c.to : c.from)
-        if (c && drop) {
-          // Dropped on a side's dot: pinned there. On a shape's body: that side faces the other end.
-          // A hand-shaped route was for the old ends, so it goes and the elbow routes itself.
-          const patch: Partial<Connector> = drag.end === 'from'
-            ? { from: drop.shape.id, fromSide: drop.side, route: undefined }
-            : { to: drop.shape.id, toSide: drop.side, route: undefined }
-          const next = { ...c, ...patch }
-          if (JSON.stringify(next) !== JSON.stringify(c)) commit({ ...b, connectors: b.connectors.map(k => (k.id === c.id ? next : k)) })
-        }
+        const at = toWorld(e.clientX, e.clientY)
+        const drop = c && dropOn(b.shapes, at, viewRef.current.zoom, drag.end === 'from' ? c.to : c.from)
+        const travelled = Math.hypot(at.x - drag.start.x, at.y - drag.start.y) * viewRef.current.zoom >= FREE_REACH
+        // Dropped on a side's dot: pinned there. On a shape's body: that side faces the other end.
+        // On empty canvas: free at that point. Either way only after more than a slip, so a
+        // click on a free end's handle beside a shape does not snap it on. Inside the shape
+        // the other end is on, it is neither: the line keeps its end where it was.
+        const other = c && (drag.end === 'from' ? c.to : c.from)
+        const inOther = other !== undefined && releasedOn(b.shapes, at, viewRef.current.zoom, other)
+        const next = !c || !travelled || inOther ? null : drop ? attach(c, drag.end, drop.shape.id, drop.side) : detach(c, drag.end, snapPt(at, !e.ctrlKey))
+        if (c && next && !sameLine(next, c) && !collapsed(next, new Map(b.shapes.map(s => [s.id, s])))) commit({ ...b, connectors: b.connectors.map(k => (k.id === c.id ? next : k)) })
       }
       setDrag(null)
     }
@@ -756,7 +876,11 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     if (readOnly || (e.target as HTMLElement).closest('[data-canvas-ui]')) return
     const world = toWorld(e.clientX, e.clientY)
     const hit = shapeAt(canvas.shapes, world, { zoom: view.zoom })
-    if (hit) { setSelected(new Set([hit.id])); setEditing(hit.id) } else create('sticky', world)
+    // Empty canvas is left alone: a double-click made out of habit must not drop
+    // a shape. New shapes come from the dock or a tool key.
+    if (!hit) return
+    setSelected(new Set([hit.id]))
+    setEditing(hit.id)
   }
 
   // ---- keys --------------------------------------------------------------------------
@@ -777,6 +901,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelection(); return }
     if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); setSelected(new Set(canvas.shapes.filter(s => !s.locked).map(s => s.id))); return }
     if (mod && !e.shiftKey && e.code === 'KeyC') { e.preventDefault(); runAction('copy', [...selected]); return }
+    const chord = emphasisChord(e)
+    if (chord) { e.preventDefault(); toggleEmphasis(selected, chord); return }
     if (mod && !e.shiftKey && e.code === 'KeyX') { e.preventDefault(); runAction('copy', [...selected]); runAction('delete', [...selected]); return }
     if (mod && !e.shiftKey && e.code === 'KeyV') { e.preventDefault(); runAction('paste', []); return }
     if (mod && e.shiftKey && e.code === 'KeyL') { e.preventDefault(); runAction(e.altKey ? 'unlockAll' : 'lock', [...selected]); return }
@@ -810,6 +936,12 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       commit(pasted.canvas)
       setSelectedConn(null)
       setSelected(new Set(pasted.ids))
+      return
+    }
+    if (a === 'setDefault' || a === 'resetDefault') {
+      const acts = defaultActions(b.shapes.filter(s => set.has(s.id)))
+      if (a === 'setDefault' && acts?.canSet) acts.onSet()
+      if (a === 'resetDefault' && acts?.canReset) acts.onReset()
       return
     }
     if (a === 'unlockAll') { if (b.shapes.some(s => s.locked)) commit(unlockAll(b)); return }
@@ -883,7 +1015,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
           both moved and scaled by the view. */}
       <div style={{ position: 'absolute', left: 0, top: 0, transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`, transformOrigin: '0 0' }}>
         {zOrdered(canvas.shapes).map(s => (
-          <ShapeView key={s.id} shape={s} editing={editing === s.id} zoom={view.zoom} onText={text => setText(s.id, text)} onEndEdit={endEdit} />
+          <ShapeView key={s.id} shape={s} editing={editing === s.id} zoom={view.zoom} onText={text => setText(s.id, text)} onEndEdit={endEdit} onEmphasis={style => toggleEmphasis(new Set([s.id]), style)} />
         ))}
         <svg style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, overflow: 'visible' }} aria-hidden>
           <defs>
@@ -908,9 +1040,11 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               </g>
             )
           })}
-          {drag?.kind === 'connect' && byId.get(drag.from) && (() => {
+          {drag?.kind === 'connect' && (drag.from === undefined || byId.get(drag.from)) && (() => {
             const drop = dropOn(canvas.shapes, drag.at, view.zoom, drag.from)
-            const route = connectorRoute(byId.get(drag.from)!, drop?.shape ?? pointBox(drag.at), { fromSide: drag.fromSide, toSide: drop?.side })
+            const start = drag.from !== undefined ? byId.get(drag.from)! : pointBox(snapPt(drag.start, !drag.free))
+            const line = !drop && drag.from === undefined ? 'straight' : undefined
+            const route = connectorRoute(start, drop?.shape ?? pointBox(snapPt(drag.at, !drag.free)), { fromSide: drag.fromSide, toSide: drop?.side, line })
             return <path d={route.d} fill="none" stroke="var(--accent)" strokeWidth={CONNECTOR_STROKE} strokeDasharray="8 6" strokeLinecap="round" strokeLinejoin="round" markerEnd="url(#canvas-arrow)" />
           })()}
         </svg>
@@ -1027,19 +1161,19 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               <TextToolbar shapes={selShapes}
                 onInk={ink => restyle({ ink, inkHex: undefined })} onInkHex={(inkHex, final, fresh) => restyleLive({ inkHex }, final, fresh)}
                 onSize={resizeText}
-                onBold={bold => restyle({ bold: bold || undefined })} onStrike={strike => restyle({ strike: strike || undefined })}
+                onEmphasis={restyleEmphasis}
                 onAlign={setAlign} onDelete={deleteSelection} />
             ) : <ShapeToolbar shapes={selShapes} onColor={recolor} onFill={fill => restyle({ fill: fill === 'solid' ? undefined : fill })}
               onKind={changeKind} onWeight={weight => restyle({ weight: weight === 'medium' ? undefined : weight })}
               onBorder={border => restyle({ border: border === 'solid' ? undefined : border })} onBorderColor={borderColor => restyle({ borderColor, borderHex: undefined })}
               onHex={(hex, final, fresh) => restyleLive({ hex }, final, fresh)} onBorderHex={(borderHex, final, fresh) => restyleLive({ borderHex }, final, fresh)}
-              onAlign={setAlign} onSize={resizeText} onDelete={deleteSelection} />}
+              onAlign={setAlign} onSize={resizeText} onEmphasis={restyleEmphasis} onDelete={deleteSelection} />}
           </ToolbarPlace>
         )
       })()}
 
       {/* Empty canvas. */}
-      {canvas.shapes.length === 0 && (
+      {canvas.shapes.length === 0 && canvas.connectors.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="text-center text-muted">
             <div className="text-base font-medium text-text">{t('components.canvas.empty_title')}</div>
@@ -1048,11 +1182,15 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         </div>
       )}
 
-      {menu && (
+      {menu && (() => {
+        const menuDefaults = defaultActions(canvas.shapes.filter(s => menu.ids.includes(s.id) && !s.locked))
+        return (
         <CanvasContextMenu x={menu.x} y={menu.y} bounds={{ w: root.current?.clientWidth ?? 9999, h: root.current?.clientHeight ?? 9999 }}
           hasSelection={menu.ids.length > 0} canEdit={menu.ids.some(id => !canvas.shapes.find(s => s.id === id)?.locked)} canPaste={!!canvasClipboard} anyLocked={canvas.shapes.some(s => s.locked)}
+          canSetDefault={!!menuDefaults?.canSet} canResetDefault={!!menuDefaults?.canReset}
           onAction={a => runAction(a, menu.ids, menu.at)} onClose={() => { closeMenu(); root.current?.focus({ preventScroll: true }) }} />
-      )}
+        )
+      })()}
 
       {/* The dock scrolls within the canvas, including a narrow desktop split pane. */}
       {!readOnly && (
@@ -1226,7 +1364,7 @@ function SectionView({ shape: s, editing, zoom, onText, onEndEdit }: { shape: Sh
 }
 
 /** One shape in world space, with its text editor while it is being edited. */
-function ShapeView({ shape: s, editing, zoom, onText, onEndEdit }: { shape: Shape; editing: boolean; zoom: number; onText: (text: string) => void; onEndEdit: () => void }) {
+function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: { shape: Shape; editing: boolean; zoom: number; onText: (text: string) => void; onEndEdit: () => void; onEmphasis: (style: EmphasisStyle) => void }) {
   const { t } = useTranslation()
   // A shape's text is centred both ways while it is typed, as in FigJam: the field
   // is as tall as its lines and the box centres it, rather than filling the box
@@ -1238,7 +1376,7 @@ function ShapeView({ shape: s, editing, zoom, onText, onEndEdit }: { shape: Shap
     if (!el || !centred || !editing) return
     el.style.height = '0px'
     el.style.height = `${el.scrollHeight}px`
-  }, [centred, editing, s.text, s.w, s.h, s.fontSize])
+  }, [centred, editing, s.text, s.w, s.h, s.fontSize, s.bold, s.italic])
   if (s.kind === 'section') return <SectionView shape={s} editing={editing} zoom={zoom} onText={onText} onEndEdit={onEndEdit} />
   const sw = swatchStyle(s.color, s.hex)
   const look = shapeLook(s)
@@ -1247,8 +1385,9 @@ function ShapeView({ shape: s, editing, zoom, onText, onEndEdit }: { shape: Shap
   const text: CSSProperties = s.kind === 'sticky'
     ? { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: 16 }
     : s.kind === 'text'
-      ? { ...textBoxType(s), color: textInk(s), textAlign: s.align ?? defaultAlign(s.kind), textDecoration: s.strike ? 'line-through' : undefined }
+      ? { ...textBoxType(s), color: textInk(s), textAlign: s.align ?? defaultAlign(s.kind) }
       : { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: s.kind === 'diamond' ? '18% 22%' : 14 }
+  Object.assign(text, emphasisStyle(s))
   // Each shape is its own stacking context, so its text (raised over its own
   // paint) never shows through a shape stacked above it.
   const box: CSSProperties = { position: 'absolute', left: s.x, top: s.y, width: s.w, height: s.h, display: 'flex', isolation: 'isolate' }
@@ -1308,9 +1447,15 @@ function ShapeView({ shape: s, editing, zoom, onText, onEndEdit }: { shape: Shap
           onChange={e => onText(e.target.value)}
           onBlur={onEndEdit}
           onFocus={e => e.currentTarget.select()}
-          onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') e.currentTarget.blur() }}
+          onKeyDown={e => {
+            e.stopPropagation()
+            if (e.key === 'Escape') { e.currentTarget.blur(); return }
+            // A style chord restyles the whole box while typing.
+            const chord = emphasisChord(e)
+            if (chord) { e.preventDefault(); onEmphasis(chord) }
+          }}
           onPointerDown={e => e.stopPropagation()}
-          style={{ ...text, position: 'relative', zIndex: 1, width: '100%', height: centred ? undefined : '100%', maxHeight: '100%', resize: 'none', border: 'none', outline: 'none', background: 'transparent', fontFamily: 'inherit', fontSize: text.fontSize, fontWeight: text.fontWeight, textDecoration: text.textDecoration, overflow: 'hidden' }}
+          style={{ ...text, position: 'relative', zIndex: 1, width: '100%', height: centred ? undefined : '100%', maxHeight: '100%', resize: 'none', border: 'none', outline: 'none', background: 'transparent', fontFamily: 'inherit', fontSize: text.fontSize, fontWeight: text.fontWeight, fontStyle: text.fontStyle, textDecoration: text.textDecoration, overflow: 'hidden' }}
         />
       ) : (
         // A text box's text spans the box, so its alignment has room to act; in the

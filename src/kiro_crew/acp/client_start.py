@@ -129,6 +129,7 @@ from kiro_crew.constants import KIROCREW_SPAWN_HOME_ENV, KIROCREW_SPAWN_INSTANCE
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.owner_only_files import ensure_directory
+from kiro_crew.platform.interfaces import SpawnIdentity
 from kiro_crew.sandbox import (
     _CLIENT_SCOPE_UNIT_PREFIX,
     assert_voice_runtime_outside_agent_workspace,
@@ -519,11 +520,14 @@ async def _spawn(self: AcpClient) -> None:
             agent_env=self._agent_env_snapshot,
             extra_hidden_dirs=plan.extra_hidden_dirs,
             extra_expose_files=plan.extra_expose_files,
+            wrap_child=plan.wrap_child,
             internal_sandbox=self.backend in ACP_BACKENDS_INTERNAL_SANDBOX,
             pod_home_remap=self.backend in ACP_BACKENDS_POD_HOME_REMAP,
+            identity=SpawnIdentity(session_key=self._session_key or ""),
         ),
         _launch_tools(),
     )
+    self._start_time = None
     self._process = launched.process
     self._spawned = True
     self._pid = self._process.pid
@@ -750,6 +754,7 @@ async def _new_session_following_substitution(self: AcpClient) -> dict:
     self._last_substitution_model = None
     if self._is_pi:
         await self._republish_pi_mcp_handoff()
+    await self._claim_stubs_before_session()
     session_id = await self._send_request(METHOD_SESSION_NEW, new_params)
     session_resp = await self._wait_for_response(
         session_id,
@@ -1036,6 +1041,7 @@ async def _initialize_session(self: AcpClient) -> None:
                 self._guard_unresolved_mcp_refs(_roster_of(self, load_params.get("mcpServers")))
                 if self._is_pi:
                     await self._republish_pi_mcp_handoff()
+                await self._claim_stubs_before_session()
                 load_id = await self._send_request(restore_method, load_params)
                 load_resp = await self._wait_for_response(
                     load_id,
@@ -1321,7 +1327,7 @@ async def ensure_ready(self: AcpClient) -> None:
         # A stalled child stopped reading stdin with a frame possibly
         # buffered: it is killed BEFORE a replacement starts, so it cannot
         # act on that frame while the new turn runs.
-        await self._kill_process(force=True)
+        await self._kill_process_ending_leftovers(force=True)
         if (
             getattr(self, "_stdin_stalled", False)
             and self._process is not None

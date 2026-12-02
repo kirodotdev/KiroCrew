@@ -593,6 +593,33 @@ describe('useTheme: installed-theme catalog after token sign-in and boot races',
       expect(themesFn).toHaveBeenCalledTimes(1)
     })
 
+    it('puts only the selected pack in the page, and a pack once it is selected', async () => {
+      installRefreshFetch(401)
+      const OTHER = 'other-pack'
+      const two = { themes: [...catalog.themes, { slug: OTHER, name: 'Other', emoji: '🌙', source: 'installed' }] }
+      const otherDetail = { ...detail, slug: OTHER, name: 'Other', assets: { hasOverrides: false } }
+      themesFn.mockResolvedValue(two)
+      themeDetailFn.mockImplementation((slug: string) => Promise.resolve(slug === OTHER ? otherDetail : detail))
+      const { wrapper } = makeWrapper()
+
+      const { result } = renderHook(() => useTheme(), { wrapper })
+      await settle()
+      expect(result.current.customThemeDataMap.has(OTHER)).toBe(true)
+      const selected = document.head.querySelector(`style#mc-custom-theme-${SLUG}`)
+      expect(selected).not.toBeNull()
+      expect(document.head.querySelector(`style#mc-custom-theme-${OTHER}`)).toBeNull()
+
+      act(() => result.current.setColorTheme(`custom-${OTHER}`))
+      await settle()
+      expect(document.head.querySelector(`style#mc-custom-theme-${OTHER}`)).not.toBeNull()
+      // Selecting the first pack again re-applies the same sheet text, which
+      // leaves its element in place instead of swapping in a copy.
+      act(() => result.current.setColorTheme(`custom-${SLUG}`))
+      await settle()
+      expect(document.head.querySelector(`style#mc-custom-theme-${SLUG}`)).toBe(selected)
+      document.head.querySelectorAll(`style#mc-custom-theme-${OTHER}`).forEach((n) => n.remove())
+    })
+
     it('the selected pack keeps its selection when only its own detail fails (500)', async () => {
       installRefreshFetch(401)
       themesFn.mockResolvedValue(catalog)

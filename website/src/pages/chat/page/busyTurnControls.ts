@@ -14,7 +14,8 @@ import { drainPendingChunks } from '../../../lib/pendingChunkDrain'
 import { store, type AppDispatch } from '../../../store'
 import { appendMessage, appendSlotMessage, capturePendingAskId, requestStop, selectComposerBusy, selectSendConfirmed, type pendingQuestionFor } from '../../../store/chatSlice'
 import type { ChatMessage, ChatSlot } from '../../../types'
-import { mergeIntoDraft, mergeRecoveredDraft, setDraft } from '../../../utils/chatDrafts'
+import { mergeIntoDraft, mergeRecoveredDraft, setDraft, takeDraftApplied } from '../../../utils/chatDrafts'
+import { forgetSendRecovery, markSendRecoveryResent } from '../../../utils/sendRecoveryStore'
 import { setFileDraft } from '../../../utils/chatFileDrafts'
 import { restoreToComposer } from '../../../utils/composerRestore'
 import { expandAll as expandPasteTokens } from '../../../utils/pasteTokens'
@@ -301,10 +302,16 @@ export function useBusyTurnControls({
     // is in flight, and a queue answer replaces this row through the same
     // `queue_push` reconcile a manual queue uses.
     const steerSlot = activeSlot
-    const verdict = steerMutation.mutateAsync({ text: llmTxt, sendId: steerSendId, slot: steerSlot, auto: opts?.auto === true, quote: steerQuote, askId: askAtSteer, files: steerFiles, baseAtPress: baseRevisionFor(steerSlot), typedText: typedTxt, dictated: wasDictated })
+    const recovered = takeDraftApplied(steerSlot, drafts.current[steerSlot] ?? '')
+    markSendRecoveryResent(steerSlot, recovered, steerSendId)
+    const verdict = steerMutation.mutateAsync({ text: llmTxt, sendId: steerSendId, slot: steerSlot, auto: opts?.auto === true, quote: steerQuote, askId: askAtSteer, files: steerFiles, baseAtPress: baseRevisionFor(steerSlot), typedText: typedTxt, dictated: wasDictated, recovered })
       .then(
-        receipt => receipt.status === 'dispatched' || receipt.status === 'queued'
-          || selectSendConfirmed(store.getState(), steerSlot, steerSendId),
+        receipt => {
+          const landed = receipt.status === 'dispatched' || receipt.status === 'queued' || selectSendConfirmed(store.getState(), steerSlot, steerSendId)
+          // An `unknown` answer accepted the steer and restores nothing, so it retires the records too.
+          if (landed || receipt.status === 'unknown') for (const id of recovered) forgetSendRecovery(steerSlot, id)
+          return landed
+        },
         () => false,
       )
     // Staged session references were appended to `llmTxt` as links, so they
@@ -455,7 +462,12 @@ export function useBusyTurnControls({
     // a live WS, /api/chat can resolve with an HTTP error (for
     // example Kiro becoming unavailable), which would otherwise
     // leave the answer only in a non-persisted optimistic bubble.
-    setInput((prev) => (prev.trim() ? `${prev}\n${text}` : text))
+    //
+    // This runs when the POST settles, from the render the card was answered
+    // in: when another chat's composer is on screen by then, the answer goes
+    // to the draft of the chat it was given in, as a retired card's does.
+    if (activeSlot && composerSlotRef.current !== activeSlot) restoreToComposer(activeSlot, text)
+    else setInput((prev) => (prev.trim() ? `${prev}\n${text}` : text))
     // The submit was rejected, so this is an error row (ErrorNotice), not a warn notice.
     if (activeSlot) dispatch(appendSlotMessage({ slot: activeSlot, message: answerRejectedMessage(questions) }))
   }

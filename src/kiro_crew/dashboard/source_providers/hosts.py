@@ -232,6 +232,19 @@ def gitlab_hosts_blocking() -> frozenset[str]:
     return gitlab
 
 
+def github_hosts_blocking() -> frozenset[str]:
+    """The GitHub Enterprise allowlist (``dashboard.github_hosts``) for sync code OFF the loop.
+
+    The same discipline as :func:`gitlab_hosts_blocking`: the cached snapshot while it is
+    fresh, otherwise one blocking config read that leaves the shared snapshot alone. An
+    unreadable config lists no host, so only github.com is reachable.
+    """
+    if _gitlab_hosts_fresh():
+        return _github_hosts_snapshot
+    _gitlab, _jira, _chips, github, _bitbucket_server, _gerrit = _load_source_link_settings()
+    return github
+
+
 def _allowed_jira_hosts() -> frozenset[str]:
     """Return the cached self-hosted Jira hosts. Same discipline as GitLab.
 

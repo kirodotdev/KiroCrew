@@ -20,7 +20,7 @@ def _write(path: Path, value: dict) -> None:
 def layout(tmp_path, monkeypatch):
     from kiro_crew import agent, template_mcp_additions
     from kiro_crew.acp import session_mcp
-    from kiro_crew.acp.harness import kas
+    from kiro_crew.acp.harness import kas_spec_projection
     from kiro_crew.config import paths
 
     user = tmp_path / "agents"
@@ -32,7 +32,9 @@ def layout(tmp_path, monkeypatch):
     monkeypatch.setattr(session_mcp, "ensure_agent_materialized", lambda _agent: None)
     monkeypatch.setattr(session_mcp, "require_fresh_derived_spec", lambda *_a: None)
     monkeypatch.setattr(template_mcp_additions, "merge_at_spawn", lambda _agent, spec: spec)
-    monkeypatch.setattr(kas, "with_default_crew_servers", lambda _agent, spec, **_kw: spec)
+    monkeypatch.setattr(
+        kas_spec_projection, "with_default_crew_servers", lambda _agent, spec, **_kw: spec
+    )
     return user, folder
 
 

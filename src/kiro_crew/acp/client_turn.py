@@ -644,9 +644,11 @@ async def _prompt_loop(
                     # stdin close, so kiro-cli gets the same bounded chance to
                     # exit on it that a shutdown gives.
                     if self._is_kiro:
-                        await self._kill_process(force=True, exit_grace=_EOF_EXIT_GRACE_SECS)
+                        await self._kill_process_ending_leftovers(
+                            force=True, exit_grace=_EOF_EXIT_GRACE_SECS
+                        )
                     else:
-                        await self._kill_process(force=True)
+                        await self._kill_process_ending_leftovers(force=True)
                     raise AcpProcessDied(
                         f"tool stalled — no data for {_stall_idle:.0f}s; agent killed to recover"
                     )
@@ -1731,6 +1733,7 @@ async def _send_prompt(
 
 async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) -> str:
     output: list[str] = []
+    self._observed_tool_calls.clear()
     getattr(self, "_sel_settled_tool_calls", set()).clear()
     self.last_prompt_stats = self.last_prompt_stats.carry_over()
     self._reset_native_child_turn()

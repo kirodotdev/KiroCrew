@@ -492,8 +492,9 @@ and Discord renderers. This is the first card drawn on three platforms. Exit:
 goldens for `build_options_blocks`, `options_card` and
 `build_option_components`. Each label keeps today's fit: the Slack
 `options_button_label` cut with "…" is `Fit.MARKED`, and the Discord
-80-character cut is `Fit.CUT(80)`. Blocked on open question 4, because
-the Slack card's "Choose several…" overflow menu is not in the v1 element set.
+80-character cut is `Fit.CUT(80)`. The Slack card's "Choose several…" control
+is a plain button that opens the multi-select modal, so it fits the v1
+`Button`.
 
 **Phase 4: approval cards.** One `approval_card` builder with a required
 identity serves `slack/renderer.py`, `handler_runtime/approvals.py`, the
@@ -620,7 +621,7 @@ declared `Fit.CUT`.
    `content` plus button rows, as the Discord renderer does today, and keep
    the flag. Embeds would need a posture decision of their own.
 4. **Add `Select` (and an overflow menu) to the element set?** The agent
-   picker, approval picker and OPTIONS overflow need them. Recommendation: yes,
+   picker and approval picker need them. Recommendation: yes,
    in Phase 3, with the same rule as `Button`: gateway-owned action id, and
    option values that are lookup keys.
 5. **One Sensitive Change Review edit in Phase 1.** Is one new row in

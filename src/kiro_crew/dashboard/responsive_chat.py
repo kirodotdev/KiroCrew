@@ -588,6 +588,9 @@ async def accept(
                     await _start_next_queued_turn(state, slot)
                 finally:
                     slot._turn_admission_reserved = False
+                    # The slot list read the reservation as running; a drain
+                    # that started nothing has no task to publish the idle slot.
+                    state.push_slots_update()
         receipt["responsive"] = "queued"
     elif slot._compact_command_turn or compaction_in_flight(
         state.sessions, effective_session_key(slot)
@@ -738,6 +741,8 @@ async def _steer_first(
         steer_into_running_turn,
     )
     from kiro_crew.dashboard.session_control import containment_meta
+    from kiro_crew.shared_crew.attribution import author_meta
+    from kiro_crew.shared_crew.identity import actor_of
 
     owner, key, stop_generation = turn.owner, turn.session_key, slot._stop_generation
     delivery_id = uuid.uuid4().hex
@@ -753,6 +758,9 @@ async def _steer_first(
         delivery_id=delivery_id,
         responsive=True,
         banner=str((meta or {}).get(CHAT_BANNER_META_KEY) or ""),
+        # The sender, as on the queued arm below: the steer row, its frame and a
+        # requeued entry name them, or every open window draws it as its own.
+        author=author_meta(actor_of(request)),
     )
     if outcome not in (STEER_STEERED, STEER_REQUEUED):
         return None

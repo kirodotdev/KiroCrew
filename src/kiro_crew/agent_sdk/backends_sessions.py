@@ -336,10 +336,10 @@ ACP_BACKENDS_SESSION_EVICTION = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS, AC
 # their kill-and-respawn fallback. The method runs claude's own session setup, so a
 # second member brings its harness's setup steps into it with its capture.
 #
-# claude is a member on a live capture: claude-agent-acp 0.94.0
+# claude is a member on a live capture: claude-agent-acp 0.107.0
 # ``test/fixtures/acp_frames/claude/new-conversation-live.jsonl`` answered two
 # ``session/new`` on one process, then ``session/close`` for the first with {}; the
-# first id then answered set_mode with -32603 Session not found while the second
+# first id then answered set_mode with -32002 Resource not found while the second
 # still answered, and the first session's Claude Code process had exited.
 ACP_BACKENDS_CLIENT_NEW_CONVERSATION = frozenset({ACP_BACKEND_CLAUDE})
 

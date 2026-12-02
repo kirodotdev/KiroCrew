@@ -1,4 +1,5 @@
-"""Per-test reset of the process-global crewmate worker and Bot seat registries.
+"""Per-test reset of the process-global crewmate worker and Bot seat registries,
+and of the harness bell the Bot cold-start notes ring on.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -44,6 +45,28 @@ def _reset_crewmate_worker_slots():
         seats = sys.modules.get("kiro_crew.dashboard.state_parts.bot_worker_cap")
         for table in ("_BOT_SESSIONS", "_RECORDS_READ"):
             getattr(seats, table, set()).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_bound_harness_bell():
+    """Each test starts and ends with no bell bound in ``crewmate_harness_notice``.
+
+    ``schedule`` keeps the dashboard state the gateway hands it at start, and the
+    Bot cold start rings on it (``bound_state``). A test that drives the dashboard
+    start with a mock state binds that mock for the whole worker, so a later test's
+    cold start would ring a bell it never bound.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.crewmate_harness_notice")
+        if module is not None:
+            module._STATE = None
 
     clear()
     try:

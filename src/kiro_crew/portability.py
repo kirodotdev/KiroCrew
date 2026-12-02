@@ -106,6 +106,15 @@ from kiro_crew.portability_export import (
     recorded_apps,
     unbundled_apps,
 )
+
+# The archive builders live in a sibling and read this module's names when they run;
+# they are re-exported so callers keep importing them from here.
+from kiro_crew.portability_stream import (
+    ExportPlan,
+    create_export_zip,
+    plan_export,
+    stream_export_zip,
+)
 from kiro_crew.portability_templates import (
     AGENT_TEMPLATE_SECRET_PLACEHOLDER,
     AGENT_TEMPLATES_DIR,
@@ -161,14 +170,18 @@ class _SettingsRefused(Exception):
 
 
 def _read_archive_text(path: Path) -> str:
-    """The archive's *path* as text, read no further than the settings-document cap."""
+    """The archive's *path* as text, read no further than the settings-document cap.
+
+    One leading UTF-8 byte-order mark is dropped, as the live stores' own readers
+    drop it, so a document saved "UTF-8 with BOM" vets the same as one without.
+    """
     with open(path, "rb") as fh:
         raw = bounded_read(fh, _MAX_SETTINGS_DOCUMENT_BYTES + 1)
     if len(raw) > _MAX_SETTINGS_DOCUMENT_BYTES:
         raise _SettingsRefused(
             f"the archive's {path.name} is larger than {_MAX_SETTINGS_DOCUMENT_BYTES} bytes"
         )
-    return raw.decode("utf-8")
+    return strip_utf8_bom(raw.decode("utf-8"))
 
 
 def _read_archive_object(path: Path) -> dict:
@@ -954,13 +967,19 @@ def apply_import_zip(
         # auth bypass required (CWE-502, CWE-862). Apply the identical guard here
         # and drop any job that fails, so a mostly-benign backup still restores
         # its safe jobs instead of the whole import aborting.
-        dropped_crons, paused_crons = _sanitize_imported_crons(snap / "crons.json")
+        dropped_crons, paused_crons, unrunnable_crons = _sanitize_imported_crons(
+            snap / "crons.json"
+        )
         if dropped_crons:
             summary["rejected_crons"] = dropped_crons
         # Reported separately: these are restored in full and only need switching
         # on, so calling them "rejected" would tell the user their jobs are gone.
         if paused_crons:
             summary["paused_crons"] = paused_crons
+        # Restored paused as well, but this platform can never run them, so they
+        # need recreating rather than switching on.
+        if unrunnable_crons:
+            summary["unrunnable_crons"] = unrunnable_crons
         # Script hooks get the same treatment as command/script crons: they run a
         # shell command on their own when their event fires, so they arrive off.
         disabled_hooks = _disable_imported_script_hooks(snap / "hooks.json")
@@ -1223,19 +1242,6 @@ def apply_import_zip(
         summary["missing_apps_unlisted"] = apps_unlisted
     return summary
 
-
-# The export-archive building API lives in a sibling module so this file stays
-# under the file-line cap; it is re-exported here so the import path callers use
-# (``from kiro_crew.portability import plan_export`` / ``stream_export_zip`` /
-# ``create_export_zip`` / ``ExportPlan``) is unchanged. The import is at the bottom
-# because portability_stream reads this module's helpers at call time, so every
-# name it needs must already be defined when it is imported.
-from kiro_crew.portability_stream import (  # noqa: E402,F401 - deferred re-export; see above
-    ExportPlan,
-    create_export_zip,
-    plan_export,
-    stream_export_zip,
-)
 
 # This module is the facade of the portable export and import. It keeps the import --
 # :func:`apply_import_zip` and the settings and session merges it runs -- and every name

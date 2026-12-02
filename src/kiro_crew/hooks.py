@@ -12,6 +12,7 @@ from __future__ import annotations
 # and ``hooks.sys`` wholesale to simulate Windows and macOS, which works only while the
 # whole call graph reads them from here.
 import asyncio  # noqa: F401 - read by the owners
+import contextlib  # noqa: F401 - read by the owners
 import copy  # noqa: F401 - read by the owners
 import errno  # noqa: F401 - read by the owners
 import fnmatch  # noqa: F401 - read by the owners
@@ -185,6 +186,8 @@ from kiro_crew.hook_runtime.pinned_writes import (  # noqa: F401
 )
 from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     PathDecline,
+    _note_validated_read_refusal,
+    _own_realpath,
     safe_copy_file_nolink,
     safe_file_identity,
     safe_read_file,
@@ -229,6 +232,7 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     _context_matches,
     _cu_read_only_auto_approve,
     _glob_pattern_leaves_root,
+    _grant_matches,
     _granted_names,
     _granted_patterns,
     _has_global_inline_flags,
@@ -312,6 +316,7 @@ from kiro_crew.platform.tool_paths import (  # noqa: F401  (re-exported for call
 )
 from kiro_crew.security import (  # noqa: F401 - the path owners read these
     audit_bash_exfiltration,
+    caller_canonicalised,
     canonical_path_refusal,
     is_sensitive_bash_command,
     is_sensitive_canonical_path,
@@ -337,6 +342,10 @@ logger = logging.getLogger(__name__)
 #: noisily. Lives on the facade because owner functions run on these globals, so a
 #: set defined in the owner would be written to a namespace nothing else reads.
 _lane_dispatch_tasks: set[asyncio.Task] = set()
+
+#: The reasons ``safe_read_file_bytes_nolink`` has already logged a refusal for, so
+#: each is written once per process (``_note_validated_read_refusal``).
+_VALIDATED_READ_REFUSALS_LOGGED: set[str] = set()
 
 
 # ── Hook Results ──

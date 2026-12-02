@@ -59,6 +59,7 @@ from kiro_crew.dashboard.handlers_instances_peer import (
     _redact_peer_payload,
 )
 from kiro_crew.dashboard.peer_redaction import redact_peer_text
+from kiro_crew.dashboard.remote_dispatch_headroom import busy_detail
 from kiro_crew.instances.constants import PROXY_REDACT_BUFFER_MAX_BYTES
 from kiro_crew.instances.crew_ref import clean_crew_ref
 from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError
@@ -139,7 +140,11 @@ class CrewBusyError(CrewCallError):
     def __init__(self, payload: dict[str, Any]) -> None:
         short = payload.get("short")
         short = short if short in ("memory", "cpu", "disk") else "a resource"
-        super().__init__(503, CREW_BUSY, f"that crew has no room: it is short on {short}")
+        detail = busy_detail(short, payload.get("headroom"))
+        #: The short resource and what the peer measured, for this message and
+        #: the placement refusal that names every busy crew.
+        self.reason = f"short on {short}" + (f" ({detail})" if detail else "")
+        super().__init__(503, CREW_BUSY, f"that crew has no room: it is {self.reason}")
 
 
 def _response(exc: CrewCallError) -> web.Response:

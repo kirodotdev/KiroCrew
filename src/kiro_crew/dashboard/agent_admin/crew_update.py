@@ -220,7 +220,13 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             async with _get_config_lock():
                 await asyncio.to_thread(_rebind_crew_locked, name, expected, new_target)
         except CapabilityError as exc:
-            return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)
+            error = exc.code
+            if exc.code == "capabilities_editor_required":
+                error = (
+                    f"Template '{stored_target}' is managed by this crew's Capabilities "
+                    "editor, so it cannot be switched here; change it in the Capabilities panel."
+                )
+            return web.json_response({"error": error, "code": exc.code}, status=exc.status)
         except _StaleBinding:
             return web.json_response(
                 {
@@ -452,7 +458,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             )
     harness_changed = False
     harness_refreshed = False
-    from kiro_crew.dashboard.bot_chat_follow import follow_bot_save, follow_mark
+    from kiro_crew.dashboard.bot_chat_follow import clear_tab_on_line, follow_bot_save, follow_mark
 
     # Before the write: the config watcher sees it too, and a follow it makes after
     # this mark means the chat is already on the saved value.
@@ -536,7 +542,13 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             try:
                 await asyncio.to_thread(require_unmanaged_template, agent.kiro_agent)
             except CapabilityError as exc:
-                return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)
+                error = exc.code
+                if exc.code == "capabilities_editor_required":
+                    error = (
+                        f"Template '{agent.kiro_agent}' is managed by this crew's Capabilities "
+                        "editor, so it cannot be switched here; change it in the Capabilities panel."
+                    )
+                return web.json_response({"error": error, "code": exc.code}, status=exc.status)
         prior_memory_store = agent.memory_store
         # A binding is immutable in both directions: a private store is never
         # shared or rebound, and a live V1 binding is kept until the owner opts
@@ -885,6 +897,8 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                         key = members_mod.member_thread_session_alias(
                             slug, binding.get("memory_store", "")
                         )
+                        # A tab still open on it (a workflow result tab) holds the chat's picks.
+                        await clear_tab_on_line(state, key, {"model", "reasoning_effort"}, agent)
                         await _drained_to_thread(
                             lambda: log.update_metadata_if(
                                 key,

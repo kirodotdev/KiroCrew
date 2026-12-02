@@ -120,6 +120,13 @@ export interface ChatConfig {
   /** How many lines a session card's latest-message preview may wrap onto
    *  before it is cut off. 1 (the default) keeps the single-line ellipsis. */
   sessionPreviewLines: CardLineCount
+  /** Show the owning agent's name on the first line of a session card. Default
+   *  true. When false the name is dropped and the rest of that line (the
+   *  timestamp and markers) moves up beside the title, so each card loses a
+   *  row: useful when every session belongs to the same agent. */
+  showAgentNameOnCards: boolean
+  /** Render sidebar session cards as title-only rows. */
+  compactSessionCards: boolean
   /** Opt in to a plain click on a sidebar session giving it its own session
    *  tab, as the row menu's "Open in a session tab" does, instead of replacing
    *  the session in the active tab. Default false: the replace is what keeps
@@ -186,7 +193,7 @@ const LS_KEY = 'mc-chat-config'
  *  it. The sidebar's view toggle persists this flag BEFORE creating its first
  *  column, so a deliberate board user always has an explicit `true` stored and
  *  is unaffected by the default. */
-const DEFAULTS: ChatConfig = { historyExpanded: true, showTimestamps: true, showTurnStats: true, sendOnEnter: 'enter', collapseAllSteps: true, confirmCloseSession: false, simplifiedToolNames: true, contentWidth: 'compact', widenTables: false, codeWrap: 'auto', tagColumnsEnabled: false, fileChipStyle: 'expanded', followUpLayout: 'scroll', streamMode: 'smooth', showContextPct: false, showContextTokens: false, pinLastPrompt: true, hideEmptyFolderBody: false, countSubfolderContents: false, hideEmptyFolders: false, sidebarClickOpensTab: false, spellcheck: true, arrowKeyPromptHistory: true, inlineMarkdown: false, optimizeBeforeSend: false, showOptimizePrompt: true, showFullPastes: false, toolCallsStartExpanded: false, reasoningStartsExpanded: false, doubleClickToEdit: false, scrollOnSend: true, dimInactivePanes: true, minimapSide: 'left', messageFontSize: DEFAULT_MESSAGE_FONT_SIZE, fullTitlesOnScroll: false, needsMeHoverCard: true, sidePanelSwipe: true, sessionTitleLines: 1, sessionPreviewLines: 1 }
+const DEFAULTS: ChatConfig = { historyExpanded: true, showTimestamps: true, showTurnStats: true, sendOnEnter: 'enter', collapseAllSteps: true, confirmCloseSession: false, simplifiedToolNames: true, contentWidth: 'compact', widenTables: false, codeWrap: 'auto', tagColumnsEnabled: false, fileChipStyle: 'expanded', followUpLayout: 'scroll', streamMode: 'smooth', showContextPct: false, showContextTokens: false, pinLastPrompt: true, hideEmptyFolderBody: false, countSubfolderContents: false, hideEmptyFolders: false, sidebarClickOpensTab: false, spellcheck: true, arrowKeyPromptHistory: true, inlineMarkdown: false, optimizeBeforeSend: false, showOptimizePrompt: true, showFullPastes: false, toolCallsStartExpanded: false, reasoningStartsExpanded: false, doubleClickToEdit: false, scrollOnSend: true, dimInactivePanes: true, minimapSide: 'left', messageFontSize: DEFAULT_MESSAGE_FONT_SIZE, fullTitlesOnScroll: false, needsMeHoverCard: true, sidePanelSwipe: true, sessionTitleLines: 1, sessionPreviewLines: 1, showAgentNameOnCards: true, compactSessionCards: false }
 
 const clampMessageFontSize = (n: number): number =>
   Math.max(MIN_MESSAGE_FONT_SIZE, Math.min(MAX_MESSAGE_FONT_SIZE, Math.round(n)))
@@ -250,6 +257,8 @@ export function loadChatConfig(): ChatConfig {
     // and leave the card's text unbounded.
     if (!isCardLineCount(cfg.sessionTitleLines)) cfg.sessionTitleLines = 1
     if (!isCardLineCount(cfg.sessionPreviewLines)) cfg.sessionPreviewLines = 1
+    if (typeof cfg.showAgentNameOnCards !== 'boolean') cfg.showAgentNameOnCards = true
+    if (typeof cfg.compactSessionCards !== 'boolean') cfg.compactSessionCards = false
     // Coerced, not trusted: a stored non-boolean must not decide whether a
     // sidebar click opens a tab.
     if (typeof cfg.sidebarClickOpensTab !== 'boolean') cfg.sidebarClickOpensTab = false
@@ -429,6 +438,8 @@ export interface DashboardConfig {
   default_memory_mode: MemoryMode
   /** New chats start in conductor mode where it is offered (`dashboard.new_chat_crew_mode`). */
   new_chat_crew_mode?: boolean
+  /** New chats open in the previous chat's working directory (`dashboard.new_chat_previous_project`). */
+  new_chat_previous_project?: boolean
   widget_density: 'more' | 'less'
   verbosity: 'default' | 'concise' | 'answer_only'
   /** Language code the agent replies in; '' = the language of the user's message. */

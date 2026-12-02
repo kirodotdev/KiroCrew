@@ -50,6 +50,8 @@ from kiro_crew.skills_dedupe import VERDICT_DUP, VERDICT_NEW, VERDICT_UPDATE
 from kiro_crew.skills_script_validator import validate_skill_script
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from kiro_crew.history_consolidation import HistoryConsolidator
 
 
@@ -209,7 +211,7 @@ def _count_tool_call_messages(messages: list[dict]) -> int:
     return count
 
 
-def _session_touched_sensitive(messages: list[dict]) -> bool:
+def _session_touched_sensitive(messages: Iterable[dict]) -> bool:
     """Return True if any tool call in the session referenced a sensitive path.
 
     Checks both recording schemas:

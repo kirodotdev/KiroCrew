@@ -221,6 +221,14 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
             timezone=tz,
             silent=True,
             hide_in_chat=True,
+            # Stored only, never read: the cron callback hands this job to
+            # fire(), which runs it as a full turn in the Bot's own thread
+            # (its context, its history), so neither flag shapes the wake or
+            # its cost. They stay so the job does not read as a persistent,
+            # full-context agent job to the Schedule board and the
+            # cron-cost-optimize scan, which would then advise flipping a
+            # flag the gateway owns. test_cron_flags_by_job_kind.py pins that
+            # a check-in runs in the Bot's thread whatever these flags say.
             persistent_session=False,
             minimal_context=True,
         )
@@ -896,15 +904,19 @@ def _monitor_loop_drives(slot_key: str) -> bool:
     """Whether a monitor loop that will fire again is bound to *slot_key*'s thread.
 
     Between two of its cycles the thread is idle, so the idle check alone would
-    let a heartbeat wake into work the loop already drives. The answer is the
-    work ledger's own (``ledger_wake.worker_looping``: the bare, ``dashboard_``
-    and channel keys, an active loop with budget left); anything unreadable
+    let a gateway wake (the heartbeat here, the stale-fields wake in
+    ``stale_wake``) into work the loop already drives. The answer is the work
+    ledger's own (``ledger_wake.worker_loop_will_fire``: the bare, ``dashboard_``
+    and channel keys, an active bounded loop with budget left and not in its
+    person-wait hold). A work-ledger patrol whose open items all wait on a person
+    fires nothing until the ledger moves, with no bound on the hold, so it drives
+    no work the wake would duplicate and does not count. Anything unreadable
     reads as no loop, so the wake runs as it would without one.
     """
     from kiro_crew import ledger_wake
     from kiro_crew.autonudge import get_instance
 
-    return ledger_wake.worker_looping(get_instance(), slot_key)
+    return ledger_wake.worker_loop_will_fire(get_instance(), slot_key)
 
 
 async def milestones_card_waiting(state: Any, slot_key: str) -> bool:

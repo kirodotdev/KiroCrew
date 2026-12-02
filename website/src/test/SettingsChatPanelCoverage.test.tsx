@@ -610,6 +610,18 @@ describe('ChatPanel — Messages', () => {
     )
   })
 
+  it('offers the previous chat\'s working directory for New chats off by default, and persists turning it on', async () => {
+    wrap('sessions')
+    const sw = await settledSwitch("Use the Previous Chat's Working Directory for New Chats")
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    const row = document.querySelector('[data-setting-key="dashboard.new_chat_previous_project"]') as HTMLElement
+    expect(within(row).getByText(/New opens in the working directory of the chat you last had open/)).toBeVisible()
+    fireEvent.click(sw)
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_previous_project: true })
+    )
+  })
+
   it('names Session summaries on the Pin Summary row while they are off, and drops it once they are on', async () => {
     const { qc } = wrap('sidepanel')
     const row = () => document.querySelector('[data-setting-key="dashboard.side_panel_pin_summary"]') as HTMLElement

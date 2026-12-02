@@ -61,6 +61,42 @@ def test_an_entry_marked_exact_matches_that_path_alone() -> None:
     assert not _api_pattern_matches("=", "")
 
 
+def test_an_inner_star_part_stands_for_one_path_segment() -> None:
+    entry = "/api/crons/*/enable"
+    assert _api_pattern_matches(entry, "/api/crons/j1/enable")
+    assert _api_pattern_matches(f" {entry} ", "/api/crons/j1/enable")
+    for path in (
+        "/api/crons/j1",
+        "/api/crons/j1/run",
+        "/api/crons/j1/x/enable",
+        "/api/crons//enable",
+        "/api/crons",
+        "/api/crons/enable",
+    ):
+        assert not _api_pattern_matches(entry, path), path
+    # The entry's last part keeps its own rule, and an exact entry reads no `*`.
+    assert _api_pattern_matches("/api/crons/*/history/*", "/api/crons/j1/history/r1")
+    assert not _api_pattern_matches("/api/crons/*/history/*", "/api/crons/j1/run")
+    assert not _api_pattern_matches("=/api/crons/*/enable", "/api/crons/j1/enable")
+
+
+@pytest.mark.asyncio
+async def test_an_app_token_granted_one_cron_route_is_refused_the_others(monkeypatch) -> None:
+    import kiro_crew.dashboard.token_auth as _ta
+
+    monkeypatch.setattr(_ta, "_app_api_allowlist", lambda name: ("/api/crons/*/enable",))
+    mw = token_auth_middleware()
+    token = generate_token("cron-page", app="cron-page")
+    for method, path, status in (
+        ("POST", "/api/crons/j1/enable", 200),
+        ("DELETE", "/api/crons/j1", 403),
+        ("POST", "/api/crons/j1/run", 403),
+    ):
+        req = _make_request(path=path, query={"token": token}, method=method)
+        resp = await mw(req, _ok_handler)
+        assert resp.status == status, (method, path)
+
+
 def test_app_owns_path_boundaries() -> None:
     assert _app_owns_path("foo", "/apps/foo/api/x")
     assert _app_owns_path("foo", "/apps/foo/ui/index.js")

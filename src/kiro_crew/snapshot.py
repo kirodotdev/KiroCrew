@@ -16,6 +16,7 @@ imports it, and a patch of it belongs on that owner.
 * :mod:`kiro_crew.snapshot_restore` -- the bundle predicates, the content-soundness refusal,
   the destination guards, and the replace transaction with its rollback
 * :mod:`kiro_crew.snapshot_merge` -- merge-mode algorithms
+* :mod:`kiro_crew.snapshot_scratch` -- where a build or a restore holds its tree in the clear
 * :mod:`kiro_crew.snapshot_build` -- building a bundle: the size estimate and the staging
   pass that writes ``MANIFEST.json`` and publishes the tarball
 * :mod:`kiro_crew.snapshot_merge_driver` -- the ``--mode merge`` driver and the
@@ -32,7 +33,6 @@ import shutil  # noqa: F401 - facade re-exports (tests patch snapshot.shutil)
 import socket
 import sys
 import tarfile
-import tempfile
 from contextlib import ExitStack, closing  # noqa: F401 - facade re-exports
 from dataclasses import dataclass  # noqa: F401 - facade re-exports
 from datetime import datetime, timezone
@@ -246,7 +246,7 @@ if TYPE_CHECKING:
     from kiro_crew import snapshot_redact
 
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.staging import staging_dir
+from kiro_crew.snapshot_scratch import scratch_tree
 
 try:
     from kiro_crew.config.loader import DASHBOARD_PORT as _DASHBOARD_PORT
@@ -956,8 +956,8 @@ def _hold_back_executables(
     command or script cron is restored paused (a command failing the ``cron_add``
     vet is dropped), and a script hook is restored disabled. Message-only crons and
     skill-only hooks run nothing and are left as they are. Returns the names, for
-    :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``hooks``, plus
-    ``kept_crons``: the names a merge's destination already has.
+    :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
+    ``hooks``, plus ``kept_crons``: the names a merge's destination already has.
     """
     # Imported here: the portability family imports this module at load time.
     from kiro_crew import portability
@@ -965,11 +965,17 @@ def _hold_back_executables(
     _disable_imported_script_hooks = portability._disable_imported_script_hooks
     _sanitize_imported_crons = portability._sanitize_imported_crons
 
-    held: dict[str, list[str]] = {"dropped": [], "paused": [], "hooks": [], "kept_crons": []}
+    held: dict[str, list[str]] = {
+        "dropped": [],
+        "paused": [],
+        "unrunnable": [],
+        "hooks": [],
+        "kept_crons": [],
+    }
     if _want(components, "crons"):
         # The restore judges the store's shape itself (merge skips an unusable one,
         # replace validates it), so only the vet and the pause are applied here.
-        held["dropped"], held["paused"] = _sanitize_imported_crons(
+        held["dropped"], held["paused"], held["unrunnable"] = _sanitize_imported_crons(
             snap / "crons.json", drop_malformed=False
         )
         if mode == "merge":
@@ -1010,9 +1016,10 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
     was not there before: a merge skips a same-named job and can refuse the whole
     cron file, and neither installs anything to switch on.
     """
-    if held["paused"]:
+    if held["paused"] or held["unrunnable"]:
         installed = _cron_names(mc / "crons.json") - set(held["kept_crons"])
-        held["paused"] = [name for name in held["paused"] if name in installed]
+        for key in ("paused", "unrunnable"):
+            held[key] = [name for name in held[key] if name in installed]
     if held["dropped"]:
         print(
             "⚠️  Not restored: these cron jobs have a command that fails the check "
@@ -1025,6 +1032,11 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
         for name in held["paused"]:
             print(f"     {_safe_name(_terminal_safe(name))}")
         print("   Check each one, then resume it on the dashboard's Schedules page.")
+    if held["unrunnable"]:
+        print("⏸  Restored PAUSED, cannot run on Windows: these cron jobs run a shell command:")
+        for name in held["unrunnable"]:
+            print(f"     {_safe_name(_terminal_safe(name))}")
+        print("   Recreate each one as a script cron or a message cron.")
     if held["hooks"]:
         print("⏸  Restored DISABLED: these hooks run a shell command:")
         for name in held["hooks"]:
@@ -1241,19 +1253,10 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ This snapshot could not be extracted ({e}).\n   Nothing was restored.")
         return 1
 
-    with (
-        closing(tar),
-        tempfile.TemporaryDirectory(dir=str(staging_dir())) as work_str,
-        named_workspace_scope(),
-    ):
-        work = Path(work_str)
-        # Staged under the data home's ``staging`` leaf, not the system temp dir: the
-        # bundle can be GBs and would sit in RAM on a tmpfs /tmp. It is no more exposed
-        # than the data home it is installed into; a crash orphan is reclaimed by
-        # ``staging.sweep_staging``. Locked to the owner before any member is written,
-        # because the extracted bundle sits here in the clear.
-        platform_compat.restrict_dir_to_owner(work)
-
+    # The extracted bundle sits in the clear until it is installed, so it is made where no
+    # sandbox can read it, on the data home's disk rather than a tmpfs /tmp
+    # (`snapshot_scratch`), and owner-only before any member is written.
+    with closing(tar), scratch_tree("restore-") as work, named_workspace_scope():
         # Security checks are enforced inside _data_filter (no TOCTOU gap).
         # Extraction can still fail where listing passed (conflicting members, a truncated
         # stream); that must report and exit 1 like every other refusal, not traceback.

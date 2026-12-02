@@ -16,8 +16,9 @@ hand-off owns both the steer and its queue fallback; a refusal is posted in the
 thread, except for a chat whose turn ended during the hand-off, where the
 message starts its own turn. An ambiguously delivered steer is not replayed. A
 confirmed steer gets the :data:`STEER_REACTION` reaction and, in the thread's own
-session, its own row in the running turn's transcript (:func:`open_transcript`);
-one that session queues keeps its ⏳, and one a linked chat queues gets none.
+session, its own row in the running turn's transcript (:func:`open_transcript`)
+and a note where it lands in the reply (:func:`take_unmarked_steer`); one that
+session queues keeps its ⏳, and one a linked chat queues gets none.
 
 The override and the message's ts travel to the linked route in a context
 variable (:func:`set_inbound`), as the downloaded files do
@@ -195,6 +196,10 @@ def answered_before_a_turn(text: str, context_builder: Any) -> bool:
 #: runs has an entry (``handle_message_transport``), so a steered row always
 #: lands after its turn's question and before its reply.
 _transcripts: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
+#: Messages a person steered into each running turn whose landing its reply has
+#: not marked yet, per turn task (``slack/renderer_steer_note.py``). The driver
+#: steers its own notices too, and those must not read as a new message.
+_unmarked_steers: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
 
 
 def open_transcript(key: str) -> None:
@@ -202,6 +207,20 @@ def open_transcript(key: str) -> None:
     task = asyncio.current_task()
     if task is not None:
         _transcripts[task] = key
+
+
+def count_landed_steer(task: Any) -> None:
+    """Record a person's steer that landed in the turn running as *task*."""
+    _unmarked_steers[task] = _unmarked_steers.get(task, 0) + 1
+
+
+def take_unmarked_steer() -> bool:
+    """Whether a person's steer into the current task's turn is still to be marked; takes it."""
+    task = asyncio.current_task()
+    count = _unmarked_steers.get(task, 0) if task is not None else 0
+    if count:
+        _unmarked_steers[task] = count - 1
+    return bool(count)
 
 
 async def _record_steer(orch: Any, key: str, text: str, sender_id: str) -> None:
@@ -306,6 +325,8 @@ async def steer_if_busy(
     has_active = getattr(provider, "has_active_turn", None)
     if has_active is not None and not has_active():
         return False
+    # Counted before the write: a backend can echo the steer before ``steer`` returns.
+    count_landed_steer(task)
     try:
         steered = bool(await steer(text))
     except Exception as exc:
@@ -317,8 +338,10 @@ async def steer_if_busy(
             )
             return True
         logger.warning("slack: steer into %s raised; queueing instead", session_key, exc_info=True)
-        return False
-    if steered:
+        steered = False
+    if not steered:
+        _unmarked_steers[task] = max(0, _unmarked_steers.get(task, 0) - 1)
+    else:
         logger.info("Message %s steered into the running turn of %s", msg_ts, session_key)
         await _record_steer(orch, transcript, text, inbound.sender_id)
         await react(getattr(orch, "slack", None), channel, msg_ts, STEER_REACTION)

@@ -18,7 +18,6 @@ import os
 import socket
 import stat as _stat
 import tarfile
-import tempfile
 from contextlib import ExitStack
 from datetime import timezone
 from pathlib import Path, PurePosixPath
@@ -46,23 +45,23 @@ from kiro_crew.snapshot_components import (
     is_named_workspace_tree,
     safe_tree_root,
 )
-from kiro_crew.staging import staging_dir
+from kiro_crew.snapshot_scratch import scratch_tree
 
 
-def _caller_name() -> str:
+def _caller_name(default: str = "unknown") -> str:
     """The account running the command, for the audit row and the manifest.
 
     ``USER`` first, so a run with a non-empty ``USER`` records that name; then
-    ``USERNAME``, which Windows sets instead; then the login the OS reports; ``unknown``
+    ``USERNAME``, which Windows sets instead; then the login the OS reports; *default*
     when none of them names one.
     """
     name = os.environ.get("USER") or os.environ.get("USERNAME")
     if name:
         return name
     try:
-        return getpass.getuser() or "unknown"
+        return getpass.getuser() or default
     except (ImportError, KeyError, OSError):
-        return "unknown"
+        return default
 
 
 def _fsize(p: Path) -> int:
@@ -239,6 +238,7 @@ def _build_snapshot(
     allow_unpinned: bool = False,
     skipped_out: list[dict[str, str]] | None = None,
     max_archive_bytes: int | None = None,
+    scratch_dir: Path | None = None,
 ) -> Path:
     """Stage the data home into a temporary tree and publish it as one tarball.
 
@@ -259,6 +259,9 @@ def _build_snapshot(
     *max_archive_bytes* is the bound ``kirocrew restore`` applies (default
     ``_MAX_ARCHIVE_BYTES``). The staged tree is checked before the tarball exists, so an
     unrestorable bundle is never published (:class:`_ArchiveTooLarge`, nothing written).
+
+    *scratch_dir* is where the staging tree is made (`snapshot_scratch.scratch_tree`); by
+    default its own directory under the masked staging root.
     """
     facade = _facade()
     arcname = root_name or name
@@ -280,15 +283,10 @@ def _build_snapshot(
         skipped.append({"reason": reason, "path": rel})
         facade._report_skip(reason, path)
 
-    # Stage under the data home's ``staging`` leaf, not the system temp dir: the tree can
-    # be GBs and a tmpfs /tmp would hold it in RAM. The leaf is owner-only and unmasked,
-    # no more exposed than the visible ``snapshots`` archive it becomes (the AWS nightly
-    # backup stages here too). A crash orphan is reclaimed by ``staging.sweep_staging``.
-    with tempfile.TemporaryDirectory(dir=str(staging_dir())) as work:
-        # Locked down before staging: Windows inherits the parent DACL and ignores the
-        # 0700 mode mkdtemp sets.
-        platform_compat.restrict_dir_to_owner(work)
-        stage = Path(work) / arcname
+    # The tree holds every selected file in the clear, so it is made where no sandbox can
+    # read it, on the data home's disk rather than a tmpfs /tmp (`snapshot_scratch`).
+    with scratch_tree("snapshot-", scratch_dir) as work:
+        stage = work / arcname
         # Always created, so an empty selection still gets its manifest. Only the ROOT:
         # the staging primitive creates each tree and refuses one that already exists.
         stage.mkdir(parents=True, exist_ok=True)

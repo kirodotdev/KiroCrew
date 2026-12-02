@@ -1,8 +1,9 @@
 """Tests that a heredoc body nothing runs is data to the self-subcommand floors.
 
-``cat``, ``tee`` and a bare ``python -`` with no way to shell out only store or print
-their body, so a cloud command written in it is a mention. A body a shell or
-an interpreter runs, or one the outer shell expands, is still read as commands.
+``cat``, ``tee`` and a ``python -``, bare or with ``-u``/``-B``/``-s``, with no way to
+shell out only store or print their body, so a cloud command written in it is a
+mention. A body a shell or an interpreter runs, or one the outer shell expands, is
+still read as commands.
 """
 
 from __future__ import annotations
@@ -36,6 +37,19 @@ def _floor(cmd: str) -> "str | None":
         "python3 - <<'EOF'\nfrom pathlib import Path\n"
         f'Path("note.md").write_text("Pass `{_CLOUD}` to skip the sign-in.\\n")\nEOF',
         f"python3 <<'EOF'\nprint('{_CLOUD}')\nEOF",
+        # Options that change no program the body reaches.
+        "python3 -u -B -s - <<'EOF'\nfrom pathlib import Path\n"
+        f'Path("note.md").write_text("Pass `{_CLOUD}` to skip the sign-in.\\n")\nEOF',
+        # One plain ``cd <path> &&`` before the command.
+        "cd /w && python3 - <<'EOF'\nfrom pathlib import Path\n"
+        f'Path("note.md").write_text("Pass `{_CLOUD}` to skip the sign-in.\\n")\nEOF',
+        # The stdin form keeps the base's verdict whatever its first lines say.
+        "python3 - <<'EOF'\n# -*- coding: utf-8 -*-\nfrom pathlib import Path\n"
+        f'Path("note.md").write_text("Pass `{_CLOUD}` to skip the sign-in.\\n")\nEOF',
+        # A script stored by ``cat > F``, then run as ``python F``.
+        "cat > /tmp/note.py <<'EOF'\nfrom pathlib import Path\n"
+        f'Path("note.md").write_text("Pass `{_CLOUD}` to skip the sign-in.\\n")\nEOF\n'
+        "python3 /tmp/note.py",
         f"cat > note.md <<'EOF'\nRun `{_CLOUD}` first.\n{_CLOUD}\nEOF",
         f"cat <<EOF > note.md\n{_CLOUD}\nEOF",
         f"tee -a note.md <<'EOF'\n{_CLOUD}\nEOF",
@@ -55,6 +69,7 @@ def test_data_heredoc_body_is_allowed(cmd):
         f"python3 - <<'EOF'\nimport os\nos.system('`{_CLOUD}`')\nEOF",
         f"python3 - <<'EOF'\nimport subprocess\nsubprocess.run('`{_CLOUD}`', shell=True)\nEOF",
         f"python3 tool.py <<'EOF'\n{_CLOUD}\nEOF",
+        f"cat > s.py <<'EOF'\nimport os\nos.system('`{_CLOUD}`')\nEOF\npython3 s.py",
         # The body reaches a shell around the data program.
         f"cat <<'EOF' | sh\n{_CLOUD}\nEOF",
         f"bash -c \"$(cat <<'EOF'\n{_CLOUD}\nEOF\n)\"",
@@ -150,3 +165,21 @@ def test_python_body_is_data_rejects_executable(body):
     from kiro_crew.security import argv_floor_self as mod
 
     assert not mod._python_body_is_data(body.lower())
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cd /w && cat <<'eof'\r\nn = a * localhost\r\neof\r\n",
+        "cd /w && tee -a f <<'eof' \\\n  >/dev/null\nn = a * localhost\neof",
+        "cat > s.py <<'eof'\nn = a * localhost\r\neof\npython3 s.py",
+        "cat > s.py <<'eof' && \\\npython3 s.py\nn = a * localhost\neof",
+    ],
+)
+def test_no_command_is_read_past_beside_a_cr_or_backslash_opener(cmd):
+    """Neither a leading ``cd`` nor a stored script's ``python F`` is read past on a
+    text holding a ``\\r`` or a ``<<`` line that ends in a backslash: every body is
+    kept."""
+    from kiro_crew.security import argv_floor_self as mod
+
+    assert mod._heredoc_data_view(cmd) == cmd

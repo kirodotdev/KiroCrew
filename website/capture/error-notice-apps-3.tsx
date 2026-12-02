@@ -1,30 +1,28 @@
 /**
  * Isolated capture entry for the apps-3 batch of the error-state sweep
- * (ops-mission-control, papyrus, pptx-maker, spec-builder, workflows, mochi,
- * TrustAppModal, Library page).
+ * (ops-mission-control, workflows, mochi, TrustAppModal,
+ * Library page).
  *
  * WHY ISOLATED: these failure states only appear once a request against a
  * provider or the gateway fails; booting the full SPA for that needs the app
  * shell, a gateway and per-app backends. `WorkflowRunTree` is prop-driven, so
  * its failed state renders directly with the value the app would hand it; the
- * hook-driven views (ops-mission-control board, papyrus workspace, pptx
- * library) are shown as the exact `ErrorNotice` call this branch
- * makes at each site.
+ * hook-driven view (ops-mission-control board) is shown as the exact
+ * `ErrorNotice` call this branch makes at each site.
  *
  * Two columns per frame:
  *   BEFORE — the hand-written surfaces reconstructed verbatim from origin/main
- *            (bare `text-danger` <p>s and spans, a hand-built bg-danger/10 box,
- *            a red-bordered failure panel, a toast-only failure with no in-page
- *            surface).
- *   AFTER  — the shared `ErrorNotice`, with its agent hand-off where the
- *            surface holds no draft and the `No hand-off` decision where it does.
+ *            (bare `text-danger` <p>s and spans, a red-bordered failure panel, a
+ *            toast-only failure with no in-page surface).
+ *   AFTER  — the shared `ErrorNotice`, with its agent hand-off, since none of
+ *            these surfaces holds a draft.
  *
  * Theme comes from the query string: ?theme=dark|light
  */
 import type { ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
-import { AlertTriangle, X, XCircle } from 'lucide-react'
+import { XCircle } from 'lucide-react'
 
 // `../src/i18n/all` registers every language catalog (plain `../src/i18n` is
 // English-only), as the shared entry contract requires of every capture.
@@ -39,7 +37,6 @@ document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-li
 
 const DISPATCH_ERROR = 'HTTP 502: provider poll timed out after 30s'
 const CLAIM_ERROR = 'HTTP 409: INV-42 is already claimed by another instance'
-const COMPILE_ERROR = 'latexmk exited with code 12: main.tex not found'
 const RUN_ERROR = 'Agent "researcher" exceeded its token budget'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -70,15 +67,6 @@ function Before() {
       <Section title="SignalsPanel — claim failure, bare text-danger p">
         <p className="text-[12px] text-danger mt-2">{CLAIM_ERROR}</p>
       </Section>
-      <Section title="PapyrusPage — hand-built bg-danger/10 box with its own dismiss">
-        <div className="bg-danger/10 border border-danger/20 rounded-lg p-2.5 flex items-start gap-3" role="alert">
-          <AlertTriangle className="lucide-inline text-danger shrink-0 mt-0.5" />
-          <div className="flex-1 text-[13px] text-text break-words">{COMPILE_ERROR}</div>
-          <button type="button" className="p-1 rounded text-muted bg-transparent border-none">
-            <X className="lucide-inline" />
-          </button>
-        </div>
-      </Section>
       <Section title="WorkflowRunTree — red-bordered failure panel">
         <div className="text-[12px] rounded p-2 border border-red-500/30 text-red-500">
           <div className="font-medium mb-1 flex items-center gap-1.5">
@@ -99,9 +87,6 @@ function After() {
       </Section>
       <Section title="SignalsPanel — ErrorNotice askAgent (status panel, no draft)">
         <ErrorNotice message={CLAIM_ERROR} askAgent />
-      </Section>
-      <Section title="PapyrusPage — ErrorNotice, dismissable, No hand-off (open editor buffer)">
-        <ErrorNotice message={COMPILE_ERROR} onDismiss={() => {}} />
       </Section>
       <Section title="WorkflowRunTree — real component, failed run through ErrorNotice askAgent">
         <WorkflowRunTree events={[]} status="failed" error={RUN_ERROR} />

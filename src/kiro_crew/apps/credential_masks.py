@@ -92,7 +92,8 @@ directory entries (``DeclarationKind.directory_entries``); an ``agentReadOnlyDir
 ending in ``/`` is still refused as an empty segment. Every function below takes
 ``kind`` and defaults to :data:`CREDENTIAL_MASKS`.
 
-Process state only (a cache of parsed manifests); no per-caller data.
+Process state only (a cache of parsed manifests and of the shipped packages' listing); no
+per-caller data.
 """
 
 from __future__ import annotations
@@ -105,6 +106,7 @@ import re
 import stat
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -411,26 +413,50 @@ def _builtin_manifest_path(root: Path, package: str) -> Path:
 
     Every sandboxed spawn asks for the declared masks several times, and building
     and formatting these paths would otherwise be most of what each ask costs.
-    :func:`_builtin_manifests` lists the directory and every manifest is stat'ed
-    on each ask, so a package or a manifest that changes is read as it is on disk.
+    :func:`_builtin_manifests` lists the directory again when it changes and every
+    manifest is stat'ed on each ask, so a package or a manifest that changes is read
+    as it is on disk.
     """
     path = root / package / "app.json"
     str(path)  # pathlib parses lazily; parse here so the cached path never parses again
     return path
 
 
+#: The last listing of the shipped packages: ``(root, (inode, mtime_ns), pairs)``.
+_builtin_listing: tuple[Path, tuple[int, int], tuple[tuple[str, Path], ...]] | None = None
+#: A listing is kept only once the directory's mtime is older than this: a change in the
+#: same timestamp tick as the listing would leave the stamp as it was.
+_SETTLED_NS = 2_000_000_000
+
+
 def _builtin_manifests() -> list[tuple[str, Path]]:
-    """``(installed name, app.json)`` for every shipped built-in package."""
+    """``(installed name, app.json)`` for every shipped built-in package.
+
+    The listing is kept while the directory's inode and mtime stay the same, as
+    ``execution._shipped_builtin_apps`` keeps its scan, so a package added or removed
+    is listed on the next ask without the directory being scanned on every one. A
+    directory changed within the last two seconds is listed on every ask.
+    """
+    global _builtin_listing
+    now = time.time_ns()
     root = _builtins_root()
     try:
+        info = os.stat(root)
+        kept = _builtin_listing
+        stamp = (info.st_ino, info.st_mtime_ns)
+        if kept is not None and kept[1] == stamp and kept[0] == root:
+            return list(kept[2])
         packages = sorted(entry.name for entry in os.scandir(root) if entry.is_dir())
     except OSError:
         return []
-    return [
+    pairs = tuple(
         (package.replace("_", "-"), _builtin_manifest_path(root, package))
         for package in packages
         if not package.startswith(("_", "."))
-    ]
+    )
+    if now - info.st_mtime_ns > _SETTLED_NS:
+        _builtin_listing = (root, stamp, pairs)
+    return list(pairs)
 
 
 def builtin_package_entries(
@@ -807,7 +833,9 @@ def _remember_declaration(app: str, kind: DeclarationKind) -> None:
 
 
 def clear_cache() -> None:
-    """Forget every parsed manifest (tests)."""
+    """Forget every parsed manifest and the shipped packages' listing (tests)."""
+    global _builtin_listing
     with _lock:
         _cache.clear()
+    _builtin_listing = None
     _bump_generation()

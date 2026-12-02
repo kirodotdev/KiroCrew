@@ -230,6 +230,9 @@ with no row here.
        and the dashboard's approve-for-me route)
    * - ``ACP_BACKENDS_ADVERTISED_MODEL_SELECTION``
      - semantic question (``SessionCapabilities.resolves_model_from_advertised_list``)
+   * - ``ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE``
+     - driver-internal (whether a session's advertised list that drops ids replaces
+       the saved cross-session model list at once rather than after a second read)
    * - ``ACP_BACKENDS_SEED_LOCAL_SETTINGS``
      - driver-internal (whether ``settings.local.json`` is re-seeded on switch)
    * - ``ACP_BACKENDS_AGENT_STARTED_TURNS``
@@ -361,7 +364,9 @@ with no row here.
    * - ``ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD``
      - context assembly (whether that steering load leaves out the project's
        ``AGENTS.md`` because the harness reads it from its working directory,
-       asked through ``drivers.acp.reads_project_agents_md``)
+       asked through ``drivers.acp.reads_project_agents_md``; claude is out of the
+       set and leaves it out per session instead, through
+       ``context_assembly.agent_spec.harness_reads_agents_md``)
    * - ``ACP_BACKENDS_HOST_AUTH_CALLBACK``
      - driver-internal (whether the reader loop may answer the engine's
        ``_kiro/auth/getAccessToken`` from Crew's own vault)
@@ -518,9 +523,9 @@ ACP_BACKEND_COPILOT = "copilot"
 # Strands interrupt, so Crew loads the project through its own gate module, which
 # raises one for every tool call -- see :data:`Routing.VERIFIED_GATE_EXTENSION`.
 #
-# VERIFIED RANGE: @strands-agents/cli 0.2.4 over strands-harness 0.3.3 /
-# strands-agents 1.63.0. The captures (``test/fixtures/acp_frames/strands/``) were
-# taken on 0.2.3; the published 0.2.4 package differs from it only in its version.
+# VERIFIED RANGE: @strands-agents/cli 0.6.0 over strands-harness 0.6.0 /
+# strands-agents 1.67.0, the release the captures (``test/fixtures/acp_frames/strands/``)
+# were taken on.
 ACP_BACKEND_STRANDS = "strands"
 # MiMo Code: Xiaomi's fork of OpenCode, a single binary that serves ACP itself
 # (``mimo acp``). It keeps OpenCode's permission rule algebra and its
@@ -1482,6 +1487,7 @@ from kiro_crew.agent_sdk.backends_models import (  # noqa: E402,F401 - re-export
     _MODEL_REFUSAL_PHRASE_BY_BACKEND,
     _MODEL_REGISTRY_NAMESPACE_BY_BACKEND,
     ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
+    ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE,
     ACP_BACKENDS_APPROVE_FOR_ME,
     ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL,
     ACP_BACKENDS_DEFAULT_PSEUDO_MODEL,

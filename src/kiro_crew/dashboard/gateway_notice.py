@@ -143,6 +143,10 @@ GATEWAY_NOTICE_PERMISSION_AUTO_REJECTED_NO_SECURITY_CONTEXT = (
     "permission_auto_rejected_no_security_context"
 )
 
+# A turn the backend ended at its per-turn request cap (``chat_turn/turn_ending``).
+# Fixed text; no args.
+GATEWAY_NOTICE_TURN_STEP_LIMIT = "turn_step_limit"
+
 # Terminal turn-limit and never-started cards (``turn_dispatch``). Their numbers
 # (the limit, the wait) ride in ``notice_args``.
 GATEWAY_NOTICE_TURN_TIMEOUT = "turn_timeout"
@@ -192,6 +196,10 @@ GATEWAY_NOTICE_HARNESS_TASK_STOPPED = "harness_task_stopped"
 # category Claude Code named (``rate_limit``), empty when it named none, and
 # ``status``, the HTTP status (int), absent for a request that got no response.
 GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
+
+# A turn whose stream sent no event for the first minute after the prompt went
+# out (``chat_turn/first_event_wait``). ``notice_args`` holds ``seconds`` (int).
+GATEWAY_NOTICE_FIRST_EVENT_WAIT = "first_event_wait"
 
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"

@@ -60,6 +60,8 @@ export default function SessionGridView({
   onFolderOpen,
   onOpenCrewTab,
   paneDropRef,
+  noSignIn,
+  carryHostDraft,
 }: {
   /** Leave split mode entirely (everything closed, or a lone empty placeholder). */
   onClose: () => void
@@ -93,6 +95,10 @@ export default function SessionGridView({
   /** Set while mounted to "show `slot` in pane `leafId` and focus it", for the
    *  sessions sidebar's drop on a pane. */
   paneDropRef?: MutableRefObject<((leafId: string, slot: string) => void) | null>
+  /** Every pane's `noSignIn` (the host's embedded or popout chat). */
+  noSignIn?: boolean
+  /** Every pane's `carryHostDraft` (the host page's own drafts). */
+  carryHostDraft?: (from: string, next: string) => void
 }) {
   const grid = useSessionGrid(seedSlot)
   const { fillLeaf, setFocused } = grid
@@ -217,11 +223,15 @@ export default function SessionGridView({
           onSplitRight={() => grid.splitLeaf(leaf.id, 'right')}
           onSplitDown={() => grid.splitLeaf(leaf.id, 'down')}
           onOpenFull={(slot, anchorTs, anchorMid) => onCollapse(slot, anchorTs, anchorMid, true)}
+          // A memory-mode switch's replacement session takes this pane's place.
+          onReplaceSession={(slot) => grid.fillLeaf(leaf.id, { slot })}
+          carryHostDraft={carryHostDraft}
           openSideChat={openSideChat}
           leading={paneLeading}
           onFileOpen={openFileForPane}
           onFolderOpen={openFolderForPane}
           onOpenCrewTab={onOpenCrewTab}
+          noSignIn={noSignIn}
         />
       )
     }

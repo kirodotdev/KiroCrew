@@ -36,6 +36,13 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [editing, setEditing] = useState(false)
   const [copied, setCopied] = useState(false)
+  // The editor's scroller adds nothing to its host's content width, so in a
+  // host that sizes to its content (a crewmate bubble in the Thread panel)
+  // the block would shrink to its header line. The width the read-only block
+  // had at the click is kept as a zero-height spacer: it only sets a floor on
+  // the content width, `max-w-full` clamps it when the host narrows, and a
+  // host that already fills its width is unaffected.
+  const [blockWidth, setBlockWidth] = useState<number>()
   const valueRef = useRef(code)
   const timerRef = useRef<ReturnType<typeof setTimeout>>()
   const wrapperRef = useRef<HTMLDivElement>(null)
@@ -61,7 +68,8 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
   // fire for a HEADER edit on a block sitting mid-viewport (top already
   // visible, just not flush with it), yanking the page up for no reason the
   // click gave it.
-  const startEditing = useCallback(() => {
+  const startEditing = useCallback((e: React.MouseEvent<HTMLElement>) => {
+    setBlockWidth(e.currentTarget.closest<HTMLElement>('.code-block')?.clientWidth)
     setEditing(true)
     requestAnimationFrame(() => {
       const el = wrapperRef.current
@@ -105,6 +113,7 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
   return (
     // 'code-block' is a stable theming hook — see website/docs/theming-contract.md
     <div ref={wrapperRef} className="code-block rounded-xl border border-border bg-bg-elevated overflow-hidden">
+      {blockWidth !== undefined && <div aria-hidden data-testid="editor-width-spacer" className="h-0 max-w-full" style={{ width: blockWidth }} />}
       {/* The header closes off the scroll box below it: once the editor scrolls,
           a partly visible first line meets the header edge, and without a rule
           between them it reads as text sliding under the title bar. Same token

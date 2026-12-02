@@ -520,6 +520,7 @@ def run_aws(
     timeout: int = 30,
     *,
     extra_visible_dirs: tuple[str, ...] = (),
+    extra_private_dirs: tuple[str, ...] = (),
     stdin_fd: int | None = None,
 ) -> tuple[int, str, str]:
     """Run an ``aws`` CLI command. Returns (returncode, stdout, stderr).
@@ -538,7 +539,10 @@ def run_aws(
     transfer that must land in a directory every agent sandbox masks (so a
     same-UID agent cannot swap the destination for a link) still needs the CLI
     itself to see that directory. Naming it here lifts the mask for the one
-    fixed-argv child, never for the agent.
+    fixed-argv child, never for the agent. ``extra_private_dirs`` is the narrower
+    form for a child whose argv another party builds: each directory is re-exposed
+    as a window inside the masked tree, and the tree's mask and every sibling stay
+    hidden (``sandbox.wrap_argv``).
 
     ``stdin_fd`` becomes the child's standard input, which is how a caller uploads
     a file it has already opened and checked rather than a name the child would
@@ -551,7 +555,10 @@ def run_aws(
     """
     argv = _aws(args, profile)
     sandboxed, cleanup = wrap_argv(
-        argv, mode="standard", extra_visible_dirs=extra_visible_dirs
+        argv,
+        mode="standard",
+        extra_visible_dirs=extra_visible_dirs,
+        extra_private_dirs=extra_private_dirs,
     )
     sandboxed = cgroup_scope_argv(sandboxed)  # cgroup DoS ceiling
     # stdin is CLOSED by default rather than inherited. The CLI resolves credentials
@@ -644,6 +651,11 @@ def _checked(
     if stdin_fd is not None:
         extra["stdin_fd"] = stdin_fd
     rc, out, err = run_aws(args, profile, timeout=timeout, **extra)
+    return checked_output(rc, out, err, action=action)
+
+
+def checked_output(rc: int, out: str, err: str, *, action: str) -> str:
+    """*out* for a zero exit; else :class:`AWSError`, its text redacted and trimmed."""
     if rc != 0:
         # Only attach an IAM-statement remediation hint when the failure is a
         # genuine authorization error. Client-side errors (NoRegion,

@@ -47,6 +47,7 @@ from kiro_crew.mcp_gateway.stub_bridge import (
 )
 from kiro_crew.mcp_gateway.stub_fallback import (
     _keep_socket_across_exec,
+    _secret_refusal_reason,
     alog_fallback,
     fallback_exec,
 )
@@ -57,6 +58,7 @@ from kiro_crew.mcp_gateway.stub_link import (
     _FALLBACK_CLASSES,
     _HANDSHAKE_TIMEOUT_SECS,
     _REJECT_CLASS_CAPACITY,
+    _REJECT_CLASS_ISOLATION,
     _SPAWN_QUEUE_WAIT_BUDGET_SECS,
     FallbackRequestedError,
     _adopt_read_ceiling,
@@ -244,7 +246,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     # an owner reads now, from their home modules.
     from kiro_crew import platform_compat  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
-    from kiro_crew.kas_env_shim import windows_child_command  # noqa: F401
+    from kiro_crew.kas_env_shim import (  # noqa: F401
+        windows_bind_children_to_self,
+        windows_child_command,
+    )
     from kiro_crew.mcp_caller import (  # noqa: F401
         CallerContext,
         _parent_pid,
@@ -306,7 +311,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _REFUSAL_EMPTY_LISTS,
         _REFUSAL_PROTOCOL_VERSION,
         _REJECT_CLASS_COMPAT,
-        _REJECT_CLASS_ISOLATION,
         _REPLAY_INIT_TIMEOUT_SECS,
         _REPLAY_OK,
         _REPLAY_REFUSE,
@@ -317,6 +321,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SUPERVISOR_LIVENESS_PING_INTERVAL_SECS,
         _SUPERVISOR_RESPAWN_BACKOFF_MAX_SECS,
         _SUPERVISOR_RESPAWN_CYCLE_SECS,
+        _UNAVAILABLE_TOOL,
         READ_BUFFER_LIMIT_BYTES,
         TARGET_UNKNOWN_REASON,
         StaleGenerationError,
@@ -456,6 +461,27 @@ async def _recaller_loop(
         return
 
 
+def _attested_control_plane(args: argparse.Namespace) -> bool:
+    """Whether this stub's target is Kiro Crew's own managed control-plane launch.
+
+    The same vetting gatewayd runs before it spawns a backend unwrapped
+    (``stub_fallback._fallback_target_is_own_control_plane``): the name must be
+    reserved AND the binary, args and env must be the managed invocation's. Only
+    then does a confined session keep the broker path, since gatewayd runs that
+    launch by attestation and never in the shared sandbox; run here it would lose
+    the authenticated gateway path. A reserved name with any other launch runs per
+    chat like a third-party server. Fails closed. Imported only on this branch.
+    """
+    from kiro_crew.mcp_gateway import stub_fallback, stub_register
+
+    try:
+        return stub_fallback._fallback_target_is_own_control_plane(
+            args, stub_register._resolve_target_args(args), dict(os.environ)
+        )
+    except Exception:  # noqa: BLE001 -- not attested: the closed side
+        return False
+
+
 async def _amain(argv: Optional[list[str]] = None) -> int:
     # ── Name the default executor ──
     # asyncio.to_thread and run_in_executor(None, ...) route onto the loop's
@@ -482,6 +508,18 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         # refusing stub opens no connection and names no target (``--refuse``).
         logger.info("refusing: no tools for server %r agent %r", args.server, args.agent)
         return await _serve_refusal(StubSession(), server=args.server)
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
+
+    if os.environ.get(PER_CHAT_ENV) == "1" and not _attested_control_plane(args):
+        # A session fenced tighter than a shared backend: run the server here, per
+        # chat, inside its sandbox (``session_confinement``). A server whose env
+        # holds a ``secret://`` value cannot run here, so it answers with why.
+        reason = _secret_refusal_reason(args)
+        if reason:
+            return await _serve_refusal(StubSession(), server=args.server, reason=reason)
+        logger.info("per-chat session: running %r here, not on the gateway", args.server)
+        fallback_exec(args)
+        return 1  # unreachable
     _adopt_read_ceiling(args)
     # build_register_payload -> _build_caller_block -> CallerContext.from_env
     # does a synchronous /proc ancestry walk + file reads (and _binary_version
@@ -513,6 +551,13 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         return 1  # unreachable
     except FallbackRequestedError as exc:
         await alog_fallback(exc.reason, payload["stub_uuid"], pool_label, args)
+        reason = _secret_refusal_reason(args) if exc.reject_class == _REJECT_CLASS_ISOLATION else ""
+        if reason:
+            # Refused from inside a confined runtime, and the server cannot run
+            # per chat: say so instead of exiting with a crash.
+            return await _serve_refusal(
+                StubSession(), server=args.server, reason=reason, stop_event=stop_event
+            )
         logger.warning("handshake failed (%s); falling back pool=%s", exc.reason, pool_label)
         fallback_exec(args)
         return 1  # unreachable
@@ -865,9 +910,15 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         session.outstanding_ids = []
         await _emit_error_frames(
             _abandoned,
-            "Gateway stopped responding and could not be reached again; this "
-            "call was failed so it would not hang. Start a new session to "
-            "restore these tools.",
+            (
+                "This MCP server stopped being shared while this call ran, so "
+                "the call was stopped. Start a new session to use the server "
+                "again; it then runs in that session."
+                if session.target_withdrawn
+                else "Gateway stopped responding and could not be reached again; "
+                "this call was failed so it would not hang. Start a new session "
+                "to restore these tools."
+            ),
             pool_label=pool_label,
         )
         await alog_fallback(
@@ -937,6 +988,11 @@ def _hard_exit(code: int) -> NoReturn:
 
 def main() -> None:
     """Sync entry point for ``python -m kiro_crew.mcp_gateway.stub``."""
+    from kiro_crew.inherited_signal_ignores import release_inherited_ignores
+
+    # The stub can start its server itself (the fallback): a SIGTERM ignore
+    # it inherited must not reach it.
+    release_inherited_ignores()
     try:
         rc = asyncio.run(_amain())
     except KeyboardInterrupt:

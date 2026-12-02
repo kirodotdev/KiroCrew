@@ -8,6 +8,8 @@
  * dismissal store and the `tips.feedback` counter, which counts this row's
  * tips as `source=exploratory`.
  *
+ * The tip shows only once the turn has run `TIP_DELAY_MS`.
+ *
  * One tip per turn, picked at random among the eligible, non-dismissed tips
  * when the turn starts; it never changes mid-turn and goes when the turn ends.
  */
@@ -17,11 +19,15 @@ import { api } from '../../api/client'
 import { isNotFoundError } from '../../api/apiError'
 import { useLanguage } from '../../i18n/LanguageProvider'
 import { useIsMobile } from '../../hooks/useIsMobile'
+import { useFocusModeOffered } from '../../hooks/useFocusMode'
 import { clientSpeechAvailable } from '../../lib/clientSpeech'
 import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import { useTerminalPoppedOut } from '../../utils/terminalPopout'
 import { useSlotRunsHere } from '../../components/sessionEnvironmentHooks'
 import { ThinkingTipRow } from './ThinkingTipView'
+
+/** A turn shows its tip only after it has run this long. */
+export const TIP_DELAY_MS = 3000
 
 export interface ExploratoryTip {
   id: string
@@ -83,6 +89,7 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
   splitSend: boolean
 }): ReadonlySet<string> {
   const mobile = useIsMobile()
+  const focusMode = useFocusModeOffered(mobile)
   const terminal = useTerminalEnabled()
   const terminalPoppedOut = useTerminalPoppedOut()
   // Read lazily: the recorder module is not part of the first load.
@@ -96,8 +103,10 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
   return useMemo(() => {
     const env = new Set<string>()
     // A phone gets every tip whose controls it has; the desktop-only ones
-    // (Split View, the Terminal rail, Focus mode) stay off.
+    // (Split View, the Terminal rail) stay off. Focus mode has its own key: a
+    // touch screen at desktop width does not offer it either.
     if (!mobile) env.add('desktop')
+    if (focusMode) env.add('focus_mode')
     if (splitSend) env.add('split_send')
     if (hasFinePointer()) env.add('keyboard')
     if (commandBar === true) env.add('command_bar')
@@ -108,7 +117,7 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
     if (microphone) env.add('microphone')
     if (clientSpeechAvailable()) env.add('speech_playback')
     return env
-  }, [mobile, splitSend, terminal, terminalPoppedOut, commandBar, localSession, projectDir, microphone])
+  }, [mobile, focusMode, splitSend, terminal, terminalPoppedOut, commandBar, localSession, projectDir, microphone])
 }
 
 /** Whether this browser can record, read from the lazily loaded recorder
@@ -189,6 +198,14 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
     setTurn(`${slotKey}#${turnSeq.current}`)
   }, [active, slotKey, turnId])
 
+  // The turn that has run TIP_DELAY_MS; a turn that ends sooner never gets here.
+  const [delayedTurn, setDelayedTurn] = useState<string | null>(null)
+  useEffect(() => {
+    if (!turn) { setDelayedTurn(null); return }
+    const id = setTimeout(() => setDelayedTurn(turn), TIP_DELAY_MS)
+    return () => clearTimeout(id)
+  }, [turn])
+
   const dismissed = useRef(new Set<string>())
   const [pick, setPick] = useState<{ turn: string; tip: ExploratoryTip | null } | null>(null)
   useEffect(() => {
@@ -237,7 +254,7 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
 
   // The pick stays for the turn, but hides once the screen no longer has its
   // control (a desktop window narrowed to a phone, the terminal popped out).
-  const picked = turn && pick?.turn === turn ? pick.tip : null
+  const picked = turn && pick?.turn === turn && delayedTurn === turn ? pick.tip : null
   const tip = picked && exploratoryTipEligible(picked, env) ? picked : null
   const forTip = (e: { turn: string; id: string; message: string } | null) =>
     tip && e?.turn === turn && e.id === tip.id ? e.message : null

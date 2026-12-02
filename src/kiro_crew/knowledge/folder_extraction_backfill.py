@@ -1,0 +1,184 @@
+"""Select folder files whose chunks all lack extraction for a one-time re-read.
+
+The source records a cutoff time. Each sweep selects only never-edited active
+chunks created before it, so re-read files leave the selection even when their
+extraction is empty again. The source is stamped once nothing remains to select.
+
+A selection carries each chunk's ``updated_at`` as it was read. The pipeline
+compares against it before deleting the old group, so an edit or archive saved
+after the selection keeps the user's chunk.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime
+
+from .extractor import _is_harness_refusal
+
+#: Set on a folder source's properties once no eligible files remain.
+EXTRACTION_BACKFILL_KEY = "extraction_backfill"
+EXTRACTION_BACKFILL_SINCE_KEY = "extraction_backfill_since"
+_EXTRACTION_BACKFILL_VERSION = 1
+
+# SQLite's default host-parameter limit is 999 on older builds.
+_ID_BATCH = 500
+
+
+def needs_extraction_backfill(props: dict) -> bool:
+    """Whether this source's files have not been checked yet."""
+    return not props.get(EXTRACTION_BACKFILL_KEY)
+
+
+async def backfill_for_scan(
+    store, source_id: str, props: dict, pipeline, existing: dict, walked: list, capped: list
+) -> tuple[dict[str, dict[str, str]], set[str]]:
+    """The selected files this sweep can read, with their stamps, and those it must force.
+
+    Runs only with an extraction pool, off the loop, from the file rows the sweep
+    already loaded, so the stamps name the ids the sweep replaces. Item state is
+    read now, each sweep: an archive or an edit is never queued on disk.
+
+    ``walked`` is the sweep's ``(path, mtime)`` list and ``capped`` the part of it
+    under the file cap. A selected file in ``capped`` whose mtime moved past its
+    row's is a changed file: the sweep reads it in its own place, with its stamps.
+    Every other selected file is forced and read last.
+    """
+    if not needs_extraction_backfill(props) or not getattr(
+        getattr(pipeline, "extractor", None), "_pool", None
+    ):
+        return {}, set()
+    paths = {fp for fp, _ in walked}
+    selected = await asyncio.to_thread(select_backfill, store, source_id, existing, paths) or {}
+    changed = {
+        fp for fp, mtime in capped if fp in selected and mtime > existing[fp].get("mtime", 0)
+    }
+    return selected, set(selected) - changed
+
+
+def backfill_last(discovered: list, repairs: set) -> list:
+    """Move the files read only for repair behind every other file of the sweep, keeping each order.
+
+    They are forced like the stale rows, but read last: a sweep's chunk budget is
+    spent on new and changed files before it repairs old ones, so a large
+    backfill never delays what the user just wrote.
+    """
+    if not repairs:
+        return discovered
+    return [f for f in discovered if f[0] not in repairs] + [
+        f for f in discovered if f[0] in repairs
+    ]
+
+
+def backfill_refused(exc: BaseException, read_stamps: dict | None) -> bool:
+    """Whether a selected file's re-read ended in the pool's harness refusal."""
+    return read_stamps is not None and _is_harness_refusal(exc)
+
+
+async def put_back(
+    watcher,
+    source_id: str,
+    file_path: str,
+    state: dict,
+    now: str,
+    stats: dict,
+    reread: set[str],
+    selected: dict,
+) -> None:
+    """Undo a refused re-read: the file's row goes back as it was, and the backfill waits.
+
+    The refusal says nothing about the file: no chunk can be extracted until the
+    harness is fixed. The row keeps its stored hash, mtime and item group as
+    ``done``, so later edits to the file are still indexed, and the other
+    selected files are not read this sweep. The source stays unstamped, so the
+    first sweep whose pool extracts repairs them all.
+    """
+    await watcher._persist_state(
+        source_id, file_path, state["content_hash"], state["mtime"], state["item_ids"], now, "done"
+    )
+    stats["changed"] -= 1
+    reread.difference_update(selected)
+    selected.clear()
+
+
+def _unextracted_ids(db, ids: list[str], since: str) -> dict[str, str]:
+    """Stamps of never-edited active items before the cutoff with no extraction."""
+    eligible: dict[str, str] = {}
+    for start in range(0, len(ids), _ID_BATCH):
+        batch = ids[start : start + _ID_BATCH]
+        marks = ",".join("?" * len(batch))
+        for row in db.execute(
+            f"SELECT i.id, i.updated_at FROM items i "  # noqa: S608
+            f"WHERE i.status = 'active' AND COALESCE(i.summary, '') = '' "
+            f"AND NOT EXISTS (SELECT 1 FROM mentions m WHERE m.item_id = i.id) "
+            f"AND i.created_at = i.updated_at AND i.created_at < ? "
+            f"AND i.id IN ({marks})",
+            [since, *batch],
+        ).fetchall():
+            eligible[row["id"]] = row["updated_at"]
+    return eligible
+
+
+def select_backfill(
+    store, source_id: str, existing: dict, walked: set[str]
+) -> dict[str, dict[str, str]] | None:
+    """Select eligible done files in the walk and their stamps, recording cutoff and completion.
+
+    ``existing`` holds the sweep's groups, so the stamps name the ids it replaces.
+    Only files in ``walked`` are considered, so the source is stamped once no
+    file this sweep can read is eligible; a kept row the walk excludes (an
+    ignore pattern, an unlisted directory) never holds it open.
+    ``None`` means the source row is gone or already stamped. Properties are read
+    from the row itself, not from the caller's potentially stale copy.
+
+    shortcut: chunks that genuinely name nothing are also re-read once; another
+    outage during the re-read is not retried. Per-chunk failure recording and
+    retries are needed to distinguish those cases.
+
+    shortcut: a no-extraction file outside the walk when the stamp lands is not
+    re-read by the backfill if it returns to the walk later; it is read again
+    only on its next change. Record such files with the stamp if users report
+    them.
+    """
+    db = store.db
+    src = db.execute("SELECT properties FROM sources WHERE id = ?", (source_id,)).fetchone()
+    if src is None:
+        return None
+    try:
+        props = json.loads(src["properties"] or "{}")
+    except (ValueError, TypeError, RecursionError):
+        props = {}
+    if not isinstance(props, dict):
+        props = {}
+    if not needs_extraction_backfill(props):
+        return None
+    since = props.get(EXTRACTION_BACKFILL_SINCE_KEY)
+    if not since:
+        since = datetime.now().isoformat()
+        store.merge_source_properties(source_id, set_keys={EXTRACTION_BACKFILL_SINCE_KEY: since})
+    groups: dict[str, list[str]] = {}
+    for file_path, row in existing.items():
+        if file_path not in walked:
+            continue
+        if row.get("status") != "done" or not row.get("content_hash"):
+            continue
+        try:
+            ids = json.loads(row["item_ids"] or "[]")
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids):
+            groups[file_path] = ids
+    eligible = _unextracted_ids(db, sorted({i for ids in groups.values() for i in ids}), since)
+    selected = {
+        fp: {i: eligible[i] for i in ids}
+        for fp, ids in groups.items()
+        if all(i in eligible for i in ids)
+    }
+    if not selected:
+        store.merge_source_properties(
+            source_id,
+            set_keys={EXTRACTION_BACKFILL_KEY: _EXTRACTION_BACKFILL_VERSION},
+            remove_keys=(EXTRACTION_BACKFILL_SINCE_KEY,),
+        )
+    return selected

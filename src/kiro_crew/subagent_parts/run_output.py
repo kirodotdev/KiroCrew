@@ -4,10 +4,14 @@ line, the delivery record a completion carries, and the per-run credit accountin
 
 from __future__ import annotations
 
+# Real import: ``format_subagent_usage`` also runs before the facade is loaded
+# (``kiro_crew.subagent_standalone.STANDALONE_READS``).
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.llm_helpers import provider_last_turn_usage
+from kiro_crew.subagent_completion_meta import emit_elapsed as _finite_nonnegative_number
 
 if TYPE_CHECKING:
     import time
@@ -17,7 +21,6 @@ if TYPE_CHECKING:
         SubagentInfo,
         _billing_stats,
         _sum_usage,
-        math,
         redact_and_truncate,
         redact_credentials,
         redact_exfiltration_urls,
@@ -111,17 +114,6 @@ def _done_result(text: str) -> str:
     if len(redacted) <= _MAX_DONE_RESULT_LEN:
         return redacted
     return "…(truncated)\n" + redacted[-_MAX_DONE_RESULT_LEN:]
-
-
-def _finite_nonnegative_number(value: object) -> float | None:
-    """Return a safe numeric telemetry value, excluding booleans and NaN/inf."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        number = float(value)
-    except OverflowError:
-        return None
-    return number if math.isfinite(number) and number >= 0.0 else None
 
 
 def format_subagent_usage(credits: object, elapsed: object) -> str:

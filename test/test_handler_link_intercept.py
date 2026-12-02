@@ -215,6 +215,7 @@ class TestLinkedThreadIntercept:
         slot = MagicMock()
         type(slot).running = PropertyMock(return_value=False)
         slot.key = "slot1"
+        slot.linked_session_key = ""
         slot._queue = []
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=slot)
@@ -400,6 +401,7 @@ class TestLinkedThreadIntercept:
         # 1. The click imports the thread and links it (existing command path).
         slot = MagicMock()
         slot.key = "chat-7"
+        slot.linked_session_key = ""
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=None)
         ds.get_or_create_slot = MagicMock(return_value=slot)
@@ -450,6 +452,7 @@ class TestTransportLinkedThreadIntercept:
         slot = MagicMock()
         type(slot).running = PropertyMock(return_value=False)
         slot.key = "slot1"
+        slot.linked_session_key = ""
         slot._queue = []
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=slot)
@@ -542,6 +545,7 @@ class TestSessionsKeywordFallThrough:
         slot = MagicMock()
         type(slot).running = PropertyMock(return_value=False)
         slot.key = "slot1"
+        slot.linked_session_key = ""
         slot._queue = []
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=slot)

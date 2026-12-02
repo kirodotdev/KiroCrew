@@ -11,6 +11,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -249,15 +250,17 @@ def test_the_overlay_config_local_json_is_held_to_the_same_workspace_rule(tmp_pa
 def test_a_rooted_or_drive_folder_is_kept_on_every_platform(workspace_dir):
     """Kept where Windows or the OS reads it as absolute; on POSIX the backslash forms are one
     name inside the data home."""
-    import os
+    from kiro_crew import archive_config_vetting
 
-    from kiro_crew.archive_config_vetting import _dir_outside_roots
-
-    # Undone right after the call: while every path reads as relative, a data-home resolve
-    # anywhere in this process creates the home under the working directory, the checkout.
+    # Only the vetting module's own ``os`` reads every path as relative: patched on
+    # ``os.path`` itself, a data-home resolve on any other thread would create the home
+    # under the working directory, the checkout.
+    relative = SimpleNamespace(**{**vars(os.path), "isabs": lambda p: False})
     with pytest.MonkeyPatch.context() as scoped:
-        scoped.setattr(os.path, "isabs", lambda p: False)
-        outside = _dir_outside_roots(workspace_dir, ["/w", "/data/Crew"])
+        scoped.setattr(
+            archive_config_vetting, "os", SimpleNamespace(**{**vars(os), "path": relative})
+        )
+        outside = archive_config_vetting._dir_outside_roots(workspace_dir, ["/w", "/data/Crew"])
     assert outside is False
 
 

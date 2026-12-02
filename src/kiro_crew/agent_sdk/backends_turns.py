@@ -152,7 +152,7 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # denial drops nothing, and the steer is reported consumed when the turn ends
 # with ``end_turn``; a cancelled or failed turn queues it. claude runs one adapter per
 # session, so ``AcpClient`` speaks the request for it, and only when the handshake
-# advertised it. A LIVE capture against claude-agent-acp 0.94.0, driven through
+# advertised it. A LIVE capture against claude-agent-acp 0.107.0, driven through
 # ``AcpClient``: ``test/fixtures/acp_frames/claude/steering-live.jsonl``. A steer sent
 # while a Bash call ran was held until the call completed, then sent and answered
 # ``injected``; the model's next request carried the tool result and then the steered
@@ -335,12 +335,12 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # ``contextUsagePercentage`` read 21.99 -> 30.40 -> 38.82, and the next ordinary
 # turn read 30.47. The one metadata frame right after ``completed`` read 81.03.
 #
-# claude is a member on a LIVE capture against claude-agent-acp 0.94.0:
+# claude is a member on a LIVE capture against claude-agent-acp 0.107.0:
 # ``test/fixtures/acp_frames/claude/compact-live.jsonl``. After two ordinary turns
-# (``used`` 31250), the ``/compact`` turn is one ``tool_call`` stamped
+# (``used`` 33098), the ``/compact`` turn is one ``tool_call`` stamped
 # ``_meta.claudeCode.toolName: compact``, completed inside the same
-# ``session/prompt`` with ``rawOutput`` ``preTokens`` 31250 -> ``postTokens`` 4148,
-# then ``end_turn`` with no status frame. The next ordinary turn read 26171.
+# ``session/prompt`` with ``rawOutput`` ``preTokens`` 33098 -> ``postTokens`` 2812,
+# then ``end_turn`` with no status frame. The next ordinary turn read 17075.
 #
 # copilot is a member on a LIVE drive against Copilot CLI 1.0.100. Over three large
 # turns its ``usage_update.used`` climbed 22058 -> 30579 -> 39041. A ``/compact``
@@ -403,7 +403,7 @@ ACP_BACKENDS_COMPACT = frozenset(
 # show no compaction on its ACP surface: no ``available_commands_update``,
 # ``session/load`` answers ``"Method not found"``, and no compaction capability is
 # advertised. Whether it summarizes for itself behind that surface is claimed in
-# neither direction (the capture stops at ``used`` 7695 of ``size`` 8192); the
+# neither direction (the capture stops at ``used`` 5620 of ``size`` 1000000); the
 # membership rests on what Crew can act on, which is no status to wait for and no
 # command to send. Because this is an ABSENCE, the frames are enough; a positive
 # claim in ``ACP_BACKENDS_COMPACT`` needs a harness DRIVEN.
@@ -428,8 +428,8 @@ ACP_BACKENDS_HARNESS_MANAGED_COMPACTION = frozenset({ACP_BACKEND_KAS})
 # deepseek is the one member. Its ACP surface emits no
 # ``available_commands_update`` at all (``session/load`` is already
 # ``Method not found``) and its ``session/update`` vocabulary carries no compaction
-# status, while its ``usage_update`` reports a real meter (``used`` 7554 -> 7695 of
-# ``size`` 8192 in one captured turn) — a reading with nowhere to go.
+# status, while its ``usage_update`` reports a real meter (``used`` 5487 -> 5620 of
+# ``size`` 1000000 in one captured turn) — a reading with nowhere to go.
 #
 # A harness in NONE of the three sets is not a member: granting this by exclusion
 # would hand a conversation-ending behaviour to every harness added later without
@@ -535,9 +535,11 @@ ACP_BACKENDS_COMPACTION_REPORTED = ACP_BACKENDS_SENT_IMAGE_RECORD
 # of turns, and one starting at 300-310 s on 99%.
 # codex: 1800 s. The provider documents a 30 minute minimum after the last write or
 # reuse, and codex-acp sends a stable cache key with no retention override.
-# claude: only when ``CLAUDE_CODE_PROMPT_CACHE_TTL`` names the tier. Claude Code
-# picks a one hour or a five minute cache from the account's billing state, which
-# Crew cannot see, so with the variable unset the backend is skipped.
+# claude: only when ``CLAUDE_CODE_PROMPT_CACHE_TTL`` names the tier, and five
+# minutes whenever ``FORCE_PROMPT_CACHING_5M`` is set, which Claude Code ranks first.
+# Crew sets the variable on a chat's launch (``session.claude_prompt_cache_ttl``).
+# Unset, Claude Code picks a one hour or a five minute cache from the account's
+# billing state, which Crew cannot see, so the backend is skipped.
 # kas manages its own compaction, deepseek can only be recycled, and opencode,
 # goose and pi cache at whatever provider the user configured: all absent.
 CLAUDE_PROMPT_CACHE_TTL_ENV = "CLAUDE_CODE_PROMPT_CACHE_TTL"
@@ -547,6 +549,8 @@ CLAUDE_PROMPT_CACHE_TTLS: Mapping[str, float] = MappingProxyType({"5m": 300.0, "
 
 def claude_prompt_cache_lifetime(env: Mapping[str, str]) -> float | None:
     """The claude cache tier *env* names, or ``None`` when it names none Crew knows."""
+    if str(env.get("FORCE_PROMPT_CACHING_5M", "")).strip() == "1":
+        return CLAUDE_PROMPT_CACHE_TTLS["5m"]
     return CLAUDE_PROMPT_CACHE_TTLS.get(str(env.get(CLAUDE_PROMPT_CACHE_TTL_ENV, "")).strip())
 
 
@@ -748,7 +752,8 @@ ACP_BACKENDS_NATIVE_CHILD_CANCEL = frozenset({ACP_BACKEND_CLAUDE})
 # subagent's Subagents card takes the refined title for that call's row, as the
 # dashboard's own tool row does, and so does a channel turn's task card
 # (``SessionCapabilities.refines_tool_call_titles``, read by
-# ``subagent_manager.card_tool_titles`` and ``messaging.driver``). claude is the member:
+# ``subagent_manager.card_tool_titles``, ``messaging.driver`` and
+# ``slack.handler_runtime.turn``). claude is the member:
 # claude-agent-acp reports each call first at the stream's start, with an empty
 # ``rawInput`` and the tool's generic title ("Terminal", "Edit", "Read File",
 # "Task"), and then as a ``tool_call_update`` with the call's ``title``, ``kind``
@@ -870,7 +875,7 @@ ACP_BACKENDS_LOCAL_CLEAR = frozenset(
 #   session/load, authenticate, session/prompt and session/cancel, and nothing
 #   else. It sends no ``available_commands_update`` and its prompt handler parses
 #   no slash at all, so every command (``/clear``, ``/help``, ``/context``) reaches
-#   the model as text (Strands CLI 0.2.3, ``tui/project/acp.js``).
+#   the model as text (Strands CLI 0.6.0, ``cli/acp-python.js``).
 #
 # kiro is not a member: it runs its commands over ``_kiro.dev/commands/execute``.
 # claude is not a member: its harness owns its own command set. codex, opencode,

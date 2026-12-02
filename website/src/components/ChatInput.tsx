@@ -48,7 +48,7 @@ import PasteHoverLayer from './PasteHoverLayer'
 import FollowUpBar from './FollowUpBar'
 import { platformShortcut } from '../utils/platform'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { useComposerDraftText, useComposerMentionSlice, useComposerPasteSlice, useComposerVoiceSlice, type ComposerVoiceInputProps } from '../chat-core/composer/Composer'
+import { useComposerDraftText, useComposerMentionSlice, useComposerPasteSlice, useComposerVoiceSlice } from '../chat-core/composer/Composer'
 import { useComposerTreeDrop } from './composerTreeDrop'
 import { hasListLine } from './composerListIndent'
 import { useStopEscapeHatch } from '../hooks/useStopEscapeHatch'
@@ -71,7 +71,7 @@ import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
 import { useComposerPickers } from '../chat-core/composer/pickers'
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'
 import { usePickerSource } from './dashboardPickerSource'
-import { useDictationControls, useHoldToTalk } from './chat-input/voice'
+import { NO_VOICE, useDictationControls, useHoldToTalk } from './chat-input/voice'
 import { HoldToTalkBar, MicButton, VoiceCaptureStatus } from './chat-input/VoiceControls'
 import { AgentChip, ContextUsageControl, ModelChip, SessionControlChips, useContextPopover, useShelfMeasure } from './chat-input/ContextShelf'
 import { useAutoCompactThreshold } from './chat-input/autoCompact'
@@ -87,6 +87,7 @@ import { CollapsedComposerBar, collapseMenuRowElement, useComposerCollapse } fro
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { useComposerFocus, useComposerKeyDown, useEditorInput } from './chat-input/keyboard'
 import { useComposerOptimizeEscape } from './chat-input/optimizeEscape'
+import { useComposerEditableLog } from './chat-input/editableLog'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { INPUT_DEFAULT_MAX_H, INPUT_DRAG_MIN_H, INPUT_PREFILL_MAX_H, useInputAreaKeyboardLift, useManualHeight, useStripHeights, useTextareaAutosize } from './chat-input/sizing'
 import { usePromptHistory } from './chat-input/draftHistory'
@@ -100,6 +101,7 @@ import { useComposerUploadsRunning } from '../utils/composerSendHolds'
 import { RaisedBy, TypingLockBanner } from './chat-input/TypingLockBanner'
 import { AskedBySubagent, ApprovalSubagentTask } from './chat-input/ApprovalSubagent'
 import { useTypingLockKeys } from './chat-input/typingLockKeys'
+import { COMPOSER_ONE_ROW_RADIUS, COMPOSER_RIM_FROM_PX, ONE_ROW_CLUSTER_PAD_PX, ONE_ROW_TEXT_PAD } from './chat-input/oneRowLayout'
 import { ComposerAttach } from '../chat-core/composer/Attach'
 import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
 
@@ -119,7 +121,7 @@ import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,image/heic,image/heif,.heic,.heif'
 // Video containers the server accepts (see `_ALLOWED_VIDEO_EXT`). MIME form, not
 // extensions, because this string is also what the MOBILE photo picker filters
-// the library by: iOS shows videos only when a video/* type is listed, so an
+// the library by: iOS shows videos only when a video MIME type is listed, so an
 // extension-only hint is what made a phone able to attach photos and nothing else.
 // One MIME per accepted extension — `video/x-m4v` is NOT covered by `video/mp4`
 // in a picker's filter, so omitting it hides a file the server would accept.
@@ -130,24 +132,8 @@ const VIDEO_ACCEPT = 'video/mp4,video/x-m4v,video/quicktime,video/webm'
 // gate. Extensions align the picker exactly with the verified server allowlist
 // instead of broadening the dialog to neighboring unsupported formats.
 const AUDIO_ACCEPT = '.mp3,.m4a,.wav,.ogg,.oga,.opus,.flac'
-// Half the one-row box: the 44px text line plus its 1px border each side.
-const COMPOSER_ONE_ROW_RADIUS = 23
-// The one-row text line's padding, equal above and below so the line sits on
-// the buttons' centre whatever its height. INPUT_TYPO's 12px over 4px puts it
-// lower by half of (line height - 20px): 2px at the 16px touch floor. Set on
-// the text column, so the textarea, its paste mirror and the Lexical editor
-// all take it; `1.5em` is INPUT_TYPO's `leading-normal` line, and resolves on
-// each of them at its own font size. Not `1lh`: Safari before 16.4 has no
-// such unit, and an invalid value would drop the padding to 0.
-const ONE_ROW_TEXT_PAD = '[--composer-pt:max(0px,calc((44px_-_1.5em)_/_2))] [--composer-pb:max(0px,calc((44px_-_1.5em)_/_2))]'
-// The one-row clusters' edge padding (pl-1.5 + pr-1.5), which the text column
-// gives up besides the clusters themselves.
-const ONE_ROW_CLUSTER_PAD_PX = 12
-// The glass rim is a slice of the pane's smaller side. A one-row composer
-// would get half the rim of a two-row one, so the rim is sized from the
-// two-row height (one wrapped line of text plus the toolbar) in both shapes.
-const COMPOSER_RIM_FROM_PX = 102
-const FILE_ACCEPT = IMAGE_ACCEPT + ',' + VIDEO_ACCEPT + ',' + AUDIO_ACCEPT + ',.txt,.text,.xwiki,.md,.json,.jsonl,.excalidraw,.har,.yaml,.yml,.xml,.drawio,.csv,.tsv,.log,.rem,.ret,.eml,.py,.js,.ts,.tsx,.jsx,.html,.htm,.css,.sh,.bash,.rb,.go,.rs,.java,.c,.cpp,.h,.hpp,.php,.sql,.kt,.swift,.cs,.vue,.toml,.pdf,.doc,.docx,.dotx,.xls,.xlsx,.xltx,.ppt,.pptx,.potx,.odt,.ods,.odp,.rtf,.zip,.tar,.gz,.tgz'
+const NO_FOLLOW_UP_OPTIONS: readonly string[] = Object.freeze([])
+const FILE_ACCEPT = IMAGE_ACCEPT + ',' + VIDEO_ACCEPT + ',' + AUDIO_ACCEPT + ',.txt,.text,.xwiki,.md,.json,.jsonl,.excalidraw,.har,.yaml,.yml,.xml,.drawio,.csv,.tsv,.log,.rem,.ret,.eml,.msg,.py,.js,.ts,.tsx,.jsx,.html,.htm,.css,.sh,.bash,.rb,.go,.rs,.java,.c,.cpp,.h,.hpp,.php,.sql,.kt,.swift,.cs,.vue,.toml,.pdf,.doc,.docx,.dotx,.xls,.xlsx,.xltx,.ppt,.pptx,.potx,.odt,.ods,.odp,.rtf,.zip,.tar,.gz,.tgz'
 
 import ApprovalModePicker, { APPROVAL_MODE_ADJUSTED_LS_KEY } from './ApprovalModePicker'
 // Effort vocabulary lives in lib/effort.ts (mirrors backend effort.py).
@@ -161,9 +147,6 @@ export {
 } from '../lib/effort'
 export { UNATTENDED_APPROVAL_SOURCES } from './chat-input/approval'
 export type { ComposerBusyMode } from './chat-input/props'
-
-/** No Voice atom mounted: every dictation value at its idle default. */
-const NO_VOICE: Partial<ComposerVoiceInputProps> = {}
 
 function ChatInput({
   aboveComposer,
@@ -188,7 +171,7 @@ function ChatInput({
   pendingFiles = [],
   pendingDirs = [],
   resizedInfo,
-  onRemoveFile: onRemoveFileProp,
+  onRemoveFile: onRemoveFileProp, onPendingFilesChange: onPendingFilesChangeProp,
   onRemoveDir,
   attachmentAnnouncement,
   pendingSessions = [],
@@ -205,7 +188,7 @@ function ChatInput({
   agentIsInheritedDefault,
   agentMemory,
   modelIsInheritedDefault,
-  modelIsAutoChosen,
+  modelIsAutoChosen, modelIsAgentSet,
   modelIsJevRouted,
   harnessBackend,
   agentSource,
@@ -246,6 +229,7 @@ function ChatInput({
   afterApprovalMode,
   reasoningEffort,
   effortIsDefault = false,
+  effortNotOffered = '',
   hasEffort,
   providerId: _providerId,
   onFileSelect: onFileSelectProp,
@@ -283,6 +267,9 @@ function ChatInput({
   followUpPendingOptions,
   followUpRefusedOptions,
   followUpError,
+  followUpAction,
+  onFollowUpAction,
+  followUpActionNeedsSecondClick,
   pasteBlocks: pasteBlocksProp = [],
   onPasteBlocksChange: onPasteBlocksChangeProp,
   showFullPastes: showFullPastesProp,
@@ -326,7 +313,7 @@ function ChatInput({
     voiceDrainCancellable = false,
     voiceBusyElsewhere = false,
     voiceBusyElsewhereSession = null,
-    voiceHeldLanded = false,
+    voiceHeldLanded = false, voiceTranscriptStarted = false,
     onVoiceToggle,
     onVoiceCancel,
     onVoicePrewarm,
@@ -432,8 +419,8 @@ function ChatInput({
   const {
     inputRef, composerAnchorRef, lexicalControlRef, lexicalLoadFailed, setLexicalLoadFailed,
     lexicalFailedNoticeDismissed, setLexicalFailedNoticeDismissed, lexicalControlRevision, markLexicalReady,
-    composerControl, setTextareaRef,
-  } = useComposerEngine({ lexicalComposer })
+    composerControl, placeCaret, setTextareaRef,
+  } = useComposerEngine({ lexicalComposer, scopeKey: slotId })
   // Whether the editor held focus when the model chip was pressed. Taken on
   // `mousedown`, which runs BEFORE the browser's default action moves focus
   // onto the chip — by `click` the editor has already lost it. Consumed and
@@ -473,10 +460,10 @@ function ChatInput({
   }, [lexicalComposer, lexicalLoadFailed, lexicalControlRevision, lexicalControlRef])
   const queryClient = useQueryClient()
   const pickerSource = usePickerSource()
-  const pickers = useComposerPickers({ source: pickerSource, project, onFileSelect, typedCommandMenus, hiddenCommands, terminalCommands, value, onChange, composerControl, queryClient, slotId, agentName })
+  const pickers = useComposerPickers({ source: pickerSource, project, onFileSelect, typedCommandMenus, hiddenCommands, terminalCommands, value, onChange, composerControl, placeCaret, queryClient, slotId, agentName })
   const { anyPickerOpenRef, closePickers, openPickersForText, prefetchSkills } = pickers
   const { publishLexicalSelection, recordCaret, holdCaret, showDictation, cancelVoiceDrain } = useDictationControls({
-    composerControl, value, autoFocusKey, anyPickerOpenRef, voiceCaretRef, voicePendingCaretRef, voiceDictationPanel,
+    composerControl, placeCaret, value, autoFocusKey, anyPickerOpenRef, voiceCaretRef, voicePendingCaretRef, voiceDictationPanel,
     voiceRecording, voiceDrainCancellable, voiceError, voiceSampleRef, voiceTranscribing,
     streamingReadOnly: streamingDictationReadOnly, onVoiceCancel, onVoiceToggle,
   })
@@ -526,9 +513,9 @@ function ChatInput({
   // default would move focus back to the chip and typing would go nowhere. A
   // first open or Browse focuses later, so the guard cancels nothing there.
   const bindProjectPress = usePressActivation()
-  const plus = usePlusMenu({ pickers, value, onChange, composerControl, fileInputRef, isTouchInput: () => touchInput })
+  const plus = usePlusMenu({ pickers, value, onChange, composerControl, placeCaret, fileInputRef, isTouchInput: () => touchInput })
   const { setPlusOpen, sketchOpen, setSketchOpen } = plus
-  const appActions = useComposerActionMenu({ items: terminal.active ? undefined : composerActions, value, onChange, pasteBlocks, composerControl, scopeKey: slotId, locked: typingLocked, plusBtnRef: plus.plusBtnRef, composerBoxRef: composerAnchorRef, closeMenu: () => setPlusOpen(false) })
+  const appActions = useComposerActionMenu({ items: terminal.active ? undefined : composerActions, value, onChange, pasteBlocks, composerControl, placeCaret, scopeKey: slotId, locked: typingLocked, plusBtnRef: plus.plusBtnRef, composerBoxRef: composerAnchorRef, closeMenu: () => setPlusOpen(false) })
   // The More menu's Sketch item opens a dialog. The dialog hands focus to the
   // composer itself on close (`returnFocusRef`), so only the menu half of the
   // hand-off is used here: defer the open, and skip the trigger restore.
@@ -703,11 +690,12 @@ function ChatInput({
     attachListContinuation(textarea)
   }, [setTextareaRef, attachListContinuation])
   const { optimizeError, setOptimizeError, optimizePending, optimizing, optimizePrompt, cancelOptimize, optimizeBusy, sayBusy } = usePromptOptimizer({
-    slotId, chatStore, valueRef, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, inputRef,
+    slotId, chatStore, valueRef, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef,
     valueFromUserRef, optimizingRef, appendUndoBoundary: appendBoundary, terminalCommands, optimizerMentionGuard,
     composerDisabled: disabled || typingLocked || streamingDictationReadOnly,
   })
   useEffect(() => { onOptimizingChange?.(optimizing) }, [optimizing, onOptimizingChange])
+  useComposerEditableLog({ disabled, optimizing, typingLocked, streamingDictation: streamingDictationReadOnly, voiceRecording, voiceTranscribing })
   // A locked composer (a memory-mode switch is moving its draft) must not
   // start an optimize: the rewrite would land in the slot being deleted.
   // Every optimize entry, Send included, goes through here.
@@ -722,8 +710,8 @@ function ChatInput({
     // A typing lock keeps another collaborator's draft read-only until the
     // lease ends, so the stash must neither clear nor replace it.
     inert: disabled || optimizing || voiceRecording || voiceTranscribing || typingLocked,
-    attachmentCount: pendingFiles.length + pendingSessions.length
-      + (pendingQuote ? 1 : 0) + (uploading || holdSend ? 1 : 0) + (knowledgeChip ? 1 : 0),
+    attachmentCount: pendingSessions.length + (pendingQuote ? 1 : 0) + (uploading || holdSend ? 1 : 0) + (knowledgeChip ? 1 : 0),
+    pendingFiles, onPendingFilesChange: onPendingFilesChangeProp ?? mention?.onPendingFilesChange,
     rowsInOverflow: stashRowsInOverflow, menuGlyph: stashMenuGlyph, trackSendRef: promptStashTrackSendRef,
   })
   // A file-tree row dropped here goes to the host's "Add to chat" handler;
@@ -809,8 +797,8 @@ function ChatInput({
   // measurement waits for a strip box that would never appear.
   const hasQuote = !!pendingQuote
   const uploadsRunning = useComposerUploadsRunning(uploadSlot)
-  const { fileStripRef, sessionStripRef, uploadStripRef, stripH } = useStripHeights({
-    pendingFilesCount: pendingFiles.length, pendingDirsCount: pendingDirs.length, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef,
+  const { terminalHeaderRef, fileStripRef, sessionStripRef, uploadStripRef, stripH } = useStripHeights({
+    terminalActive: terminal.active, pendingFilesCount: pendingFiles.length, pendingDirsCount: pendingDirs.length, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef,
   })
   /** True when the composer holds something a send would carry.
    *
@@ -1040,37 +1028,11 @@ function ChatInput({
           <ErrorNotice message={i18nT('components.chatInput.terminal_failed')} variant="inline" onDismiss={terminal.dismissFailure} />
         </Glass>
       )}
-      {terminal.active && (
-        <Glass variant="chip" thickness="thick" radius={8} className="mb-1 flex flex-col gap-1.5 px-3 py-2" role="group" aria-label={i18nT('components.chatInput.terminal_review')}>
-          <div className="text-sm text-muted flex items-center gap-1.5" role="status">
-            <Terminal className="lucide-inline shrink-0" />
-            {/* The folder name, as on the project chip; the review dialog shows the full path. */}
-            <span className="min-w-0 [overflow-wrap:anywhere]" title={terminalValidation ? undefined : project || undefined}>
-              {terminalValidation || (project && onProjectClick && !shelfCompact
-                ? i18nT('components.chatInput.terminal_panel')
-                : i18nT('components.chatInput.terminal_hint', { workspace: project ? (pathBasename(stripTrailingSeparators(project)) || project) : i18nT('components.chatInput.terminal_default_directory') }))}
-            </span>
-          </div>
-          {!showGhost && !composerCollapsed && (
-            <Btn
-              primary
-              className="self-end max-w-full"
-              onClick={fireComposer}
-              disabled={!!terminal.blocked || terminal.pending || disabled || optimizing || voiceTranscribing || !connected}
-              title={i18nT(terminal.failure === 'limit'
-                ? 'components.chatInput.terminal_review_at_capacity'
-                : 'components.chatInput.terminal_review')}
-            >
-              {terminal.pending ? <Loader2 className="lucide-inline shrink-0 animate-spin" /> : <Terminal className="lucide-inline shrink-0" />}
-              <span className="min-w-0 whitespace-normal text-left [overflow-wrap:anywhere]">{i18nT('components.chatInput.terminal_run_review')}</span>
-            </Btn>
-          )}
-        </Glass>
-      )}
 
       {/* Ghost follow-up bubbles floating above input */}
-      {!showGhost && followUpOptions && followUpOptions.length > 0 && onFollowUpSelect && (
-          <FollowUpBar options={followUpOptions} picked={followUpPicked ?? new Set()} onSelect={selectFollowUp} onSend={fireFollowUp} quickSend={quickSend} multi={followUpMulti} layout={followUpLayout} sourceKey={followUpSourceKey} pendingOptions={followUpPendingOptions} refusedOptions={followUpRefusedOptions} error={followUpError} />
+      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (followUpAction && onFollowUpAction)) && onFollowUpSelect && (
+          <FollowUpBar options={followUpOptions ?? NO_FOLLOW_UP_OPTIONS} picked={followUpPicked ?? new Set()} onSelect={selectFollowUp} onSend={fireFollowUp} quickSend={quickSend} multi={followUpMulti} layout={followUpLayout} sourceKey={followUpSourceKey} pendingOptions={followUpPendingOptions} refusedOptions={followUpRefusedOptions} error={followUpError}
+            action={onFollowUpAction ? followUpAction : null} onAction={onFollowUpAction} actionNeedsSecondClick={followUpActionNeedsSecondClick} actionScope={slotId} />
       )}
 
       {/* Tip / folder-suggestion band — LAST above the composer so it always
@@ -1391,6 +1353,49 @@ function ChatInput({
             {i18nT('components.chatInput.tree_drop_folder_refused')}
           </div>
         )}
+        {/* Grows the composer open when a leading ! turns terminal mode on, and
+            folds it shut when the ! is removed. Padding sits on the inner row so
+            the height animation can reach 0. */}
+        <AnimatePresence initial={false}>
+        {terminal.active && (
+          <motion.div
+            key="terminal-header"
+            // Measured like the strips below it, so a manually sized composer
+            // grows by the header instead of squeezing the editor under it.
+            ref={terminalHeaderRef}
+            // Height only: the row's text stays readable while it opens.
+            initial={reduceMotion ? false : { height: 0 }}
+            animate={{ height: 'auto' }}
+            exit={reduceMotion ? { height: 0, transition: { duration: 0 } } : { height: 0 }}
+            transition={{ type: 'spring', damping: 26, stiffness: 280, mass: 0.7 }}
+            style={{ overflow: 'hidden' }}
+          >
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 pt-2 pb-1" role="group" aria-label={i18nT('components.chatInput.terminal_review')} data-testid="composer-terminal-header">
+            <div className="text-sm text-muted flex min-w-0 items-center gap-1.5" role="status">
+              <Terminal className="lucide-inline shrink-0" />
+              {/* The folder name, as on the project chip; the review dialog shows the full path. */}
+              <span className="min-w-0 [overflow-wrap:anywhere]" title={terminalValidation ? undefined : project || undefined}>
+                {terminalValidation || (project && onProjectClick && !shelfCompact
+                  ? i18nT('components.chatInput.terminal_panel')
+                  : i18nT('components.chatInput.terminal_hint', { workspace: project ? (pathBasename(stripTrailingSeparators(project)) || project) : i18nT('components.chatInput.terminal_default_directory') }))}
+              </span>
+            </div>
+            <Btn
+              primary
+              className="ml-auto max-w-full"
+              onClick={fireComposer}
+              disabled={!!terminal.blocked || terminal.pending || disabled || optimizing || voiceTranscribing || !connected}
+              title={i18nT(terminal.failure === 'limit'
+                ? 'components.chatInput.terminal_review_at_capacity'
+                : 'components.chatInput.terminal_review')}
+            >
+              {terminal.pending ? <Loader2 className="lucide-inline shrink-0 animate-spin" /> : <Terminal className="lucide-inline shrink-0" />}
+              <span className="min-w-0 whitespace-normal text-left [overflow-wrap:anywhere]">{i18nT('components.chatInput.terminal_run_review')}</span>
+            </Btn>
+          </div>
+          </motion.div>
+        )}
+        </AnimatePresence>
         <SessionRefStrip refs={pendingSessions} onRemove={onRemoveSessionRef} rootRef={sessionStripRef} />
         <UploadingStrip slot={uploadSlot} rootRef={uploadStripRef} focusAfterLast={() => { const trigger = plus.plusBtnRef.current; if (trigger) trigger.focus(); else composerControl()?.focus() }} />
         <FilePreviewStrip files={pendingFiles} dirs={pendingDirs} resizedInfo={resizedInfo} onRemove={removeFileEndingUndoBurst} onRemoveDir={removeDirEndingUndoBurst} rootRef={fileStripRef} />
@@ -1429,7 +1434,7 @@ function ChatInput({
           voiceHoldMode={voiceHoldMode} touchPtt={touchPtt} draftZone={voiceSubmitOnRelease} sendZone={sendZone} sendSteers={steerActive && !steerAuto && !terminal.active} showDictation={showDictation} value={value}
           voiceDeviceLabel={voiceDeviceLabel} voiceDeviceId={voiceDeviceId} onSelectVoiceDevice={onSelectVoiceDevice} voiceDeviceSwitchIsLive={voiceDeviceSwitchIsLive}
           voiceIsStreaming={voiceTransport === 'stream'} voiceDownload={voiceDownload} voiceRecording={voiceRecording} voiceLevel={voiceLevel} voiceError={voiceError} voiceKeptRecording={voiceKeptRecording}
-          onClearVoiceError={onClearVoiceError} voiceDrainCancellable={voiceDrainCancellable} cancelVoiceDrain={cancelVoiceDrain} onVoiceToggle={onVoiceToggle}
+          onClearVoiceError={onClearVoiceError} voiceDrainCancellable={voiceDrainCancellable} cancelVoiceDrain={cancelVoiceDrain} voiceTranscriptStarted={voiceTranscriptStarted} onVoiceToggle={onVoiceToggle}
           micHeldElsewhere={micHeldElsewhere} micHeldElsewhereLabel={micHeldElsewhereLabel} micHeldElsewhereAction={micHeldElsewhereAction} voiceHeldLanded={voiceHeldLanded} voiceMuted={voiceMuted} onVoiceToggleMute={onVoiceToggleMute}
         />
 
@@ -1704,7 +1709,7 @@ function ChatInput({
                 also owns the flex sizing so the scroller keeps filling the
                 row. */}
             <div className="relative min-w-0 flex-1">
-              <div ref={attachControlRow} data-testid="composer-control-row" data-fade-left={controlRowEdges.left ? 'true' : undefined} data-fade-right={controlRowEdges.right ? 'true' : undefined} className="edge-fade-x flex items-center gap-0.5 overflow-x-auto">
+              <div ref={attachControlRow} data-testid="composer-control-row" data-fade-left={controlRowEdges.left ? 'true' : undefined} data-fade-right={controlRowEdges.right ? 'true' : undefined} className="edge-fade-x flex items-center gap-0.5 overflow-x-auto py-1 -my-1 [&_:focus-visible]:outline-offset-[-2px]">
 
               {onAutomationClick && (
                 <SessionAutomationPopover
@@ -1760,8 +1765,8 @@ function ChatInput({
                   Steer and queue wait out an in-flight optimize, like the idle
                   Send: the draft is being rewritten under them. Enter already
                   waits (the keydown checks `optimizingRef`). Stop is not gated. */}
-              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={isQueued && !terminal.active} composerHasDraft={composerHasDraft && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} />
-            </>) : busyMode === 'responsive' && onStop && ((isRunning && !composerHasDraft) || stopState === 'soft_pending' || stopState === 'killing') ? (
+              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={isQueued && !terminal.active} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} />
+            </>) : busyMode === 'responsive' && onStop && ((isRunning && !composerHasDraft && !uploadsRunning) || stopState === 'soft_pending' || stopState === 'killing') ? (
               // Responsive (crewmate) mode keeps the Stop control: an empty
               // composer mid-turn is Stop, and a stop in progress keeps its
               // escalation states. Once the person types, the plain Send below
@@ -1972,7 +1977,7 @@ function ChatInput({
             <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} />
           )}
           {onModelClick && modelName && (
-            <ModelChip modelName={modelName} harnessBackend={harnessBackend} modelIsJevRouted={modelIsJevRouted} modelIsInheritedDefault={modelIsInheritedDefault} modelIsAutoChosen={modelIsAutoChosen} reasoningEffort={reasoningEffort} effortIsDefault={effortIsDefault} hasEffort={hasEffort} isRunning={isRunning} shelfTiny={shelfTiny} composerControl={composerControl} modelChipPressedFromComposerRef={modelChipPressedFromComposerRef} onModelClick={onModelClick} />
+            <ModelChip modelName={modelName} harnessBackend={harnessBackend} modelIsJevRouted={modelIsJevRouted} modelIsInheritedDefault={modelIsInheritedDefault} modelIsAutoChosen={modelIsAutoChosen} modelIsAgentSet={modelIsAgentSet} reasoningEffort={reasoningEffort} effortIsDefault={effortIsDefault} effortNotOffered={effortNotOffered} hasEffort={hasEffort} isRunning={isRunning} shelfTiny={shelfTiny} composerControl={composerControl} modelChipPressedFromComposerRef={modelChipPressedFromComposerRef} onModelClick={onModelClick} />
           )}
           </div>
         </div>

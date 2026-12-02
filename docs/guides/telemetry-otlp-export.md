@@ -497,7 +497,7 @@ every attribute value on it comes from a closed set. Histograms,
 | Sessions and turns | `session.started`, `session.idle_expired`, `subagent.spawned`, `subagent.completed`, `context.compactions`, `turn.completed`, `turn.timeout.cause` |
 | Crew sessions | `crew.session.started`, `crew.turn.started`, `crew.session.tree.depth`, `crew.session.tree.child`, `crew.session_control.calls` |
 | Work ledger and conductor mode | `work.created`, `work.item_closed`, `work.dispatches`, `work.reports`, `crew_mode.turned_on`, `crew_mode.new_chats`, `crew_mode.runs_finished`, `crew_mode.steers_per_run`, `crew_mode.worker_waits` |
-| Features | `cron.fires`, `artifact.created`, `workflow.runs`, `approval.decisions`, `autonudge.loops.started`, `autonudge.loops.stopped`, `autonudge.ticks`, `monitor.decisions`, `webhook.requests`, `memory.recalled`, `lesson.injected`, `skill.lazy_load.count`, `app.installed`, `app.updated`, `app.uninstalled`, `app.session_started`, `app.run_time`, `app.credits`, `app.present`, `app.opened`, `app.foreground_time`, `channel.message.received`, `ui.control.clicked` |
+| Features | `cron.fires`, `artifact.created`, `workflow.runs`, `approval.decisions`, `autonudge.loops.started`, `autonudge.loops.stopped`, `autonudge.ticks`, `monitor.decisions`, `webhook.requests`, `memory.recalled`, `lesson.injected`, `skill.lazy_load.count`, `app.installed`, `app.updated`, `app.uninstalled`, `app.session_started`, `app.run_time`, `app.credits`, `app.present`, `app.opened`, `app.foreground_time`, `channel.message.received`, `ui.control.clicked`, `onboarding.step` |
 | Inventory (gauges) | `inventory.crons.active`, `inventory.monitor_loops.active`, `inventory.skills.installed`, `inventory.memory.migrated`, `inventory.knowledge.documents`, `inventory.lessons`, `inventory.mcp.servers`, `inventory.config.toggle`, `inventory.probe.failures`, `inventory.members`, `inventory.voice.provider` |
 | Voice | `voice.stt.started`, `voice.stt.ended`, `voice.stt.errors`, `voice.unavailable`, `voice.tts.replies` |
 | Recommendations | `tips.feedback`, `feature_video.status`, `milestone.panel_opened`, `milestone.starter_clicked`, `milestone.reached`, `milestone.skipped`, `milestone.mark_all_done`, `milestone.notice_shown`, `milestone.features_completed` |
@@ -537,12 +537,13 @@ each finished turn's credits in a session an app owns, with no other
 attribute; a turn that billed no credits (zero, or a backend that bills in
 dollars) adds nothing. `present` counts each installed
 app once per UTC day, with `status` (`enabled` / `disabled` / `other`) and
-`backend` (`none` / `running` / `stopped` / `other`). `opened` carries `surface` (`page` / `popout` / `desktop` / `other`), and
+`backend` (`none` / `running` / `stopped` / `other`). `opened` carries `surface` (`page` / `popout` / `desktop` / `shortcut` / `other`), and
 `surface` (`page` / `popout` / `other`) and `duration` (`le_10s`, `le_1m`, `le_5m`,
 `le_15m`, `le_1h`, `le_4h`, `gt_4h`, `other`) on `foreground_time`, whose value is
 the seconds an app page was visible (unit `s`, spans under 1 s not counted, one
 span cut to 24 h). `opened` and `foreground_time` count **owner views only**: the
-dashboard sends them through the owner-only `POST /api/telemetry/app-view`, so a
+dashboard sends them (and the desktop app sends `opened` for a press of an app's
+desktop shortcut) through the owner-only `POST /api/telemetry/app-view`, so a
 non-owner's or a Shared Crew teammate's tabs add nothing, while `session.started` and the turn metrics count
 every session. Do not divide one population by the other. Each records one thing a person
 or an app did. They are exported under the instrumentation scope `kiro.crew`, so a
@@ -550,6 +551,22 @@ collector can admit user behavior by scope without taking the inventory gauges.
 Every other metric uses the scope `kiro_crew`. `Feature` and `Activity` are
 constants or values the emit site already closed; `Entity` carries the closed
 target id that earlier releases sent as `feature` or `milestone`.
+
+`kirocrew.onboarding.step`, from the features group, is a behavioral metric too.
+It counts each first-run step a person finished: `Feature` = `onboarding`,
+`Entity` (the step: `start` / `import` / `tour` / `first_message` / `other`) and
+`Activity` (how it ended: `sign_in` / `kiro_cli` / `own_harness` / `skip` on
+`start`; `done` / `skip` on `import` and `tour`; `done` on `first_message`; else
+`other`). On `import`, `done` means the person ran an import, whatever it brought
+in, and `skip` means they left without running one. `start` is first run's first page, shown only where first run asks for
+a sign-in or a harness. The dashboard owner's tab reports the first three steps
+through the owner-only `POST /api/telemetry/onboarding-step`, and the gateway
+counts `first_message` when the install's first message is sent, except where a
+policy denies `capabilities.milestones`. An Import setup that passes by itself
+because nothing was found to import is not counted. Each step is counted once per
+install, with one exception: a skipped first page saves nothing, so it is asked
+again on the next load and counted again until first run is finished. Like every
+metric here it is recorded only while recording is on.
 
 The voice group (`src/kiro_crew/metrics/voice.py`) answers what a speech
 provider's own backend cannot: which provider each install uses, and how

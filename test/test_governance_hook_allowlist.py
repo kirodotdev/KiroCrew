@@ -6,14 +6,17 @@ hook document with a name of its own ``<agent>/<Event>/<name>`` too; a Hooks-pag
 hook by its name. A listed hook runs, and its exit 2 still blocks; an
 unlisted one is refused and its PreToolUse still blocks. No ``hooks`` list: every
 hook runs, as before. Being listed changes only whether the hook runs: the shell
-deny list and the sandbox still apply.
+deny list and the sandbox still apply. A refusal a policy decision makes is
+audited with that decision's rule and layer.
 """
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -44,11 +47,11 @@ def _install(monkeypatch: pytest.MonkeyPatch, profile: object) -> None:
     monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
 
 
-def _spec_hooks(agent: str, origin: str, *commands: str) -> list:
+def _spec_hooks(agent: str, origin: str, *commands: str, key: str = "preToolUse") -> list:
     from kiro_crew.agent_sdk.spec_hooks import _convert
 
     entries = [{"command": c} for c in commands]
-    hooks, _ = _convert(agent, {"hooks": {"preToolUse": entries}})
+    hooks, _ = _convert(agent, {"hooks": {key: entries}})
     return [dataclasses.replace(h, spec_origin=origin) for h in hooks]
 
 
@@ -314,3 +317,80 @@ def test_a_hook_named_only_with_spaces_still_runs_without_a_hooks_list(monkeypat
     _install(monkeypatch, _profile(None))
     page = ScriptHook(id="abc12345", name="   ", event=HOOK_EVENT_PRE_TOOL_USE, command="true")
     assert hook_refusal("cron:job", page) is None
+
+
+def _governance_rows(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """One SEL stand-in behind both spellings the refusal paths write through."""
+    from kiro_crew import hooks as hooks_mod
+    from kiro_crew import sel as sel_mod
+
+    fake = MagicMock()
+    monkeypatch.setattr(hooks_mod, "sel", lambda: fake)
+    monkeypatch.setattr(sel_mod, "sel", lambda: fake)
+    return fake.log_governance_decision
+
+
+@pytest.mark.parametrize(("key", "tools_unaffected"), [("agentSpawn", True), ("preToolUse", False)])
+@pytest.mark.asyncio
+async def test_a_hook_refused_while_the_row_is_off_names_the_row_the_hook_and_who_refused(
+    monkeypatch, key, tools_unaffected
+) -> None:
+    from kiro_crew.hooks import run_script_hook
+
+    off = parse_profile({"name": "cron", "capabilities": {"script_hooks": {"enabled": False}}})
+    _install(monkeypatch, off)
+    log = _governance_rows(monkeypatch)
+    (hook,) = _spec_hooks("mate", "user", "exit 0", key=key)
+
+    result = await run_script_hook(hook, "", {"session_key": "cron:job"})
+
+    assert result.refused and result.exit_code == 2
+    rows = [c.kwargs for c in log.call_args_list]
+    assert [(r["scope"], r["outcome"], r.get("rule", ""), r.get("layer", "")) for r in rows] == [
+        (SCOPE, "denied", "gate", "profile")
+    ]
+    assert f"{SCOPE} refused hook 'mate/{hook.event}/1', so it was not run" in result.error
+    assert "profile denies: capability disabled" in result.error
+    # Only a refused PreToolUse hook blocks anything: the call it guards.
+    assert ("tools are not affected" in result.error) is tools_unaffected
+
+
+@pytest.mark.parametrize(
+    ("scopes", "item"),
+    [
+        ({"events": {"mode": "allow", "allow": ["Stop"]}}, "events:AgentSpawn"),
+        ({"hooks": {"mode": "allow", "allow": ["other/AgentSpawn/1"]}}, "hooks:mate/AgentSpawn/1"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_hook_a_policy_list_refuses_is_audited_with_its_rule_and_layer(
+    monkeypatch, scopes, item
+) -> None:
+    from kiro_crew.hooks import run_script_hook
+
+    gate = {"enabled": True, "scopes": scopes}
+    profile = parse_profile({"name": "cron", "capabilities": {"script_hooks": gate}})
+    _install(monkeypatch, profile)
+    log = _governance_rows(monkeypatch)
+    (hook,) = _spec_hooks("mate", "user", "exit 0", key="agentSpawn")
+    want = resolve(None, profile, SCOPE, item)
+    assert not want.permitted and want.rule and want.layer
+
+    result = await run_script_hook(hook, "", {"session_key": "cron:job"})
+
+    assert result.refused
+    audited = {(c.kwargs.get("rule", ""), c.kwargs.get("layer", "")) for c in log.call_args_list}
+    assert audited == {(want.rule, want.layer)}
+
+
+def test_a_refusal_keeps_its_rule_and_layer_through_a_deep_copy(monkeypatch) -> None:
+    """The SEL deep-copies an event to hash it, and a refusal can be that event's reason."""
+    from kiro_crew.hook_runtime import governance_gate
+
+    off = parse_profile({"name": "cron", "capabilities": {"script_hooks": {"enabled": False}}})
+    _install(monkeypatch, off)
+    reason = governance_gate._script_hooks_capability_denied("cron:job")
+
+    copied = copy.deepcopy(reason)
+    assert copied == reason == "profile denies: capability disabled"
+    assert (getattr(copied, "rule", ""), getattr(copied, "layer", "")) == ("gate", "profile")

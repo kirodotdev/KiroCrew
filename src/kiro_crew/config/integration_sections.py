@@ -541,7 +541,7 @@ class McpGatewayConfig:
     """Sidecar MCP broker daemon — shares MCP backends across sessions."""
 
     enabled: bool = field(
-        default=False,
+        default=True,
         metadata=_meta(
             "Share MCP Backends",
             "Let sessions with an identical server configuration share one MCP "
@@ -551,7 +551,8 @@ class McpGatewayConfig:
             "iff some server is stubbed, and this chooses whether stubbed servers "
             "share one backend or get one per session; see "
             "docs/architecture/design-notes/mcp-stub-decoupling.md. "
-            "Default False — opt-in.",
+            "Default True: on, every stdio server is stubbed and shared at "
+            "gateway start unless you turned that server off.",
         ),
     )
     apps_enabled: bool = field(
@@ -638,7 +639,9 @@ class McpGatewayConfig:
         metadata=_meta(
             "Max Backends",
             "Max concurrent pooled MCP backends before the pool refuses a new one. "
-            "Must be >= the number of distinct (agent x server) backends that can be "
+            "The broker raises it to the number of stub_servers when that is higher, "
+            "so every stubbed server can hold one backend; a lower value does not cap "
+            "the pool below that. Must be >= the number of distinct (agent x server) backends that can be "
             "live at once: each agent keeps its own backend per server, so N concurrent "
             "agents with ~S servers each need N*S slots. Bounded by design: idle "
             "backends drain after idle_timeout_secs, so steady-state RAM tracks real "
@@ -708,12 +711,13 @@ class McpGatewayConfig:
             "Initialize Timeout",
             "Seconds a freshly spawned backend has to answer its first MCP "
             "initialize once the session sends it. A backend that stays silent is "
-            "failed and reaped so its slot frees; the broker holds the spawn "
-            "permit for this same window. Raise it for servers whose startup is "
-            "legitimately slow (large runtimes, remote resolution). The "
-            "effective deadline is floored at 30 seconds (a cold-start "
-            "floor): a configured value below it is lifted, a value above "
-            "it is used as is.",
+            "failed and reaped so its slot frees; the broker waits at most 30 "
+            "seconds of it on the spawn permit, and a backend whose handshake "
+            "fails keeps the permit up to 30 more while it exits. Raise it for servers whose "
+            "startup is legitimately slow (large runtimes, remote resolution). "
+            "The effective deadline is floored at 90 seconds (a cold-start "
+            "floor, the time a chat waits for a starting server): a configured "
+            "value below it is lifted, a value above it is used as is.",
             restart=True,
         ),
     )
@@ -1189,6 +1193,17 @@ class InstancesConfig:
             tags=["remote-crew", "managed-environment"],
         ),
     )
+    managed_env_scopes: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Managed Environment Sign-in Scopes",
+            "OAuth scopes (each prefix:name) the sign-in above asks for, when its Identity "
+            "Center instance needs other scopes than Crew's own. Empty (the default): Crew's "
+            "own sign-in scopes. A malformed entry leaves the start URL on the public "
+            "sign-in.",
+            tags=["remote-crew", "managed-environment"],
+        ),
+    )
     managed_env_ssh_region: str = field(
         default="",
         metadata=_meta(
@@ -1407,7 +1422,9 @@ class TunnelConfig:
             "hold its lease and get host tokens. Empty (the default) uses the built-in "
             "Kiro control plane URL for the Crew's Region: the sign-in profile's on the "
             "Kiro sign-in, and Relay Lease Region otherwise, us-east-1 when that is "
-            "empty. Must be https:// (http:// only for a loopback port-forward).",
+            "empty. A set URL must name a built-in Kiro lease service host over https://, "
+            "a host the KIROCREW_RELAY_LEASE_HOSTS environment variable names, or this "
+            "machine's loopback for a local test lease service.",
             restart=True,
         ),
     )
@@ -1544,8 +1561,10 @@ class AwsConfig:
             "Project AWS Profiles",
             "Binds an AWS named profile to a project directory, so the agent in a "
             "session working there starts with AWS_PROFILE and AWS_DEFAULT_PROFILE "
-            "set to it and an AWS "
-            "command reaches the intended account without --profile. Keys are "
+            "set to it. This sets a profile NAME, not a credential: an AWS command "
+            "reaches that account only where the session can read the AWS files "
+            "that define the profile, and where they are hidden from it the command "
+            "fails with a profile that could not be found. Keys are "
             "absolute directory paths, values are profile names from your own AWS "
             "config (IAM or SSO), e.g. "
             '{"/home/me/src/billing": "billing-prod", "/home/me/src/sandbox": "dev"}. '

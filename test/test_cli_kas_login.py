@@ -19,6 +19,7 @@ import pytest
 
 from kiro_crew import cli_kas, cli_kas_login
 from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.whoami import START_URL_EXTRA_KEY
 from kiro_crew.cloud import login_vault
 from kiro_crew.cloud.login import parse_login_output
 from kiro_crew.cloud.login_target import parse_whoami_output
@@ -152,6 +153,24 @@ class TestWhoami:
         assert out.out == ""
         assert "Not signed in" in out.err
 
+    def test_signed_out_with_the_key_as_the_sign_in_names_the_key(
+        self, home_store, capsys, monkeypatch
+    ):
+        """The key is no stored sign-in: the answer and exit code stay, the text form
+        adds what the engine runs on, and the JSON form (parsed by callers) adds nothing."""
+        from kiro_crew.agent_sdk import engine_sign_in
+
+        keyed = engine_sign_in.EngineSignIn(engine_sign_in.API_KEY, "key-id")
+        monkeypatch.setattr(engine_sign_in, "engine_sign_in", lambda *a, **k: keyed)
+        assert cli_kas.kas_cmd(_parse("whoami")) == 1
+        out = capsys.readouterr()
+        assert out.out == ""
+        assert "Not signed in to Kiro Crew." in out.err
+        assert "Kiro Agent signs in with KIRO_API_KEY" in out.err
+        assert cli_kas.kas_cmd(_parse("whoami", "--format", "json")) == 1
+        out = capsys.readouterr()
+        assert out.out == "" and "KIRO_API_KEY" not in out.err
+
     def test_json_parses_through_the_cloud_whoami_parser(self, home_store, capsys):
         home_store.save(_token())
         assert cli_kas.kas_cmd(_parse("whoami", "--format", "json")) == 0
@@ -166,6 +185,16 @@ class TestWhoami:
         assert "SocialGoogle" in out
         assert "atk-secret" not in out and "rtk-secret" not in out
 
+    def test_text_names_the_profile_arn_and_json_carries_none(self, home_store, capsys):
+        token = _token("identity_center", "Enterprise")
+        token.extra[START_URL_EXTRA_KEY] = "https://acme.awsapps.com/start"
+        home_store.save(token)
+        assert cli_kas.kas_cmd(_parse("whoami")) == 0
+        lines = f"  start URL: https://acme.awsapps.com/start\n  profile:   {token.profile_arn}\n"
+        assert lines in capsys.readouterr().out
+        assert cli_kas.kas_cmd(_parse("whoami", "--format", "json")) == 0
+        assert token.profile_arn not in capsys.readouterr().out
+
 
 class TestLogout:
     def test_signed_out_is_a_clean_no_op_that_still_moves_the_generation(self, home_store, capsys):
@@ -175,6 +204,37 @@ class TestLogout:
         assert cli_kas.kas_cmd(_parse("logout")) == 0
         assert "nothing to sign out" in capsys.readouterr().out
         assert home_store.signout_generation() != before
+
+    @pytest.mark.parametrize("stored", [False, True], ids=["empty-vault", "stored-sign-in"])
+    def test_logout_says_the_key_still_signs_in_and_how_to_stop_it(
+        self, home_store, capsys, monkeypatch, stored
+    ):
+        """RED on main: with the key as the built-in engine's sign-in after the
+        sign-out, the verb said only "nothing to sign out" or "Signed out"."""
+        from kiro_crew.agent_sdk import engine_sign_in
+
+        keyed = engine_sign_in.EngineSignIn(engine_sign_in.API_KEY, "key-id")
+        monkeypatch.setattr(engine_sign_in, "engine_sign_in", lambda *a, **k: keyed)
+        if stored:
+            home_store.save(_token())
+        assert cli_kas.kas_cmd(_parse("logout")) == 0
+        out = capsys.readouterr().out
+        assert "Kiro Agent signs in with KIRO_API_KEY, so new chats run on the key" in out
+        assert "`kirocrew config set agent.kas_api_key_sign_in false`" in out
+
+    def test_logout_off_the_built_in_engine_names_no_key(self, home_store, capsys, monkeypatch):
+        """On kiro-cli's relay the key reaches kiro-cli whatever the setting says, so
+        the stop advice would be wrong there even when the bare key check says yes."""
+        from types import SimpleNamespace
+
+        from kiro_crew.agent_sdk import kas_bundle
+        from kiro_crew.auth import bridge
+
+        monkeypatch.setenv("KIRO_API_KEY", "FAKE-key-never-shown")
+        monkeypatch.setattr(bridge, "api_key_sign_in_applies", lambda environ, **k: True)
+        monkeypatch.setattr(kas_bundle, "kas_route", lambda *a, **k: SimpleNamespace(bundle=False))
+        assert cli_kas.kas_cmd(_parse("logout")) == 0
+        assert "KIRO_API_KEY" not in capsys.readouterr().out
 
     def test_logout_empties_every_slot(self, home_store, capsys):
         home_store.save(_token())
@@ -389,6 +449,26 @@ class TestLogin:
         err = capsys.readouterr().err
         assert "ignoring --region" in err
         assert fake_service.begun[0]["provider"] == "google"
+
+    @pytest.mark.parametrize("provider", ["builder_id", "google", "github"])
+    def test_an_lts_build_starts_no_personal_sign_in(
+        self, home_store, fake_service, capsys, monkeypatch, provider
+    ):
+        """The LTS checks refuse a Builder ID or social vault sign-in, so the verb's
+        default (builder_id) must not store one; it names the company SSO command."""
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        assert cli_kas.kas_cmd(_parse("login", "--provider", provider)) == 2
+        err = capsys.readouterr().err
+        assert "IAM Identity Center" in err
+        assert "kas login --provider idc --start-url" in err
+        assert fake_service.begun == []
+
+    def test_an_lts_build_still_starts_company_sso(self, home_store, fake_service, monkeypatch):
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        fake_service.polls = [{"status": "authorized", "provider": "Enterprise"}]
+        args = _parse("login", "--provider", "idc", "--start-url", "https://acme.awsapps.com/start")
+        assert cli_kas.kas_cmd(args) == 0
+        assert [b["provider"] for b in fake_service.begun] == ["idc"]
 
     def test_a_live_sign_in_answers_already_signed_in(self, home_store, fake_service, capsys):
         """kiro-cli ignores a login over a live session; so does this, in words the

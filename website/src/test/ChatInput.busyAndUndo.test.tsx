@@ -5,8 +5,8 @@
 // module mocks and the beforeEach below are copied from it word for word, and
 // defaultProps lives in ChatInputTestUtils.tsx.
 import React from 'react'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, fireEvent, waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
+import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { releaseComposerForKeyboardSwitch } from '../pages/chat/composerFocus'
 import { safeSetItem } from '../utils/safeStorage'
@@ -14,6 +14,7 @@ import ChatInput from '../components/ChatInput'
 import { stubStripHeights } from './stripHeights'
 import type { PasteBlock } from '../utils/pasteTokens'
 import { defaultProps } from './ChatInputTestUtils'
+import { registerComposerUpload, unregisterComposerUpload } from '../utils/composerSendHolds'
 
 // isTouchDevice gates the autoFocusKey effect (tapping a session must not pop
 // the soft keyboard). Default false so the desktop cases behave as before; a
@@ -315,6 +316,20 @@ describe('ChatInput', () => {
       expect(send).not.toBeDisabled()
       fireEvent.click(send)
       expect(p.onSend).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('an image still uploading mid-turn', () => {
+    // A pasted image is not staged until its upload lands. The person reaches
+    // for Send the moment they paste, so the send slot must not be Stop then.
+    it('keeps Stop out of the send slot and shows the held send button', () => {
+      const slot = 'busy-upload-slot'
+      const upload = new AbortController()
+      act(() => registerComposerUpload(slot, upload, 'pasted.png'))
+      onTestFinished(() => { act(() => unregisterComposerUpload(slot, upload)) })
+      renderWithProviders(<ChatInput {...defaultProps} isRunning canSteer onStop={vi.fn()} onSteer={vi.fn()} uploadSlot={slot} holdSend />)
+      expect(screen.queryByTestId('stop-button-armed')).not.toBeInTheDocument()
+      expect(screen.getByTestId('busy-send-button')).toBeDisabled()
     })
   })
 

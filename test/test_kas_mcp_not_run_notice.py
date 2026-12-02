@@ -152,6 +152,28 @@ class TestRegistryMode:
         assert "If your Kiro profile is registry-governed" in notice
         assert "kirocrew config set agent.mcp_registry_mode false" in notice
 
+    def test_a_drop_found_by_the_start_joins_the_part_already_shown(self, monkeypatch):
+        """Where Crew's own servers are pointers the start names only the server
+        Crew withholds; the drop the start then records adds its own lines once,
+        under the one opening and the one way out."""
+        from kiro_crew.acp.kas_withheld_notice import started_without_own_notice
+        from kiro_crew.acp.session_handle_mcp import GOVERNED_DROP_REASON
+
+        monkeypatch.setattr(kas_agents, "_registry_governed", lambda: True)
+        _, withheld = _collect({"gitlab": {"command": "g"}})
+        shown = withheld_credentials_notice(withheld, own_registry=False)
+        assert "• gitlab" in shown and "kirocrew-core" not in shown
+        failures = {"kirocrew-core": GOVERNED_DROP_REASON, "other": "its own failure"}
+        after = started_without_own_notice(failures, shown)
+        assert "• kirocrew-core" in after and "• other" not in after
+        whole = shown + "\n\n" + after
+        assert whole.count("MCP registry mode is on") == 1
+        assert whole.count("agent.mcp_registry_mode false") == 1
+        # With nothing shown before, the drop carries the opening and the way out itself.
+        alone = started_without_own_notice(failures)
+        assert alone.count("MCP registry mode is on") == 1 and "• kirocrew-core" in alone
+        assert started_without_own_notice({"other": "its own failure"}) == ""
+
     def test_registry_mode_off_names_nothing(self, monkeypatch):
         monkeypatch.setattr(kas_agents, "_registry_governed", lambda: False)
         _, withheld = _collect({"bare": {"command": "b"}})

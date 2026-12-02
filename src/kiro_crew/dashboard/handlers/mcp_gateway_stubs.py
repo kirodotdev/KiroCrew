@@ -153,11 +153,10 @@ def _stub_eligibility(
       being asked for, INCLUDING when the stored measurement describes a program
       other than the one this name launches
 
-    With sharing ON the question is ``recommend_share``, because a stub joins a
-    pooled backend and co-tenancy is what needs supporting. With sharing OFF a
-    stub pools nothing, so ``recommend_stub`` is the honest bar; asking for the
-    stricter one there would make the gesture stub nothing at all in the
-    configuration most operators are in.
+    The bar is ``recommend_stub`` with sharing on or off: every server is
+    shared by default, and a share recommendation needs a pre-flight that
+    nothing may have run yet, so asking for it made the gesture share nothing.
+    A recorded hazard still lowers ``recommend_stub`` and skips the server.
 
     The two kinds of evidence are read differently, because they push opposite
     ways. A PREFLIGHT can promote a server and enable co-tenancy, so it is read
@@ -201,7 +200,7 @@ def _stub_eligibility(
         if not is_stdio or name in UNPOOLABLE_SERVERS:
             skipped.append({"name": name, "reason": "cannot_stub"})
             continue
-        blocked_by_env, private = (
+        blocked_by_env, _private = (
             _env_pooling_outcome(row, forward_declared_env, pool_identity_env_keys())
             if sharing_on
             else (False, False)
@@ -232,10 +231,12 @@ def _stub_eligibility(
             identity_keys=pool_identity_env_keys(),
             probe_current=(probe_current or {}).get(name, True),
         )
-        # A server every declaration of which gets a connection-private backend
-        # has no co-tenants even with sharing on, so the stub bar applies to it.
-        allowed = verdict.recommend_share if sharing_on and not private else verdict.recommend_stub
-        if not allowed:
+        # Every server is shared by default (``mcp_gateway.auto_share``), so the
+        # stub bar applies with sharing on too: a share recommendation needs a
+        # pre-flight nothing may have run yet, and asking for it made "Turn on
+        # sharing" list servers and then share none. A recorded hazard still
+        # withholds the stub (``recommend_stub``).
+        if not verdict.recommend_stub:
             skipped.append({"name": name, "reason": "evidence_insufficient"})
             continue
         eligible.append(name)
@@ -319,6 +320,44 @@ async def api_mcp_gateway_server_launches(request: web.Request) -> web.Response:
         else:
             previews[name] = preview
     return web.json_response({"launches": previews, "errors": errors})
+
+
+async def _apply_deferred_stubs(request: web.Request) -> web.Response:
+    """Run, once, the apply that ``defer_apply`` writes skipped.
+
+    Writes nothing: each write it covers was recorded by its own request. It
+    brings the broker to the saved set (``_apply_mcp_stub`` with no
+    ``launch_approved``), so it restarts only when that set differs from what
+    the broker serves. Under ``_MCP_GATEWAY_APPLY_LOCK``, so it queues behind a
+    write still in flight.
+    """
+    state: DashboardState = request.app["state"]
+    apply = getattr(state, "_mcp_gateway_apply_stub", None)
+    async with _MCP_GATEWAY_APPLY_LOCK:
+        if apply is None:
+            applied: dict[str, Any] = {"applied": False, "restart_required": True}
+        else:
+            try:
+                applied = await apply()
+            except Exception as exc:
+                sel().log_api_access(
+                    caller=request.get("user", "dashboard"),
+                    operation="mcp_gateway_set_stub",
+                    outcome="error",
+                    source="dashboard",
+                    resources=f"apply_deferred error={exc}",
+                )
+                return web.json_response(
+                    {"error": "apply failed", "code": "mcp_apply_failed"}, status=500
+                )
+    sel().log_api_access(
+        caller=request.get("user", "dashboard"),
+        operation="mcp_gateway_set_stub",
+        outcome="ok",
+        source="dashboard",
+        resources="apply_deferred",
+    )
+    return web.json_response({"ok": True, **applied})
 
 
 def _trust_refusal(request: web.Request, name: str, code: str, error: str) -> web.Response:
@@ -444,6 +483,11 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
     ``expected_entry`` optionally constrains an approval to the command, args and
     env shown on an ``mcp.server`` card. The card middleware binds this field to
     its plan; ``expected_launch`` still independently checks freshness.
+
+    ``defer_apply: true`` (single form, ``stub: true``) records the write and
+    skips the broker restart and chat reset, answering ``apply_deferred``. A
+    later ``{"apply": true}``, sent alone, applies every write deferred before
+    it at once, so one gesture that shares N servers restarts the broker once.
     """
     # Body-scope import, like the sibling gates in this package
     # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
@@ -480,6 +524,13 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    if "apply" in body:
+        if body.get("apply") is not True or set(body) != {"apply"}:
+            return web.json_response(
+                {"error": "apply must be true and sent alone", "code": "apply_invalid"},
+                status=400,
+            )
+        return await _apply_deferred_stubs(request)
     raw_name = body.get("name", "")
     name = str(raw_name).strip()
     # Saved as before (back-compat), but a non-string name is logged: ``null`` or
@@ -606,6 +657,16 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             status=400,
         )
 
+    defer_apply = body.get("defer_apply", False)
+    if not isinstance(defer_apply, bool) or (defer_apply and (batch or stub is not True)):
+        return web.json_response(
+            {
+                "error": "defer_apply is only valid as a boolean for one stub write",
+                "code": "defer_apply_invalid",
+            },
+            status=400,
+        )
+
     def _log_stub_rejection(code: str) -> None:
         sel().log_api_access(
             caller=request.get("user", "dashboard"),
@@ -680,6 +741,9 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
     # taken afterwards. Keep an early roots guard to avoid rebuilding refused
     # launches, then refresh and recheck that scan if the stub resolves a launch.
     declarations = await asyncio.to_thread(_folder_declarations)
+    # Read with the scan the write is bound to, like the roots facts: the
+    # rewriter keeps these names per chat on every start.
+    labelled = declarations.labelled_among(names)
     gw_cfg = (await asyncio.to_thread(KiroCrewConfig.load)).mcp_gateway
     folder_free = await asyncio.to_thread(folder_use.edition_folder_free)
     asked_roots = await asyncio.to_thread(folder_use.roots_requesting, gw_cfg.socket_path)
@@ -711,9 +775,31 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             )
         return None
 
-    roots_refusal = _roots_refusal()
-    if roots_refusal is not None:
-        return roots_refusal
+    def _label_refusal() -> web.Response | None:
+        # The rewriter keeps an opted-in server per chat on every start, so an
+        # override recorded here would approve a launch that is never shared.
+        if not stub or resolve_eligibility or not labelled:
+            return None
+        return _label_response()
+
+    def _label_response() -> web.Response:
+        _log_stub_rejection("session_label")
+        return web.json_response(
+            {
+                "error": (
+                    "this server opts into the per-session label, so each chat "
+                    "runs its own copy and it is never shared. Nothing was changed."
+                ),
+                "code": "session_label",
+            },
+            status=409,
+        )
+
+    # The label first: it keeps the server per chat whatever the folder
+    # answer, so the roots refusal's folder question could not help.
+    refusal = _label_refusal() or _roots_refusal()
+    if refusal is not None:
+        return refusal
     launches: dict[str, list[Any]] = {}
     if stub:
         try:
@@ -729,9 +815,10 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                 status=503,
             )
         declarations = await asyncio.to_thread(_folder_declarations)
-        roots_refusal = _roots_refusal()
-        if roots_refusal is not None:
-            return roots_refusal
+        labelled = declarations.labelled_among(names)
+        refusal = _label_refusal() or _roots_refusal()
+        if refusal is not None:
+            return refusal
         over_cap = [n for n in names if n in getattr(launches, "over_cap", ())]
         if over_cap:
             return _launch_over_cap_response(over_cap)
@@ -940,13 +1027,16 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             merged = _deep_merge(section, overlay)
             if name not in _resolve_stub_servers(merged):
                 return False
-            return not declarations.per_chat(
-                (name,),
-                asked_roots,
-                folder_free,
-                _resolve_cwd_use(merged),
-                _resolve_cwd_use_launch(merged),
-            )
+            answers, bindings = _resolve_cwd_use(merged), _resolve_cwd_use_launch(merged)
+            # The gateway start's pass also keeps a launch that names the chat's
+            # folder per chat (``FolderDeclarations.folder_users``) until it is
+            # answered ``not_used``.
+            if declarations.folder_users((name,), folder_free, answers, bindings):
+                return False
+            # And a server that opted into the per-session label, on every start.
+            if declarations.labelled_among((name,)):
+                return False
+            return not declarations.per_chat((name,), asked_roots, folder_free, answers, bindings)
 
         def _mutate(data: dict) -> dict | None:
             section = data.setdefault("mcp_gateway", {})
@@ -977,6 +1067,13 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                 return data
             written = list(names)
             if stub:
+                # Peeled before the folder filter, so a labelled server is
+                # reported for the label rather than as an unanswered folder.
+                label_skipped = [n for n in written if n in labelled]
+                if label_skipped and not resolve_eligibility:
+                    refused["code"] = "session_label"
+                    return None
+                written = [n for n in written if n not in labelled]
                 # Routing runs the server in one fixed folder outside the
                 # project, so only a server the operator said does not use the
                 # folder is routed. Read here, under the lock, from the same deep
@@ -997,6 +1094,7 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                         asked_roots=(
                             not resolve_eligibility and folder_use.roots_observed(n, asked_roots)
                         ),
+                        launch_free=declarations.launch_free(n),
                     )
                     is None
                     and folder_use.effective_answer(n, answers, bindings, current_launch.get(n))
@@ -1007,7 +1105,8 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                     return None
                 written = [n for n in written if n not in unconfirmed]
                 resolved["cwd_skipped"] = [
-                    {"name": n, "reason": "cwd_unconfirmed"} for n in unconfirmed
+                    *({"name": n, "reason": "session_label"} for n in label_skipped),
+                    *({"name": n, "reason": "cwd_unconfirmed"} for n in unconfirmed),
                 ]
             if resolve_eligibility and stub:
                 # Effective value, so the overlay's `enabled` wins the same way the
@@ -1016,7 +1115,7 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                 # the lock's job is the config.json read-modify-write this handler
                 # races with (the sharing toggle, the CLI's `config set`).
                 sharing_on = bool(
-                    overlay["enabled"] if "enabled" in overlay else section.get("enabled", False)
+                    overlay["enabled"] if "enabled" in overlay else section.get("enabled", True)
                 )
                 written, skipped = _stub_eligibility(
                     written,
@@ -1139,6 +1238,9 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        if refused.get("code") == "session_label":
+            await _restore_revoked()
+            return _label_response()
         if refused.get("code") == "cwd_unconfirmed":
             await _restore_revoked()
             _log_stub_rejection("cwd_unconfirmed")
@@ -1181,6 +1283,9 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             # Only the working-folder answer was written and it routes nothing
             # differently, so the broker is left alone.
             applied = {"applied": True, "restart_required": False}
+        elif defer_apply and not nothing_written:
+            # Recorded now, applied by the caller's later ``{"apply": true}``.
+            applied = {"applied": False, "restart_required": False, "apply_deferred": True}
         elif apply is not None and not nothing_written:
             try:
                 # An answer that adds a routed name restarts the broker even when

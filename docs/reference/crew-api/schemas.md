@@ -22,7 +22,7 @@ This page does not say what the gateway serves. Whether an endpoint is available
 | `decided_at` | integer or null | no |  |
 | `expired_reason` | [ExpiredReason](schemas.md#expiredreason) or null | no | Only when state=expired. |
 | `decided_by` | object or null | no |  |
-| `answerable_by_you` | boolean | no |  |
+| `answerable_by_you` | boolean | no | Proposed amendment, 2026-12-01, waiting for a maintainer's sign-off: whether the caller, as the person or app this credential stands for, can answer this approval now, through any route. For the owner it is true while the approval is pending; the owner answers through POST /v1/crew/owner/approvals/{approval_id}/decision. |
 | `approval_url` | string (uri) | no | Address of the approval page (a proposal). The app hands it to the user, who signs in in a small window under the Kiro Crew host name and answers there. The app itself cannot answer. |
 
 ## ApprovalDecisionRequest
@@ -625,7 +625,7 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 
 ## GrantBots
 
-The owner's recorded Bot selection, returned by the grants list; no route enforces it yet.
+The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bots lists the app only Bots from it.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -662,7 +662,7 @@ The owner's recorded Bot selection, returned by the grants list; no route enforc
 | `decided_at` | integer or null | no | When the owner answered (amendment, proposed) |
 | `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, proposed) |
 | `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, proposed) |
-| `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection; no route enforces it yet. |
+| `granted_bots` | array of string | no | Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection, and GET /v1/crew/bots lists the app only Bots from it. |
 | `grant_id` | string or null | no | The grant this request led to, set once the app redeemed its code (amendment, proposed) |
 
 ## GrantRequestDecision
@@ -958,7 +958,7 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 | `state` | [OwnerApprovalState](schemas.md#ownerapprovalstate) | yes |  |
 | `created_at` | integer | yes | When the gateway gave the id. |
 | `decided_at` | integer or null | no |  |
-| `expired_reason` | `timeout`, `gateway_restart`, `null` | no | Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request was still waiting or had ended without its ending being written. |
+| `expired_reason` | `timeout`, `gateway_restart`, `turn_cancelled`, `null` | no | Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request was still waiting or had ended without its ending being written. turn_cancelled: POST /v1/responses/{response_id}/cancel cancelled the turn that was waiting on it. |
 | `decided_by` | object or null | no | Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart. |
 
 ## OwnerApprovalDecision

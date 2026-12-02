@@ -21,6 +21,8 @@ _REASONS = {
     "changed": "Held back: its command changed since you allowed it here.",
     "settings": "Held back: its settings changed since you allowed it here.",
 }
+#: How much of a server name too long for a card its notice shows.
+_NAME_SHOWN_CHARS = 40
 
 
 def _reason(server: Any) -> str:
@@ -101,6 +103,7 @@ async def _offer(
     from kiro_crew.change_card_project_mcp import KIND_PROJECT_MCP_SERVER
     from kiro_crew.dashboard.change_cards import CardError
     from kiro_crew.dashboard.handlers.change_cards_propose import propose_in_slot
+    from kiro_crew.project_mcp_approvals import MAX_SERVER_NAME_CHARS
 
     try:
         hold = await asyncio.to_thread(project_hold, backend, runs, folder, **registered)
@@ -112,6 +115,13 @@ async def _offer(
     notices = [notice] if notice else []
     for i, server in enumerate(hold.pending):
         notice = server_name_notice(server)
+        if not notice and len(server.name) > MAX_SERVER_NAME_CHARS:
+            # The card refuses the name, so it would raise nothing.
+            notice = (
+                f"{server.name[:_NAME_SHOWN_CHARS]}… in {server.path} has a name longer than "
+                f"{MAX_SERVER_NAME_CHARS} characters, so it can't be shown as a card. "
+                "Shorten its name in that file, then start a new chat."
+            )
         if not notice and backend in _READS_KIRO_PROJECT_FILE:
             _, notice = await asyncio.to_thread(held_server_element, server, runs, folder)
         if notice:

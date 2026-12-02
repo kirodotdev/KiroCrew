@@ -187,14 +187,20 @@ export default function TerminalCompletion({ term, sessionId, active, onOpenSear
   const chordRef = useRef<{ onOpenSearch?: () => void; onToggleFullscreen?: () => void }>({})
   chordRef.current = { onOpenSearch, onToggleFullscreen }
 
-  const close = useCallback(() => {
-    // The debounce timer dies with the menu: a pending run would re-open it for
-    // whatever word is on screen when it fires, silently undoing an Escape.
-    if (timer.current) { clearTimeout(timer.current); timer.current = null }
+  // Hides the menu and leaves the debounce alone, for a listing that comes back
+  // with nothing to show: the timer may already belong to a newer word.
+  const hide = useCallback(() => {
     setSug(null)
     setSelected(0)
     navigated.current = false
   }, [])
+
+  const close = useCallback(() => {
+    // The debounce timer dies with the menu: a pending run would re-open it for
+    // whatever word is on screen when it fires, silently undoing an Escape.
+    if (timer.current) { clearTimeout(timer.current); timer.current = null }
+    hide()
+  }, [hide])
 
   /* ── Prompt markers from shell integration ── */
   useEffect(() => {
@@ -330,7 +336,7 @@ export default function TerminalCompletion({ term, sessionId, active, onOpenSear
     if (!req) return
     // A failure leaves nothing to accept, so the menu must not stay open showing
     // the previous word's entries.
-    if (isError) { close(); return }
+    if (isError) { hide(); return }
     if (!data) return
     // React Query owns the request lifecycle now, so a reply can still land after
     // Escape (or the stop-here row) closed the menu for this word.
@@ -360,7 +366,7 @@ export default function TerminalCompletion({ term, sessionId, active, onOpenSear
           ? e.kind != null && isCommandToken(e.name, e.kind === 'flag')
           : e.kind == null
       ))
-    if (listed.length === 0) { close(); return }
+    if (listed.length === 0) { hide(); return }
     // A word that ends in `/` already names a complete directory, so the user may
     // well be done — the first row confirms THAT directory instead of forcing a
     // descent into a child. Without it, accepting a folder immediately re-opens on
@@ -390,7 +396,7 @@ export default function TerminalCompletion({ term, sessionId, active, onOpenSear
     // A fresh listing resets the highlight, so a pick made on the previous one
     // no longer stands: typing on after arrowing must leave Enter to the shell.
     navigated.current = false
-  }, [data, isError, req, close])
+  }, [data, isError, req, hide])
 
   /* ── Recompute on cursor movement ── */
   useEffect(() => {

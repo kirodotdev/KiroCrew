@@ -588,13 +588,15 @@ def test_the_launcher_seals_after_the_operator_layer_and_the_parent_pins() -> No
     from kiro_crew import sandbox_launcher_program as program
 
     order = inspect.getsource(program.place_masks)
-    # The pins copy the operator's layer, its writable exceptions included, and every
-    # crew seal lands after both, so no exception can re-open one.
-    assert order.index("seal_operator_readonly(launch)") < order.index("pin_seal_parents(launch)")
-    assert order.index("pin_seal_parents(launch)") < order.index("seal_readonly(launch)")
+    # The pins inside the operator's layer copy it, its writable exceptions included, and
+    # every crew seal lands after both, so no exception can re-open one.
+    inside_layer = "pin_seal_parents(launch, True)"
+    assert order.index("seal_operator_readonly(launch)") < order.index(inside_layer)
+    assert order.index(inside_layer) < order.index("seal_readonly(launch)")
     # The working directory is entered by name after the mounts, so a relative path
     # goes through the seals.
     child = inspect.getsource(program.run_child)
+    assert child.index("pin_seal_parents(launch)") < child.index("place_masks(launch)")
     assert child.index("place_masks(launch)") < child.index("enter_exec_cwd(launch)")
     assert child.index("enter_exec_cwd(launch)") < child.index("exec_agent(launch, argv)")
 

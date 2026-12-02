@@ -1111,3 +1111,15 @@ describe('WidgetFrame expanded layout (structural contract)', () => {
     expect(iframe.style.height).toBe(collapsedHeight)
   })
 })
+
+describe('WidgetFrame in a crewmate bubble', () => {
+  // A crewmate's bubble fits its text, and spans the content column only
+  // around an element carrying `data-fills-bubble` (crewmateBubbles.ts): the frame
+  // takes no intrinsic width, so inside the fit it would collapse.
+  it('marks its root as a widget block, before and after the frame mounts', async () => {
+    const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
+    expect(container.firstElementChild).toHaveAttribute('data-fills-bubble', '')
+    await frameIn(container)
+    expect(container.firstElementChild).toHaveAttribute('data-fills-bubble', '')
+  })
+})

@@ -32,6 +32,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import edition
+from kiro_crew.platform_compat import browser_open_with_user_lookup
 
 logger = logging.getLogger(__name__)
 
@@ -209,12 +210,9 @@ async def _prerequisite_status(request: web.Request) -> web.Response:
     )
 
 
-#: The only sign-in that yields an organisation profile the rules fetch accepts.
-_ORGANISATION_PROVIDER = "idc"
-
-
 def _kas_handler(name: str) -> Any:
     async def _dispatch(request: web.Request) -> web.StreamResponse:
+        from kiro_crew import lts_sign_in as sign_in
         from kiro_crew.dashboard.handlers import kas_login
 
         if name == "api_kas_login_begin_device":
@@ -223,7 +221,7 @@ def _kas_handler(name: str) -> Any:
             except Exception:
                 body = None
             provider = body.get("provider") if isinstance(body, dict) else None
-            if provider != _ORGANISATION_PROVIDER:
+            if provider != sign_in.ORGANISATION_PROVIDER:
                 # A personal account has no organisation profile, so the boot after
                 # it would only exit. Refused before any sign-in starts.
                 return web.json_response(
@@ -347,7 +345,9 @@ async def serve_until_signed_in(
         renew_at = time.monotonic() + renew_every
         print(f"Sign in to Kiro to start Kiro Crew: {url}", flush=True)
         if not no_open:
-            threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+            threading.Thread(
+                target=browser_open_with_user_lookup, args=(webbrowser.open, url), daemon=True
+            ).start()
         while not await asyncio.to_thread(signed_in):
             await asyncio.sleep(_WATCH_INTERVAL_SECS)
             if time.monotonic() >= renew_at:

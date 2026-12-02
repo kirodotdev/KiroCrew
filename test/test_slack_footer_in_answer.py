@@ -23,6 +23,7 @@ from slack_handler_composition_contract_helpers import (  # noqa: F401 -- fixtur
     _turn,
     world_fixture,
 )
+from slack_handler_helpers import hide_slack_timing_footer
 from test_slack_renderer import _Provider, _RecSlack
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
@@ -112,6 +113,61 @@ def _transport_footers(rec: _RecSlack) -> tuple[list[dict], list[dict]]:
     inline = [kw for m, kw in rec.calls if m == "stop_stream" and _has_footer(kw["blocks"])]
     posted = [kw for m, kw in rec.calls if m == "post_blocks" and _has_footer(kw["blocks"])]
     return inline, posted
+
+
+_DM_NOTE = "Reply in this thread to continue. A new message starts a new chat."
+
+
+def _end_turn(channel: str, thread_ts: str | None, react_ts: str | None, text: str) -> _RecSlack:
+    rec = _RecSlack()
+    renderer = SlackRenderer(rec, channel, thread_ts, react_ts=react_ts, reactions_enabled=False)
+    renderer._accumulated = text
+    asyncio.run(renderer.on_done())
+    return rec
+
+
+class TestDmThreadNote:
+    """The first answer under a top-level message in a 1:1 DM says how to go on."""
+
+    def test_the_first_answer_of_a_dm_thread_carries_the_note_under_the_timing_line(self):
+        rec = _end_turn("D1", "t1", "t1", "Hello")
+        (stop,) = [kw for m, kw in rec.calls if m == "stop_stream"]
+        assert stop["blocks"] == [
+            {
+                "type": "context",
+                "elements": [{"type": "mrkdwn", "text": f"Finished in 0s\n{_DM_NOTE}"}],
+            }
+        ]
+        assert "post_blocks" not in [m for m, _ in rec.calls], "one footer, in the seal"
+
+    @pytest.mark.parametrize(
+        ("channel", "thread_ts", "react_ts"),
+        [
+            pytest.param("D1", "t1", "m2", id="a-reply-in-the-dm-thread"),
+            pytest.param("D1", None, "m1", id="a-flat-dm"),
+            pytest.param("D1", "t1", None, id="no-triggering-message"),
+            pytest.param("C1", "t1", "t1", id="a-channel"),
+            pytest.param("G1", "t1", "t1", id="a-group-dm"),
+        ],
+    )
+    def test_every_other_answer_has_no_note(self, channel, thread_ts, react_ts):
+        rec = _end_turn(channel, thread_ts, react_ts, "Hello")
+        assert _has_footer(rec.calls), rec.calls
+        assert _DM_NOTE not in json.dumps(rec.calls, default=str), rec.calls
+
+    def test_with_the_timing_footer_off_the_note_is_the_footer(self, monkeypatch, tmp_path):
+        hide_slack_timing_footer(monkeypatch, tmp_path)
+        rec = _end_turn("D1", "t1", "t1", "Hello")
+        (stop,) = [kw for m, kw in rec.calls if m == "stop_stream"]
+        assert stop["blocks"] == [
+            {"type": "context", "elements": [{"type": "mrkdwn", "text": _DM_NOTE}]}
+        ]
+        assert "post_blocks" not in [m for m, _ in rec.calls]
+
+    def test_an_options_answer_posts_the_note_with_its_buttons(self):
+        rec = _end_turn("D1", "t1", "t1", "Pick one [OPTIONS: Yes | No]")
+        (posted,) = [kw for m, kw in rec.calls if m == "post_blocks"]
+        assert _DM_NOTE in json.dumps(posted["blocks"]) and "Yes" in json.dumps(posted["blocks"])
 
 
 class TestTransportFooter:

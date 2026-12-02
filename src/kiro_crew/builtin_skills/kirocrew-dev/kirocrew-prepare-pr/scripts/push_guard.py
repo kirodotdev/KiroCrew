@@ -950,7 +950,7 @@ def _parse_args(argv=None):
     parser.add_argument(
         "--base",
         default="",
-        help="Base branch name (without origin/ prefix). "
+        help="Base branch name; a leading origin/ or refs/remotes/origin/ is dropped. "
         "Auto-detected from PR or origin/HEAD if omitted.",
     )
     parser.add_argument(
@@ -1003,6 +1003,7 @@ def _parse_args(argv=None):
         "mode but --check-index, paths you vouch for that this script did not commit.",
     )
     args = parser.parse_args(argv)
+    args.base = _base_ref.base_branch(args.base)
     if args.paths_from_file is not None:
         try:
             with open(args.paths_from_file, "rb") as handle:
@@ -1207,6 +1208,8 @@ def _load_owner(stem):
 
 # The absolute-PATH lookup and the cmd.exe metacharacter set, defined in _tool_argv.py.
 _tool_argv = _load_owner("_tool_argv")
+# How --base is read, the same in every prepare-pr script.
+_base_ref = _load_owner("_base_ref")
 _which = _tool_argv.which
 _CMD_META = _tool_argv.CMD_META
 

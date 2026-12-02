@@ -29,6 +29,7 @@ import MemoryFailuresCard from './MemoryFailuresCard'
 import MemberMemoryPanel from './MemberMemoryPanel'
 import MemoryPageShell from './memoryPage/MemoryPageShell'
 import MemoryList from './memoryPage/MemoryList'
+import { MEMORY_PAGE_POLL_MS, useReturnCount } from './memoryPage/useReturnCount'
 import MemoryDocCard from './MemoryDocCard'
 import Modal from '../../components/Modal'
 import { useConfirm } from '../../components/ConfirmDialog'
@@ -205,7 +206,19 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
     liveRead.current = null
     setStoreChanges(n => n + 1)
   }, [stores.dataUpdatedAt, stores.data])
-  const trigger = refreshTrigger + storeChanges
+  // A change made from a terminal sends no event, and a store list whose counts
+  // did not move can still hide a changed row: coming back to the page re-reads
+  // it all, and so does a page left open, on a timer. Neither re-reads under an
+  // open draft or a focused document editor (a pending read disables the editor
+  // and drops its focus); the draft closing, or the next tick once the editor
+  // has lost focus, catches up on what was held.
+  const [dirty, setDirty] = useState(false)
+  const returns = useReturnCount(MEMORY_PAGE_POLL_MS)
+  const [cues, setCues] = useState(0)
+  useEffect(() => {
+    if (!dirty && !(document.activeElement instanceof HTMLTextAreaElement)) setCues(returns)
+  }, [dirty, returns])
+  const trigger = refreshTrigger + storeChanges + cues
   const [store, setStore] = useState(() => {
     const selected = new URLSearchParams(window.location.search).get('store') || ''
     return selected === 'default' ? '' : selected
@@ -221,7 +234,6 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
   useEffect(() => {
     if (selectedStore !== undefined) setStore(selectedStore === 'default' ? '' : selectedStore)
   }, [selectedStore])
-  const [dirty, setDirty] = useState(false)
   useSidePanelLeaveGuard(() => !dirty || window.confirm(i18nT('memoryV2.leave_discard_explanation')), dirty)
   useEffect(() => {
     if (!dirty) return
@@ -767,7 +779,7 @@ function GlobalMemoryTab({ switcher, notices, refreshTrigger, onDirtyChange, foc
         {/* With vector memory off the store has no records to list; its lessons are the card below. */}
         {!(vectorSettled && !vectorActive) && <MemoryList jump={controls.jump} store="default" storeName={globalLabel} privateMemory={false} focusKey={focusLessons ? focusLessonKey : undefined} focusLessons={focusLessons}
           selecting={controls.selecting} onSelectingChange={controls.setSelecting}
-          onDirtyChange={setRecordDirty} onRecovery={() => controls.openTab('recovery')} />}
+          onDirtyChange={setRecordDirty} onRecovery={() => controls.openTab('recovery')} onSaveAsLesson={controls.newLesson} />}
         {!vectorActive && (
           <Card id={LESSONS_CARD_ID}><CardTitle>{i18nT('pages.overview.memoryTab.lessons')} <InfoTip text={i18nT('pages.overview.memoryTab.persistent_lessons_injected_into_every_session_a')} /></CardTitle>
           <div className="flex gap-2 items-center flex-wrap mb-3">
@@ -992,13 +1004,13 @@ function GlobalMemoryTab({ switcher, notices, refreshTrigger, onDirtyChange, foc
                   {consolidateFailure.session !== undefined && (
                     /* The session by its TITLE, as the sidebar names it ("Untitled session"
                        when it has none), and a way to act on it: the same guarded navigation as
-                       the tab's other exits, since a click leaves the drafts this tab holds. */
+                       the tab's other exits, since a click leaves the drafts this tab holds.
+                       The title and the reply are each their slot's child, never a value:
+                       <Trans> parses its string as markup, so a value would be parsed with it. */
                     <span className="block text-[12px]" data-testid="consolidate-failed-session">
                       <Trans
                         i18nKey="pages.overview.memoryTab.consolidate_failed_session"
                         count={consolidateFailure.count}
-                        values={{ session: sessionDisplayTitle(consolidateFailure.session) }}
-                        // eslint-disable-next-line jsx-a11y/control-has-associated-label -- the control's label is the session title `Trans` renders inside it
                         components={{ session: <button
                           type="button"
                           className="p-0 border-none bg-transparent font-body text-[12px] text-inherit underline underline-offset-2 cursor-pointer hover:text-accent"
@@ -1007,15 +1019,14 @@ function GlobalMemoryTab({ switcher, notices, refreshTrigger, onDirtyChange, foc
                             const destination = `/chat?sid=${encodeURIComponent(consolidateFailure.session?.key ?? '')}`
                             leave(() => navigate(destination), destination)
                           }}
-                        /> }}
+                        >{sessionDisplayTitle(consolidateFailure.session)}</button> }}
                       />
                     </span>
                   )}
                   <span className="block text-[12px] text-muted" data-testid="consolidate-failed-reply">
                     <Trans
                       i18nKey="pages.overview.memoryTab.consolidate_failed_reply"
-                      values={{ reply: consolidateFailure.raw }}
-                      components={{ reply: <span className="font-mono" data-testid="consolidate-failed-detail" /> }}
+                      components={{ reply: <span className="font-mono" data-testid="consolidate-failed-detail">{consolidateFailure.raw}</span> }}
                     />
                   </span>
                 </>}

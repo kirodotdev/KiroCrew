@@ -1,16 +1,20 @@
 import { fileURLToPath } from 'node:url'
 import { dirname, relative, sep } from 'node:path'
 import { format } from 'node:util'
+import { createListenerTracker, describeLeft, isTestFrame } from './windowListenerGuard'
 import { afterEach, beforeEach, vi } from 'vitest'
 import '@testing-library/jest-dom'
 import { server } from './mocks/server'
+import { installOpenPressTracking, openPressFailure, releaseOpenPress } from './openPress'
 import actWarningBaseline from './act-warning-baseline.json'
+import openPressBaseline from './open-press-baseline.json'
 import { initI18n, i18next } from '../src/i18n'
 import { __resetStagingForTests } from '../src/components/pierreStaging'
 import { clearSideChatDrafts } from '../src/chat-core/composer/sideChatDrafts'
 import { __resetSharedUnreadQueueForTests } from '../src/store/dashboard/unread'
 import { __setFeaturePreviewLockKnownForTests } from '../src/utils/editionLocks'
 import { __resetUploadQueueForTests } from '../src/utils/uploadQueue'
+import { __resetReadGateForTests } from '../src/api/readGate'
 
 // The Pierre mount queue is MODULE state — in a browser that is per-page, but a
 // vitest worker runs many test files in one process, so without this a file that
@@ -36,6 +40,22 @@ beforeEach(() => { __setFeaturePreviewLockKnownForTests(true) })
 // previous test left on the wire would hold one of its places, and the next
 // test's files would wait behind it. One test is one "page".
 beforeEach(() => { __resetUploadQueueForTests() })
+// The read gate is MODULE state (api/readGate): a read a previous test left
+// unanswered keeps its place, and once every place is held the next test's
+// reads wait behind it and reach fetch after its own requests. One test is one
+// "page".
+beforeEach(() => { __resetReadGateForTests() })
+
+// The chat page's side panel health check (hooks/useSidePanelHealth) reads the
+// open panel's box SIDE_PANEL_HEALTH_DELAY_MS after it opens and closes a panel
+// with no size. happy-dom lays nothing out, so every open panel reads
+// `zero-size` and is closed about half a second in, and a test still waiting on
+// it (a lazy tab chunk on a loaded shard) finds it gone. The check is a no-op in
+// every file; its own spec unmocks it and gives each box its size by hand.
+vi.mock('../src/hooks/useSidePanelHealth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/hooks/useSidePanelHealth')>()),
+  useSidePanelHealth: () => {},
+}))
 
 // lottie-web registers a module-scoped `setInterval(checkReady, 100)` purely by
 // being IMPORTED (`readyStateCheckInterval` in the prebuilt player bundles). That
@@ -185,6 +205,139 @@ export function beginTimerTeardown(): number {
   timersTearingDown = true
   return clearLeakedTimers()
 }
+
+// ── A test waits for the focus moves it scheduled ──
+// A menu's close, a FocusScope unmount and a composer hand-back move focus one
+// animation frame or one zero-delay timer later. When a test ends first, the
+// callback fires inside the NEXT test and blurs or steals whatever that test just
+// focused, so the next test passes or fails by order. After each test (and after
+// RTL's cleanup, which runs first), let those callbacks run, so none of them can
+// reach the next test. A callback the test itself scheduled (from its body or its
+// beforeEach) that calls focus() or blur() then fails the test: the test has to
+// wait for its own close or hand-back. One the teardown scheduled, such as the
+// focus restore of a menu RTL unmounted while it was open, belongs to no test and
+// just runs here. A callback scheduled from inside another inherits its origin.
+// happy-dom runs an animation frame on setImmediate, so a test with nothing
+// pending pays no wait.
+type CallbackOrigin = 'test' | 'teardown'
+const pendingFrames = new Set<unknown>()
+const pendingZeroDelayTimers = new Set<unknown>()
+const MAX_SETTLE_ROUNDS = 20
+let currentTest: { result?: { state: string } } | undefined
+let runningOrigin: CallbackOrigin | undefined
+let settlingLateCallbacks = false
+let lateFocusCalls: string[] = []
+beforeEach(({ task }) => { currentTest = task })
+
+const originOfNewCallback = (): CallbackOrigin =>
+  runningOrigin ?? (currentTest?.result?.state === 'run' ? 'test' : 'teardown')
+const runWithOrigin = <T>(origin: CallbackOrigin, callback: () => T): T => {
+  const outer = runningOrigin
+  runningOrigin = origin
+  try {
+    return callback()
+  } finally {
+    runningOrigin = outer
+  }
+}
+
+const realRequestAnimationFrame = globalThis.requestAnimationFrame
+const realCancelAnimationFrame = globalThis.cancelAnimationFrame
+globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+  const origin = originOfNewCallback()
+  const id = realRequestAnimationFrame((time) => {
+    pendingFrames.delete(id)
+    runWithOrigin(origin, () => callback(time))
+  })
+  pendingFrames.add(id)
+  return id
+}) as typeof requestAnimationFrame
+globalThis.cancelAnimationFrame = ((id: number) => {
+  pendingFrames.delete(id)
+  realCancelAnimationFrame(id)
+}) as typeof cancelAnimationFrame
+
+const trackedSetTimeout = globalThis.setTimeout as unknown as (...args: unknown[]) => unknown
+const trackedClearTimeout = globalThis.clearTimeout
+const zeroDelaySetTimeout = ((handler: unknown, delay?: number, ...rest: unknown[]) => {
+  if (typeof handler !== 'function' || (delay ?? 0) > 0) return trackedSetTimeout(handler, delay, ...rest)
+  const origin = originOfNewCallback()
+  const handle = trackedSetTimeout((...args: unknown[]) => {
+    pendingZeroDelayTimers.delete(handle)
+    return runWithOrigin(origin, () => (handler as (...a: unknown[]) => unknown)(...args))
+  }, delay, ...rest)
+  pendingZeroDelayTimers.add(handle)
+  return handle
+}) as unknown as typeof setTimeout
+for (const key of Reflect.ownKeys(trackedSetTimeout)) {
+  if (key === 'length' || key === 'name' || key === 'prototype') continue
+  const desc = Object.getOwnPropertyDescriptor(trackedSetTimeout, key)
+  if (desc) Object.defineProperty(zeroDelaySetTimeout, key, desc)
+}
+globalThis.setTimeout = zeroDelaySetTimeout
+globalThis.clearTimeout = ((handle?: unknown) => {
+  pendingZeroDelayTimers.delete(handle)
+  trackedClearTimeout(handle as never)
+}) as typeof clearTimeout
+
+const describeFocusTarget = (element: Element): string => {
+  const id = element.id ? `#${element.id}` : ''
+  const label = element.getAttribute('aria-label') ?? element.getAttribute('data-testid')
+  return `<${element.tagName.toLowerCase()}${id}${label ? ` "${label}"` : ''}>`
+}
+for (const proto of [HTMLElement.prototype, SVGElement.prototype]) {
+  for (const name of ['focus', 'blur'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(proto, name)) continue
+    const real = proto[name] as (this: Element, ...args: unknown[]) => void
+    Object.defineProperty(proto, name, {
+      configurable: true,
+      writable: true,
+      value: function (this: Element, ...args: unknown[]) {
+        if (settlingLateCallbacks && runningOrigin === 'test') {
+          const where = (new Error().stack ?? '').split('\n').slice(2, 6).map((line) => line.trim()).join(' <- ')
+          lateFocusCalls.push(`${name}() on ${describeFocusTarget(this)}, ${where}`)
+        }
+        return real.apply(this, args)
+      },
+    })
+  }
+}
+
+/**
+ * Let the animation frames and zero-delay timers still pending run, and return
+ * every focus() or blur() call made by one the test scheduled. Exported so the
+ * regression test can drive the exact settle the per-test hook relies on. A test
+ * still on fake timers owns its frames; they are dropped with its fake clock, so
+ * nothing runs here.
+ */
+export async function settleLateFocusCallbacks(): Promise<string[]> {
+  lateFocusCalls = []
+  if (vi.isFakeTimers()) return lateFocusCalls
+  settlingLateCallbacks = true
+  try {
+    for (let round = 0; round < MAX_SETTLE_ROUNDS && (pendingFrames.size || pendingZeroDelayTimers.size); round++) {
+      await new Promise<void>((resolve) => {
+        if (pendingZeroDelayTimers.size) realSetTimeout(resolve, 0)
+        else realSetImmediate(resolve)
+      })
+    }
+  } finally {
+    settlingLateCallbacks = false
+  }
+  return lateFocusCalls
+}
+
+afterEach(async () => {
+  const calls = await settleLateFocusCallbacks()
+  if (calls.length) {
+    throw new Error(
+      `This test ended with ${calls.length} focus move(s) it scheduled still pending on an animation ` +
+        'frame or zero-delay timer; they would land in the next test. Wait for the close or focus ' +
+        'hand-back (await the restored focus with waitFor, or the frame) before the test ends; see ' +
+        `website/docs/testing.md § Rules every test keeps. ${calls.join(' | ')}`,
+    )
+  }
+})
 
 // Initialize i18n for EVERY test file, pinned to English.
 //
@@ -540,6 +693,26 @@ export const STORAGE_CARRYOVER_FILES: ReadonlySet<string> = new Set([
   'src/test/ChatSidebar.sourceLinkChip.test.tsx',
 ])
 type PolyfilledStorage = Storage & { _m: Map<string, string> }
+
+// vite.config.ts's `restoreMocks` restores every vi.spyOn spy before each test, and a
+// spy's restore stays registered after its own mockRestore(). A spy put on a FAKE
+// setTimeout is therefore restored again after the test's vi.useRealTimers(), and that
+// puts the uninstalled fake back on window, where it never fires. A fake-timer
+// function carries its clock, and the clock keeps the real function as `_<name>`.
+const FAKEABLE_TIMERS = [
+  'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate',
+  'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback',
+  'queueMicrotask',
+] as const
+beforeEach(() => {
+  if (vi.isFakeTimers()) return
+  const timers = globalThis as unknown as Record<string, { clock?: Record<string, unknown> } | undefined>
+  for (const name of FAKEABLE_TIMERS) {
+    const clock = timers[name]?.clock
+    if (clock && `_${name}` in clock) timers[name] = clock[`_${name}`] as never
+  }
+})
+
 beforeEach(({ onTestFinished }) => {
   const fakeAtStart = vi.isFakeTimers()
   const stores: [PolyfilledStorage, Map<string, string>][] = STORAGE_CARRYOVER_FILES.has(testFile)
@@ -641,6 +814,52 @@ afterAll(({}, suite) => {
       `[act-warnings] ${testFile} emitted none in this run: once it stays clean, remove it from integration/act-warning-baseline.json.\n`,
     )
   }
+})
+
+// ── Each test removes the window and document listeners it added ──
+// Both outlive every test in the file, so a listener a test leaves keeps answering the
+// next test's events: a page script mounted again redraws once per earlier mount. A
+// listener whose add came from the test file itself (its body, its helpers, or a script
+// it ran with `new Function`) and is still registered when the test ends fails the
+// test, and is removed so it cannot reach the next one. Listeners product code or a
+// library added are not judged here: a module that installs one listener for the
+// page's lifetime is correct, and removing it would break the next test.
+// shortcut: a listener a test gets product code to add (a helper returning a disposer
+// it never calls) is not caught; extend `isTestFrame` once such leaks are measured.
+// A file listed below is not judged. The list is empty and SHRINK-ONLY:
+// setup.refactor.determinism.test.ts fails if a file is added.
+export const LISTENER_CARRYOVER_FILES: ReadonlySet<string> = new Set<string>([])
+export const listenerTracker = createListenerTracker({ window, document })
+beforeEach(({ onTestFinished }) => {
+  listenerTracker.start()
+  onTestFinished(() => {
+    const left = listenerTracker.finish().filter((l) => isTestFrame(l.addedAt))
+    if (!left.length || LISTENER_CARRYOVER_FILES.has(testFile)) return
+    for (const l of left) listenerTracker.remove(l)
+    throw new Error(
+      `${left.length} window/document listener(s) this test added are still registered: ` +
+        `${describeLeft(left)}. Remove each in the test or its afterEach (removeEventListener, ` +
+        'or an AbortSignal the test aborts).',
+    )
+  })
+})
+
+// ── Each test ends the mouse presses it starts ──
+// A mousedown with no mouseup leaves React DOM's onSelect plugin believing the
+// mouse is still down, for every later test in the file (integration/openPress.ts).
+// The press is released before the next test, and the test that left it fails, so
+// the release never hides the leak. Checked from onTestFinished, after the test's
+// own afterEach, like the act() count above.
+// The files in open-press-baseline.json still leave a press open: there it is
+// released without failing the test. SHRINK-ONLY: remove a file once its presses
+// end; integration/openPress.test.tsx fails if the list grows.
+export const OPEN_PRESS_FILES: ReadonlySet<string> = new Set(openPressBaseline)
+installOpenPressTracking(window)
+beforeEach(({ onTestFinished }) => {
+  onTestFinished(() => {
+    const press = releaseOpenPress()
+    if (press && !OPEN_PRESS_FILES.has(testFile)) throw openPressFailure(press)
+  })
 })
 
 // Start MSW server before all tests

@@ -24,14 +24,18 @@ import { createSlice, type PayloadAction } from '@reduxjs/toolkit'
 import type { InstanceDraft, InstanceFormValues } from '../types/instanceForm'
 import type { RemoteCrewAddLink } from '../lib/remoteCrewAddLink'
 import type { PaneRelayCrew } from '../lib/paneRelayCrews'
+import type { CrewIconKey } from '../components/crewIcons'
 
 export interface WarmConn {
   port: number
   token: string
 }
 
-/** `staleToken`: the dead pane the link's own reconnect replaces; its readiness does not count. */
-export interface PendingPaneSlot { id: string; key: string; staleToken?: string }
+/** What a crew's pane opens once it is ready: a session (`key`, a crew deep link) or a bot's
+ *  page (`member`, a Bots page row). `staleToken`: the dead pane the switch's own reconnect
+ *  replaces; its readiness does not count. */
+export type PendingPaneSlot = { id: string; staleToken?: string }
+  & ({ key: string; member?: never } | { member: string; key?: never })
 
 /** One switcher tab as relayed to an embedded pane (parent → frame). */
 export interface HostTab {
@@ -62,6 +66,9 @@ export interface HostTab {
   /** How the parent reaches this crew, for the row's "Private · <source>" line.
    *  Absent from an older parent's model, whose rows then show the host alone. */
   transport?: 'ssh' | 'ssm' | 'fargate'
+  /** The crew's icon as the parent stored it (components/crewIcons). Absent from an
+   *  older parent's model, whose tabs then show the bare state mark. */
+  icon?: CrewIconKey
 }
 
 /** The embedded pane's OWN tunnel status, used by its readout capsule (item 1). */
@@ -141,6 +148,8 @@ export interface HostModel {
    *  unless that storage holds an explicit choice (`loadChatCompleteNotify`).
    *  An older parent sends none, read as `false`. */
   chatCompleteNotify: boolean
+  /** The host opens its Remote Crews window on `mc-open-remote-crews`. False from an older host. */
+  crewActions?: boolean
 }
 
 /**
@@ -238,9 +247,9 @@ interface InstancesState {
    *  warm entry is dropped.
    *  Optional because tests preload partial slices. */
   connectError?: Record<string, string>
-  /** A `kirocrew://chat?crew=` link waiting for that crew's pane to be ready
-   *  (see lib/crewDeepLink.ts). One in total: a newer link replaces
-   *  it, and any switch to another pane drops it. */
+  /** A `kirocrew://chat?crew=` link, or a click on a bot of another crew, waiting
+   *  for that crew's pane to be ready (see lib/crewDeepLink.ts). One in total: a
+   *  newer one replaces it, and any switch to another pane drops it. */
   pendingPaneSlot: PendingPaneSlot | null
   host: HostModel | null
   crewForms: CrewFormState
@@ -250,6 +259,10 @@ interface InstancesState {
   relayLive?: string[]
   /** The relay Crew filling <main>, or null. */
   relayActive?: string | null
+  /** Relay Crews whose pane's page the desktop shell confirmed drew its own header
+   *  (a `header` pane event). Layout only: it lets the local top bar keep to its tab
+   *  strip above that pane, and decides nothing else. Absent means none. */
+  relayHeaders?: string[]
   /** Bumped by every choice of what fills <main> (Local, an SSH Crew, a relay tab, the start of
    *  a relay open). A relay open's answer makes its Crew active only while this still holds the
    *  value its start returned, so a late answer never overrides a newer choice. */
@@ -265,6 +278,14 @@ export interface RelayTab { id: string; name: string }
 /** Whether a remote Crew, SSH or relay, covers the local one: `setActiveId(null)` brings it forward. */
 export const localCovered = (s: { instances?: Pick<InstancesState, 'activeId' | 'relayActive'> }) =>
   s.instances?.activeId != null || s.instances?.relayActive != null
+
+/** Whether the relay Crew in front draws its own header, as the desktop shell confirmed
+ *  for that pane. False for every other tab, and for a pane whose page is older, still
+ *  loading or reloaded without one: the local top bar then keeps all its controls. */
+export const relayHeaderInFront = (s: { instances?: Pick<InstancesState, 'relayActive' | 'relayHeaders'> }) => {
+  const front = s.instances?.relayActive
+  return front != null && (s.instances?.relayHeaders ?? []).includes(front)
+}
 
 // Switch the page body to instance `id`, or to the local dashboard for null.
 function activate(state: InstancesState, id: string | null) {
@@ -368,7 +389,17 @@ const instancesSlice = createSlice({
       const id = action.payload
       state.relayLive = (state.relayLive ?? []).filter(x => x !== id)
       state.relayTabs = (state.relayTabs ?? []).filter(t => t.id !== id)
+      if (state.relayHeaders) state.relayHeaders = state.relayHeaders.filter(x => x !== id)
       if (state.relayActive === id) state.relayActive = null
+    },
+    /** The shell read whether a pane's page drew its own header: after each load, and again
+     *  while the pane is in front. Anything but `true` takes the Crew off the list. */
+    relayPaneHeader(state, action: PayloadAction<{ id: string; drawn: boolean }>) {
+      const { id, drawn } = action.payload
+      const listed = (state.relayHeaders ?? []).includes(id)
+      // The shell says it again each time the tab comes to the front: no change, no new list.
+      if ((drawn === true) === listed) return
+      state.relayHeaders = drawn === true ? [...(state.relayHeaders ?? []), id] : (state.relayHeaders ?? []).filter(x => x !== id)
     },
     /** Pure client-state teardown for one connection (no API call). */
     removeWarm(state, action: PayloadAction<string>) {
@@ -465,6 +496,7 @@ export const {
   relayOpenEnded,
   relayPaneOpened,
   relayPaneClosed,
+  relayPaneHeader,
   removeWarm,
   setPendingPaneSlot,
   setPaneReady,

@@ -276,8 +276,9 @@ function rosterCopyOfTemplate(row: ConductorFilterRow): boolean {
   return row.source !== 'kirocrew' || (row.memory_store ?? 'default') === 'default'
 }
 
-/** The tabs conductor mode puts on a chat's strip: Crew and Dashboard. */
-export const BOARD_VIEWS: readonly ViewKind[] = ['workers', 'command-center']
+/** The tab conductor mode puts on a chat's strip: the Board. A conductor mode chat
+ *  shows no Dashboard tab (`SidePanel` withholds it), so the switch stores none. */
+export const BOARD_VIEWS: readonly ViewKind[] = ['workers']
 
 /** Whether `slot` is a conductor mode root that keeps its agent picker because its
  *  conductor is also the default agent, so every new chat starts on it: the

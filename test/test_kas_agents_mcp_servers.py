@@ -867,12 +867,21 @@ class TestRegistryGovernedEntries:
                 ),
                 "p",
             )
-        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+        assert (
+            len(
+                [
+                    r
+                    for r in caplog.records
+                    if r.name == kas_agents.logger.name and r.levelname == "WARNING"
+                ]
+            )
+            == 1
+        )
 
     def test_an_ungoverned_install_is_silent(self, caplog):
         with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_agents"):
             to_client_custom_agent("kirocrew", _spec(), "p")
-        assert caplog.text.strip() == ""
+        assert [r for r in caplog.records if r.name == kas_agents.logger.name] == []
 
     def test_the_registry_type_matches_the_spec_writer(self):
         """A rename in ``agent.py`` must not silently stop the readers matching.
@@ -1787,11 +1796,12 @@ class TestHoistManagedServers:
 
 
 class TestUserServersStayInTheBlock:
-    """A user-declared server is never hoisted, on session/new or session/load.
+    """Without ``user_servers`` a user-declared server is not hoisted, on new or load.
 
     KAS launches agent-block servers on a cold session/load too, and the block
-    carries a user server's ``timeout``: hoisted, it would get KAS's 60 s instead
-    of the 120 s the block is given.
+    carries a user server's ``timeout``: hoisted onto an engine that ignores
+    ``_meta.kiro.timeout``, it would get KAS's 60 s instead of the 120 s the block
+    is given. ``test_kas_user_servers_session_level`` covers the engines that read it.
     """
 
     def test_user_server_stays_and_managed_server_moves_with_its_token(self, monkeypatch):

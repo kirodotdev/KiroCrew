@@ -409,7 +409,8 @@ def deny_sentences(agent: str, judged: list[str], unjudged: list[str], worker: b
             "receive. Kiro Crew's own approval gate refuses a plain command they name, "
             "and each command of a plain chain (&&, ||, ;, |). It does not judge any "
             "other command, such as one with $(...), a backtick, a redirect, a newline, "
-            "a trailing &, a tab, a ( ) group, or a quote, # or [[ in a chain, so "
+            "a trailing &, a tab, a ( ) group, or a quote, a backslash, a non-ASCII "
+            "character, PowerShell's --%, # or [[ in a chain, so "
             + (
                 "this Bot's worker refuses such a command unless it is read-only."
                 if worker

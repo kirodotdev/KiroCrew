@@ -341,7 +341,7 @@ async def _ingest_local_file_task(  # type: ignore[no-untyped-def]
             logger.warning("Sensitive path detected at ingest time: %s", path)
             await asyncio.to_thread(_set_sync_status, store, source_id, "error")
             return
-        await pipeline.ingest_file(path, source_id=source_id)
+        await pipeline.ingest_file(path, source_id=source_id, keep_edited_group=True)
         await asyncio.to_thread(_set_sync_status, store, source_id, "synced")
     except ImportChunkBudgetError as exc:
         # A budget deferral is transient, so it must not land in 'error': sync_all
@@ -647,7 +647,9 @@ async def _background_url_sync(  # type: ignore[no-untyped-def]
             # Drained, so a cancel mid-write cannot reach the unlink before
             # the worker has created the file.
             await drained_to_thread(_write_tmp)
-            await pipeline.ingest_file(str(staged), original_name=name, source_id=source_id)
+            await pipeline.ingest_file(
+                str(staged), original_name=name, source_id=source_id, keep_edited_group=True
+            )
         finally:
             await asyncio.to_thread(_remove_staged_file, staged)
         await asyncio.to_thread(_set_sync_status, store, source_id, "synced")

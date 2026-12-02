@@ -152,11 +152,14 @@ from kiro_crew.cron import (
     CronStoreUnreadable,
     agent_sequence_dispatches,
     build_cron_session_context,
+    cron_sequence_step_keys,
     effective_wake_budget,
 )
 from kiro_crew.cron_script import delivery_fingerprint, run_command_sandboxed, run_script_sandboxed
 from kiro_crew.cron_service.fields import (  # noqa: F401
+    approval_wait_marker,
     auto_job_approver,
+    cancelled_wait_raises,
     effective_job_approval_mode,
 )
 from kiro_crew.cron_service.grant_resurface import resurface_stale_grant
@@ -200,7 +203,7 @@ from kiro_crew.dashboard.handlers.autonudge import (
     compose_nudge_body,
     render_nudge_message,
 )
-from kiro_crew.dashboard.handlers.messaging import _send_to_channel_target
+from kiro_crew.dashboard.handlers.messaging import _send_to_channel_target, _vet_app_messaging
 from kiro_crew.dashboard.handlers.updates import _update_info, record_auto_update_effect
 from kiro_crew.dashboard.handlers.updates import remediation_command as _remediation_command
 from kiro_crew.dashboard.handlers.usage import (
@@ -531,16 +534,19 @@ from kiro_crew.slack.gateway_runtime.cron_dispatch import (
 from kiro_crew.slack.gateway_runtime.cron_failure import (
     _failure_alert_due,
     _log_held_alert,
+    _no_sound_bell,
     _scrubbed,
 )
 from kiro_crew.slack.gateway_runtime.cron_fire import (
     APP_JOB_BOT_REFUSAL,
     _annotate_model_downgrade,
+    _app_job_lacks_agent,
     _app_job_names_bot,
     _app_job_runs_as_bot,
     _cron_extra_env,
     _CronCapture,
     _job_is_an_apps,
+    _job_owning_app,
 )
 from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _CRON_FAILURE_DETAIL_CAP,
@@ -655,6 +661,7 @@ from kiro_crew.slack.handler import (
     is_thread_temporary,
     is_tracked_channel,
 )
+from kiro_crew.slack.no_stream_reply import post_reply_text
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.slack.retry import open_dm_with_retry
 from kiro_crew.slack.scope_probe import log_probe_failure, warn_unreadable_tracked_channels
@@ -678,6 +685,7 @@ from kiro_crew.subagent_completion_meta import (
     OUTCOME_FAILED,
     OUTCOME_OK,
     OUTCOME_STOPPED,
+    emit_credits,
     single_completion_meta,
     wave_chunk_meta,
     wave_final_meta,
@@ -713,6 +721,8 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+BACKLOG_LOAD_COOLDOWN_SECS = 3600.0
 
 
 # Full chat turn timeout — tool calls, multi-step reasoning, spawning.
@@ -823,9 +833,12 @@ class GatewayOrchestrator:
     _memory_startup_task: asyncio.Task | None
     _memory_repair_task: asyncio.Task | None
     _memory_repair_stop: threading.Event
+    _memory_backlog_loaded_at: dict[str, float]
+    _memory_backlog_model: str
     _memory_repair_cursor: str
     _memory_repair_fresh_cursor: str
     _memory_repair_fresh_turn: bool
+    _memory_repair_timed: set[str]
     _console_script_repair_task: "asyncio.Task[None] | None"
     _marker_write_task: "asyncio.Task[None] | None"
     _sign_in_refresher_task: "asyncio.Task[None] | None"
@@ -855,6 +868,12 @@ class GatewayOrchestrator:
     # so the ``__new__`` fixtures that never run ``__init__`` read "no retry".
     _mcp_gateway_pending: GatewayManager | None = None
     _mcp_gateway_start_retry: asyncio.Task[None] | None = None
+    # The newest rewrite pass whose approval write has not landed; the
+    # declaration watch retries it (gateway_runtime/mcp_broker.py).
+    _mcp_unsaved_approvals: LaunchApprovals | None = None
+    # The post-bind auto-share and declaration-watch task, cancelled before the
+    # broker stops at exit (gateway_runtime/mcp_broker.py).
+    _mcp_auto_share_task: asyncio.Task[None] | None = None
     _mcp_resolve_prefetch: asyncio.Task[None] | None
     _mcp_resource_subscription_task: asyncio.Task[None] | None
     _mcp_target_env: dict[str, str]
@@ -1015,6 +1034,7 @@ class GatewayOrchestrator:
     # gateway_runtime/cron_exec.py
     _cron_run_command = _cron_exec._cron_run_command
     _deliver_script_result = _cron_exec._deliver_script_result
+    _post_to_launch_channel = _cron_exec._post_to_launch_channel
     _cron_run_script = _cron_exec._cron_run_script
     _live_internal_secret = _cron_exec._live_internal_secret
     # gateway_runtime/cron_turn.py
@@ -1135,8 +1155,12 @@ class GatewayOrchestrator:
 
     # gateway_runtime/mcp_broker.py
     _schedule_mcp_launch_approval_persist = _mcp_broker._schedule_mcp_launch_approval_persist
+    _save_launch_approvals = _mcp_broker._save_launch_approvals
+    _retry_unsaved_launch_approvals = _mcp_broker._retry_unsaved_launch_approvals
     _publish_paused_share_note = _mcp_broker._publish_paused_share_note
     _schedule_paused_share_note = _mcp_broker._schedule_paused_share_note
+    _auto_share_mcp_servers = _mcp_broker._auto_share_mcp_servers
+    _watch_mcp_declarations = _mcp_broker._watch_mcp_declarations
     _init_mcp_gateway = _mcp_broker._init_mcp_gateway
     _mark_mcp_broker_ready = _mcp_broker._mark_mcp_broker_ready
     _mcp_gateway_start_retry_delay = _mcp_broker._mcp_gateway_start_retry_delay
@@ -1153,6 +1177,7 @@ class GatewayOrchestrator:
     _prefetch_mcp_resolutions = _mcp_broker._prefetch_mcp_resolutions
     _refresh_mcp_resolutions = _mcp_broker._refresh_mcp_resolutions
     _stop_mcp_broker = _mcp_broker._stop_mcp_broker
+    _stop_mcp_broker_for_exit = _mcp_broker._stop_mcp_broker_for_exit
     _apply_mcp_gateway_enabled = _mcp_broker._apply_mcp_gateway_enabled
     _apply_mcp_stub = _mcp_broker._apply_mcp_stub
     _refresh_mcp_overlays = _mcp_broker._refresh_mcp_overlays

@@ -157,6 +157,7 @@ from kiro_crew.apps.manifest_names import (  # noqa: F401
     SEMVER_RE,
     UNPORTABLE_APP_NAMES,
     app_name_error,
+    is_app_dir_name,
     is_reserved_app_name,
 )
 from kiro_crew.apps.manifest_sections import (  # noqa: F401
@@ -723,6 +724,7 @@ class AppManifest:
             refusal = path_refusal(page.entryPoint)
             if refusal:
                 report_path(refusal, f"ui page entryPoint {refusal}: {page.entryPoint!r}")
+            errors.extend(page.opens_path_param_errors())
 
         # UI overlay validation
         errors.extend(self.ui.frame_source_errors())

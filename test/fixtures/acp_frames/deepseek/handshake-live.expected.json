@@ -33,7 +33,7 @@
             "name": "DeepSeek",
             "options": [
               {
-                "name": "DeepSeek-V4-Flash",
+                "name": "deepseek-v4-flash",
                 "value": "[\"deepseek-official\",\"deepseek-v4-flash\"]"
               }
             ]
@@ -48,6 +48,7 @@
         "name": "Reasoning effort",
         "options": [
           {
+            "description": "The default balance for most tasks.",
             "name": "High",
             "value": "high"
           }

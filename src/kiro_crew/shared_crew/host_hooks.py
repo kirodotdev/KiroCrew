@@ -27,6 +27,7 @@ from kiro_crew.shared_crew.admission_entry import (
     CHAT_AUTHOR_PAYLOAD_KEY,
     CHAT_CARD_ORIGIN_PAYLOAD_KEY,
     CHAT_PROMPT_PAYLOAD_KEY,
+    CHAT_ROW_META_PAYLOAD_KEY,
     CHAT_SEND_ID_PAYLOAD_KEY,
     QUEUED_WORK_META_KEY,
 )
@@ -86,6 +87,7 @@ class _Note:
     author: Mapping[str, Any] | None
     send_id: str = ""
     card_origin: bool = False
+    row_meta: Mapping[str, Any] | None = None
 
 
 def _restored_event(state: Any) -> asyncio.Event:
@@ -136,6 +138,7 @@ def reconcile_note(state: Any) -> Callable[[AcceptedWork, "Mapping[str, Any] | N
         send_id = ""
         author: Mapping[str, Any] | None = None
         card_origin = False
+        row_meta: Mapping[str, Any] | None = None
         if isinstance(payload, Mapping):
             raw = payload.get(CHAT_PROMPT_PAYLOAD_KEY)
             prompt = raw if isinstance(raw, str) else ""
@@ -144,6 +147,8 @@ def reconcile_note(state: Any) -> Callable[[AcceptedWork, "Mapping[str, Any] | N
             raw_id = payload.get(CHAT_SEND_ID_PAYLOAD_KEY)
             send_id = raw_id if isinstance(raw_id, str) else ""
             card_origin = payload.get(CHAT_CARD_ORIGIN_PAYLOAD_KEY) is True
+            raw_row_meta = payload.get(CHAT_ROW_META_PAYLOAD_KEY)
+            row_meta = raw_row_meta if isinstance(raw_row_meta, Mapping) else None
         owed = getattr(state, _OWED_ATTR, None)
         if not isinstance(owed, list):
             owed = []
@@ -151,7 +156,7 @@ def reconcile_note(state: Any) -> Callable[[AcceptedWork, "Mapping[str, Any] | N
         if len(owed) >= _OWED_MAX:
             logger.warning("shared crew: restart note for %s dropped (bound)", work.session_key)
             return
-        owed.append(_Note(work.session_key, text, prompt, author, send_id, card_origin))
+        owed.append(_Note(work.session_key, text, prompt, author, send_id, card_origin, row_meta))
         task = getattr(state, _DELIVERY_ATTR, None)
         if task is None or task.done():
             setattr(state, _DELIVERY_ATTR, asyncio.ensure_future(deliver_owed_notes(state)))
@@ -190,7 +195,9 @@ async def _deliver(state: Any, item: _Note) -> bool:
         )
         return False
     if item.prompt and not _holds_user_row(slot, item.prompt, item.send_id):
-        meta: dict[str, Any] = {}
+        # Every mark the live row was written with comes back, so the rebuilt row
+        # reads as that row to regenerate, titling and the card checks.
+        meta: dict[str, Any] = dict(item.row_meta or {})
         if item.send_id:
             meta[CHAT_SEND_ID_PAYLOAD_KEY] = item.send_id
         if item.author is not None:

@@ -492,6 +492,15 @@ describe('CrewProfileSettings model and effort', () => {
     expect(rowValue('reasoning_effort')).toHaveTextContent('High')
   })
 
+  it('asks every session for its effort answer again after an effort save', async () => {
+    setup(member({ model: 'claude-opus-5' }))
+    lastQc.setQueryData(['slot-selection-capabilities', 'member-oncall'], { known: true, effort_supported: true })
+    lastQc.setQueryData(['slot-selection-capabilities', 'other-thread'], { known: true, effort_supported: true })
+    pick('reasoning_effort', 'High')
+    await waitFor(() => expect(lastQc.getQueryState(['slot-selection-capabilities', 'member-oncall'])?.isInvalidated).toBe(true))
+    expect(lastQc.getQueryState(['slot-selection-capabilities', 'other-thread'])?.isInvalidated).toBe(true)
+  })
+
   it('names the model an inherited pin resolves to, on the Inherited option itself', async () => {
     setup(member())
     const p = open('model')
@@ -1168,10 +1177,14 @@ describe('CrewProfileSettings sessions list', () => {
 })
 
 describe('CrewProfileSettings workers at once', () => {
-  it('reads No limit when the record sets none, and says only the owner changes it', () => {
+  it('reads No limit when the record sets none, and says what it counts and that only the owner changes it', () => {
     setup(member())
     expect(rowValue('max_workers')).toHaveTextContent('No limit')
-    expect(open('max_workers')).toHaveTextContent('The most workers oncall can run at the same time. Only you can change this, not oncall.')
+    expect(open('max_workers')).toHaveTextContent(
+      'How many sessions oncall can keep open at once: its workers and every session opened under them. ' +
+      'A session counts until it is closed, even when its work is done, and at the limit a new one is refused until one closes. ' +
+      "Your own chats with oncall and sub-agent runs don't count. Only you can change this, not oncall.",
+    )
     expect(checked('max_workers')).toHaveAccessibleName('No limit')
   })
 

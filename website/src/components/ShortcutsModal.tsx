@@ -1,4 +1,5 @@
 import { savePrefExplicitly } from '../lib/uiPrefs'
+import { safeGetItem } from '../utils/safeStorage'
 import { Fragment, useEffect, useRef, useState, useMemo } from 'react'
 import { X, Keyboard } from 'lucide-react'
 import { DEFAULT_SHORTCUTS, formatShortcut, formatChordCaps, isMacPlatform, resolveShortcutDef, SHORTCUT_GROUPS, shortcutGroupLabel, shortcutLabel, SHORTCUTS_ENABLED_KEY, SHORTCUTS_ENABLED_EVENT, IS_MAC, MAC_CTRL_DIGITS_KEY, type ShortcutDef } from '../hooks/useKeyboardShortcuts'
@@ -51,9 +52,21 @@ export function Kbd({ children }: { children: string }) {
  * `saveError` carries the message the surface renders through `ErrorNotice`.
  */
 export function useShortcutPrefs() {
-  const [enabled, setEnabled] = useState(() => localStorage.getItem(SHORTCUTS_ENABLED_KEY) !== '0')
-  const [macCtrl, setMacCtrl] = useState(() => localStorage.getItem(MAC_CTRL_DIGITS_KEY) !== '0')
+  const [enabled, setEnabled] = useState(() => safeGetItem(SHORTCUTS_ENABLED_KEY) !== '0')
+  const [macCtrl, setMacCtrl] = useState(() => safeGetItem(MAC_CTRL_DIGITS_KEY) !== '0')
   const [saveError, setSaveError] = useState<string | null>(null)
+
+  // The other surface using this hook (the Alt+K modal opens over Settings →
+  // Shortcuts) saves through the same keys and fires the same event: re-read
+  // the stored values so both switches show what is stored.
+  useEffect(() => {
+    const onChange = () => {
+      setEnabled(safeGetItem(SHORTCUTS_ENABLED_KEY) !== '0')
+      setMacCtrl(safeGetItem(MAC_CTRL_DIGITS_KEY) !== '0')
+    }
+    window.addEventListener(SHORTCUTS_ENABLED_EVENT, onChange)
+    return () => window.removeEventListener(SHORTCUTS_ENABLED_EVENT, onChange)
+  }, [])
 
   const save = (key: string, v: boolean, apply: (v: boolean) => void) => {
     if (!savePrefExplicitly(key, v ? '1' : '0')) {

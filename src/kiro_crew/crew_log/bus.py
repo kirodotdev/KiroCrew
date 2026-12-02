@@ -29,17 +29,26 @@ and no backlog. A baseline is a fresh READ of the fold, not a replay from the bu
 is not the record, the log is -- so a lost event leaves a consumer behind the file and the
 next read carries it forward.
 
-WHO SUBSCRIBES. Two subscribers. The dashboard's WS exporter, registered where the
-dashboard state exists (``install_crew_log_publisher``), is unfiltered: it turns a
-:class:`FoldAdvanced` into a ``slot_projection`` or ``session_projection`` frame, and a
-:class:`TreeAdvanced` into one coalesced ``slot_patch`` of the rows whose ``parent``
-moved. ``conductor_wake`` subscribes to :data:`FOLD_ADVANCED` filtered to one board
+WHO SUBSCRIBES. The dashboard's WS exporter, registered where the dashboard state exists
+(``install_crew_log_publisher``), turns a :class:`FoldAdvanced` into a ``slot_projection``
+or ``session_projection`` frame, and a :class:`TreeAdvanced` into one coalesced
+``slot_patch`` of the rows whose ``parent`` moved. It takes every session fold, and every
+slot fold unless owner tabs are open and each names the boards it watches, when it takes
+only the ``work`` folds of those boards and the boards created under them.
+``conductor_wake`` subscribes to :data:`FOLD_ADVANCED` filtered to one board
 (``scope=SCOPE_SLOT``, ``key=<board>``, ``fold=<work fold>``), one subscription per
-watched board, to wake that board's conductor. Three more are
-named and NOT built: a summary fold over a session's events, the automatic-card
-sentence trigger, and channel
-notifications. They are named here because the shape of this module is the answer to
-"where does the next consumer go", and a reader asking that should not have to guess.
+watched board, to wake that board's conductor, and :mod:`kiro_crew.dashboard.crew_work`
+follows a Crew Mode root's ``work`` fold the same keyed way for its sidebar row. The
+dynamic dashboard's data channel (:mod:`kiro_crew.dashboard_feed`) holds one subscription,
+with a baseline, per fold it reads, and the OTel export
+(:mod:`kiro_crew.metrics.crew_log_export`) takes every session-scoped
+:data:`FOLD_ADVANCED` and turns the usage folds it registers into counter adds. The Slack
+code channel's board watcher (:mod:`kiro_crew.slack.code_channels.board`) takes every
+slot's ``work`` fold, to refresh a channel's board when its ledger moves.
+Three more are named and NOT built: a summary fold over a session's events, the
+automatic-card sentence trigger, and channel notifications. They are named here because
+the shape of this module is the answer to "where does the next consumer go", and a reader
+asking that should not have to guess.
 """
 
 from __future__ import annotations
