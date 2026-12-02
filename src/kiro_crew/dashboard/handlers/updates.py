@@ -187,6 +187,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import __version__ as _local_version  # noqa: F401
     from kiro_crew import platform_compat  # noqa: F401
     from kiro_crew import release_channel  # noqa: F401
+    from kiro_crew import restart_pending  # noqa: F401
     from kiro_crew import shutdown_event  # noqa: F401
     from kiro_crew import update_boot_apply  # noqa: F401
     from kiro_crew import update_next_start  # noqa: F401

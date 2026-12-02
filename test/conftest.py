@@ -361,6 +361,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _reset_materialized_agents_snapshot,
     _reset_persisted_truncation_reports,
     _reset_resource_subscription_state,
+    _reset_restart_pending_holds,
     _reset_runtime_ownership_tables,
     _reset_safety_override_between_tests,
     _reset_session_switch_locks,
