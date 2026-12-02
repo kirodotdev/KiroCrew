@@ -40,14 +40,13 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import tailnet_serve
-from kiro_crew.dashboard.handlers.core import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.dashboard.origin import (
     dashboard_origin,
     resolve_dashboard_host,
 )
 from kiro_crew.dashboard.tailnet import is_governance_pinned_off, tailnet_origin
 from kiro_crew.dashboard.token_auth import parse_duration
-from kiro_crew.dashboard.urls import dashboard_socket_path
+from kiro_crew.dashboard.urls import DASHBOARD_HTML_NOT_FOUND_MARKER, dashboard_socket_path
 from kiro_crew.embeddings import (
     make_sync_embed_fn,
     model_file_present,
@@ -112,7 +111,6 @@ from kiro_crew.service.common import (
 from kiro_crew.session import SessionManager
 from kiro_crew.skill_usage import register_skill_read_observer
 from kiro_crew.skills import SkillsLoader
-from kiro_crew.slack.gateway import run_gateway
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.taskrunner import TaskRunner
 from kiro_crew.vector_memory import VectorMemoryStore
@@ -121,6 +119,18 @@ from kiro_crew.vector_memory import VectorMemoryStore
 # pulls the manifest-verify / crypto path, and `kirocrew gateway` imports this
 # module on the boot path before the dashboard socket binds
 # (no-new-work-on-gateway-boot-path).
+
+
+async def run_gateway(*args, **kwargs):
+    """``slack.gateway.run_gateway``, imported when the gateway starts.
+
+    ``slack.gateway`` pulls the dashboard handlers, numpy and the channel adapters, which
+    ``kirocrew status``, ``stop``, ``logs``, ``token`` and the other commands that share this
+    module never use. The name stays a patch seam of this module.
+    """
+    from kiro_crew.slack.gateway import run_gateway as _run_gateway
+
+    return await _run_gateway(*args, **kwargs)
 
 
 def _status(args: argparse.Namespace) -> None:
