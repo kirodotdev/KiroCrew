@@ -1554,9 +1554,10 @@ paths:
         record, and only until the gateway process ends. The approval of a turn that is not kept, and every
         approval from before a gateway restart, is not listed. Its record is not lost: GET
         /v1/crew/owner/approvals/{approval_id} still reads it, and one that was pending at the restart reads
-        expired with reason gateway_restart there. (3) expires_at is not given: the gateway sets no time at
-        which it answers by itself. (4) approval_url is not given: there is no approval page. (5) decided_by
-        holds kind alone.
+        expired with reason gateway_restart there. (3) expires_at is not given. An approval nobody answers is
+        refused after the approval window, at most agent.tool_approval_timeout_secs (600 seconds unless set),
+        and then reads expired with reason timeout. (4) approval_url is not given: there is no approval page.
+        (5) decided_by holds kind alone.
         (6) A query value the parameters do not allow, or an after that names no approval of the list, is 400
         invalid_request.'
   /v1/crew/approvals/{approval_id}:
