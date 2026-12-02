@@ -2,6 +2,22 @@
 
 All notable changes to KiroCrew are documented in this file.
 
+## [0.14.1] - 2026-12-02
+
+A hot patch for 0.14.0 that reduces chat startup timeouts, lowers the gateway's CPU use by default when it scores vectors, and stops a headless run from passing a step whose tool calls needed an approval it could not get.
+
+### Notable fixes
+
+**Chats and MCP servers.** A new chat on Kiro's agent engine discounts time spent asleep, waits longer while the MCP startup queue keeps moving, and starts a server marked `waitForReady` ahead of the agent's other servers wherever it is listed. The MCP gateway daemon no longer restarts in a loop, and a chat keeps Kiro Crew's own tools when the daemon does restart. On a host whose platform profile is enterprise, eligible external stdio MCP servers are shared between chats again instead of starting one copy per chat.
+
+**Agents and Bots.** On Kiro's agent engine, an allow rule for kiro-cli's AWS tool no longer makes the rest of an agent's permission rules go unused: that rule alone is left out, and the session-start notice names it. That allow rule and the AWS tool's grant settings no longer stop you from copying the agent's abilities under Edit bot > Abilities > Add abilities.
+
+**Gateway and runs.** On Linux machines with many cores, the gateway uses less CPU by default when it compares vectors, and an `OPENBLAS_NUM_THREADS` you set yourself still decides the pool size. A headless `kirocrew run` no longer passes a step when a tool call needed an approval it could not get, and exits 1 instead. With background session starts on (the default), switching agents in a chat with history can shorten the wait for your next reply.
+
+**Browser.** On Windows, choosing Automatic under Settings > Browser > Which browser tries Edge before Kiro's Chromium when Chrome's policy allows debugging but Chrome refuses the connection, and skips Edge if its own policy blocks debugging. With the edition's sign in turned on under Settings > Browser, Kiro's Chromium can follow a console's redirect to another approved HTTPS site and, in editions that support it, sign in to an approved data service so the console can load its data on its next request. It can also warn the agent that a blocked sign-in request may keep part of the page from loading, or tell it to open an approved site directly before retrying the page.
+
+**Claude Code harness and remote crews.** Claude Code chats show the browser live view card when the agent uses the browser and Show the live view in chat is on under Settings > Browser. When the connection to a remote crew reports that its machine is stopped, Kiro Crew tells you to start the machine and connect again, instead of pointing at `ssh_host`.
+
 ## [0.14.0] - 2026-11-24
 
 Kiro Crew 0.14.0 makes everything you have said findable with Search all chats and Search this chat, adds a canvas to Artifacts, gives memory its own page in Settings, and lets Kiro Crew run with no dashboard at all, through a headless gateway and a Crew API that answers OpenAI style clients and keeps conversations. Slack now folds a message you send mid-reply into the running reply, can hand a whole channel to one Bot and keeps a live board of a code channel's helper agents, Remote Crew is on by default, an update of your own channel installs with one click, and MCP servers are shared across chats on their own. Kiro Agent runs on its built-in engine once you sign in, an agent can ask you for short-lived AWS access instead of guessing at profiles, and Google Antigravity joins the harnesses.
