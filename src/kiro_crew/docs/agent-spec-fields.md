@@ -638,7 +638,9 @@ itself:
   `$VAR` and `${VAR}` first (`file://$HOME/p.md`), as kiro-cli's v2 engine
   does; on Windows a missing `HOME` is read as `USERPROFILE`, as for MCP args;
 - relative or absolute, the resolved path (symlinks followed) must not be a
-  credential or governance location, `~/.config/gh`, the data home's
+  credential or governance location, the GitHub CLI's config folder
+  (`~/.config/gh`, and `GH_CONFIG_DIR`, `$XDG_CONFIG_HOME/gh` or
+  `%APPDATA%\GitHub CLI` when the variable holds an absolute path), the data home's
   `app_receipt_secret` or `session_token_*.sig`, `/proc`, `/sys` or `/dev` —
   the content is shipped
   over the wire, so a spec pointing at `/proc/<pid>/environ` would exfiltrate
