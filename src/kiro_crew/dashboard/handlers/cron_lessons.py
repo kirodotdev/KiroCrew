@@ -743,9 +743,11 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             outcome = await asyncio.to_thread(
                 functools.partial(store.save_or_enrich, lesson, superseded_out=replaced_rules)
             )
-        # This store has exactly THREE refusal paths -- the volatile-text
-        # predicate, the blocked-content screen and the row cap -- and all answer
-        # with the bare ``refused`` string, so the cause has to be re-derived here.
+        # This store has exactly THREE refusal paths this route can reach -- the
+        # volatile-text predicate, the blocked-content screen and the row cap
+        # (its length cap cannot fire: LEARN_ADD_SCHEMA refused an over-cap field
+        # first) -- and all answer with the bare ``refused`` string, so the
+        # cause has to be re-derived here.
         # Re-running the predicates is exact rather than a guess: they are the same
         # pure-text calls the store made, and the listing's ``_safe_lesson`` re-derives
         # the first the same way for its own surface. Reporting every refusal as

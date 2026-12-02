@@ -642,6 +642,7 @@ def test_a_copy_keeps_the_v1_lessons_file_as_the_lesson_authority() -> None:
     from kiro_crew.learn import Lesson
 
     saved: list = []
+    new_lesson_flags: list = []
     vectors = SimpleNamespace(
         algorithm_version="v1",
         get_lessons=lambda: [],
@@ -649,7 +650,9 @@ def test_a_copy_keeps_the_v1_lessons_file_as_the_lesson_authority() -> None:
     )
     lessons = SimpleNamespace(
         load_all=lambda: [Lesson(ts="2026-01-01", rule="Use zsh.", category="tool"), *saved],
-        save=lambda lesson: saved.append(lesson) or "inserted",
+        save=lambda lesson, new_lesson=True: (
+            new_lesson_flags.append(new_lesson) or saved.append(lesson) or "inserted"
+        ),
     )
     scope = ProviderScope("default", None, "persistent", "dashboard")
     memory = SimpleNamespace(vector_store=vectors)
@@ -661,6 +664,8 @@ def test_a_copy_keeps_the_v1_lessons_file_as_the_lesson_authority() -> None:
             scope, NewItem(kind="rule", text="Use tabs in Makefiles."), "k"
         )
     assert result.outcome == "inserted" and [s.rule for s in saved] == ["Use tabs in Makefiles."]
+    # A new item met the length cap in the content screen; the file write is a copy.
+    assert new_lesson_flags == [False]
     assert result.id and result.id.startswith("lesson:jsonl.")
 
 

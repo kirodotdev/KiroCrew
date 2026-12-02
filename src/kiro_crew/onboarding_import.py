@@ -219,7 +219,11 @@ def _write_instruction(
     rule = str(item.payload.get("rule", "")).strip()
     if not rule:
         return _WriteOutcome("rejected")
-    if contains_volatile_lesson_fact(rule):
+    # Local, so the facade's import surface stays as its contract test pins it.
+    from kiro_crew.lesson_validation import oversized_lesson_reason
+
+    # Both branches below, as the JSONL store's own screen already refuses it.
+    if contains_volatile_lesson_fact(rule) or oversized_lesson_reason(rule):
         return _WriteOutcome("rejected")
 
     # ContextBuilder reads lesson.* from the VECTOR store when it holds any, and

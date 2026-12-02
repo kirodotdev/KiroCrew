@@ -783,6 +783,37 @@ async def api_memory_semantic_write(request: web.Request) -> web.Response:
     # there as a 500; it is refused here like a missing one.
     if not isinstance(key, str) or not key or value is None:
         return web.json_response({"error": "key and value required"}, status=400)
+    # A ``lesson.*`` write is a new lesson, so it meets learn_add's field cap. It is
+    # checked here and not in ``validate_semantic``, which the re-tier and edit
+    # paths also run on stored lessons that may be longer.
+    if key.startswith("lesson."):
+        from kiro_crew.lesson_validation import oversized_lesson_reason
+
+        # Read in one linear pass, before any store check: a mapping's two fields,
+        # or a string as one rule. The legacy-string decoder's separator search
+        # is not linear, and nothing has bounded this body's size at this point.
+        if isinstance(value, dict):
+            too_long = oversized_lesson_reason(value.get("rule"), value.get("negative"))
+        else:
+            too_long = oversized_lesson_reason(value)
+        if too_long is not None:
+            from kiro_crew.constants import MAX_SHORT_STRING
+
+            _sel().log_api_access(
+                caller=request.headers.get("X-Session-Key", ""),
+                operation="semantic.write",
+                outcome="rejected",
+                source="dashboard",
+                resources=f"{too_long}:{key}",
+            )
+            field = too_long.removesuffix("_too_long")
+            return web.json_response(
+                {
+                    "error": f"A lesson's {field} is at most {MAX_SHORT_STRING} characters",
+                    "code": too_long,
+                },
+                status=422,
+            )
     # set_semantic may embed via blocking in-process model inference (and a
     # ~1s model load on first call); offload so it can't stall the event loop.
     err = await asyncio.to_thread(store.set_semantic, key, value, confidence, source)

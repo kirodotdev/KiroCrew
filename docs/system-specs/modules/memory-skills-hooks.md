@@ -5102,7 +5102,11 @@ default. Any other number, NaN included, is forwarded as sent. A non-numeric thr
 is a 400.
 `PUT /api/memory/semantic` clamps a numeric `confidence` to `0..1` (an integer too
 large for a float included), stores `true`/`false` as 1.0/0.0, and stores 1.0 for
-NaN or a non-number, as it does for a missing one.
+NaN or a non-number, as it does for a missing one. A `lesson.*` key whose rule or
+NOT-clause (a mapping's `rule` and `negative`, or a string value read as one rule, in
+one linear pass before any store check) is longer than
+`MAX_SHORT_STRING` is refused with 422 and `code` `rule_too_long` /
+`negative_too_long` before `set_semantic` runs (the lesson length cap, below).
 `consolidate` follows the canonical execution record of its target session and verifies
 the caller's authority over that session; a store selector cannot retarget it.
 Embedding configuration and `settings` remain installation-wide controls.
@@ -5554,7 +5558,8 @@ whose `repo_scope` is present but unusable counts as neither.
   delete retires the old one. The authority pre-pass declines a pure semantic
   near-duplicate instead: above 0.85 cosine it carries no new text, while a lexical match
   can carry a new condition the user may want
-- Allowlist validation, injection scanning, audit logging
+- Allowlist validation, injection scanning, audit logging, and the lesson length cap
+  (`rule_too_long` / `negative_too_long`, "Lesson length cap" below)
 
 Substring-delete and topic-overlap are not independent: verbatim containment at word
 boundaries makes the stored rule's keyword set a subset of the submitted rule's, so
@@ -5677,6 +5682,36 @@ is audited and, in a shared Crew, announced (see Shared Crew,
 2. **Task runner** (on failure): step fails → LLM extracts lesson → `write_lesson(source="task_runner")`
 3. **Consolidation** (background): extracts corrections not already saved via `learn_add`. V1 and V2 call `write_lesson(source="consolidation")` at confidence 0.9.
 4. **Dashboard/CLI** (manual): `POST /api/lessons` → `write_lesson()`
+
+**Lesson length cap.** A new lesson's `rule` and `negative` are each at most
+`MAX_SHORT_STRING` (500) characters on every source, measured on the form each writer stores.
+Sources 1 and 4 and `kirocrew learn add` refuse a longer field at `LEARN_ADD_SCHEMA`.
+The others ask `oversized_lesson_reason` (`lesson_validation.py`) beside the
+volatile-fact predicate below: `write_lesson()` returns `outcome="refused"` with
+`reason="rule_too_long"` or `"negative_too_long"`, the JSONL `LessonStore` insert
+answers `refused`, the member store's consolidation lesson branch skips the item
+(its receipt counts no lesson), the memory provider's `put_lesson` skips it, the
+onboarding import reports the directive `rejected`, and `PUT /api/memory/semantic`
+answers 422 for a `lesson.*` key. Writes through a memory provider meet it in the
+provider content screen (`memory_provider/migration.screen_refuses`): `POST
+/api/memory/provider/items`, provider consolidation (whose extraction prompt states the
+cap too) and onboarding into a provider refuse an over-cap `rule` / `finding` as
+`content_screen`, while a provider move and a `PATCH` edit of a stored item pass
+`new_lesson=False` and keep it. Redaction (`redact_model_written`) runs after that
+screen and can lengthen or shorten a lesson, so provider consolidation, `put_lesson`
+and the provider's `learn_add` route measure only the redacted item
+(`migration.published_lesson_reason`) right before `put`; consolidation's content
+screen runs with `new_lesson=False`. A provider-backed `learn_add` can therefore
+refuse a rule the schema accepted when a credential in it redacts longer. The lesson is refused whole, never cut, and the
+consolidation prompt states the cap so the model writes a shorter lesson instead.
+A lesson already stored longer stays: the cap is not in
+`validate_semantic`, so `update_lesson_applies`, the memory editor and
+`delete_lesson` still reach it (re-submitting it to attach a NOT-clause is a new
+write of an over-cap rule and is refused), a copy of it into Global V1's
+`lessons.jsonl` by a provider move or restore passes `LessonStore.save(...,
+new_lesson=False)`, `LEARN_UPDATE_SCHEMA` selects it up to
+`MAX_MEDIUM_STRING`, and the legacy `lessons.jsonl` import (`source="migration"`) is
+the one `write_lesson()` source the cap skips. An edit through the memory editor or a provider `PATCH` is not capped, so it can lengthen a lesson.
 
 **The lesson-create request spends no bulk inference.** `POST /api/lessons` embeds the
 submitted rule once and calls `write_lesson()`, which embeds no stored lesson: one that

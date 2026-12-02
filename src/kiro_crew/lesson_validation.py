@@ -93,6 +93,29 @@ def contains_volatile_lesson_fact(
     )
 
 
+def oversized_lesson_reason(rule: object, negative: object = None) -> str | None:
+    """``rule_too_long`` or ``negative_too_long`` for a field over a new lesson's cap.
+
+    ``LEARN_ADD_SCHEMA`` caps both fields at ``MAX_SHORT_STRING`` characters for
+    ``learn_add``, ``POST /api/lessons`` and ``kirocrew learn add``; every other
+    writer of a NEW lesson asks this, so the cap holds whoever writes. A stored
+    lesson that is already longer is not judged here: re-tier, delete, edit and
+    the legacy import reach it without this check. The length is the value's
+    as given: each writer passes the form it stores (stripped where it strips,
+    raw where it keeps the raw text), so padding can neither slip a long value
+    past the cap nor push a short one over it. A non-string field counts as
+    absent, as the writers treat it.
+    """
+    # Local: ``constants`` loads about a hundred modules, and the small MCP
+    # servers import this module on their listing path.
+    from kiro_crew.constants import MAX_SHORT_STRING
+
+    for field, value in (("rule", rule), ("negative", negative)):
+        if isinstance(value, str) and len(value) > MAX_SHORT_STRING:
+            return f"{field}_too_long"
+    return None
+
+
 #: A lesson whose author stated it is a standing rule: it applies to the session
 #: regardless of what the user's current message is about.
 LESSON_APPLIES_ALWAYS = "always"
